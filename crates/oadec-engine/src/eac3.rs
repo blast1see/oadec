@@ -4951,11 +4951,11 @@ mod tests {
     }
 
     /// A payload of another OAMD syntax version is read with version 0's,
-    /// and `oamd.version` says so: information, filed at its frame, as often as
+    /// and `oamd.version` says so: a warning, filed at its frame, as often as
     /// its counter counts, failing nothing. The fixture's payload is version
     /// 0; one bit of the skip fields makes it another, and nothing else.
     #[test]
-    fn another_oamd_version_is_information_filed_at_its_frame() {
+    fn another_oamd_version_is_a_warning_filed_at_its_frame() {
         let frame = first_group();
         let fields = &frame.metadata_part().decoded.skip_fields;
         let mut sound = EmdfStats::default();
@@ -4977,18 +4977,21 @@ mod tests {
             assert_eq!(filed.count, stats.oamd_other_versions, "bit {bit}");
             assert_eq!(filed.first.at, frame_at(5));
             if fired(&diag) == [(RuleId::OamdVersion, 1)] {
-                // information: it fails no stream, not even at --fail-on warning
-                assert!(diag.passes(Severity::Warning) && !diag.passes(Severity::Info));
+                // a warning: it fails a stream only when asked to
+                assert!(diag.passes(Severity::Error) && !diag.passes(Severity::Warning));
                 let pass = Pass {
                     emdf: stats,
                     diag,
                     ..Pass::default()
                 };
                 assert_eq!(disagreement(&pass, 0, 0), None);
-                assert!(is_clean(&pass, 0, 0), "information leaves the verdict");
+                assert!(is_clean(&pass, 0, 0), "a warning leaves the verdict");
                 assert!(verdict(&pass, 0, 0, Severity::Error));
-                assert!(verdict(&pass, 0, 0, Severity::Warning));
-                assert!(!verdict(&pass, 0, 0, Severity::Info), "only --fail-on info");
+                assert!(
+                    !verdict(&pass, 0, 0, Severity::Warning),
+                    "--fail-on warning"
+                );
+                assert!(!verdict(&pass, 0, 0, Severity::Info), "--fail-on info");
                 made += 1;
             }
         }
@@ -4996,11 +4999,11 @@ mod tests {
     }
 
     /// `object_size_idx` 3 is read on as no size, and `oamd.reserved_value`
-    /// says so: information, failing nothing. The fixture codes size index 0
+    /// says so: a warning, failing nothing by default. The fixture codes size index 0
     /// in its updates; two neighbouring bits of the skip fields make one of
     /// them 3, which reads as many bits as 0 does.
     #[test]
-    fn a_reserved_size_is_information_filed_at_its_frame() {
+    fn a_reserved_size_is_a_warning_filed_at_its_frame() {
         let frame = first_group();
         let fields = &frame.metadata_part().decoded.skip_fields;
         let mut sound = EmdfStats::default();
@@ -5025,20 +5028,193 @@ mod tests {
             assert_eq!(filed.count, stats.oamd_reserved_values, "bit {bit}");
             assert_eq!(filed.first.at, frame_at(5));
             if fired(&diag) == [(RuleId::OamdReservedValue, 1)] {
-                assert!(diag.passes(Severity::Warning) && !diag.passes(Severity::Info));
+                assert!(diag.passes(Severity::Error) && !diag.passes(Severity::Warning));
                 let pass = Pass {
                     emdf: stats,
                     diag,
                     ..Pass::default()
                 };
                 assert_eq!(disagreement(&pass, 0, 0), None);
-                assert!(is_clean(&pass, 0, 0), "information leaves the verdict");
+                assert!(is_clean(&pass, 0, 0), "a warning leaves the verdict");
                 assert!(verdict(&pass, 0, 0, Severity::Error));
-                assert!(verdict(&pass, 0, 0, Severity::Warning));
-                assert!(!verdict(&pass, 0, 0, Severity::Info), "only --fail-on info");
+                assert!(
+                    !verdict(&pass, 0, 0, Severity::Warning),
+                    "--fail-on warning"
+                );
+                assert!(!verdict(&pass, 0, 0, Severity::Info), "--fail-on info");
                 made += 1;
             }
         }
         assert!(made > 0, "no pair of bits makes a reserved size alone");
+    }
+
+    /// Bit offset in the frame of the first field of its Object Audio
+    /// Metadata payload, and the payload's bytes, if it carries one.
+    fn oamd_payload_of(frame: &oadec_eac3::Frame) -> Option<(usize, Vec<u8>)> {
+        for (skip, &skip_bit) in frame.skip_fields.iter().zip(&frame.skip_bits) {
+            for (i, candidate) in oadec_emdf::container::candidates(skip) {
+                let Ok((c, _)) = candidate else { continue };
+                for p in &c.payloads {
+                    if p.id == PAYLOAD_ID_OAMD {
+                        return Some((skip_bit + 8 * i + p.data_bit, p.data.clone()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The fixture with the Object Audio Metadata payload of frame `n`
+    /// changed: `change` is given the payload's bytes and says which bits of
+    /// it to write (offset, width, value). The frame checks are repaired.
+    fn fixture_with_oamd(n: usize, change: impl Fn(&[u8]) -> (usize, u32, u32)) -> Vec<u8> {
+        let mut stream = fixture_bytes();
+        let mut noise = oadec_eac3::Noise::default();
+        let quiet = Options {
+            dither: false,
+            ..Options::default()
+        };
+        let frame = &mut stream.as_chunks_mut::<1792>().0[n];
+        let parsed = oadec_eac3::Frame::parse(frame, &mut noise, quiet).expect("a frame");
+        let (at, data) = oamd_payload_of(&parsed).expect("an OAMD payload");
+        let (bit, width, value) = change(&data);
+        put_bits(frame, at + bit, width, value);
+        oadec_eac3::repair::fix_crcs(frame);
+        stream
+    }
+
+    /// Where in `payload` two neighbouring zero bits, made `11`, give an
+    /// `object_size_idx` of 3 and change nothing else that a check sees: the
+    /// payload parses, every element keeps its size, the version stays 0.
+    fn a_size_index_made_reserved(payload: &[u8]) -> (usize, u32, u32) {
+        let bit = |d: &[u8], k: usize| d[k / 8] >> (7 - k % 8) & 1;
+        for k in 0..payload.len() * 8 - 1 {
+            if bit(payload, k) != 0 || bit(payload, k + 1) != 0 {
+                continue;
+            }
+            let mut d = payload.to_vec();
+            d[k / 8] |= 0x80 >> (k % 8);
+            d[(k + 1) / 8] |= 0x80 >> ((k + 1) % 8);
+            let Ok(o) = Oamd::parse(&d) else { continue };
+            let r = o.reserved_values();
+            if r.sizes > 0
+                && r.divergences == 0
+                && o.version_is_known()
+                && o.object_element().is_some()
+                && o.elements.iter().all(|e| e.size_ok && e.padding_zero)
+            {
+                return (k, 2, 0b11);
+            }
+        }
+        panic!("no size index of the payload can be made reserved alone")
+    }
+
+    /// `verify` of a stream, at a threshold, the way the command runs it:
+    /// whether it is clean (exit 0, else 7), its text and its JSON.
+    fn verify_at(stream: Vec<u8>, fail_on: Option<Severity>) -> (bool, String, Value) {
+        let source = Source::memory("a stream", stream);
+        let verified = crate::api::verify(
+            &source,
+            &crate::api::VerifyOptions {
+                fail_on,
+                ..crate::api::VerifyOptions::default()
+            },
+        )
+        .expect("a report");
+        let mut text = Vec::new();
+        verified
+            .print(false, &mut text, &mut Vec::new())
+            .expect("the text");
+        let json = verified.json().expect("the JSON").expect("a frame decoded");
+        (
+            verified.clean(),
+            String::from_utf8(text).expect("text"),
+            json,
+        )
+    }
+
+    /// What an Object Audio Metadata payload is read on past is a warning in
+    /// every report `verify` makes of an E-AC-3 stream: listed under
+    /// `Findings:` with no threshold given, `"severity": "warning"` in the
+    /// JSON, no counter of `failures` moved, the verdict and the `Result:`
+    /// line kept at the default threshold, and failed at `--fail-on warning`
+    /// and `--fail-on info`. The fixture is clean of both; frame 5 of it is
+    /// made to declare version 1, or to code a size index of 3.
+    #[test]
+    fn an_oamd_payload_read_on_past_is_a_warning_in_every_report() {
+        let (clean, clean_text, clean_json) = verify_at(fixture_bytes(), None);
+        assert!(clean && clean_text.contains("Result:            CLEAN"));
+        let rules = |json: &Value| -> Vec<(String, String, u64)> {
+            json["diagnostics"]["rules"]
+                .as_array()
+                .expect("rules")
+                .iter()
+                .map(|r| {
+                    (
+                        r["id"].as_str().unwrap().to_string(),
+                        r["severity"].as_str().unwrap().to_string(),
+                        r["count"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let clean_rules = rules(&clean_json);
+        for id in ["oamd.version", "oamd.reserved_value"] {
+            assert!(!clean_text.contains(id), "{id} in a clean stream");
+            assert!(clean_rules.iter().all(|r| r.0 != id));
+        }
+        assert!(verify_at(fixture_bytes(), Some(Severity::Warning)).0);
+
+        let cases: [(&str, Vec<u8>); 2] = [
+            ("oamd.version", fixture_with_oamd(5, |_| (0, 2, 1))),
+            (
+                "oamd.reserved_value",
+                fixture_with_oamd(5, a_size_index_made_reserved),
+            ),
+        ];
+        for (id, stream) in cases {
+            // no threshold given
+            let (clean, text, json) = verify_at(stream.clone(), None);
+            let findings: Vec<&str> = text
+                .lines()
+                .skip_while(|l| !l.starts_with("Findings:"))
+                .take_while(|l| !l.starts_with("Rules:"))
+                .collect();
+            assert!(
+                findings
+                    .iter()
+                    .any(|l| l.contains("warning") && l.contains(id)),
+                "{id} is not listed under Findings:\n{text}"
+            );
+            let mut expected = clean_rules.clone();
+            expected.push((id.to_string(), "warning".to_string(), 1));
+            let mut got = rules(&json);
+            got.sort();
+            expected.sort();
+            assert_eq!(got, expected, "{id}: the rules that fired");
+            assert_eq!(json["failures"], clean_json["failures"], "{id}: failures");
+            let keys = |v: &Value| {
+                v["failures"]
+                    .as_object()
+                    .expect("failures")
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                keys(&json),
+                keys(&clean_json),
+                "{id}: the fields of failures"
+            );
+            assert!(clean, "{id}: the default verdict is kept (exit 0)");
+            assert!(text.contains("Result:            CLEAN"), "{id}");
+
+            // asked to fail on warnings, or on information
+            for fail_on in [Severity::Warning, Severity::Info] {
+                let (clean, text, _) = verify_at(stream.clone(), Some(fail_on));
+                assert!(!clean, "{id} at --fail-on {}: exit 7", fail_on.name());
+                assert!(text.contains("Result:            PROBLEMS"), "{id}");
+            }
+        }
     }
 }

@@ -97,10 +97,9 @@ any of them.
   determines the syntax and V1.2.1 defines version 0 alone. Such a payload is
   read with that syntax; `Oamd::version_is_known` says it is not version 0, and
   the size and object-count checks are what would catch a syntax that differs.
-  `verify` says so: `evo.oamd_version`, a warning, on TrueHD, and
-  `oamd.version`, information, on the AC-3 family (whose rules that came with
-  their names are all information until a count of streams says what they are
-  worth). Neither fails a stream by default.
+  `verify` says so with a warning, `evo.oamd_version` on TrueHD and
+  `oamd.version` on the AC-3 family, which fails a stream only at
+  `--fail-on warning` or below.
 * **`object_size_idx` 3** is reserved by table 17 (PDF page 41: one cell,
   "Reserved", across the three axes) and the syntax reads no bits for it. The
   payload is read on; the size is table 29's default, 0 on every axis, and
@@ -112,10 +111,10 @@ any of them.
   is kept in `ExtendedObjectElement::reserved_divergence` with its code. Until
   the loss ledger reads that list, a mode-3 block produces no ledger entry
   (it used to be counted as a divergence).
-* Both reserved codes are said by one `verify` rule, once per payload that
-  carries either: `evo.oamd_reserved_value`, a warning, on TrueHD, and
-  `oamd.reserved_value`, information, on the AC-3 family. Neither fails a
-  stream by default.
+* Both reserved codes are said by one `verify` warning, once per payload
+  that carries either: `evo.oamd_reserved_value` on TrueHD and
+  `oamd.reserved_value` on the AC-3 family. It fails a stream only at
+  `--fail-on warning` or below.
 
 Known limit: **`sample_offset_code` 3** is reserved (clause 5.6.2.1) and gives
 the updates of the element no timing; the payload is refused, as before
