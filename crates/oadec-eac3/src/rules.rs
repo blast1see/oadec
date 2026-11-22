@@ -218,7 +218,7 @@ oadec_diag::catalog! {
     /// An Object Audio Metadata payload of another syntax version.
     OamdVersion {
         id: "oamd.version",
-        severity: Info,
+        severity: Warning,
         legacy: None,
         summary: "an Object Audio Metadata payload declares a syntax version other than 0, the only one ETSI TS 103 420 V1.2.1 defines; it is read with that syntax, and its size and object count checks still hold it",
         provenance: [spec(TS_103_420, "5.6.0.1")],
@@ -226,7 +226,7 @@ oadec_diag::catalog! {
     /// A reserved code an Object Audio Metadata payload is read on past.
     OamdReservedValue {
         id: "oamd.reserved_value",
-        severity: Info,
+        severity: Warning,
         legacy: None,
         summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence",
         provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40")],
@@ -395,13 +395,36 @@ mod tests {
     /// They count what a stream is, and judge nothing until a count of
     /// streams says what each is worth: none fails a stream by default, and
     /// none is a warning yet.
+    ///
+    /// Two exceptions, decided in round 6 and no others: what an Object Audio
+    /// Metadata payload is read on past, a syntax version the standard does
+    /// not define (`oamd.version`) and a code it reserves (`oamd.reserved_value`).
+    /// Their TrueHD counterparts, `evo.oamd_version` and
+    /// `evo.oamd_reserved_value`, are warnings, and what they say is the same
+    /// in both formats: the payload was read with a syntax or past a value no
+    /// table defines. Neither fails a stream by default. The list is exactly
+    /// these two: one that leaves the catalog, or a third that joins the list,
+    /// fails this test.
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
+        const WARNINGS: [&str; 2] = ["oamd.version", "oamd.reserved_value"];
+        let mut excepted = Vec::new();
         for rule in RuleId::ALL {
-            if rule.info().legacy_counter.is_none() {
-                assert_eq!(rule.info().severity, Severity::Info, "{}", rule.info().id);
+            let info = rule.info();
+            if info.legacy_counter.is_none() {
+                if WARNINGS.contains(&info.id) {
+                    assert_eq!(info.severity, Severity::Warning, "{}", info.id);
+                    excepted.push(info.id);
+                } else {
+                    assert_eq!(info.severity, Severity::Info, "{}", info.id);
+                }
             }
         }
+        assert_eq!(
+            excepted,
+            ["oamd.version", "oamd.reserved_value"],
+            "the exceptions are these two, and both are in the catalog"
+        );
     }
 
     #[test]
