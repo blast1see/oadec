@@ -3273,6 +3273,386 @@ MUTANTS = [
      'crates/oadec-cli/src/ecpl_inject.rs',
      'words * 16 - need < 16 {',
      'words * 16 - need < 8 {'),
+    ('round 6: M1 obj_basic_info flags swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''        if flags & 1 != 0 {
+            b.gain = match reader.read(2)? {
+                0 => Gain::Db(0),
+                1 => Gain::MinusInfinity,
+                2 => {
+                    let bits = reader.read(6)? as i8;
+                    Gain::Db(if bits <= 14 { 15 - bits } else { 14 - bits })
+                }
+                _ => prev_object_gain,
+            };
+        }
+        if flags & 2 != 0 {''',
+     '''        if flags & 2 != 0 {
+            b.gain = match reader.read(2)? {
+                0 => Gain::Db(0),
+                1 => Gain::MinusInfinity,
+                2 => {
+                    let bits = reader.read(6)? as i8;
+                    Gain::Db(if bits <= 14 { 15 - bits } else { 14 - bits })
+                }
+                _ => prev_object_gain,
+            };
+        }
+        if flags & 1 != 0 {'''),
+    ('round 6: M2 obj_render_info position and screen swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''        if flags & 8 != 0 {
+            r.differential = if block == 0 {
+                false
+            } else {
+                reader.read_bool()?
+            };
+            if r.differential {
+                let dx = reader.read_signed(3)? as i8;
+                let dy = reader.read_signed(3)? as i8;
+                let dz = reader.read_signed(3)? as i8;
+                r.position_code = [
+                    (prev.position_code[0] + dx).clamp(0, 62),
+                    (prev.position_code[1] + dy).clamp(0, 62),
+                    (prev.position_code[2] + dz).clamp(-15, 15),
+                ];
+            } else {
+                let x = (reader.read(6)? as i8).min(62);
+                let y = (reader.read(6)? as i8).min(62);
+                let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
+                let z = reader.read(4)? as i8;
+                r.position_code = [x, y, sign * z];
+            }
+            r.distance = if reader.read_bool()? {
+                if reader.read_bool()? {
+                    Distance::Infinity
+                } else {
+                    Distance::Factor(DISTANCE_FACTOR[reader.read(4)? as usize])
+                }
+            } else {
+                Distance::Unspecified
+            };
+        }
+        if flags & 4 != 0 {
+            r.zone_constraints = reader.read(3)? as u8;
+            r.enable_elevation = reader.read_bool()?;
+        }
+        if flags & 2 != 0 {
+            let size_idx = reader.read(2)?;
+            r.size_reserved = size_idx == 3;
+            r.size = match size_idx {
+                0 => [0.0; 3],
+                1 => {
+                    let s = reader.read(5)? as f32 / 31.0;
+                    [s, s, s]
+                }
+                2 => [
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                ],
+                // Table 17 reserves 3 and the syntax reads nothing for it:
+                // the rest of the payload is where it should be, and only the
+                // size is unknown. It reads as table 29's default and is flagged.
+                _ => [0.0; 3],
+            };
+        }
+        if flags & 1 != 0 {''',
+     '''        if flags & 1 != 0 {
+            r.differential = if block == 0 {
+                false
+            } else {
+                reader.read_bool()?
+            };
+            if r.differential {
+                let dx = reader.read_signed(3)? as i8;
+                let dy = reader.read_signed(3)? as i8;
+                let dz = reader.read_signed(3)? as i8;
+                r.position_code = [
+                    (prev.position_code[0] + dx).clamp(0, 62),
+                    (prev.position_code[1] + dy).clamp(0, 62),
+                    (prev.position_code[2] + dz).clamp(-15, 15),
+                ];
+            } else {
+                let x = (reader.read(6)? as i8).min(62);
+                let y = (reader.read(6)? as i8).min(62);
+                let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
+                let z = reader.read(4)? as i8;
+                r.position_code = [x, y, sign * z];
+            }
+            r.distance = if reader.read_bool()? {
+                if reader.read_bool()? {
+                    Distance::Infinity
+                } else {
+                    Distance::Factor(DISTANCE_FACTOR[reader.read(4)? as usize])
+                }
+            } else {
+                Distance::Unspecified
+            };
+        }
+        if flags & 4 != 0 {
+            r.zone_constraints = reader.read(3)? as u8;
+            r.enable_elevation = reader.read_bool()?;
+        }
+        if flags & 2 != 0 {
+            let size_idx = reader.read(2)?;
+            r.size_reserved = size_idx == 3;
+            r.size = match size_idx {
+                0 => [0.0; 3],
+                1 => {
+                    let s = reader.read(5)? as f32 / 31.0;
+                    [s, s, s]
+                }
+                2 => [
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                ],
+                // Table 17 reserves 3 and the syntax reads nothing for it:
+                // the rest of the payload is where it should be, and only the
+                // size is unknown. It reads as table 29's default and is flagged.
+                _ => [0.0; 3],
+            };
+        }
+        if flags & 8 != 0 {'''),
+    ('round 6: M3 content_description highest index first',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''        if p.content_description & 1 != 0 {
+            p.bed_chan_distribute = reader.read_bool()?;
+            let instances = if reader.read_bool()? {
+                usize::from(reader.read(3)? as u8) + 2
+            } else {
+                1
+            };
+            for _ in 0..instances {
+                let lfe_only = reader.read_bool()?;
+                let bed = if lfe_only {
+                    Bed {
+                        lfe_only,
+                        standard: true,
+                        channels: vec![BedChannel::LFE],
+                    }
+                } else if reader.read_bool()? {
+                    Bed {
+                        lfe_only,
+                        standard: true,
+                        channels: BedChannel::from_standard(reader.read(10)? as u16),
+                    }
+                } else {
+                    Bed {
+                        lfe_only,
+                        standard: false,
+                        channels: BedChannel::from_non_standard(reader.read(17)?),
+                    }
+                };
+                p.beds.push(bed);
+            }
+        }
+        if p.content_description & 2 != 0 {
+            let idx = reader.read(3)? as u8;
+            if ISF_OBJECTS[usize::from(idx)].is_none() {
+                return malformed(format!("reserved intermediate_spatial_format_idx {idx}"));
+            }
+            p.isf_index = Some(idx);
+        }
+        if p.content_description & 4 != 0 {
+            let mut n = reader.read(5)?;
+            if n == 0x1F {
+                n += reader.read(7)?;
+            }
+            p.dynamic_objects = n as usize + 1;
+        }
+        if p.content_description & 8 != 0 {''',
+     '''        if p.content_description & 8 != 0 {
+            p.bed_chan_distribute = reader.read_bool()?;
+            let instances = if reader.read_bool()? {
+                usize::from(reader.read(3)? as u8) + 2
+            } else {
+                1
+            };
+            for _ in 0..instances {
+                let lfe_only = reader.read_bool()?;
+                let bed = if lfe_only {
+                    Bed {
+                        lfe_only,
+                        standard: true,
+                        channels: vec![BedChannel::LFE],
+                    }
+                } else if reader.read_bool()? {
+                    Bed {
+                        lfe_only,
+                        standard: true,
+                        channels: BedChannel::from_standard(reader.read(10)? as u16),
+                    }
+                } else {
+                    Bed {
+                        lfe_only,
+                        standard: false,
+                        channels: BedChannel::from_non_standard(reader.read(17)?),
+                    }
+                };
+                p.beds.push(bed);
+            }
+        }
+        if p.content_description & 2 != 0 {
+            let idx = reader.read(3)? as u8;
+            if ISF_OBJECTS[usize::from(idx)].is_none() {
+                return malformed(format!("reserved intermediate_spatial_format_idx {idx}"));
+            }
+            p.isf_index = Some(idx);
+        }
+        if p.content_description & 4 != 0 {
+            let mut n = reader.read(5)?;
+            if n == 0x1F {
+                n += reader.read(7)?;
+            }
+            p.dynamic_objects = n as usize + 1;
+        }
+        if p.content_description & 1 != 0 {'''),
+    ('round 6: M4 bed_channel_assignment reversed',
+     'crates/oadec-emdf/src/oamd.rs',
+     '            if (bits >> bit) & 1 == 1 {',
+     '            if (bits >> (9 - bit)) & 1 == 1 {'),
+    ('round 6: M5 nonstd_bed_channel_assignment reversed',
+     'crates/oadec-emdf/src/oamd.rs',
+     '            .filter(|(bit, _)| (bits >> bit) & 1 == 1)',
+     '            .filter(|(bit, _)| (bits >> (16 - bit)) & 1 == 1)'),
+    ('round 6: M6 trim_balance_presence centre at the other end',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''                        let presence = reader.read(5)?;
+                        if presence & 1 != 0 {''',
+     '''                        let presence = reader.read(5)?;
+                        if presence & 16 != 0 {'''),
+    ('round 6: M7 ext_prec_pos_presence x at the other end',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''                        let presence = reader.read(3)?;
+                        if presence & 1 != 0 {''',
+     '''                        let presence = reader.read(3)?;
+                        if presence & 4 != 0 {'''),
+    ('round 6: M8 table 19 boundary moved',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                    Gain::Db(if bits <= 14 { 15 - bits } else { 14 - bits })',
+     '                    Gain::Db(if bits <= 13 { 15 - bits } else { 14 - bits })'),
+    ('round 6: M9 object_gain_idx 3 always 0 dB',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                _ => prev_object_gain,',
+     '                _ => Gain::Db(0),'),
+    ('round 6: M10 divergence table and code arms swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''                            0 => DIVERGENCE_TABLE[reader.read(2)? as usize],
+                            1 => previous,
+                            2 => DIVERGENCE_CODE[reader.read(6)? as usize],''',
+     '''                            0 => DIVERGENCE_CODE[reader.read(6)? as usize],
+                            1 => previous,
+                            2 => DIVERGENCE_TABLE[reader.read(2)? as usize],'''),
+    ('round 6: M11 divergence mode 3 reads no code',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                                let code = reader.read(6)? as u8;',
+     '                                let code = 0u8;'),
+    ('round 6: M12 another version refused',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''                program.objects()
+            ));''',
+     '''                program.objects()
+            ));
+        }
+        if version != 0 {
+            return malformed("version");'''),
+    ('round 6: M13 object_size_idx 1 read as three axes',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''                1 => {
+                    let s = reader.read(5)? as f32 / 31.0;
+                    [s, s, s]
+                }''',
+     '''                1 => [
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                ],'''),
+    ('round 6: M14 table 23 two rows swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     'pub const SAMPLE_OFFSET: [u16; 4] = [8, 16, 18, 24];',
+     'pub const SAMPLE_OFFSET: [u16; 4] = [8, 16, 24, 18];'),
+    ('round 6: M15 ramp idx and bits arms swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                    if reader.read_bool()? {',
+     '                    if !reader.read_bool()? {'),
+    ('round 6: M16 element ids of trim and extended swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''pub const ELEMENT_TRIM: u8 = 2;
+/// Element id of the extended object element (divergence, extended precision).
+pub const ELEMENT_EXTENDED_OBJECT: u8 = 5;''',
+     '''pub const ELEMENT_TRIM: u8 = 5;
+/// Element id of the extended object element (divergence, extended precision).
+pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
+    ('round 6: M17 the LFE of a dynamic-only programme is no bed',
+     'crates/oadec-emdf/src/oamd.rs',
+     '            if lfe {',
+     '            if lfe && false {'),
+    ('round 6: M18 variable_bits adds nothing for a second group',
+     'crates/oadec-bits/src/reader.rs',
+     '            value = value.wrapping_add(1).wrapping_shl(n);',
+     '            value = value.wrapping_shl(n);'),
+    ('round 6: M19 differential x read unsigned',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                let dx = reader.read_signed(3)? as i8;',
+     '                let dx = reader.read(3)? as i8;'),
+    ('round 6: M20 screen_factor without the +1',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                    screen_factor: (reader.read(3)? as f32 + 1.0) / 8.0,',
+     '                    screen_factor: (reader.read(3)? as f32) / 8.0,'),
+    ('round 6: M21 table 11b last count off by one',
+     'crates/oadec-emdf/src/oamd.rs',
+     '    Some(30),',
+     '    Some(29),'),
+    ('round 6: M22 reserved sample_offset_code accepted',
+     'crates/oadec-emdf/src/oamd.rs',
+     '            _ => return malformed("reserved sample_offset_code"),',
+     '            _ => 0,'),
+    ('round 6: P3-1 alternate extended data only after a third object element',
+     'crates/oadec-spatial/src/program.rs',
+     '                Element::Unknown(_) if e.id == ELEMENT_EXTENDED_OBJECT && object_elements >= 2 => {',
+     '                Element::Unknown(_) if e.id == ELEMENT_EXTENDED_OBJECT && object_elements >= 3 => {'),
+    ('round 6: P3-2 reserved divergence counted every payload',
+     'crates/oadec-spatial/src/program.rs',
+     '        if !divergence.is_empty() && divergence != self.last_reserved_divergence {',
+     '        if !divergence.is_empty() {'),
+    ('round 6: P3-3 reserved size counted every payload',
+     'crates/oadec-spatial/src/program.rs',
+     '        if !size.is_empty() && size != self.last_reserved_size {',
+     '        if !size.is_empty() {'),
+    ('round 6: P3-4 a repeated bed channel is never found',
+     'crates/oadec-spatial/src/program.rs',
+     '            .find(|(i, ch)| channels[..*i].contains(ch))',
+     '            .find(|(i, ch)| channels[..*i].contains(ch) && false)'),
+    ('round 6: P3-5a the DAMF writer takes a repeated bed channel',
+     'crates/oadec-spatial/src/damf.rs',
+     '        if let Some(ch) = program.repeated_bed_channel() {',
+     '        if let Some(ch) = program.repeated_bed_channel().filter(|_| false) {'),
+    ('round 6: P3-5b the ADM writer takes a repeated bed channel',
+     'crates/oadec-spatial/src/adm.rs',
+     '        if let Some(ch) = program.repeated_bed_channel() {',
+     '        if let Some(ch) = program.repeated_bed_channel().filter(|_| false) {'),
+    ('round 6: P1-a object_size_idx 3 not marked',
+     'crates/oadec-emdf/src/oamd.rs',
+     '            r.size_reserved = size_idx == 3;',
+     '            r.size_reserved = false;'),
+    ('round 6: P1-b an extended element after a second object element is read',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                    .filter(|_| !another_object_element)',
+     '                    .filter(|_| true)'),
+    ('round 6: P1-c reserved divergence not marked',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                                e.reserved_divergence.push(ReservedDivergence {',
+     '                                let _ = (ReservedDivergence {'),
+    ('round 6: P1-d TrueHD: another version raises no rule',
+     'crates/oadec-engine/src/scan.rs',
+     '    if !oamd.version_is_known() {',
+     '    if false {'),
+    ('round 6: P1-e AC-3: a reserved value raises no rule',
+     'crates/oadec-engine/src/eac3.rs',
+     '                                    if !reserved.is_empty() {',
+     '                                    if false {'),
 ]
 
 
