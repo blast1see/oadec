@@ -1393,3 +1393,47 @@ with sixteen (dialogue normalisation 26), so the element's absence is not the
 cause (`08-dolby-no-trim.json`). A stream edited in place shows the same symptom
 (`remediation/payload-rewrite-rejected.json`), which is a resemblance and not a
 measurement of these two.
+
+## The tools installed since 2026-11-21 (round 6, stop 1)
+
+Read on 2026-11-22 with identity calls only (`--help`, `--version`,
+`--morehelp`, `gst-inspect-1.0`); no encode and no decode. The versions, the
+SHA-256 of every tool and the answers below are in
+`docs/audit/evidence/round-6-2026-11/m0-tool-identity.json`, written by
+`tools/measure/` from a lock of every `.exe` and `.dll` of each tool. The help
+dumps at the top of this page are still the old tools'; they are not recaptured
+until the scripts that use them move to the new paths.
+
+| Tool | Version | Against the evidence before 2026-11-21 |
+|---|---|---|
+| Dolby Media Encoder 4.0.0, `resources/dee-dir` | every tool: Dolby Encoding Engine 6.5.4-dme+b56bc97e | was DEE 5.7.2.aec4fa9c-master |
+| Dolby Reference Player | 4.3.0.19359; GStreamer 1.22.10; Dolby plugins say 0.0.1 | was 3.2.0.8040 (plugins said 0.0.1 then too) |
+| `atmos_info` (Media Encoder) | AtmosInfo 2.0.0, library 3.2.0 | `--validate` still defaults to 1 |
+| standalone DEE | 5.2.1, Jun 10 2022 | unchanged; option sets equal the dumps above |
+
+What changed for the recipes on this page:
+
+- **The object mode is still 21, and now documented.** `dlbac3dec` and
+  `dlbtruehddec` list `(21): raw` in their `out-ch-config` enumeration (3.2.0
+  accepted 21 without listing it). 0, 7 and 11 still mean 2.0, 5.1 and 7.1.
+  `dlbtruehddec` still has `presentation` 0/2/6/8/16. Whether 21 still writes the
+  objects as before is measured at stop 2, not read from the help.
+- `dlbac3dec` keeps `drc-suppress`, `drc-mode` (custom-0 is 0), `drc-cut`,
+  `drc-boost` and `drop-delay`. `dlbtruehddec` has no `drc-suppress` and no
+  `drop-delay` (the TrueHD recipe never set them); its `drc-mode` defaults to
+  `disabled`.
+- `dlboar` renders 2.0 to 9.1.6 (`out-ch-config` 0 to 20) and has `drop-delay`
+  and `limiter-enable`; `drp.exe` gained `--disable-oar`, `--oar-drop-delay` and
+  `--oar-limiter-enable`. No `drp.exe` option was removed.
+- **The three encoders lost `-l`**, the option that named the authorisation
+  file; every encode command recorded in this repository passes it. Whether the
+  encoders run from the command line at all is the first step of stop 2.
+- `dee_dthd_encoder` keeps `--presentation atmos:legacy_authoring` (default 1)
+  and `number_of_elements` 12|14|16 (default 12).
+- `dee_ddpjoc_encoder`: `--input-format atmos_mezz|cbi_wav`,
+  `--data-rate auto|384|448|576|640|768|1024`; `--encoder` lists no `bluray` or
+  `bluray_secondary`. DEE 5.7.2 did not list `bluray` either and took it, so
+  whether 4.0 takes it is measured, not read. New: `--cut-point`,
+  `--input-manifest`, `--plugin-dir`, `--template`.
+- `dee_ddp_encoder`: `surround_90deg_phase_shift` (default 1, off for Atmos
+  inputs), `surround_3dB_attenuation` default 0.
