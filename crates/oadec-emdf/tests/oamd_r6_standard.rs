@@ -1,5 +1,5 @@
-//! Round 6, stop 1: the five places where the OAMD parser and ETSI TS 103 420
-//! V1.2.1 part ways (H1 to H5), each pinned by a payload written here by hand.
+//! Round 6: the five places where the OAMD parser and ETSI TS 103 420 V1.2.1
+//! parted ways (H1 to H5), each pinned by a payload written here by hand.
 //!
 //! Every payload is built field by field from the syntax of clause 5.5, and
 //! every expected value is read off the tables of clause 5.6 (table numbers in
@@ -15,14 +15,13 @@
 //! applies that same rule to `obj_render_info[]`, `ext_prec_pos_presence[]`
 //! and `trim_balance_presence[]`.
 //!
-//! Tests marked `#[ignore = "r6 durak 2: ..."]` are red on purpose: they state
-//! what the standard (H1, H2) or a candidate behaviour awaiting a decision
-//! (H3, H4, H5; `secenekler` of the round) expects, and fail against the
-//! parser as it is. `cargo test -- --ignored` shows them failing. A test named
-//! `..._option_a_today_...` pins the present behaviour and stays green; it goes
-//! when another option is chosen.
+//! H1 and H2 follow the standard. Where the standard is silent or reserves a
+//! code (H3, H4, H5) each test is named after the option chosen for it: H3 C,
+//! H4 D, H5 B (size 3 and an extended element first). The two tests still
+//! marked `#[ignore]` wait on what this parser cannot add alone: the reserved
+//! divergence marker (H2) and the version rule of `verify` (H4).
 
-use oadec_emdf::oamd::{Element, Gain, Oamd, OamdError, Status};
+use oadec_emdf::oamd::{Element, Gain, Oamd, Status};
 
 // ---------------------------------------------------------------------------
 // The writer
@@ -319,7 +318,6 @@ fn h1_payload(
 /// 18, 19). The priority is not sent and keeps block 0's 1.0 (table 28,
 /// status 3: the rest equals the previous update).
 #[test]
-#[ignore = "r6 durak 2: H1, obj_basic_info[1] is object_gain_idx (table 30): gain-only mixed update gives 12 dB, priority reused"]
 fn h1_a_mixed_update_of_the_gain_alone_reads_the_gain() {
     let bytes = h1_payload(
         "H1, mixed update, gain only",
@@ -353,7 +351,6 @@ fn h1_a_mixed_update_of_the_gain_alone_reads_the_gain() {
 /// 8 / 32 = 0.25 (clause 5.6.1.3.2). The gain is not sent and keeps block 0's
 /// -6 dB.
 #[test]
-#[ignore = "r6 durak 2: H1, obj_basic_info[0] is b_default_object_priority (table 30): priority-only mixed update gives 0.25, gain reused"]
 fn h1_a_mixed_update_of_the_priority_alone_reads_the_priority() {
     let bytes = h1_payload(
         "H1, mixed update, priority only",
@@ -432,10 +429,10 @@ fn h2_mode_3_still_takes_the_six_bits_of_its_code() {
 /// take table 42's. What it reads as instead is the decision of the round's
 /// plan (section 5, P1, stop 2: "6 bits are read, the value is not applied,
 /// it is marked"): 0, the value clause 5.5.14 gives a block whose divergence
-/// is not coded. The marking is the API contract of stop 1 and has no field
-/// to test yet.
+/// is not coded. Held: the marker the contract puts on
+/// `ExtendedObjectElement` breaks the struct expressions of other crates.
 #[test]
-#[ignore = "r6 durak 2: H2, object_div_mode 3 is reserved (table 40): divergence must not be table 42's 0.500755; expected 0"]
+#[ignore = "r6 durak 2, held: H2 object_div_mode 3 must read as 0, not table 42's 0.500755; needs the reserved_divergence field, which breaks struct literals outside oadec-emdf"]
 fn h2_mode_3_does_not_take_the_meaning_of_table_42() {
     let oamd = parse(&h2_payload("H2, object_div_mode 3, value", 3));
     let value = divergence_of_object_0(&oamd);
@@ -482,44 +479,10 @@ fn steps(oamd: &Oamd, object: usize) -> [i8; 3] {
         .expect("an extended precision block")[object][0]
 }
 
-/// Option A, today: the extended element is read against the last object
-/// element before it (B) while `object_element()` hands out the first (A), so
-/// the steps land on object 0, which A says is not active, and active object
-/// 1 has none.
-#[test]
-fn h3_option_a_today_the_extended_element_follows_the_last_object_element() {
-    let oamd = parse(&h3_payload());
-    assert_tight(&oamd);
-    let first = oamd.object_element().expect("an object element");
-    assert!(first.objects[0][0].not_active, "object_element() is A");
-    assert_eq!(steps(&oamd, 0), [2, 2, 2]);
-    assert_eq!(steps(&oamd, 1), [0, 0, 0]);
-}
-
-/// Option B: the extended element is read against the object element
-/// `object_element()` returns, the first; the steps belong to object 1.
-#[test]
-#[ignore = "r6 durak 2: H3 option B, the extended element is read against the first object element: steps on object 1"]
-fn h3_option_b_the_extended_element_follows_the_first_object_element() {
-    let oamd = parse(&h3_payload());
-    assert_tight(&oamd);
-    assert_eq!(
-        steps(&oamd, 1),
-        [2, 2, 2],
-        "active object of the first element"
-    );
-    assert_eq!(
-        steps(&oamd, 0),
-        [0, 0, 0],
-        "not active in the first element"
-    );
-}
-
 /// Option C: an extended element read after an object element other than the
 /// first one belongs to an alternate set; it is kept as bytes (as an element
 /// of unknown id is) and is not handed out.
 #[test]
-#[ignore = "r6 durak 2: H3 option C, an extended element after a second object element is kept unread"]
 fn h3_option_c_an_extended_element_after_another_object_element_is_kept_unread() {
     let oamd = parse(&h3_payload());
     assert!(matches!(oamd.elements[2].element, Element::Unknown(_)));
@@ -527,15 +490,37 @@ fn h3_option_c_an_extended_element_after_another_object_element_is_kept_unread()
     assert!(oamd.object_element().expect("an object element").objects[0][0].not_active);
 }
 
-/// Option D: a payload with two object elements and no alternate ids is
-/// refused.
+/// The order that was consistent before stays so: an extended element right
+/// after the first object element is read against it, and the one after the
+/// second object element is kept unread. Objects A and B as above; the
+/// extended elements are the same bits.
 #[test]
-#[ignore = "r6 durak 2: H3 option D, a second object element without alternate ids is refused"]
-fn h3_option_d_a_second_object_element_is_refused() {
+fn h3_option_c_the_extended_element_of_the_first_object_element_is_read() {
+    let mut a = W::default();
+    timing(&mut a, 1);
+    inactive_block_0(&mut a); // object 0
+    plain_block_0(&mut a, 10); // object 1
+    let mut b = W::default();
+    timing(&mut b, 1);
+    plain_block_0(&mut b, 50); // object 0
+    inactive_block_0(&mut b); // object 1
+    let ext = ext_precision_element_for_one_active_object();
+
+    let mut w = W::default();
+    header(&mut w, 0, 2, 4);
+    element(&mut w, OBJECT_ELEMENT, &a);
+    element(&mut w, EXTENDED_OBJECT_ELEMENT, &ext);
+    element(&mut w, OBJECT_ELEMENT, &b);
+    element(&mut w, EXTENDED_OBJECT_ELEMENT, &ext);
+    let oamd = parse(&w.finish("H3, [object A, extended, object B, extended]"));
+    assert_tight(&oamd);
     assert!(matches!(
-        Oamd::parse(&h3_payload()),
-        Err(OamdError::Malformed(_))
+        oamd.elements[1].element,
+        Element::ExtendedObject(_)
     ));
+    assert!(matches!(oamd.elements[3].element, Element::Unknown(_)));
+    assert_eq!(steps(&oamd, 1), [2, 2, 2], "the active object of A");
+    assert_eq!(steps(&oamd, 0), [0, 0, 0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -552,45 +537,27 @@ fn h4_payload() -> Vec<u8> {
     w.finish("H4, oa_md_version_bits 1")
 }
 
-/// Option A, today: the version is kept and the payload read as version 0.
+/// Option D: the payload is read with the version-0 syntax, and says it is of
+/// another version.
 #[test]
-fn h4_option_a_today_another_version_is_read_with_the_version_0_syntax() {
+fn h4_option_d_another_version_is_read_and_says_so() {
     let oamd = parse(&h4_payload());
     assert_eq!(oamd.version, 1);
+    assert!(!oamd.version_is_known());
     assert!(oamd.object_element().is_some());
     assert_tight(&oamd);
+    let mut v0 = W::default();
+    header(&mut v0, 0, 1, 1);
+    element(&mut v0, OBJECT_ELEMENT, &one_object_element());
+    assert!(parse(&v0.finish("H4 control, oa_md_version_bits 0")).version_is_known());
 }
 
-/// Option B: a payload of a syntax version this parser does not know is
-/// refused.
+/// Option D, the other half: `verify` names the version in a rule of its own
+/// in both catalogs. The rules document is generated from the catalogs, so the
+/// rule is there when it exists. Held: a rule is raised by the engine's walks
+/// (`oadec-engine/src/scan.rs`, `eac3.rs`), outside this package's files.
 #[test]
-#[ignore = "r6 durak 2: H4 option B, a version other than 0 is refused as malformed"]
-fn h4_option_b_another_version_is_refused() {
-    assert!(matches!(
-        Oamd::parse(&h4_payload()),
-        Err(OamdError::Malformed(_))
-    ));
-}
-
-/// Option C: the fields before the version-dependent syntax are read and
-/// nothing after them is interpreted: the payload parses, carries its version
-/// and object count, and has no elements.
-#[test]
-#[ignore = "r6 durak 2: H4 option C, another version keeps its header and interprets no element"]
-fn h4_option_c_another_version_keeps_its_header_and_no_elements() {
-    let oamd = parse(&h4_payload());
-    assert_eq!(oamd.version, 1);
-    assert_eq!(oamd.object_count, 1);
-    assert!(oamd.elements.is_empty());
-    assert!(oamd.object_element().is_none());
-}
-
-/// Option D: the payload is read as today, and `verify` names the version in a
-/// rule of its own in both catalogs (names proposed in the options file). The
-/// rules document is generated from the catalogs, so the rule is there when
-/// it exists.
-#[test]
-#[ignore = "r6 durak 2: H4 option D, rules evo.oamd_version and oamd.version in docs/conformance-rules.md"]
+#[ignore = "r6 durak 2, held: H4 option D, rules evo.oamd_version and oamd.version in docs/conformance-rules.md; raising them needs oadec-engine scan.rs and eac3.rs"]
 fn h4_option_d_verify_has_a_rule_for_the_version() {
     let oamd = parse(&h4_payload());
     assert_eq!(oamd.version, 1);
@@ -610,8 +577,10 @@ fn h4_option_d_verify_has_a_rule_for_the_version() {
 /// `object_size_idx` 1 and `object_size_bits` 31 (table 17 and clause
 /// 5.6.1.2.2: 31 / 31 = 1 on all three axes); block 1 reuses the basic info
 /// (table 28, status 2) and is a mixed render update (table 29, status 3)
-/// whose `obj_render_info[]` names the size alone (table 31: element 2; sent
-/// element 0 first, `0b0010`), `object_size_idx` 3 -- "Reserved" in table 17,
+/// whose `obj_render_info[]` names the size alone (clause 5.5.11 asks element
+/// 2 for the size; table 31 lists it at index 1 and the position at 3, against
+/// its own syntax; sent element 0 first, `0b0010`), `object_size_idx` 3 --
+/// "Reserved" in table 17,
 /// for which clause 5.5.11 reads no further bits -- and `b_object_snap` 1.
 /// Object 1 is an ordinary object at x = 10 that reuses both in block 1.
 fn h5_size_payload() -> Vec<u8> {
@@ -663,36 +632,22 @@ fn h5_size_continues(oamd: &Oamd) {
     );
 }
 
-/// Option A, today: the reserved index refuses the whole payload, object 1
-/// with it.
-#[test]
-fn h5_option_a_today_a_reserved_size_refuses_the_payload() {
-    match Oamd::parse(&h5_size_payload()) {
-        Err(OamdError::Malformed(m)) => assert!(m.contains("object_size_idx"), "{m}"),
-        other => panic!("not refused: {other:?}"),
-    }
-}
-
 /// Option B: reading goes on; the reserved size reads as table 29's default,
 /// 0 on every axis.
 #[test]
-#[ignore = "r6 durak 2: H5 option B, object_size_idx 3 is read on as size 0 (table 29 default)"]
 fn h5_option_b_a_reserved_size_reads_as_the_default() {
     let oamd = parse(&h5_size_payload());
     h5_size_continues(&oamd);
     let objects = &oamd.object_element().expect("an object element").objects;
     assert_eq!(objects[0][1].render.size, [0.0, 0.0, 0.0]);
-}
-
-/// Option C: reading goes on; the reserved size is treated as not sent and the
-/// previous update's size is kept.
-#[test]
-#[ignore = "r6 durak 2: H5 option C, object_size_idx 3 is read on and the previous size kept"]
-fn h5_option_c_a_reserved_size_keeps_the_previous_size() {
-    let oamd = parse(&h5_size_payload());
-    h5_size_continues(&oamd);
-    let objects = &oamd.object_element().expect("an object element").objects;
-    assert_eq!(objects[0][1].render.size, [1.0, 1.0, 1.0]);
+    assert!(objects[0][1].render.size_reserved, "flagged");
+    assert!(!objects[0][0].render.size_reserved, "a coded size is not");
+    assert!(!objects[1][1].render.size_reserved);
+    assert_eq!(
+        oamd.gain_and_size_counts().sized,
+        1,
+        "block 0 of object 0 only"
+    );
 }
 
 /// One dynamic object, one block, the extended object element first and the
@@ -709,32 +664,12 @@ fn h5_order_payload() -> Vec<u8> {
     w.finish("H5, [extended, object]")
 }
 
-/// Option A, today: the payload is refused.
-#[test]
-fn h5_option_a_today_an_extended_element_first_refuses_the_payload() {
-    match Oamd::parse(&h5_order_payload()) {
-        Err(OamdError::Malformed(m)) => assert!(m.contains("before the object element"), "{m}"),
-        other => panic!("not refused: {other:?}"),
-    }
-}
-
 /// Option B: an extended element with no object element before it is kept as
 /// bytes (as an element of unknown id is), and the object element is read.
 #[test]
-#[ignore = "r6 durak 2: H5 option B, an extended element before the object element is kept unread, the rest parses"]
 fn h5_option_b_an_extended_element_first_is_kept_unread() {
     let oamd = parse(&h5_order_payload());
     assert!(matches!(oamd.elements[0].element, Element::Unknown(_)));
     assert!(oamd.object_element().is_some());
     assert!(oamd.extended_object_element().is_none());
-}
-
-/// Option C: an extended element is read against the object element whatever
-/// their order (sizes allow a second pass).
-#[test]
-#[ignore = "r6 durak 2: H5 option C, an extended element before the object element is read against it"]
-fn h5_option_c_an_extended_element_first_is_read_against_the_object_element() {
-    let oamd = parse(&h5_order_payload());
-    assert_tight(&oamd);
-    assert_eq!(steps(&oamd, 0), [2, 2, 2]);
 }
