@@ -31,18 +31,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from oadec_bin import find as oadec_binary  # noqa: E402
 
-DEE = Path(os.environ.get("DME_DEE", r"C:\Program Files\Dolby Media Encoder\resources\dee"))
-LICENCE = Path(os.environ.get("APPDATA", "")) / "Dolby Media Encoder" / "license.lic"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "measure"))
+import toolid  # noqa: E402
+
+# Dolby Media Encoder 4.0 (DEE 6.5.4); its encoders take no authorisation-file option.
+DEE = toolid.dme_dee()
 
 
 def require_dee(*tools: str) -> None:
     """Stops with exit code 3 when the encoder this run needs is not there: a
     run that cannot reach Dolby's tools says it could not run, instead of
     writing rows that read as results. `DME_DEE` names the folder of the
-    tools, the licence is read from where Dolby Media Encoder keeps it."""
+    tools."""
     missing = [t for t in tools if not (DEE / t).is_file()]
-    if not LICENCE.is_file():
-        missing.append(f"the licence ({LICENCE})")
     if missing:
         print(f"cannot run: {', '.join(missing)} not found under {DEE}; "
               "set DME_DEE to the folder that holds the Dolby Media Encoder tools", file=sys.stderr)
@@ -74,10 +75,10 @@ def probe(base: Path, stem: str, out: Path, v: dict, encoder: str, oadec: str) -
     info_rc, info = run([str(DEE / "atmos_info.exe"), "-i", str(d / f"{stem}.atmos")])
     y = d / ("y.ec3" if encoder == "joc" else "y.mlp")
     if encoder == "joc":
-        cmd = [str(DEE / "dee_ddpjoc_encoder.exe"), "-l", str(LICENCE), "--input-format", "atmos_mezz",
+        cmd = [str(DEE / "dee_ddpjoc_encoder.exe"), "--input-format", "atmos_mezz",
                "-i", str(d / f"{stem}.atmos"), "-o", str(y)]
     else:
-        cmd = [str(DEE / "dee_dthd_encoder.exe"), "-l", str(LICENCE), "--presentation", "atmos",
+        cmd = [str(DEE / "dee_dthd_encoder.exe"), "--presentation", "atmos",
                "--input", str(d / f"{stem}.atmos"), "-o", str(y)]
     if v.get("start", "0") is not None:
         cmd += ["--start", v.get("start", "0")]
@@ -126,6 +127,9 @@ def main() -> int:
         rows.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
     (args.out / "probe.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False), encoding="utf-8")
+    # which builds answered: version line and SHA-256 of every Dolby tool used
+    (args.out / "tools.json").write_text(json.dumps(toolid.dee_identity(
+        "atmos_info.exe", "dee_ddpjoc_encoder.exe", "dee_dthd_encoder.exe"), indent=1), encoding="utf-8")
     return 0
 
 

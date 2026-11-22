@@ -1393,3 +1393,85 @@ with sixteen (dialogue normalisation 26), so the element's absence is not the
 cause (`08-dolby-no-trim.json`). A stream edited in place shows the same symptom
 (`remediation/payload-rewrite-rejected.json`), which is a resemblance and not a
 measurement of these two.
+
+## The tools installed since 2026-11-21 (round 6, stop 1)
+
+Read on 2026-11-22 with identity calls only (`--help`, `--version`,
+`--morehelp`, `gst-inspect-1.0`); no encode and no decode. The versions, the
+SHA-256 of every tool and the answers below are in
+`docs/audit/evidence/round-6-2026-11/m0-tool-identity.json`, written by
+`tools/measure/` from a lock of every `.exe` and `.dll` of each tool. The help
+dumps at the top of this page are still the old tools'; they are not recaptured
+until the scripts that use them move to the new paths.
+
+| Tool | Version | Against the evidence before 2026-11-21 |
+|---|---|---|
+| Dolby Media Encoder 4.0.0, `resources/dee-dir` | every tool: Dolby Encoding Engine 6.5.4-dme+b56bc97e | was DEE 5.7.2.aec4fa9c-master |
+| Dolby Reference Player | 4.3.0.19359; GStreamer 1.22.10; Dolby plugins say 0.0.1 | was 3.2.0.8040 (plugins said 0.0.1 then too) |
+| `atmos_info` (Media Encoder) | AtmosInfo 2.0.0, library 3.2.0 | `--validate` still defaults to 1 |
+| standalone DEE | 5.2.1, Jun 10 2022 | unchanged; option sets equal the dumps above |
+
+What changed for the recipes on this page:
+
+- **The object mode is still 21, and now documented.** `dlbac3dec` and
+  `dlbtruehddec` list `(21): raw` in their `out-ch-config` enumeration (3.2.0
+  accepted 21 without listing it). 0, 7 and 11 still mean 2.0, 5.1 and 7.1.
+  `dlbtruehddec` still has `presentation` 0/2/6/8/16. Whether 21 still writes the
+  objects as before is measured at stop 2, not read from the help.
+- `dlbac3dec` keeps `drc-suppress`, `drc-mode` (custom-0 is 0), `drc-cut`,
+  `drc-boost` and `drop-delay`. `dlbtruehddec` has no `drc-suppress` and no
+  `drop-delay` (the TrueHD recipe never set them); its `drc-mode` defaults to
+  `disabled`.
+- `dlboar` renders 2.0 to 9.1.6 (`out-ch-config` 0 to 20) and has `drop-delay`
+  and `limiter-enable`; `drp.exe` gained `--disable-oar`, `--oar-drop-delay` and
+  `--oar-limiter-enable`. No `drp.exe` option was removed.
+- **The three encoders lost `-l`**, the option that named the authorisation
+  file; every encode command recorded in this repository passes it. Whether the
+  encoders run from the command line at all is the first step of stop 2.
+- `dee_dthd_encoder` keeps `--presentation atmos:legacy_authoring` (default 1)
+  and `number_of_elements` 12|14|16 (default 12).
+- `dee_ddpjoc_encoder`: `--input-format atmos_mezz|cbi_wav`,
+  `--data-rate auto|384|448|576|640|768|1024`; `--encoder` lists no `bluray` or
+  `bluray_secondary`. DEE 5.7.2 did not list `bluray` either and took it, so
+  whether 4.0 takes it is measured, not read. New: `--cut-point`,
+  `--input-manifest`, `--plugin-dir`, `--template`.
+- `dee_ddp_encoder`: `surround_90deg_phase_shift` (default 1, off for Atmos
+  inputs), `surround_3dB_attenuation` default 0.
+
+## What the installed tools did at round 6, stop 2
+
+Measured on 2026-11-22 with every call through `tools/measure/measure.py run`;
+the figures, thresholds and verdicts are in
+`docs/audit/evidence/round-6-2026-11/m1-measurements.json` to `m4-…`.
+
+- **The Media Encoder 4.0 encoders run from the command line** without `-l`.
+  `dee_ddp_encoder` needs `--encoder dd|ddp`.
+- **The TrueHD encoder is now deterministic**: two encodes of one master are
+  byte-identical (DEE 5.7.2's differed in a few bytes run to run). The encoders
+  are not 5.7.2's otherwise: sixteen JOC encodes of the round 5 masters with the
+  round 5 options all differ in bytes, though oadec's distance to Dolby's decode
+  of them moves by at most half a decibel on fourteen.
+- `--encoder bluray --data-rate 1536` still writes downmix configuration 4;
+  `bluray_secondary` is refused ("Invalid 'parent' option value"); channel-based
+  9.1.6 input writes configuration 3.
+- **The 4.3 object decoders** give E-AC-3 JOC objects within -128.9 dBFS of 3.2.0's
+  (not bit-identical; some quiet objects fall under 140 dB relative) and TrueHD
+  objects byte-identical to 3.2.0's. A second 4.3 decode repeats byte for byte.
+- **4.3 refuses an E-AC-3 stream whose Evolution data no longer matches its
+  frames**: every stream oadec's `eac3-ecpl-inject` rewrote from a source that
+  carries Evolution data stops with "Decoding of EVO substream failed with:
+  DDPI_UDC_EVO_STATUS_ERROR" (3.2.0 decoded them). Sources without Evolution
+  data (FFmpeg, TotalCode encodes) are unaffected.
+- `drp.exe --metadata-directory` writes one `audio.csv` of stream-level fields
+  (object counts, bed, complexity, dialogue normalisation, downmix; per
+  presentation for TrueHD) and no per-object position or gain. `drp.exe` reads a
+  raw TrueHD stream but not the MP4 wrapping the GStreamer path needs.
+- `atmos_info --validate 1` (AtmosInfo 2.0.0) accepts oadec's DAMF; it refuses an
+  ADM BWF without the origin marker ("Content was not authored with Dolby
+  tools") and accepts one written with `--dolby-origin-tag`.
+- From a master with a 7.1.2 bed both encoders write an OAMD programme of an LFE
+  bed and dynamic objects only. Every JOC encode carries a trim element (warp
+  mode 1, global trim mode 0, no configuration); so does every TrueHD encode with
+  `legacy_authoring=0`. `binauralRenderMode`, `dialog`, `music` and `decorr` of a
+  DAMF event change no byte; `size3D` with unequal axes is refused, with equal
+  axes it is `size`.

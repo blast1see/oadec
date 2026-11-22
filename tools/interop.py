@@ -90,18 +90,19 @@ from caf import read_caf  # noqa: E402
 from ground_truth import read_events  # noqa: E402
 from oadec_bin import find as oadec_binary  # noqa: E402
 
-DEE = Path(os.environ.get('DME_DEE', r'C:\Program Files\Dolby Media Encoder\resources\dee'))
-LICENCE = Path(os.environ.get('APPDATA', '')) / 'Dolby Media Encoder' / 'license.lic'
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'measure'))
+import toolid  # noqa: E402
+
+# Dolby Media Encoder 4.0 (DEE 6.5.4); its encoders take no authorisation-file option.
+DEE = toolid.dme_dee()
 
 
 def require_dee(*tools: str) -> None:
     '''Stops with exit code 3 when the encoder this run needs is not there: a
     run that cannot reach Dolby's tools says it could not run, instead of
     writing rows that read as results. `DME_DEE` names the folder of the
-    tools, the licence is read from where Dolby Media Encoder keeps it.'''
+    tools.'''
     missing = [t for t in tools if not (DEE / t).is_file()]
-    if not LICENCE.is_file():
-        missing.append(f'the licence ({LICENCE})')
     if missing:
         print(f'cannot run: {", ".join(missing)} not found under {DEE}; '
               'set DME_DEE to the folder that holds the Dolby Media Encoder tools', file=sys.stderr)
@@ -326,7 +327,7 @@ def step(record, what, code, text, seconds):
 def encode(source, out, encoder, told=()):
     """`told` is what the encoder is told beside its rate: `programme` says
     there how the stream is to be mixed down and how loud its dialogue is."""
-    cmd = [DEE / 'dee_ddpjoc_encoder.exe', '-l', LICENCE, '--input-format', 'atmos_mezz', '-i', source, '-o', out,
+    cmd = [DEE / 'dee_ddpjoc_encoder.exe', '--input-format', 'atmos_mezz', '-i', source, '-o', out,
            '--overwrite', '1', '--start', '0']
     cmd += ['--encoder', 'bluray', '--data-rate', '1536'] if encoder == 'bluray' else ['--data-rate', encoder]
     cmd += list(told)
@@ -336,7 +337,7 @@ def encode(source, out, encoder, told=()):
 
 
 def encode_truehd(source, out, encoder):
-    code, stdout, stderr, seconds = run([DEE / 'dee_dthd_encoder.exe', '-l', LICENCE, '--presentation',
+    code, stdout, stderr, seconds = run([DEE / 'dee_dthd_encoder.exe', '--presentation',
                                          f'atmos:number_of_elements={TRUEHD_ELEMENTS[encoder]}',
                                          '--input', source, '-o', out, '--overwrite', '1', '--start', '0'],
                                         cwd=out.parent)
@@ -1320,6 +1321,10 @@ def main():
         oadec = str(Path(args.bin).resolve()) if args.bin else oadec_binary()
         args.work = args.work.resolve()
         args.work.mkdir(parents=True, exist_ok=True)
+        # which builds answered: version line and SHA-256 of every Dolby tool used
+        (args.work / 'tools.json').write_text(json.dumps({
+            'dee': toolid.dee_identity('dee_ddpjoc_encoder.exe', 'dee_dthd_encoder.exe'),
+            'player': toolid.player_identity(PLAYER)}, indent=1), encoding='utf-8')
         target = args.work / f'rows-{args.path}.json'
         done = {r['name']: r for r in json.loads(target.read_text(encoding='utf-8'))} if target.exists() else {}
         for k in parse_rows(args.rows, len(rows)):

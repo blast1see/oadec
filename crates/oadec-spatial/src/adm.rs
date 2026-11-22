@@ -227,6 +227,12 @@ pub enum AdmError {
         /// The limit.
         max: usize,
     },
+    /// Two bed instances carry the same channel; the file's one bed has one
+    /// track for it, so one instance would overwrite the other.
+    #[error(
+        "bed channel {0:?} is carried by more than one bed instance, and a Dolby Atmos master ADM bed has one track for it"
+    )]
+    RepeatedBedChannel(BedChannel),
 }
 
 /// Per-bed-channel constants of the profile (name suffix, speaker label, position).
@@ -363,6 +369,9 @@ impl<E: Events> AdmWriter<E> {
         options: &AdmOptions,
         events: E,
     ) -> Result<Self, AdmError> {
+        if let Some(ch) = program.repeated_bed_channel() {
+            return Err(AdmError::RepeatedBedChannel(ch));
+        }
         let coded = program.bed_channels();
         let mut bed: Vec<BedChannel> = Vec::new();
         if options.bed_conform {
