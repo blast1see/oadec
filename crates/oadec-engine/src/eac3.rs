@@ -589,6 +589,10 @@ struct EmdfStats {
     oamd_unusable: u64,
     /// Elements whose declared size is not theirs, as `scan` counts them for TrueHD.
     oamd_stale_sizes: u64,
+    /// Payloads of a syntax version other than 0, read with that syntax.
+    oamd_other_versions: u64,
+    /// Payloads with a reserved code read on past (size or divergence mode 3).
+    oamd_reserved_values: u64,
     /// Object gains other than unity, by decibel value, over updates that
     /// signalled one; the mutes counted apart, because table 28's default for
     /// an inactive object *is* a mute; and updates carrying a non-zero
@@ -960,6 +964,19 @@ impl EmdfStats {
                                                 "element {} declares a size that is not its own",
                                                 element.id
                                             )
+                                        });
+                                    }
+                                    if !oamd.version_is_known() {
+                                        self.oamd_other_versions += 1;
+                                        diag.add(RuleId::OamdVersion, at, 1, || {
+                                            format!("oa_md_version_bits {}", oamd.version)
+                                        });
+                                    }
+                                    let reserved = oamd.reserved_values();
+                                    if !reserved.is_empty() {
+                                        self.oamd_reserved_values += 1;
+                                        diag.add(RuleId::OamdReservedValue, at, 1, || {
+                                            crate::scan::reserved_text(reserved)
                                         });
                                     }
                                     let program = &oamd.program;
@@ -1595,7 +1612,7 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 31] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 33] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
     [
@@ -1631,6 +1648,8 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 31] {
         (RuleId::OamdParse, e.oamd_errors),
         (RuleId::OamdUnusable, e.oamd_unusable),
         (RuleId::OamdStaleSize, e.oamd_stale_sizes),
+        (RuleId::OamdVersion, e.oamd_other_versions),
+        (RuleId::OamdReservedValue, e.oamd_reserved_values),
         (RuleId::JocParse, e.joc_errors),
         (RuleId::JocReservedExtConfig, e.joc_reserved_ext),
         (RuleId::JocSizeMismatch, e.joc_size_mismatch),
@@ -4504,7 +4523,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 29] = [
+        let table: [(RuleId, Raise); 31] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -4551,6 +4570,10 @@ mod tests {
             (RuleId::OamdParse, |p| p.emdf.oamd_errors += 1),
             (RuleId::OamdUnusable, |p| p.emdf.oamd_unusable += 1),
             (RuleId::OamdStaleSize, |p| p.emdf.oamd_stale_sizes += 1),
+            (RuleId::OamdVersion, |p| p.emdf.oamd_other_versions += 1),
+            (RuleId::OamdReservedValue, |p| {
+                p.emdf.oamd_reserved_values += 1
+            }),
             (RuleId::JocParse, |p| p.emdf.joc_errors += 1),
             (RuleId::JocReservedExtConfig, |p| {
                 p.emdf.joc_reserved_ext += 1
@@ -4909,5 +4932,113 @@ mod tests {
             made > 0,
             "no bit of the skip fields makes a stale size alone"
         );
+    }
+
+    /// The skip fields of `fields` with the bits `bits` flipped.
+    fn flipped(fields: &[Vec<u8>], bits: &[usize]) -> Vec<Vec<u8>> {
+        let mut changed = fields.to_vec();
+        for &bit in bits {
+            let mut at = bit;
+            for field in &mut changed {
+                if at < field.len() * 8 {
+                    field[at / 8] ^= 0x80 >> (at % 8);
+                    break;
+                }
+                at -= field.len() * 8;
+            }
+        }
+        changed
+    }
+
+    /// A payload of another OAMD syntax version is read with version 0's,
+    /// and `oamd.version` says so: information, filed at its frame, as often as
+    /// its counter counts, failing nothing. The fixture's payload is version
+    /// 0; one bit of the skip fields makes it another, and nothing else.
+    #[test]
+    fn another_oamd_version_is_information_filed_at_its_frame() {
+        let frame = first_group();
+        let fields = &frame.metadata_part().decoded.skip_fields;
+        let mut sound = EmdfStats::default();
+        let mut diag = Diag::default();
+        sound.scan(5, fields, true, &mut diag);
+        assert!(diag.get(RuleId::OamdVersion).is_none(), "a clean payload");
+        assert_eq!(sound.oamd_other_versions, 0);
+
+        let bits: usize = fields.iter().map(|f| f.len() * 8).sum();
+        let mut made = 0;
+        for bit in 0..bits {
+            let mut stats = EmdfStats::default();
+            let mut diag = Diag::default();
+            stats.scan(5, &flipped(fields, &[bit]), true, &mut diag);
+            if stats.oamd_other_versions == 0 {
+                continue;
+            }
+            let filed = diag.get(RuleId::OamdVersion).expect("the rule");
+            assert_eq!(filed.count, stats.oamd_other_versions, "bit {bit}");
+            assert_eq!(filed.first.at, frame_at(5));
+            if fired(&diag) == [(RuleId::OamdVersion, 1)] {
+                // information: it fails no stream, not even at --fail-on warning
+                assert!(diag.passes(Severity::Warning) && !diag.passes(Severity::Info));
+                let pass = Pass {
+                    emdf: stats,
+                    diag,
+                    ..Pass::default()
+                };
+                assert_eq!(disagreement(&pass, 0, 0), None);
+                assert!(is_clean(&pass, 0, 0), "information leaves the verdict");
+                assert!(verdict(&pass, 0, 0, Severity::Error));
+                assert!(verdict(&pass, 0, 0, Severity::Warning));
+                assert!(!verdict(&pass, 0, 0, Severity::Info), "only --fail-on info");
+                made += 1;
+            }
+        }
+        assert!(made > 0, "no bit makes another version alone");
+    }
+
+    /// `object_size_idx` 3 is read on as no size, and `oamd.reserved_value`
+    /// says so: information, failing nothing. The fixture codes size index 0
+    /// in its updates; two neighbouring bits of the skip fields make one of
+    /// them 3, which reads as many bits as 0 does.
+    #[test]
+    fn a_reserved_size_is_information_filed_at_its_frame() {
+        let frame = first_group();
+        let fields = &frame.metadata_part().decoded.skip_fields;
+        let mut sound = EmdfStats::default();
+        let mut diag = Diag::default();
+        sound.scan(5, fields, true, &mut diag);
+        assert!(
+            diag.get(RuleId::OamdReservedValue).is_none(),
+            "a clean payload"
+        );
+        assert_eq!(sound.oamd_reserved_values, 0);
+
+        let bits: usize = fields.iter().map(|f| f.len() * 8).sum();
+        let mut made = 0;
+        for bit in 0..bits - 1 {
+            let mut stats = EmdfStats::default();
+            let mut diag = Diag::default();
+            stats.scan(5, &flipped(fields, &[bit, bit + 1]), true, &mut diag);
+            if stats.oamd_reserved_values == 0 {
+                continue;
+            }
+            let filed = diag.get(RuleId::OamdReservedValue).expect("the rule");
+            assert_eq!(filed.count, stats.oamd_reserved_values, "bit {bit}");
+            assert_eq!(filed.first.at, frame_at(5));
+            if fired(&diag) == [(RuleId::OamdReservedValue, 1)] {
+                assert!(diag.passes(Severity::Warning) && !diag.passes(Severity::Info));
+                let pass = Pass {
+                    emdf: stats,
+                    diag,
+                    ..Pass::default()
+                };
+                assert_eq!(disagreement(&pass, 0, 0), None);
+                assert!(is_clean(&pass, 0, 0), "information leaves the verdict");
+                assert!(verdict(&pass, 0, 0, Severity::Error));
+                assert!(verdict(&pass, 0, 0, Severity::Warning));
+                assert!(!verdict(&pass, 0, 0, Severity::Info), "only --fail-on info");
+                made += 1;
+            }
+        }
+        assert!(made > 0, "no pair of bits makes a reserved size alone");
     }
 }

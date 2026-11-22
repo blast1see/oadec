@@ -360,6 +360,22 @@ oadec_diag::catalog! {
         summary: "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so",
         provenance: [measured(MATRIX)],
     },
+    /// An Object Audio Metadata payload of another syntax version.
+    EvoOamdVersion {
+        id: "evo.oamd_version",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload declares a syntax version other than 0, the only one ETSI TS 103 420 V1.2.1 defines; it is read with that syntax, and its size and object count checks still hold it",
+        provenance: [spec(TS_103_420, "5.6.0.1")],
+    },
+    /// A reserved code an Object Audio Metadata payload is read on past.
+    EvoOamdReservedValue {
+        id: "evo.oamd_reserved_value",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence",
+        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40")],
+    },
     /// The reserved primary protection length.
     EvoProtectionReserved {
         id: "evo.protection_reserved",

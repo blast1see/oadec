@@ -1043,6 +1043,7 @@ mod tests {
             Element::ExtendedObject(ExtendedObjectElement {
                 divergence: Some(vec![vec![1.0]]),
                 ext_precision: None,
+                ..Default::default()
             }),
         ));
         let mut t = Timeline::new(true);
@@ -1121,6 +1122,7 @@ mod tests {
             Element::ExtendedObject(ExtendedObjectElement {
                 divergence: Some(vec![vec![0.5]]),
                 ext_precision: None,
+                ..Default::default()
             }),
         ));
         let mut t = Timeline::new(false);
