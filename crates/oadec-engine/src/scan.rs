@@ -128,6 +128,31 @@ impl Failures {
 }
 
 /// The line `verify` and `info` print for elements whose declared size is not theirs.
+/// Files what an Object Audio Metadata payload that parsed was read on past:
+/// a syntax version other than 0, and reserved codes. Both are warnings, and
+/// neither is a fault of the stream.
+pub(crate) fn note_read_on(diag: &mut Diagnostics, at: Location, oamd: &oadec_emdf::oamd::Oamd) {
+    if !oamd.version_is_known() {
+        diag.add(RuleId::EvoOamdVersion, at, 1, || {
+            format!("oa_md_version_bits {}", oamd.version)
+        });
+    }
+    let reserved = oamd.reserved_values();
+    if !reserved.is_empty() {
+        diag.add(RuleId::EvoOamdReservedValue, at, 1, || {
+            reserved_text(reserved)
+        });
+    }
+}
+
+/// What a `*.oamd_reserved_value` finding says of its payload.
+pub(crate) fn reserved_text(r: oadec_emdf::oamd::ReservedValues) -> String {
+    format!(
+        "{} updates of object_size_idx 3 (table 17), {} blocks of object_div_mode 3 (table 40)",
+        r.sizes, r.divergences
+    )
+}
+
 pub(crate) fn print_stale_sizes(count: u64, out: &mut dyn Write) -> io::Result<()> {
     if count > 0 {
         writeln!(
@@ -851,6 +876,7 @@ impl Scan {
                                                     .filter(|e| !e.size_ok)
                                                     .count()
                                                     as u64;
+                                                note_read_on(&mut self.diag, at_extra, &oamd);
                                                 let c = oamd.gain_and_size_counts();
                                                 for (db, n) in &c.gains_db {
                                                     *self
@@ -1532,6 +1558,146 @@ fn reserved_of_restart(header: &RestartHeader) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oadec_diag::Severity;
+
+    /// A one-object Object Audio Metadata payload (TS 103 420 clause 5.5):
+    /// `version`, a dynamic object without an LFE, one object element of
+    /// one block whose full update codes `object_size_idx` `size_idx`, and,
+    /// with `div_mode`, an extended object element whose one block codes
+    /// that divergence mode and code 26.
+    fn oamd_payload(version: u64, size_idx: u64, div_mode: Option<u64>) -> Vec<u8> {
+        #[derive(Default)]
+        struct W(Vec<bool>);
+        impl W {
+            fn push(&mut self, n: u32, v: u64) {
+                for i in (0..n).rev() {
+                    self.0.push((v >> i) & 1 == 1);
+                }
+            }
+            fn element(&mut self, id: u64, body: &W) {
+                let size = (1 + body.0.len()).div_ceil(8);
+                self.push(4, id);
+                self.push(4, size as u64 - 1);
+                self.push(1, 0); // no more size groups
+                self.push(1, 0); // b_discard_unknown_element
+                self.0.extend(&body.0);
+                for _ in 1 + body.0.len()..size * 8 {
+                    self.0.push(false);
+                }
+            }
+        }
+        let mut o = W::default();
+        o.push(2, 0); // sample_offset_code
+        o.push(3, 0); // one block
+        o.push(6, 0); // block_offset_factor
+        o.push(2, 0); // ramp_duration_code
+        o.push(1, 1); // b_reserved_data_not_present
+        o.push(1, 0); // b_object_not_active
+        o.push(2, 0); // object_gain_idx: 0 dB
+        o.push(1, 1); // b_default_object_priority
+        o.push(6, 31); // pos3D_X_bits
+        o.push(6, 31); // pos3D_Y_bits
+        o.push(1, 1); // pos3D_Z_sign_bits
+        o.push(4, 0); // pos3D_Z_bits
+        o.push(1, 0); // b_object_distance_specified
+        o.push(3, 0); // zone_constraints_idx
+        o.push(1, 1); // b_enable_elevation
+        o.push(2, size_idx); // object_size_idx: 0 and 3 read no more bits
+        o.push(1, 0); // b_object_use_screen_ref
+        o.push(1, 0); // b_object_snap
+        o.push(1, 0); // b_additional_table_data_exists
+        let mut w = W::default();
+        w.push(2, version); // oa_md_version_bits
+        w.push(5, 0); // one object
+        w.push(1, 1); // b_dyn_object_only_program
+        w.push(1, 0); // b_lfe_present
+        w.push(1, 0); // b_alternate_object_data_present
+        w.push(4, 1 + u64::from(div_mode.is_some())); // oa_element_count_bits
+        w.element(1, &o);
+        if let Some(mode) = div_mode {
+            let mut x = W::default();
+            x.push(1, 1); // b_obj_div_block
+            x.push(1, 1); // b_object_divergence
+            x.push(2, mode); // object_div_mode
+            if mode == 0 {
+                x.push(2, 0); // object_div_table
+            }
+            if mode >= 2 {
+                x.push(6, 26); // object_div_code
+            }
+            x.push(1, 0); // b_ext_prec_pos_block
+            w.element(5, &x);
+        }
+        while w.0.len() % 8 != 0 {
+            w.0.push(false);
+        }
+        w.0.chunks(8)
+            .map(|b| b.iter().fold(0u8, |a, &bit| (a << 1) | u8::from(bit)))
+            .collect()
+    }
+
+    /// What `note_read_on` files for a payload, by rule.
+    fn read_on(bytes: &[u8]) -> Vec<(RuleId, u64)> {
+        let oamd = oadec_emdf::oamd::Oamd::parse(bytes).expect("the payload parses");
+        let mut diag = Diagnostics::new(8);
+        note_read_on(&mut diag, Location::unit(3, 0), &oamd);
+        [RuleId::EvoOamdVersion, RuleId::EvoOamdReservedValue]
+            .into_iter()
+            .filter_map(|r| diag.tally.get(r).map(|t| (r, t.count)))
+            .collect()
+    }
+
+    /// `evo.oamd_version` and `evo.oamd_reserved_value`, from the bytes of a
+    /// payload: each fires on its own code, neither on a clean payload or on
+    /// a defined code beside the reserved one, and both are warnings that no
+    /// verdict rests on.
+    #[test]
+    fn a_payload_read_on_past_another_version_or_a_reserved_code_is_said() {
+        assert_eq!(read_on(&oamd_payload(0, 0, None)), [], "clean");
+        assert_eq!(
+            read_on(&oamd_payload(0, 0, Some(2))),
+            [],
+            "mode 2 is defined"
+        );
+        assert_eq!(
+            read_on(&oamd_payload(1, 0, None)),
+            [(RuleId::EvoOamdVersion, 1)]
+        );
+        assert_eq!(
+            read_on(&oamd_payload(0, 3, None)),
+            [(RuleId::EvoOamdReservedValue, 1)],
+            "object_size_idx 3"
+        );
+        assert_eq!(
+            read_on(&oamd_payload(0, 0, Some(3))),
+            [(RuleId::EvoOamdReservedValue, 1)],
+            "object_div_mode 3"
+        );
+        assert_eq!(
+            read_on(&oamd_payload(2, 3, Some(3))),
+            [
+                (RuleId::EvoOamdVersion, 1),
+                (RuleId::EvoOamdReservedValue, 1)
+            ]
+        );
+        for rule in [RuleId::EvoOamdVersion, RuleId::EvoOamdReservedValue] {
+            assert_eq!(rule.info().severity, Severity::Warning);
+            assert_eq!(rule.info().legacy_counter, None);
+        }
+        // a warning damages nothing, bumps no counter of the verdict, and
+        // fails a stream only at --fail-on warning
+        let mut diag = Diagnostics::new(8);
+        let oamd = oadec_emdf::oamd::Oamd::parse(&oamd_payload(1, 3, Some(3))).unwrap();
+        note_read_on(&mut diag, Location::unit(3, 0), &oamd);
+        assert!(diag.tally.passes(Severity::Error));
+        assert!(!diag.tally.passes(Severity::Warning));
+        assert!(diag.regions.is_empty());
+        let mut failures = Failures::default();
+        for rule in [RuleId::EvoOamdVersion, RuleId::EvoOamdReservedValue] {
+            failures.bump(rule, 1);
+        }
+        assert!(failures.is_clean(), "no counter of the verdict moved");
+    }
 
     /// The first major sync of a stream is told as soon as the scan has it:
     /// once, when the unit that carries it has been taken and before the

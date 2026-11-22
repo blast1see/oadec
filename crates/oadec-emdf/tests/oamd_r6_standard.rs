@@ -17,11 +17,9 @@
 //!
 //! H1 and H2 follow the standard. Where the standard is silent or reserves a
 //! code (H3, H4, H5) each test is named after the option chosen for it: H3 C,
-//! H4 D, H5 B (size 3 and an extended element first). The two tests still
-//! marked `#[ignore]` wait on what this parser cannot add alone: the reserved
-//! divergence marker (H2) and the version rule of `verify` (H4).
+//! H4 D, H5 B (size 3 and an extended element first).
 
-use oadec_emdf::oamd::{Element, Gain, Oamd, Status};
+use oadec_emdf::oamd::{Element, Gain, Oamd, ReservedDivergence, Status};
 
 // ---------------------------------------------------------------------------
 // The writer
@@ -429,15 +427,35 @@ fn h2_mode_3_still_takes_the_six_bits_of_its_code() {
 /// take table 42's. What it reads as instead is the decision of the round's
 /// plan (section 5, P1, stop 2: "6 bits are read, the value is not applied,
 /// it is marked"): 0, the value clause 5.5.14 gives a block whose divergence
-/// is not coded. Held: the marker the contract puts on
-/// `ExtendedObjectElement` breaks the struct expressions of other crates.
+/// is not coded, and the block is marked in `reserved_divergence`.
 #[test]
-#[ignore = "r6 durak 2, held: H2 object_div_mode 3 must read as 0, not table 42's 0.500755; needs the reserved_divergence field, which breaks struct literals outside oadec-emdf"]
 fn h2_mode_3_does_not_take_the_meaning_of_table_42() {
     let oamd = parse(&h2_payload("H2, object_div_mode 3, value", 3));
     let value = divergence_of_object_0(&oamd);
     assert_ne!(value, 0.500_755, "table 40: mode 3 is reserved, not mode 2");
     assert_eq!(value, 0.0, "plan section 5 P1: value not applied");
+    let x = oamd
+        .extended_object_element()
+        .expect("an extended object element");
+    assert_eq!(
+        x.reserved_divergence,
+        [ReservedDivergence {
+            object: 0,
+            block: 0,
+            code: 26
+        }],
+        "marked, with its code"
+    );
+    assert_tight(&oamd);
+    // mode 2 carries no mark
+    let control = parse(&h2_payload("H2 control, object_div_mode 2", 2));
+    assert!(
+        control
+            .extended_object_element()
+            .expect("an extended object element")
+            .reserved_divergence
+            .is_empty()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -554,10 +572,8 @@ fn h4_option_d_another_version_is_read_and_says_so() {
 
 /// Option D, the other half: `verify` names the version in a rule of its own
 /// in both catalogs. The rules document is generated from the catalogs, so the
-/// rule is there when it exists. Held: a rule is raised by the engine's walks
-/// (`oadec-engine/src/scan.rs`, `eac3.rs`), outside this package's files.
+/// rule is there when it exists; the engine raises it (`scan.rs`, `eac3.rs`).
 #[test]
-#[ignore = "r6 durak 2, held: H4 option D, rules evo.oamd_version and oamd.version in docs/conformance-rules.md; raising them needs oadec-engine scan.rs and eac3.rs"]
 fn h4_option_d_verify_has_a_rule_for_the_version() {
     let oamd = parse(&h4_payload());
     assert_eq!(oamd.version, 1);

@@ -97,17 +97,25 @@ any of them.
   determines the syntax and V1.2.1 defines version 0 alone. Such a payload is
   read with that syntax; `Oamd::version_is_known` says it is not version 0, and
   the size and object-count checks are what would catch a syntax that differs.
-  A `verify` warning for it is decided, not yet added (it is raised in the
-  engine's walks).
+  `verify` says so: `evo.oamd_version`, a warning, on TrueHD, and
+  `oamd.version`, information, on the AC-3 family (whose rules that came with
+  their names are all information until a count of streams says what they are
+  worth). Neither fails a stream by default.
 * **`object_size_idx` 3** is reserved by table 17 (PDF page 41: one cell,
   "Reserved", across the three axes) and the syntax reads no bits for it. The
   payload is read on; the size is table 29's default, 0 on every axis, and
   `RenderInfo::size_reserved` says it was not coded (a reused block carries the
   flag). It used to refuse the payload, every other object with it.
 * **`object_div_mode` 3** is reserved by table 40. Its six `object_div_code`
-  bits are read (clause 5.5.14), so the element stays aligned; the value is
-  still table 42's, as for mode 2. Reading it as 0 with a reserved marker is
-  decided and waits on the marker's place in the parsed structures.
+  bits are read (clause 5.5.14), so the element stays aligned; the divergence
+  of the block reads as 0, not as table 42's value for the code, and the block
+  is kept in `ExtendedObjectElement::reserved_divergence` with its code. Until
+  the loss ledger reads that list, a mode-3 block produces no ledger entry
+  (it used to be counted as a divergence).
+* Both reserved codes are said by one `verify` rule, once per payload that
+  carries either: `evo.oamd_reserved_value`, a warning, on TrueHD, and
+  `oamd.reserved_value`, information, on the AC-3 family. Neither fails a
+  stream by default.
 
 Known limit: **`sample_offset_code` 3** is reserved (clause 5.6.2.1) and gives
 the updates of the element no timing; the payload is refused, as before
@@ -187,7 +195,7 @@ Six films say little about what a writer will ever meet, so
 | Explicit trim configurations | 2 |
 | Extended object element | 1, a TrueHD stream |
 | Snap, screen reference, object gain, size, additional table data, alternate object data, `bed_chan_distribute`, unknown elements | 0 |
-| Element ids 3 and 4 (`truehdd` names them headphone and object description) | 0 |
+| Element ids 3 and 4 (reserved in table 26) | 0 |
 
 A head is a sample: a field that first appears later is not counted. Beside these
 the E-AC-3 tracks carry EMDF payloads 1 (programme loudness, 372 tracks) and 2
@@ -258,9 +266,9 @@ can, and never part of the decision whether an update is an event.
 
 | Field | Bitstream (TS 103 420) | Parsed | Model | DAMF | ADM | Dolby tools | Avoidable? | Ledger |
 |---|---|---|---|---|---|---|---|---|
-| Position, extended precision | `object_render_info` 6+6+1+4 bits or a 3-bit differential; `ext_prec_pos` steps in element 5 | yes, `oamd.rs:619-640`, steps `oamd.rs:955-963`; the bit order of `ext_prec_pos_presence` measured (above) | `ObjectState.pos`, `program.rs:351` | `pos`, exact (`damf.rs:410`) | cartesian X/Y, Z omitted at 0 (`adm.rs:851-860`) | what sounds alone comes back at its place, 296 of 296 (`dolby-tools.md`, *A matrix of round trips*) | nothing is lost | nothing to report |
+| Position, extended precision | `object_render_info` 6+6+1+4 bits or a 3-bit differential; `ext_prec_pos` steps in element 5 | yes, `oamd.rs:619-640`, steps `oamd.rs:984-992`; the bit order of `ext_prec_pos_presence` measured (above) | `ObjectState.pos`, `program.rs:351` | `pos`, exact (`damf.rs:410`) | cartesian X/Y, Z omitted at 0 (`adm.rs:851-860`) | what sounds alone comes back at its place, 296 of 296 (`dolby-tools.md`, *A matrix of round trips*) | nothing is lost | nothing to report |
 | Distance | `b_object_distance_specified`, at infinity or `distance_factor` (table 15) | yes, `oamd.rs:641-648` | kept beside (`Extras.distance`, `program.rs:655`), not in the state | no key known | `absoluteDistance` shall not be used | not measured; no stream of the library or of the 269 encodes carries one | profile limit; BS.2076 has `absoluteDistance`, outside the profile, and no public source turns a `distance_factor` into metres | `distance-dropped` (unrepresentable), `program.rs:644`, per event and per change |
-| Divergence | element 5 `object_divergence`, tables 41/42 | yes, `oamd.rs:922-943`; mode 3 (reserved, table 40) is still read as mode 2 and counted as a divergence (above) | kept beside (`Extras.divergence`) | no key known | `objectDivergence` shall not be used | not measured | profile limit; BS.2076 has `objectDivergence` | `divergence-dropped` (unrepresentable), `program.rs:653` |
+| Divergence | element 5 `object_divergence`, tables 41/42 | yes, `oamd.rs:938-973`; mode 3 (reserved, table 40) reads as 0 and is kept in `reserved_divergence` (above) | kept beside (`Extras.divergence`) | no key known | `objectDivergence` shall not be used | not measured | profile limit; BS.2076 has `objectDivergence` | `divergence-dropped` (unrepresentable), `program.rs:653` |
 | Trim configurations | trim element, `global_trim_mode == 2`, nine configurations | yes, `oamd.rs:845-877` | kept beside (`Timeline.trim`, `program.rs:426`) | trim keys accepted, encoder output unchanged in every layout tried (`02-damf-key-probe.json`) | no field | `atmos_info` reports auto trims whatever the set says | a format limit as far as measured | `trim-config-dropped` (unrepresentable), once per change, `program.rs:556` |
 | Trim bypass | `b_disable_trim_per_obj`, or `global_trim_mode == 1` | yes, `oamd.rs:879-887` | `trim_bypass`, `program.rs:535-542` | `trimBypass`, exact (`damf.rs:425-431`), but on the one authored scene asked the encoders did not read it: `trimBypass: true` on every object leaves the E-AC-3 JOC stream byte-identical to the control and the TrueHD stream without a per-object disable (round 5, `p3.json`) | no field in the profile's `axml`; Dolby's ADM reader takes it from `dbmd`, whose bytes oadec copies from a fixed conversion and does not set (field names in Dolby's own tool messages; the byte layout not measured) | read by neither encoder on that scene (DAMF column); other scenes and rates not tried | profile limit in ADM; in DAMF a limit of what the encoders read | `trim-bypass-dropped` (profile reduction): objects `adm.rs:973`, the first state of a bed channel `adm.rs:535` |
 | Gain | `object_gain`: 0 dB, mute, 6-bit dB, or the previous object's | yes, `oamd.rs:521-531` | `gain`, exact | `gain` in dB | as Dolby's converters write it, ten decimals of the float32 factor (`adm.rs:844`) | the encoders drop it; the Conversion Tool carries -6 dB as `0.5011872053` (`adm-remediation-dolby.json`) | nothing lost by oadec | nothing to report |
@@ -275,8 +283,8 @@ can, and never part of the decision whether an update is an event.
 | ISF | `content_description` bit 1, `intermediate_spatial_format_idx` (table 11b) | yes, `oamd.rs:323-329` | counted (`Program.isf_objects`), no position: `program.rs:584-593` | none: refused, or left out with `--isf drop` | none: likewise | none | not avoidable: no public source places an ISF channel (above) | `isf-dropped` (declared loss, exit 4), `damf.rs:150`, `adm.rs:398` |
 | `dbmd` chunk | not in OAMD; ADM only | n/a | n/a | n/a | segment 7 constant; segment 9 tool names, bed mask and warp mode; segment 10 channel flags; the rest copied from a Dolby conversion (`dbmd.rs`) | learned from two Conversion Tool outputs; the meaning of the copied bytes is not public | unknown (UNK) | not a ledger matter; no byte is made up |
 | `additional_table_data` | per object info block, `b_additional_table_data_exists`, 4-bit size and bytes | yes, `oamd.rs:775-780` | no | no place | no place | not measured; census 0 | format limit | `additional-table-data-dropped` (unrepresentable), as the distance is: on an event and when the bytes appear or change, not when a payload restates them; beds and objects by element id (`program.rs:630`), ISF objects by their index in the ISF, as `isf-dropped` names them (`program.rs:591`) |
-| Alternate object data | `b_alternate_object_data_present`, `alternate_object_data_id_idx` per element | yes, `oamd.rs:1120-1124` | no: the first object, trim and extended elements are read (`oamd.rs:1214-1238`), the others are not; an extended element after a second object element is kept unread (above) | no place | no place | not measured; census 0 | format limit | `alternate-object-data-dropped` (unrepresentable), once per change of the set not read, and when the element read is itself an alternate set (an `alternate_object_data_id_idx` other than 0), `program.rs:723` |
-| Elements 3, 4 and reserved ids | `oa_element_id_idx` without a syntax here: 0, 3, 4 and 6 to 15, all reserved in table 26 (PDF page 46) | kept as bytes, `oamd.rs:1035`, `oamd.rs:1040-1052` | no | no place | no place | not measured; census 0 | format limit | `unknown-element-dropped` (unrepresentable), once per change of the ids, `program.rs:727` |
+| Alternate object data | `b_alternate_object_data_present`, `alternate_object_data_id_idx` per element | yes, `oamd.rs:1149-1153` | no: the first object, trim and extended elements are read (`oamd.rs:1243-1267`), the others are not; an extended element after a second object element is kept unread (above) | no place | no place | not measured; census 0 | format limit | `alternate-object-data-dropped` (unrepresentable), once per change of the set not read, and when the element read is itself an alternate set (an `alternate_object_data_id_idx` other than 0), `program.rs:723` |
+| Elements 3, 4 and reserved ids | `oa_element_id_idx` without a syntax here: 0, 3, 4 and 6 to 15, all reserved in table 26 (PDF page 46) | kept as bytes, `oamd.rs:1064`, `oamd.rs:1069-1081` | no | no place | no place | not measured; census 0 | format limit | `unknown-element-dropped` (unrepresentable), once per change of the ids, `program.rs:727` |
 | `b_bed_chan_distribute` | programme assignment, with beds | yes, `oamd.rs:293` | kept beside (`Timeline.bed_chan_distribute`, `program.rs:430`), not in `Program`, whose equality refuses a payload of another programme | `bedDistribution` accepted, encoder output unchanged (`02-damf-key-probe.json`, on a set whose bed is the LFE alone, so not conclusive) | no field | see DAMF | a format limit as far as measured | `bed-distribute-dropped` (unrepresentable), once per change when set, `program.rs:737` |
 | `reserved_data`, object element `reserved` | `content_description` bit 3, 4-bit size and bytes; 5 reserved bits | yes, `oamd.rs:337-340`, `oamd.rs:723-727` | no | no place | no place | census 0 | format limit | `reserved-data-dropped` (unrepresentable), once per change when present, `program.rs:732` |
 

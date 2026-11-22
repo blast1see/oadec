@@ -909,6 +909,22 @@ pub struct ExtendedObjectElement {
     pub divergence: Option<Vec<Vec<f32>>>,
     /// Extended precision steps (x, y, z) per object and block when `b_ext_prec_pos_block`.
     pub ext_precision: Option<Vec<Vec<[i8; 3]>>>,
+    /// Blocks whose divergence was coded with the reserved `object_div_mode`
+    /// 3, in bitstream order; their `divergence` reads as 0.
+    pub reserved_divergence: Vec<ReservedDivergence>,
+}
+
+/// One block whose divergence was coded with the reserved `object_div_mode` 3
+/// (ETSI TS 103 420 V1.2.1, table 40). Its six `object_div_code` bits are read
+/// (clause 5.5.14) and kept here; the divergence of the block reads as 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservedDivergence {
+    /// Object index (bitstream order, beds first).
+    pub object: usize,
+    /// Update block index.
+    pub block: usize,
+    /// The `object_div_code` bits that came with it, uninterpreted.
+    pub code: u8,
 }
 
 impl ExtendedObjectElement {
@@ -924,14 +940,27 @@ impl ExtendedObjectElement {
             for (obj, updates) in objects.objects.iter().enumerate() {
                 let mut per_block = Vec::with_capacity(blocks);
                 let mut previous = 0.0f32;
-                for update in updates.iter().take(blocks) {
+                for (block, update) in updates.iter().take(blocks).enumerate() {
                     let value = if update.not_active || obj < bed_or_isf {
                         0.0
                     } else if reader.read_bool()? {
                         match reader.read(2)? {
                             0 => DIVERGENCE_TABLE[reader.read(2)? as usize],
                             1 => previous,
-                            _ => DIVERGENCE_CODE[reader.read(6)? as usize],
+                            2 => DIVERGENCE_CODE[reader.read(6)? as usize],
+                            // Table 40 reserves mode 3, and clause 5.5.14 reads
+                            // the six bits of a code for it as for mode 2. No
+                            // table gives it a value: it reads as 0, as a
+                            // divergence that is not coded does, and is kept.
+                            _ => {
+                                let code = reader.read(6)? as u8;
+                                e.reserved_divergence.push(ReservedDivergence {
+                                    object: obj,
+                                    block,
+                                    code,
+                                });
+                                0.0
+                            }
                         }
                     } else {
                         0.0
@@ -1244,6 +1273,46 @@ impl Oamd {
     #[must_use]
     pub fn version_is_known(&self) -> bool {
         self.version == OAMD_SYNTAX_VERSION
+    }
+
+    /// The reserved codes this payload carries and was read on past:
+    /// `object_size_idx` 3 (table 17) and `object_div_mode` 3 (table 40).
+    #[must_use]
+    pub fn reserved_values(&self) -> ReservedValues {
+        let mut r = ReservedValues::default();
+        for e in &self.elements {
+            match &e.element {
+                Element::Object(o) => {
+                    r.sizes += o
+                        .objects
+                        .iter()
+                        .flatten()
+                        .filter(|u| u.render_status != Status::Default && u.render.size_reserved)
+                        .count();
+                }
+                Element::ExtendedObject(x) => r.divergences += x.reserved_divergence.len(),
+                _ => {}
+            }
+        }
+        r
+    }
+}
+
+/// What [`Oamd::reserved_values`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReservedValues {
+    /// Updates whose size is the reserved `object_size_idx` 3, a reused one
+    /// included.
+    pub sizes: usize,
+    /// Blocks of the reserved `object_div_mode` 3.
+    pub divergences: usize,
+}
+
+impl ReservedValues {
+    /// Whether there were none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.sizes == 0 && self.divergences == 0
     }
 }
 
