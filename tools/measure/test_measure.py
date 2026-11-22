@@ -313,6 +313,48 @@ class ManifestBuildTests(unittest.TestCase):
             self.assertIsNone(m["inputs"][1]["sha256"])
             self.assertNotIn(tmp, json.dumps(m))
 
+    def test_measurement_manifest_takes_versions_from_identity_by_sha256(self):
+        """Stop 2 regression: measurement manifests were built without capture
+        records and named every tool's version null, with a false reason."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "install"
+            _fake_install(root)
+            lk = locklib.init_lock(TEMPLATE, {"fake": str(root)})
+            sha = lk["tools"]["fake"]["files"]["tool.exe"]["sha256"]
+            spec = {"scenario": "M1", "title": "t", "measurements": _good_manifest()["measurements"]}
+            spec["measurements"][0]["id"] = "M1.x"
+            identity = {"tool_versions": [{"name": "fake_tool", "sha256": sha, "version_string": "Version 1.2.3",
+                                           "version_source": "output of --help"}]}
+            m = measure.build_manifest(lk, None, spec, identity)
+            self.assertEqual(m["tool_versions"][0]["version_string"], "Version 1.2.3")
+            self.assertIn("same SHA-256", m["tool_versions"][0]["version_source"])
+            self.assertEqual(measure.check_manifest(m, identity), [])
+            # another build of the tool: no version taken, and the reason says why
+            identity["tool_versions"][0]["sha256"] = "1" * 64
+            m = measure.build_manifest(lk, None, spec, identity)
+            self.assertIsNone(m["tool_versions"][0]["version_string"])
+            self.assertIn("SHA-256 differs", m["tool_versions"][0]["version_unavailable_reason"])
+            # no records and no identity: the reason may not claim the tool printed nothing
+            m = measure.build_manifest(lk, None, spec, None)
+            self.assertNotIn("printed", m["tool_versions"][0]["version_unavailable_reason"])
+
+    def test_null_version_of_a_tool_known_to_m0_is_refused(self):
+        m = _good_manifest()
+        m["scenario"] = "M1"
+        m["tool_versions"][0]["version_string"] = None
+        m["tool_versions"][0]["version_unavailable_reason"] = "x"
+        identity = {"tool_versions": [{"name": "fake_tool", "sha256": "0" * 64, "version_string": "Version 1.0"}]}
+        self.assertTrue(any("version missing" in e for e in measure.check_manifest(m, identity)))
+
+    def test_committed_measurement_manifests_name_every_m0_version(self):
+        evidence = HERE.parent.parent / "docs" / "audit" / "evidence" / "round-6-2026-11"
+        identity = measure.load_identity(evidence / "m0-tool-identity.json")
+        if identity is None:
+            self.skipTest("no identity manifest committed")
+        for f in sorted(evidence.glob("m[1-9]-*.json")):
+            with self.subTest(f.name):
+                self.assertEqual(measure.check_versions(json.loads(f.read_text(encoding="utf-8")), identity), [])
+
     def test_unscrubbable_path_is_refused_with_exit_4(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "install"

@@ -287,9 +287,21 @@ def version_from_output(text: str) -> str | None:
     return None
 
 
-def build_manifest(lk: dict, records_dir: Path | None, spec: dict) -> dict:
-    """A repository manifest from the local lock, the capture records and a
-    hand-written spec (scenario, measurements, inputs). Paths are scrubbed here."""
+def identity_versions(identity: dict | None) -> dict[str, dict]:
+    """Version strings of an M0 identity manifest, by executable name: what a
+    measurement manifest may name a tool's version by, when the SHA-256 is the same."""
+    if not identity:
+        return {}
+    return {t["name"]: t for t in identity.get("tool_versions", []) if t.get("version_string")}
+
+
+def build_manifest(lk: dict, records_dir: Path | None, spec: dict, identity: dict | None = None,
+                   identity_name: str = "m0-tool-identity.json") -> dict:
+    """A repository manifest from the local lock, the capture records, an M0
+    identity manifest and a hand-written spec (scenario, measurements, inputs).
+    A tool's version comes from its own capture records, else from the identity
+    manifest when that names the same SHA-256. Paths are scrubbed here."""
+    known = identity_versions(identity)
     roots = locklib.roots_by_token(lk)
     for tok, path in spec.get("extra_roots", {}).items():
         roots[tok] = path
@@ -312,6 +324,20 @@ def build_manifest(lk: dict, records_dir: Path | None, spec: dict) -> dict:
         found = versions.get(eid, {})
         vs = override["version_string"] if override else found.get("version_string")
         src = override["source"] if override else (f"output of {found['from']}" if found.get("from") else None)
+        why = None
+        if not vs and eid in known:
+            if known[eid]["sha256"] == frec["sha256"]:
+                vs = known[eid]["version_string"]
+                src = f"{identity_name} (same SHA-256): {known[eid]['version_source']}"
+            else:
+                why = f"its SHA-256 differs from the one {identity_name} names, so that record's version is not used"
+        if not vs and why is None:
+            if eid in versions:
+                why = "the tool printed no version string in the captured output"
+            elif identity is None:
+                why = "no capture record and no identity manifest were given to the manifest builder"
+            else:
+                why = f"{identity_name} names no version for it"
         entry = {
             "name": eid,
             "file": scrub.basename_only(ex["file"]),
@@ -326,7 +352,7 @@ def build_manifest(lk: dict, records_dir: Path | None, spec: dict) -> dict:
         }
         if not vs:
             entry["version_unavailable_reason"] = (override or {}).get("reason") or spec.get(
-                "version_missing_reason", {}).get(eid, "the tool printed no version string")
+                "version_missing_reason", {}).get(eid, why)
         tool_versions.append(entry)
 
     def io_list(items):
@@ -367,10 +393,28 @@ def build_manifest(lk: dict, records_dir: Path | None, spec: dict) -> dict:
     return manifest
 
 
-def check_manifest(manifest: dict) -> list[str]:
+IDENTITY = REPO / "docs" / "audit" / "evidence" / "round-6-2026-11" / "m0-tool-identity.json"
+
+
+def check_versions(manifest: dict, identity: dict | None) -> list[str]:
+    """A tool whose SHA-256 the identity manifest names with a version must
+    carry a version here too: the evidence names every build it ran by both."""
+    if not identity or manifest.get("scenario") == "M0":
+        return []
+    known = {t["sha256"]: t for t in identity.get("tool_versions", []) if t.get("version_string")}
+    return [f"$.tool_versions[{t['name']}]: version missing, but the identity manifest names {known[t['sha256']]['version_string']!r} for this SHA-256"
+            for t in manifest.get("tool_versions", []) if not t.get("version_string") and t.get("sha256") in known]
+
+
+def load_identity(path: Path | None = None) -> dict | None:
+    p = Path(path) if path else IDENTITY
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+
+def check_manifest(manifest: dict, identity: dict | None = None) -> list[str]:
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     minischema.check_schema(schema)
-    return minischema.validate(manifest, schema) + scrub.find_leaks(manifest)
+    return minischema.validate(manifest, schema) + scrub.find_leaks(manifest) + check_versions(manifest, identity)
 
 
 def cmd_manifest(a) -> int:
@@ -381,8 +425,10 @@ def cmd_manifest(a) -> int:
         print("LOCK DOES NOT HOLD:", *e.problems, sep="\n  ", file=sys.stderr)
         return EXIT_LOCK
     spec = json.loads(Path(a.spec).read_text(encoding="utf-8"))
-    manifest = build_manifest(lk, Path(a.records) if a.records else None, spec)
-    problems = check_manifest(manifest)
+    identity = load_identity(a.identity) if spec["scenario"] != "M0" else None
+    manifest = build_manifest(lk, Path(a.records) if a.records else None, spec, identity,
+                              scrub.basename_only(str(a.identity or IDENTITY)))
+    problems = check_manifest(manifest, identity)
     if problems:
         print("MANIFEST REFUSED:", *problems, sep="\n  ", file=sys.stderr)
         return EXIT_MANIFEST
@@ -395,7 +441,8 @@ def cmd_manifest(a) -> int:
 def cmd_validate(a) -> int:
     rc = 0
     for f in a.files:
-        problems = check_manifest(json.loads(Path(f).read_text(encoding="utf-8")))
+        identity = load_identity(Path(f).parent / IDENTITY.name)
+        problems = check_manifest(json.loads(Path(f).read_text(encoding="utf-8")), identity)
         if problems:
             rc = EXIT_MANIFEST
             print(f"{scrub.basename_only(f)}: REFUSED", *problems, sep="\n  ", file=sys.stderr)
@@ -444,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lock", required=True)
     p.add_argument("--records")
     p.add_argument("--spec", required=True)
+    p.add_argument("--identity", help="the M0 identity manifest tool versions are taken from by SHA-256 "
+                                       "(default: the committed m0-tool-identity.json)")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_manifest)
     p = sub.add_parser("validate")
