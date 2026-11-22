@@ -1,0 +1,687 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "6",
+ "scenario": "M0",
+ "title": "Tool identity at round 6 stop 1: Dolby Media Encoder 4.0.0, Dolby Reference Player 4.3.0, standalone DEE 5.2.1 and the non-Dolby tools, by version string and SHA-256; identity calls only (--help, --version, --morehelp, gst-inspect), no encode and no decode",
+ "created_utc": "2026-11-22T09:51:37Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-22T09:43:55Z",
+  "tools": {
+   "dee521": {
+    "label": "Dolby Encoding Engine (standalone)",
+    "product_version": "5.2.1",
+    "files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+    "file_count": 71
+   },
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 6 base B0",
+    "product_version": "0.9.1+B0",
+    "files_sha256": "198f7902b7f60ad3d249a425e6656d3a3a8ae1f088973576820b8ad5491960a3",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.9.1)",
+    "product_version": "0.9.1",
+    "files_sha256": "93183342ac3ea3e5254c012aaa638eae7dcb01c439f8dcb68cc2afb685af4f83",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee521_atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": "AtmosInfo Tool (version 1.1)",
+   "version_source": "output of --help",
+   "sha256": "611d2ce260458e08b7095e0a3e2bf37b3dbdaab98181d408f859e2766dd93508",
+   "bytes": 5764608,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71
+  },
+  {
+   "name": "dee521_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 5.2.1",
+   "version_source": "output of --help",
+   "sha256": "0cf23520799f52323b0994e5fcc16924da7b027a5b83a0cff3b4f06792c18532",
+   "bytes": 7923712,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71
+  },
+  {
+   "name": "dee521_dee",
+   "file": "dee.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": "dee.exe, Version 5.2.1, Jun 10 2022",
+   "version_source": "output of --help",
+   "sha256": "65485b6d35fa534b25109ab6f238971aaded73fc99c7f7fb119d1a5d5299234e",
+   "bytes": 4233728,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": "ffmpeg version 2026-11-19-git-01ca75d350-full_build-www.gyan.dev",
+   "version_source": "first line of -version",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 6 base B0",
+   "product_version": "0.9.1+B0",
+   "version_string": "oadec 0.9.1 (built at B0 2f843b1)",
+   "version_source": "output of --version; commit from the lead's build record",
+   "sha256": "50629001eeafda1468f5c6cd80d9030d9944791c4da923b7bf6f415b637a4acc",
+   "bytes": 4697600,
+   "tool_files_sha256": "198f7902b7f60ad3d249a425e6656d3a3a8ae1f088973576820b8ad5491960a3",
+   "tool_file_count": 1
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.9.1)",
+   "product_version": "0.9.1",
+   "version_string": "oadec 0.9.1",
+   "version_source": "output of --version",
+   "sha256": "0f4cb3550f2fc62482dfa0f73898de8d869e89497065c6b28ac053b14448fe52",
+   "bytes": 3981312,
+   "tool_files_sha256": "93183342ac3ea3e5254c012aaa638eae7dcb01c439f8dcb68cc2afb685af4f83",
+   "tool_file_count": 1
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1
+  }
+ ],
+ "inputs": [],
+ "outputs": [],
+ "measurements": [
+  {
+   "id": "M0.dee-in-dme",
+   "question": "Which Dolby Encoding Engine is inside Dolby Media Encoder 4.0.0?",
+   "answer": "Dolby Encoding Engine 6.5.4-dme+b56bc97e, the same banner in all eleven tools of the dee-dir folder (interface versions 1.0.0 to 2.4.0, dated Jul 27 2026). The round 5 encodes were made with 5.7.2.aec4fa9c-master.",
+   "evidence_class": "K",
+   "metric": "version banner of each tool's --help",
+   "value": "6.5.4-dme+b56bc97e",
+   "threshold": {
+    "metric": "version string equal to the one behind the stored evidence",
+    "comparison": "==",
+    "value": "5.7.2.aec4fa9c-master",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "identity: any other string means another encoder"
+   },
+   "verdict": "changed",
+   "differences": 1,
+   "verdict_reason": "DEE 5.7.2 is replaced by DEE 6.5.4 inside DME 4.0.0; no encode taken with 5.7.2 can be repeated",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "the 5.7.2 help dumps are stored in docs/dolby-tools.md (captured 2026-09-09)",
+    "legacy_reference": "docs/dolby-tools.md, help of dee_dthd_encoder, dee_ddp_encoder, dee_ddpjoc_encoder, atmos_info"
+   },
+   "commands": [
+    "<DME_DEE>/<tool>.exe --help (eleven tools)"
+   ]
+  },
+  {
+   "id": "M0.drp",
+   "question": "Which Reference Player is installed?",
+   "answer": "Dolby Reference Player 4.3.0.19359; its GStreamer is 1.22.10 and every Dolby plugin reports plugin version 0.0.1 (the same string as before, so the plugin version says nothing; the plugin files' SHA-256 are in the lock).",
+   "evidence_class": "K",
+   "metric": "drp.exe --version",
+   "value": "4.3.0.19359",
+   "threshold": {
+    "metric": "version string equal to the one behind the stored evidence",
+    "comparison": "==",
+    "value": "3.2.0.8040",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "identity"
+   },
+   "verdict": "changed",
+   "differences": 1,
+   "verdict_reason": "3.2.0.8040 is replaced by 4.3.0.19359",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "the 3.2.0 --version and --help output is stored in docs/dolby-tools.md"
+   },
+   "commands": [
+    "<DRP>/drp.exe --version",
+    "<DRP>/gst-inspect-1.0.exe --version"
+   ]
+  },
+  {
+   "id": "M0.dee521",
+   "question": "Is the standalone DEE still 5.2.1?",
+   "answer": "Yes: dee.exe prints 'Version 5.2.1, Jun 10 2022', dee_ddp_encoder 'Dolby Encoding Engine version 5.2.1', atmos_info 'version 1.1'; the option sets equal the stored help dumps.",
+   "evidence_class": "K",
+   "metric": "version banner and option set",
+   "value": "5.2.1",
+   "threshold": {
+    "metric": "version string and option set equal to the stored help",
+    "comparison": "==",
+    "value": "5.2.1, no option added or removed",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "identity"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "same version string, no option added or removed (dee.exe, dee_ddp_encoder, atmos_info)",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "same tool, stored help dumps"
+   },
+   "commands": [
+    "<DEE521>/dee.exe --help",
+    "<DEE521>/dee_ddp_encoder.exe --help",
+    "<DEE521>/atmos_info.exe --help"
+   ]
+  },
+  {
+   "id": "M0.ac3dec-object-mode",
+   "question": "Does dlbac3dec in 4.3 still have the object mode, out-ch-config 21, and the same numbers for 2.0, 5.1 and 7.1?",
+   "answer": "Yes. out-ch-config now lists (21) 'raw' in its own enumeration, which 3.2.0 did not (the old note: the enumeration stopped at 7.1 and 21 was accepted anyway); 0 = 2.0, 7 = 5.1 and 11 = 7.1 are unchanged; 1-6 and 8-10 are the other layouts. That the value still decodes objects is measured by M1.1, not here.",
+   "evidence_class": "K",
+   "metric": "gst-inspect-1.0 dlbac3dec, enumeration DlbAc3DecOutChConfig",
+   "value": {
+    "raw": 21,
+    "2.0": 0,
+    "5.1": 7,
+    "7.1": 11
+   },
+   "threshold": {
+    "metric": "numeric values used by the scripts (21, 0, 7, 11)",
+    "comparison": "==",
+    "value": {
+     "raw": 21,
+     "2.0": 0,
+     "5.1": 7,
+     "7.1": 11
+    },
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "tools/synth_accept.py and the sweeps hard-code these numbers"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "every hard-coded value has the same meaning; 21 is now documented by the element itself",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "the 3.2.0 behaviour is recorded in docs/dolby-tools.md ('The Reference Player also decodes to objects')"
+   },
+   "commands": [
+    "<DRP>/gst-inspect-1.0.exe dlbac3dec"
+   ]
+  },
+  {
+   "id": "M0.ac3dec-properties",
+   "question": "Are drc-suppress, drc-mode, drc-cut, drc-boost and drop-delay still properties of dlbac3dec, with custom-0 among the DRC modes?",
+   "answer": "Yes: drc-suppress (boolean, default false), drop-delay (boolean, default false), drc-mode enumeration 0 custom-0, 1 custom-1, 2 line (default), 3 rf, 4-7 portable -8/-11/-14/-16, drc-cut and drc-boost 0-100 (default 100). New beside them: dmx-mode, max-errors, min-latency, plc, tolerance. No 'presentation' property on dlbac3dec.",
+   "evidence_class": "K",
+   "metric": "gst-inspect-1.0 dlbac3dec",
+   "value": [
+    "drc-suppress",
+    "drc-mode",
+    "drc-cut",
+    "drc-boost",
+    "drop-delay"
+   ],
+   "threshold": {
+    "metric": "properties used by the scripts present",
+    "comparison": "==",
+    "value": "all present",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "the object and channel recipes of docs/dolby-tools.md set them"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "every property the recipes set exists with the documented values",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "the recipes ran on 3.2.0 with these properties"
+   },
+   "commands": [
+    "<DRP>/gst-inspect-1.0.exe dlbac3dec"
+   ]
+  },
+  {
+   "id": "M0.truehddec-object-mode",
+   "question": "Does dlbtruehddec in 4.3 still take out-ch-config 21 and presentation 16?",
+   "answer": "Yes. out-ch-config lists only 0 (2.0), 7 (5.1), 11 (7.1) and 21 (raw); presentation lists 0 (auto), 2, 6, 8 and 16. drc-mode is disabled (default), follow, normal, heavy; drc-cut and drc-boost 0-100. dlbtruehddec has no drc-suppress and no drop-delay property (the TrueHD recipes never set them).",
+   "evidence_class": "K",
+   "metric": "gst-inspect-1.0 dlbtruehddec",
+   "value": {
+    "raw": 21,
+    "presentation_16": 16
+   },
+   "threshold": {
+    "metric": "values used by tools/dolby_truehd_sweep.py and synth_accept.py",
+    "comparison": "==",
+    "value": {
+     "raw": 21,
+     "presentation_16": 16
+    },
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "the TrueHD object recipe is out-ch-config=21 presentation=16"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "both values exist with the same meaning",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "recipe recorded for 3.2.0 in docs/dolby-tools.md"
+   },
+   "commands": [
+    "<DRP>/gst-inspect-1.0.exe dlbtruehddec",
+    "<DRP>/gst-inspect-1.0.exe dlbtruehdparse"
+   ]
+  },
+  {
+   "id": "M0.oar-and-bin",
+   "question": "What do dlboar and dlbaudiodecbin offer in 4.3?",
+   "answer": "dlboar: out-ch-config 0 2.0, 3 3.1, 7 5.1, 11 7.1, 12 9.1, 13 5.1.2, 14 5.1.4, 15 7.1.2, 16 7.1.4, 17 7.1.6, 18 9.1.2, 19 9.1.4, 20 9.1.6; drop-delay, limiter-enable, bass-ext-mode. dlbaudiodecbin exposes the decoders' properties with ac3dec-/ac4dec-/truehddec- prefixes and oar-* (oar-drop-delay, oar-limiter-enable, oar-bass-ext-mode), plus disable-oar, enable-gapless and channel-map. drp.exe gained --disable-oar, --oar-drop-delay and --oar-limiter-enable against the 3.2.0 help.",
+   "evidence_class": "K",
+   "metric": "gst-inspect-1.0 dlboar / dlbaudiodecbin; drp.exe --help against the stored 3.2.0 help",
+   "value": {
+    "drp_options_added": 3,
+    "drp_options_removed": 0
+   },
+   "threshold": {
+    "metric": "options of drp.exe removed against the stored help",
+    "comparison": "==",
+    "value": 0,
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "a removed option would break a recipe; added ones do not"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "no drp.exe option was removed; three were added",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "drp.exe --help of 3.2.0 stored in docs/dolby-tools.md"
+   },
+   "commands": [
+    "<DRP>/gst-inspect-1.0.exe dlboar",
+    "<DRP>/gst-inspect-1.0.exe dlbaudiodecbin",
+    "<DRP>/drp.exe --help"
+   ]
+  },
+  {
+   "id": "M0.dthd-options",
+   "question": "Does dee_dthd_encoder in DME 4.0 offer --presentation atmos:legacy_authoring and number_of_elements?",
+   "answer": "Yes, as in 5.7.2: atmos presentation options drc_profile (default film_light), number_of_elements 12|14|16 (default 12), legacy_authoring (default 1). Input formats atmos_mezz|wav|wav_list; presentations 2ch|6ch|8ch|atmos; sample rates 48 and 96 kHz (Atmos mezzanine 48 kHz only).",
+   "evidence_class": "B",
+   "metric": "--help and --morehelp all",
+   "value": {
+    "legacy_authoring_default": 1,
+    "number_of_elements": [
+     12,
+     14,
+     16
+    ]
+   },
+   "threshold": {
+    "metric": "options of the stored 5.7.2 help removed",
+    "comparison": "==",
+    "value": 0,
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "a removed option would break a recipe"
+   },
+   "verdict": "changed",
+   "differences": 1,
+   "verdict_reason": "one option of the 5.7.2 help is gone: -l, the option that named the authorisation file; the old encode recipes pass it and will be refused. legacy_authoring and number_of_elements are unchanged.",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "5.7.2 help stored"
+   },
+   "commands": [
+    "<DME_DEE>/dee_dthd_encoder.exe --help",
+    "<DME_DEE>/dee_dthd_encoder.exe --morehelp all"
+   ]
+  },
+  {
+   "id": "M0.ddpjoc-options",
+   "question": "What do dee_ddpjoc_encoder's --encoder, --data-rate and --input-format offer in DME 4.0?",
+   "answer": "--input-format atmos_mezz|cbi_wav (cbi_wav takes height_trim_5_1 and surround_trim_5_1); --data-rate auto|384|448|576|640|768|1024 (the same list 5.7.2 printed); --encoder lists mode general|music, preferred_downmix_mode, lo/ro and lt/rt mix levels and drc_profile(_line/_rf), and no 'bluray' or 'bluray_secondary' value. 5.7.2's help did not list 'bluray' either, yet accepted '--encoder bluray', so the help does not settle whether 4.0 takes it (M1.7). New options: --cut-point, --input-manifest, --plugin-dir, --template.",
+   "evidence_class": "B",
+   "metric": "--help and --morehelp all against the stored 5.7.2 help",
+   "value": {
+    "options_removed": 1,
+    "options_added": 4
+   },
+   "threshold": {
+    "metric": "options of the stored 5.7.2 help removed",
+    "comparison": "==",
+    "value": 0,
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "a removed option would break a recipe"
+   },
+   "verdict": "changed",
+   "differences": 1,
+   "verdict_reason": "-l (the authorisation file option) is gone, as in the other two encoders",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "5.7.2 help stored"
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --help",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --morehelp all"
+   ]
+  },
+  {
+   "id": "M0.ddp-options",
+   "question": "Does dee_ddp_encoder --morehelp encoder still offer surround_90deg_phase_shift?",
+   "answer": "Yes: surround_90deg_phase_shift (default 1, 'Disabled for Dolby Atmos inputs') and surround_3dB_attenuation (default 0, the 4.0 release notes' new default). Input formats atmos_mezz|wav|wav_list|pcm_s16le|pcm_s24le|pcm_f32le; output layout auto|mono|stereo|5.1. New option: --template; -l is gone.",
+   "evidence_class": "B",
+   "metric": "--help and --morehelp all against the stored 5.7.2 help",
+   "value": {
+    "surround_90deg_phase_shift_default": 1,
+    "surround_3dB_attenuation_default": 0
+   },
+   "threshold": {
+    "metric": "options of the stored 5.7.2 help removed",
+    "comparison": "==",
+    "value": 0,
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "a removed option would break a recipe"
+   },
+   "verdict": "changed",
+   "differences": 1,
+   "verdict_reason": "-l (the authorisation file option) is gone",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "5.7.2 help stored"
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddp_encoder.exe --help",
+    "<DME_DEE>/dee_ddp_encoder.exe --morehelp all"
+   ]
+  },
+  {
+   "id": "M0.atmos-info",
+   "question": "Which atmos_info is in DME 4.0, and does it still validate by default?",
+   "answer": "AtmosInfo Tool 2.0.0 (library 3.2.0+devel_builder.d8a9b000), part of DEE 6.5.4; --validate defaults to 1. Against the 5.7.2 help: --plugin-dir and --template added, nothing removed.",
+   "evidence_class": "K",
+   "metric": "--help and --version 1",
+   "value": "2.0.0",
+   "threshold": {
+    "metric": "options of the stored 5.7.2 help removed",
+    "comparison": "==",
+    "value": 0,
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "a removed option would break a recipe"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "no option removed",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "5.7.2 help stored"
+   },
+   "commands": [
+    "<DME_DEE>/atmos_info.exe --help",
+    "<DME_DEE>/atmos_info.exe --version 1"
+   ]
+  },
+  {
+   "id": "M0.encoders-run",
+   "question": "Do the DME 4.0 encoders run from the command line?",
+   "answer": "Not known. Stop 1 only asked for help text: every tool printed it and exited 0. The encoders no longer take an option naming an authorisation file; whether an encode runs is the first step of stop 2 (one short encode per encoder). If it does not run, the encodes of M1-M4 are unmeasurable and the work stops there.",
+   "evidence_class": "V",
+   "verdict": "unmeasurable",
+   "verdict_reason": "no encode is allowed at stop 1",
+   "threshold": null,
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "a property of the new installation"
+   },
+   "commands": []
+  },
+  {
+   "id": "M0.truehdd",
+   "question": "Which truehdd is used for the second opinion, and which OAMD reader does it carry?",
+   "answer": "truehdd b54f209 with truehd library 0.7.1 (its --version). It does not print the version of an OAMD component: unknown.",
+   "evidence_class": "K",
+   "metric": "--version",
+   "value": "b54f209 / truehd 0.7.1",
+   "threshold": null,
+   "verdict": "unmeasurable",
+   "verdict_reason": "the version of its OAMD reader is not printed; the binary's SHA-256 identifies the build instead",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "the build behind the earlier second-opinion record is not known"
+   },
+   "commands": [
+    "<CARGO_BIN>/truehdd.exe --version"
+   ]
+  }
+ ],
+ "notes": [
+  "Every SHA-256 here is of the installed file at 2026-11-22; the per-tool files_sha256 covers every .exe and .dll of the tool (12 in the Media Encoder's dee-dir, 244 in the Reference Player with gst-plugins, 71 in the standalone DEE).",
+  "Raw help texts, the local lock with installation roots and the machine description stay outside the repository.",
+  "No encode and no decode was run at stop 1."
+ ]
+}

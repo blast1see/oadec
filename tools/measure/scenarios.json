@@ -1,0 +1,259 @@
+{
+ "what": "Round 6 P4: the measurements of stop 2 and their acceptance thresholds, written at stop 1 before any of them ran. A threshold here is never loosened after a result is seen; a measurement that cannot be taken is 'unmeasurable', which is not a success. Input names are title-free labels; the local plan maps them to files and their SHA-256.",
+ "written_utc": "2026-11-22T09:50:00Z",
+ "amended_utc": "2026-11-22T11:13:00Z",
+ "amendments": ["2026-11-22T11:13:00Z: M4.7 and M4.8 added at stop 2 by the lead's decision (ONAY 1), before either ran. No earlier threshold changed."],
+ "verdicts": {
+  "reproduced": "the new tools give the result within the threshold written here",
+  "changed": "outside the threshold, with the count of differences",
+  "unmeasurable": "could not be measured, with the reason; not a success, never turned into PASS"
+ },
+ "comparable_to_legacy": {
+  "yes": "a stored result of the old Dolby tools (Reference Player 3.2.0, DEE 5.7.2) exists for the same input",
+  "no": "no old tool and no stored old output: the measurement sets a 4.0/4.3 baseline and neither confirms nor refutes the old result"
+ },
+ "stop_2_order": [
+  "S0 lock-verify (exit 3 stops everything)",
+  "S1 one short encode per encoder (dee_ddpjoc_encoder, dee_dthd_encoder) of the committed authored scene: do the DME 4.0 encoders run from the command line at all? If not, stop and report; every encode below is then unmeasurable",
+  "M1.1, M2.1 (Dolby 4.3 against the stored Dolby 3.2 decodes: did the reference decoder change?)",
+  "M1.2 (second run of the same decode: same verdict under the same lock)",
+  "M1.3-M1.5, M2.2-M2.5, M3.1, M3.5 (decodes only)",
+  "M1.6, M1.7, M3.4, M3.6, M4.1-M4.4 (encodes)",
+  "M3.3 (the long sweep, last)",
+  "M4.5, M4.6 (no Dolby tool; M4.6 after P1 is integrated)"
+ ],
+ "scenarios": [
+  {
+   "id": "M1",
+   "title": "E-AC-3 JOC objects",
+   "measurements": [
+    {
+     "id": "M1.1",
+     "question": "Does Reference Player 4.3's object decode equal the stored 3.2.0 decode of the same streams?",
+     "inputs": ["gate-A", "gate-B", "gate-C", "gate-D", "gate-E", "gate-F", "fixture-joc-clip-gain", "fixture-joc-onset-steep", "fixture-joc-steep"],
+     "dolby_calls": ["<DRP>/gst-launch-1.0.exe filesrc ! dlbac3parse ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! filesink"],
+     "threshold": {"metric": "per object/channel SNR of 4.3 against 3.2 at lag 0, and the lag of best alignment", "comparison": ">=", "value": 140, "unit": "dB (every object, lag 0, same channel count and length)", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Both are Dolby's float decoder on identical bytes; an unchanged decoder gives identical or float-rounding-level output (the R5 tap comparisons put float agreement at 281-314 dB, their floor at 120 dB). 140 dB leaves room for summation order and nothing else. A lag other than 0 is 'changed' whatever the SNR."},
+     "comparable_to_legacy": {"value": "yes", "reason": "3.2.0 object dumps of these exact clips are stored (dated 2026-11-10 and 2026-11-15, before the 2026-11-21 upgrade)"}
+    },
+    {
+     "id": "M1.2",
+     "question": "Does a second 4.3 decode, under the same lock, give the bytes of the round 5 decodes of 2026-11-21 20:39?",
+     "inputs": ["gate-A", "fixture-joc-clip-gain", "dee-encode-spx-768"],
+     "dolby_calls": ["as M1.1"],
+     "threshold": {"metric": "SHA-256 of the decoded object file", "comparison": "==", "value": "the round 5 decode's SHA-256", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Same binary, same input, same options: a deterministic decoder must repeat byte for byte. Also settles which player wrote the round 5 decodes (the record says 4.3.0 as far as the file times show)."},
+     "comparable_to_legacy": {"value": "no", "reason": "a 4.3 against 4.3 repeatability check; it says nothing about 3.2.0"}
+    },
+    {
+     "id": "M1.3",
+     "question": "Does oadec's object gate against Dolby 4.3 hold the audit's per-title figures?",
+     "inputs": ["gate-A", "gate-B", "gate-C", "gate-D", "gate-E", "gate-F"],
+     "dolby_calls": ["as M1.1"],
+     "threshold": {"metric": "drop of worst and of median object SDR against the audit baseline (tools/joc_object_gate.py rule), oadec at PATH 0.9.1 and at B0", "comparison": "<=", "value": 0.5, "unit": "dB, each title, both statistics", "written_utc": "2026-11-22T09:50:00Z", "rationale": "The gate's own committed rule (joc_object_gate.py: PASS when worst and median drop <= 0.5 dB). If M1.1 is 'changed', a drop here is attributed to the decoder, not to oadec, and reported as such."},
+     "comparable_to_legacy": {"value": "yes", "reason": "the baseline figures were measured against 3.2.0 dumps of the same clips"}
+    },
+    {
+     "id": "M1.4",
+     "question": "The first 512 object samples of a stream: is the difference against Dolby 4.3 what round 5 recorded?",
+     "inputs": ["fixture-joc-clip-gain", "dee-encode-dither-tone-384", "dee-encode-spx-768"],
+     "dolby_calls": ["as M1.1"],
+     "threshold": {"metric": "object SNR over samples 0-511, oadec against Dolby 4.3; and Dolby 4.3 against Dolby 3.2 over the same window where a 3.2 dump exists", "comparison": "<=", "value": 1.0, "unit": "dB absolute change from the round 5 figures (21 dB on the clip-gain fixture, about 40 dB on the DEE encodes); 3.2 against 4.3 judged by M1.1's 140 dB", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Deterministic tools on fixed bytes; the round 5 figures were rounded to whole dB, so 1 dB covers the rounding. No algorithm change is expected or allowed this round."},
+     "comparable_to_legacy": {"value": "yes", "reason": "a 3.2.0 dump of the clip-gain fixture is stored (2026-11-15); the DEE encodes have only 4.3 decodes, which the record lists separately"}
+    },
+    {
+     "id": "M1.5",
+     "question": "At a JOC sequence restart, does Dolby 4.3 still mute the objects for about 768 samples?",
+     "inputs": ["splice-spx-768-x2"],
+     "dolby_calls": ["as M1.1"],
+     "threshold": {"metric": "length of the run of digital zeros in every object at the splice; core difference against oadec", "comparison": "in", "value": [704, 832], "unit": "samples (768 +- 64); core difference <= -120 dBFS", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Round 5 saw about 768 samples with a fade either side; +-64 covers where the fade ends. The core matched to -126 dBFS then."},
+     "comparable_to_legacy": {"value": "no", "reason": "the splice was only ever decoded after the upgrade; no 3.2.0 decode of it exists"}
+    },
+    {
+     "id": "M1.6",
+     "question": "Does DME 4.0's dee_ddpjoc_encoder, given the round 5 masters and options, write the bytes DEE 5.7.2 wrote?",
+     "inputs": ["p1-masters (16 encodes)"],
+     "dolby_calls": ["<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --start 0 --data-rate <rate> --overwrite 1"],
+     "threshold": {"metric": "byte equality with the stored 5.7.2 encode; if not equal, oadec against Dolby 4.3 steady object SNR against the round 5 table", "comparison": "==", "value": "identical bytes", "unit": "count of encodes that differ is reported; for those, SNR change <= 0.5 dB is recorded separately", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Byte equality is the only threshold that says 'the encoder did not change'. A different encoder writing different bytes is 'changed', not a failure of oadec; the SNR column then shows what it does to the objects."},
+     "comparable_to_legacy": {"value": "yes", "reason": "the masters and the 5.7.2 encodes of 2026-11-21 16:25 are stored"}
+    },
+    {
+     "id": "M1.7",
+     "question": "Do 'bluray_secondary' or channel-based 9.1.6 input make dee_ddpjoc_encoder write a downmix configuration other than 3 and 4?",
+     "inputs": ["authored-scene", "cbi-916-tones (to be generated)"],
+     "dolby_calls": ["<DME_DEE>/dee_ddpjoc_encoder.exe -e bluray_secondary ...", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format cbi_wav ..."],
+     "threshold": {"metric": "dmx_config / JOC configuration read by oadec verify --json", "comparison": "in", "value": [3, 4], "unit": "configuration number; reproduced = only the known configurations appear, changed = 1 or 2 appears (count of streams)", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Configurations 1 and 2 have never been seen. DME 4.0's help lists no 'bluray' or 'bluray_secondary' encoder value (stop 1 capture), but DEE 5.7.2 accepted '--encoder bluray' without listing it either, so the help settles nothing; a refusal is recorded with its message ('changed' is reserved for a new configuration). The same run answers whether '--encoder bluray' (configuration 4 at 1152-1664 kbit/s in 5.7.2) is still accepted."},
+     "comparable_to_legacy": {"value": "no", "reason": "no earlier encoder offered these inputs"}
+    }
+   ]
+  },
+  {
+   "id": "M2",
+   "title": "Enhanced coupling",
+   "measurements": [
+    {
+     "id": "M2.1",
+     "question": "Does Reference Player 4.3 decode the round 5 ECPL sweep and carriers to the bytes of the stored 3.2.0 decodes?",
+     "inputs": ["round-4-clip sweep (19 files)", "13 carriers (40 stored Dolby decodes)"],
+     "dolby_calls": ["<DRP>/gst-launch-1.0.exe ... dlbac3dec out-ch-config=<layout> drc-suppress=true ... (as tools/ecpl_carriers.py dolby)"],
+     "threshold": {"metric": "per channel SNR of 4.3 against 3.2 at lag 0", "comparison": ">=", "value": 140, "unit": "dB, every channel of every decode", "written_utc": "2026-11-22T09:50:00Z", "rationale": "As M1.1: same bytes into Dolby's decoder."},
+     "comparable_to_legacy": {"value": "yes", "reason": "decoded 2026-11-21 14:18 to 15:45, before the upgrade at 16:41"}
+    },
+    {
+     "id": "M2.2",
+     "question": "Is the 128-cell table of the round-4 clip the same against Dolby 4.3?",
+     "inputs": ["round-4-clip"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "cells whose value differs from round 5", "comparison": "==", "value": 0, "unit": "cells differing by more than 0.05 dB; also '50 of 128 pairs further, largest 4.04 dB' must repeat", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Round 5 reproduced round 4 cell for cell (0 cells different); 0.05 dB is the table's printed precision."},
+     "comparable_to_legacy": {"value": "yes", "reason": "round 5 table measured against 3.2.0 on the same stream bytes"}
+    },
+    {
+     "id": "M2.3",
+     "question": "Do the ten holdout carriers give the same promotion verdict (not promoted) against Dolby 4.3?",
+     "inputs": ["10 holdout carriers"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "per carrier pass/fail of the promotion rule", "comparison": "==", "value": 0, "unit": "carriers whose verdict flips", "written_utc": "2026-11-22T09:50:00Z", "rationale": "The promotion rule is fixed; only the reference decoder changed."},
+     "comparable_to_legacy": {"value": "yes", "reason": "round 5 decodes of the same carriers are stored"}
+    },
+    {
+     "id": "M2.4",
+     "question": "Does DEE 5.2.1 ddp_decode (unchanged, standalone) still decode the carriers as before?",
+     "inputs": ["13 carriers"],
+     "dolby_calls": ["<DEE521>/dee.exe --xml ec3_ddp_decode_wav_manifest.xml ..."],
+     "threshold": {"metric": "byte equality with any stored ddp_decode output; otherwise per channel SNR against Dolby 4.3", "comparison": ">=", "value": 140, "unit": "dB against Dolby 4.3 where no stored output exists", "written_utc": "2026-11-22T09:50:00Z", "rationale": "The standalone DEE's files are locked by SHA-256; its output cannot change. Against the player it is a second Dolby decoder, so agreement at float level is the expectation."},
+     "comparable_to_legacy": {"value": "no", "reason": "no stored ddp_decode output was seen in the round 5 folders (stop 1 inventory); the tool itself is the same version as before"}
+    },
+    {
+     "id": "M2.5",
+     "question": "Do the angle/chaos groupings of Dolby's decorrelation stay the same (decorrelation consistency)?",
+     "inputs": ["round-4-clip sweep"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "the partition of the 14 angle_chaos streams into identical-output groups", "comparison": "==", "value": "round 5 partition", "unit": "streams moved between groups (count)", "written_utc": "2026-11-22T09:50:00Z", "rationale": "A partition is exact; any move is a change in Dolby's decoder."},
+     "comparable_to_legacy": {"value": "yes", "reason": "round 5 groups measured against 3.2.0"}
+    }
+   ]
+  },
+  {
+   "id": "M3",
+   "title": "TrueHD Atmos",
+   "measurements": [
+    {
+     "id": "M3.1",
+     "question": "Are oadec's TrueHD objects bit-exact against Dolby 4.3, and is Dolby 4.3 bit-exact against its stored 3.2.0 dump?",
+     "inputs": ["thd-gate-P (50 MB head)"],
+     "dolby_calls": ["<DRP>/gst-launch-1.0.exe filesrc ! qtdemux ! dlbtruehdparse enable-metadata=true ! dlbtruehddec out-ch-config=21 presentation=16 ! audio/x-raw(meta:DlbObjectAudioMeta),format=S32LE ! filesink"],
+     "threshold": {"metric": "differing samples", "comparison": "==", "value": 0, "unit": "samples, after alignment by the known decoder delay", "written_utc": "2026-11-22T09:50:00Z", "rationale": "TrueHD is lossless; the gate has always been bit-exact."},
+     "comparable_to_legacy": {"value": "yes", "reason": "3.2.0 dump stored (2026-11-10)"}
+    },
+    {
+     "id": "M3.2",
+     "question": "The second bit-exact gate title (TrueHD Atmos)",
+     "inputs": ["thd-gate-T"],
+     "dolby_calls": ["as M3.1"],
+     "threshold": {"metric": "differing samples", "comparison": "==", "value": 0, "unit": "samples", "written_utc": "2026-11-22T09:50:00Z", "rationale": "As M3.1."},
+     "comparable_to_legacy": {"value": "no", "reason": "the TrueHD source is not in the work folder at stop 1 (only its AC-3 and E-AC-3 heads are) and no 3.2.0 dump of it is stored; unmeasurable unless the source is extracted again"}
+    },
+    {
+     "id": "M3.3",
+     "question": "Does Dolby 4.3's object mode still refuse the same 89 of 194 object presentations?",
+     "inputs": ["library sweep, 186 files, 194 object presentations"],
+     "dolby_calls": ["as M3.1, 20 s head of each, through tools/dolby_truehd_sweep.py"],
+     "threshold": {"metric": "presentations whose opened/refused verdict flips", "comparison": "==", "value": 0, "unit": "presentations", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Round 3 found the verdict repeatable three runs out of three; any flip is a decoder change."},
+     "comparable_to_legacy": {"value": "yes", "reason": "the 2026-09-10 sweep (opened 105, refused 89) is stored per presentation; the library roots must be the same files"}
+    },
+    {
+     "id": "M3.4",
+     "question": "Does dee_dthd_encoder write extended-precision positions with legacy_authoring=0, and not with 1, as its guide says?",
+     "inputs": ["authored-scene", "p3 DAMF set"],
+     "dolby_calls": ["<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <damf> -o <out>", "... legacy_authoring=1 ..."],
+     "threshold": {"metric": "count of object updates with extended precision, read by oadec oamd --json; position error against the authored scene", "comparison": "==", "value": "legacy_authoring=0: > 0 updates; legacy_authoring=1: 0 updates", "unit": "updates; positions within one quantisation step of the authored value", "written_utc": "2026-11-22T09:50:00Z", "rationale": "The guide's own claim (B). Reproduced means the guide's claim holds on this encoder."},
+     "comparable_to_legacy": {"value": "no", "reason": "never measured with DEE 5.7.2"}
+    },
+    {
+     "id": "M3.5",
+     "question": "Does Dolby 4.3's object mode still refuse oadec-synth's 0x31EC stream?",
+     "inputs": ["synth-31ec (generated by the committed ISF tests)"],
+     "dolby_calls": ["as M3.1"],
+     "threshold": {"metric": "opened or refused", "comparison": "==", "value": "refused", "written_utc": "2026-11-22T09:50:00Z", "rationale": "The round 5 record (matrix row 94, N/T) is a refusal; opening is a change."},
+     "comparable_to_legacy": {"value": "yes", "reason": "the same generated stream was refused by 3.2.0"}
+    },
+    {
+     "id": "M3.6",
+     "question": "Are two TrueHD encodes of one input the same after decoding (encoder run-to-run)?",
+     "inputs": ["authored-scene"],
+     "dolby_calls": ["<DME_DEE>/dee_dthd_encoder.exe twice, same arguments"],
+     "threshold": {"metric": "differing decoded samples (oadec decode of each encode)", "comparison": "==", "value": 0, "unit": "samples; bytes are known to differ run to run, so they are not compared", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Lossless coding of one input must decode to one signal whatever bytes the encoder writes."},
+     "comparable_to_legacy": {"value": "no", "reason": "a 4.0 property; the 5.7.2 run-to-run byte difference was noted but not measured this way"}
+    }
+   ]
+  },
+  {
+   "id": "M4",
+   "title": "Metadata",
+   "measurements": [
+    {
+     "id": "M4.1",
+     "question": "Do the DME 4.0 encoders ignore screenFactor, depthFactor and trimBypass, as 5.7.2 did (round 5, seven variants)?",
+     "inputs": ["p3 key-probe set (7 variants)"],
+     "dolby_calls": ["<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz ...", "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos ..."],
+     "threshold": {"metric": "JOC: variants whose bytes differ from the control; TrueHD: screen-referenced updates and payloads with trim (oadec oamd --json)", "comparison": "==", "value": 0, "unit": "variants / updates", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Round 5: every JOC variant was the control's bytes and TrueHD carried no screen reference and no trim."},
+     "comparable_to_legacy": {"value": "yes", "reason": "same input set, result stored; property-level only, since the bytes of a different encoder are not comparable"}
+    },
+    {
+     "id": "M4.2",
+     "question": "Do per-object binauralRenderMode, headTrackMode, dialog, music, decorr, trim and size3D reach the bitstream?",
+     "inputs": ["authored-scene variants, one key changed each"],
+     "dolby_calls": ["as M4.1"],
+     "threshold": {"metric": "per variant: JOC bytes against the control; TrueHD oamd --json against the control; encoder exit code and message", "comparison": "==", "value": 0, "unit": "fields that differ from the control; a refusal is recorded as 'changed' with its message", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Measured and reported only; nothing found here is carried into oadec this round (plan decision 3)."},
+     "comparable_to_legacy": {"value": "no", "reason": "never measured with the old encoders"}
+    },
+    {
+     "id": "M4.3",
+     "question": "Does DME 4.0's atmos_info --validate 1 accept oadec's golden DAMF and ADM?",
+     "inputs": ["authored-scene DAMF and ADM written by oadec at PATH 0.9.1 and at B0"],
+     "dolby_calls": ["<DME_DEE>/atmos_info.exe -i <file> --validate 1"],
+     "threshold": {"metric": "exit code and validation messages", "comparison": "==", "value": 0, "unit": "exit code; no validation error", "written_utc": "2026-11-22T09:50:00Z", "rationale": "5.7.2 accepted them (docs/dolby-tools.md)."},
+     "comparable_to_legacy": {"value": "yes", "reason": "5.7.2 result recorded for the same kind of file"}
+    },
+    {
+     "id": "M4.4",
+     "question": "Do the Reference Player's --metadata-directory CSV files agree field by field with oadec oamd --json?",
+     "inputs": ["gate-A", "thd-gate-P", "authored-scene encodes"],
+     "dolby_calls": ["<DRP>/drp.exe -i <stream> --metadata-directory <dir> ..."],
+     "threshold": {"metric": "fields that disagree after unit conversion", "comparison": "==", "value": 0, "unit": "fields; positions to the coded quantum, gains to 0.01 dB", "written_utc": "2026-11-22T09:50:00Z", "rationale": "Both read the same coded values; any disagreement is a finding to explain against the standard."},
+     "comparable_to_legacy": {"value": "no", "reason": "the 3.2.0 player's CSV output was never stored"}
+    },
+    {
+     "id": "M4.5",
+     "question": "Second opinion: does truehdd read P2's hand-made OAMD vectors and the first payload of the stale-first-payload title as the standard says?",
+     "inputs": ["P2 known-answer vectors", "thd-stale-first-payload"],
+     "dolby_calls": [],
+     "threshold": {"metric": "fields where truehdd disagrees with the value derived from ETSI TS 103 420", "comparison": "==", "value": 0, "unit": "fields; every disagreement listed, the standard decides", "written_utc": "2026-11-22T09:50:00Z", "rationale": "truehdd is not an oracle; a disagreement is a finding, not a failure of either side."},
+     "comparable_to_legacy": {"value": "no", "reason": "the truehdd build of the earlier second-opinion record is not known"}
+    },
+    {
+     "id": "M4.6",
+     "question": "After P1, do real encoder outputs read back unchanged?",
+     "inputs": ["every TrueHD encode of M3.4, M4.1, M4.2"],
+     "dolby_calls": [],
+     "threshold": {"metric": "oamd --json differences between B0 and the integrated binary", "comparison": "==", "value": 0, "unit": "fields", "written_utc": "2026-11-22T09:50:00Z", "rationale": "H1-H5 concern paths no Dolby encoder is known to write; a difference would mean one does."},
+     "comparable_to_legacy": {"value": "no", "reason": "a B0 against integration comparison, not a tool comparison"}
+    },
+    {
+     "id": "M4.7",
+     "question": "From a master with a 7.1.2 bed and objects, does DME 4.0 write the bed programme into OAMD (content_description, bed_channel_assignment), and does oadec oamd --json read the bed the master has?",
+     "inputs": ["authored-scene-bed712 (the authored scene with a 7.1.2 bed: L R C LFE Ls Rs Lrs Rrs Ltm Rtm)"],
+     "dolby_calls": ["<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out>", "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos -i <damf> -o <out>"],
+     "threshold": {"metric": "bed channels of the OAMD programme read by oadec oamd --json against the master's bed, per encoder", "comparison": "==", "value": "the ten channels of the master, no more, no fewer", "unit": "channels that differ (missing or extra); a stream that carries no bed programme counts every master channel as missing", "written_utc": "2026-11-22T11:13:00Z", "rationale": "Added at stop 2 by ONAY 1, before running: a second array of the OAMD payload read against Dolby-written data, to test the repository's bit-order rule (element 0 = first bit sent) beyond ext_prec_pos_presence. Reproduced = written and matching; changed = written and not matching, or not written (reported as which); unmeasurable = the encoder does not run or refuses the master."},
+     "comparable_to_legacy": {"value": "no", "reason": "no bed master was encoded with the old tools for this question"}
+    },
+    {
+     "id": "M4.8",
+     "question": "From a master carrying known, asymmetric trim values (centre only, or surround only), does the encoded stream carry a trim element, and does oadec oamd --json trim_configs match the input?",
+     "inputs": ["authored-scene-trim (the authored scene with one trim value set in the master)"],
+     "dolby_calls": ["<DME_DEE>/atmos_info.exe -i <damf> --validate 1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out>", "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 -i <damf> -o <out>"],
+     "threshold": {"metric": "trim configurations read by oadec oamd --json against the values written in the master", "comparison": "==", "value": "the configured trim equals the master's value; every other trim at its default", "unit": "trim fields that differ; a stream without a trim element counts the set value as differing", "written_utc": "2026-11-22T11:13:00Z", "rationale": "Added at stop 2 by ONAY 1, before running; second array for the bit-order rule. How a DAMF master states trim is not documented here: only keys atmos_info accepts are tried, nothing is invented; if no form is accepted the measurement is unmeasurable. Reproduced = trim element present and matching; changed = absent or not matching (reported as which)."},
+     "comparable_to_legacy": {"value": "no", "reason": "round 5 found no trim in any encode (DEE 5.7.2), but from masters without trim values"}
+    }
+   ]
+  }
+ ]
+}
