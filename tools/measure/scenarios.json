@@ -1,6 +1,8 @@
 {
  "what": "Round 6 P4: the measurements of stop 2 and their acceptance thresholds, written at stop 1 before any of them ran. A threshold here is never loosened after a result is seen; a measurement that cannot be taken is 'unmeasurable', which is not a success. Input names are title-free labels; the local plan maps them to files and their SHA-256.",
  "written_utc": "2026-11-22T09:50:00Z",
+ "amended_utc": "2026-11-22T11:13:00Z",
+ "amendments": ["2026-11-22T11:13:00Z: M4.7 and M4.8 added at stop 2 by the lead's decision (ONAY 1), before either ran. No earlier threshold changed."],
  "verdicts": {
   "reproduced": "the new tools give the result within the threshold written here",
   "changed": "outside the threshold, with the count of differences",
