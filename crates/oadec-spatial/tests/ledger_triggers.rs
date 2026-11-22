@@ -1,33 +1,31 @@
-//! Round 6, P3, stop 1: the loss kinds no test made happen, and the reserved
-//! divergence mode.
+//! Round 6, P3: the loss kinds no test made happen, the reserved codes the
+//! parser reads on past, and two bed instances of one channel.
 //!
-//! Of the 23 kinds of `LossKind::ALL`, every one but `trim-config-dropped` is
-//! made to happen by some test built from structures (`Oamd` values or
-//! writer events, not payload bytes): the inline tests of `program.rs`,
-//! `adm.rs` and `damf.rs`, `adm_roundtrip.rs` and `ledger_completeness.rs`.
-//! `trim-config-dropped` was only ever asserted to be 0
-//! (`program.rs`, `unrepresentable_semantics_are_counted_by_the_timeline`).
-//! The first test below makes it happen; it passes on the code as it is.
+//! Stop 1 found every kind but `trim-config-dropped` made to happen by some
+//! test built from structures; the first tests below make it happen.
 //!
-//! The second is red on purpose. TS 103 420 V1.2.1 clause 5.5.14 reads an
-//! `object_div_code` when `object_div_mode` is 2 or 3, and table 40 says 3 is
-//! reserved; the parser gives mode 3 the value of mode 2, and the timeline
-//! counts it as a divergence. Stop 2 counts it as reserved data instead, once
-//! the parser marks the mode (P1's API). The structure has no place for the
-//! mark yet, so the payload below stands in for what the parser makes of
-//! mode 3 today; the test is rewritten on that API and on payload bytes in
-//! stop 2.
+//! TS 103 420 V1.2.1 table 40 reserves `object_div_mode` 3 and table 17
+//! `object_size_idx` 3. Since round 6 the parser reads on past both, applies
+//! no value and marks the update (`ExtendedObjectElement::reserved_divergence`,
+//! `RenderInfo::size_reserved`); the ledger counts them as reserved data,
+//! payload-wide, once per change, as it counts the rest of the reserved data.
+//! A divergence of mode 0 to 2 is still a divergence.
 //!
-//! The third part is a loss no kind names, found while taking stock of the
-//! fields the writers write: a bed channel that two bed instances carry. Its
-//! red test asks for a refusal or a line, and leaves the choice to stop 2.
+//! A bed channel that two bed instances carry has one element id and one
+//! output channel; the writers used to let the second instance overwrite the
+//! first without a line. They refuse such a programme now.
+
+mod support;
 
 use oadec_emdf::oamd::{
-    BasicInfo, Bed, BedChannel, BlockTiming, DIVERGENCE_CODE, Element, ElementMd,
-    ExtendedObjectElement, Gain, Oamd, ObjectElement, ObjectInfoBlock, ProgramAssignment,
-    RenderInfo, Status, TrimConfig, TrimElement, UpdateTiming,
+    BasicInfo, Bed, BedChannel, BlockTiming, Element, ElementMd, ExtendedObjectElement, Gain, Oamd,
+    ObjectElement, ObjectInfoBlock, ProgramAssignment, RenderInfo, ReservedDivergence, Status,
+    TrimConfig, TrimElement, UpdateTiming,
 };
-use oadec_spatial::{DamfOptions, DamfWriter, LossClass, LossLedger, Program, Timeline};
+use oadec_spatial::{
+    AdmError, AdmOptions, AdmWriter, DamfError, DamfOptions, DamfWriter, LossClass, LossLedger,
+    Program, Timeline,
+};
 
 // ---------------------------------------------------------------------------
 // Payloads by hand, as `ledger_completeness.rs` makes them.
@@ -201,72 +199,146 @@ fn trim_modes_without_configurations_leave_no_line() {
 }
 
 // ---------------------------------------------------------------------------
-// H2: object_div_mode 3
+// H2: object_div_mode 3, and object_size_idx 3
 
-/// What the parser makes today of an update whose `obj_div_block` says
-/// `b_object_divergence` 1, `object_div_mode` 3, `object_div_code` 26: the
-/// value of table 42 at 26, as for mode 2 (`oadec-emdf/src/oamd.rs`, the
-/// `_` arm of the mode match). The structure cannot tell the two apart; this
-/// stands in for mode 3 until P1's mark exists.
-fn reserved_divergence_mode_as_parsed_today() -> Oamd {
+/// One update of the dynamic object whose divergence the parser marked as
+/// coded with the reserved `object_div_mode` 3: its value reads as 0 and the
+/// mark names the object and the block (P1's `reserved_divergence`).
+fn marked_reserved_divergence(block: usize) -> Oamd {
     let mut p = payload();
     p.elements.push(element_md(
         5,
         Element::ExtendedObject(ExtendedObjectElement {
-            divergence: Some(vec![vec![0.0], vec![DIVERGENCE_CODE[26]]]),
+            divergence: Some(vec![vec![0.0], vec![0.0]]),
             ext_precision: None,
+            reserved_divergence: vec![ReservedDivergence {
+                object: 1,
+                block,
+                code: 26,
+            }],
         }),
     ));
     p
 }
 
-/// TS 103 420 V1.2.1 table 40: `object_div_mode` 3 is reserved. The syntax of
-/// clause 5.5.14 reads six bits of `object_div_code` after it, so the bits
-/// are consumed as for mode 2, but no value is defined for them: the output
-/// drops reserved data, not a divergence. Stop 2 counts the update as
-/// `reserved-data-dropped` and not as `divergence-dropped`.
-///
-/// Red today: the timeline counts one `divergence-dropped` and no reserved
-/// data.
+/// TS 103 420 V1.2.1 table 40: `object_div_mode` 3 is reserved. The parser
+/// reads the six `object_div_code` bits clause 5.5.14 puts after it, applies
+/// no value and marks the block; the ledger counts reserved data, once per
+/// change of the marked (object, block) pairs, payload-wide (element 0, the
+/// first sample of the payload), and no divergence.
 #[test]
-#[ignore = "r6 durak 2: P1's reserved object_div_mode mark, and mode 3 counted as reserved-data-dropped, not divergence-dropped"]
 fn a_reserved_divergence_mode_is_reserved_data_not_a_divergence() {
-    let t = run(&[reserved_divergence_mode_as_parsed_today()]);
+    let mut other_block = marked_reserved_divergence(0);
+    // the same mark on another block of a payload of two blocks
+    {
+        let Element::Object(o) = &mut other_block.elements[0].element else {
+            unreachable!()
+        };
+        o.timing.blocks.push(BlockTiming {
+            block_offset_factor: 8,
+            ramp_duration: 1536,
+        });
+        for updates in &mut o.objects {
+            let again = updates[0].clone();
+            updates.push(again);
+        }
+        let Element::ExtendedObject(x) = &mut other_block.elements[1].element else {
+            unreachable!()
+        };
+        x.divergence = Some(vec![vec![0.0, 0.0], vec![0.0, 0.0]]);
+        x.reserved_divergence[0].block = 1;
+    }
+    // 0: counted; 1536: the same pair, restated; 3072: another pair
+    let t = run(&[
+        marked_reserved_divergence(0),
+        marked_reserved_divergence(0),
+        other_block,
+    ]);
     assert_eq!(
-        entry(&t.losses, "divergence-dropped"),
-        None,
-        "mode 3 defines no divergence: {:?}",
+        entry(&t.losses, "reserved-data-dropped"),
+        Some((2, LossClass::Unrepresentable, vec![(0, 0), (0, 3072)])),
+        "{:?}",
         kinds(&t.losses)
     );
-    assert_eq!(
-        entry(&t.losses, "reserved-data-dropped").map(|e| (e.0, e.1)),
-        Some((1, LossClass::Unrepresentable)),
-        "mode 3 is reserved data: {:?}",
-        kinds(&t.losses)
-    );
+    assert_eq!(entry(&t.losses, "divergence-dropped"), None);
     assert!(!t.losses.declared_loss(), "the exit code stays 0");
 }
 
-/// What the stand-in does today, which the red test above is to change: one
-/// divergence, at the object, at sample 0. Kept green so that a change of
-/// today's behaviour is seen before stop 2 rewrites both tests.
+/// A divergence of mode 0 to 2 is still a divergence (and no reserved data).
 #[test]
-fn today_a_reserved_divergence_mode_is_counted_as_a_divergence() {
-    let t = run(&[reserved_divergence_mode_as_parsed_today()]);
+fn a_coded_divergence_is_still_a_divergence() {
+    let mut p = payload();
+    p.elements.push(element_md(
+        5,
+        Element::ExtendedObject(ExtendedObjectElement {
+            divergence: Some(vec![vec![0.0], vec![0.5]]),
+            ext_precision: None,
+            ..Default::default()
+        }),
+    ));
+    let t = run(&[p]);
     assert_eq!(kinds(&t.losses), [("divergence-dropped", 1)]);
+}
+
+/// Table 17: `object_size_idx` 3 is reserved. The parser reads on, gives the
+/// update size 0 and marks it (`size_reserved`); the ledger counts reserved
+/// data as for the divergence mode: payload-wide, once per change of the
+/// marked pairs.
+#[test]
+fn a_reserved_size_index_is_reserved_data() {
+    let mut marked = payload();
+    {
+        let Element::Object(o) = &mut marked.elements[0].element else {
+            unreachable!()
+        };
+        o.objects[1][0].render.size_reserved = true;
+    }
+    let t = run(&[marked.clone(), marked, payload()]);
     assert_eq!(
-        entry(&t.losses, "divergence-dropped").map(|e| e.2),
-        Some(vec![(10, 0)])
+        entry(&t.losses, "reserved-data-dropped"),
+        Some((1, LossClass::Unrepresentable, vec![(0, 0)])),
+        "{:?}",
+        kinds(&t.losses)
     );
+    assert_eq!(kinds(&t.losses), [("reserved-data-dropped", 1)]);
+}
+
+/// The payload bytes of the two reserved codes, written by the payload
+/// writer from the syntax and read by the parser: the same lines.
+#[test]
+fn reserved_codes_in_payload_bytes_are_reserved_data() {
+    use oadec_synth::oamd::{Divergence, ElementBody, ElementMd, ExtendedObjectElement, Size};
+    let mode = |d: Divergence| {
+        let mut p = support::lfe_and_object();
+        p.elements.push(ElementMd::new(ElementBody::Extended(
+            ExtendedObjectElement {
+                divergence: Some(vec![vec![Divergence::NotCoded], vec![d]]),
+                ext_precision: None,
+            },
+        )));
+        p
+    };
+    let three = support::run(&[mode(Divergence::Reserved(26))]);
+    assert_eq!(
+        support::kinds(&three.losses),
+        [("reserved-data-dropped", 1)]
+    );
+    let two = support::run(&[mode(Divergence::Code(26))]);
+    assert_eq!(support::kinds(&two.losses), [("divergence-dropped", 1)]);
+
+    let mut size = support::lfe_and_object();
+    support::block(&mut size, 1, 0).render.size = Some(Size::Reserved);
+    let t = support::run(&[size]);
+    assert_eq!(support::kinds(&t.losses), [("reserved-data-dropped", 1)]);
 }
 
 // ---------------------------------------------------------------------------
-// Found while taking stock of what the writers write: two bed instances
-// that carry the same channel.
+// Two bed instances that carry the same channel (found in stop 1, E1).
 
 /// Two bed instances, each the LFE alone, and one dynamic object. TS 103 420
 /// V1.2.1 clauses 5.6.0.9 and 5.6.0.10 allow more than one bed instance and
-/// say nothing against a channel in two of them.
+/// say nothing against a channel in two of them; an output has one channel
+/// for it, so the writers refuse the programme before they write a byte.
 fn two_lfe_instances() -> Program {
     Program {
         beds: vec![vec![BedChannel::LFE], vec![BedChannel::LFE]],
@@ -276,56 +348,119 @@ fn two_lfe_instances() -> Program {
     }
 }
 
-/// The audio file of a DAMF set of `two_lfe_instances` whose one frame is
-/// `row` (first LFE, second LFE, object), and the writer's ledger; `None`
-/// when the writer refuses the programme.
-fn damf_of_two_lfe_instances(tag: &str, row: [i32; 3]) -> Option<(Vec<u8>, LossLedger)> {
+fn temp(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("oadec-triggers-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let written = DamfWriter::create(
+    dir
+}
+
+/// Files in `dir`.
+fn files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
+#[test]
+fn a_bed_channel_in_two_instances_is_refused_by_the_damf_writer() {
+    let dir = temp("damf-two-lfe");
+    let refused = DamfWriter::create(
         &dir,
         "d",
         &two_lfe_instances(),
         48_000,
         &DamfOptions::default(),
-    )
-    .ok()
-    .map(|mut w| {
-        w.write_frame(&row).unwrap();
-        let summary = w.finish().unwrap();
-        (
-            std::fs::read(dir.join("d.atmos.audio")).unwrap(),
-            summary.losses,
-        )
-    });
+    );
+    let written = files(&dir);
     std::fs::remove_dir_all(&dir).ok();
-    written
+    let Err(e) = refused else {
+        panic!("the set was created")
+    };
+    assert!(
+        matches!(e, DamfError::RepeatedBedChannel(BedChannel::LFE)),
+        "{e:?}"
+    );
+    assert_eq!(
+        e.to_string(),
+        "bed channel LFE is carried by more than one bed instance, and a Dolby Atmos master file has one channel for it"
+    );
+    assert_eq!(written, 0, "no file is written");
 }
 
-/// Today both instances' LFE go to one channel of the set and the second
-/// overwrites the first: a set whose first LFE is loud is the same bytes as
-/// one whose first LFE is silent, and the ledger is empty. Kept green so that
-/// stop 2 sees what it changes.
 #[test]
-fn today_the_first_of_two_lfe_instances_is_lost_without_a_line() {
-    let (loud, ledger) = damf_of_two_lfe_instances("loud", [1000, 0, 0]).expect("written");
-    let (silent, _) = damf_of_two_lfe_instances("silent", [0, 0, 0]).expect("written");
-    assert!(loud == silent, "the first LFE reached the file");
-    assert!(ledger.is_empty(), "{:?}", kinds(&ledger));
+fn a_bed_channel_in_two_instances_is_refused_by_the_adm_writer() {
+    let dir = temp("adm-two-lfe");
+    let refused = AdmWriter::create(
+        &dir.join("a.wav"),
+        &two_lfe_instances(),
+        48_000,
+        &AdmOptions::default(),
+    );
+    let written = files(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+    let Err(e) = refused else {
+        panic!("the file was created")
+    };
+    assert!(
+        matches!(e, AdmError::RepeatedBedChannel(BedChannel::LFE)),
+        "{e:?}"
+    );
+    assert_eq!(
+        e.to_string(),
+        "bed channel LFE is carried by more than one bed instance, and a Dolby Atmos master ADM bed has one track for it"
+    );
+    assert_eq!(written, 0, "no file is written");
 }
 
-/// What stop 2 is to decide: a channel of the programme that reaches no
-/// channel of the output is refused, or counted. Either passes here; silence
-/// does not.
+/// One bed instance, and two bed instances of different channels, are
+/// written as before by both writers.
 #[test]
-#[ignore = "r6 durak 2: a bed channel carried by two instances is refused or counted, not overwritten in silence (needs a decision)"]
-fn a_bed_channel_in_two_instances_is_refused_or_counted() {
-    match damf_of_two_lfe_instances("decided", [1000, 0, 0]) {
-        None => {}
-        Some((_, ledger)) => assert!(
-            !ledger.is_empty(),
-            "the first LFE is overwritten and the ledger says nothing"
+fn bed_instances_of_different_channels_are_written() {
+    for (tag, beds) in [
+        (
+            "one",
+            vec![vec![BedChannel::L, BedChannel::R, BedChannel::LFE]],
         ),
+        (
+            "two",
+            vec![vec![BedChannel::L, BedChannel::R], vec![BedChannel::LFE]],
+        ),
+    ] {
+        let program = Program {
+            beds,
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        assert_eq!(program.repeated_bed_channel(), None);
+        let dir = temp(&format!("beds-{tag}"));
+        let damf = DamfWriter::create(&dir, "d", &program, 48_000, &DamfOptions::default());
+        let adm = AdmWriter::create(&dir.join("a.wav"), &program, 48_000, &AdmOptions::default());
+        let ok = (damf.is_ok(), adm.is_ok());
+        drop((damf, adm));
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(ok, (true, true), "{tag}");
     }
+}
+
+/// Built from payload bytes: a programme assignment of two bed instances
+/// that both carry the LFE parses, and is refused by both writers.
+#[test]
+fn two_lfe_instances_from_payload_bytes_are_refused() {
+    use oadec_synth::oamd::{BasicInfo, Bed as SynthBed, InfoBlock};
+    let mut p = support::lfe_and_object();
+    support::mixed(&mut p).beds = vec![SynthBed::LfeOnly, SynthBed::LfeOnly];
+    p.object_count = 3;
+    support::objects(&mut p)
+        .objects
+        .insert(0, vec![InfoBlock::bed(BasicInfo::UNITY)]);
+    let program = Program::from_oamd(&support::parsed(&p));
+    assert_eq!(program.repeated_bed_channel(), Some(BedChannel::LFE));
+    let dir = temp("bytes-two-lfe");
+    let damf = DamfWriter::create(&dir, "d", &program, 48_000, &DamfOptions::default());
+    let adm = AdmWriter::create(&dir.join("a.wav"), &program, 48_000, &AdmOptions::default());
+    let written = files(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(matches!(damf, Err(DamfError::RepeatedBedChannel(_))));
+    assert!(matches!(adm, Err(AdmError::RepeatedBedChannel(_))));
+    assert_eq!(written, 0);
 }
