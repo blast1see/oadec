@@ -215,6 +215,22 @@ oadec_diag::catalog! {
         summary: "an element of an Object Audio Metadata payload whose declared size is not the size its syntax takes; counted, and no verdict rests on it",
         provenance: [spec(TS_103_420, "clause 5"), measured(MATRIX)],
     },
+    /// An Object Audio Metadata payload of another syntax version.
+    OamdVersion {
+        id: "oamd.version",
+        severity: Info,
+        legacy: None,
+        summary: "an Object Audio Metadata payload declares a syntax version other than 0, the only one ETSI TS 103 420 V1.2.1 defines; it is read with that syntax, and its size and object count checks still hold it",
+        provenance: [spec(TS_103_420, "5.6.0.1")],
+    },
+    /// A reserved code an Object Audio Metadata payload is read on past.
+    OamdReservedValue {
+        id: "oamd.reserved_value",
+        severity: Info,
+        legacy: None,
+        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence",
+        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40")],
+    },
     /// A JOC payload that will not parse.
     JocParse {
         id: "joc.parse",
@@ -359,11 +375,14 @@ mod tests {
                 None => named_first.push(rule.info().id),
             }
         }
-        // the five that came with their names: what a container declares of
-        // its protection, and the sequence counter of the JOC payloads
+        // the ones that came with their names: what an Object Audio Metadata
+        // payload is read on past, what a container declares of its
+        // protection, and the sequence counter of the JOC payloads
         assert_eq!(
             named_first,
             [
+                "oamd.version",
+                "oamd.reserved_value",
                 "emdf.syntax_version",
                 "emdf.protection_reserved",
                 "emdf.protection_changed",
@@ -373,7 +392,7 @@ mod tests {
         );
     }
 
-    /// The five count what a stream is, and judge nothing until a count of
+    /// They count what a stream is, and judge nothing until a count of
     /// streams says what each is worth: none fails a stream by default, and
     /// none is a warning yet.
     #[test]
@@ -418,6 +437,8 @@ mod tests {
                 "emdf.payload_config",
                 "bsi.complexity_index",
                 "oamd.stale_size",
+                "oamd.version",
+                "oamd.reserved_value",
                 "emdf.syntax_version",
                 "emdf.protection_reserved",
                 "emdf.protection_changed",
