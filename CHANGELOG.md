@@ -147,8 +147,45 @@ Semantic Versioning.
   `drop`); there is no `--isf objects`, since no public source gives the ring
   elevations or channel positions. `oadec-synth` writes the 16-channel
   presentation with ISF channels (`docs/oamd.md`).
+- **`verify` says when an object metadata payload was read on past something
+  the standard does not define**: a syntax version other than 0
+  (`evo.oamd_version`, `oamd.version`) and a reserved `object_size_idx` or
+  `object_div_mode` (`evo.oamd_reserved_value`, `oamd.reserved_value`). All
+  four are warnings: they are listed in the report and fail a stream only at
+  `--fail-on warning` or below. No stream of the corpus has either.
+- **A writer of object metadata payloads for the tests**
+  (`oadec_synth::oamd`), written from ETSI TS 103 420 V1.2.1 without the
+  parser's source, with payloads worked out by hand from the standard and 51
+  Dolby-written payloads it writes again byte for byte. The loss ledger is
+  tested from payload bytes with it, and the payloads seed the `oamd_parse`
+  fuzz target.
+- **`tools/measure/`**, measurements against Dolby's tools that refuse to run
+  unless the tools are the ones a local lock names by SHA-256, and write
+  evidence that names each tool by version and digest and no path. The
+  measurements of round 6 against Dolby Media Encoder 4.0 and Dolby Reference
+  Player 4.3 are in `docs/audit/evidence/round-6-2026-11/`; what could not be
+  measured is recorded as that, and no row of the conformance matrix changed
+  its verdict.
 
 ### Changed
+
+- **An object metadata payload with a reserved `object_size_idx` (3), or with
+  an extended object element before its object element, is read** where it was
+  refused (exit 7): the size reads as none and is marked, the element is kept
+  as its bytes, and the rest of the payload, every other object of it, is
+  read. The loss ledger counts both (`reserved-data-dropped`,
+  `unknown-element-dropped`), and `verify` warns of the reserved size.
+- **A reserved `object_div_mode` (3) no longer takes the value of table 42.**
+  Its code is read and kept, the divergence reads as 0, and the loss ledger
+  counts it as `reserved-data-dropped` where it counted a divergence.
+- **An extended object element after a second object element is not read**
+  against objects it was not written for; it is kept as its bytes and counted
+  as `alternate-object-data-dropped`.
+- **The DAMF and the ADM writer refuse a programme in which two bed instances
+  carry the same channel**, before they write anything: the second instance
+  used to overwrite the first without a word. That a decode of such a stream
+  ends with exit code 2 was read from the code; no such stream could be made
+  to run it.
 
 - `tools/damf_key_probe.py`, `interop.py` and `warp_roundtrip.py` end with
   exit 3 when the Dolby encoder they need is not where `DME_DEE` says,
@@ -186,6 +223,12 @@ Semantic Versioning.
 
 ### Fixed
 
+- **A partial update of an object's gain and priority read the two the wrong
+  way round.** `obj_basic_info[]` was read with the gain flag first; table 30
+  and the rule every other flag array is read by put the priority flag first.
+  Only an update with status "mixed" sends the array, and no stream of the
+  corpus or of the library census has one. The rule itself, element 0 first,
+  is measured on Dolby streams for one array only (`docs/oamd.md`).
 - **A change of layout in one programme of a stream of several** was told at
   the start of another programme's frame group (`config_change.byte_offset`
   of `--json` and `--report`), and the starts of the frame groups were held
