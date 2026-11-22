@@ -9,7 +9,11 @@
 #   tools/media_regression.sh [media-directory] [log-directory]
 #
 # The media directory defaults to $OADEC_MEDIA, the log directory to
-# media-regression/ beside it. The ADM stage needs the Python environment of
+# media-regression/ beside it. The steps that call `python` (the JOC object
+# gate and the two replays) take the first one on PATH, and the object gate
+# needs numpy in it: a Python without numpy fails that step, it is not skipped.
+# Put the environment's Scripts directory first on PATH before the run.
+# The ADM stage needs the Python environment of
 # docs/audit/adm in the media directory. Where that is missing the stage could
 # not run, and a run in which a stage could not run is not a pass: the script
 # names it and exits 3, as the gates under it do, where every other step passed.

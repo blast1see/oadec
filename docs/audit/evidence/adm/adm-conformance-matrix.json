@@ -430,7 +430,7 @@
    "note": "The audit found no diagnostic for ramp, gain, importance, 3-D size, ISF, bed events, non-48 kHz or out-of-order input. Since D3 each is a kind of the ledger; round 5 brought it to 23 kinds. Every one of 27 writer-level cases meets its expectation (0 failures at the remediation; 0 of 27 again in round 5). Head cuts exit 7 for the truncated last access unit and the 96 kHz non-Atmos clip exits 2, both correctly."
   },
   {
-   "feature": "Loss ledger completeness",
+   "feature": "Loss ledger coverage of the parsed OAMD fields",
    "source": "every field of `object_audio_metadata_payload()`",
    "internal": "written, kept beside the state, or counted",
    "damf": "-",
@@ -439,7 +439,7 @@
    "cls": "MEASURED",
    "structural": "PASS",
    "semantic": "PASS",
-   "classification": "no OAMD field is dropped without a line (round 5); none of the new kinds sets an exit code",
+   "classification": "every field the parser reads is written, kept or counted (round 5); an element without a published syntax is counted by its bytes and not interpreted, so the ledger is not a claim that nothing is lost; none of the new kinds sets an exit code",
    "note": "Round 5 counts what used to leave in silence: `additional-table-data-dropped`, `alternate-object-data-dropped`, `unknown-element-dropped`, `bed-distribute-dropped`, `reserved-data-dropped`, `reserved-zone-read-as-all`, and a bed channel's first importance and trim bypass in ADM. No committed fixture carries any of them: their recorded loss reports changed by the `schema` field alone (13 lines) and their outputs are byte-identical to the round's base (25 of 25 runs). Field by field: `docs/oamd.md`."
   },
   {
