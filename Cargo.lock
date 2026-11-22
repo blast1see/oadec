@@ -445,6 +445,7 @@ name = "oadec-spatial"
 version = "0.9.1"
 dependencies = [
  "oadec-emdf",
+ "oadec-synth",
  "thiserror",
 ]
 

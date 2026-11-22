@@ -25,7 +25,8 @@ pub enum LossClass {
     /// converters drop it the same way.
     ProfileReduction,
     /// Neither output carries it: the profile has no field, and no key of a DAMF
-    /// set that was tried reaches an encoder.
+    /// set that was tried reaches an encoder (round 5, with encoders no longer
+    /// installed).
     Unrepresentable,
     /// oadec's own choice where the formats leave room; Dolby chooses
     /// differently or has no equivalent.
@@ -86,11 +87,15 @@ pub enum LossKind {
     BedGainDropped,
     /// A screen-referenced block; `screenRef` shall not be used.
     ScreenReferenceDropped,
-    /// A trim bypass flag; ADM has no field.
+    /// A trim bypass flag. The profile's `axml` has no field for it; Dolby's
+    /// ADM reader takes it from `dbmd` (the Conversion Tool's own messages
+    /// name the field), whose bytes oadec copies from a fixed conversion and
+    /// does not set.
     TrimBypassDropped,
     /// An object update with a specified distance.
     DistanceDropped,
-    /// An object update with divergence.
+    /// An object update with a divergence (`object_div_mode` 0 to 2; the
+    /// reserved mode 3 is reserved data).
     DivergenceDropped,
     /// Explicit trim configurations.
     TrimConfigDropped,
@@ -98,16 +103,23 @@ pub enum LossKind {
     /// to later versions, with a place in neither output.
     AdditionalTableDataDropped,
     /// Object, trim or extended-object elements of an alternate object data
-    /// set: the timeline reads the first element of each id and no other.
+    /// set: the timeline reads the first element of each id and no other, and
+    /// the parser keeps an extended-object element after a second object
+    /// element unread.
     AlternateObjectDataDropped,
-    /// Elements of an id without a syntax here (3 and 4, which `truehdd`
-    /// names headphone and object description, and the reserved ids).
+    /// Elements of an id without a syntax here: 0, 3, 4 and 6 to 15, all
+    /// reserved in TS 103 420 V1.2.1 table 26; and an extended-object element
+    /// with no object element before it to be read against.
     UnknownElementDropped,
     /// `b_bed_chan_distribute`: DAMF's `bedDistribution` changed nothing an
-    /// encoder wrote when it was tried, and the ADM profile has no field.
+    /// encoder wrote when it was tried (round 5, with encoders no longer
+    /// installed, on a set whose bed is the LFE alone), and the ADM profile has
+    /// no field.
     BedDistributeDropped,
-    /// `reserved_data` of the programme assignment, or the reserved bits of
-    /// the object element.
+    /// `reserved_data` of the programme assignment, the reserved bits of the
+    /// object element, or an update coded with a reserved value the parser
+    /// read on past: `object_div_mode` 3 (table 40) or `object_size_idx` 3
+    /// (table 17).
     ReservedDataDropped,
     /// A warp mode other than the one the output reads as: the one written, or
     /// warping, which is what Dolby's encoders read when none is.
