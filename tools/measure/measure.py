@@ -14,8 +14,14 @@ when it does not hold. Stop 1 of round 6 allows identity calls only
 (`--help`, `--version`, `--morehelp <topic>`, `gst-inspect-1.0 <element>`);
 `capture` refuses anything else. Encoding and decoding scenarios are stop 2.
 
-Exit codes: 0 done, 2 usage or refused call, 3 lock does not hold,
-4 manifest refused (schema violation or path/licensing leak), 5 tool timed out.
+`run` (stop 2) starts one call of a measurement of scenarios.json: only the
+executables its call recipes name (plus oadec, truehdd, FFmpeg, Python), never
+an authorisation-file argument, gst-launch pipelines only from a fixed list of
+elements; the tool's lock is verified on every call.
+
+Exit codes: 0 done, 1 the tool itself failed (`run`), 2 usage or refused call,
+3 lock does not hold, 4 manifest refused (schema violation or path/licensing
+leak), 5 tool timed out.
 """
 from __future__ import annotations
 
@@ -74,12 +80,13 @@ def _kill_tree(pid: int) -> None:
             pass
 
 
-def run_tool(exe: Path, args: list[str], env: dict, timeout: int) -> tuple[int | None, bytes, bool, float]:
+def run_tool(exe: Path, args: list[str], env: dict, timeout: int,
+             cwd: Path | None = None) -> tuple[int | None, bytes, bool, float]:
     """Run a tool with stdin closed and stdout+stderr captured; on timeout kill
     the whole process tree. Returns (exit code or None, output, timed out, seconds)."""
     t0 = time.monotonic()
     proc = subprocess.Popen([str(exe), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, env=env, cwd=str(exe.parent))
+                            stderr=subprocess.STDOUT, env=env, cwd=str(cwd or exe.parent))
     try:
         out, _ = proc.communicate(timeout=timeout)
         return proc.returncode, out, False, time.monotonic() - t0
@@ -161,6 +168,107 @@ def cmd_capture(a) -> int:
     (out_dir / f"{s}.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     print(f"{s}: exit {code}, {len(out)} bytes, {secs:.1f}s" + (" TIMED OUT (process tree killed)" if timed_out else ""))
     return EXIT_TIMEOUT if timed_out else 0
+
+
+SCENARIOS = HERE / "scenarios.json"
+# Tools that are not Dolby's and may run in any scenario (oadec under test, the
+# second opinion, the analysis interpreter, FFmpeg for containers).
+_ANY_SCENARIO = {"oadec_path", "oadec_b0", "truehdd", "ffmpeg", "python_numpy"}
+# The trial encodes of stop 2 (S1) are not a measurement of scenarios.json.
+_S1_EXES = {"dee_ddpjoc_encoder", "dee_dthd_encoder", "dee_ddp_encoder"}
+# gst-launch elements a measurement may build a pipeline from.
+_GST_OK = re.compile(r"^(dlb[a-z0-9]+|filesrc|filesink|identity|qtdemux|capssetter|audioconvert|wavenc|"
+                     r"fakesink|queue)$")
+_REFUSED_ARGS = re.compile(r"^(-l|--licen[cs]e(-file)?)$")
+
+
+def _scenario_index() -> dict[str, dict]:
+    plan = json.loads(SCENARIOS.read_text(encoding="utf-8"))
+    return {m["id"]: m for sc in plan["scenarios"] for m in sc["measurements"]}
+
+
+def scenario_exes(lk: dict, sid: str, index: dict | None = None) -> set[str]:
+    """Executables a measurement may start: the ones its call recipes name
+    (`<TOKEN>/file.exe`, following 'as M1.1'), plus the non-Dolby tools."""
+    if sid == "S1":
+        return set(_S1_EXES) | _ANY_SCENARIO
+    index = index if index is not None else _scenario_index()
+    if sid not in index:
+        raise ValueError(f"unknown scenario {sid}")
+    by_file = {(lk["tools"][e["tool"]]["token"], e["file"].lower()): eid for eid, e in lk["executables"].items()}
+    allowed, todo, seen = set(_ANY_SCENARIO), [sid], set()
+    while todo:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        for call in index[cur].get("dolby_calls", []):
+            for ref in re.findall(r"\bas (M\d\.\d+)", call):
+                todo.append(ref)
+            for tok, name in re.findall(r"<([A-Z0-9_]+)>/([A-Za-z0-9_.-]+\.exe)", call):
+                eid = by_file.get((tok, name.lower()))
+                if eid:
+                    allowed.add(eid)
+    return allowed
+
+
+def run_call_allowed(lk: dict, sid: str, eid: str, args: list[str], index: dict | None = None) -> str | None:
+    """None when the call may run, otherwise why not."""
+    if eid not in scenario_exes(lk, sid, index):
+        return f"{eid} is not named by the call recipes of {sid}"
+    bad = [a for a in args if _REFUSED_ARGS.match(a)]
+    if bad:
+        return f"argument {bad[0]} is not passed to any tool"
+    if eid == "gst_launch":
+        elements = [args[0]] + [args[i + 1] for i, a in enumerate(args[:-1]) if a == "!"] if args else []
+        for el in elements:
+            if not el.startswith(("audio/", '"audio/')) and not _GST_OK.match(el):
+                return f"gst element {el} is not on the list"
+    return None
+
+
+def cmd_run(a) -> int:
+    """One call of a stop-2 measurement: lock verified for that tool, call
+    checked against the scenario, full command logged locally, tokenised
+    command recorded for the manifest."""
+    args = list(a.args)
+    if args and args[0] == "--":
+        args = args[1:]
+    try:
+        lk = locklib.load(Path(a.lock))
+        ex = lk["executables"].get(a.exe)
+        if ex is None:
+            raise locklib.LockError([f"executable {a.exe} is not in the lock"])
+        locklib.verify(lk, [ex["tool"]])
+    except locklib.LockError as e:
+        print("LOCK DOES NOT HOLD:", *e.problems, sep="\n  ", file=sys.stderr)
+        return EXIT_LOCK
+    why = run_call_allowed(lk, a.scenario, a.exe, args)
+    if why:
+        print(f"refused: {why}", file=sys.stderr)
+        return EXIT_USAGE
+    exe, frec, _ = locklib.executable(lk, a.exe)
+    out_dir = Path(a.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    code, out, timed_out, secs = run_tool(exe, args, _env_for(a.exe, lk, out_dir), a.timeout, cwd=out_dir)
+    roots = locklib.roots_by_token(lk)
+    if a.work:
+        roots["WORK"] = a.work
+    tag = a.tag or slug(a.exe, args)[:80]
+    (out_dir / f"{tag}.out.txt").write_bytes(out)
+    record = {
+        "scenario": a.scenario, "tag": tag, "executable": a.exe, "exe_sha256": frec["sha256"],
+        "exit_code": code, "timed_out": timed_out, "seconds": round(secs, 3),
+        "output_sha256": hashlib.sha256(out).hexdigest(),
+        "command_tokenised": scrub.scrub_text(" ".join([f"<{lk['tools'][ex['tool']]['token']}>/{ex['file']}", *args]),
+                                              roots),
+        "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    (out_dir / f"{tag}.run.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    with open(out_dir / "run-log.local.jsonl", "a", encoding="utf-8") as log:
+        log.write(json.dumps({**record, "command": [str(exe), *args]}) + "\n")
+    print(f"{a.scenario} {tag}: exit {code}, {secs:.1f}s" + (" TIMED OUT (process tree killed)" if timed_out else ""))
+    return EXIT_TIMEOUT if timed_out else (0 if code == 0 else 1)
 
 
 _VERSION_RE = [
@@ -322,6 +430,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--timeout", type=int, default=TIMEOUT_S)
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_capture)
+    p = sub.add_parser("run")
+    p.add_argument("--lock", required=True)
+    p.add_argument("--scenario", required=True, help="a measurement id of scenarios.json, or S1")
+    p.add_argument("--exe", required=True)
+    p.add_argument("--out-dir", required=True)
+    p.add_argument("--work", help="directory replaced by <WORK> in the recorded command")
+    p.add_argument("--tag")
+    p.add_argument("--timeout", type=int, default=3600)
+    p.add_argument("args", nargs=argparse.REMAINDER)
+    p.set_defaults(fn=cmd_run)
     p = sub.add_parser("manifest")
     p.add_argument("--lock", required=True)
     p.add_argument("--records")

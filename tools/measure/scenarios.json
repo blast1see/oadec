@@ -234,6 +234,22 @@
      "dolby_calls": [],
      "threshold": {"metric": "oamd --json differences between B0 and the integrated binary", "comparison": "==", "value": 0, "unit": "fields", "written_utc": "2026-11-22T09:50:00Z", "rationale": "H1-H5 concern paths no Dolby encoder is known to write; a difference would mean one does."},
      "comparable_to_legacy": {"value": "no", "reason": "a B0 against integration comparison, not a tool comparison"}
+    },
+    {
+     "id": "M4.7",
+     "question": "From a master with a 7.1.2 bed and objects, does DME 4.0 write the bed programme into OAMD (content_description, bed_channel_assignment), and does oadec oamd --json read the bed the master has?",
+     "inputs": ["authored-scene-bed712 (the authored scene with a 7.1.2 bed: L R C LFE Ls Rs Lrs Rrs Ltm Rtm)"],
+     "dolby_calls": ["<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out>", "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos -i <damf> -o <out>"],
+     "threshold": {"metric": "bed channels of the OAMD programme read by oadec oamd --json against the master's bed, per encoder", "comparison": "==", "value": "the ten channels of the master, no more, no fewer", "unit": "channels that differ (missing or extra); a stream that carries no bed programme counts every master channel as missing", "written_utc": "2026-11-22T11:13:00Z", "rationale": "Added at stop 2 by ONAY 1, before running: a second array of the OAMD payload read against Dolby-written data, to test the repository's bit-order rule (element 0 = first bit sent) beyond ext_prec_pos_presence. Reproduced = written and matching; changed = written and not matching, or not written (reported as which); unmeasurable = the encoder does not run or refuses the master."},
+     "comparable_to_legacy": {"value": "no", "reason": "no bed master was encoded with the old tools for this question"}
+    },
+    {
+     "id": "M4.8",
+     "question": "From a master carrying known, asymmetric trim values (centre only, or surround only), does the encoded stream carry a trim element, and does oadec oamd --json trim_configs match the input?",
+     "inputs": ["authored-scene-trim (the authored scene with one trim value set in the master)"],
+     "dolby_calls": ["<DME_DEE>/atmos_info.exe -i <damf> --validate 1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out>", "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 -i <damf> -o <out>"],
+     "threshold": {"metric": "trim configurations read by oadec oamd --json against the values written in the master", "comparison": "==", "value": "the configured trim equals the master's value; every other trim at its default", "unit": "trim fields that differ; a stream without a trim element counts the set value as differing", "written_utc": "2026-11-22T11:13:00Z", "rationale": "Added at stop 2 by ONAY 1, before running; second array for the bit-order rule. How a DAMF master states trim is not documented here: only keys atmos_info accepts are tried, nothing is invented; if no form is accepted the measurement is unmeasurable. Reproduced = trim element present and matching; changed = absent or not matching (reported as which)."},
+     "comparable_to_legacy": {"value": "no", "reason": "round 5 found no trim in any encode (DEE 5.7.2), but from masters without trim values"}
     }
    ]
   }

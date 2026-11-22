@@ -122,6 +122,35 @@ class IdentityGuardTests(unittest.TestCase):
                                        "--out-dir", "unused", "--", "filesrc"]), 2)
 
 
+class RunGuardTests(unittest.TestCase):
+    """Stop 2: a call runs only under a scenario that names its tool."""
+
+    LK = {"tools": {"drp": {"token": "DRP"}, "dme": {"token": "DME_DEE"}, "o": {"token": "CARGO_BIN"}},
+          "executables": {"gst_launch": {"tool": "drp", "file": "gst-launch-1.0.exe"},
+                          "drp": {"tool": "drp", "file": "drp.exe"},
+                          "dee_dthd_encoder": {"tool": "dme", "file": "dee_dthd_encoder.exe"},
+                          "dee_ddpjoc_encoder": {"tool": "dme", "file": "dee_ddpjoc_encoder.exe"},
+                          "oadec_path": {"tool": "o", "file": "oadec.exe"}}}
+
+    def test_recipes_name_the_tools(self):
+        self.assertIn("gst_launch", measure.scenario_exes(self.LK, "M1.1"))
+        self.assertIn("gst_launch", measure.scenario_exes(self.LK, "M1.3"))  # "as M1.1"
+        self.assertNotIn("dee_dthd_encoder", measure.scenario_exes(self.LK, "M1.1"))
+        self.assertIn("dee_dthd_encoder", measure.scenario_exes(self.LK, "M3.4"))
+        self.assertIn("oadec_path", measure.scenario_exes(self.LK, "M2.2"))
+
+    def test_calls_are_checked(self):
+        ok = ["filesrc", "location=x", "!", "dlbac3parse", "!", "dlbac3dec", "out-ch-config=21", "!",
+              "audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE", "!", "filesink", "location=y"]
+        self.assertIsNone(measure.run_call_allowed(self.LK, "M1.1", "gst_launch", ok))
+        self.assertIsNotNone(measure.run_call_allowed(self.LK, "M1.1", "gst_launch", ["souphttpsrc", "!", "fakesink"]))
+        self.assertIsNotNone(measure.run_call_allowed(self.LK, "M1.1", "dee_dthd_encoder", []))
+        self.assertIsNotNone(measure.run_call_allowed(self.LK, "S1", "dee_dthd_encoder", ["-l", "x"]))
+        self.assertIsNone(measure.run_call_allowed(self.LK, "S1", "dee_dthd_encoder", ["--input", "x"]))
+        with self.assertRaises(ValueError):
+            measure.scenario_exes(self.LK, "M9.9")
+
+
 class ScrubTests(unittest.TestCase):
     def test_roots_become_tokens(self):
         roots = {"DME_DEE": win("C", "Program Files", "Dolby", "Dolby Media Encoder", "resources", "dee-dir")}
@@ -246,7 +275,7 @@ class SchemaTests(unittest.TestCase):
                 self.assertTrue(m["id"].startswith(sc["id"] + "."), m["id"])
                 self.assertEqual(minischema.validate(m["threshold"], threshold, self.schema), [], m["id"])
                 self.assertEqual(minischema.validate(m["comparable_to_legacy"], legacy, self.schema), [], m["id"])
-                self.assertLessEqual(m["threshold"]["written_utc"], plan["written_utc"])
+                self.assertLessEqual(m["threshold"]["written_utc"], plan.get("amended_utc", plan["written_utc"]))
         self.assertEqual(sorted({i.split(".")[0] for i in ids}), ["M1", "M2", "M3", "M4"])
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(scrub.find_leaks(plan), [])
