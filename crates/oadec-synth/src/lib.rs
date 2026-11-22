@@ -23,6 +23,7 @@ pub mod ac3_recipe;
 pub mod ac3_tables;
 pub mod bits;
 pub mod change;
+pub mod oamd;
 pub mod recipe;
 pub mod sha256;
 pub mod signal;

@@ -396,6 +396,7 @@ name = "oadec-emdf"
 version = "0.9.1"
 dependencies = [
  "oadec-bits",
+ "oadec-synth",
  "thiserror",
 ]
 

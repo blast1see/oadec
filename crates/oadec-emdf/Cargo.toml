@@ -14,3 +14,6 @@ oadec-bits.workspace = true
 thiserror.workspace = true
 [lints]
 workspace = true
+
+[dev-dependencies]
+oadec-synth.workspace = true
