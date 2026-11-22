@@ -113,6 +113,42 @@ fn what_the_syntax_cannot_carry_is_refused() {
 }
 
 #[test]
+fn an_object_count_the_program_does_not_describe_is_refused_unless_asked_for() {
+    use oadec_synth::oamd::{Bed, MixedProgram, Program, SizedBlock};
+    // One 5.1 bed (6 objects) and two dynamic objects: 8.
+    let program = Program::Mixed(MixedProgram {
+        content_description: 0b1010,
+        bed_chan_distribute: false,
+        beds: vec![Bed::Standard(0b11_1100_0000)],
+        isf_idx: 0,
+        dynamic_objects: 2,
+        reserved: SizedBlock {
+            data: RawBits::default(),
+            size: None,
+        },
+    });
+    assert_eq!(program.described_objects(), Some(8));
+    let consistent = Payload {
+        program,
+        ..Payload::dynamic(8)
+    };
+    assert!(consistent.write().is_ok());
+    let wrong = Payload {
+        object_count: 9,
+        ..consistent.clone()
+    };
+    assert!(wrong.write().is_err());
+    assert!(
+        Payload {
+            inconsistent_object_count: true,
+            ..wrong
+        }
+        .write()
+        .is_ok()
+    );
+}
+
+#[test]
 fn an_element_may_be_given_more_bytes_than_it_needs() {
     let raw = ElementMd {
         size: ElementSize::Bytes(5),

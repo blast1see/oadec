@@ -589,6 +589,14 @@ fn compare_block(
         render.elevation,
         g.render.enable_elevation,
     );
+    // object_size_idx 3 is reserved (Table 17) and the standard gives it no
+    // value: the size values are not compared then, only that the parser
+    // marks the size as reserved.
+    d.check(
+        &format!("{here}.size_reserved"),
+        render.size[0].is_nan(),
+        g.render.size_reserved,
+    );
     for (i, axis) in ["width", "depth", "height"].iter().enumerate() {
         if !render.size[i].is_nan() {
             d.checkf(
@@ -893,7 +901,6 @@ fn vector_v5_object_element() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn vector_v6_statuses_and_timing() {
     known_answer("v6");
 }
@@ -919,7 +926,6 @@ fn vector_v9_reserved_and_alternate() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: object_size_idx 3 (Table 17: reserved, no bits follow in 5.5.11) written; the parser refuses the whole payload (malformed OAMD: reserved object_size_idx); v11 is v10 without it"]
 fn vector_v10_codes_at_the_edges() {
     known_answer("v10");
 }
@@ -940,13 +946,11 @@ fn vector_v13_ext_precision_x_only() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn vector_v14_basic_info_gain_only() {
     known_answer("v14");
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn vector_v15_basic_info_priority_only() {
     known_answer("v15");
 }
@@ -1101,7 +1105,6 @@ fn statuses(basic_status: u8, render_status: u8) -> Payload {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn round_trip_basic_status_00_01_10_11() {
     for s in 0..4u8 {
         let mut p = statuses(s, 2);
@@ -1154,7 +1157,6 @@ fn round_trip_mixed_render_one_group_at_a_time() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn round_trip_mixed_basic_one_field_at_a_time() {
     for gain_only in [true, false] {
         let mut p = statuses(3, 2);
@@ -1241,7 +1243,6 @@ fn round_trip_reserved_zone_constraints_6_and_7() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: object_size_idx 3 (Table 17: reserved, no bits follow in 5.5.11) written; the parser refuses the whole payload (malformed OAMD: reserved object_size_idx)"]
 fn round_trip_reserved_size_idx_3() {
     let objects = vec![vec![render_case(0, Size::Reserved, 0)]];
     round_trip("object_size_idx 3", &object_payload(objects, 1));
@@ -1421,10 +1422,29 @@ fn round_trip_program_every_content_bit() {
     );
 }
 
+/// A payload the parser is to refuse as a whole: the round 6 decision for
+/// reserved codes after which the rest of the payload cannot be aligned.
+/// What the refusal says is not checked, only that there is one.
+fn refused(name: &str, p: &Payload) {
+    let bytes = p
+        .write()
+        .unwrap_or_else(|e| panic!("{name}: the writer refused: {e}"));
+    assert!(
+        Oamd::parse(&bytes).is_err(),
+        "{name}: the parser read the payload; the round 6 decision is that it refuses it"
+    );
+}
+
 #[test]
-#[ignore = "r6 durak 2: intermediate_spatial_format_idx 6 (Table 11b: reserved) written; the parser refuses the whole payload (malformed OAMD: reserved intermediate_spatial_format_idx 6); not among the round 6 decisions"]
-fn round_trip_program_isf_reserved_6() {
-    round_trip("ISF reserved 6", &program_case(0b0100, Vec::new(), 6, 1, 1));
+fn refused_program_isf_reserved_6_and_7() {
+    // Table 11b: types 6 and 7 are reserved and their object count is not
+    // defined (decision of round 6: the refusal stays).
+    for isf in [6, 7] {
+        refused(
+            &format!("ISF reserved {isf}"),
+            &program_case(0b0100, Vec::new(), isf, 1, 1),
+        );
+    }
 }
 
 fn trim_payload(configs: Vec<TrimConfig>, warp: u8, global: u8, per_object: bool) -> Payload {
@@ -1753,13 +1773,710 @@ fn round_trip_object_element_reserved_bits() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: sample_offset_code 3 (Table 22: reserved, no bits follow in 5.5.6) written; the parser refuses the whole payload (malformed OAMD: reserved sample_offset_code)"]
-fn round_trip_sample_offset_code_3() {
+fn refused_sample_offset_code_3() {
+    // Table 22: code 3 reserved (decision of round 6: the refusal stays).
     let mut p = object_payload(vec![vec![full(BasicInfo::UNITY, RenderInfo::CENTRE)]], 1);
     if let ElementBody::Object(o) = &mut p.elements[0].body {
         o.timing.sample_offset = SampleOffset::Reserved;
     }
-    round_trip("sample_offset_code 3", &p);
+    refused("sample_offset_code 3", &p);
+}
+
+// ---------------------------------------------------------------------------
+// Property test: random valid models, written, parsed, compared field by
+// field. Agreement only, like every round trip; its worth is the breadth.
+
+/// xorshift64*: enough randomness for a test, and no dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// 0 to `n - 1`.
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn u8_below(&mut self, n: u64) -> u8 {
+        self.below(n) as u8
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// What the generator leaves out.
+#[derive(Clone, Copy)]
+struct Families {
+    /// `object_basic_info_status_idx` 3 (the parser of the round 6 base
+    /// reads `obj_basic_info[]` in the other order; P1 corrects it).
+    mixed_basic: bool,
+}
+
+/// `len` random bits, packed most significant first, the bits past `len`
+/// zero (the writer would not send them).
+fn random_bits(r: &mut Rng, len: usize) -> Vec<u8> {
+    let mut data: Vec<u8> = (0..len.div_ceil(8)).map(|_| r.next() as u8).collect();
+    if !len.is_multiple_of(8)
+        && let Some(last) = data.last_mut()
+    {
+        *last &= 0xFF << (8 - len % 8);
+    }
+    data
+}
+
+fn gen_gain(r: &mut Rng) -> GainCode {
+    match r.below(4) {
+        0 => GainCode::ZeroDb,
+        1 => GainCode::MinusInfinity,
+        2 => GainCode::Bits(r.u8_below(64)),
+        _ => GainCode::Previous,
+    }
+}
+
+fn gen_priority(r: &mut Rng) -> PriorityCode {
+    if r.chance(50) {
+        PriorityCode::Default
+    } else {
+        PriorityCode::Bits(r.u8_below(32))
+    }
+}
+
+fn gen_position(r: &mut Rng, blk: usize) -> Position {
+    let coords = if blk > 0 && r.chance(40) {
+        let d = |r: &mut Rng| r.u8_below(8) as i8 - 4;
+        Coords::Differential {
+            dx: d(r),
+            dy: d(r),
+            dz: d(r),
+        }
+    } else {
+        Coords::Absolute {
+            x: r.u8_below(64),
+            y: r.u8_below(64),
+            z_positive: r.chance(50),
+            z: r.u8_below(16),
+        }
+    };
+    let distance = match r.below(3) {
+        0 => None,
+        1 => Some(Distance::Infinity),
+        _ => Some(Distance::Factor(r.u8_below(16))),
+    };
+    Position { coords, distance }
+}
+
+fn gen_size(r: &mut Rng) -> Size {
+    // Size idx 3 is reserved; it has a test and a decision of its own.
+    match r.below(3) {
+        0 => Size::Zero,
+        1 => Size::Uniform(r.u8_below(32)),
+        _ => Size::Separate {
+            width: r.u8_below(32),
+            depth: r.u8_below(32),
+            height: r.u8_below(32),
+        },
+    }
+}
+
+fn gen_screen(r: &mut Rng) -> Screen {
+    if r.chance(60) {
+        Screen::Room
+    } else {
+        Screen::Screen {
+            factor: r.u8_below(8),
+            depth: r.u8_below(4),
+        }
+    }
+}
+
+fn gen_render(r: &mut Rng, blk: usize, all: bool) -> RenderInfo {
+    let take = |r: &mut Rng| all || r.chance(50);
+    RenderInfo {
+        position: take(r).then(|| gen_position(r, if all { 0 } else { blk })),
+        zone: take(r).then(|| Zone {
+            idx: r.u8_below(8),
+            elevation: r.chance(50),
+        }),
+        size: take(r).then(|| gen_size(r)),
+        screen: take(r).then(|| gen_screen(r)),
+        snap: r.chance(30),
+    }
+}
+
+fn gen_block(r: &mut Rng, blk: usize, in_bed: bool, f: Families) -> InfoBlock {
+    if r.chance(10) {
+        return InfoBlock::inactive();
+    }
+    let basic_status = if blk == 0 {
+        1
+    } else if f.mixed_basic {
+        r.u8_below(4)
+    } else {
+        r.u8_below(3)
+    };
+    let render_status = if in_bed {
+        0
+    } else if blk == 0 {
+        1
+    } else {
+        r.u8_below(4)
+    };
+    let basic = match basic_status {
+        1 => BasicInfo {
+            gain: Some(gen_gain(r)),
+            priority: Some(gen_priority(r)),
+        },
+        3 => BasicInfo {
+            gain: r.chance(50).then(|| gen_gain(r)),
+            priority: r.chance(50).then(|| gen_priority(r)),
+        },
+        _ => BasicInfo::default(),
+    };
+    let render = match render_status {
+        1 => gen_render(r, blk, true),
+        3 => gen_render(r, blk, false),
+        _ => RenderInfo::default(),
+    };
+    let additional = r.chance(8).then(|| {
+        let len = r.below(40) as usize;
+        let data: Vec<u8> = random_bits(r, len);
+        SizedBlock {
+            data: RawBits { data, len },
+            size: None,
+        }
+    });
+    InfoBlock {
+        not_active: false,
+        basic_status,
+        basic,
+        render_status,
+        render,
+        additional,
+    }
+}
+
+fn gen_program(r: &mut Rng) -> (Program, usize) {
+    if r.chance(40) {
+        return (
+            Program::DynamicOnly {
+                lfe_present: r.chance(50),
+            },
+            1 + r.below(12) as usize,
+        );
+    }
+    loop {
+        let cd = r.u8_below(16);
+        let beds = (0..1 + r.below(3))
+            .map(|_| match r.below(3) {
+                0 => Bed::LfeOnly,
+                1 => Bed::Standard(1 + r.below(0x3FF) as u16),
+                _ => Bed::NonStandard(1 + r.below(0x1_FFFF) as u32),
+            })
+            .collect();
+        let reserved = {
+            let len = r.below(30) as usize;
+            SizedBlock {
+                data: RawBits {
+                    data: random_bits(r, len),
+                    len,
+                },
+                size: None,
+            }
+        };
+        let program = Program::Mixed(MixedProgram {
+            content_description: cd,
+            bed_chan_distribute: r.chance(50),
+            beds,
+            isf_idx: r.u8_below(6),
+            dynamic_objects: 1 + r.below(10) as usize,
+            reserved,
+        });
+        match program.described_objects() {
+            Some(n) if (1..=60).contains(&n) => return (program, n),
+            _ => {}
+        }
+    }
+}
+
+fn gen_trim(r: &mut Rng, objects: usize) -> TrimElement {
+    let global = r.u8_below(4);
+    // Nine configurations: the standard leaves NUM_TRIM_CONFIGS undefined;
+    // nine is the parser's public constant (see the round 6 design note).
+    let configs = if global == 2 {
+        (0..9)
+            .map(|_| match r.below(3) {
+                0 => TrimConfig::Default,
+                1 => TrimConfig::Disabled,
+                _ => TrimConfig::Custom(TrimValues {
+                    centre: r.chance(50).then(|| r.u8_below(16)),
+                    surround: r.chance(50).then(|| 4 + r.u8_below(12)),
+                    height: r.chance(50).then(|| 4 + r.u8_below(12)),
+                    top_bottom: r.chance(50).then(|| (r.chance(50), r.u8_below(16))),
+                    listener: r.chance(50).then(|| (r.chance(50), r.u8_below(16))),
+                }),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    TrimElement {
+        warp_mode: r.u8_below(4),
+        reserved: r.u8_below(4),
+        global_trim_mode: global,
+        configs,
+        disable_per_object: r
+            .chance(30)
+            .then(|| (0..objects).map(|_| r.chance(50)).collect()),
+    }
+}
+
+fn gen_payload(r: &mut Rng, f: Families) -> Payload {
+    let (program, objects) = gen_program(r);
+    let mut p = Payload {
+        version: r.u8_below(11),
+        program,
+        alternate_object_data_present: r.chance(30),
+        trailing_zero_bytes: r.below(3) as usize,
+        ..Payload::dynamic(objects)
+    };
+    let in_bed = bed_or_isf(&p);
+    let mut elements = Vec::new();
+    let mut not_coded: Option<Vec<Vec<bool>>> = None;
+    if r.chance(85) {
+        let n_blocks = 1 + r.below(4) as usize;
+        let objects_list: Vec<Vec<InfoBlock>> = (0..objects)
+            .map(|o| {
+                (0..n_blocks)
+                    .map(|b| gen_block(r, b, o < in_bed, f))
+                    .collect()
+            })
+            .collect();
+        not_coded = Some(
+            objects_list
+                .iter()
+                .enumerate()
+                .map(|(o, l)| l.iter().map(|b| b.not_active || o < in_bed).collect())
+                .collect(),
+        );
+        let ramp = |r: &mut Rng| match r.below(3) {
+            0 => Ramp::Code(r.u8_below(3)),
+            1 => Ramp::Idx(r.u8_below(16)),
+            _ => Ramp::Bits(r.below(2048) as u16),
+        };
+        let sample_offset = match r.below(3) {
+            0 => SampleOffset::Zero,
+            1 => SampleOffset::Idx(r.u8_below(4)),
+            _ => SampleOffset::Bits(r.u8_below(32)),
+        };
+        let blocks = (0..n_blocks)
+            .map(|_| BlockTiming {
+                offset_factor: r.u8_below(64),
+                ramp: ramp(r),
+            })
+            .collect();
+        elements.push(ElementMd::new(ElementBody::Object(ObjectElement {
+            timing: Timing {
+                sample_offset,
+                blocks,
+            },
+            reserved: r.chance(20).then(|| r.u8_below(32)),
+            objects: objects_list,
+        })));
+    }
+    if r.chance(40) {
+        elements.push(ElementMd::new(ElementBody::Trim(gen_trim(r, objects))));
+    }
+    if let (Some(nc), true) = (&not_coded, r.chance(50)) {
+        let div = r.chance(70).then(|| {
+            nc.iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|&skip| {
+                            if skip {
+                                return Divergence::NotCoded;
+                            }
+                            match r.below(5) {
+                                0 => Divergence::Off,
+                                1 => Divergence::Table(r.u8_below(4)),
+                                2 => Divergence::Reuse,
+                                3 => Divergence::Code(1 + r.u8_below(63)),
+                                _ => Divergence::Reserved(r.u8_below(64)),
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        });
+        let ext = r.chance(70).then(|| {
+            nc.iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|&skip| {
+                            if skip {
+                                ExtPrecision::NotCoded
+                            } else if r.chance(30) {
+                                ExtPrecision::Off
+                            } else {
+                                ExtPrecision::On {
+                                    x: r.chance(50).then(|| r.u8_below(4)),
+                                    y: r.chance(50).then(|| r.u8_below(4)),
+                                    z: r.chance(50).then(|| r.u8_below(4)),
+                                }
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        });
+        elements.push(ElementMd::new(ElementBody::Extended(
+            ExtendedObjectElement {
+                divergence: div,
+                ext_precision: ext,
+            },
+        )));
+    }
+    if r.chance(20) {
+        let ids = [0u8, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+        let len = r.below(64) as usize;
+        elements.push(ElementMd {
+            id: ids[r.below(ids.len() as u64) as usize],
+            alternate_id: 0,
+            discard_unknown: r.chance(50),
+            body: ElementBody::Raw(RawBits {
+                data: random_bits(r, len),
+                len,
+            }),
+            size: ElementSize::Bytes(len.div_ceil(8) + 1 + r.below(3) as usize),
+        });
+    }
+    for e in &mut elements {
+        if p.alternate_object_data_present {
+            e.alternate_id = r.u8_below(16);
+        }
+        e.discard_unknown = r.chance(50);
+    }
+    p.elements = elements;
+    p
+}
+
+fn property(cases: u64, f: Families) {
+    let mut failed = Vec::new();
+    for seed in 1..=cases {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let p = gen_payload(&mut r, f);
+        let bytes = p.write().unwrap_or_else(|e| {
+            panic!("seed {seed}: the generator made a payload the writer refuses: {e}")
+        });
+        let d = compare(&p, &bytes);
+        if !d.0.is_empty() {
+            failed.push(format!(
+                "seed {seed} ({} bytes): {}{}",
+                bytes.len(),
+                d.0[..d.0.len().min(3)].join("; "),
+                if d.0.len() > 3 { "; …" } else { "" }
+            ));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {cases} random payloads differ\n{}",
+        failed.len(),
+        failed[..failed.len().min(20)].join("\n")
+    );
+}
+
+#[test]
+fn property_round_trip_every_family_but_mixed_basic_info() {
+    property(3000, Families { mixed_basic: false });
+}
+
+#[test]
+fn property_round_trip_every_family() {
+    property(3000, Families { mixed_basic: true });
+}
+
+// ---------------------------------------------------------------------------
+// Reserved codes, one at a time: does the parser refuse the whole payload?
+// A measurement (the input of the H5 decisions); only the codes round 6
+// decided are asserted.
+
+/// One payload per reserved code or reserved id, each otherwise valid.
+fn reserved_cases() -> Vec<(String, &'static str, Payload)> {
+    let base = || object_payload(vec![vec![full(BasicInfo::UNITY, RenderInfo::CENTRE)]], 1);
+    let with_object = |f: &dyn Fn(&mut ObjectElement)| {
+        let mut p = base();
+        if let ElementBody::Object(o) = &mut p.elements[0].body {
+            f(o);
+        }
+        p
+    };
+    let mut cases: Vec<(String, &'static str, Payload)> = Vec::new();
+    cases.push((
+        "sample_offset_code 3".into(),
+        "Table 22",
+        with_object(&|o| o.timing.sample_offset = SampleOffset::Reserved),
+    ));
+    cases.push((
+        "object_size_idx 3".into(),
+        "Table 17",
+        with_object(&|o| o.objects[0][0].render.size = Some(Size::Reserved)),
+    ));
+    for z in [6u8, 7] {
+        cases.push((
+            format!("zone_constraints_idx {z}"),
+            "Table 20",
+            with_object(&|o| {
+                o.objects[0][0].render.zone = Some(Zone {
+                    idx: z,
+                    elevation: true,
+                });
+            }),
+        ));
+    }
+    cases.push((
+        "object element reserved bits 10101".into(),
+        "5.5.5",
+        with_object(&|o| o.reserved = Some(0b10101)),
+    ));
+    for isf in [6u8, 7] {
+        cases.push((
+            format!("intermediate_spatial_format_idx {isf}"),
+            "Table 11b",
+            program_case(0b0100, Vec::new(), isf, 1, 1),
+        ));
+    }
+    cases.push((
+        "content_description[0] (reserved data)".into(),
+        "Table 11a, 5.6.4.1",
+        program_case(0b0011, Vec::new(), 0, 2, 2),
+    ));
+    for version in [1u8, 2, 3, 10] {
+        cases.push((
+            format!("oa_md_version {version}"),
+            "5.6.0.1",
+            Payload { version, ..base() },
+        ));
+    }
+    for id in [0u8, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+        let mut p = base();
+        p.elements.push(ElementMd {
+            id,
+            alternate_id: 0,
+            discard_unknown: true,
+            body: ElementBody::Raw(RawBits::bytes(&[0xA5, 0x5A])),
+            size: ElementSize::Minimal,
+        });
+        cases.push((format!("oa_element_id_idx {id}"), "Table 26", p));
+    }
+    for alt in [1u8, 15] {
+        let mut p = base();
+        p.alternate_object_data_present = true;
+        p.elements[0].alternate_id = alt;
+        cases.push((format!("alternate_object_data_id_idx {alt}"), "Table 27", p));
+    }
+    let trim = |warp: u8, reserved: u8, global: u8, configs: Vec<TrimConfig>| {
+        let mut p = base();
+        p.elements
+            .push(ElementMd::new(ElementBody::Trim(TrimElement {
+                warp_mode: warp,
+                reserved,
+                global_trim_mode: global,
+                configs,
+                disable_per_object: None,
+            })));
+        p
+    };
+    for warp in [2u8, 3] {
+        cases.push((
+            format!("warp_mode {warp}"),
+            "Table 32",
+            trim(warp, 0, 0, Vec::new()),
+        ));
+    }
+    cases.push((
+        "global_trim_mode 3".into(),
+        "Table 33",
+        trim(0, 0, 3, Vec::new()),
+    ));
+    cases.push((
+        "trim_element reserved bits 11".into(),
+        "5.5.12",
+        trim(0, 3, 0, Vec::new()),
+    ));
+    for code in 0u8..4 {
+        let one = |v: TrimValues| {
+            let mut c = vec![TrimConfig::Custom(v)];
+            c.extend([TrimConfig::Default; 8]);
+            c
+        };
+        cases.push((
+            format!("trim_surround {code}"),
+            "Table 36",
+            trim(
+                0,
+                0,
+                2,
+                one(TrimValues {
+                    surround: Some(code),
+                    ..TrimValues::default()
+                }),
+            ),
+        ));
+        cases.push((
+            format!("trim_height {code}"),
+            "Table 37",
+            trim(
+                0,
+                0,
+                2,
+                one(TrimValues {
+                    height: Some(code),
+                    ..TrimValues::default()
+                }),
+            ),
+        ));
+    }
+    let extended = |d: Divergence| {
+        let mut p = base();
+        p.elements.push(ElementMd::new(ElementBody::Extended(
+            ExtendedObjectElement {
+                divergence: Some(vec![vec![d]]),
+                ext_precision: None,
+            },
+        )));
+        p
+    };
+    cases.push((
+        "object_div_mode 3".into(),
+        "Table 40",
+        extended(Divergence::Reserved(9)),
+    ));
+    cases.push((
+        "object_div_code 0".into(),
+        "Table 42",
+        extended(Divergence::Code(0)),
+    ));
+    cases
+}
+
+#[test]
+fn reserved_code_census() {
+    let mut refused_names = Vec::new();
+    let cases = reserved_cases();
+    for (name, clause, p) in &cases {
+        let bytes = p
+            .write()
+            .unwrap_or_else(|e| panic!("{name}: the writer refused: {e}"));
+        let outcome = match Oamd::parse(&bytes) {
+            Err(e) => {
+                refused_names.push(name.clone());
+                format!("REFUSED | {e}")
+            }
+            Ok(_) => {
+                let d = compare(p, &bytes);
+                if d.0.is_empty() {
+                    "read | every compared field as written".to_string()
+                } else {
+                    format!("read | {} field(s) differ: {}", d.0.len(), d.0[0])
+                }
+            }
+        };
+        eprintln!("CENSUS | {name} | {clause} | {outcome}");
+    }
+    eprintln!(
+        "CENSUS | whole-payload refusals: {} of {} reserved codes",
+        refused_names.len(),
+        cases.len()
+    );
+    // The codes round 6 decided: the refusal stays.
+    for decided in [
+        "sample_offset_code 3",
+        "intermediate_spatial_format_idx 6",
+        "intermediate_spatial_format_idx 7",
+    ] {
+        assert!(
+            refused_names.iter().any(|n| n == decided),
+            "{decided}: the round 6 decision is that the parser refuses it"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fuzz seeds: the vectors and the reserved-code payloads as files, for the
+// oamd_parse target (the lead binds the cut at integration; /fuzz/corpus is
+// ignored by git). The files are held to their sources here.
+
+fn seeds_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-synth/tests/oamd_seeds")
+}
+
+fn slug(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Every seed file and the bytes it has to hold.
+fn seed_sources() -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = VECTORS
+        .iter()
+        .map(|v| (format!("vector-{}.bin", v.name), v.bytes.to_vec()))
+        .collect();
+    for (name, _, p) in reserved_cases() {
+        out.push((
+            format!("reserved-{}.bin", slug(&name)),
+            p.write().expect("a reserved-code payload"),
+        ));
+    }
+    out
+}
+
+/// With `OADEC_WRITE_OAMD_SEEDS=1` the files are written first; without it
+/// they are only checked.
+#[test]
+fn seed_files_hold_their_sources() {
+    let dir = seeds_dir();
+    let sources = seed_sources();
+    if std::env::var_os("OADEC_WRITE_OAMD_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes) in &sources {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
+    let mut wrong = Vec::new();
+    for (name, bytes) in &sources {
+        match std::fs::read(dir.join(name)) {
+            Ok(b) if &b == bytes => {}
+            Ok(_) => wrong.push(format!("{name}: differs from its source")),
+            Err(e) => wrong.push(format!("{name}: {e}")),
+        }
+    }
+    let on_disk = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "bin"))
+        })
+        .count();
+    assert_eq!(on_disk, sources.len(), "seed files on disk");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1837,6 +2554,7 @@ fn translate(o: &Oamd, len: usize) -> Result<Payload, String> {
         trailing_zero_bytes: 0,
         bed_or_isf_objects: Some(pa.bed_or_isf_objects()),
         array_order: ArrayOrder::ElementZeroFirst,
+        inconsistent_object_count: false,
     };
     let written = p.write().map_err(|e| format!("the writer refused: {e}"))?;
     p.trailing_zero_bytes = len.saturating_sub(written.len());

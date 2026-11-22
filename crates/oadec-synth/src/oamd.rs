@@ -191,6 +191,11 @@ pub struct Payload {
     pub bed_or_isf_objects: Option<usize>,
     /// How every flag array of the payload is sent.
     pub array_order: ArrayOrder,
+    /// Writes an `object_count` other than the objects the program assignment
+    /// describes. Off, the writer refuses such a payload: `object_count` is
+    /// "the total number of objects in the bitstream" (clause 5.6.0.2). On,
+    /// for tests that want the inconsistency on purpose.
+    pub inconsistent_object_count: bool,
 }
 
 /// `program_assignment()`: clause 5.5.3.
@@ -261,6 +266,33 @@ impl Bed {
 pub const ISF_OBJECTS: [usize; 8] = [4, 8, 10, 14, 15, 30, 0, 0];
 
 impl Program {
+    /// The objects a program assignment that is not dynamic-only describes:
+    /// bed channels, ISF objects and `num_dynamic_objects`, each where its
+    /// `content_description[]` element is set. `None` for a dynamic-only
+    /// program, which signals no count, and for a reserved ISF type, whose
+    /// count Table 11b leaves undefined.
+    #[must_use]
+    pub fn described_objects(&self) -> Option<usize> {
+        let Program::Mixed(m) = self else {
+            return None;
+        };
+        let cd = m.content_description;
+        if cd & 0b0100 != 0 && m.isf_idx > 5 {
+            return None;
+        }
+        let mut n = 0;
+        if cd & 0b1000 != 0 {
+            n += m.beds.iter().map(|b| b.objects()).sum::<usize>();
+        }
+        if cd & 0b0100 != 0 {
+            n += ISF_OBJECTS[usize::from(m.isf_idx)];
+        }
+        if cd & 0b0010 != 0 {
+            n += m.dynamic_objects;
+        }
+        Some(n)
+    }
+
     /// Objects that are in a bed or are ISF objects, counted as clause
     /// 5.6.4.8 orders them: the bed channels, then the ISF objects.
     ///
@@ -825,6 +857,7 @@ impl Payload {
             trailing_zero_bytes: 0,
             bed_or_isf_objects: None,
             array_order: ArrayOrder::ElementZeroFirst,
+            inconsistent_object_count: false,
         }
     }
 
@@ -848,6 +881,15 @@ impl Payload {
         }
         if self.object_count == 0 {
             return err("object_count 0: the field holds object_count - 1");
+        }
+        if let Some(n) = self.program.described_objects()
+            && n != self.object_count
+            && !self.inconsistent_object_count
+        {
+            return err(format!(
+                "object_count {} where the program assignment describes {n} objects",
+                self.object_count
+            ));
         }
         put_extended(
             &mut w,
