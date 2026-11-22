@@ -89,6 +89,8 @@ PLAYER = Path(os.environ.get("DOLBY_REFERENCE_PLAYER")
               or Path(os.environ.get("ProgramFiles", "")) / "Dolby" / "Dolby Reference Player")
 GST = PLAYER / f"gst-launch-1.0{EXE}"
 DIGESTS = ROOT / "crates" / "oadec-synth" / "specs" / "digests.tsv"
+sys.path.insert(0, str(ROOT / "tools" / "measure"))
+import toolid  # noqa: E402
 AC3 = ROOT / "crates" / "oadec-synth" / "specs" / "ac3.tsv"
 AC3_HEADER = """\
 # What the decoders made of the AC-3 streams of `oadec-synth`.
@@ -478,6 +480,7 @@ def main() -> int:
             "ffmpeg": version(["ffmpeg", "-version"]),
             "truehdd": version(["truehdd", "--version"]),
             "dolby": "the dlbtruehddec and dlbac3dec elements of the Dolby Reference Player" if dolby else "absent",
+            "dolby_build": toolid.player_identity(PLAYER) if dolby else None,
             "oadec": version([oadec, "--version"]),
         },
         # a recipe is a stream; a stream of several substreams has several presentations
