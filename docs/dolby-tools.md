@@ -834,6 +834,23 @@ Dolby Reference Player 3.2.0.8040
 
 <!-- hand-written below -->
 
+## Which tool versions stand behind the evidence
+
+The captures above and every measurement dated before 2026-11-21 were taken with
+DEE 5.2.1 (standalone), DEE 5.7.2 (the encoders inside the Dolby Media Encoder
+installed then) and Dolby Reference Player 3.2.0.8040. On 2026-11-21 the machine's
+Dolby Media Encoder and Reference Player were replaced by 4.0.0 and 4.3.0; DEE 5.7.2
+and Reference Player 3.2.0 are no longer installed, so no measurement taken with them
+can be repeated with them. The standalone DEE 5.2.1 is unchanged.
+
+A result on this page or in `docs/audit/evidence/` that names no version is one of
+the older tools'. The round 5 evidence says per file what it knows: `p1-joc.json`
+(`tools`: encodes with DEE 5.7.2, reference decodes with the player that reports
+4.3.0), `p2-ecpl.json` (`tools_and_versions`: measured before the upgrade, the
+player's version not read at the time), `p3.json` (`tool_version`: unknown). Nothing
+here has been measured again with the tools installed now; the paths and options
+captured above may not hold for them.
+
 ## DEE 5.2.1 `ddp_decode` as a reference decoder
 
 Template `dee\xml_templates\ddp_decode\ec3_ddp_decode_wav_manifest.xml` (`ac3_...` for AC-3). Input
