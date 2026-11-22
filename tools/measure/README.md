@@ -58,10 +58,22 @@ On the development machine every call that starts a Dolby tool goes through
 the round's job lock, one at a time.
 
 `capture` verifies the tool's lock first and runs the tool with stdin closed and
-a timeout (60 s); on a timeout it kills the process tree and exits 5. At stop 1
-it accepts identity calls only: `--help`, `--version`, `--morehelp <topic>`,
-`gst-inspect-1.0 <dlb element>`. The encode and decode steps of stop 2 are not
-written yet.
+a timeout (60 s); on a timeout it kills the process tree and exits 5. It
+accepts identity calls only: `--help`, `--version`, `--morehelp <topic>`,
+`gst-inspect-1.0 <dlb element>`.
+
+`run` is one call of a measurement of `scenarios.json` (or `S1`, the trial
+encode of stop 2): only the executables that measurement's call recipes name,
+plus oadec, truehdd, FFmpeg and Python; never an authorisation-file argument;
+gst-launch pipelines only from a fixed list of elements. The tool's lock is
+verified on every call; the full command goes to a local log
+(`run-log.local.jsonl`), the command with its roots as tokens to a
+`<tag>.run.json` record for the manifest. The tool's own failure is exit 1.
+
+```
+python tools/measure/measure.py run --lock <work>/oracles.local.json --scenario M3.1 --exe gst_launch \
+    --out-dir <work>/d2/m3 --tag thd-obj -- filesrc location=<in.mp4> ! qtdemux ! ...
+```
 
 Exit codes: 0 done, 2 usage or a refused call, 3 the lock does not hold,
 4 the manifest is refused, 5 the tool timed out.

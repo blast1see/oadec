@@ -1437,3 +1437,41 @@ What changed for the recipes on this page:
   `--input-manifest`, `--plugin-dir`, `--template`.
 - `dee_ddp_encoder`: `surround_90deg_phase_shift` (default 1, off for Atmos
   inputs), `surround_3dB_attenuation` default 0.
+
+## What the installed tools did at round 6, stop 2
+
+Measured on 2026-11-22 with every call through `tools/measure/measure.py run`;
+the figures, thresholds and verdicts are in
+`docs/audit/evidence/round-6-2026-11/m1-measurements.json` to `m4-…`.
+
+- **The Media Encoder 4.0 encoders run from the command line** without `-l`.
+  `dee_ddp_encoder` needs `--encoder dd|ddp`.
+- **The TrueHD encoder is now deterministic**: two encodes of one master are
+  byte-identical (DEE 5.7.2's differed in a few bytes run to run). The encoders
+  are not 5.7.2's otherwise: sixteen JOC encodes of the round 5 masters with the
+  round 5 options all differ in bytes, though oadec's distance to Dolby's decode
+  of them moves by at most half a decibel on fourteen.
+- `--encoder bluray --data-rate 1536` still writes downmix configuration 4;
+  `bluray_secondary` is refused ("Invalid 'parent' option value"); channel-based
+  9.1.6 input writes configuration 3.
+- **The 4.3 object decoders** give E-AC-3 JOC objects within -128.9 dBFS of 3.2.0's
+  (not bit-identical; some quiet objects fall under 140 dB relative) and TrueHD
+  objects byte-identical to 3.2.0's. A second 4.3 decode repeats byte for byte.
+- **4.3 refuses an E-AC-3 stream whose Evolution data no longer matches its
+  frames**: every stream oadec's `eac3-ecpl-inject` rewrote from a source that
+  carries Evolution data stops with "Decoding of EVO substream failed with:
+  DDPI_UDC_EVO_STATUS_ERROR" (3.2.0 decoded them). Sources without Evolution
+  data (FFmpeg, TotalCode encodes) are unaffected.
+- `drp.exe --metadata-directory` writes one `audio.csv` of stream-level fields
+  (object counts, bed, complexity, dialogue normalisation, downmix; per
+  presentation for TrueHD) and no per-object position or gain. `drp.exe` reads a
+  raw TrueHD stream but not the MP4 wrapping the GStreamer path needs.
+- `atmos_info --validate 1` (AtmosInfo 2.0.0) accepts oadec's DAMF; it refuses an
+  ADM BWF without the origin marker ("Content was not authored with Dolby
+  tools") and accepts one written with `--dolby-origin-tag`.
+- From a master with a 7.1.2 bed both encoders write an OAMD programme of an LFE
+  bed and dynamic objects only. Every JOC encode carries a trim element (warp
+  mode 1, global trim mode 0, no configuration); so does every TrueHD encode with
+  `legacy_authoring=0`. `binauralRenderMode`, `dialog`, `music` and `decorr` of a
+  DAMF event change no byte; `size3D` with unequal axes is refused, with equal
+  axes it is `size`.

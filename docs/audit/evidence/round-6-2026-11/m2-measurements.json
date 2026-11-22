@@ -1,0 +1,577 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "6",
+ "scenario": "M2",
+ "title": "Enhanced coupling against Reference Player 4.3 and DEE 5.2.1",
+ "created_utc": "2026-11-22T12:07:06Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-22T09:43:55Z",
+  "tools": {
+   "dee521": {
+    "label": "Dolby Encoding Engine (standalone)",
+    "product_version": "5.2.1",
+    "files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+    "file_count": 71
+   },
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 6 base B0",
+    "product_version": "0.9.1+B0",
+    "files_sha256": "198f7902b7f60ad3d249a425e6656d3a3a8ae1f088973576820b8ad5491960a3",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.9.1)",
+    "product_version": "0.9.1",
+    "files_sha256": "93183342ac3ea3e5254c012aaa638eae7dcb01c439f8dcb68cc2afb685af4f83",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee521_atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "611d2ce260458e08b7095e0a3e2bf37b3dbdaab98181d408f859e2766dd93508",
+   "bytes": 5764608,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee521_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "0cf23520799f52323b0994e5fcc16924da7b027a5b83a0cff3b4f06792c18532",
+   "bytes": 7923712,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee521_dee",
+   "file": "dee.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "65485b6d35fa534b25109ab6f238971aaded73fc99c7f7fb119d1a5d5299234e",
+   "bytes": 4233728,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 6 base B0",
+   "product_version": "0.9.1+B0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "50629001eeafda1468f5c6cd80d9030d9944791c4da923b7bf6f415b637a4acc",
+   "bytes": 4697600,
+   "tool_files_sha256": "198f7902b7f60ad3d249a425e6656d3a3a8ae1f088973576820b8ad5491960a3",
+   "tool_file_count": 1,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.9.1)",
+   "product_version": "0.9.1",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "0f4cb3550f2fc62482dfa0f73898de8d869e89497065c6b28ac053b14448fe52",
+   "bytes": 3981312,
+   "tool_files_sha256": "93183342ac3ea3e5254c012aaa638eae7dcb01c439f8dcb68cc2afb685af4f83",
+   "tool_file_count": 1,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "version_unavailable_reason": "the tool printed no version string"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "version_unavailable_reason": "the tool printed no version string"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "round-4-clip",
+   "sha256": "f70ad6baf1b4533972d3c3e7e0319f52c2a9161978999e14dfee1a6e509c17d4",
+   "bytes": 5076480
+  }
+ ],
+ "outputs": [],
+ "measurements": [
+  {
+   "id": "M2.1",
+   "question": "Does Reference Player 4.3 decode the round 5 ECPL sweep and carriers to the bytes of the stored 3.2.0 decodes?",
+   "evidence_class": "K",
+   "metric": "per channel SNR of 4.3 against 3.2 at lag 0",
+   "threshold": {
+    "metric": "per channel SNR of 4.3 against 3.2 at lag 0",
+    "comparison": ">=",
+    "value": 140,
+    "unit": "dB, every channel of every decode",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "As M1.1: same bytes into Dolby's decoder."
+   },
+   "verdict": "changed",
+   "verdict_reason": "Reference Player 4.3 refuses 12 of the 43 stored decodes' streams outright (\"Decoding of EVO substream failed with: DDPI_UDC_EVO_STATUS_ERROR\"): every sweep and twin that oadec's eac3-ecpl-inject rewrote from a stream carrying Evolution data, which 3.2.0 decoded; of the 31 it decodes, 11 of 104 channels are under 140 dB (worst 139.44 dB), all at lag 0",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "decoded 2026-11-21 14:18 to 15:45, before the upgrade at 16:41",
+    "legacy_reference": "Reference Player 3.2.0 decodes of 2026-11-21 14:18 to 15:34"
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=<0|7> drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "round-4-clip sweep",
+    "13 carriers"
+   ],
+   "value": {
+    "pairs": 43,
+    "refused": [
+     "dee-51-384-noise-amp",
+     "dee-51-384-noise-twin",
+     "dee-st128-noise-amp",
+     "dee-st128-noise-twin",
+     "dee-st192-bursts-amp",
+     "dee-st192-bursts-twin",
+     "lib-51-256-D-amp",
+     "lib-51-256-D-twin",
+     "round-4-clip-amp",
+     "round-4-clip-twin",
+     "sweep0-amp1",
+     "sweep0-amp2"
+    ],
+    "decoded": 31,
+    "channels_under_140_db": 11,
+    "worst_snr_db": 139.44
+   },
+   "differences": 23
+  },
+  {
+   "id": "M2.2",
+   "question": "Is the 128-cell table of the round-4 clip the same against Dolby 4.3?",
+   "evidence_class": "K",
+   "metric": "cells whose value differs from round 5",
+   "threshold": {
+    "metric": "cells whose value differs from round 5",
+    "comparison": "==",
+    "value": 0,
+    "unit": "cells differing by more than 0.05 dB; also '50 of 128 pairs further, largest 4.04 dB' must repeat",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "Round 5 reproduced round 4 cell for cell (0 cells different); 0.05 dB is the table's printed precision."
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "Dolby 4.3 refuses the round-4 clip's sweep stream (EVO status error, see M2.1); the 128-cell table cannot be made against it. The clip itself decodes (142.69 dB against 3.2)",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "round 5 table measured against 3.2.0 on the same stream bytes"
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=<0|7> drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "round-4-clip"
+   ]
+  },
+  {
+   "id": "M2.3",
+   "question": "Do the ten holdout carriers give the same promotion verdict (not promoted) against Dolby 4.3?",
+   "evidence_class": "K",
+   "metric": "per carrier pass/fail of the promotion rule",
+   "threshold": {
+    "metric": "per carrier pass/fail of the promotion rule",
+    "comparison": "==",
+    "value": 0,
+    "unit": "carriers whose verdict flips",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "The promotion rule is fixed; only the reference decoder changed."
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "3 of the 10 holdout carriers (the three DEE encodes) are refused by Dolby 4.3 (EVO status error); on the 7 that decode, and on one library carrier, the promotion rows are those of round 5 to the printed figure and no verdict flips (NOT PROMOTED); 28 centre cells of one carrier move by more than 0.05 dB, all near 100 dB where both readings agree",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "round 5 decodes of the same carriers are stored"
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=<0|7> drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "10 holdout carriers"
+   ],
+   "value": {
+    "holdouts_measured": 7,
+    "holdouts_refused": 3,
+    "verdict_flips_among_measured": 0
+   }
+  },
+  {
+   "id": "M2.4",
+   "question": "Does DEE 5.2.1 ddp_decode (unchanged, standalone) still decode the carriers as before?",
+   "evidence_class": "K",
+   "metric": "byte equality with any stored ddp_decode output; otherwise per channel SNR against Dolby 4.3",
+   "threshold": {
+    "metric": "byte equality with any stored ddp_decode output; otherwise per channel SNR against Dolby 4.3",
+    "comparison": ">=",
+    "value": 140,
+    "unit": "dB against Dolby 4.3 where no stored output exists",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "The standalone DEE's files are locked by SHA-256; its output cannot change. Against the player it is a second Dolby decoder, so agreement at float level is the expectation."
+   },
+   "verdict": "changed",
+   "verdict_reason": "DEE 5.2.1 ddp_decode against Dolby 4.3: all 50 channels of the 13 carrier sources under 140 dB (97.4 to 127.5 dB; largest absolute difference -132.5 to -141.7 dBFS); the threshold's rationale assumed float output, and ddp_decode writes 24-bit WAVE. It decodes the three DEE carriers that 4.3 refuses after injection only in their uninjected form; their injected streams were not given to it (not a registered call)",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "no stored ddp_decode output was seen in the round 5 folders (stop 1 inventory); the tool itself is the same version as before"
+   },
+   "commands": [
+    "<DEE521>/dee.exe --xml <ec3_ddp_decode_wav_manifest, filled>"
+   ],
+   "inputs": [
+    "13 carriers"
+   ],
+   "value": {
+    "dee-51-384-noise": {
+     "min_snr_db": 116.02,
+     "max_abs_diff_dbfs": -141.0
+    },
+    "dee-st128-noise": {
+     "min_snr_db": 119.36,
+     "max_abs_diff_dbfs": -141.7
+    },
+    "dee-st192-bursts": {
+     "min_snr_db": 118.94,
+     "max_abs_diff_dbfs": -140.3
+    },
+    "ff-51-384-tones": {
+     "min_snr_db": 116.19,
+     "max_abs_diff_dbfs": -135.0
+    },
+    "ff-51-640-film": {
+     "min_snr_db": 97.43,
+     "max_abs_diff_dbfs": -135.0
+    },
+    "ff-st128-film": {
+     "min_snr_db": 115.44,
+     "max_abs_diff_dbfs": -141.0
+    },
+    "ff-st128-tones": {
+     "min_snr_db": 125.36,
+     "max_abs_diff_dbfs": -138.5
+    },
+    "ff-st192-noise": {
+     "min_snr_db": 120.58,
+     "max_abs_diff_dbfs": -141.0
+    },
+    "lib-51-256-D": {
+     "min_snr_db": 109.15,
+     "max_abs_diff_dbfs": -141.0
+    },
+    "lib-st128-C": {
+     "min_snr_db": 113.34,
+     "max_abs_diff_dbfs": -141.7
+    },
+    "round-4-clip": {
+     "min_snr_db": 115.75,
+     "max_abs_diff_dbfs": -132.5
+    },
+    "tc-51-192-six": {
+     "min_snr_db": 121.63,
+     "max_abs_diff_dbfs": -138.5
+    },
+    "tc-st128-wide": {
+     "min_snr_db": 127.29,
+     "max_abs_diff_dbfs": -137.5
+    }
+   },
+   "differences": 50
+  },
+  {
+   "id": "M2.5",
+   "question": "Do the angle/chaos groupings of Dolby's decorrelation stay the same (decorrelation consistency)?",
+   "evidence_class": "K",
+   "metric": "the partition of the 14 angle_chaos streams into identical-output groups",
+   "threshold": {
+    "metric": "the partition of the 14 angle_chaos streams into identical-output groups",
+    "comparison": "==",
+    "value": "round 5 partition",
+    "unit": "streams moved between groups (count)",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "A partition is exact; any move is a change in Dolby's decoder."
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "Dolby 4.3 refuses all 14 angle/chaos streams (EVO status error, see M2.1)",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "round 5 groups measured against 3.2.0"
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=<0|7> drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "round-4-clip sweep (14 angle/chaos streams)"
+   ]
+  }
+ ],
+ "notes": [
+  "Every Dolby call went through tools/measure/measure.py run: the tool's files were verified against the lock on every call, under the round's job lock, one at a time.",
+  "Inputs are named by title-free labels; the local plan maps them to files."
+ ]
+}
