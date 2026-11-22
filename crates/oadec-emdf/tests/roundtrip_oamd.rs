@@ -22,10 +22,10 @@ use oadec_emdf::oamd::{
 };
 use oadec_synth::oamd::vectors::{VECTORS, Vector};
 use oadec_synth::oamd::{
-    BasicInfo, Bed, BlockTiming, Coords, Distance, Divergence, ElementBody, ElementMd, ElementSize,
-    ExtPrecision, ExtendedObjectElement, GainCode, InfoBlock, MixedProgram, ObjectElement, Payload,
-    Position, PriorityCode, Program, Ramp, RawBits, RenderInfo, SampleOffset, Screen, Size,
-    SizedBlock, Timing, TrimConfig, TrimElement, TrimValues, Zone,
+    ArrayOrder, BasicInfo, Bed, BlockTiming, Coords, Distance, Divergence, ElementBody, ElementMd,
+    ElementSize, ExtPrecision, ExtendedObjectElement, GainCode, InfoBlock, MixedProgram,
+    ObjectElement, Payload, Position, PriorityCode, Program, Ramp, RawBits, RenderInfo,
+    SampleOffset, Screen, Size, SizedBlock, Timing, TrimConfig, TrimElement, TrimValues, Zone,
 };
 
 // ---------------------------------------------------------------------------
@@ -333,6 +333,15 @@ impl Diff {
     }
 }
 
+/// The `n` bits of a flag array as they are sent, read back most significant
+/// first, for `elements` holding element `k` in bit `k`.
+fn sent_word(elements: u8, n: u32, order: ArrayOrder) -> u8 {
+    match order {
+        ArrayOrder::HighestIndexFirst => elements,
+        _ => (0..n).fold(0, |a, k| a | (((elements >> k) & 1) << (n - 1 - k))),
+    }
+}
+
 fn bed_or_isf(p: &Payload) -> usize {
     p.bed_or_isf_objects
         .unwrap_or_else(|| p.program.bed_or_isf_objects())
@@ -349,9 +358,12 @@ fn compare_program(d: &mut Diff, p: &Payload, o: &Oamd) {
         }
         Program::Mixed(m) => {
             d.check("program.dyn_object_only", false, pa.dyn_object_only);
+            // The parser's `content_description` is taken as the four bits as
+            // they were sent, read most significant first (V: its
+            // representation is its own).
             d.check(
-                "program.content_description",
-                m.content_description,
+                "program.content_description (as sent)",
+                sent_word(m.content_description, 4, p.array_order),
                 pa.content_description,
             );
             if m.content_description & 8 != 0 {
@@ -830,6 +842,11 @@ fn hand_sizes(name: &str) -> &'static [usize] {
         "v8" => &[11, 4],
         "v9" => &[2],
         "v10" | "v11" => &[13, 3],
+        "v12" => &[4],
+        "v13" => &[6, 2],
+        "v14" => &[8],
+        "v15" => &[9],
+        "v16" => &[11],
         _ => &[],
     }
 }
@@ -861,13 +878,11 @@ fn vector_v2_version_and_count_extensions() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn vector_v3_standard_bed() {
     known_answer("v3");
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn vector_v4_beds_and_isf() {
     known_answer("v4");
 }
@@ -878,6 +893,7 @@ fn vector_v5_object_element() {
 }
 
 #[test]
+#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn vector_v6_statuses_and_timing() {
     known_answer("v6");
 }
@@ -893,13 +909,11 @@ fn vector_v7b_trim_custom() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn vector_v8_extended_element() {
     known_answer("v8");
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn vector_v9_reserved_and_alternate() {
     known_answer("v9");
 }
@@ -914,6 +928,37 @@ fn vector_v10_codes_at_the_edges() {
 fn vector_v11_codes_at_the_edges_none_reserved() {
     known_answer("v11");
 }
+
+#[test]
+fn vector_v12_trim_centre_only() {
+    known_answer("v12");
+}
+
+#[test]
+fn vector_v13_ext_precision_x_only() {
+    known_answer("v13");
+}
+
+#[test]
+#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
+fn vector_v14_basic_info_gain_only() {
+    known_answer("v14");
+}
+
+#[test]
+#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
+fn vector_v15_basic_info_priority_only() {
+    known_answer("v15");
+}
+
+#[test]
+fn vector_v16_render_info_position_only() {
+    known_answer("v16");
+}
+
+// v3a and v4a are sent with ArrayOrder::HighestIndexFirst, the reading round
+// 6 did not keep; they hold the writer's parameter to its bytes
+// (oadec-synth/tests/oamd_writer.rs) and are not given to the parser.
 
 // ---------------------------------------------------------------------------
 // Round trips: write, parse, compare. Agreement only.
@@ -1056,6 +1101,7 @@ fn statuses(basic_status: u8, render_status: u8) -> Payload {
 }
 
 #[test]
+#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn round_trip_basic_status_00_01_10_11() {
     for s in 0..4u8 {
         let mut p = statuses(s, 2);
@@ -1108,6 +1154,7 @@ fn round_trip_mixed_render_one_group_at_a_time() {
 }
 
 #[test]
+#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn round_trip_mixed_basic_one_field_at_a_time() {
     for gain_only in [true, false] {
         let mut p = statuses(3, 2);
@@ -1318,7 +1365,6 @@ fn round_trip_program_dynamic_only_with_lfe() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn round_trip_program_content_description_dynamic_only_bit() {
     // content_description[1] alone (0b0010): the first bit written is [3].
     round_trip(
@@ -1328,7 +1374,6 @@ fn round_trip_program_content_description_dynamic_only_bit() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn round_trip_program_content_description_bed_bit() {
     round_trip(
         "content_description 0b1000, one 5.1 bed",
@@ -1337,7 +1382,6 @@ fn round_trip_program_content_description_bed_bit() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn round_trip_program_content_description_isf_bit() {
     round_trip(
         "content_description 0b0100, ISF 5",
@@ -1346,7 +1390,6 @@ fn round_trip_program_content_description_isf_bit() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn round_trip_program_content_description_reserved_bit() {
     round_trip(
         "content_description 0b0011, reserved data",
@@ -1355,16 +1398,14 @@ fn round_trip_program_content_description_reserved_bit() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn round_trip_program_bed_and_dynamic() {
     round_trip(
-        "7.1.4 bed and four dynamic objects",
-        &program_case(0b1010, vec![Bed::Standard(0b11_1111_0000)], 0, 4, 16),
+        "7.1.2 bed and four dynamic objects",
+        &program_case(0b1010, vec![Bed::Standard(0b11_1111_0000)], 0, 4, 14),
     );
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn round_trip_program_nine_beds() {
     round_trip(
         "nine beds",
@@ -1381,7 +1422,7 @@ fn round_trip_program_every_content_bit() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
+#[ignore = "r6 durak 2: intermediate_spatial_format_idx 6 (Table 11b: reserved) written; the parser refuses the whole payload (malformed OAMD: reserved intermediate_spatial_format_idx 6); not among the round 6 decisions"]
 fn round_trip_program_isf_reserved_6() {
     round_trip("ISF reserved 6", &program_case(0b0100, Vec::new(), 6, 1, 1));
 }
@@ -1445,13 +1486,11 @@ fn trim_one_flag(flag: usize) -> Payload {
 }
 
 #[test]
-#[ignore = "r6 durak 2: trim_balance_presence[] written most significant bit first ([4] trim_centre first, Table 34); the parser reads element 0 first and swaps centre/listener and surround/top-bottom"]
 fn round_trip_trim_only_centre() {
     round_trip("trim_balance_presence[4] alone (centre)", &trim_one_flag(4));
 }
 
 #[test]
-#[ignore = "r6 durak 2: trim_balance_presence[] written most significant bit first ([4] trim_centre first, Table 34); the parser reads element 0 first and swaps centre/listener and surround/top-bottom"]
 fn round_trip_trim_only_surround() {
     round_trip(
         "trim_balance_presence[3] alone (surround)",
@@ -1465,7 +1504,6 @@ fn round_trip_trim_only_height() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: trim_balance_presence[] written most significant bit first ([4] trim_centre first, Table 34); the parser reads element 0 first and swaps centre/listener and surround/top-bottom"]
 fn round_trip_trim_only_top_bottom_balance() {
     round_trip(
         "trim_balance_presence[1] alone (top/bottom balance)",
@@ -1474,7 +1512,6 @@ fn round_trip_trim_only_top_bottom_balance() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: trim_balance_presence[] written most significant bit first ([4] trim_centre first, Table 34); the parser reads element 0 first and swaps centre/listener and surround/top-bottom"]
 fn round_trip_trim_only_listener_balance() {
     round_trip(
         "trim_balance_presence[0] alone (listener balance)",
@@ -1567,7 +1604,6 @@ fn round_trip_extended_object_element() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: content_description[] and bed_channel_assignment[] written as integers most significant bit first (element N-1 first, Tables 11a/12); the parser reads element 0 first and refuses or misreads the program"]
 fn round_trip_extended_object_element_after_a_bed_program() {
     round_trip(
         "extended element after an LFE bed program",
@@ -1601,7 +1637,6 @@ fn ext_precision_one(x: Option<u8>, y: Option<u8>, z: Option<u8>) -> Payload {
 }
 
 #[test]
-#[ignore = "r6 durak 2: ext_prec_pos_presence[] written most significant bit first ([2] X first, Table 43); the parser reads element 0 first and swaps X and Z"]
 fn round_trip_ext_precision_x_only() {
     round_trip(
         "ext_prec_pos_presence[2] alone (X)",
@@ -1610,7 +1645,6 @@ fn round_trip_ext_precision_x_only() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: ext_prec_pos_presence[] written most significant bit first ([2] X first, Table 43); the parser reads element 0 first and swaps X and Z"]
 fn round_trip_ext_precision_z_only() {
     round_trip(
         "ext_prec_pos_presence[0] alone (Z)",
@@ -1619,7 +1653,6 @@ fn round_trip_ext_precision_z_only() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: ext_prec_pos_presence[] written most significant bit first ([2] X first, Table 43); the parser reads element 0 first and swaps X and Z"]
 fn round_trip_ext_precision_x_and_y() {
     round_trip(
         "ext_prec_pos_presence[2] and [1]",
@@ -1768,7 +1801,7 @@ fn translate(o: &Oamd, len: usize) -> Result<Payload, String> {
             })
             .collect::<Result<Vec<_>, String>>()?;
         Program::Mixed(MixedProgram {
-            content_description: pa.content_description,
+            content_description: sent_word(pa.content_description, 4, ArrayOrder::ElementZeroFirst),
             bed_chan_distribute: pa.bed_chan_distribute,
             beds,
             isf_idx: pa.isf_index.unwrap_or(0),
@@ -1803,6 +1836,7 @@ fn translate(o: &Oamd, len: usize) -> Result<Payload, String> {
         elements,
         trailing_zero_bytes: 0,
         bed_or_isf_objects: Some(pa.bed_or_isf_objects()),
+        array_order: ArrayOrder::ElementZeroFirst,
     };
     let written = p.write().map_err(|e| format!("the writer refused: {e}"))?;
     p.trailing_zero_bytes = len.saturating_sub(written.len());

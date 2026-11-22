@@ -24,17 +24,68 @@
 //! The standard reads `content_description[]`, `obj_basic_info[]`,
 //! `obj_render_info[]`, `trim_balance_presence[]`, `ext_prec_pos_presence[]`
 //! and the two bed channel assignment arrays as one field of N bits, and
-//! names their elements by index. This writer takes such a field as an
-//! unsigned integer written most significant bit first, element `i` being
-//! the bit of weight `2^i`: the first bit written is element `N-1`. That is
-//! the reading under which Tables 11a, 12, 13, 30, 31, 34 and 43 all name, in
-//! their first row, the group of fields the syntax reads first. The syntax of
-//! clause 5.5.11 indexes `obj_render_info[]` the other way round from
-//! Table 31; under this reading Table 31 governs, and the first bit written
-//! gates the position fields. The design note of round 6 sets out the
-//! conflict.
+//! names their elements by index, without saying which element is sent
+//! first. The model holds each array as an integer whose bit `i` is element
+//! `i`; [`ArrayOrder`] says how it is sent, the same rule for all seven
+//! arrays, from one place ([`put_array`]). The default is
+//! [`ArrayOrder::ElementZeroFirst`]: the rule round 6 settled on, on a
+//! measurement of Dolby-written `ext_prec_pos_presence[]` and by extension
+//! for the other arrays (no Dolby anchor for those).
+//!
+//! Which element of `obj_render_info[]` gates which group follows the
+//! syntax of clause 5.5.11 (`[0]` position, `[1]` zone, `[2]` size, `[3]`
+//! screen); Table 31 indexes the groups the other way round, a conflict in
+//! the standard itself that the round 6 design note sets out.
 
 use crate::bits::BitWriter;
+
+/// The order in which the elements of a flag array are sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArrayOrder {
+    /// Element 0 is the first bit sent: `array[k]` is bit `N-1-k` of the
+    /// field read most significant bit first. The rule round 6 settled on.
+    #[default]
+    ElementZeroFirst,
+    /// Element `N-1` is the first bit sent: the field is the array as an
+    /// integer, element `k` of weight `2^k`. The writer's reading at round 6
+    /// stop 1, kept to show the parameter does what it says.
+    HighestIndexFirst,
+}
+
+/// Writes a flag array of `n` elements held as an integer, bit `k` being
+/// element `k`, in the given order.
+///
+/// # Errors
+/// A value with a bit set past element `n-1`.
+pub fn put_array(
+    w: &mut BitWriter,
+    n: u32,
+    elements: u64,
+    order: ArrayOrder,
+    what: &str,
+) -> Result<()> {
+    if n < 64 && elements >> n != 0 {
+        return err(format!(
+            "{what} = {elements:#b} has an element past {}",
+            n - 1
+        ));
+    }
+    let sent = match order {
+        ArrayOrder::HighestIndexFirst => elements,
+        ArrayOrder::ElementZeroFirst => {
+            (0..n).fold(0, |acc, k| acc | (((elements >> k) & 1) << (n - 1 - k)))
+        }
+    };
+    w.put(n, sent);
+    Ok(())
+}
+
+fn flags(list: &[bool]) -> u64 {
+    // list[k] is element k.
+    list.iter()
+        .enumerate()
+        .fold(0, |acc, (k, &f)| acc | (u64::from(f) << k))
+}
 
 /// A payload the model could not be written as.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +189,8 @@ pub struct Payload {
     /// 5.6.4.8); `None` counts them from the program assignment, see
     /// [`Program::bed_or_isf_objects`].
     pub bed_or_isf_objects: Option<usize>,
+    /// How every flag array of the payload is sent.
+    pub array_order: ArrayOrder,
 }
 
 /// `program_assignment()`: clause 5.5.3.
@@ -155,9 +208,9 @@ pub enum Program {
 /// The fields of a program that is not dynamic objects only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MixedProgram {
-    /// `content_description[]`, 4 bits as an integer: bit 3 beds, bit 2 ISF,
-    /// bit 1 dynamic objects, bit 0 reserved (Table 11a). The other fields
-    /// are written only where their bit is set.
+    /// `content_description[]`, bit `k` element `k`: 3 beds, 2 ISF, 1 dynamic
+    /// objects, 0 reserved (Table 11a), sent in [`Payload::array_order`]. The
+    /// other fields are written only where their element is set.
     pub content_description: u8,
     /// `b_bed_chan_distribute` (clause 5.6.0.8).
     pub bed_chan_distribute: bool,
@@ -749,6 +802,7 @@ struct Context {
     object_count: usize,
     alternate: bool,
     bed_or_isf: usize,
+    order: ArrayOrder,
 }
 
 /// Which `[object][block]` of the last object element written are not coded
@@ -770,6 +824,7 @@ impl Payload {
             elements: Vec::new(),
             trailing_zero_bytes: 0,
             bed_or_isf_objects: None,
+            array_order: ArrayOrder::ElementZeroFirst,
         }
     }
 
@@ -801,7 +856,7 @@ impl Payload {
             self.object_count as u64 - 1,
             "object_count_bits",
         )?;
-        write_program(&mut w, &self.program)?;
+        write_program(&mut w, &self.program, self.array_order)?;
         w.put_bool(self.alternate_object_data_present);
         put_extended(
             &mut w,
@@ -816,6 +871,7 @@ impl Payload {
             bed_or_isf: self
                 .bed_or_isf_objects
                 .unwrap_or_else(|| self.program.bed_or_isf_objects()),
+            order: self.array_order,
         };
         let mut last = LastObjects::default();
         for (i, e) in self.elements.iter().enumerate() {
@@ -845,7 +901,7 @@ fn write_sized(w: &mut BitWriter, block: &SizedBlock, what: &str) -> Result<()> 
     Ok(())
 }
 
-fn write_program(w: &mut BitWriter, program: &Program) -> Result<()> {
+fn write_program(w: &mut BitWriter, program: &Program, order: ArrayOrder) -> Result<()> {
     match program {
         Program::DynamicOnly { lfe_present } => {
             w.put_bool(true);
@@ -853,11 +909,12 @@ fn write_program(w: &mut BitWriter, program: &Program) -> Result<()> {
         }
         Program::Mixed(m) => {
             w.put_bool(false);
-            put(
+            put_array(
                 w,
                 4,
                 u64::from(m.content_description),
-                "content_description",
+                order,
+                "content_description[]",
             )?;
             if m.content_description & 0b1000 != 0 {
                 w.put_bool(m.bed_chan_distribute);
@@ -876,12 +933,18 @@ fn write_program(w: &mut BitWriter, program: &Program) -> Result<()> {
                         Bed::Standard(bits) => {
                             w.put_bool(false);
                             w.put_bool(true);
-                            put(w, 10, u64::from(bits), "bed_channel_assignment")?;
+                            put_array(w, 10, u64::from(bits), order, "bed_channel_assignment[]")?;
                         }
                         Bed::NonStandard(bits) => {
                             w.put_bool(false);
                             w.put_bool(false);
-                            put(w, 17, u64::from(bits), "nonstd_bed_channel_assignment")?;
+                            put_array(
+                                w,
+                                17,
+                                u64::from(bits),
+                                order,
+                                "nonstd_bed_channel_assignment[]",
+                            )?;
                         }
                     }
                 }
@@ -934,7 +997,7 @@ fn write_element_md(
     match &e.body {
         ElementBody::Object(o) => write_object_element(&mut inner, o, ctx, last)?,
         ElementBody::Trim(t) => write_trim(&mut inner, t, ctx)?,
-        ElementBody::Extended(x) => write_extended(&mut inner, x, last)?,
+        ElementBody::Extended(x) => write_extended(&mut inner, x, last, ctx.order)?,
         ElementBody::Raw(r) => r.write(&mut inner)?,
     }
     let needed = inner.len_bits().div_ceil(8);
@@ -1015,7 +1078,7 @@ fn write_object_element(
         let in_bed = obj < ctx.bed_or_isf;
         let mut row = Vec::with_capacity(blocks);
         for (blk, b) in list.iter().enumerate() {
-            write_info_block(w, b, blk, in_bed)
+            write_info_block(w, b, blk, in_bed, ctx.order)
                 .map_err(|e| WriteError(format!("object {obj} block {blk}: {}", e.0)))?;
             row.push(b.not_active || in_bed);
         }
@@ -1033,7 +1096,13 @@ fn status_check(held: u8, implied: u8, what: &str) -> Result<()> {
     }
 }
 
-fn write_info_block(w: &mut BitWriter, b: &InfoBlock, blk: usize, in_bed: bool) -> Result<()> {
+fn write_info_block(
+    w: &mut BitWriter,
+    b: &InfoBlock,
+    blk: usize,
+    in_bed: bool,
+    order: ArrayOrder,
+) -> Result<()> {
     w.put_bool(b.not_active);
     if b.not_active {
         status_check(b.basic_status, 0, "object_basic_info_status_idx")?;
@@ -1048,7 +1117,7 @@ fn write_info_block(w: &mut BitWriter, b: &InfoBlock, blk: usize, in_bed: bool) 
         )?;
     }
     if !b.not_active && (b.basic_status == 1 || b.basic_status == 3) {
-        write_basic(w, &b.basic, b.basic_status == 1)?;
+        write_basic(w, &b.basic, b.basic_status == 1, order)?;
     }
     if b.not_active || in_bed {
         status_check(b.render_status, 0, "object_render_info_status_idx")?;
@@ -1063,7 +1132,7 @@ fn write_info_block(w: &mut BitWriter, b: &InfoBlock, blk: usize, in_bed: bool) 
         )?;
     }
     if !b.not_active && !in_bed && (b.render_status == 1 || b.render_status == 3) {
-        write_render(w, &b.render, b.render_status == 1, blk)?;
+        write_render(w, &b.render, b.render_status == 1, blk, order)?;
     }
     match &b.additional {
         None => w.put_bool(false),
@@ -1075,15 +1144,20 @@ fn write_info_block(w: &mut BitWriter, b: &InfoBlock, blk: usize, in_bed: bool) 
     Ok(())
 }
 
-fn write_basic(w: &mut BitWriter, basic: &BasicInfo, full: bool) -> Result<()> {
+fn write_basic(w: &mut BitWriter, basic: &BasicInfo, full: bool, order: ArrayOrder) -> Result<()> {
     if full {
         if basic.gain.is_none() || basic.priority.is_none() {
             return err("full basic info with a field absent");
         }
     } else {
-        // obj_basic_info[]: index 1 (gain) is the first bit written.
-        w.put_bool(basic.gain.is_some());
-        w.put_bool(basic.priority.is_some());
+        // obj_basic_info[] (Table 30): [0] b_default_object_priority, [1] gain.
+        put_array(
+            w,
+            2,
+            flags(&[basic.priority.is_some(), basic.gain.is_some()]),
+            order,
+            "obj_basic_info[]",
+        )?;
     }
     if let Some(g) = basic.gain {
         match g {
@@ -1108,17 +1182,32 @@ fn write_basic(w: &mut BitWriter, basic: &BasicInfo, full: bool) -> Result<()> {
     Ok(())
 }
 
-fn write_render(w: &mut BitWriter, r: &RenderInfo, full: bool, blk: usize) -> Result<()> {
+fn write_render(
+    w: &mut BitWriter,
+    r: &RenderInfo,
+    full: bool,
+    blk: usize,
+    order: ArrayOrder,
+) -> Result<()> {
     if full {
         if r.position.is_none() || r.zone.is_none() || r.size.is_none() || r.screen.is_none() {
             return err("full render info with a group absent");
         }
     } else {
-        // obj_render_info[]: index 3 (position) is the first bit written.
-        w.put_bool(r.position.is_some());
-        w.put_bool(r.zone.is_some());
-        w.put_bool(r.size.is_some());
-        w.put_bool(r.screen.is_some());
+        // obj_render_info[] as the syntax of clause 5.5.11 indexes it: [0]
+        // position, [1] zone, [2] size, [3] screen (Table 31 has it reversed).
+        put_array(
+            w,
+            4,
+            flags(&[
+                r.position.is_some(),
+                r.zone.is_some(),
+                r.size.is_some(),
+                r.screen.is_some(),
+            ]),
+            order,
+            "obj_render_info[]",
+        )?;
     }
     if let Some(p) = r.position {
         match p.coords {
@@ -1219,16 +1308,21 @@ fn write_trim(w: &mut BitWriter, t: &TrimElement, ctx: Context) -> Result<()> {
                 TrimConfig::Custom(v) => {
                     w.put_bool(false);
                     w.put_bool(false);
-                    // trim_balance_presence[]: index 4 (centre) first.
-                    for present in [
-                        v.centre.is_some(),
-                        v.surround.is_some(),
-                        v.height.is_some(),
-                        v.top_bottom.is_some(),
-                        v.listener.is_some(),
-                    ] {
-                        w.put_bool(present);
-                    }
+                    // trim_balance_presence[] (Table 34): [4] centre, [3]
+                    // surround, [2] height, [1] top/bottom, [0] listener.
+                    put_array(
+                        w,
+                        5,
+                        flags(&[
+                            v.listener.is_some(),
+                            v.top_bottom.is_some(),
+                            v.height.is_some(),
+                            v.surround.is_some(),
+                            v.centre.is_some(),
+                        ]),
+                        ctx.order,
+                        "trim_balance_presence[]",
+                    )?;
                     for (code, what) in [
                         (v.centre, "trim_centre"),
                         (v.surround, "trim_surround"),
@@ -1312,7 +1406,12 @@ fn shape<T>(
     Ok(())
 }
 
-fn write_extended(w: &mut BitWriter, x: &ExtendedObjectElement, last: &LastObjects) -> Result<()> {
+fn write_extended(
+    w: &mut BitWriter,
+    x: &ExtendedObjectElement,
+    last: &LastObjects,
+    order: ArrayOrder,
+) -> Result<()> {
     match &x.divergence {
         None => w.put_bool(false),
         Some(list) => {
@@ -1361,10 +1460,14 @@ fn write_extended(w: &mut BitWriter, x: &ExtendedObjectElement, last: &LastObjec
                     ExtPrecision::Off => w.put_bool(false),
                     ExtPrecision::On { x, y, z } => {
                         w.put_bool(true);
-                        // ext_prec_pos_presence[]: index 2 (X) first.
-                        w.put_bool(x.is_some());
-                        w.put_bool(y.is_some());
-                        w.put_bool(z.is_some());
+                        // ext_prec_pos_presence[] (Table 43): [2] X, [1] Y, [0] Z.
+                        put_array(
+                            w,
+                            3,
+                            flags(&[z.is_some(), y.is_some(), x.is_some()]),
+                            order,
+                            "ext_prec_pos_presence[]",
+                        )?;
                         for (code, what) in [
                             (x, "ext_prec_pos3D_X"),
                             (y, "ext_prec_pos3D_Y"),
@@ -1422,10 +1525,11 @@ mod tests {
 /// holds the parser to the values.
 pub mod vectors {
     use super::{
-        BasicInfo, Bed, BlockTiming, Coords, Distance, Divergence, ElementBody, ElementMd,
-        ElementSize, ExtPrecision, ExtendedObjectElement, GainCode, InfoBlock, MixedProgram,
-        ObjectElement, Payload, Position, PriorityCode, Program, Ramp, RawBits, RenderInfo,
-        SampleOffset, Screen, Size, SizedBlock, Timing, TrimConfig, TrimElement, TrimValues, Zone,
+        ArrayOrder, BasicInfo, Bed, BlockTiming, Coords, Distance, Divergence, ElementBody,
+        ElementMd, ElementSize, ExtPrecision, ExtendedObjectElement, GainCode, InfoBlock,
+        MixedProgram, ObjectElement, Payload, Position, PriorityCode, Program, Ramp, RawBits,
+        RenderInfo, SampleOffset, Screen, Size, SizedBlock, Timing, TrimConfig, TrimElement,
+        TrimValues, Zone,
     };
 
     /// One known-answer payload.
@@ -1818,6 +1922,139 @@ pub mod vectors {
         p
     }
 
+    /// `v3` sent with the highest element first.
+    fn v3a() -> Payload {
+        Payload {
+            array_order: ArrayOrder::HighestIndexFirst,
+            ..v3()
+        }
+    }
+
+    /// `v4` sent with the highest element first.
+    fn v4a() -> Payload {
+        Payload {
+            array_order: ArrayOrder::HighestIndexFirst,
+            ..v4()
+        }
+    }
+
+    /// One custom trim configuration with only `trim_centre` present.
+    fn v12() -> Payload {
+        let mut configs = vec![TrimConfig::Custom(TrimValues {
+            centre: Some(2),
+            ..TrimValues::default()
+        })];
+        configs.extend([TrimConfig::Default; 8]);
+        let t = TrimElement {
+            warp_mode: 0,
+            reserved: 0,
+            global_trim_mode: 2,
+            configs,
+            disable_per_object: None,
+        };
+        Payload {
+            elements: vec![ElementMd::new(ElementBody::Trim(t))],
+            ..Payload::dynamic(1)
+        }
+    }
+
+    /// One dynamic object, one block, and its extended precision with only X.
+    fn v13() -> Payload {
+        let o = one_block(
+            vec![InfoBlock::full(BasicInfo::UNITY, render(0, 0, true, 0))],
+            Ramp::Code(0),
+        );
+        let x = ExtendedObjectElement {
+            divergence: None,
+            ext_precision: Some(vec![vec![ExtPrecision::On {
+                x: Some(1),
+                y: None,
+                z: None,
+            }]]),
+        };
+        Payload {
+            elements: vec![
+                ElementMd::new(ElementBody::Object(o)),
+                ElementMd::new(ElementBody::Extended(x)),
+            ],
+            ..Payload::dynamic(1)
+        }
+    }
+
+    /// One object, two blocks: a full block 0, then block 1 as given.
+    fn two_blocks(second: InfoBlock) -> Payload {
+        let first = InfoBlock::full(BasicInfo::UNITY, render(0, 0, true, 0));
+        let block = BlockTiming {
+            offset_factor: 0,
+            ramp: Ramp::Code(0),
+        };
+        let o = ObjectElement {
+            timing: Timing {
+                sample_offset: SampleOffset::Zero,
+                blocks: vec![block, block],
+            },
+            reserved: None,
+            objects: vec![vec![first, second]],
+        };
+        Payload {
+            elements: vec![ElementMd::new(ElementBody::Object(o))],
+            ..Payload::dynamic(1)
+        }
+    }
+
+    /// Block 1: mixed basic info with only the gain.
+    fn v14() -> Payload {
+        two_blocks(InfoBlock {
+            not_active: false,
+            basic_status: 3,
+            basic: BasicInfo {
+                gain: Some(GainCode::MinusInfinity),
+                priority: None,
+            },
+            render_status: 2,
+            render: RenderInfo::default(),
+            additional: None,
+        })
+    }
+
+    /// Block 1: mixed basic info with only the priority.
+    fn v15() -> Payload {
+        two_blocks(InfoBlock {
+            not_active: false,
+            basic_status: 3,
+            basic: BasicInfo {
+                gain: None,
+                priority: Some(PriorityCode::Bits(3)),
+            },
+            render_status: 2,
+            render: RenderInfo::default(),
+            additional: None,
+        })
+    }
+
+    /// Block 1: mixed render info with only the position.
+    fn v16() -> Payload {
+        two_blocks(InfoBlock {
+            not_active: false,
+            basic_status: 2,
+            basic: BasicInfo::default(),
+            render_status: 3,
+            render: RenderInfo {
+                position: Some(Position {
+                    coords: Coords::Absolute {
+                        x: 62,
+                        y: 1,
+                        z_positive: false,
+                        z: 1,
+                    },
+                    distance: None,
+                }),
+                ..RenderInfo::default()
+            },
+            additional: None,
+        })
+    }
+
     /// The known-answer payloads.
     pub const VECTORS: &[Vector] = &[
         Vector {
@@ -1835,13 +2072,13 @@ pub mod vectors {
         Vector {
             name: "v3",
             what: "one standard 5.1 bed and two dynamic objects",
-            bytes: &[0x0E, 0xA1, 0xF0, 0x02, 0x00],
+            bytes: &[0x0E, 0x51, 0x03, 0xC2, 0x00],
             payload: v3,
         },
         Vector {
             name: "v4",
             what: "two beds (LFE only; non-standard L and Tfl), distribute, ISF 0",
-            bytes: &[0x0C, 0xCC, 0x48, 0x08, 0x00, 0x00],
+            bytes: &[0x0C, 0x3C, 0x40, 0x08, 0x08, 0x00],
             payload: v4,
         },
         Vector {
@@ -1856,7 +2093,7 @@ pub mod vectors {
                    additional table data",
             bytes: &[
                 0x01, 0x04, 0x42, 0x83, 0x30, 0x39, 0x95, 0x9F, 0x42, 0x83, 0xD2, 0xA9, 0x48, 0x00,
-                0x0E, 0x54, 0x7F, 0xEE, 0x14, 0x0E, 0x62, 0xE2, 0x7C, 0x10, 0x00,
+                0x0E, 0x54, 0x7F, 0xEE, 0x14, 0x0D, 0x62, 0xE2, 0x7C, 0x10, 0x00,
             ],
             payload: v6,
         },
@@ -1877,7 +2114,7 @@ pub mod vectors {
             what: "LFE bed and two dynamic objects; extended element: divergence code and \
                    table, extended precision",
             bytes: &[
-                0x04, 0xA2, 0x11, 0x0D, 0x00, 0x00, 0x88, 0x40, 0x02, 0x01, 0x00, 0x80, 0x04, 0x02,
+                0x04, 0x52, 0x11, 0x0D, 0x00, 0x00, 0x88, 0x40, 0x02, 0x01, 0x00, 0x80, 0x04, 0x02,
                 0x00, 0x14, 0xCE, 0x6A, 0x3D, 0xB0, 0x00,
             ],
             payload: v8,
@@ -1886,7 +2123,7 @@ pub mod vectors {
             name: "v9",
             what: "reserved program data, alternate id, reserved element id, oversize element, \
                    trailing byte",
-            bytes: &[0x00, 0x30, 0x05, 0x04, 0x4C, 0x4F, 0xCC, 0x00, 0x00],
+            bytes: &[0x00, 0xC0, 0x05, 0x04, 0x4C, 0x4F, 0xCC, 0x00, 0x00],
             payload: v9,
         },
         Vector {
@@ -1907,6 +2144,56 @@ pub mod vectors {
                 0x00, 0x88, 0xA4, 0x6E, 0x16, 0x80,
             ],
             payload: v11,
+        },
+        Vector {
+            name: "v12",
+            what: "trim_balance_presence[] with only trim_centre (element 4)",
+            bytes: &[0x01, 0x04, 0x8C, 0x08, 0x09, 0x7F, 0x80],
+            payload: v12,
+        },
+        Vector {
+            name: "v13",
+            what: "ext_prec_pos_presence[] with only X (element 2)",
+            bytes: &[
+                0x01, 0x08, 0x54, 0x00, 0x04, 0x40, 0x02, 0x01, 0x00, 0xA2, 0x32, 0x80,
+            ],
+            payload: v13,
+        },
+        Vector {
+            name: "v14",
+            what: "obj_basic_info[] with only the gain (element 1)",
+            bytes: &[
+                0x01, 0x04, 0x5C, 0x08, 0x00, 0x04, 0x40, 0x02, 0x01, 0x03, 0x58,
+            ],
+            payload: v14,
+        },
+        Vector {
+            name: "v15",
+            what: "obj_basic_info[] with only the priority (element 0)",
+            bytes: &[
+                0x01, 0x04, 0x60, 0x08, 0x00, 0x04, 0x40, 0x02, 0x01, 0x03, 0x83, 0x80,
+            ],
+            payload: v15,
+        },
+        Vector {
+            name: "v16",
+            what: "obj_render_info[] with only the position (element 0)",
+            bytes: &[
+                0x01, 0x04, 0x68, 0x08, 0x00, 0x04, 0x40, 0x02, 0x01, 0x02, 0xE1, 0xF0, 0x21, 0x00,
+            ],
+            payload: v16,
+        },
+        Vector {
+            name: "v3a",
+            what: "v3 sent with the highest element first (ArrayOrder::HighestIndexFirst)",
+            bytes: &[0x0E, 0xA1, 0xF0, 0x02, 0x00],
+            payload: v3a,
+        },
+        Vector {
+            name: "v4a",
+            what: "v4 sent with the highest element first (ArrayOrder::HighestIndexFirst)",
+            bytes: &[0x0C, 0xCC, 0x48, 0x08, 0x00, 0x00],
+            payload: v4a,
         },
     ];
 }
