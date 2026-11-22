@@ -589,6 +589,14 @@ fn compare_block(
         render.elevation,
         g.render.enable_elevation,
     );
+    // object_size_idx 3 is reserved (Table 17) and the standard gives it no
+    // value: the size values are not compared then, only that the parser
+    // marks the size as reserved.
+    d.check(
+        &format!("{here}.size_reserved"),
+        render.size[0].is_nan(),
+        g.render.size_reserved,
+    );
     for (i, axis) in ["width", "depth", "height"].iter().enumerate() {
         if !render.size[i].is_nan() {
             d.checkf(
@@ -893,7 +901,6 @@ fn vector_v5_object_element() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn vector_v6_statuses_and_timing() {
     known_answer("v6");
 }
@@ -919,7 +926,6 @@ fn vector_v9_reserved_and_alternate() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: object_size_idx 3 (Table 17: reserved, no bits follow in 5.5.11) written; the parser refuses the whole payload (malformed OAMD: reserved object_size_idx); v11 is v10 without it"]
 fn vector_v10_codes_at_the_edges() {
     known_answer("v10");
 }
@@ -940,13 +946,11 @@ fn vector_v13_ext_precision_x_only() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn vector_v14_basic_info_gain_only() {
     known_answer("v14");
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn vector_v15_basic_info_priority_only() {
     known_answer("v15");
 }
@@ -1101,7 +1105,6 @@ fn statuses(basic_status: u8, render_status: u8) -> Payload {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn round_trip_basic_status_00_01_10_11() {
     for s in 0..4u8 {
         let mut p = statuses(s, 2);
@@ -1154,7 +1157,6 @@ fn round_trip_mixed_render_one_group_at_a_time() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: obj_basic_info[] sent element 0 (b_default_object_priority) first (ArrayOrder::ElementZeroFirst, Table 30); the parser reads the gain flag first; P1 corrects the parser"]
 fn round_trip_mixed_basic_one_field_at_a_time() {
     for gain_only in [true, false] {
         let mut p = statuses(3, 2);
@@ -1241,7 +1243,6 @@ fn round_trip_reserved_zone_constraints_6_and_7() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: object_size_idx 3 (Table 17: reserved, no bits follow in 5.5.11) written; the parser refuses the whole payload (malformed OAMD: reserved object_size_idx)"]
 fn round_trip_reserved_size_idx_3() {
     let objects = vec![vec![render_case(0, Size::Reserved, 0)]];
     round_trip("object_size_idx 3", &object_payload(objects, 1));
@@ -2197,7 +2198,6 @@ fn property_round_trip_every_family_but_mixed_basic_info() {
 }
 
 #[test]
-#[ignore = "r6 durak 2: random payloads with object_basic_info_status_idx 3; the parser of the round 6 base reads obj_basic_info[] gain flag first (P1 corrects it); un-ignore after B1"]
 fn property_round_trip_every_family() {
     property(3000, Families { mixed_basic: true });
 }
