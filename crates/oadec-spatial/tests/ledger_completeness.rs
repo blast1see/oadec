@@ -672,6 +672,7 @@ fn what_no_output_writes_is_kept_beside_the_state() {
         Element::ExtendedObject(ExtendedObjectElement {
             divergence: Some(vec![vec![0.0], vec![0.5]]),
             ext_precision: None,
+            ..Default::default()
         }),
     ));
     let configs = vec![TrimConfig::default(); 9];
@@ -744,6 +745,7 @@ fn an_update_that_changes_only_what_is_kept_beside_writes_the_same_files() {
         Element::ExtendedObject(ExtendedObjectElement {
             divergence: Some(vec![vec![0.0], vec![0.5]]),
             ext_precision: None,
+            ..Default::default()
         }),
     ));
     let (a, events_a) = written("extras-plain", &[plain.clone(), plain.clone(), plain]);

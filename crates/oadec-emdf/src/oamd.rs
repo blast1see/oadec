@@ -516,7 +516,9 @@ impl BasicInfo {
             reader.read(2)?
         };
         let mut b = prev;
-        if flags & 2 != 0 {
+        // Table 30: obj_basic_info[1] is object_gain_idx and [0] is
+        // b_default_object_priority; element 1 of two is bit 0.
+        if flags & 1 != 0 {
             b.gain = match reader.read(2)? {
                 0 => Gain::Db(0),
                 1 => Gain::MinusInfinity,
@@ -527,7 +529,7 @@ impl BasicInfo {
                 _ => prev_object_gain,
             };
         }
-        if flags & 1 != 0 {
+        if flags & 2 != 0 {
             b.priority = if reader.read_bool()? {
                 1.0
             } else {
@@ -573,6 +575,10 @@ pub struct RenderInfo {
     pub enable_elevation: bool,
     /// Width, depth and height in 0..=1.
     pub size: [f32; 3],
+    /// `object_size_idx` was 3, which table 17 reserves: no size was coded
+    /// (clause 5.5.11 reads no bits for it) and `size` holds table 29's
+    /// default, 0 on every axis. A reused block carries the flag on.
+    pub size_reserved: bool,
     /// Screen reference when `b_object_use_screen_ref`.
     pub screen_ref: Option<ScreenRef>,
     /// `b_object_snap`.
@@ -588,6 +594,7 @@ impl RenderInfo {
         zone_constraints: 0,
         enable_elevation: true,
         size: [0.0; 3],
+        size_reserved: false,
         screen_ref: None,
         snap: false,
     };
@@ -646,7 +653,9 @@ impl RenderInfo {
             r.enable_elevation = reader.read_bool()?;
         }
         if flags & 2 != 0 {
-            r.size = match reader.read(2)? {
+            let size_idx = reader.read(2)?;
+            r.size_reserved = size_idx == 3;
+            r.size = match size_idx {
                 0 => [0.0; 3],
                 1 => {
                     let s = reader.read(5)? as f32 / 31.0;
@@ -657,7 +666,10 @@ impl RenderInfo {
                     reader.read(5)? as f32 / 31.0,
                     reader.read(5)? as f32 / 31.0,
                 ],
-                _ => return malformed("reserved object_size_idx"),
+                // Table 17 reserves 3 and the syntax reads nothing for it:
+                // the rest of the payload is where it should be, and only the
+                // size is unknown. It reads as table 29's default and is flagged.
+                _ => [0.0; 3],
             };
         }
         if flags & 1 != 0 {
@@ -897,6 +909,22 @@ pub struct ExtendedObjectElement {
     pub divergence: Option<Vec<Vec<f32>>>,
     /// Extended precision steps (x, y, z) per object and block when `b_ext_prec_pos_block`.
     pub ext_precision: Option<Vec<Vec<[i8; 3]>>>,
+    /// Blocks whose divergence was coded with the reserved `object_div_mode`
+    /// 3, in bitstream order; their `divergence` reads as 0.
+    pub reserved_divergence: Vec<ReservedDivergence>,
+}
+
+/// One block whose divergence was coded with the reserved `object_div_mode` 3
+/// (ETSI TS 103 420 V1.2.1, table 40). Its six `object_div_code` bits are read
+/// (clause 5.5.14) and kept here; the divergence of the block reads as 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservedDivergence {
+    /// Object index (bitstream order, beds first).
+    pub object: usize,
+    /// Update block index.
+    pub block: usize,
+    /// The `object_div_code` bits that came with it, uninterpreted.
+    pub code: u8,
 }
 
 impl ExtendedObjectElement {
@@ -912,14 +940,27 @@ impl ExtendedObjectElement {
             for (obj, updates) in objects.objects.iter().enumerate() {
                 let mut per_block = Vec::with_capacity(blocks);
                 let mut previous = 0.0f32;
-                for update in updates.iter().take(blocks) {
+                for (block, update) in updates.iter().take(blocks).enumerate() {
                     let value = if update.not_active || obj < bed_or_isf {
                         0.0
                     } else if reader.read_bool()? {
                         match reader.read(2)? {
                             0 => DIVERGENCE_TABLE[reader.read(2)? as usize],
                             1 => previous,
-                            _ => DIVERGENCE_CODE[reader.read(6)? as usize],
+                            2 => DIVERGENCE_CODE[reader.read(6)? as usize],
+                            // Table 40 reserves mode 3, and clause 5.5.14 reads
+                            // the six bits of a code for it as for mode 2. No
+                            // table gives it a value: it reads as 0, as a
+                            // divergence that is not coded does, and is kept.
+                            _ => {
+                                let code = reader.read(6)? as u8;
+                                e.reserved_divergence.push(ReservedDivergence {
+                                    object: obj,
+                                    block,
+                                    code,
+                                });
+                                0.0
+                            }
                         }
                     } else {
                         0.0
@@ -1008,26 +1049,35 @@ fn read_element(
     Ok(match id {
         ELEMENT_OBJECT => Element::Object(ObjectElement::parse(r, object_count, bed_or_isf)?),
         ELEMENT_TRIM => Element::Trim(TrimElement::parse(r, object_count)?),
-        ELEMENT_EXTENDED_OBJECT => {
-            let Some(objects) = objects else {
-                return malformed("extended object element before the object element");
-            };
-            Element::ExtendedObject(ExtendedObjectElement::parse(r, objects, bed_or_isf)?)
-        }
-        _ => {
-            let bits = end - r.position();
-            let mut raw = Vec::with_capacity(bits.div_ceil(8));
-            let mut left = bits;
-            while left >= 8 {
-                raw.push(r.read(8)? as u8);
-                left -= 8;
+        // Its syntax counts the blocks and asks the activity of the objects of
+        // an object element, and it is read against the one it was written
+        // for: the first object element, with none between them. One with no
+        // object element before it, or after a second one (an alternate set,
+        // which the standard does not describe without alternate ids), has
+        // nothing it can be read against and is kept as its bytes.
+        ELEMENT_EXTENDED_OBJECT => match objects {
+            Some(objects) => {
+                Element::ExtendedObject(ExtendedObjectElement::parse(r, objects, bed_or_isf)?)
             }
-            if left > 0 {
-                raw.push((r.read(left as u32)? << (8 - left)) as u8);
-            }
-            Element::Unknown(raw)
-        }
+            None => Element::Unknown(read_raw(r, end)?),
+        },
+        _ => Element::Unknown(read_raw(r, end)?),
     })
+}
+
+/// The bits up to `end`, as bytes, the last one filled from the top.
+fn read_raw(r: &mut BitReader<'_>, end: usize) -> Result<Vec<u8>> {
+    let bits = end - r.position();
+    let mut raw = Vec::with_capacity(bits.div_ceil(8));
+    let mut left = bits;
+    while left >= 8 {
+        raw.push(r.read(8)? as u8);
+        left -= 8;
+    }
+    if left > 0 {
+        raw.push((r.read(left as u32)? << (8 - left)) as u8);
+    }
+    Ok(raw)
 }
 
 /// A parsed `object_audio_metadata_payload()`.
@@ -1076,7 +1126,11 @@ impl Oamd {
             elements_count += r.read(5)?;
         }
         let mut elements: Vec<ElementMd> = Vec::with_capacity(elements_count as usize);
+        // The first object element, and whether another has come since: an
+        // extended object element is read only against the first, with no
+        // other between them (see `read_element`).
         let mut object_element: Option<usize> = None;
+        let mut another_object_element = false;
         for index in 0..elements_count {
             let id = r.read(4)? as u8;
             let size_bytes = r.read_variable_bits_max(4, 4)? as usize + 1;
@@ -1099,10 +1153,13 @@ impl Oamd {
             };
             let discard_unknown = r.read_bool()?;
             let bed_or_isf = program.bed_or_isf_objects();
-            let objects = object_element.and_then(|i: usize| match &elements[i].element {
-                Element::Object(o) => Some(o),
-                _ => None,
-            });
+            let objects =
+                object_element
+                    .filter(|_| !another_object_element)
+                    .and_then(|i: usize| match &elements[i].element {
+                        Element::Object(o) => Some(o),
+                        _ => None,
+                    });
             let past_the_payload =
                 || format!("element {id} of {size_bytes} bytes runs past the payload");
             let element = match read_element(r, id, end, object_count, bed_or_isf, objects) {
@@ -1112,7 +1169,11 @@ impl Oamd {
                 Err(e) => return Err(e),
             };
             if id == ELEMENT_OBJECT {
-                object_element = Some(elements.len());
+                if object_element.is_none() {
+                    object_element = Some(elements.len());
+                } else {
+                    another_object_element = true;
+                }
             }
             let size_ok = fits && r.position() <= end;
             let padding_bits = end.saturating_sub(r.position());
@@ -1203,7 +1264,60 @@ impl Oamd {
             _ => None,
         })
     }
+
+    /// Whether the payload declares the syntax version this parser reads.
+    /// Clause 5.6.0.1 says the version determines the syntax and V1.2.1
+    /// defines version 0 alone; a payload of another version is read with
+    /// that syntax all the same, and its size and object count checks are
+    /// what would catch a syntax that differs.
+    #[must_use]
+    pub fn version_is_known(&self) -> bool {
+        self.version == OAMD_SYNTAX_VERSION
+    }
+
+    /// The reserved codes this payload carries and was read on past:
+    /// `object_size_idx` 3 (table 17) and `object_div_mode` 3 (table 40).
+    #[must_use]
+    pub fn reserved_values(&self) -> ReservedValues {
+        let mut r = ReservedValues::default();
+        for e in &self.elements {
+            match &e.element {
+                Element::Object(o) => {
+                    r.sizes += o
+                        .objects
+                        .iter()
+                        .flatten()
+                        .filter(|u| u.render_status != Status::Default && u.render.size_reserved)
+                        .count();
+                }
+                Element::ExtendedObject(x) => r.divergences += x.reserved_divergence.len(),
+                _ => {}
+            }
+        }
+        r
+    }
 }
+
+/// What [`Oamd::reserved_values`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReservedValues {
+    /// Updates whose size is the reserved `object_size_idx` 3, a reused one
+    /// included.
+    pub sizes: usize,
+    /// Blocks of the reserved `object_div_mode` 3.
+    pub divergences: usize,
+}
+
+impl ReservedValues {
+    /// Whether there were none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.sizes == 0 && self.divergences == 0
+    }
+}
+
+/// The `oa_md_version_bits` value whose syntax TS 103 420 V1.2.1 defines.
+pub const OAMD_SYNTAX_VERSION: u8 = 0;
 
 /// Consumes `bits` padding bits and reports whether they were all zero.
 fn padding_is_zero(reader: &mut BitReader<'_>, bits: usize) -> Result<bool> {
@@ -1465,7 +1579,8 @@ mod tests {
         // differential (+3, -4, +2), distance infinity; snap 1
         b.push(1, 0);
         b.push(2, 3);
-        b.push(2, 0b10);
+        // obj_basic_info[]: [0] (priority) 0, [1] (gain) 1, table 30; element 0 is sent first
+        b.push(2, 0b01);
         b.push(2, 2);
         b.push(6, 3);
         b.push(2, 3);
@@ -1902,7 +2017,9 @@ mod tests {
         runs_past(w);
     }
 
-    /// A failure with a reason of its own keeps it, whatever the size says.
+    /// A failure with a reason of its own keeps it, whatever the size says:
+    /// here an object element of 16 bytes past the payload whose
+    /// `sample_offset_code` is the reserved 3.
     #[test]
     fn an_overrunning_element_keeps_the_reason_it_was_refused() {
         let mut w = Bits::default();
@@ -1912,16 +2029,42 @@ mod tests {
         w.push(1, 0);
         w.push(1, 0);
         w.push(4, 1);
-        w.push(4, ELEMENT_EXTENDED_OBJECT as u64);
+        w.push(4, u64::from(ELEMENT_OBJECT));
         w.push(4, 15);
         w.push(1, 0);
-        w.push(1, 0);
+        w.push(1, 0); // discard flag
+        w.push(2, 3); // sample_offset_code
         match Oamd::parse(&w.finish()) {
             Err(OamdError::Malformed(m)) => {
-                assert!(m.contains("before the object element"), "{m}");
+                assert!(m.contains("reserved sample_offset_code"), "{m}");
             }
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    /// An extended object element with no object element before it has
+    /// nothing to be read against: it is kept as its bytes, and one that runs
+    /// past the payload is refused as any element without a syntax is.
+    #[test]
+    fn an_extended_element_before_the_object_element_is_kept_unread() {
+        let mut w = Bits::default();
+        w.push(2, 0);
+        w.push(5, 0);
+        w.push(1, 1);
+        w.push(1, 0);
+        w.push(1, 0);
+        w.push(4, 1);
+        w.push(4, ELEMENT_EXTENDED_OBJECT as u64);
+        w.push(4, 0); // one byte
+        w.push(1, 0);
+        w.push(1, 0); // discard flag
+        w.push(7, 0b101_0000);
+        let oamd = Oamd::parse(&w.finish()).unwrap();
+        assert_eq!(
+            oamd.elements[0].element,
+            Element::Unknown(vec![0b1010_0000])
+        );
+        assert!(oamd.extended_object_element().is_none());
     }
 
     /// An element with another after it has to be right about its size, because
