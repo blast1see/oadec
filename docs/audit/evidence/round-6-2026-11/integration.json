@@ -10,7 +10,7 @@
  },
  "head": {
   "commit": "2cb668d",
-  "what": "the integration branch the gates below ran on; this file is added after it and changes no code",
+  "what": "the integration branch the gates below ran on; this file, and after it a test of the engine (f49e8d2, 1174 tests passed with it), are added after it and change no code",
   "binary_sha256": "802d40de8faf6f306064e07346980c1edcec54798f4d230a1e0767f6225d3e80"
  },
  "packages": {
@@ -68,12 +68,13 @@
     "caught": 121,
     "survived": 1,
     "survivor": "an Object Audio Metadata payload that will not parse filed with no weight",
-    "what_it_is": "oadec-engine/src/eac3.rs files a payload that will not parse under oamd.parse with a count of 0 in place of 1, and no test fails",
-    "not_of_this_round": "it survives at the round's base 2f843b1 as well: a hole of the suite that was there before round 6. Not closed here and not excused: EXPECTED_SURVIVORS is unchanged",
+    "what_it_is": "oadec-engine/src/eac3.rs files a payload that will not parse under oamd.parse with a count of 0 in place of 1, and no test failed",
+    "not_of_this_round": "it survived at the round's base 2f843b1 as well: a hole of the suite that was there before round 6",
+    "closed": "f49e8d2 adds a test and no other line: frame 5 of the E-AC-3 fixture made to code the reserved sample_offset_code, its frame checks repaired; the finding is an error of weight one at that frame, equal to the counter, and the stream fails at the default threshold. Run again through tools/mutants.py on that commit the mutation is caught, by that test; EXPECTED_SURVIVORS is unchanged",
     "two_run_apart": "two of the 122 were left out of the batch by a fault in how the lead listed their names, and were run on their own afterwards: both caught"
    }
   },
-  "not_run": "the other 564 registered mutations, in files round 6 did not change; a full run of tools/mutants.py therefore ends 1 on the survivor above, as it would have before the round"
+  "not_run": "the other 564 registered mutations, in files round 6 did not change"
  },
  "fuzz": {
   "target": "oamd_parse",
@@ -98,7 +99,6 @@
   "an extended object element kept as its bytes raises no rule of verify",
   "reserved codes 0 to 3 of trim_surround and trim_height are given the first four values of the centre trim's table; left as it is",
   "sample_offset_code 3 and intermediate_spatial_format_idx 6 and 7 refuse the payload, as before",
-  "the survivor among the engine's mutations (above)",
   "enhanced coupling NOT MET; the two differences of the JOC objects (the first frame, a restart of the sequence) are there against Reference Player 4.3 as well; the objects of 4.3 and 3.2.0 are not bit-identical and why is not known",
   "nothing of the round was run on Linux",
   "the lead did not read line by line the test files of the three code packages nor the bodies of the four measurement files; the production changes were read"
