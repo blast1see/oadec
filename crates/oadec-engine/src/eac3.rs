@@ -5109,6 +5109,129 @@ mod tests {
         panic!("no size index of the payload can be made reserved alone")
     }
 
+    /// Where in `payload` the `sample_offset_code` of its object element is,
+    /// made the reserved 3 (TS 103 420 clause 5.5.6), which the parser
+    /// refuses: the first two bits, coded `00` as the parsed timing says, whose
+    /// change to `11` makes the payload fail with that reason and no other.
+    fn a_sample_offset_code_made_reserved(payload: &[u8]) -> (usize, u32, u32) {
+        let parsed = Oamd::parse(payload).expect("the fixture's payload parses");
+        let timing = &parsed.object_element().expect("an object element").timing;
+        assert_eq!(
+            timing.sample_offset, 0,
+            "the fixture codes no sample offset"
+        );
+        let bit = |k: usize| payload[k / 8] >> (7 - k % 8) & 1;
+        for k in 0..payload.len() * 8 - 1 {
+            if bit(k) != 0 || bit(k + 1) != 0 {
+                continue;
+            }
+            let mut d = payload.to_vec();
+            d[k / 8] |= 0x80 >> (k % 8);
+            d[(k + 1) / 8] |= 0x80 >> ((k + 1) % 8);
+            if let Err(oadec_emdf::oamd::OamdError::Malformed(m)) = Oamd::parse(&d)
+                && m == "reserved sample_offset_code"
+            {
+                return (k, 2, 0b11);
+            }
+        }
+        panic!("no sample_offset_code of the payload can be made reserved")
+    }
+
+    /// An Object Audio Metadata payload that will not parse is an error of
+    /// weight one, at its frame, counted under `oamd_errors` as often: the
+    /// finding and the counter say the same number, and the stream fails at
+    /// the default threshold. Frame 5 of the E-AC-3 fixture is made to code
+    /// the reserved `sample_offset_code` 3, which the parser still refuses,
+    /// its frame checks repaired; the fixture itself has no such payload.
+    #[test]
+    fn an_oamd_payload_that_will_not_parse_is_an_error_of_its_frame() {
+        let (clean, clean_text, clean_json) = verify_at(fixture_bytes(), None);
+        assert!(clean && clean_text.contains("Result:            CLEAN"));
+        assert!(!clean_text.contains("oamd.parse"));
+        assert_eq!(clean_json["failures"]["oamd_errors"], 0);
+        assert!(
+            clean_json["diagnostics"]["rules"]
+                .as_array()
+                .expect("rules")
+                .iter()
+                .all(|r| r["id"] != "oamd.parse")
+        );
+
+        let stream = fixture_with_oamd(5, a_sample_offset_code_made_reserved);
+        let (clean, text, json) = verify_at(stream, None);
+
+        // the counter: one payload that will not parse
+        assert_eq!(json["failures"]["oamd_errors"], 1);
+        // the finding: one, of weight one, at frame 5, an error
+        let rule = json["diagnostics"]["rules"]
+            .as_array()
+            .expect("rules")
+            .iter()
+            .find(|r| r["id"] == "oamd.parse")
+            .expect("oamd.parse fired")
+            .clone();
+        assert_eq!(rule["severity"], "error");
+        assert_eq!(rule["count"], 1);
+        assert_eq!(
+            rule["magnitude"], 1,
+            "a payload that will not parse weighs one"
+        );
+        assert_eq!(rule["legacy_counter"], "oamd_errors");
+        assert_eq!(rule["first"]["frame"], 5);
+        assert_eq!(rule["last"]["frame"], 5);
+        assert_eq!(
+            rule["first_message"],
+            "malformed OAMD: reserved sample_offset_code"
+        );
+        // and the two say the same number
+        assert_eq!(
+            rule["magnitude"], json["failures"]["oamd_errors"],
+            "the finding and the counter disagree"
+        );
+        // nothing else changed: the other rules are the clean fixture's
+        let others = |j: &Value| -> Vec<(String, u64)> {
+            let mut v: Vec<(String, u64)> = j["diagnostics"]["rules"]
+                .as_array()
+                .expect("rules")
+                .iter()
+                .filter(|r| r["id"] != "oamd.parse")
+                .map(|r| {
+                    (
+                        r["id"].as_str().unwrap().to_string(),
+                        r["count"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(others(&json), others(&clean_json));
+        let listed: Vec<&Value> = json["diagnostics"]["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .filter(|f| f["rule"] == "oamd.parse")
+            .collect();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["magnitude"], 1);
+        assert_eq!(listed[0]["frame"], 5);
+
+        // the text lists it, and the default verdict fails (exit 7)
+        let findings: Vec<&str> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("Findings:"))
+            .take_while(|l| !l.starts_with("Rules:"))
+            .collect();
+        assert!(
+            findings
+                .iter()
+                .any(|l| l.contains("error") && l.contains("oamd.parse") && l.contains("frame 5")),
+            "oamd.parse at frame 5 is not listed under Findings:\n{text}"
+        );
+        assert!(!clean, "a payload that will not parse fails the stream");
+        assert!(text.contains("Result:            PROBLEMS"));
+    }
+
     /// `verify` of a stream, at a threshold, the way the command runs it:
     /// whether it is clean (exit 0, else 7), its text and its JSON.
     fn verify_at(stream: Vec<u8>, fail_on: Option<Severity>) -> (bool, String, Value) {
