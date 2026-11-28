@@ -108,17 +108,56 @@ any of them.
 * **`object_div_mode` 3** is reserved by table 40. Its six `object_div_code`
   bits are read (clause 5.5.14), so the element stays aligned; the divergence
   of the block reads as 0, not as table 42's value for the code, and the block
-  is kept in `ExtendedObjectElement::reserved_divergence` with its code. Until
-  the loss ledger reads that list, a mode-3 block produces no ledger entry
+  is kept in `ExtendedObjectElement::reserved_divergence` with its code. The
+  loss ledger counts it as `reserved-data-dropped`, as it counts the reserved
+  size above: once per change of the blocks that carry one, under element 0
   (it used to be counted as a divergence).
 * Both reserved codes are said by one `verify` warning, once per payload
   that carries either: `evo.oamd_reserved_value` on TrueHD and
   `oamd.reserved_value` on the AC-3 family. It fails a stream only at
   `--fail-on warning` or below.
 
-Known limit: **`sample_offset_code` 3** is reserved (clause 5.6.2.1) and gives
-the updates of the element no timing; the payload is refused, as before
-(`oamd.parse` / `evo.oamd`).
+What the loss ledger says of the two elements kept as their bytes: the one after
+a second object element is `alternate-object-data-dropped`, the one before any
+object element `unknown-element-dropped` (it has a syntax and nothing to read it
+against; no kind of the ledger names that exactly). `verify` has no rule for
+either: they show in the count of payloads with unknown ids that `oamd` prints,
+and in the ledger when an object output is written.
+
+**A bed channel in two bed instances.** Clauses 5.6.0.9 and 5.6.0.10 allow more
+than one bed instance and say nothing against two of them carrying the same
+channel. A Dolby Atmos master file and a Dolby Atmos master ADM file have one
+channel for a bed channel's name, so one instance would overwrite the other:
+the DAMF and the ADM writer refuse such a programme before they write anything
+(`DamfError::RepeatedBedChannel`, `AdmError::RepeatedBedChannel`). The refusal
+is tested at the writers. That a decode of such a stream ends with exit code 2
+was read from the code and not run: no stream with two bed instances could be
+made without writing an EMDF frame, protection word and all.
+
+Known limits of this parser, kept as they are:
+
+* **`sample_offset_code` 3** is reserved (clause 5.6.2.1) and gives the updates
+  of the element no timing; the payload is refused, as before (`oamd.parse` /
+  `evo.oamd`).
+* **`intermediate_spatial_format_idx` 6 and 7** are reserved (table 11b) and
+  give the programme no object count; the payload is refused, as before.
+* **Reserved trim codes are given a value.** Tables 36 and 37 reserve codes 0 to
+  3 of `trim_surround` and `trim_height`; the parser reads them with the first
+  four values of the centre trim's table, +6, +3, +1.5 and +0.75 dB. No output
+  writes a trim value, so what this changes is whether `trim-config-dropped`
+  is counted. Found by the reserved-code census of round 6 and left as it is.
+* **The order of the flag arrays has one Dolby anchor.** The standard does not
+  say which element of a flag array is sent first. Element 0 first is measured
+  on Dolby-written `ext_prec_pos_presence[]` alone (above, and again on the
+  streams Dolby Media Encoder 4.0 writes with `legacy_authoring=0`); for the
+  other six arrays it is the same rule applied. The encoders write neither a
+  bed programme nor a partial update, so no stream could say otherwise.
+* **The order of the bed objects is an assumption.** The objects of a standard
+  bed are taken in the order L/R, C, LFE, … (table 12 from index 9 down).
+  Clause 5.6.1.1.4 orders the labels "like the array elements, starting with
+  bit 0", which can also be read as starting from LFE2. The writer of the
+  tests makes the same assumption, so no test of the repository can tell; no
+  Dolby stream with such a bed exists to ask.
 
 ## Intermediate spatial format
 

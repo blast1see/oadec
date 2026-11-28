@@ -80,6 +80,12 @@ pub enum DamfError {
     /// A frame rate the `.atmos` header cannot carry.
     #[error("frame rate {0} is not one of 23.976, 24, 25, 29.97 or 30")]
     InvalidFps(String),
+    /// Two bed instances carry the same channel; the set has one channel and
+    /// one element id for it, so one instance would overwrite the other.
+    #[error(
+        "bed channel {0:?} is carried by more than one bed instance, and a Dolby Atmos master file has one channel for it"
+    )]
+    RepeatedBedChannel(BedChannel),
 }
 
 /// Where an element's audio goes.
@@ -135,6 +141,9 @@ impl DamfWriter {
     ) -> Result<Self, DamfError> {
         if !DAMF_FRAME_RATES.contains(&options.fps.as_str()) {
             return Err(DamfError::InvalidFps(options.fps.clone()));
+        }
+        if let Some(ch) = program.repeated_bed_channel() {
+            return Err(DamfError::RepeatedBedChannel(ch));
         }
         let mut losses = LossLedger::default();
         if program.isf_objects > 0 {

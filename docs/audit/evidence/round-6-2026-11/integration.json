@@ -1,0 +1,106 @@
+{
+ "id": "round-6-integration",
+ "title": "Round 6, integration: the gates run on the integration branch, what was compared against the round's base, and what stays open",
+ "evidence_class": "MEASURED",
+ "date": "2026-11-23, the engine mutations and the last three on 2026-11-28",
+ "base": {
+  "commit": "2f843b1",
+  "what": "main e3ab44b with the documents of the round's preparation; the binary every comparison is against",
+  "binary_sha256": "50629001eeafda1468f5c6cd80d9030d9944791c4da923b7bf6f415b637a4acc"
+ },
+ "head": {
+  "commit": "2cb668d",
+  "what": "the integration branch the gates below ran on; this file is added after it and changes no code",
+  "binary_sha256": "802d40de8faf6f306064e07346980c1edcec54798f4d230a1e0767f6225d3e80"
+ },
+ "packages": {
+  "parser": "90a4cb3: obj_basic_info[] read by table 30 and the rule of the other flag arrays; object_div_mode 3 and object_size_idx 3 read on and marked; an extended object element with no object element to be read against kept as its bytes; four rules of verify, all warnings",
+  "writer": "529770b: an OAMD payload writer from ETSI TS 103 420 V1.2.1 without the parser's source; 19 payloads worked out by hand; 51 Dolby-written payloads written again byte for byte; a property test over 3000 payloads; 111 payloads as seeds of the oamd_parse fuzz target",
+  "ledger": "0bd76b6: the two reserved codes counted as reserved-data-dropped; an extended element after a second object element as alternate-object-data-dropped; a bed channel in two bed instances refused by both writers; every kind of the ledger made to happen from payload bytes",
+  "measurement": "a96b38f: tools/measure, and m0 to m4 beside this file"
+ },
+ "gates": {
+  "fmt": "clean",
+  "clippy": "clean, warnings denied",
+  "tests": {"passed": 1173, "failed": 0, "ignored": 39, "note": "the 39 are the base's: media, long runs"},
+  "deny": "advisories ok, bans ok, licenses ok, sources ok",
+  "mutants_check": "751 mutations, the text of every one in its file (718 before the round, 33 added)",
+  "media_regression": "every stage passed, the ADM stage with it",
+  "measurement_package": "self tests pass, the local lock holds, the five evidence files meet the schema"
+ },
+ "against_the_base": {
+  "streams": 127,
+  "stream_bytes": 6400004056,
+  "note": "the 126 streams of round 5 and one TrueHD track cut from the library in this round",
+  "old_new_decode_all": {
+   "streams_changed": 0,
+   "fields_added": [],
+   "lines_added": [],
+   "compared": "info, verify, emdf and oamd as text and as JSON; the PCM of every presentation, the WAVE file, the DAMF set and the ADM file; the PCM of the programme and of the core alone; standard error and the exit codes"
+  },
+  "verify_decode": {"runs": 127, "same": 127},
+  "loss_reports": {"runs": 127, "same": 127, "reports_written": 65},
+  "how": "tools/old_new.py --decode-all; verify --decode and decode --format damf --loss-report by a script of the lead's outside the repository, which run against itself gave no difference on 29 streams",
+  "loss_goldens": "the 15 recorded loss reports and the schema of the report unchanged; schema version 2"
+ },
+ "what_changes_and_where": [
+  "oadec rules, docs/conformance-rules.md and the recorded transcript of the rules: four rules more",
+  "a payload with a partial update of an object's gain or priority: the two read as table 30 has them",
+  "a payload with object_div_mode 3: divergence 0, reserved-data-dropped where it was divergence-dropped, a warning of verify",
+  "a payload with object_size_idx 3: read where it was refused (exit 7 to 0), size 0 and marked, reserved-data-dropped, a warning of verify",
+  "a payload with an extended object element before its object element: read where it was refused (exit 7 to 0), the element kept as its bytes, unknown-element-dropped; no rule of verify",
+  "a payload with an extended object element after a second object element: the element kept as its bytes, alternate-object-data-dropped; no rule of verify",
+  "a programme with a bed channel in two bed instances: refused by the DAMF and the ADM writer before anything is written",
+  "none of these is in a stream of the corpus: 64 of its streams carry object metadata, each a programme of an LFE and dynamic objects, with 3 369 723 full and 515 default updates, no partial update and no extended object element"
+ ],
+ "mutations": {
+  "round_6": {
+   "registered": 33,
+   "caught": 33,
+   "survived": 0,
+   "how": "tools/mutants.py --only, the whole suite for each; before they were registered each was run in a scratch tree against the packages it touches and was caught",
+   "of_note": "the two masks of obj_basic_info[] put back as they were make 1485 of the 3000 payloads of the property test differ, the number the writer's branch reported before the parser was corrected"
+  },
+  "registered_before_in_the_files_the_round_changed": {
+   "parser_ledger_writers_rules": {"run": 32, "caught": 32, "at": "the candidate of the integration, before the rules of AC-3 became warnings"},
+   "engine": {
+    "run": 122,
+    "caught": 121,
+    "survived": 1,
+    "survivor": "an Object Audio Metadata payload that will not parse filed with no weight",
+    "what_it_is": "oadec-engine/src/eac3.rs files a payload that will not parse under oamd.parse with a count of 0 in place of 1, and no test fails",
+    "not_of_this_round": "it survives at the round's base 2f843b1 as well: a hole of the suite that was there before round 6. Not closed here and not excused: EXPECTED_SURVIVORS is unchanged",
+    "two_run_apart": "two of the 122 were left out of the batch by a fault in how the lead listed their names, and were run on their own afterwards: both caught"
+   }
+  },
+  "not_run": "the other 564 registered mutations, in files round 6 did not change; a full run of tools/mutants.py therefore ends 1 on the survivor above, as it would have before the round"
+ },
+ "fuzz": {
+  "target": "oamd_parse",
+  "seed_corpus_files": 111,
+  "seconds": 91,
+  "runs": 755366,
+  "findings": 0,
+  "how": "the corpus written by the example of the fuzz crate and counted; libFuzzer's own line of the seed corpus says 111 files",
+  "not_run": "the other 15 targets"
+ },
+ "dolby_measurements": {
+  "files": ["m0-tool-identity.json", "m1-measurements.json", "m2-measurements.json", "m3-measurements.json", "m4-measurements.json"],
+  "tools": "Dolby Media Encoder 4.0.0 (Dolby Encoding Engine 6.5.4-dme+b56bc97e), Dolby Reference Player 4.3.0.19359, Dolby Encoding Engine 5.2.1; each by version and SHA-256 in every file",
+  "verdicts": {"reproduced": 11, "changed": 8, "unmeasurable": 7},
+  "checked_by_the_lead": "the 22 tool digests against the files on disk; that none of the 24 thresholds written at stop 1 changed; that the correction of the version strings changed nothing else in the files",
+  "unmeasurable_is_not_a_pass": "no row of the conformance matrix changed its verdict; enhanced coupling stays NOT MET, and Reference Player 4.3 refuses the injected streams its measurement needs"
+ },
+ "open": [
+  "the order of the flag arrays, element 0 first, has one Dolby anchor, ext_prec_pos_presence[]; the correction of obj_basic_info[] rests on table 30 and that rule, and no Dolby stream sends the array",
+  "the order of the bed objects, L/R first, is assumed by the parser and by the writer of the tests alike; clause 5.6.1.1.4 can be read otherwise and no Dolby stream has such a bed",
+  "that a decode of a programme with a bed channel in two bed instances ends with exit code 2 was read from the code and not run",
+  "an extended object element kept as its bytes raises no rule of verify",
+  "reserved codes 0 to 3 of trim_surround and trim_height are given the first four values of the centre trim's table; left as it is",
+  "sample_offset_code 3 and intermediate_spatial_format_idx 6 and 7 refuse the payload, as before",
+  "the survivor among the engine's mutations (above)",
+  "enhanced coupling NOT MET; the two differences of the JOC objects (the first frame, a restart of the sequence) are there against Reference Player 4.3 as well; the objects of 4.3 and 3.2.0 are not bit-identical and why is not known",
+  "nothing of the round was run on Linux",
+  "the lead did not read line by line the test files of the three code packages nor the bodies of the four measurement files; the production changes were read"
+ ]
+}
