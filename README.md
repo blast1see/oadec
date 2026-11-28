@@ -142,10 +142,16 @@ comes from a measurement that can be repeated:
   dropped).
 - **truehdd** (Apache-2.0) decodes the object presentation. Its CAF output
   and its DAMF metadata are compared sample for sample and event for event.
-- **The Dolby tools** on the development machine (Encoding Engine 5.2.1 and
-  5.7.2, the Reference Player, the Atmos Conversion Tool) validate the DAMF
-  and ADM outputs and re-encode them. Their own conversions are the reference
-  the ADM writer is diffed against (`tools/adm_diff.py`).
+- **The Dolby tools** on the development machine validate the DAMF and ADM
+  outputs and re-encode them. Their own conversions are the reference the ADM
+  writer is diffed against (`tools/adm_diff.py`). Which versions depends on
+  the date: up to 2026-11-21 Encoding Engine 5.2.1 and 5.7.2, Reference
+  Player 3.2.0 and the Atmos Conversion Tool; since then Dolby Media Encoder
+  4.0 (Encoding Engine 6.5.4), Reference Player 4.3 and the same Encoding
+  Engine 5.2.1 and Conversion Tool. A measurement is of the tools of its
+  date, and each evidence file says which; the measurements taken with the
+  newer tools are in `docs/audit/evidence/round-6-2026-11/` and do not
+  replace the older ones (`docs/dolby-tools.md`).
 - **The ADM audit toolkit.** `docs/audit/adm/tools` reads DAMF and ADM
   without the writers' help, reconciles every metadata event with every ADM
   block, and checks the Dolby Atmos master ADM profile table by table. The

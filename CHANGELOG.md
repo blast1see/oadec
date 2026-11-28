@@ -8,46 +8,6 @@ Semantic Versioning.
 
 ### Added
 
-- **The reports read a stream on standard input once.** `info`, `verify`
-  (with and without `--decode`), `emdf`, `oamd` and `au` read a stream piped
-  in as it comes and no longer hold it whole: of a TrueHD stream of 2.6 GB
-  they hold 17 MiB at the peak where they held 2.5 GB (release build). What
-  they print and their exit codes are those of a file of the same bytes. What
-  a report keeps of every unit still grows a little with the stream (the
-  event times of `emdf` of E-AC-3, eight bytes a block of object metadata),
-  and `--trace-fifo` and `--max-per-rule 0` keep a row or a finding for every
-  unit. `emdf` and `oamd` of an E-AC-3 stream take 1.8 times as long piped in
-  as from a file. A command that has what it needs before the stream ends
-  (`au`, a refused option) no longer reads the rest. New calls
-  `api::{info_from, verify_from, oamd_from, emdf_from}`; `pipeline` and
-  `spool` in the engine (`docs/streaming.md`).
-- **The loss ledger counts what it dropped without a word.** Six kinds are
-  new: additional table data, alternate object data, elements without a
-  syntax, the bed channel distribution, reserved data, and a reserved zone
-  index read as all; the first state of a bed channel is counted where an ADM
-  file loses it. None of them is a declared loss of exit 4, and no byte of a
-  DAMF set or an ADM file changes. The loss report has a schema
-  (`docs/schemas/loss-report.schema.json`) and says `"schema": 2`.
-- **An ADM file is counted against the limits of the Dolby profile** when it
-  is closed (123 elements of a kind, 128 channels); what exceeds one is a
-  line on standard error, and the exit code is not changed by it.
-- **The programme model keeps what no output writes**: distance, divergence,
-  the trim configuration, the bed channel distribution and the screen
-  reference flag, beside the state the outputs are written from.
-- **A read-only tap on the JOC object path**, for measuring against Dolby's
-  decoder: `eac3_objects::{JocTap, joc_pcm_tapped, tap_to_dir}`, the example
-  `joc_tap`, and the hidden `decode --joc-tap <DIR>`, which writes the dump
-  after the decode in a decode of its own. No default output changes. A dump
-  holds the objects of the whole stream in memory: it is for a clip.
-- **`eac3-ecpl-inject --plan`** takes `amp pattern`, `band`, `channel`,
-  `rest`, `target standard` and `seed zero`; `target standard` writes the
-  standard coupling twin of an enhanced coupling stream and refuses an
-  amplitude rule that differs by band. `tools/ecpl_amp_sweep.py`,
-  `ecpl_carriers.py`, `ecpl_signals.py` and `ecpl_promotion.py` are the
-  measurement of round 5. `oadec_eac3::ecpl::Model` has one value, `Off`: no
-  model of Dolby's enhanced coupling decode was promoted.
-- **Two fuzz targets**, sixteen in all: `pipeline_push` and `spool_merge`.
-
 - **A stream decoded as it arrives.** `decode --format pcm` and `wav` read
   their stream once, from a file or from standard input, and `-o -` writes
   the samples to standard output unit by unit, a WAVE header of unknown
@@ -63,15 +23,44 @@ Semantic Versioning.
   new file, `OUT.002.wav` and on. A change that was followed is not a fault
   by itself; a TrueHD decoder follows it from the unit that carries it, and
   an E-AC-3 programme gives each frame group its own channels.
-- **`--programme N`.** `decode`, `compare`, `info` and `verify` choose the
-  programme of an E-AC-3 stream by the id of its independent substream. A
-  programme the stream does not carry is exit 2, with the ids it does carry.
+- **The reports read a stream on standard input once.** `info`, `verify`
+  (with and without `--decode`), `emdf`, `oamd` and `au` read a stream piped
+  in as it comes and no longer hold it whole: of a TrueHD stream of 2.6 GB
+  they hold 17 MiB at the peak where they held 2.5 GB (release build). What
+  they print and their exit codes are those of a file of the same bytes. What
+  a report keeps of every unit still grows a little with the stream (the
+  event times of `emdf` of E-AC-3, eight bytes a block of object metadata),
+  and `--trace-fifo` and `--max-per-rule 0` keep a row or a finding for every
+  unit. `emdf` and `oamd` of an E-AC-3 stream take 1.8 times as long piped in
+  as from a file. A command that has what it needs before the stream ends
+  (`au`, a refused option) no longer reads the rest. New calls
+  `api::{info_from, verify_from, oamd_from, emdf_from}`; `pipeline` and
+  `spool` in the engine (`docs/streaming.md`).
 - **`decode -p all`.** Every presentation of a TrueHD stream in one pass, a
   file each (`OUT.p0.wav` and on), each with the bytes and the verdict of a
   decode of it alone. A strict decode of the same pass
   (`MultiDecoder::decode`), where each presentation stops at its first fault
   as a decoder of its own does, is in the library, and a test holds it to
   the checks `verify --decode` makes.
+- **`decode -p all` takes `--json` and `--report`.** The stream is then read
+  once, as a stream; the report holds an entry for every member, programme or
+  presentation, by id in ascending order, each the report of the decode of
+  that member alone with its `id` and `file`, and `combined_exit_code`.
+- **`--programme N`.** `decode`, `compare`, `info` and `verify` choose the
+  programme of an E-AC-3 stream by the id of its independent substream. A
+  programme the stream does not carry is exit 2, with the ids it does carry.
+- **`decode --programme all`.** Every programme of an AC-3 or E-AC-3 stream
+  from one read of it, from a file or from standard input, a file each
+  (`OUT.g0.wav`, `OUT.g2.wav` and on, by the id of the programme's
+  independent substream), each with the bytes and the exit code of a decode
+  of that programme alone (`--programme N`). The frames are found once and
+  each programme has a decoder of its own; the memory of a run does not grow
+  with its stream. The evidence of several programmes is synthetic only:
+  the local corpus holds no stream of more than one programme, so the tests
+  write theirs from fixtures, renumbering and interleaving their frame
+  groups; 125 of 125 streams of one programme or presentation of the local
+  corpus decode to the files of the decode of one
+  (`docs/streaming.md`, `docs/audit/evidence/round-4-2026-11/p1-every-programme.json`).
 - **`decode --decorrelate`, experimental and off by default.** A decode of
   an AC-3 or E-AC-3 stream to samples (`--format wav` or `pcm`, to a file or
   to standard output) decorrelates the coupled channels of an E-AC-3
@@ -88,29 +77,40 @@ Semantic Versioning.
   many frames it was applied and why not in the others. An object output
   and a TrueHD stream refuse it (exit 2). Without it nothing waits and
   nothing changes (`docs/eac3.md`, `docs/streaming.md`).
-- **Fuzz targets** for the decoder of several presentations, the stream
-  decoder pushed bytes in pieces, and the programme decoder with its default
-  configuration against the one it always had; a bench of four
-  presentations in one pass against four decoders one after another. The
-  target of the programme decoder's configurations holds the decoder that
-  makes each independent frame wait, with the decorrelation off, to the one
-  that does not, group for group and sample for sample.
-- **`decode --programme all`.** Every programme of an AC-3 or E-AC-3 stream
-  from one read of it, from a file or from standard input, a file each
-  (`OUT.g0.wav`, `OUT.g2.wav` and on, by the id of the programme's
-  independent substream), each with the bytes and the exit code of a decode
-  of that programme alone (`--programme N`). The frames are found once and
-  each programme has a decoder of its own; the memory of a run does not grow
-  with its stream. The evidence of several programmes is synthetic only:
-  the local corpus holds no stream of more than one programme, so the tests
-  write theirs from fixtures, renumbering and interleaving their frame
-  groups; 125 of 125 streams of one programme or presentation of the local
-  corpus decode to the files of the decode of one
-  (`docs/streaming.md`, `docs/audit/evidence/round-4-2026-11/p1-every-programme.json`).
-- **`decode -p all` takes `--json` and `--report`.** The stream is then read
-  once, as a stream; the report holds an entry for every member, programme or
-  presentation, by id in ascending order, each the report of the decode of
-  that member alone with its `id` and `file`, and `combined_exit_code`.
+- **`verify` checks `block_header_crc` of protected TrueHD blocks**
+  (`block.header_crc`, error). The rule was confirmed against Dolby's decoder
+  as a black box: it accepts written streams whose check bytes follow it,
+  bit-exact, and refuses a stream with a wrong check byte; and it refuses a
+  stream whose `block_data_bits` counts its own 16 bits, so the field counts
+  the block data alone. No real stream carries the field. `oadec-synth` writes
+  protected blocks with their check
+  (`docs/audit/evidence/round-4-2026-11/p4-block-header-crc.json`).
+- **`verify` says when an object metadata payload was read on past something
+  the standard does not define**: a syntax version other than 0
+  (`evo.oamd_version`, `oamd.version`) and a reserved `object_size_idx` or
+  `object_div_mode` (`evo.oamd_reserved_value`, `oamd.reserved_value`). All
+  four are warnings: they are listed in the report and fail a stream only at
+  `--fail-on warning` or below. No stream of the corpus has either.
+- **The loss ledger counts what it dropped without a word.** Six kinds are
+  new: additional table data, alternate object data, elements without a
+  syntax, the bed channel distribution, reserved data, and a reserved zone
+  index read as all; the first state of a bed channel is counted where an ADM
+  file loses it. None of them is a declared loss of exit 4, and no byte of a
+  DAMF set or an ADM file changes. The loss report has a schema
+  (`docs/schemas/loss-report.schema.json`) and says `"schema": 2`.
+- **An ADM file is counted against the limits of the Dolby profile** when it
+  is closed (123 elements of a kind, 128 channels); what exceeds one is a
+  line on standard error, and the exit code is not changed by it.
+- **The programme model keeps what no output writes**: distance, divergence,
+  the trim configuration, the bed channel distribution and the screen
+  reference flag, beside the state the outputs are written from.
+- **ISF channels are named.** The intermediate-spatial-format channels of the
+  16-channel presentation of a TrueHD stream are decoded and labelled `M1`
+  and on (MULZ) in PCM and WAVE output; `info` and `oamd` name the ISF type
+  and its channels. DAMF and ADM still cannot place them (`--isf error` or
+  `drop`); there is no `--isf objects`, since no public source gives the ring
+  elevations or channel positions. `oadec-synth` writes the 16-channel
+  presentation with ISF channels (`docs/oamd.md`).
 - **JOC downmix configurations 1 and 2 are tested.** Checked on authored
   streams against the standard, not against Dolby: an independent reference
   of TS 103 420 clauses 6.5 and 6.6 (`tools/joc_reference.py`) agrees with
@@ -122,6 +122,11 @@ Semantic Versioning.
   way, and is not measured against Dolby, whose decoder discards a rewritten
   payload. New fixture `joc-512-tones.ec3` (5.1.2, AC-3 core, configuration 4)
   (`docs/joc.md`).
+- **A read-only tap on the JOC object path**, for measuring against Dolby's
+  decoder: `eac3_objects::{JocTap, joc_pcm_tapped, tap_to_dir}`, the example
+  `joc_tap`, and the hidden `decode --joc-tap <DIR>`, which writes the dump
+  after the decode in a decode of its own. No default output changes. A dump
+  holds the objects of the whole stream in memory: it is for a clip.
 - **`tools/ecpl_reference.py`**, an independent reference of enhanced
   coupling written from ATSC A/52:2018, with 15 cases and their answers in the
   repository.
@@ -132,33 +137,27 @@ Semantic Versioning.
   an unknown directive and a code out of range are refused by name (exit 2),
   and nothing is written. Without `--plan` the output is what it was
   (`docs/eac3.md`).
-- **`verify` checks `block_header_crc` of protected TrueHD blocks**
-  (`block.header_crc`, error). The rule was confirmed against Dolby's decoder
-  as a black box: it accepts written streams whose check bytes follow it,
-  bit-exact, and refuses a stream with a wrong check byte; and it refuses a
-  stream whose `block_data_bits` counts its own 16 bits, so the field counts
-  the block data alone. No real stream carries the field. `oadec-synth` writes
-  protected blocks with their check
-  (`docs/audit/evidence/round-4-2026-11/p4-block-header-crc.json`).
-- **ISF channels are named.** The intermediate-spatial-format channels of the
-  16-channel presentation of a TrueHD stream are decoded and labelled `M1`
-  and on (MULZ) in PCM and WAVE output; `info` and `oamd` name the ISF type
-  and its channels. DAMF and ADM still cannot place them (`--isf error` or
-  `drop`); there is no `--isf objects`, since no public source gives the ring
-  elevations or channel positions. `oadec-synth` writes the 16-channel
-  presentation with ISF channels (`docs/oamd.md`).
-- **`verify` says when an object metadata payload was read on past something
-  the standard does not define**: a syntax version other than 0
-  (`evo.oamd_version`, `oamd.version`) and a reserved `object_size_idx` or
-  `object_div_mode` (`evo.oamd_reserved_value`, `oamd.reserved_value`). All
-  four are warnings: they are listed in the report and fail a stream only at
-  `--fail-on warning` or below. No stream of the corpus has either.
+- **`eac3-ecpl-inject --plan`** takes `amp pattern`, `band`, `channel`,
+  `rest`, `target standard` and `seed zero`; `target standard` writes the
+  standard coupling twin of an enhanced coupling stream and refuses an
+  amplitude rule that differs by band. `tools/ecpl_amp_sweep.py`,
+  `ecpl_carriers.py`, `ecpl_signals.py` and `ecpl_promotion.py` are the
+  measurement of round 5. `oadec_eac3::ecpl::Model` has one value, `Off`: no
+  model of Dolby's enhanced coupling decode was promoted.
 - **A writer of object metadata payloads for the tests**
   (`oadec_synth::oamd`), written from ETSI TS 103 420 V1.2.1 without the
   parser's source, with payloads worked out by hand from the standard and 51
   Dolby-written payloads it writes again byte for byte. The loss ledger is
   tested from payload bytes with it, and the payloads seed the `oamd_parse`
   fuzz target.
+- **Fuzz targets** for the decoder of several presentations, the stream
+  decoder pushed bytes in pieces, and the programme decoder with its default
+  configuration against the one it always had; a bench of four
+  presentations in one pass against four decoders one after another. The
+  target of the programme decoder's configurations holds the decoder that
+  makes each independent frame wait, with the decorrelation off, to the one
+  that does not, group for group and sample for sample.
+- **Two fuzz targets**, sixteen in all: `pipeline_push` and `spool_merge`.
 - **`tools/measure/`**, measurements against Dolby's tools that refuse to run
   unless the tools are the ones a local lock names by SHA-256, and write
   evidence that names each tool by version and digest and no path. The
@@ -169,6 +168,20 @@ Semantic Versioning.
 
 ### Changed
 
+- **The exit code of a decode of every member** (`-p all`, `--programme
+  all`) is the one whose meaning weighs most, not the largest number: 2 if
+  any member's decode could not go on, else 7 if any member is faulty, else 4
+  if any has a declared loss, else 0. A member that cannot go on is that
+  member's; the others are decoded on (`docs/exit-codes.md`).
+- **ISF codes outside table 19 are reserved.** `16ch_intermediate_spatial_format`
+  0, 1 and 5 of a TrueHD major sync are reserved (TrueHD description, table
+  19): `info` says so, and DAMF and ADM refuse them, and a programme whose
+  bed, ISF and dynamic objects do not add up to the presentation's channels,
+  by name.
+- **A missing JOC downmix channel is refused by its table 47 names** (for
+  example `Tfl, Tfr`), and `eac3-joc-config` refuses to relabel a payload with
+  a configuration of another channel count, which used to write an unreadable
+  matrix.
 - **An object metadata payload with a reserved `object_size_idx` (3), or with
   an extended object element before its object element, is read** where it was
   refused (exit 7): the size reads as none and is marked, the element is kept
@@ -186,29 +199,13 @@ Semantic Versioning.
   used to overwrite the first without a word. That a decode of such a stream
   ends with exit code 2 was read from the code; no such stream could be made
   to run it.
-
-- `tools/damf_key_probe.py`, `interop.py` and `warp_roundtrip.py` end with
-  exit 3 when the Dolby encoder they need is not where `DME_DEE` says,
-  instead of a traceback or an empty row.
-
-- **The exit code of a decode of every member** (`-p all`, `--programme
-  all`) is the one whose meaning weighs most, not the largest number: 2 if
-  any member's decode could not go on, else 7 if any member is faulty, else 4
-  if any has a declared loss, else 0. A member that cannot go on is that
-  member's; the others are decoded on (`docs/exit-codes.md`).
-- **ISF codes outside table 19 are reserved.** `16ch_intermediate_spatial_format`
-  0, 1 and 5 of a TrueHD major sync are reserved (TrueHD description, table
-  19): `info` says so, and DAMF and ADM refuse them, and a programme whose
-  bed, ISF and dynamic objects do not add up to the presentation's channels,
-  by name.
-- **A missing JOC downmix channel is refused by its table 47 names** (for
-  example `Tfl, Tfr`), and `eac3-joc-config` refuses to relabel a payload with
-  a configuration of another channel count, which used to write an unreadable
-  matrix.
 - **`--ecpl-spec` follows ATSC A/52:2018.** ETSI TS 102 366 V1.2.1 differs
   from it in two lines of the pseudo-code, the signs of the two chaos terms;
   `docs/eac3.md` quotes both. The default decode, the one Dolby's decoders
   were measured to make, is unchanged.
+- `tools/damf_key_probe.py`, `interop.py` and `warp_roundtrip.py` end with
+  exit 3 when the Dolby encoder they need is not where `DME_DEE` says,
+  instead of a traceback or an empty row.
 - **`tools/media_regression.sh` does not pass over a step that could not
   run.** Where the Python environment of the ADM audit is not in the media
   directory the ADM stage was printed as skipped and the run ended 0. It is

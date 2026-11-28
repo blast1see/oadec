@@ -35,6 +35,11 @@ Anything that makes the delivered output untrustworthy:
   make nothing of: one without an object element, or one that describes
   other beds or another number of objects than the first payload of the
   stream did;
+  A payload that codes the reserved `object_size_idx` 3, or whose extended
+  object element comes before its object element, is not one of these: it
+  was refused (exit 7) up to 0.9.1 and is read since, the size marked and
+  the element kept as its bytes, both counted in the loss ledger, and
+  `verify` warns of the reserved size (`docs/oamd.md`);
 - in a substream that carries EMDF, an E-AC-3 frame whose skip fields hold no
   container that opens, whether it is erased, broken, or declares a length its
   syntax disagrees with;
@@ -112,7 +117,11 @@ printed once per run, one line per class:
   importance, a bed event, a screen reference and a trim bypass are not
   written. Dolby's own converters drop them the same way. Printed, exit 0.
 - **not representable in DAMF or the ADM profile** -- distance, divergence,
-  trim configurations. Printed, exit 0.
+  trim configurations; additional table data, alternate object data, an
+  element without a syntax or one kept as its bytes, the bed channel
+  distribution, reserved data (a reserved `object_size_idx` or
+  `object_div_mode` among it), and a reserved zone index read as all.
+  Printed, exit 0.
 - **approximations** -- oadec's own choice where the formats leave room:
   a warp mode other than the one the output reads as (`--warp-mode` names one;
   with none an encoder reads warping), differing size axes written with the
@@ -124,6 +133,15 @@ printed once per run, one line per class:
   out-of-order event written as delivered in DAMF, a programme that is not at
   48 kHz written as ADM (`--adm-allow-non-profile-rate`; the default refuses
   with exit 2). Printed, **exit 4**.
+
+A programme the formats cannot hold at all is refused before anything is
+written, exit 2: ISF objects without `--isf drop`, a reserved ISF code, a
+programme whose beds, ISF and dynamic objects do not add up to the
+presentation's channels, and a programme in which two bed instances carry the
+same channel (a master file has one channel for it, so one instance would
+overwrite the other). The last is tested at the DAMF and the ADM writer; that
+the run ends with exit 2 was read from the code and not run, since no stream
+with two bed instances could be made to run it (`docs/oamd.md`).
 
 `--adm-interpolation real` is not a loss and does not change the code: it
 writes the stream's own ramp lengths in full, which puts the file outside the
