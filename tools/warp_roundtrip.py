@@ -30,8 +30,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from metadata_census import public_title  # noqa: E402
 from oadec_bin import find as oadec_binary  # noqa: E402
 
-DEE = Path(os.environ.get("DME_DEE", r"C:\Program Files\Dolby Media Encoder\resources\dee"))
-LICENCE = Path(os.environ.get("APPDATA", "")) / "Dolby Media Encoder" / "license.lic"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "measure"))
+import toolid  # noqa: E402
+
+# Dolby Media Encoder 4.0 (DEE 6.5.4); its encoders take no authorisation-file option.
+DEE = toolid.dme_dee()
 DRP = Path(os.environ.get("DRP_DIR", r"C:\Program Files\Dolby\Dolby Reference Player"))
 GST = dict(os.environ, GST_PLUGIN_PATH=str(DRP / "gst-plugins"), PATH=str(DRP) + os.pathsep + os.environ.get("PATH", ""))
 
@@ -40,10 +43,8 @@ def require_dee(*tools: str) -> None:
     """Stops with exit code 3 when the encoder this run needs is not there: a
     run that cannot reach Dolby's tools says it could not run, instead of
     writing rows that read as results. `DME_DEE` names the folder of the
-    tools, the licence is read from where Dolby Media Encoder keeps it."""
+    tools."""
     missing = [t for t in tools if not (DEE / t).is_file()]
-    if not LICENCE.is_file():
-        missing.append(f"the licence ({LICENCE})")
     if missing:
         print(f"cannot run: {', '.join(missing)} not found under {DEE}; "
               "set DME_DEE to the folder that holds the Dolby Media Encoder tools", file=sys.stderr)
@@ -65,7 +66,7 @@ def sha(p: Path) -> str:
 
 
 def encode(atmos: Path, out: Path) -> bool:
-    return run([str(DEE / "dee_ddpjoc_encoder.exe"), "-l", str(LICENCE), "--input-format", "atmos_mezz",
+    return run([str(DEE / "dee_ddpjoc_encoder.exe"), "--input-format", "atmos_mezz",
                 "-i", str(atmos), "-o", str(out), "--overwrite", "1", "--start", "0"])[0] == 0
 
 
@@ -182,6 +183,9 @@ def main() -> int:
         results.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
     (args.work / "roundtrip.json").write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
+    # which builds answered: version line and SHA-256 of every Dolby tool used
+    (args.work / "tools.json").write_text(json.dumps({"dee": toolid.dee_identity("dee_ddpjoc_encoder.exe"),
+                                                      "player": toolid.player_identity(DRP)}, indent=1), encoding="utf-8")
     return 0
 
 

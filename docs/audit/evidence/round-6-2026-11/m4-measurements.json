@@ -1,0 +1,672 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "6",
+ "scenario": "M4",
+ "title": "Metadata through DME 4.0 and Reference Player 4.3",
+ "created_utc": "2026-11-22T17:14:39Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-22T09:43:55Z",
+  "tools": {
+   "dee521": {
+    "label": "Dolby Encoding Engine (standalone)",
+    "product_version": "5.2.1",
+    "files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+    "file_count": 71
+   },
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 6 base B0",
+    "product_version": "0.9.1+B0",
+    "files_sha256": "198f7902b7f60ad3d249a425e6656d3a3a8ae1f088973576820b8ad5491960a3",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.9.1)",
+    "product_version": "0.9.1",
+    "files_sha256": "93183342ac3ea3e5254c012aaa638eae7dcb01c439f8dcb68cc2afb685af4f83",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee521_atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": "AtmosInfo Tool (version 1.1)",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "611d2ce260458e08b7095e0a3e2bf37b3dbdaab98181d408f859e2766dd93508",
+   "bytes": 5764608,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71
+  },
+  {
+   "name": "dee521_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 5.2.1",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "0cf23520799f52323b0994e5fcc16924da7b027a5b83a0cff3b4f06792c18532",
+   "bytes": 7923712,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71
+  },
+  {
+   "name": "dee521_dee",
+   "file": "dee.exe",
+   "product": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "version_string": "dee.exe, Version 5.2.1, Jun 10 2022",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "65485b6d35fa534b25109ab6f238971aaded73fc99c7f7fb119d1a5d5299234e",
+   "bytes": 4233728,
+   "tool_files_sha256": "6c45c1f384a8683243dcd9ea3d3a73585c9a70f3acfbce1fa1d6c5d434da09f9",
+   "tool_file_count": 71
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": "ffmpeg version 2026-11-19-git-01ca75d350-full_build-www.gyan.dev",
+   "version_source": "m0-tool-identity.json (same SHA-256): first line of -version",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 6 base B0",
+   "product_version": "0.9.1+B0",
+   "version_string": "oadec 0.9.1 (built at B0 2f843b1)",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version; commit from the lead's build record",
+   "sha256": "50629001eeafda1468f5c6cd80d9030d9944791c4da923b7bf6f415b637a4acc",
+   "bytes": 4697600,
+   "tool_files_sha256": "198f7902b7f60ad3d249a425e6656d3a3a8ae1f088973576820b8ad5491960a3",
+   "tool_file_count": 1
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.9.1)",
+   "product_version": "0.9.1",
+   "version_string": "oadec 0.9.1",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "0f4cb3550f2fc62482dfa0f73898de8d869e89497065c6b28ac053b14448fe52",
+   "bytes": 3981312,
+   "tool_files_sha256": "93183342ac3ea3e5254c012aaa638eae7dcb01c439f8dcb68cc2afb685af4f83",
+   "tool_file_count": 1
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1
+  }
+ ],
+ "inputs": [
+  {
+   "label": "thd-stale-first-payload",
+   "sha256": "d7e512764e23851ddbb049aa09523e0d90bf7fb823e219015ad6f9a322abaf11",
+   "bytes": 623782
+  }
+ ],
+ "outputs": [],
+ "measurements": [
+  {
+   "id": "M4.1",
+   "question": "Do the DME 4.0 encoders ignore screenFactor, depthFactor and trimBypass, as 5.7.2 did (round 5, seven variants)?",
+   "evidence_class": "K",
+   "metric": "JOC: variants whose bytes differ from the control; TrueHD: screen-referenced updates and payloads with trim (oadec oamd --json)",
+   "threshold": {
+    "metric": "JOC: variants whose bytes differ from the control; TrueHD: screen-referenced updates and payloads with trim (oadec oamd --json)",
+    "comparison": "==",
+    "value": 0,
+    "unit": "variants / updates",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "Round 5: every JOC variant was the control's bytes and TrueHD carried no screen reference and no trim."
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "every variant's JOC stream and TrueHD stream is byte-identical to the control's; no screen-referenced update and no trim configuration in any TrueHD stream",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "same input set, result stored; property-level only, since the bytes of a different encoder are not comparable",
+    "legacy_reference": "round 5 P3 key probe, DEE 5.7.2, 2026-11-21"
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out> --start 0",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos --input <damf> -o <out> --start 0"
+   ],
+   "inputs": [
+    "p3 key-probe set (7 variants)"
+   ],
+   "value": {
+    "base1": {
+     "joc": true,
+     "thd": true
+    },
+    "base2": {
+     "joc": true,
+     "thd": true
+    },
+    "screen_half": {
+     "joc": true,
+     "thd": true
+    },
+    "screen_full": {
+     "joc": true,
+     "thd": true
+    },
+    "trimbypass_true": {
+     "joc": true,
+     "thd": true
+    },
+    "base3": {
+     "joc": true,
+     "thd": true
+    },
+    "screen_half_depth1": {
+     "joc": true,
+     "thd": true
+    }
+   }
+  },
+  {
+   "id": "M4.2",
+   "question": "Do per-object binauralRenderMode, headTrackMode, dialog, music, decorr, trim and size3D reach the bitstream?",
+   "evidence_class": "K",
+   "metric": "per variant: JOC bytes against the control; TrueHD oamd --json against the control; encoder exit code and message",
+   "threshold": {
+    "metric": "per variant: JOC bytes against the control; TrueHD oamd --json against the control; encoder exit code and message",
+    "comparison": "==",
+    "value": 0,
+    "unit": "fields that differ from the control; a refusal is recorded as 'changed' with its message",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "Measured and reported only; nothing found here is carried into oadec this round (plan decision 3)."
+   },
+   "verdict": "changed",
+   "verdict_reason": "binauralRenderMode near/far, dialog 1, music 1 and decorr 1 change no byte of either stream; 'headTrackMode: on' is refused by both encoders (ATMOS_STORAGE_RES_FORMAT_INVALID; the value was a guess, the valid values are not documented here); size3D with unequal axes is refused ('Unsupported size3D value'); size3D with equal axes writes the bytes of 'size: 0.5'",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "never measured with the old encoders"
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out> --start 0",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos --input <damf> -o <out> --start 0"
+   ],
+   "inputs": [
+    "authored-scene variants"
+   ],
+   "value": {
+    "control": {
+     "joc": true,
+     "thd": true
+    },
+    "binaural_near": {
+     "joc": true,
+     "thd": true
+    },
+    "binaural_far": {
+     "joc": true,
+     "thd": true
+    },
+    "headtrack_on": {
+     "joc": "refused: ERROR: get_event_count atmos_storage_error: ATMOS_STORAGE_RES_FORMAT_INVALID",
+     "thd": "refused: ERROR: get_event_count atmos_storage_error: ATMOS_STORAGE_RES_FORMAT_INVALID"
+    },
+    "dialog_1": {
+     "joc": true,
+     "thd": true
+    },
+    "music_1": {
+     "joc": true,
+     "thd": true
+    },
+    "decorr_1": {
+     "joc": true,
+     "thd": true
+    },
+    "size3d_unequal": {
+     "joc": "refused: ERROR: (PresentationMetadataFile/ERR) Unsupported size3D value: [0.2, 0.5, 0.8] (3 occurre",
+     "thd": "refused: ERROR: (PresentationMetadataFile/ERR) Unsupported size3D value: [0.2, 0.5, 0.8] (3 occurre"
+    },
+    "size3d_equal": {
+     "joc": false,
+     "thd": false
+    },
+    "size_0.5_equals_size3d_equal": true
+   },
+   "differences": 2
+  },
+  {
+   "id": "M4.3",
+   "question": "Does DME 4.0's atmos_info --validate 1 accept oadec's golden DAMF and ADM?",
+   "evidence_class": "K",
+   "metric": "exit code and validation messages",
+   "threshold": {
+    "metric": "exit code and validation messages",
+    "comparison": "==",
+    "value": 0,
+    "unit": "exit code; no validation error",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "5.7.2 accepted them (docs/dolby-tools.md)."
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "atmos_info --validate 1 exits 0 with no message on the DAMF of both fixtures from both binaries, and on their ADM written with --dolby-origin-tag; ADM without the tag is refused ('Content was not authored with Dolby tools'), which is what the option exists for",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "5.7.2 result recorded for the same kind of file",
+    "legacy_reference": "docs/dolby-tools.md, 5.7.2 validation"
+   },
+   "commands": [
+    "<DME_DEE>/atmos_info.exe -i <file> --validate 1"
+   ],
+   "inputs": [
+    "authored-scene DAMF and ADM"
+   ],
+   "value": {
+    "oadec_path/authored-scene.ec3/damf": 0,
+    "oadec_path/authored-scene.ec3/adm": 1,
+    "oadec_path/authored-scene.ec3/adm-tagged": 0,
+    "oadec_path/authored-scene.mlp/damf": 0,
+    "oadec_path/authored-scene.mlp/adm": 1,
+    "oadec_path/authored-scene.mlp/adm-tagged": 0,
+    "oadec_b0/authored-scene.ec3/damf": 0,
+    "oadec_b0/authored-scene.ec3/adm": 1,
+    "oadec_b0/authored-scene.ec3/adm-tagged": 0,
+    "oadec_b0/authored-scene.mlp/damf": 0,
+    "oadec_b0/authored-scene.mlp/adm": 1,
+    "oadec_b0/authored-scene.mlp/adm-tagged": 0
+   }
+  },
+  {
+   "id": "M4.4",
+   "question": "Do the Reference Player's --metadata-directory CSV files agree field by field with oadec oamd --json?",
+   "evidence_class": "K",
+   "metric": "fields that disagree after unit conversion",
+   "threshold": {
+    "metric": "fields that disagree after unit conversion",
+    "comparison": "==",
+    "value": 0,
+    "unit": "fields; positions to the coded quantum, gains to 0.01 dB",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "Both read the same coded values; any disagreement is a finding to explain against the standard."
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "on every field the player's CSV carries there is no disagreement: E-AC-3 (dynamic objects, object info blocks, bed, complexity index, dialogue normalisation, data rate, coded channels, the four downmix levels) and TrueHD (per presentation dialogue normalisation and mix level, number of elements, dynamic objects, bed, channel distribution). The CSV carries no per-object position or gain, so those were not compared; the player reads raw TrueHD and not the MP4 wrapping the GStreamer path needs",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "the 3.2.0 player's CSV output was never stored"
+   },
+   "commands": [
+    "<DRP>/drp.exe <input> --metadata-directory <dir> --audio-out-file <wav> --out-ch-config 2.0"
+   ],
+   "inputs": [
+    "gate-A",
+    "thd-gate-P",
+    "authored-scene encodes"
+   ],
+   "value": {
+    "streams": [
+     "s1-joc",
+     "gate-A",
+     "thd-gate-P",
+     "s1-thd"
+    ],
+    "fields_disagreeing": 0
+   }
+  },
+  {
+   "id": "M4.5",
+   "question": "Second opinion: does truehdd read P2's hand-made OAMD vectors and the first payload of the stale-first-payload title as the standard says?",
+   "evidence_class": "K",
+   "metric": "fields where truehdd disagrees with the value derived from ETSI TS 103 420",
+   "threshold": {
+    "metric": "fields where truehdd disagrees with the value derived from ETSI TS 103 420",
+    "comparison": "==",
+    "value": 0,
+    "unit": "fields; every disagreement listed, the standard decides",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "truehdd is not an oracle; a disagreement is a finding, not a failure of either side."
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "truehdd reads TrueHD streams only, and P2's known-answer vectors are bare payloads (no container can be written without the Evolution framing this round excludes); the TrueHD source of the stale-first-payload title named in the plan is no longer in the library. On the committed stale-first-payload clip truehdd warns 'Truncated oa_element_md' and reads the same first events as oadec: 14 objects, 0 fields differ",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "the truehdd build of the earlier second-opinion record is not known"
+   },
+   "commands": [
+    "<CARGO_BIN>/truehdd.exe decode --presentation 3 --metadata-only --output-path <dir> <clip>"
+   ],
+   "inputs": [
+    "thd-stale-first-payload (committed stale clip)"
+   ],
+   "value": {
+    "stale_clip_objects": 14,
+    "stale_clip_fields_differing": 0
+   }
+  },
+  {
+   "id": "M4.6",
+   "question": "After P1, do real encoder outputs read back unchanged?",
+   "evidence_class": "K",
+   "metric": "oamd --json differences between B0 and the integrated binary",
+   "threshold": {
+    "metric": "oamd --json differences between B0 and the integrated binary",
+    "comparison": "==",
+    "value": 0,
+    "unit": "fields",
+    "written_utc": "2026-11-22T09:50:00Z",
+    "rationale": "H1-H5 concern paths no Dolby encoder is known to write; a difference would mean one does."
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "P1 was not integrated when stop 2 ran; the TrueHD encodes of M3.4, M4.1 and M4.2 are kept for the comparison",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "a B0 against integration comparison, not a tool comparison"
+   },
+   "commands": [],
+   "inputs": [
+    "every TrueHD encode of M3.4, M4.1, M4.2"
+   ]
+  },
+  {
+   "id": "M4.7",
+   "question": "From a master with a 7.1.2 bed and objects, does DME 4.0 write the bed programme into OAMD (content_description, bed_channel_assignment), and does oadec oamd --json read the bed the master has?",
+   "evidence_class": "K",
+   "metric": "bed channels of the OAMD programme read by oadec oamd --json against the master's bed, per encoder",
+   "threshold": {
+    "metric": "bed channels of the OAMD programme read by oadec oamd --json against the master's bed, per encoder",
+    "comparison": "==",
+    "value": "the ten channels of the master, no more, no fewer",
+    "unit": "channels that differ (missing or extra); a stream that carries no bed programme counts every master channel as missing",
+    "written_utc": "2026-11-22T11:13:00Z",
+    "rationale": "Added at stop 2 by ONAY 1, before running: a second array of the OAMD payload read against Dolby-written data, to test the repository's bit-order rule (element 0 = first bit sent) beyond ext_prec_pos_presence. Reproduced = written and matching; changed = written and not matching, or not written (reported as which); unmeasurable = the encoder does not run or refuses the master."
+   },
+   "verdict": "changed",
+   "verdict_reason": "neither encoder writes the bed: from a master with a 7.1.2 bed both write an OAMD programme of an LFE bed and dynamic objects only (JOC 15 dynamic, TrueHD 11), so 9 of the 10 bed channels are missing; the bit order of bed_channel_assignment cannot be read against Dolby data this way",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "no bed master was encoded with the old tools for this question"
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out> --start 0",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos --input <damf> -o <out> --start 0"
+   ],
+   "inputs": [
+    "authored-scene-bed712"
+   ],
+   "value": {
+    "joc_program_beds": [
+     [
+      "LFE"
+     ]
+    ],
+    "thd_program_beds": [
+     [
+      "LFE"
+     ]
+    ]
+   },
+   "differences": 9
+  },
+  {
+   "id": "M4.8",
+   "question": "From a master carrying known, asymmetric trim values (centre only, or surround only), does the encoded stream carry a trim element, and does oadec oamd --json trim_configs match the input?",
+   "evidence_class": "K",
+   "metric": "trim configurations read by oadec oamd --json against the values written in the master",
+   "threshold": {
+    "metric": "trim configurations read by oadec oamd --json against the values written in the master",
+    "comparison": "==",
+    "value": "the configured trim equals the master's value; every other trim at its default",
+    "unit": "trim fields that differ; a stream without a trim element counts the set value as differing",
+    "written_utc": "2026-11-22T11:13:00Z",
+    "rationale": "Added at stop 2 by ONAY 1, before running; second array for the bit-order rule. How a DAMF master states trim is not documented here: only keys atmos_info accepts are tried, nothing is invented; if no form is accepted the measurement is unmeasurable. Reproduced = trim element present and matching; changed = absent or not matching (reported as which)."
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "five master forms built from key names atmos_info carries (surroundTrim_5_1, surroundTrim_7_1, centerTrim, surroundTrim, trimMode with centerTrim, at presentation level) are accepted by atmos_info --validate 1 and change no byte of either stream; how a master states trim is not known, and nothing else was invented. Every JOC encode, and every TrueHD encode with legacy_authoring=0, carries a trim element with warp mode 1, global trim mode 0 and no trim configuration",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "round 5 found no trim in any encode (DEE 5.7.2), but from masters without trim values"
+   },
+   "commands": [
+    "<DME_DEE>/atmos_info.exe -i <damf> --validate 1",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out> --start 0",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <damf> -o <out> --start 0"
+   ],
+   "inputs": [
+    "authored-scene-trim"
+   ],
+   "value": {
+    "forms_tried": 5,
+    "streams_changed": 0,
+    "trim_element": "present, 0 configurations"
+   }
+  }
+ ],
+ "notes": [
+  "Every Dolby call went through tools/measure/measure.py run: the tool's files were verified against the lock on every call, under the round's job lock, one at a time.",
+  "Inputs are named by title-free labels; the local plan maps them to files."
+ ]
+}

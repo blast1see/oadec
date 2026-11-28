@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "oadec measurement manifest",
+  "description": "Summary evidence of one measurement scenario against version-locked Dolby tools (tools/measure). It names every tool by name, version string and SHA-256 and never by path; raw outputs, commands with paths and the local lock stay outside the repository. Written by tools/measure/measure.py, which also refuses a manifest that leaks a path, a user name or licensing data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "schema_version", "round", "scenario", "title", "created_utc", "lock", "tool_versions", "inputs", "outputs", "measurements", "notes"],
+  "properties": {
+    "schema": {"const": "oadec-measurement-manifest"},
+    "schema_version": {"const": 1},
+    "round": {"type": "string", "minLength": 1},
+    "scenario": {"enum": ["M0", "M1", "M2", "M3", "M4"], "description": "M0 tool identity, M1 JOC, M2 ECPL, M3 TrueHD Atmos, M4 metadata."},
+    "title": {"type": "string", "minLength": 1},
+    "created_utc": {"$ref": "#/$defs/utc"},
+    "lock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lock_format", "lock_created_utc", "tools"],
+      "properties": {
+        "lock_format": {"const": "oadec-oracles-lock/1"},
+        "lock_created_utc": {"$ref": "#/$defs/utc"},
+        "tools": {
+          "type": "object",
+          "description": "Per locked tool: one SHA-256 over its whole file set (sorted 'relative-name TAB sha256' lines), so a changed DLL changes the digest.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "product_version", "files_sha256", "file_count"],
+            "properties": {
+              "label": {"type": "string"},
+              "product_version": {"type": "string"},
+              "files_sha256": {"$ref": "#/$defs/sha256"},
+              "file_count": {"type": "integer", "minimum": 1}
+            }
+          }
+        }
+      }
+    },
+    "tool_versions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "file", "product", "product_version", "version_string", "version_source", "sha256", "bytes", "tool_files_sha256", "tool_file_count"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+          "file": {"$ref": "#/$defs/basename"},
+          "product": {"type": "string"},
+          "product_version": {"type": "string"},
+          "version_string": {"type": ["string", "null"], "description": "As the tool prints it; null when it printed none."},
+          "version_source": {"type": "string"},
+          "version_unavailable_reason": {"type": "string", "minLength": 1},
+          "sha256": {"$ref": "#/$defs/sha256"},
+          "bytes": {"type": "integer", "minimum": 0},
+          "tool_files_sha256": {"$ref": "#/$defs/sha256"},
+          "tool_file_count": {"type": "integer", "minimum": 1}
+        },
+        "if": {"properties": {"version_string": {"type": "null"}}},
+        "then": {"required": ["version_unavailable_reason"]}
+      }
+    },
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/file_digest"}},
+    "outputs": {"type": "array", "items": {"$ref": "#/$defs/file_digest"}},
+    "measurements": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/measurement"}},
+    "notes": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "utc": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "basename": {"type": "string", "pattern": "^[^\\\\/:]+$", "description": "A file name with no directory part."},
+    "file_digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "sha256"],
+      "properties": {
+        "label": {"type": "string", "pattern": "^[^\\\\/:]+$", "description": "A title-free name; never a path."},
+        "sha256": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+        "bytes": {"type": "integer", "minimum": 0},
+        "missing_reason": {"type": "string"}
+      },
+      "if": {"properties": {"sha256": {"type": "null"}}},
+      "then": {"required": ["missing_reason"]}
+    },
+    "threshold": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "comparison", "value", "written_utc", "rationale"],
+      "description": "Written before the measurement ran (stop 1) and never loosened afterwards.",
+      "properties": {
+        "metric": {"type": "string", "minLength": 1},
+        "comparison": {"enum": ["<=", "<", ">=", ">", "==", "in"]},
+        "value": {},
+        "unit": {"type": "string"},
+        "written_utc": {"$ref": "#/$defs/utc"},
+        "rationale": {"type": "string", "minLength": 1}
+      }
+    },
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "evidence_class", "verdict", "verdict_reason", "comparable_to_legacy", "commands"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^M[0-4]\\.[A-Za-z0-9_.-]+$"},
+        "question": {"type": "string", "minLength": 1},
+        "answer": {"type": "string"},
+        "evidence_class": {"enum": ["S", "K", "B", "V"], "description": "S standard text, K measured or read from code, B the tool's own documentation or help text, V assumption."},
+        "metric": {"type": "string"},
+        "value": {},
+        "threshold": {"anyOf": [{"$ref": "#/$defs/threshold"}, {"type": "null"}]},
+        "verdict": {"enum": ["reproduced", "changed", "unmeasurable"], "description": "reproduced: within the pre-written threshold; changed: outside it (with the count of differences); unmeasurable: with its reason. unmeasurable is not a success."},
+        "verdict_reason": {"type": "string", "minLength": 1},
+        "differences": {"type": "integer", "minimum": 0},
+        "comparable_to_legacy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "reason"],
+          "properties": {
+            "value": {"enum": ["yes", "no"], "description": "yes: a stored decode or result of the old Dolby tools exists for the same input; no: the new tools only establish a 4.0/4.3 baseline and neither confirm nor refute the old result."},
+            "reason": {"type": "string", "minLength": 1},
+            "legacy_reference": {"type": "string", "description": "Title-free name and date of the stored legacy result."}
+          }
+        },
+        "commands": {"type": "array", "items": {"type": "string"}, "description": "Command lines with every root replaced by a token such as <DME_DEE> or <DRP>."},
+        "inputs": {"type": "array", "items": {"type": "string"}, "description": "Labels from the manifest's inputs."}
+      },
+      "allOf": [
+        {"if": {"properties": {"verdict": {"const": "changed"}}}, "then": {"required": ["differences", "threshold"]}},
+        {"if": {"properties": {"verdict": {"const": "reproduced"}}}, "then": {"required": ["threshold", "value"]}}
+      ]
+    }
+  }
+}

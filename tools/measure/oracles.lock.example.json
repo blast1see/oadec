@@ -1,0 +1,87 @@
+{
+ "lock_format": "oadec-oracles-lock/1",
+ "example": true,
+ "_comment": "Template only: no roots, no hashes. On the measuring machine run `measure.py lock-init --template this --root <tool>=<directory> ... --out <outside the repository>/oracles.local.json`. The local lock holds absolute roots and machine data and never enters the repository.",
+ "tools": {
+  "dme_dee": {
+   "label": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "token": "DME_DEE",
+   "include": ["*.exe", "*.dll"],
+   "recursive": false
+  },
+  "drp": {
+   "label": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "token": "DRP",
+   "include": ["*.exe", "*.dll"],
+   "recursive": true
+  },
+  "dee521": {
+   "label": "Dolby Encoding Engine (standalone)",
+   "product_version": "5.2.1",
+   "token": "DEE521",
+   "include": ["*.exe", "*.dll"],
+   "recursive": true
+  },
+  "ffmpeg": {
+   "label": "FFmpeg",
+   "product_version": "see version_string",
+   "token": "FFMPEG",
+   "include": ["ffmpeg.exe", "ffprobe.exe"],
+   "recursive": false
+  },
+  "truehdd": {
+   "label": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "token": "CARGO_BIN",
+   "include": ["truehdd.exe"],
+   "recursive": false
+  },
+  "oadec_path": {
+   "label": "oadec on PATH (release 0.9.1)",
+   "product_version": "0.9.1",
+   "token": "CARGO_BIN",
+   "include": ["oadec.exe"],
+   "recursive": false
+  },
+  "oadec_b0": {
+   "label": "oadec built at round 6 base B0",
+   "product_version": "0.9.1+B0",
+   "token": "B0_BIN",
+   "include": ["oadec-b0.exe"],
+   "recursive": false
+  },
+  "python_numpy": {
+   "label": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "token": "PY_VENV",
+   "include": ["python.exe"],
+   "recursive": false
+  }
+ },
+ "executables": {
+  "dee_ddp_encoder": {"tool": "dme_dee", "file": "dee_ddp_encoder.exe"},
+  "dee_ddpjoc_encoder": {"tool": "dme_dee", "file": "dee_ddpjoc_encoder.exe"},
+  "dee_dthd_encoder": {"tool": "dme_dee", "file": "dee_dthd_encoder.exe"},
+  "dee_ac4_encoder": {"tool": "dme_dee", "file": "dee_ac4_encoder.exe"},
+  "dee_ac4ajoc_encoder": {"tool": "dme_dee", "file": "dee_ac4ajoc_encoder.exe"},
+  "dee_ac4ims_encoder": {"tool": "dme_dee", "file": "dee_ac4ims_encoder.exe"},
+  "dee_convert_sample_rate": {"tool": "dme_dee", "file": "dee_convert_sample_rate.exe"},
+  "dee_mp4demuxer": {"tool": "dme_dee", "file": "dee_mp4demuxer.exe"},
+  "dee_mp4muxer": {"tool": "dme_dee", "file": "dee_mp4muxer.exe"},
+  "atmos_info": {"tool": "dme_dee", "file": "atmos_info.exe"},
+  "mediainfo": {"tool": "dme_dee", "file": "MediaInfo.exe"},
+  "drp": {"tool": "drp", "file": "drp.exe"},
+  "gst_inspect": {"tool": "drp", "file": "gst-inspect-1.0.exe"},
+  "gst_launch": {"tool": "drp", "file": "gst-launch-1.0.exe"},
+  "dee521_dee": {"tool": "dee521", "file": "dee.exe"},
+  "dee521_ddp_encoder": {"tool": "dee521", "file": "dee_ddp_encoder.exe"},
+  "dee521_atmos_info": {"tool": "dee521", "file": "atmos_info.exe"},
+  "ffmpeg": {"tool": "ffmpeg", "file": "ffmpeg.exe"},
+  "truehdd": {"tool": "truehdd", "file": "truehdd.exe"},
+  "oadec_path": {"tool": "oadec_path", "file": "oadec.exe"},
+  "oadec_b0": {"tool": "oadec_b0", "file": "oadec-b0.exe"},
+  "python_numpy": {"tool": "python_numpy", "file": "python.exe"}
+ }
+}

@@ -23,6 +23,145 @@ const RUN_BYTES: usize = 8 * 1024;
 /// The reads the extractor's seed is handed over in, less one.
 const READ: u8 = 16;
 
+/// The OAMD payloads `oadec-synth` keeps as files, embedded when this crate
+/// is built so that the seeds hold their bytes whatever directory a run
+/// starts in: `(file name, bytes)`.
+macro_rules! oamd_files {
+    ($dir:literal: $($name:literal),* $(,)?) => {
+        &[$((
+            $name,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../oadec-synth/tests/",
+                $dir,
+                "/",
+                $name
+            )) as &[u8],
+        )),*]
+    };
+}
+
+/// The known-answer vectors and one payload per reserved code, from
+/// `crates/oadec-synth/tests/oamd_seeds` (its README says what each is).
+pub const OAMD_WRITTEN: &[(&str, &[u8])] = oamd_files!("oamd_seeds":
+    "reserved-alternate-object-data-id-idx-1.bin",
+    "reserved-alternate-object-data-id-idx-15.bin",
+    "reserved-content-description-0-reserved-data.bin",
+    "reserved-global-trim-mode-3.bin",
+    "reserved-intermediate-spatial-format-idx-6.bin",
+    "reserved-intermediate-spatial-format-idx-7.bin",
+    "reserved-oa-element-id-idx-0.bin",
+    "reserved-oa-element-id-idx-10.bin",
+    "reserved-oa-element-id-idx-11.bin",
+    "reserved-oa-element-id-idx-12.bin",
+    "reserved-oa-element-id-idx-13.bin",
+    "reserved-oa-element-id-idx-14.bin",
+    "reserved-oa-element-id-idx-15.bin",
+    "reserved-oa-element-id-idx-3.bin",
+    "reserved-oa-element-id-idx-4.bin",
+    "reserved-oa-element-id-idx-6.bin",
+    "reserved-oa-element-id-idx-7.bin",
+    "reserved-oa-element-id-idx-8.bin",
+    "reserved-oa-element-id-idx-9.bin",
+    "reserved-oa-md-version-1.bin",
+    "reserved-oa-md-version-10.bin",
+    "reserved-oa-md-version-2.bin",
+    "reserved-oa-md-version-3.bin",
+    "reserved-object-div-code-0.bin",
+    "reserved-object-div-mode-3.bin",
+    "reserved-object-element-reserved-bits-10101.bin",
+    "reserved-object-size-idx-3.bin",
+    "reserved-sample-offset-code-3.bin",
+    "reserved-trim-element-reserved-bits-11.bin",
+    "reserved-trim-height-0.bin",
+    "reserved-trim-height-1.bin",
+    "reserved-trim-height-2.bin",
+    "reserved-trim-height-3.bin",
+    "reserved-trim-surround-0.bin",
+    "reserved-trim-surround-1.bin",
+    "reserved-trim-surround-2.bin",
+    "reserved-trim-surround-3.bin",
+    "reserved-warp-mode-2.bin",
+    "reserved-warp-mode-3.bin",
+    "reserved-zone-constraints-idx-6.bin",
+    "reserved-zone-constraints-idx-7.bin",
+    "vector-v1.bin",
+    "vector-v10.bin",
+    "vector-v11.bin",
+    "vector-v12.bin",
+    "vector-v13.bin",
+    "vector-v14.bin",
+    "vector-v15.bin",
+    "vector-v16.bin",
+    "vector-v2.bin",
+    "vector-v3.bin",
+    "vector-v3a.bin",
+    "vector-v4.bin",
+    "vector-v4a.bin",
+    "vector-v5.bin",
+    "vector-v6.bin",
+    "vector-v7a.bin",
+    "vector-v7b.bin",
+    "vector-v8.bin",
+    "vector-v9.bin",
+);
+
+/// The OAMD payloads a Dolby encoder wrote into the fixtures, from
+/// `crates/oadec-synth/tests/oamd_anchor`.
+pub const OAMD_DOLBY: &[(&str, &[u8])] = oamd_files!("oamd_anchor":
+    "joc512-000.bin",
+    "scene-ec3-000.bin",
+    "scene-ec3-001.bin",
+    "scene-ec3-002.bin",
+    "scene-ec3-003.bin",
+    "scene-ec3-004.bin",
+    "scene-ec3-005.bin",
+    "scene-ec3-006.bin",
+    "scene-ec3-007.bin",
+    "scene-ec3-008.bin",
+    "scene-ec3-009.bin",
+    "scene-ec3-010.bin",
+    "scene-ec3-011.bin",
+    "scene-ec3-012.bin",
+    "scene-ec3-013.bin",
+    "scene-ec3-014.bin",
+    "scene-mlp-000.bin",
+    "scene-mlp-001.bin",
+    "scene-mlp-002.bin",
+    "scene-mlp-003.bin",
+    "scene-mlp-004.bin",
+    "scene-mlp-005.bin",
+    "scene-mlp-006.bin",
+    "scene-mlp-007.bin",
+    "scene-mlp-008.bin",
+    "scene-mlp-009.bin",
+    "scene-mlp-010.bin",
+    "scene-mlp-011.bin",
+    "scene-mlp-012.bin",
+    "scene-mlp-013.bin",
+    "scene-mlp-014.bin",
+    "scene-mlp-015.bin",
+    "scene-mlp-016.bin",
+    "scene-mlp-017.bin",
+    "scene-mlp-018.bin",
+    "scene-mlp-019.bin",
+    "scene-mlp-020.bin",
+    "scene-mlp-021.bin",
+    "scene-mlp-022.bin",
+    "scene-mlp-023.bin",
+    "scene-mlp-024.bin",
+    "scene-mlp-025.bin",
+    "scene-mlp-026.bin",
+    "scene-mlp-027.bin",
+    "scene-mlp-028.bin",
+    "scene-mlp-029.bin",
+    "scene-mlp-030.bin",
+    "scene-mlp-031.bin",
+    "scene-mlp-032.bin",
+    "scene-mlp-033.bin",
+    "scene-mlp-034.bin",
+);
+
 /// The inputs of every target, by its name.
 #[derive(Debug, Default)]
 pub struct Seeds {
@@ -216,7 +355,15 @@ impl Seeds {
     /// of every kind, substreams that say different things of one channel,
     /// frames whose delta bit allocation is in force, and what a standard
     /// forbids or says twice.
+    ///
+    /// It also adds every OAMD payload of [`OAMD_WRITTEN`] and [`OAMD_DOLBY`]
+    /// to `oamd_parse`: payloads no fixture cut reaches (reserved codes,
+    /// statuses 10 and 11, beds, extended elements) and the ones a Dolby
+    /// encoder wrote.
     pub fn add_written(&mut self) {
+        for (_, bytes) in OAMD_WRITTEN.iter().chain(OAMD_DOLBY) {
+            self.push("oamd_parse", bytes.to_vec());
+        }
         let truehd = oadec_synth::RECIPES
             .iter()
             .chain(oadec_synth::PROBES.iter().map(|probe| &probe.recipe));
@@ -377,8 +524,29 @@ mod tests {
                     || container::parse_emdf_with_sync(seed).is_ok()
             );
         }
+        // The written OAMD payloads include some the parser may refuse
+        // whole: three reserved codes after which the payload cannot be
+        // aligned (round 6 decision), and the two vectors sent in the array
+        // order round 6 did not keep (element N-1 first), which are not
+        // meant for the parser. Every other OAMD seed parses.
+        let refused = [
+            "reserved-sample-offset-code-3.bin",
+            "reserved-intermediate-spatial-format-idx-6.bin",
+            "reserved-intermediate-spatial-format-idx-7.bin",
+            "vector-v3a.bin",
+            "vector-v4a.bin",
+        ];
         for seed in seeds.of("oamd_parse") {
-            Oamd::parse(seed).expect("a payload of a fixture parses");
+            if Oamd::parse(seed).is_err() {
+                let name = OAMD_WRITTEN
+                    .iter()
+                    .find(|(_, bytes)| *bytes == seed.as_slice())
+                    .map(|(name, _)| *name);
+                assert!(
+                    name.is_some_and(|n| refused.contains(&n)),
+                    "an OAMD seed the parser refuses: {name:?}"
+                );
+            }
         }
         for seed in seeds.of("joc_params") {
             Joc::parse(seed, SparseReading::Measured).expect("a payload of a fixture parses");

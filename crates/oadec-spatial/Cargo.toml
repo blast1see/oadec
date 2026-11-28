@@ -12,5 +12,9 @@ publish = false
 [dependencies]
 oadec-emdf.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+oadec-synth.workspace = true
+
 [lints]
 workspace = true

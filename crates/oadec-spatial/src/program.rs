@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use oadec_emdf::oamd::{
-    BedChannel, Distance, Element, Gain, Oamd, ObjectElement, ObjectInfoBlock, ScreenRef,
-    TrimConfig,
+    BedChannel, Distance, ELEMENT_EXTENDED_OBJECT, Element, Gain, Oamd, ObjectElement,
+    ObjectInfoBlock, ScreenRef, TrimConfig,
 };
 use thiserror::Error;
 
@@ -217,6 +217,21 @@ impl Program {
     #[must_use]
     pub fn bed_channels(&self) -> Vec<BedChannel> {
         self.beds.iter().flatten().copied().collect()
+    }
+
+    /// The first bed channel that more than one bed instance carries. An
+    /// element id and an output channel belong to a channel's name, so the
+    /// second instance's channel would overwrite the first's: the writers
+    /// refuse such a programme (TS 103 420 V1.2.1 clauses 5.6.0.9 and 5.6.0.10
+    /// allow more than one instance and say nothing against it).
+    #[must_use]
+    pub fn repeated_bed_channel(&self) -> Option<BedChannel> {
+        let channels = self.bed_channels();
+        channels
+            .iter()
+            .enumerate()
+            .find(|(i, ch)| channels[..*i].contains(ch))
+            .map(|(_, &ch)| ch)
     }
 
     /// DAMF id of element `index` (stream order).
@@ -441,6 +456,11 @@ pub struct Timeline {
     last_table_data: BTreeMap<usize, Vec<u8>>,
     last_unknown: Vec<u8>,
     last_reserved: (Vec<u8>, Option<u8>),
+    /// The (object, block) pairs of the last payload whose divergence was
+    /// coded with the reserved `object_div_mode` 3, and those whose size was
+    /// the reserved `object_size_idx` 3: each set counted once per change.
+    last_reserved_divergence: Vec<(usize, usize)>,
+    last_reserved_size: Vec<(usize, usize)>,
 }
 
 /// How a programme asks to be rendered to speakers without the height it was
@@ -701,11 +721,25 @@ impl Timeline {
         // One that is read and says it is an alternate set (an id other than
         // 0) stands in for the default data, which the payload does not carry
         // there: that is counted too.
+        //
+        // The parser keeps an extended-object element it has no object
+        // element to read against as its bytes (`Element::Unknown`, id 5).
+        // After a second object element it is the extended data of that
+        // alternate set, and is counted as such; before any object element it
+        // has a syntax but nothing to read it against, and stays counted as an
+        // element the timeline cannot read.
         let mut read: Vec<u8> = Vec::new();
         let mut alternate: Vec<(u8, Option<u8>)> = Vec::new();
         let mut unknown: Vec<u8> = Vec::new();
+        let mut object_elements = 0usize;
         for e in &oamd.elements {
+            if matches!(e.element, Element::Object(_)) {
+                object_elements += 1;
+            }
             match e.element {
+                Element::Unknown(_) if e.id == ELEMENT_EXTENDED_OBJECT && object_elements >= 2 => {
+                    alternate.push((e.id, e.alternate_id));
+                }
                 Element::Unknown(_) => unknown.push(e.id),
                 _ if read.contains(&e.id) => alternate.push((e.id, e.alternate_id)),
                 _ => {
@@ -732,6 +766,40 @@ impl Timeline {
             self.losses.note(LossKind::ReservedDataDropped, 0, at);
         }
         self.last_reserved = reserved;
+        // Reserved codes the parser read on past (TS 103 420 V1.2.1 table 40,
+        // `object_div_mode` 3, and table 17, `object_size_idx` 3): it applies
+        // no value for them and marks them. What they would have said has no
+        // place in either output; reserved data, counted payload-wide as the
+        // rest of it is, once per change of the (object, block) pairs.
+        let divergence: Vec<(usize, usize)> = oamd
+            .extended_object_element()
+            .map(|x| {
+                x.reserved_divergence
+                    .iter()
+                    .map(|r| (r.object, r.block))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !divergence.is_empty() && divergence != self.last_reserved_divergence {
+            self.losses.note(LossKind::ReservedDataDropped, 0, at);
+        }
+        self.last_reserved_divergence = divergence;
+        let size: Vec<(usize, usize)> = objects
+            .objects
+            .iter()
+            .enumerate()
+            .flat_map(|(object, blocks)| {
+                blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.render.size_reserved)
+                    .map(move |(block, _)| (object, block))
+            })
+            .collect();
+        if !size.is_empty() && size != self.last_reserved_size {
+            self.losses.note(LossKind::ReservedDataDropped, 0, at);
+        }
+        self.last_reserved_size = size;
         let distribute = oamd.program.bed_chan_distribute;
         if distribute && self.bed_chan_distribute != Some(true) {
             self.losses.note(LossKind::BedDistributeDropped, 0, at);
@@ -1043,6 +1111,7 @@ mod tests {
             Element::ExtendedObject(ExtendedObjectElement {
                 divergence: Some(vec![vec![1.0]]),
                 ext_precision: None,
+                ..Default::default()
             }),
         ));
         let mut t = Timeline::new(true);
@@ -1121,6 +1190,7 @@ mod tests {
             Element::ExtendedObject(ExtendedObjectElement {
                 divergence: Some(vec![vec![0.5]]),
                 ext_precision: None,
+                ..Default::default()
             }),
         ));
         let mut t = Timeline::new(false);
