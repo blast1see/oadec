@@ -175,8 +175,13 @@ two targets added after that record (`pipeline_push`, a stream told to the
 stages of a pass however its reads were cut, and `spool_merge`, records given
 to a spool and read back) have run in the seeded run and for ninety seconds
 each under libFuzzer on Windows, without a finding
-(`docs/audit/evidence/round-5-2026-11/integration.json`); the workflow has
-not run them yet.
+(`docs/audit/evidence/round-5-2026-11/integration.json`); the workflow had
+not run them when that was written. It has since: all sixteen targets ran
+in it on the pull request of round 6 and passed. `oamd_parse` starts there
+and anywhere else from 111 payloads kept as files, the hand-worked and
+reserved-code payloads of the payload writer and 51 Dolby-written ones, and
+ran from them for ninety seconds on Windows without a finding
+(`docs/audit/evidence/round-6-2026-11/integration.json`).
 
 What a fuzzer finds becomes a unit test of the code it was found in and, where
 it is a rule, a mutation in `tools/mutants.py`. The fuzzers find; the suite
