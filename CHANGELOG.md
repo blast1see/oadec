@@ -6,6 +6,24 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **The release workflow checks a tag before it builds, and the archive
+  before it publishes.** A tag `v*` is refused unless it is a commit of
+  `main`, the version in `Cargo.toml` names it, a run of CI on `main` has
+  passed for that commit, and it has no release yet. Each archive is
+  unpacked again after it is packed: it must hold its four files as the tag
+  has them and hash to its `.sha256`, and the binary that came out of it
+  must write the recorded transcripts of the fixtures
+  (`OADEC_TRANSCRIPT_BIN`, `docs/testing-tools.md`). The two builds may only
+  read the repository; one job after them publishes the four files at once
+  and cannot replace a file of a release that exists. The manual run is
+  gone. 0.10.0 and the releases before it were built by the workflow as it
+  was, and checked by hand.
+- **The actions of the three workflows are named by commit**, with the
+  version each commit is beside it, where they were named by a major version
+  tag that can be moved.
+
 ## [0.10.0] - 2026-11-28
 
 ### Added
