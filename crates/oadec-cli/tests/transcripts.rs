@@ -164,10 +164,28 @@ fn masked(bytes: &[u8], out_dir: Option<&Path>) -> String {
     out
 }
 
+/// The binary the transcripts are taken from: the one cargo built for this
+/// test, or the one `OADEC_TRANSCRIPT_BIN` names. The release workflow names
+/// the binary it unpacked from the archive it is about to publish.
+fn oadec() -> PathBuf {
+    match std::env::var_os("OADEC_TRANSCRIPT_BIN") {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            assert!(
+                path.is_file(),
+                "OADEC_TRANSCRIPT_BIN names {}, which is not a file",
+                path.display()
+            );
+            path
+        }
+        None => PathBuf::from(env!("CARGO_BIN_EXE_oadec")),
+    }
+}
+
 /// Runs `oadec` from the crate's directory, so that the path a report names
 /// is the same on every machine, and appends what happened to `transcript`.
 fn section(transcript: &mut String, args: &[&str], out_dir: Option<&Path>) {
-    let output = Command::new(env!("CARGO_BIN_EXE_oadec"))
+    let output = Command::new(oadec())
         .args(args)
         .current_dir(manifest_dir())
         .output()

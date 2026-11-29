@@ -57,6 +57,16 @@ change, stated in the tool's own words. A stream added to `tests/fixtures`
 needs a line in the test's list, and a transcript no test writes any more is
 itself a failure.
 
+The transcripts are taken from the binary cargo built for the test.
+`OADEC_TRANSCRIPT_BIN=<path>` names another one, and the test fails if the
+path is not a file. The release workflow uses it: after it has packed an
+archive it unpacks it again and holds the binary that came out to the
+transcripts, on Windows and on Linux, before anything is published.
+
+```sh
+OADEC_TRANSCRIPT_BIN=/path/to/unpacked/oadec cargo test -p oadec-cli --test transcripts --locked
+```
+
 # The mutation run
 
 `tools/mutants.py` changes one line of the decoder at a time, runs the unit

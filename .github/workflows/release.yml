@@ -1,25 +1,95 @@
 name: Release
 
 # CI builds the binary on every push but keeps it as a short-lived workflow
-# artifact. A tag `v*` (or a manual run naming an existing tag) builds the
-# command-line tool on Windows and Linux, checks that it reports the tagged
-# version, and attaches the archives and their SHA-256 sums to a release.
+# artifact. A tag `v*` builds the command-line tool on Windows and Linux and
+# publishes the archives and their SHA-256 sums as a release.
+#
+# Three jobs, each needing the one before it:
+#
+# - `gate` refuses a tag that is not a commit of `main`, that the version in
+#   Cargo.toml does not name, that CI has not passed on `main`, or that has a
+#   release already. Nothing is built for such a tag.
+# - `build` builds and packs on each system, then unpacks its own archive and
+#   holds the binary in it to the recorded transcripts of the fixtures: what
+#   is tested is the file a person downloads, not the one cargo left behind.
+# - `publish` is the only job that may write. It checks the sums once more
+#   and creates the release with all four files at once. It cannot replace a
+#   file of a release that exists: `gh release create` fails there.
+#
+# There is no manual run. A run that failed before `publish` can be run again
+# from its page; a release that was published is not rebuilt.
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "An existing tag to build and publish"
-        required: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.ref_name }}
 
 jobs:
+  gate:
+    name: the tag is a commit of main that CI passed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: The tagged commit is on main
+        run: |
+          commit=$(git rev-parse HEAD)
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$commit" FETCH_HEAD; then
+            echo "::error::$TAG is at $commit, which is not a commit of main"
+            exit 1
+          fi
+          echo "$TAG is at $commit, a commit of main"
+
+      - name: Cargo.toml names the version of the tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          echo "tag $TAG, Cargo.toml $version"
+          test "v$version" = "$TAG"
+
+      - name: CI passed for the tagged commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --commit "$commit" \
+            --json event,headBranch,status,conclusion \
+            --jq '[.[] | select(.event == "push" and .headBranch == "main"
+                                and .status == "completed" and .conclusion == "success")] | length')
+          echo "runs of CI on main that passed for $commit: $passed"
+          if [ "$passed" -lt 1 ]; then
+            echo "::error::no run of CI on main has passed for $commit; wait for it and run this again"
+            exit 1
+          fi
+
+      - name: The tag has no release yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::$TAG has a release; a published release is not rebuilt"
+            exit 1
+          fi
+          echo "$TAG has no release"
+
   build:
     name: build (${{ matrix.suffix }})
+    needs: gate
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -31,47 +101,132 @@ jobs:
           - os: ubuntu-latest
             suffix: linux-x64
             exe: oadec
+    env:
+      NAME: oadec-${{ github.ref_name }}-${{ matrix.suffix }}
+      EXE: ${{ matrix.exe }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # rust-toolchain.toml names the toolchain
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - run: cargo build --release -p oadec-cli --locked
 
       - name: The binary answers for itself, with the tagged version
         shell: bash
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          reported=$(./target/release/${{ matrix.exe }} --version | awk '{print $2}')
-          echo "tag $tag, binary $reported"
-          test "v$reported" = "$tag"
+          reported=$("./target/release/$EXE" --version | awk '{print $2}')
+          echo "tag $TAG, binary $reported"
+          test "v$reported" = "$TAG"
 
       - name: Archive, and record what it hashes to
         id: archive
         shell: bash
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          name="oadec-$tag-${{ matrix.suffix }}"
-          mkdir "$name"
-          cp "target/release/${{ matrix.exe }}" README.md LICENSE CHANGELOG.md "$name/"
+          mkdir "$NAME"
+          cp "target/release/$EXE" README.md LICENSE CHANGELOG.md "$NAME/"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a "$name.zip" "$name" > /dev/null
-            asset="$name.zip"
+            7z a "$NAME.zip" "$NAME" > /dev/null
+            asset="$NAME.zip"
           else
-            tar czf "$name.tar.gz" "$name"
-            asset="$name.tar.gz"
+            tar czf "$NAME.tar.gz" "$NAME"
+            asset="$NAME.tar.gz"
           fi
           sha256sum "$asset" > "$asset.sha256"
+          rm -r "$NAME"
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
-      - name: Publish
-        uses: softprops/action-gh-release@v2
+      # From here on the archive is all there is: the directory it was packed
+      # from is gone, and what is checked is what comes out of it.
+      - name: The archive holds the four files, as the tag has them
+        shell: bash
+        env:
+          ASSET: ${{ steps.archive.outputs.asset }}
+        run: |
+          sha256sum -c "$ASSET.sha256"
+          mkdir unpacked
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z x "$ASSET" -ounpacked > /dev/null
+          else
+            tar xzf "$ASSET" -C unpacked
+          fi
+          found=$(cd unpacked && find . -type f | LC_ALL=C sort | tr '\n' ' ')
+          wanted=$(printf './%s/%s\n' "$NAME" CHANGELOG.md "$NAME" LICENSE "$NAME" README.md "$NAME" "$EXE" \
+            | LC_ALL=C sort | tr '\n' ' ')
+          echo "in the archive: $found"
+          test "$found" = "$wanted"
+          for f in README.md LICENSE CHANGELOG.md; do
+            cmp "$f" "unpacked/$NAME/$f"
+          done
+          cmp "target/release/$EXE" "unpacked/$NAME/$EXE"
+
+      - name: The binary of the archive writes the recorded transcripts
+        shell: bash
+        run: |
+          export OADEC_TRANSCRIPT_BIN="$GITHUB_WORKSPACE/unpacked/$NAME/$EXE"
+          "$OADEC_TRANSCRIPT_BIN" --version
+          cargo test -p oadec-cli --test transcripts --locked
+
+      - name: What the binary asks of the system it runs on
+        if: runner.os == 'Linux'
+        run: |
+          glibc=$(objdump -T "unpacked/$NAME/$EXE" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          {
+            echo "### $NAME"
+            echo
+            echo "Newest glibc symbol version the binary needs: \`$glibc\`"
+            echo
+            echo '```'
+            ldd "unpacked/$NAME/$EXE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          files: |
+          name: release-${{ matrix.suffix }}
+          path: |
             ${{ steps.archive.outputs.asset }}
             ${{ steps.archive.outputs.asset }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: The four files, and the sums hold
+        working-directory: dist
+        run: |
+          found=$(ls | LC_ALL=C sort | tr '\n' ' ')
+          wanted=$(printf '%s\n' "oadec-$TAG-linux-x64.tar.gz" "oadec-$TAG-linux-x64.tar.gz.sha256" \
+            "oadec-$TAG-windows-x64.zip" "oadec-$TAG-windows-x64.zip.sha256" | LC_ALL=C sort | tr '\n' ' ')
+          echo "to publish: $found"
+          test "$found" = "$wanted"
+          for sum in *.sha256; do
+            sha256sum -c "$sum"
+          done
+          {
+            echo "### SHA-256 of $TAG"
+            echo
+            echo '```'
+            sha256sum "oadec-$TAG-linux-x64.tar.gz" "oadec-$TAG-windows-x64.zip"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # `gh release create` fails where the tag has a release, so a file that
+      # was published is never replaced. The notes are written by hand after.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "" dist/*
