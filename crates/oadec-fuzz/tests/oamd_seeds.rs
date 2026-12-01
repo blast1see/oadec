@@ -95,3 +95,46 @@ fn the_corpus_holds_a_file_per_oamd_seed() {
         );
     }
 }
+
+/// The round 7 seeds, each with what `Oamd::parse` makes of it: every one
+/// parses (none is meant to be refused), and each carries what its name
+/// says, as `Oamd::unread_elements` and `Oamd::reserved_values` read it.
+#[test]
+fn r7_seeds_parse_as_named() {
+    use oadec_emdf::oamd::Oamd;
+    let r7: Vec<&(&str, &[u8])> = OAMD_WRITTEN
+        .iter()
+        .filter(|(name, _)| name.starts_with("r7-"))
+        .collect();
+    assert_eq!(r7.len(), 16, "the round 7 seeds");
+    for (name, bytes) in r7 {
+        let oamd = Oamd::parse(bytes).unwrap_or_else(|e| panic!("{name} does not parse: {e}"));
+        let u = oamd.unread_elements();
+        let r = oamd.reserved_values();
+        let carries = match *name {
+            "r7-alternate-id-1.bin" => u.alternate_ids.len() == 1,
+            "r7-div-code-0.bin" => r.divergence_codes == 1,
+            "r7-extended-after-second-object.bin" => {
+                u.repeated.len() == 1 && u.unread_extended.len() == 1
+            }
+            "r7-extended-before-object.bin" => u.unread_extended.len() == 1,
+            "r7-global-trim-mode-3.bin" => r.global_trim_modes == 1,
+            "r7-nonzero-element-padding.bin" => u.nonzero_padding.len() == 1,
+            "r7-nonzero-trailing-padding.bin" => u.nonzero_trailing_padding,
+            "r7-second-trim-element.bin" => u.repeated.len() == 1,
+            "r7-size-3-and-div-mode-3.bin" => r.sizes == 1 && r.divergences == 1,
+            "r7-trim-height-code-3.bin" | "r7-trim-surround-code-0.bin" => r.trim_codes == 1,
+            "r7-trim-reserved-bits.bin" => u.nonzero_trim_reserved == 1,
+            "r7-trim-surround-and-height-reserved.bin" => r.trim_codes == 2,
+            "r7-unknown-id-3-discard.bin" => {
+                u.unknown.len() == 1 && u.unknown[0].id == 3 && u.unknown[0].discard_unknown
+            }
+            "r7-unknown-ids-0-4-6-15.bin" => {
+                u.unknown.iter().map(|e| e.id).collect::<Vec<_>>() == [0, 4, 6, 15]
+            }
+            "r7-zone-7.bin" => r.zones == 1,
+            other => panic!("{other}: a round 7 seed with no expectation"),
+        };
+        assert!(carries, "{name}: {u:?} {r:?}");
+    }
+}

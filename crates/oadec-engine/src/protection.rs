@@ -14,9 +14,17 @@ use std::collections::BTreeMap;
 use oadec_emdf::container::Container;
 use serde::Serialize;
 
+/// What was done to check the protection words: nothing, in every stream,
+/// with containers or without. oadec has no key, and how a word is computed
+/// is not public (ETSI TS 102 366 clause H.2.2.4.3); a report says so rather
+/// than leave it to be guessed (round 7, decision K14).
+pub const VERIFICATION: &str = "not_attempted";
+
 /// The protection fields of a stream's containers, counted.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ProtectionStats {
+    /// Always [`VERIFICATION`]: the words are never checked.
+    pub verification: &'static str,
     /// Containers counted.
     pub containers: u64,
     /// `key_id` -> containers.
@@ -36,6 +44,22 @@ pub struct ProtectionStats {
     /// of its two lengths.
     #[serde(skip)]
     last: Option<(u32, u8, u8)>,
+}
+
+impl Default for ProtectionStats {
+    fn default() -> Self {
+        Self {
+            verification: VERIFICATION,
+            containers: 0,
+            key_ids: BTreeMap::new(),
+            versions: BTreeMap::new(),
+            primary_bytes: BTreeMap::new(),
+            secondary_bytes: BTreeMap::new(),
+            reserved_primary_code: 0,
+            changes: 0,
+            last: None,
+        }
+    }
 }
 
 impl ProtectionStats {

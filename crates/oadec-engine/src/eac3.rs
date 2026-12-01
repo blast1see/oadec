@@ -13,7 +13,7 @@ use oadec_eac3::{
     ChannelLoc, Coverage, Decoder, Eac3Error, FrameHeader, Options, ProgramConfig, ProgramDecoder,
     ProgramFrame, RuleId, Syntax, find_sync,
 };
-use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
+use oadec_emdf::container::{self, ContainerError, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, Slope, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use serde_json::{Value, json};
@@ -495,6 +495,42 @@ pub(crate) fn output_channels(
     )
 }
 
+/// The channels of a frame fitted to `opened`, the channels the output
+/// began with: each channel of `opened` is the frame's channel at its
+/// location, or `silence` where the frame has none, and a channel of the
+/// frame `opened` does not have is left out.
+///
+/// It is the rule [`oadec_eac3::LayoutPolicy::Fixed`] keeps the programme
+/// to, for the core alone (`--core-only`), whose channels the programme
+/// decoder hands over as the core codes them. A frame with the channels the
+/// output began with, which is every frame of most streams, comes back as it
+/// was given; the check is one comparison of locations a frame, outside the
+/// loop over its samples. `silence` holds at least the samples of a frame.
+///
+/// Round 7 fix: the order of the output was taken from the first frame and
+/// applied to whatever the core of a later frame carried, so a core of
+/// fewer channels panicked and one of others was written under the wrong
+/// names.
+pub(crate) fn fit_channels<'a>(
+    opened: &[ChannelLoc],
+    chans: &[ChannelLoc],
+    pcm: Vec<&'a [f32]>,
+    silence: &'a [f32],
+) -> Vec<&'a [f32]> {
+    if chans == opened {
+        return pcm;
+    }
+    opened
+        .iter()
+        .map(|loc| {
+            chans
+                .iter()
+                .position(|c| c == loc)
+                .map_or(silence, |i| pcm[i])
+        })
+        .collect()
+}
+
 /// Output channel indices (into the coded order) for the requested order.
 ///
 /// Interchange order is the order of the WAVE mask bits, which each channel
@@ -558,6 +594,16 @@ pub(crate) fn channel_mask(chans: &[ChannelLoc]) -> (u32, Option<String>) {
     }
 }
 
+/// A container cut in its protection that a stream showed before it showed
+/// that it carries EMDF: its frame, what was wrong, and whether it was all
+/// the frame's skip fields held.
+#[derive(Debug)]
+struct HeldCut {
+    frame: u64,
+    message: String,
+    alone: bool,
+}
+
 #[derive(Debug, Default)]
 struct EmdfStats {
     frames_with_skip: u64,
@@ -591,8 +637,16 @@ struct EmdfStats {
     oamd_stale_sizes: u64,
     /// Payloads of a syntax version other than 0, read with that syntax.
     oamd_other_versions: u64,
-    /// Payloads with a reserved code read on past (size or divergence mode 3).
+    /// Payloads with a reserved code read on past (size or divergence mode 3,
+    /// and since round 7 trim codes, global trim mode 3, divergence code 0,
+    /// zones 6 and 7).
     oamd_reserved_values: u64,
+    /// Payloads with an element of a reserved id (round 7).
+    oamd_unknown_elements: u64,
+    /// Payloads with an element no output reads (round 7).
+    oamd_unread_elements: u64,
+    /// Payloads with padding or trim reserved bits that are not zero (round 7).
+    oamd_padding: u64,
     /// Object gains other than unity, by decibel value, over updates that
     /// signalled one; the mutes counted apart, because table 28's default for
     /// an inactive object *is* a mute; and updates carrying a non-zero
@@ -661,6 +715,25 @@ struct EmdfStats {
     joc_seq_last: Option<u16>,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
+    /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
+    /// counted as filed: payloads whose duration takes more than two groups,
+    /// payloads that set the reserved bit after their sample offset,
+    /// containers whose fill is not zero, payloads of an id no table defines
+    /// and of one oadec does not read, and containers whose length ends
+    /// inside their protection block.
+    duration_groups_over: u64,
+    reserved_bits: u64,
+    fill_nonzero: u64,
+    payloads_unknown: u64,
+    payloads_unparsed: u64,
+    protection_truncated: u64,
+    /// Containers cut in their protection before the stream showed that it
+    /// carries EMDF, by a container that opens or a frame that declares the
+    /// JOC extension. Six bytes of a skip field that carries other data read
+    /// as such a container by chance (`58 38 00 02 00 10`): they are named
+    /// when the stream shows it carries EMDF, and are the false syncs they
+    /// were before round 7 if it never does (round 7 fix, P2).
+    held_cuts: Vec<HeldCut>,
     /// What the containers declare of their protection: a version, a key
     /// identifier and the lengths of two words. The words are not read.
     protection: crate::protection::ProtectionStats,
@@ -680,7 +753,9 @@ impl EmdfStats {
     /// AC-3 clips of the corpus fill them in some 1 100 frames without a single
     /// container, so in a stream that carries no EMDF at all the count is not a
     /// fault; a stream whose containers are all broken still declares the
-    /// extension, and its frames did lose their metadata.
+    /// extension, and its frames did lose their metadata. A container cut in
+    /// its protection does not show that a stream carries EMDF: it is named
+    /// only in a stream that has shown it by other means (`held_cuts`).
     fn missing_containers(&self) -> u64 {
         if self.containers > 0 || self.declares_joc {
             self.container_errors
@@ -691,14 +766,46 @@ impl EmdfStats {
 
     /// Files the frames that lost their container, at the end of the pass:
     /// a frame whose skip fields held no container is a fault where the
-    /// stream carries EMDF, and whether it does is known only then.
-    fn file_missing(&self, diag: &mut Diag) {
+    /// stream carries EMDF, and whether it does is known only then. The
+    /// containers cut in their protection still held then were read in a
+    /// stream that never showed it carries EMDF, and are false syncs.
+    fn file_missing(&mut self, diag: &mut Diag) {
+        self.false_syncs += self.held_cuts.len() as u64;
+        self.held_cuts.clear();
         if self.missing_containers() > 0 {
             for &frame in &self.missing_frames {
                 diag.add(RuleId::EmdfMissingContainer, frame_at(frame), 1, || {
                     "no EMDF container that opens in the skip fields".to_string()
                 });
             }
+        }
+    }
+
+    /// Names a container cut in its protection at its frame: an error, and
+    /// its payloads are not used (round 7, P2).
+    fn name_cut(&mut self, frame: u64, message: String, diag: &mut Diag) {
+        self.protection_truncated += 1;
+        if self.first_error.is_none() {
+            self.first_error = Some(format!("frame {frame}: {message}"));
+        }
+        diag.add(RuleId::EmdfProtectionTruncated, frame_at(frame), 1, || {
+            message
+        });
+    }
+
+    /// Names the cut containers held so far, now that the stream has shown
+    /// it carries EMDF; a frame whose skip fields held nothing else has its
+    /// container after all, and did not lose one.
+    fn name_held_cuts(&mut self, diag: &mut Diag) {
+        for held in std::mem::take(&mut self.held_cuts) {
+            if held.alone
+                && let Some(i) = self.missing_frames.iter().position(|&f| f == held.frame)
+            {
+                self.missing_frames.remove(i);
+                self.container_errors -= 1;
+                self.first_missing = self.missing_frames.first().copied();
+            }
+            self.name_cut(held.frame, held.message, diag);
         }
     }
 
@@ -721,6 +828,9 @@ impl EmdfStats {
     ) {
         let at = frame_at(frame_index);
         self.last_clipgain = None;
+        if declares_emdf {
+            self.name_held_cuts(diag);
+        }
         let total: usize = skip_fields.iter().map(Vec::len).sum();
         if total == 0 {
             // A substream that declares the JOC extension carries a container in
@@ -747,6 +857,7 @@ impl EmdfStats {
                 Ok((c, _)) => {
                     self.containers += 1;
                     found = true;
+                    self.name_held_cuts(diag);
                     // What the container declares of itself. None of it is a
                     // fault of the stream; each says something of where the
                     // stream comes from, and is counted until a count of
@@ -761,6 +872,42 @@ impl EmdfStats {
                         diag.add(RuleId::EmdfProtectionReserved, at, 1, || {
                             "primary protection length coded 00".to_string()
                         });
+                    }
+                    // What round 7 holds the syntax to: each says something
+                    // the clause does not allow or does not define, and the
+                    // container is read on as before.
+                    if c.fill_nonzero {
+                        self.fill_nonzero += 1;
+                        diag.add(RuleId::EmdfContainerPadding, at, 1, || {
+                            "a bit of the fill after the container is not zero".to_string()
+                        });
+                    }
+                    for p in &c.payloads {
+                        if p.config.sample_offset_reserved_set {
+                            self.reserved_bits += 1;
+                            diag.add(RuleId::EmdfReservedBit, at, 1, || {
+                                format!("payload {}: the reserved bit after smploffst is set", p.id)
+                            });
+                        }
+                        if let Some(groups) = p.config.duration_groups
+                            && groups > container::DURATION_MAX_GROUPS
+                        {
+                            self.duration_groups_over += 1;
+                            diag.add(RuleId::EmdfDurationGroups, at, 1, || {
+                                format!("payload {}: duration in {groups} groups", p.id)
+                            });
+                        }
+                        if !container::payload_id_is_defined(p.id) {
+                            self.payloads_unknown += 1;
+                            diag.add(RuleId::EmdfPayloadUnknown, at, 1, || {
+                                format!("payload id {}", p.id)
+                            });
+                        } else if container::payload_id_is_unread(p.id) {
+                            self.payloads_unparsed += 1;
+                            diag.add(RuleId::EmdfPayloadUnparsed, at, 1, || {
+                                format!("payload id {}", p.id)
+                            });
+                        }
                     }
                     if changed {
                         diag.add(RuleId::EmdfProtectionChanged, at, 1, || {
@@ -979,6 +1126,19 @@ impl EmdfStats {
                                             crate::scan::reserved_text(reserved)
                                         });
                                     }
+                                    let texts = crate::scan::unread_texts(&oamd);
+                                    if let Some(text) = texts.unknown {
+                                        self.oamd_unknown_elements += 1;
+                                        diag.add(RuleId::OamdUnknownElement, at, 1, || text);
+                                    }
+                                    if let Some(text) = texts.unread {
+                                        self.oamd_unread_elements += 1;
+                                        diag.add(RuleId::OamdUnreadElement, at, 1, || text);
+                                    }
+                                    if let Some(text) = texts.padding {
+                                        self.oamd_padding += 1;
+                                        diag.add(RuleId::OamdPadding, at, 1, || text);
+                                    }
                                     let program = &oamd.program;
                                     self.oamd_total.get_or_insert(
                                         program.bed_objects()
@@ -1006,6 +1166,23 @@ impl EmdfStats {
                         }
                     }
                 }
+                // Every payload is whole and the length ends inside the
+                // protection: the frame has its container, which is not one
+                // that opens, and its payloads are not used (round 7, P2).
+                // In a stream that has not shown it carries EMDF it may be
+                // six bytes of other data, and is held until it does.
+                Err(cut @ ContainerError::ProtectionTruncated(_)) => {
+                    if self.containers > 0 || declares_emdf {
+                        found = true;
+                        self.name_cut(frame_index, cut.to_string(), diag);
+                    } else {
+                        self.held_cuts.push(HeldCut {
+                            frame: frame_index,
+                            message: cut.to_string(),
+                            alone: false,
+                        });
+                    }
+                }
                 Err(_) => {
                     self.false_syncs += 1;
                 }
@@ -1017,6 +1194,9 @@ impl EmdfStats {
             // a fault only if the stream turns out to carry EMDF, which is known
             // at the end of the pass (`missing_containers`)
             self.first_missing.get_or_insert(frame_index);
+            for held in self.held_cuts.iter_mut().filter(|h| h.frame == frame_index) {
+                held.alone = true;
+            }
         }
     }
 }
@@ -1612,7 +1792,7 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 33] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 42] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
     [
@@ -1650,6 +1830,9 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 33] {
         (RuleId::OamdStaleSize, e.oamd_stale_sizes),
         (RuleId::OamdVersion, e.oamd_other_versions),
         (RuleId::OamdReservedValue, e.oamd_reserved_values),
+        (RuleId::OamdUnknownElement, e.oamd_unknown_elements),
+        (RuleId::OamdUnreadElement, e.oamd_unread_elements),
+        (RuleId::OamdPadding, e.oamd_padding),
         (RuleId::JocParse, e.joc_errors),
         (RuleId::JocReservedExtConfig, e.joc_reserved_ext),
         (RuleId::JocSizeMismatch, e.joc_size_mismatch),
@@ -1659,6 +1842,12 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 33] {
             e.protection.reserved_primary_code,
         ),
         (RuleId::EmdfProtectionChanged, e.protection.changes),
+        (RuleId::EmdfDurationGroups, e.duration_groups_over),
+        (RuleId::EmdfReservedBit, e.reserved_bits),
+        (RuleId::EmdfContainerPadding, e.fill_nonzero),
+        (RuleId::EmdfPayloadUnknown, e.payloads_unknown),
+        (RuleId::EmdfPayloadUnparsed, e.payloads_unparsed),
+        (RuleId::EmdfProtectionTruncated, e.protection_truncated),
         (RuleId::JocSequenceRestart, e.joc_seq_restarts),
         (RuleId::JocSequenceGap, e.joc_seq_gaps),
     ]
@@ -1904,6 +2093,7 @@ fn is_clean(p: &Pass, sync_errors: u64, skipped: u64) -> bool {
         && p.emdf.joc_reserved_ext == 0
         && p.emdf.joc_size_mismatch == 0
         && p.emdf.missing_containers() == 0
+        && p.emdf.protection_truncated == 0
         && p.emdf.payload_config_violations == 0
         && p.complexity_mismatches == 0
         // A dependent substream that was seen and whose channels did not reach
@@ -1989,6 +2179,10 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
     f.note(
         p.emdf.missing_containers(),
         "frames whose skip fields held no EMDF container that opens",
+    );
+    f.note(
+        p.emdf.protection_truncated,
+        "EMDF containers whose length ends inside their protection block",
     );
     f.note(
         p.program.dependent_dropped,
@@ -3247,6 +3441,10 @@ pub fn decode_into(
     let started = Instant::now();
     let mut header_written = false;
     let mut order: Vec<usize> = Vec::new();
+    // the channels the output began with, and the silence of a channel a
+    // later core does not carry (`fit_channels`)
+    let mut opened: Vec<ChannelLoc> = Vec::new();
+    let mut silence: Vec<f32> = Vec::new();
     // the bytes of a frame, in a buffer every frame of the delivery uses
     let mut bytes: Vec<u8> = Vec::new();
     let (p, sync_errors, skipped) = pass(
@@ -3279,8 +3477,13 @@ pub fn decode_into(
                     mask,
                     sample: crate::decode::WavSample::Float32,
                 })?;
+                opened.clone_from(&chans);
                 header_written = true;
             }
+            if chans != opened && silence.len() < frame.samples() {
+                silence.resize(frame.samples(), 0.0);
+            }
+            let pcm = fit_channels(&opened, &chans, pcm, &silence);
             interleave(&mut bytes, &pcm, &order, frame.samples());
             sink.write(&bytes)?;
             Ok(())
@@ -3468,6 +3671,8 @@ pub fn compare(
         reader.seek(SeekFrom::Start(opts.skip))?;
     }
     let mut order: Vec<usize> = Vec::new();
+    let mut opened: Vec<ChannelLoc> = Vec::new();
+    let mut silence: Vec<f32> = Vec::new();
     let mut stats: Vec<ChannelStats> = Vec::new();
     let mut names: Vec<&str> = Vec::new();
     let mut ref_exhausted = false;
@@ -3493,8 +3698,13 @@ pub fn compare(
                 names = chans.iter().map(|c| c.name()).collect();
                 order = output_order(&chans, opts.order);
                 stats = vec![ChannelStats::default(); order.len()];
+                opened.clone_from(&chans);
             }
             let n = frame.samples();
+            if chans != opened && silence.len() < n {
+                silence.resize(n, 0.0);
+            }
+            let pcm = fit_channels(&opened, &chans, pcm, &silence);
             ours_samples += n as u64;
             if ref_exhausted {
                 return Ok(());
@@ -4523,7 +4733,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 31] = [
+        let table: [(RuleId, Raise); 40] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -4574,6 +4784,13 @@ mod tests {
             (RuleId::OamdReservedValue, |p| {
                 p.emdf.oamd_reserved_values += 1
             }),
+            (RuleId::OamdUnknownElement, |p| {
+                p.emdf.oamd_unknown_elements += 1
+            }),
+            (RuleId::OamdUnreadElement, |p| {
+                p.emdf.oamd_unread_elements += 1
+            }),
+            (RuleId::OamdPadding, |p| p.emdf.oamd_padding += 1),
             (RuleId::JocParse, |p| p.emdf.joc_errors += 1),
             (RuleId::JocReservedExtConfig, |p| {
                 p.emdf.joc_reserved_ext += 1
@@ -4587,6 +4804,18 @@ mod tests {
             }),
             (RuleId::EmdfProtectionChanged, |p| {
                 p.emdf.protection.changes += 1
+            }),
+            (RuleId::EmdfDurationGroups, |p| {
+                p.emdf.duration_groups_over += 1
+            }),
+            (RuleId::EmdfReservedBit, |p| p.emdf.reserved_bits += 1),
+            (RuleId::EmdfContainerPadding, |p| p.emdf.fill_nonzero += 1),
+            (RuleId::EmdfPayloadUnknown, |p| p.emdf.payloads_unknown += 1),
+            (RuleId::EmdfPayloadUnparsed, |p| {
+                p.emdf.payloads_unparsed += 1
+            }),
+            (RuleId::EmdfProtectionTruncated, |p| {
+                p.emdf.protection_truncated += 1
             }),
             (RuleId::JocSequenceRestart, |p| p.emdf.joc_seq_restarts += 1),
             (RuleId::JocSequenceGap, |p| p.emdf.joc_seq_gaps += 1),
@@ -5339,5 +5568,920 @@ mod tests {
                 assert!(text.contains("Result:            PROBLEMS"), "{id}");
             }
         }
+    }
+}
+
+/// Round 7: what the pass over the skip fields files of a container whose
+/// syntax the clause holds tighter than the parser reads it. A finding is
+/// looked for by the name of its rule, as the tests were written at stop 1,
+/// before the rules were in the catalog.
+///
+/// Every container is a bit string written out by hand from ETSI TS 102 366
+/// V1.4.1, clause H.2.1, field by field; no writer of this repository builds
+/// them. Payload ids 1 to 9 and 12 are used where a payload is needed: the
+/// pass parses no payload but 11 and 14, so none of them can fail as a
+/// payload.
+#[cfg(test)]
+mod r7_emdf {
+    use super::*;
+
+    /// A finding by the name of its rule: the count, and where it was first
+    /// and last filed.
+    type Found = (&'static str, u64, Location, Location);
+
+    /// The bytes of a bit string written out by hand, most significant bit
+    /// first; anything but `0` and `1` is a separator, and the last byte is
+    /// filled with zeroes.
+    fn bits(s: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, c) in s.chars().filter(|c| matches!(c, '0' | '1')).enumerate() {
+            if i % 8 == 0 {
+                out.push(0);
+            }
+            if c == '1' {
+                *out.last_mut().unwrap() |= 0x80 >> (i % 8);
+            }
+        }
+        out
+    }
+
+    /// A skip field that holds the container `body` behind the sync word
+    /// 0x5838 and its 16-bit length (clause H.2.1.1), the length being every
+    /// byte of the body.
+    fn skip_field(body: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x58, 0x38];
+        out.extend((body.len() as u16).to_be_bytes());
+        out.extend(body);
+        out
+    }
+
+    /// Scans each body, one frame each from frame 0, and returns the pass
+    /// and every finding by its name.
+    fn scan(bodies: &[Vec<u8>]) -> (EmdfStats, Vec<Found>) {
+        let mut stats = EmdfStats::default();
+        let mut diag = Diag::default();
+        for (frame, body) in bodies.iter().enumerate() {
+            stats.scan(frame as u64, &[skip_field(body)], false, &mut diag);
+        }
+        stats.file_missing(&mut diag);
+        let found = diag
+            .iter()
+            .map(|(rule, t)| (rule.info().id, t.count, t.first.at, t.last))
+            .collect();
+        (stats, found)
+    }
+
+    /// The count and the first and last frame of the finding named `id`.
+    fn filed(found: &[Found], id: &str) -> Option<(u64, Location, Location)> {
+        found
+            .iter()
+            .find(|(name, ..)| *name == id)
+            .map(|&(_, count, first, last)| (count, first, last))
+    }
+
+    /// Every container opened, and none of the findings is an error.
+    fn every_container_opened(stats: &EmdfStats, frames: u64, found: &[Found]) {
+        assert_eq!(stats.containers, frames, "{found:?}");
+        assert_eq!(
+            (stats.container_errors, stats.false_syncs),
+            (0, 0),
+            "{found:?}"
+        );
+        for (id, ..) in found {
+            let rule = RuleId::from_id(id).expect("a rule of the catalog");
+            assert!(
+                rule.info().severity < Severity::Error,
+                "{id} is an error: {found:?}"
+            );
+        }
+    }
+
+    /// `duration` is `variable_bits(11)` limited to two groups: the
+    /// `read_more` bit of the second group shall be 0 (clause H.2.2.3.4).
+    /// Frame 0 carries two groups, frame 1 three. The field is read on, so
+    /// the container opens and its duration is the value of the three
+    /// groups, (((0 + 1) << 11) + 0 + 1) << 11 = 4 196 352; frame 1 is filed
+    /// under `emdf.duration_groups`, a warning (plan K6).
+    ///
+    /// ```text
+    /// 00 000 00001             version 0, key_id 0, payload id 1
+    /// 0                        smploffste
+    /// 1                        duratione
+    /// 00000000000 1            duration group 1, read_more 1
+    /// 00000000000 0|1          group 2: read_more 0 (frame 0) or 1 (frame 1)
+    /// 00000000000 0            group 3 (frame 1 only)
+    /// 0 0 1                    groupide, codecdatae, discard_unknown_payload
+    /// 00000000 0               payload size 0
+    /// 00000                    the end of the payloads
+    /// 01 00 01011010           an 8-bit primary word, no secondary
+    /// ```
+    #[test]
+    fn a_duration_of_three_groups_is_named() {
+        let two = bits(
+            "00 000 00001 0 1 00000000000 1 00000000000 0 0 0 1 00000000 0 00000 01 00 01011010",
+        );
+        let three = bits(
+            "00 000 00001 0 1 00000000000 1 00000000000 1 00000000000 0 \
+             0 0 1 00000000 0 00000 01 00 01011010",
+        );
+        let durations: Vec<_> = [&two, &three]
+            .iter()
+            .map(|b| {
+                container::parse_evolution(b).unwrap().payloads[0]
+                    .config
+                    .duration
+            })
+            .collect();
+        assert_eq!(durations, [Some(2048), Some(4_196_352)]);
+        let (stats, found) = scan(&[two, three]);
+        every_container_opened(&stats, 2, &found);
+        assert_eq!(
+            filed(&found, "emdf.duration_groups"),
+            Some((1, frame_at(1), frame_at(1))),
+            "{found:?}"
+        );
+        let rule = RuleId::from_id("emdf.duration_groups").expect("in the catalog");
+        assert_eq!(rule.info().severity, Severity::Warning);
+    }
+
+    /// `smploffst` is eleven bits and a reserved bit (clause H.2.1.3). The
+    /// parser reads the bit and keeps it in `sample_offset_reserved_set`,
+    /// and nothing says it was set. Frame 0 leaves it 0, frame 1 sets it:
+    /// frame 1 is filed under `emdf.reserved_bit`, information.
+    ///
+    /// ```text
+    /// 00 000 00001             version 0, key_id 0, payload id 1
+    /// 1 00000000101 0|1        smploffste, smploffst 5, the reserved bit
+    /// 0 0 0 1                  duratione, groupide, codecdatae, discard_unknown_payload
+    /// 00000000 0               payload size 0
+    /// 00000 01 00 01011010     the end, an 8-bit primary word
+    /// ```
+    #[test]
+    fn the_reserved_bit_after_smploffst_is_reported() {
+        let body = |reserved: &str| {
+            bits(&format!(
+                "00 000 00001 1 00000000101 {reserved} 0 0 0 1 00000000 0 00000 01 00 01011010"
+            ))
+        };
+        let (clear, set) = (body("0"), body("1"));
+        let kept: Vec<_> = [&clear, &set]
+            .iter()
+            .map(|b| {
+                let (c, _) = container::parse_emdf_with_sync(&skip_field(b)).unwrap();
+                let config = &c.payloads[0].config;
+                (config.sample_offset, config.sample_offset_reserved_set)
+            })
+            .collect();
+        assert_eq!(kept, [(Some(5), false), (Some(5), true)]);
+        let (stats, found) = scan(&[clear, set]);
+        every_container_opened(&stats, 2, &found);
+        assert_eq!(
+            filed(&found, "emdf.reserved_bit"),
+            Some((1, frame_at(1), frame_at(1))),
+            "{found:?}"
+        );
+        let rule = RuleId::from_id("emdf.reserved_bit").expect("in the catalog");
+        assert_eq!(rule.info().severity, Severity::Info);
+    }
+
+    /// A container that does not end on a byte is filled to the byte its
+    /// length names, and the bits of the fill shall be zero (clause
+    /// H.2.2.1.2). The container below takes 22 bits, so two bits of fill
+    /// close its third byte: 00 in frame 0, 11 in frame 1, which is filed
+    /// under `emdf.container_padding`, information. Both open.
+    ///
+    /// ```text
+    /// 00 000 00000             version 0, key_id 0, no payload
+    /// 01 00 01011010           an 8-bit primary word, no secondary
+    /// 00|11                    the fill to the byte (24 bits)
+    /// ```
+    #[test]
+    fn nonzero_fill_after_a_container_is_reported() {
+        let zero = bits("00 000 00000 01 00 01011010 00");
+        let ones = bits("00 000 00000 01 00 01011010 11");
+        assert_eq!((zero.len(), ones.len()), (3, 3));
+        assert_ne!(zero, ones);
+        let (stats, found) = scan(&[zero, ones]);
+        every_container_opened(&stats, 2, &found);
+        assert_eq!(
+            filed(&found, "emdf.container_padding"),
+            Some((1, frame_at(1), frame_at(1))),
+            "{found:?}"
+        );
+        let rule = RuleId::from_id("emdf.container_padding").expect("in the catalog");
+        assert_eq!(rule.info().severity, Severity::Info);
+    }
+
+    /// One payload of no bytes, its configuration five bits, with the
+    /// payload id written as the five bits of `id` (and `escape`, the
+    /// `variable_bits(5)` after 0x1F, if any).
+    ///
+    /// ```text
+    /// <id> <escape>            emdf_payload_id
+    /// 0000 1                   no sample offset, duration, group id or codec data; discarded
+    /// 00000000 0               payload size 0
+    /// ```
+    fn empty_payload(id: &str, escape: &str) -> String {
+        format!("{id} {escape} 0000 1 00000000 0 ")
+    }
+
+    /// The payload ids clause H.2.2.2.4 defines are 1 to 7 (Table H.2.3),
+    /// and ETSI TS 103 420 adds 11 and 14 (Table 55). Frame 0 carries
+    /// payloads 8, 9, 12 and, by the escape, 31 = 0x1F + 0: four ids no table
+    /// defines, each filed under `emdf.payload_unknown`, information, once a
+    /// payload. Frame 1 carries 1 and 2, which are defined and read: nothing
+    /// is filed for them. Every payload is still counted by its id.
+    #[test]
+    fn an_undefined_payload_id_is_counted_as_unknown() {
+        let undefined = bits(&format!(
+            "00 000 {}{}{}{}00000 01 00 01011010",
+            empty_payload("01000", ""),
+            empty_payload("01001", ""),
+            empty_payload("01100", ""),
+            empty_payload("11111", "00000 0"),
+        ));
+        let read = bits(&format!(
+            "00 000 {}{}00000 01 00 01011010",
+            empty_payload("00001", ""),
+            empty_payload("00010", ""),
+        ));
+        let ids: Vec<u32> = container::parse_evolution(&undefined)
+            .unwrap()
+            .payloads
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, [8, 9, 12, 31]);
+        let (stats, found) = scan(&[undefined, read]);
+        every_container_opened(&stats, 2, &found);
+        assert_eq!(
+            stats.payload_ids,
+            BTreeMap::from([(1, 1), (2, 1), (8, 1), (9, 1), (12, 1), (31, 1)])
+        );
+        assert_eq!(
+            filed(&found, "emdf.payload_unknown"),
+            Some((4, frame_at(0), frame_at(0))),
+            "{found:?}"
+        );
+        assert_eq!(filed(&found, "emdf.payload_unparsed"), None, "{found:?}");
+        let rule = RuleId::from_id("emdf.payload_unknown").expect("in the catalog");
+        assert_eq!(rule.info().severity, Severity::Info);
+    }
+
+    /// Payload ids 3 to 7 are defined (Table H.2.3: E-AC-3 substream
+    /// structure, DRC for portable devices, programme language, external
+    /// data, headphone rendering) and oadec reads none of them. Frame 0
+    /// carries the five: each is filed under `emdf.payload_unparsed`,
+    /// information, and none under `emdf.payload_unknown`. Frame 1 carries
+    /// 1 and 2, which oadec reads: nothing is filed for them.
+    #[test]
+    fn a_defined_payload_oadec_does_not_read_is_named() {
+        let unread = bits(&format!(
+            "00 000 {}{}{}{}{}00000 01 00 01011010",
+            empty_payload("00011", ""),
+            empty_payload("00100", ""),
+            empty_payload("00101", ""),
+            empty_payload("00110", ""),
+            empty_payload("00111", ""),
+        ));
+        let read = bits(&format!(
+            "00 000 {}{}00000 01 00 01011010",
+            empty_payload("00001", ""),
+            empty_payload("00010", ""),
+        ));
+        let (stats, found) = scan(&[unread, read]);
+        every_container_opened(&stats, 2, &found);
+        assert_eq!(
+            stats.payload_ids.keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(
+            filed(&found, "emdf.payload_unparsed"),
+            Some((5, frame_at(0), frame_at(0))),
+            "{found:?}"
+        );
+        assert_eq!(filed(&found, "emdf.payload_unknown"), None, "{found:?}");
+        let rule = RuleId::from_id("emdf.payload_unparsed").expect("in the catalog");
+        assert_eq!(rule.info().severity, Severity::Info);
+    }
+
+    /// Six bytes a skip field that carries no EMDF may hold by chance: the
+    /// sync word 0x5838, a length of 2, and `00 10`, which reads as version
+    /// 0, key_id 0, no payload, a primary word of 8 bits and no secondary
+    /// (clause H.2.1.1, H.2.2.4.1 Table H.2.5), with two bits of the
+    /// container left for the word.
+    ///
+    /// ```text
+    /// 00 000 00000             version 0, key_id 0, no payload
+    /// 01 00 00                 an 8-bit primary word, no secondary, 2 bits left
+    /// ```
+    const CUT_BY_CHANCE: [u8; 6] = [0x58, 0x38, 0x00, 0x02, 0x00, 0x10];
+
+    /// The rules that fired, with how often.
+    fn fired(diag: &Diag) -> Vec<(RuleId, u64)> {
+        diag.iter().map(|(rule, t)| (rule, t.count)).collect()
+    }
+
+    /// A container that opens: no payload and an 8-bit primary word.
+    fn opens() -> Vec<u8> {
+        skip_field(&bits("00 000 00000 01 00 01011010 00"))
+    }
+
+    /// The six bytes cut in their protection, behind and before bytes that
+    /// hold no sync word.
+    fn cut_field() -> Vec<u8> {
+        let mut field = vec![0x11; 5];
+        field.extend(CUT_BY_CHANCE);
+        field.extend([0x22; 3]);
+        field
+    }
+
+    /// The pass over `fields`, a frame each from frame 0, of a substream
+    /// that declares the JOC extension from frame `declares` on, filed to
+    /// the end; and the pass with the findings in it.
+    fn pass_over(fields: &[Vec<u8>], declares: Option<u64>) -> Pass {
+        let mut stats = EmdfStats::default();
+        let mut diag = Diag::default();
+        for (frame, field) in fields.iter().enumerate() {
+            let frame = frame as u64;
+            let declared = declares.is_some_and(|d| frame >= d);
+            let skip: Vec<Vec<u8>> = if field.is_empty() {
+                Vec::new()
+            } else {
+                vec![field.clone()]
+            };
+            stats.scan(frame, &skip, declared, &mut diag);
+            stats.declares_joc |= declared;
+        }
+        stats.file_missing(&mut diag);
+        Pass {
+            emdf: stats,
+            diag,
+            ..Pass::default()
+        }
+    }
+
+    /// In a stream that carries no EMDF -- not one container opens and no
+    /// frame declares the JOC extension, as in the skip fields of the two
+    /// AC-3 clips `skip_fields_that_carry_no_emdf_are_not_a_fault` is about
+    /// -- the six bytes are what they were before round 7: a false sync, in
+    /// a frame without a container that is no fault. Nothing is filed and
+    /// the stream is clean, for `verify` and for a delivery (round 7 fix,
+    /// P2).
+    #[test]
+    fn a_cut_candidate_of_a_stream_without_emdf_is_a_false_sync() {
+        assert!(matches!(
+            container::parse_emdf_with_sync(&CUT_BY_CHANCE),
+            Err(ContainerError::ProtectionTruncated(_))
+        ));
+        let pass = pass_over(&[cut_field(), cut_field(), cut_field()], None);
+        let e = &pass.emdf;
+        assert_eq!(
+            (e.containers, e.protection_truncated, e.false_syncs),
+            (0, 0, 3)
+        );
+        assert_eq!((e.container_errors, e.missing_containers()), (3, 0));
+        assert_eq!(e.missing_frames, [0, 1, 2]);
+        assert_eq!(e.first_error, None);
+        assert!(pass.diag.is_empty(), "{:?}", fired(&pass.diag));
+        assert!(is_clean(&pass, 0, 0), "verify called it non-conformant");
+        assert!(findings(&pass, 0, 0).is_clean(), "a delivery failed on it");
+        assert_eq!(disagreement(&pass, 0, 0), None);
+    }
+
+    /// Whether a stream carries EMDF is known once a container opens or a
+    /// frame declares the JOC extension, which may come after the six bytes.
+    /// Those that came before are named then, at their own frames, as those
+    /// after are at once: `emdf.protection_truncated`, an error, and the
+    /// frames that held them have their container (round 7 fix, P2).
+    #[test]
+    fn a_cut_candidate_before_the_stream_shows_emdf_is_named_when_it_does() {
+        // a container opens in frame 1, between two cut ones
+        let pass = pass_over(&[cut_field(), opens(), cut_field()], None);
+        let e = &pass.emdf;
+        assert_eq!(
+            (e.containers, e.protection_truncated, e.false_syncs),
+            (1, 2, 0)
+        );
+        assert_eq!((e.container_errors, e.missing_containers()), (0, 0));
+        assert!(e.missing_frames.is_empty() && e.first_missing.is_none());
+        assert_eq!(fired(&pass.diag), [(RuleId::EmdfProtectionTruncated, 2)]);
+        let cut = pass.diag.get(RuleId::EmdfProtectionTruncated).unwrap();
+        assert_eq!((cut.first.at, cut.last), (frame_at(0), frame_at(2)));
+        assert!(
+            e.first_error
+                .as_deref()
+                .is_some_and(|m| m.starts_with("frame 0: ")),
+            "{:?}",
+            e.first_error
+        );
+        assert!(!is_clean(&pass, 0, 0));
+        assert_eq!(disagreement(&pass, 0, 0), None);
+
+        // a cut one in frame 0, the extension declared from frame 2 on with
+        // no skip field in frame 1 or 2: not one container opens, and the
+        // stream carries EMDF all the same
+        let pass = pass_over(&[cut_field(), Vec::new(), Vec::new()], Some(2));
+        let e = &pass.emdf;
+        assert_eq!(
+            (e.containers, e.protection_truncated, e.false_syncs),
+            (0, 1, 0)
+        );
+        // frame 2 lost its container; frame 1 declared nothing and lost none
+        assert_eq!(e.missing_frames, [2]);
+        assert_eq!(e.missing_containers(), 1);
+        assert_eq!(
+            fired(&pass.diag),
+            [
+                (RuleId::EmdfMissingContainer, 1),
+                (RuleId::EmdfProtectionTruncated, 1)
+            ]
+        );
+        assert_eq!(
+            pass.diag
+                .get(RuleId::EmdfProtectionTruncated)
+                .unwrap()
+                .first
+                .at,
+            frame_at(0)
+        );
+        assert_eq!(disagreement(&pass, 0, 0), None);
+
+        // where the stream has shown it carries EMDF, the six bytes are
+        // named at once, as before this fix
+        let pass = pass_over(&[opens(), cut_field()], None);
+        assert_eq!(
+            (pass.emdf.protection_truncated, pass.emdf.false_syncs),
+            (1, 0)
+        );
+        assert_eq!(fired(&pass.diag), [(RuleId::EmdfProtectionTruncated, 1)]);
+        assert_eq!(
+            pass.diag
+                .get(RuleId::EmdfProtectionTruncated)
+                .unwrap()
+                .first
+                .at,
+            frame_at(1)
+        );
+    }
+}
+
+/// Round 7, P3: the rules of what an Object Audio Metadata payload carries
+/// that nothing reads, and of the reserved values round 7 adds, on the AC-3
+/// family: what the pass over the skip fields files for payloads written bit
+/// by bit (`crate::oamd::vectors`), each in a container of its own frame. A
+/// finding is looked for by the name of its rule, as the tests were written
+/// before the rules were in the catalog; only the `oamd.` rules are asked.
+///
+/// The container is written out from ETSI TS 102 366 V1.4.1 clause H.2.2:
+/// version 0, key id 0, payload id 11 configured as Dolby's encoder
+/// configures it (no sample offset, no duration, group 0, frame aligned,
+/// priority 0), the end of the payloads, a primary protection of one byte
+/// (code 1) and no secondary one.
+#[cfg(test)]
+mod r7_oamd {
+    use super::*;
+    use crate::oamd::vectors as V;
+
+    fn id(suffix: &str) -> &'static str {
+        match suffix {
+            "unknown_element" => "oamd.unknown_element",
+            "unread_element" => "oamd.unread_element",
+            "padding" => "oamd.padding",
+            "reserved_value" => "oamd.reserved_value",
+            _ => unreachable!("{suffix}"),
+        }
+    }
+
+    /// A skip field holding one container with the payload `data` as id 11.
+    fn skip_field(data: &[u8]) -> Vec<u8> {
+        let mut bits: Vec<bool> = Vec::new();
+        let mut put = |n: u32, v: u64| {
+            for i in (0..n).rev() {
+                bits.push((v >> i) & 1 == 1);
+            }
+        };
+        put(2, 0); // emdf_version
+        put(3, 0); // key_id
+        put(5, 11); // emdf_payload_id: OAMD
+        put(1, 0); // smploffste
+        put(1, 0); // duratione
+        put(1, 1); // groupide
+        put(3, 0); // groupid: variable_bits(2), one group of 0
+        put(1, 0); // codecdatae
+        put(1, 0); // discard_unknown_payload
+        put(1, 1); // payload_frame_aligned
+        put(1, 0); // create_duplicate
+        put(1, 0); // remove_duplicate
+        put(5, 0); // priority
+        put(2, 0); // proc_allowed
+        assert!(data.len() < 256);
+        put(8, data.len() as u64); // emdf_payload_size: variable_bits(8)
+        put(1, 0); // its read_more
+        for &b in data {
+            put(8, u64::from(b));
+        }
+        put(5, 0); // the end of the payloads
+        put(2, 1); // protection_length_primary: one byte
+        put(2, 0); // protection_length_secondary: none
+        put(8, 0); // protection_bits_primary
+        while !bits.len().is_multiple_of(8) {
+            bits.push(false);
+        }
+        let body: Vec<u8> = bits
+            .chunks(8)
+            .map(|c| c.iter().fold(0u8, |a, &b| (a << 1) | u8::from(b)))
+            .collect();
+        let mut out = vec![0x58, 0x38];
+        out.extend((body.len() as u16).to_be_bytes());
+        out.extend(body);
+        out
+    }
+
+    /// The `oamd.` findings of the payloads, one frame each:
+    /// (rule, count, first message).
+    fn filed(payloads: &[Vec<u8>]) -> Vec<(&'static str, u64, String)> {
+        let mut stats = EmdfStats::default();
+        let mut diag = Diag::default();
+        for (frame, bytes) in payloads.iter().enumerate() {
+            stats.scan(frame as u64, &[skip_field(bytes)], true, &mut diag);
+        }
+        assert_eq!(stats.oamd_ok, payloads.len() as u64, "every payload parses");
+        diag.iter()
+            .filter(|(rule, _)| rule.info().id.starts_with("oamd."))
+            .map(|(rule, t)| (rule.info().id, t.count, t.first.message.clone()))
+            .collect()
+    }
+
+    fn counts(found: &[(&'static str, u64, String)]) -> Vec<(&'static str, u64)> {
+        found.iter().map(|(r, n, _)| (*r, *n)).collect()
+    }
+
+    fn message(found: &[(&'static str, u64, String)], suffix: &str) -> String {
+        found
+            .iter()
+            .find(|(r, ..)| *r == id(suffix))
+            .map(|(.., m)| m.clone())
+            .unwrap_or_default()
+    }
+
+    /// Table 26 reserves id 3. One finding per payload that carries one:
+    /// two payloads, two findings, the id, size and discard flag in the
+    /// message; the payload without one files nothing.
+    #[test]
+    fn unknown_element_id_3_fires_the_rule_once_per_payload() {
+        let found = filed(&[V::unknown_id_3(), V::clean(), V::unknown_id_3()]);
+        assert_eq!(counts(&found), [(id("unknown_element"), 2)], "{found:?}");
+        let text = message(&found, "unknown_element");
+        assert!(
+            text.contains("element ids 3 (2 bytes, discard 1)"),
+            "{text}"
+        );
+        assert!(text.contains("table 26"), "{text}");
+        assert_eq!(filed(&[V::clean()]), []);
+    }
+
+    /// Every other id table 26 reserves, each alone.
+    #[test]
+    fn unknown_ids_0_4_6_and_15_each_fire() {
+        for element in [0, 4, 6, 15] {
+            let found = filed(&[V::unknown_id(element)]);
+            assert_eq!(counts(&found), [(id("unknown_element"), 1)], "id {element}");
+            let text = message(&found, "unknown_element");
+            assert!(
+                text.contains(&format!("element ids {element} (1 byte, discard 0)")),
+                "{text}"
+            );
+        }
+    }
+
+    /// An extended object element with no object element before it.
+    #[test]
+    fn extended_before_object_fires_unread_element() {
+        let found = filed(&[V::extended_before_object()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains("element 0: an extended object element with no object element before it"),
+            "{text}"
+        );
+    }
+
+    /// Two object elements and an extended object element after them: the
+    /// second object element and the extended one, in one finding.
+    #[test]
+    fn extended_after_second_object_fires_unread_element() {
+        let found = filed(&[V::extended_after_second_object()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains("element 1: a second element of id 1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("element 2: an extended object element after a second object element"),
+            "{text}"
+        );
+    }
+
+    /// A second trim element.
+    #[test]
+    fn second_trim_element_fires_unread_element() {
+        let found = filed(&[V::second_trim()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains("element 2: a second element of id 2"),
+            "{text}"
+        );
+    }
+
+    /// Table 27 reserves `alternate_object_data_id_idx` 1 to 15.
+    #[test]
+    fn alternate_id_1_on_the_first_object_element_fires() {
+        let found = filed(&[V::alternate_id_1()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains(
+                "element 0: read with alternate_object_data_id_idx 1, which table 27 reserves"
+            ),
+            "{text}"
+        );
+    }
+
+    /// The message says "kept unread" of the elements that are, each, and
+    /// not of an element that is read: the alternate set is read, its
+    /// `alternate_object_data_id_idx` is what is reserved (round 7 fix, P2).
+    #[test]
+    fn kept_unread_is_said_only_of_what_is_kept_unread() {
+        let read = message(&filed(&[V::alternate_id_1()]), "unread_element");
+        assert_eq!(
+            read,
+            "element 0: read with alternate_object_data_id_idx 1, which table 27 reserves"
+        );
+        let unread = message(
+            &filed(&[V::extended_after_second_object()]),
+            "unread_element",
+        );
+        assert_eq!(
+            unread,
+            "element 1: a second element of id 1, kept unread; element 2: an extended object element after a second object element, kept unread"
+        );
+        let trim = message(&filed(&[V::second_trim()]), "unread_element");
+        assert_eq!(trim, "element 2: a second element of id 2, kept unread");
+        let before = message(&filed(&[V::extended_before_object()]), "unread_element");
+        assert_eq!(
+            before,
+            "element 0: an extended object element with no object element before it, kept unread"
+        );
+    }
+
+    /// Table 36 reserves `trim_surround` 0 to 3; code 5 is -1.5 dB.
+    #[test]
+    fn reserved_trim_surround_code_2_counts_as_reserved_value() {
+        let found = filed(&[V::trim_surround(2)]);
+        assert_eq!(counts(&found), [(id("reserved_value"), 1)], "{found:?}");
+        let text = message(&found, "reserved_value");
+        assert!(
+            text.contains("1 trim values of a reserved code (tables 36 and 37)"),
+            "{text}"
+        );
+        assert_eq!(filed(&[V::trim_surround(5)]), []);
+    }
+
+    /// Table 33 reserves `global_trim_mode` 3.
+    #[test]
+    fn global_trim_mode_3_counts_as_reserved_value() {
+        let found = filed(&[V::global_trim_mode_3()]);
+        assert_eq!(counts(&found), [(id("reserved_value"), 1)], "{found:?}");
+        let text = message(&found, "reserved_value");
+        assert!(
+            text.contains("1 trim elements of global_trim_mode 3 (table 33)"),
+            "{text}"
+        );
+    }
+
+    /// Table 42 reserves `object_div_code` 0; code 2 is 0.004026.
+    #[test]
+    fn object_div_code_0_counts_as_reserved_value() {
+        let found = filed(&[V::divergence_code(0)]);
+        assert_eq!(counts(&found), [(id("reserved_value"), 1)], "{found:?}");
+        let text = message(&found, "reserved_value");
+        assert!(
+            text.contains("1 blocks of object_div_code 0 (table 42)"),
+            "{text}"
+        );
+        assert_eq!(filed(&[V::divergence_code(2)]), []);
+    }
+
+    /// Table 20 reserves `zone_constraints_idx` 6 and 7.
+    #[test]
+    fn zone_6_counts_as_reserved_value() {
+        for zone in [6, 7] {
+            let found = filed(&[V::zone(zone)]);
+            assert_eq!(counts(&found), [(id("reserved_value"), 1)], "zone {zone}");
+            let text = message(&found, "reserved_value");
+            assert!(
+                text.contains("1 updates of zone_constraints_idx 6 or 7 (table 20)"),
+                "{text}"
+            );
+        }
+        assert_eq!(filed(&[V::zone(5)]), []);
+    }
+
+    /// Clause 5.6.4.14: padding is zero bits. A byte 0x01 inside the object
+    /// element's size, and the trim element's two reserved bits 0b01.
+    #[test]
+    fn non_zero_element_padding_is_a_warning() {
+        let found = filed(&[V::element_padding()]);
+        assert_eq!(counts(&found), [(id("padding"), 1)], "{found:?}");
+        let text = message(&found, "padding");
+        assert!(
+            text.contains("element 0: padding that is not zero"),
+            "{text}"
+        );
+        let found = filed(&[V::trim_reserved_bits()]);
+        assert_eq!(counts(&found), [(id("padding"), 1)], "{found:?}");
+        let text = message(&found, "padding");
+        assert!(
+            text.contains("1 trim elements with reserved bits that are not zero"),
+            "{text}"
+        );
+    }
+
+    /// A byte 0x80 after the last element.
+    #[test]
+    fn non_zero_trailing_padding_is_a_warning() {
+        let found = filed(&[V::trailing_padding()]);
+        assert_eq!(counts(&found), [(id("padding"), 1)], "{found:?}");
+        let text = message(&found, "padding");
+        assert!(
+            text.contains("padding after the last element that is not zero"),
+            "{text}"
+        );
+    }
+
+    /// The four are warnings with no counter of the time before rules had
+    /// names: none fails a stream unless asked to.
+    #[test]
+    fn the_round_7_oamd_rules_are_warnings() {
+        for suffix in [
+            "unknown_element",
+            "unread_element",
+            "padding",
+            "reserved_value",
+        ] {
+            let rule = RuleId::from_id(id(suffix)).unwrap_or_else(|| panic!("{}", id(suffix)));
+            assert_eq!(rule.info().severity, Severity::Warning, "{suffix}");
+            assert_eq!(rule.info().legacy_counter, None, "{suffix}");
+        }
+    }
+}
+
+/// Round 7 fix (P4): a decode of the core alone (`--core-only`) keeps the
+/// channels of the first frame's core, as the decode of the programme keeps
+/// the programme's ([`oadec_eac3::LayoutPolicy::Fixed`]): a frame whose core
+/// carries another set of channels has each matched by its location, silence
+/// where it has none and nothing of the channels the first core did not have.
+///
+/// The streams are two fixtures laid end to end, each a single independent
+/// substream, so that the programme is the core and the decode of the
+/// programme is what the core alone must give, byte for byte.
+#[cfg(test)]
+mod r7_core_only {
+    use super::*;
+    use crate::decode::PcmBytes;
+
+    fn fixture(relative: &str) -> Vec<u8> {
+        let path = format!("{}/../{relative}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// 63 frames of 5.1 (`acmod 7` and LFE, coded L C R Ls Rs LFE).
+    fn surround() -> Vec<u8> {
+        fixture("oadec-cli/tests/fixtures/authored-scene.ec3")
+    }
+
+    /// 63 frames of stereo (`acmod 2`, L R), at the same rate and with as
+    /// many samples to a frame.
+    fn stereo() -> Vec<u8> {
+        fixture("oadec-eac3/tests/fixtures/eac3-20-coupled.ec3")
+    }
+
+    fn end_to_end(first: &[u8], then: &[u8]) -> Source {
+        Source::memory("two fixtures", [first, then].concat())
+    }
+
+    fn options(core_only: bool) -> DecodeOptions {
+        DecodeOptions {
+            format: Format::Pcm,
+            order: Order::Interchange,
+            core_only,
+            dither: false,
+            tpnp: true,
+            ecpl_full: false,
+            programme: None,
+            decorrelate: false,
+        }
+    }
+
+    /// The samples, their channel count and the report of a decode.
+    fn decoded(source: &Source, core_only: bool) -> (Vec<u8>, u16, Report) {
+        let mut sink = PcmBytes::default();
+        let report = decode_into(source, &options(core_only), &mut sink, &mut std::io::sink())
+            .expect("the stream decodes");
+        let channels = sink.spec.expect("a first frame").channels;
+        (sink.bytes, channels, report)
+    }
+
+    /// The core alone and the programme give the same bytes in as many
+    /// channels, the same verdict and the same count of layout changes.
+    fn core_is_programme(source: &Source, channels: u16) {
+        let (programme, wide, full) = decoded(source, false);
+        let (core, narrow, alone) = decoded(source, true);
+        assert_eq!((wide, narrow), (channels, channels));
+        assert_eq!(core.len(), programme.len(), "as many samples");
+        assert!(core == programme, "the core alone is not the programme");
+        assert_eq!(
+            alone.findings().verdict(),
+            full.findings().verdict(),
+            "the same verdict"
+        );
+        assert_eq!(
+            alone.pass.program.layout_changes, full.pass.program.layout_changes,
+            "the same layout changes"
+        );
+        assert!(full.pass.program.layout_changes > 0, "the layout changed");
+    }
+
+    /// The fitting itself, on a core of as many channels at other places:
+    /// L C R then L R Cs (2/1, the one surround behind). L and R are taken
+    /// where they are, C has no channel in the second and is silent, Cs is
+    /// left out; and a frame with the
+    /// channels the output began with is handed back as it came.
+    #[test]
+    fn a_core_of_as_many_channels_elsewhere_is_fitted_by_location() {
+        use ChannelLoc::{C, Cs as S, L, R};
+        let (l, r, s) = ([1.0f32; 4], [2.0f32; 4], [3.0f32; 4]);
+        let silence = [0.0f32; 4];
+        let fitted = fit_channels(&[L, C, R], &[L, R, S], vec![&l, &r, &s], &silence);
+        assert_eq!(fitted, vec![&l[..], &silence[..], &r[..]]);
+        let same = fit_channels(&[L, R, S], &[L, R, S], vec![&l, &r, &s], &silence);
+        assert!(std::ptr::eq(same[1], &r[..]), "handed back as it came");
+    }
+
+    /// 5.1 and then stereo: the core loses channels. Before the fix the order
+    /// of the first frame reached a channel the stereo frames do not have and
+    /// the decode panicked, as the input a fuzzer found makes it.
+    #[test]
+    fn a_core_that_loses_channels_keeps_the_first_cores() {
+        core_is_programme(&end_to_end(&surround(), &stereo()), 6);
+    }
+
+    /// Stereo and then 5.1: the core gains channels. Before the fix nothing
+    /// panicked, and the two channels written were the first two the 5.1
+    /// frames code, L and C, under the names L and R.
+    #[test]
+    fn a_core_that_gains_channels_keeps_the_first_cores() {
+        core_is_programme(&end_to_end(&stereo(), &surround()), 2);
+    }
+
+    /// `compare --core-only` holds the core alone against the decode of the
+    /// programme, which is what the core alone must be: every sample equal.
+    #[test]
+    fn compare_of_the_core_alone_matches_the_programme() {
+        let dir = std::env::temp_dir().join(format!("oadec-r7-core-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, source) in [
+            ("loses", end_to_end(&surround(), &stereo())),
+            ("gains", end_to_end(&stereo(), &surround())),
+        ] {
+            let reference = dir.join(format!("{name}.pcm"));
+            std::fs::write(&reference, decoded(&source, false).0).unwrap();
+            let mut out = Vec::new();
+            compare(
+                &source,
+                &reference,
+                &CompareOptions {
+                    order: Order::Interchange,
+                    tpnp: true,
+                    ecpl_full: false,
+                    core_only: true,
+                    report: 0,
+                    skip: 0,
+                    dither: false,
+                    worst: 0,
+                    programme: None,
+                },
+                &mut out,
+                &mut std::io::sink(),
+            )
+            .expect("the comparison runs");
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.contains("(equal)"), "{name}: {out}");
+            assert!(out.contains("MATCH (within 1e-4)"), "{name}: {out}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

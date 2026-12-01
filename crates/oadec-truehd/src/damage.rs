@@ -61,6 +61,7 @@ pub fn scope_of(rule: RuleId, at: &Location, substreams: u8) -> Scope {
         | RuleId::ExtraParity
         | RuleId::ExtraPadding
         | RuleId::EvoContainer
+        | RuleId::EvoProtectionTruncated
         | RuleId::EvoOamd => Scope::Metadata,
         _ => Scope::None,
     }
@@ -346,5 +347,18 @@ mod tests {
         assert_eq!(scope_of(RuleId::ExtraParity, &unit, 4), Scope::Metadata);
         assert_eq!(scope_of(RuleId::SyncForeignPattern, &unit, 4), Scope::None);
         assert_eq!(scope_of(RuleId::TimingInvalidBranch, &unit, 4), Scope::None);
+    }
+
+    /// An Evolution frame cut in its protection block damages the object
+    /// metadata of its unit, as it did when it was filed as `evo.container`:
+    /// its payloads are not used (round 7 fix, P2).
+    #[test]
+    fn a_frame_cut_in_its_protection_damages_the_metadata() {
+        let unit = Location::unit(7, 100);
+        assert_eq!(scope_of(RuleId::EvoContainer, &unit, 4), Scope::Metadata);
+        assert_eq!(
+            scope_of(RuleId::EvoProtectionTruncated, &unit, 4),
+            Scope::Metadata
+        );
     }
 }

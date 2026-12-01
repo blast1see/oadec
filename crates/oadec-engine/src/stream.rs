@@ -1417,6 +1417,11 @@ struct Groups {
     policy: LayoutChange,
     opened: Option<(Layout, u32)>,
     order: Vec<usize>,
+    /// The channels the output began with, or began anew with at a split,
+    /// which a group is fitted to (`eac3::fit_channels`); and the silence of
+    /// a channel a later core does not carry.
+    channels: Vec<oadec_eac3::ChannelLoc>,
+    silence: Vec<f32>,
     /// Where each independent frame starts, by its count from 0: where the
     /// frame group of that index starts.
     starts: VecDeque<(u64, u64)>,
@@ -1471,6 +1476,7 @@ impl Groups {
                 sample: WavSample::Float32,
             };
             self.opened = Some((layout, rate));
+            self.channels.clone_from(&chans);
             self.event(StreamEvent::Opened {
                 format: match frame.core().header.syntax {
                     oadec_eac3::Syntax::Ac3 => Format::Ac3,
@@ -1507,6 +1513,7 @@ impl Groups {
                     new_rate: Some(rate),
                 });
                 self.opened = Some((layout, rate));
+                self.channels.clone_from(&chans);
             }
         } else if !self.core_only {
             if frame.layout_changed && !self.changed {
@@ -1532,6 +1539,10 @@ impl Groups {
         if self.stopped.is_some() {
             return Ok(());
         }
+        if chans != self.channels && self.silence.len() < frame.samples() {
+            self.silence.resize(frame.samples(), 0.0);
+        }
+        let pcm = eac3::fit_channels(&self.channels, &chans, pcm, &self.silence);
         let mut bytes = Vec::new();
         eac3::interleave(&mut bytes, &pcm, &self.order, frame.samples());
         self.samples += frame.samples() as u64;
@@ -1605,6 +1616,8 @@ impl Ac3Lane {
                 policy: options.on_layout_change.unwrap_or(LayoutChange::Fixed),
                 opened: None,
                 order: Vec::new(),
+                channels: Vec::new(),
+                silence: Vec::new(),
                 starts: VecDeque::new(),
                 independents: 0,
                 changed: false,
@@ -2701,5 +2714,66 @@ mod tests {
             .collect();
         assert_eq!(changes, [(10, starts_of_one[10])]);
         assert!(held <= 4, "{held} group starts held");
+    }
+
+    fn fixture(relative: &str) -> Vec<u8> {
+        let path = format!("{}/../{relative}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// Round 7 fix (P4): the stream decode of the core alone keeps the
+    /// channels of the first frame's core, as the decode of a source does
+    /// (`eac3::r7_core_only`): on two single-substream fixtures laid end to
+    /// end, 5.1 then stereo and stereo then 5.1, it delivers the bytes the
+    /// decode of the programme to a file writes.
+    #[test]
+    fn the_core_alone_keeps_the_first_cores_channels_as_it_arrives() {
+        let surround = fixture("oadec-cli/tests/fixtures/authored-scene.ec3");
+        let stereo = fixture("oadec-eac3/tests/fixtures/eac3-20-coupled.ec3");
+        for (name, bytes) in [
+            ("loses", [&surround[..], &stereo[..]].concat()),
+            ("gains", [&stereo[..], &surround[..]].concat()),
+        ] {
+            let source = crate::source::Source::memory(name, bytes.clone());
+            let mut programme = crate::decode::PcmBytes::default();
+            crate::eac3::decode_into(
+                &source,
+                &crate::eac3::DecodeOptions {
+                    format: crate::decode::Format::Pcm,
+                    order: crate::decode::Order::Interchange,
+                    core_only: false,
+                    dither: false,
+                    tpnp: true,
+                    ecpl_full: false,
+                    programme: None,
+                    decorrelate: false,
+                },
+                &mut programme,
+                &mut io::sink(),
+            )
+            .expect("the programme decodes");
+            let mut options = StreamOptions::new(name);
+            options.pcm = PcmOptions {
+                core_only: true,
+                dither: false,
+                ..PcmOptions::default()
+            };
+            options.on_layout_change = Some(LayoutChange::Fixed);
+            let mut delivered = Samples::default();
+            let mut decoder = StreamDecoder::new(options);
+            for piece in bytes.chunks(5_000) {
+                decoder.push(piece, &mut delivered).expect("pushed");
+            }
+            decoder.finish(&mut delivered).expect("decoded");
+            assert_eq!(
+                delivered.0.len(),
+                programme.bytes.len(),
+                "{name}: as many bytes"
+            );
+            assert!(
+                delivered.0 == programme.bytes,
+                "{name}: the core alone is not the programme"
+            );
+        }
     }
 }

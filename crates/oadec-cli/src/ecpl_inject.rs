@@ -138,14 +138,23 @@ enum Every {
 /// is that of the enhanced coupling amplitude the plan gives the channel:
 /// every code of table E3.10 is a standard coordinate exactly
 /// ([`standard_coordinate`]), so a decoder that reads both alike makes the
-/// same coefficients of the two streams. It takes no `band` (standard
-/// coupling has bands of its own), and writes no angle, chaos, interpolation
-/// or transient, which standard coupling does not have. It writes one
-/// coordinate a channel, so it takes only an amplitude rule that gives every
-/// band the same code (`amp <code>`, `amp sweep-frames`, `amp pattern`) and
-/// refuses `amp walk`, the default, and `amp all`. Whether a decoder treats a
-/// stream and its twin alike was measured for such band-uniform amplitudes
-/// only.
+/// same coefficients of the two streams. It writes no angle, chaos,
+/// interpolation or transient, which standard coupling does not have.
+///
+/// The enhanced coupling band `b` of a rewritten stream is the coupling
+/// sub-band `b` of the standard one (every sub-band its own band, on the
+/// same bins), so the twin writes, sub-band by sub-band, the amplitude the
+/// plan gives that band. A plan that gives every band of a channel the same
+/// code (`amp <code>`, `amp sweep-frames` or `amp pattern`, with no `band`)
+/// keeps the band structure of the stream and is written as it was before
+/// the twin went band by band, byte for byte. Any other plan (`amp walk`,
+/// the default, `amp all`, or a `band` selection) rewrites the band
+/// structure of every coupling strategy as explicit, every sub-band its own
+/// band (`cplbndstrce` 1, every `cplbndstrc` 0; clause E.2.3.3.12 and 7.4.2),
+/// and writes one coordinate a sub-band. Nothing is rounded: a band that
+/// would have to carry two amplitudes is refused, and the run with it
+/// (exit 2, no output). Whether a decoder treats a stream and its twin
+/// alike was measured, before round 7, for band-uniform amplitudes only.
 ///
 /// `seed zero` pads every rewritten frame, where the padding before the
 /// frame tail is shorter than a word, by one more word. A decoder of an
@@ -338,19 +347,14 @@ impl Plan {
                 _ => bail!("plan line {}: unknown directive {line}", no + 1),
             }
         }
-        if plan.standard && plan.bands != 0 {
-            bail!("target standard takes no band: standard coupling has bands of its own");
-        }
-        // the twin writes one coordinate a channel, the amplitude of band 0
-        // in every band: only a rule that gives every band the same code
-        // makes a twin
-        if plan.standard && matches!(plan.amp, Rule::Walk | Rule::WalkMax(_) | Rule::All) {
-            bail!(
-                "target standard needs the same amplitude in every band: amp <code>, \
-                 amp sweep-frames or amp pattern, not amp walk (the default) or amp all"
-            );
-        }
         Ok(plan)
+    }
+
+    /// Whether the amplitude rules give every band of a channel the same
+    /// code: then a `target standard` twin keeps the band structure of the
+    /// stream.
+    fn band_uniform(&self) -> bool {
+        self.bands == 0 && matches!(self.amp, Rule::Fixed(_) | Rule::SweepFrames | Rule::Pattern)
     }
 
     /// Whether the rules write band `bnd` of coded channel `ch`; where they
@@ -562,20 +566,63 @@ fn coord_bits(
     (w.finish(), len)
 }
 
+/// The codes of a channel's coupling bands: `codes[s]` is the code of
+/// sub-band `s`, `structure` bit `s` joins sub-band `s` to the band before
+/// it (`cplbndstrc`). A band whose sub-bands do not share one code cannot
+/// carry it as one standard coordinate, and is refused rather than rounded.
+fn band_codes(codes: &[u32], structure: u32, ch: usize) -> Result<Vec<u32>> {
+    let mut bands: Vec<(usize, u32)> = Vec::new();
+    for (s, &code) in codes.iter().enumerate() {
+        let joined = s > 0 && s < 32 && structure & (1 << s) != 0;
+        match bands.last() {
+            Some(&(first, held)) if joined => {
+                if held != code {
+                    bail!(
+                        "target standard: coupling band {} of channel {ch} joins sub-band {first} \
+                         (amplitude code {held}) and sub-band {s} (code {code}); one standard \
+                         coordinate cannot carry both, and the twin is not rounded",
+                        bands.len() - 1
+                    );
+                }
+            }
+            _ => bands.push((s, code)),
+        }
+    }
+    Ok(bands.into_iter().map(|(_, c)| c).collect())
+}
+
+/// The coupling strategy of a block with its band structure rewritten as
+/// explicit, every sub-band its own band: `cplbegf`, `cplendf` where it is
+/// sent, `cplbndstrce` 1 and every `cplbndstrc` 0 (clause E.2.3.3.12).
+fn own_bands_strategy(info: &BlockInfo, nsub: usize) -> (Vec<u8>, usize) {
+    let mut w = BitWriter::new();
+    w.write(info.cplbegf as u32, 4);
+    if !info.spxinu {
+        w.write(info.cplendf as u32, 4);
+    }
+    w.write_bit(true);
+    w.write_zeros(nsub - 1);
+    let len = w.position();
+    (w.finish(), len)
+}
+
 /// Standard coupling coordinates for one block (clause 7.4.3, with the
 /// E-AC-3 rule that the first coordinates of a channel are implied): for
-/// every coupled channel the amplitude the plan gives its band 0, as the
-/// standard coordinate of the same value, in every band; and in 2/0, where
-/// the strategy uses phase flags, every flag 0.
+/// every coupled channel and every band of `structure` over `nsub`
+/// sub-bands, the amplitude the plan gives the sub-bands of the band, as
+/// the standard coordinate of the same value; and in 2/0, where the
+/// strategy uses phase flags, every flag 0.
 fn standard_coord_bits(
     at: At,
     info: &BlockInfo,
     acmod: u8,
+    (nsub, structure): (usize, u32),
     firstcplcos: &mut [bool],
     pat: &Pattern,
-) -> (Vec<u8>, usize) {
+) -> Result<(Vec<u8>, usize)> {
     let mut w = BitWriter::new();
     let mut any_new = false;
+    let mut nbnd = 0;
     for (ch, &coupled) in info.chincpl.iter().enumerate() {
         if !coupled {
             firstcplcos[ch] = true;
@@ -591,19 +638,23 @@ fn standard_coord_bits(
         };
         if fresh {
             any_new = true;
-            let (exp, mant, master) = standard_coordinate(pat.codes(at, ch, 0).0);
-            w.write(master, 2);
-            for _ in 0..info.ncplbnd {
+            let codes: Vec<u32> = (0..nsub).map(|s| pat.codes(at, ch, s).0).collect();
+            let bands = band_codes(&codes, structure, ch)?;
+            nbnd = bands.len();
+            // every code of table E3.10 has the master value 0
+            w.write(0, 2); // mstrcplco
+            for code in bands {
+                let (exp, mant, _) = standard_coordinate(code);
                 w.write(exp, 4);
                 w.write(mant, 4);
             }
         }
     }
     if acmod == 2 && info.phsflginu && any_new {
-        w.write_zeros(info.ncplbnd);
+        w.write_zeros(nbnd);
     }
     let len = w.position();
-    (w.finish(), len)
+    Ok((w.finish(), len))
 }
 
 /// The enhanced coupling coordinates of one block, or `None` when it carries
@@ -648,6 +699,8 @@ fn rewrite(bytes: &[u8], frame: &Frame, number: usize, pat: &Pattern) -> Result<
     let mut edits: Vec<Edit> = Vec::new();
     let mut firstcplcos = vec![true; frame.header.nfchans()];
     let mut nbnd = 0usize;
+    // a `target standard` twin has rewritten a band structure in this frame
+    let mut own_bands = false;
     let blocks = frame.blocks.len();
     for (i, b) in frame.blocks.iter().enumerate() {
         let Some(info) = &b.info else {
@@ -666,9 +719,36 @@ fn rewrite(bytes: &[u8], frame: &Frame, number: usize, pat: &Pattern) -> Result<
                 firstcplcos.fill(true);
                 continue;
             }
+            let nsub = (3 + info.cplendf - info.cplbegf).max(1) as usize;
+            let structure = if pat.plan.band_uniform() {
+                b.coupling.as_ref().map_or(0, |c| c.band_structure)
+            } else {
+                // every strategy is given a band a sub-band; a block coupled
+                // before any strategy of the frame would keep the stream's
+                if let Some((start, end)) = info.cpl_strategy_span {
+                    let (bits, len) = own_bands_strategy(info, nsub);
+                    edits.push(Edit {
+                        start,
+                        end,
+                        bits,
+                        len,
+                    });
+                    own_bands = true;
+                }
+                if !own_bands {
+                    bail!("a block uses coupling before any coupling strategy of its frame");
+                }
+                0
+            };
             if let Some((start, end)) = info.cpl_coord_span {
-                let (bits, len) =
-                    standard_coord_bits(at, info, frame.header.acmod, &mut firstcplcos, pat);
+                let (bits, len) = standard_coord_bits(
+                    at,
+                    info,
+                    frame.header.acmod,
+                    (nsub, structure),
+                    &mut firstcplcos,
+                    pat,
+                )?;
                 edits.push(Edit {
                     start,
                     end,
@@ -791,7 +871,7 @@ pub fn run_with_plan(path: &Path, out: &Path, shape: Shape, plan: Option<&Path>)
     let mut converted = 0u64;
     let mut copied = 0u64;
     let source = crate::progress::watched(oadec_engine::source::Source::file(path));
-    let (frames, sync_errors, skipped) = for_each_frame(&source, |_offset, bytes, header| {
+    let walked = for_each_frame(&source, |_offset, bytes, header| {
         if header.syntax != Syntax::Eac3
             || header.stream_type == StreamType::Dependent
             || header.substream_id != 0
@@ -819,7 +899,17 @@ pub fn run_with_plan(path: &Path, out: &Path, shape: Shape, plan: Option<&Path>)
             }
         }
         Ok(())
-    })?;
+    });
+    // a frame the rewrite refuses (a twin it would have to round, say)
+    // leaves no part of a stream behind
+    let (frames, sync_errors, skipped) = match walked {
+        Ok(counts) => counts,
+        Err(e) => {
+            drop(sink);
+            let _ = std::fs::remove_file(out);
+            return Err(e);
+        }
+    };
     sink.flush()?;
     println!(
         "enhanced coupling injected into {converted} of {frames} frames ({copied} copied unchanged, {sync_errors} sync errors, {skipped} bytes skipped)"
@@ -885,7 +975,7 @@ interp 1
 
     use oadec_eac3::ecpl::{RandomValues, Synth};
     use oadec_eac3::imdct::Imdct;
-    use oadec_eac3::{Block, Decoder, EcplBlock, FrameHeader};
+    use oadec_eac3::{Block, Coupling, Decoder, EcplBlock, FrameHeader};
 
     const N: usize = 256;
 
@@ -902,12 +992,17 @@ interp 1
     fn inject(plan: &str, tag: &str) -> Vec<Vec<u8>> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3");
+        inject_from(&src, plan, tag)
+    }
+
+    /// The frames of the stream at `src`, converted under `plan`.
+    fn inject_from(src: &Path, plan: &str, tag: &str) -> Vec<Vec<u8>> {
         let dir = std::env::temp_dir();
         let stem = format!("oadec-ecpl-plan-{}-{tag}", std::process::id());
         let plan_path = dir.join(format!("{stem}.plan"));
         let out = dir.join(format!("{stem}.ec3"));
         std::fs::write(&plan_path, plan).expect("plan");
-        run_with_plan(&src, &out, shape(), Some(&plan_path)).expect("inject");
+        run_with_plan(src, &out, shape(), Some(&plan_path)).expect("inject");
         let stream = std::fs::read(&out).expect("converted stream");
         let _ = std::fs::remove_file(&plan_path);
         let _ = std::fs::remove_file(&out);
@@ -1249,9 +1344,11 @@ interp 1
 
     #[test]
     fn the_selections_the_pattern_and_the_target_are_read_and_refused_by_name() {
+        // round 7: the twin goes band by band, so a band selection makes one
         let p =
-            Plan::parse("amp pattern 31,31,10\nband 0,3\nchannel 1,4\nrest 7\ntarget standard\n");
-        assert!(p.is_err(), "target standard with a band was taken");
+            Plan::parse("amp pattern 31,31,10\nband 0,3\nchannel 1,4\nrest 7\ntarget standard\n")
+                .expect("target standard with a band");
+        assert!(p.standard && !p.band_uniform());
         let p = Plan::parse("amp pattern 31,31,10\nband 0,3\nchannel 1,4\nrest 7\n").expect("plan");
         assert_eq!(p.amp, Rule::Pattern);
         assert_eq!(&p.pattern[..p.pattern_len], &[31, 31, 10]);
@@ -1264,20 +1361,20 @@ interp 1
             "amp sweep-frames\ntarget standard",
             "amp pattern 0,31\ntarget standard",
         ] {
-            assert!(Plan::parse(twin).expect("plan").standard, "{twin}");
+            let p = Plan::parse(twin).expect("plan");
+            assert!(p.standard && p.band_uniform(), "{twin}");
         }
-        // a rule that gives the bands different codes makes no twin
-        for not_twin in [
+        // round 7: a rule that gives the bands different codes makes a twin
+        // band by band, where it was refused before
+        for by_band in [
             "target standard",
             "amp walk\ntarget standard",
             "amp all\ntarget standard",
             "target standard\namp all",
+            "amp 3\nband 2\ntarget standard",
         ] {
-            let e = Plan::parse(not_twin).expect_err(not_twin).to_string();
-            assert!(
-                e.contains("same amplitude in every band"),
-                "{not_twin}: {e}"
-            );
+            let p = Plan::parse(by_band).expect(by_band);
+            assert!(p.standard && !p.band_uniform(), "{by_band}");
         }
         let long = format!("amp pattern {}", vec!["1"; 65].join(","));
         for bad in [
@@ -1454,5 +1551,509 @@ interp 1
             }
         }
         assert!(seen > 0);
+    }
+
+    // ---- round 7, extra: the twin band by band (M6.21) ----------------------
+
+    /// A plan whose amplitude differs from band to band: bands 1 and 4 walk
+    /// codes 0, 9 and 31 block by block, every other band is code 3.
+    const BAND_VARYING: &str =
+        "amp pattern 0,9,31\nband 1,4\nrest 3\nangle 0\nchaos 0\nseed zero\n";
+
+    /// The amplitude of the codes [`BAND_VARYING`] writes, by hand from table
+    /// E3.10 of ATSC A/52 (`ecplampexptab`, `ecplampmanttab`; TS 102 366
+    /// table E.2.10), as `ecplampmanttab / 32` shifted down by `ecplampexptab`
+    /// (clause E.3.5.5.2): code 0 is 32/32, code 3 is 19/32, code 9 is 27/32
+    /// shifted down by 2, and code 31 is minus infinity.
+    fn hand_amplitude(code: u32) -> f64 {
+        match code {
+            0 => 1.0, // 32 / 32
+            3 => 19.0 / 32.0,
+            9 => 27.0 / 32.0 / 4.0,
+            31 => 0.0,
+            _ => panic!("code {code} is not one the plan writes"),
+        }
+    }
+
+    /// The code [`BAND_VARYING`] gives enhanced coupling band `bnd` of block
+    /// `global` (counted over the stream).
+    fn band_varying_code(global: usize, bnd: usize) -> u32 {
+        if bnd == 1 || bnd == 4 {
+            [0, 9, 31][global % 3]
+        } else {
+            3
+        }
+    }
+
+    /// The standard coupling coordinates of every coupled block of `frames`,
+    /// read back from the bits clause 7.4.3 writes them in (E-AC-3: the first
+    /// `cplcoe` of a channel implied), each band's coordinate expanded to the
+    /// sub-bands of its band: `(global block, channel, sub-band, cplco)`.
+    fn standard_coordinates(frames: &[Vec<u8>]) -> Vec<(usize, usize, usize, f64)> {
+        let opts = Options {
+            block_info: true,
+            ..Options::default()
+        };
+        let mut found = Vec::new();
+        for (f, bytes) in frames.iter().enumerate() {
+            let frame = Frame::parse(bytes, &mut Noise::default(), opts).expect("frame");
+            let blocks = frame.blocks.len();
+            let mut first = vec![true; frame.header.nfchans()];
+            let mut held: Vec<Vec<f64>> = vec![Vec::new(); first.len()];
+            for (i, b) in frame.blocks.iter().enumerate() {
+                let info = b.info.as_ref().expect("records");
+                if !info.cplinu {
+                    first.fill(true);
+                    continue;
+                }
+                let (start, _) = info.cpl_coord_span.expect("coordinates");
+                let cpl = b.coupling.as_ref().expect("coupling");
+                let nsub = (cpl.end - cpl.start) / Coupling::SUB_BAND;
+                let mut r = oadec_bits::BitReader::new(bytes);
+                r.seek(start).expect("seek");
+                for (ch, &coupled) in info.chincpl.iter().enumerate() {
+                    if !coupled {
+                        first[ch] = true;
+                        continue;
+                    }
+                    let cplcoe = if first[ch] {
+                        first[ch] = false;
+                        true
+                    } else {
+                        r.read_bool().expect("cplcoe")
+                    };
+                    if cplcoe {
+                        let master = r.read(2).expect("mstrcplco") as i32;
+                        let bands: Vec<f64> = (0..info.ncplbnd)
+                            .map(|_| {
+                                let exp = r.read(4).expect("cplcoexp") as i32;
+                                let mant = f64::from(r.read(4).expect("cplcomant"));
+                                let temp = if exp == 15 {
+                                    mant / 16.0
+                                } else {
+                                    (mant + 16.0) / 32.0
+                                };
+                                temp * 2f64.powi(-(exp + 3 * master))
+                            })
+                            .collect();
+                        let mut bnd = 0usize;
+                        held[ch] = (0..nsub)
+                            .map(|s| {
+                                if s > 0 && cpl.band_structure & (1 << s) == 0 {
+                                    bnd += 1;
+                                }
+                                bands[bnd]
+                            })
+                            .collect();
+                    }
+                    for (s, &co) in held[ch].iter().enumerate() {
+                        found.push((f * blocks + i, ch, s, co));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The twin of a plan whose amplitude differs from band to band writes,
+    /// for every coupled channel of every coupled block, a coordinate that
+    /// is, sub-band by sub-band, the amplitude the plan gives the enhanced
+    /// coupling band on the same bins (`ecpl_begin_subbnd = cplbegf + 4`,
+    /// every sub-band its own band): eight times the coordinate (clause
+    /// 7.4.3, a coupled coefficient is the coupling channel's times
+    /// `cplco * 8`) is the amplitude of table E3.10, exactly.
+    #[test]
+    fn target_standard_writes_one_coordinate_per_band_from_the_plan() {
+        let twin = inject(&format!("{BAND_VARYING}target standard\n"), "band-coords");
+        let coords = standard_coordinates(&twin);
+        assert!(coords.len() > 100, "{} coordinates", coords.len());
+        let mut codes_seen = [false; 32];
+        for &(global, ch, s, co) in &coords {
+            let code = band_varying_code(global, s);
+            codes_seen[code as usize] = true;
+            assert_eq!(
+                (co * 8.0).to_bits(),
+                hand_amplitude(code).to_bits(),
+                "block {global}, channel {ch}, sub-band {s}: code {code}"
+            );
+        }
+        for code in [0, 3, 9, 31] {
+            assert!(codes_seen[code], "code {code} was never written");
+        }
+    }
+
+    /// Decodes `frames` with the default options, every sample's bits.
+    fn decode_bits(frames: &[Vec<u8>]) -> Vec<u32> {
+        let mut dec = Decoder::new(Options::default());
+        let mut out = Vec::new();
+        for f in frames {
+            if let Some(d) = dec.decode(f).expect("decode") {
+                out.extend(d.pcm.iter().flatten().map(|v| v.to_bits()));
+            }
+        }
+        while let Some(d) = dec.flush().expect("flush") {
+            out.extend(d.pcm.iter().flatten().map(|v| v.to_bits()));
+        }
+        out
+    }
+
+    /// An enhanced coupling stream whose amplitude differs from band to band
+    /// and its `target standard` twin decode alike in oadec's default
+    /// reading, sample for sample.
+    #[test]
+    fn a_twin_with_band_varying_amplitudes_decodes_bit_identical_in_oadec() {
+        for (plan, tag) in [
+            (BAND_VARYING, "bv-select"),
+            ("amp all\nangle 0\nchaos 0\nseed zero\n", "bv-all"),
+        ] {
+            let enhanced = inject(plan, &format!("{tag}-e"));
+            let standard = inject(&format!("{plan}target standard\n"), &format!("{tag}-s"));
+            let opts = Options {
+                block_info: true,
+                ..Options::default()
+            };
+            for f in &standard {
+                let frame = Frame::parse(f, &mut Noise::default(), opts).expect("frame");
+                assert!(frame.blocks.iter().all(|b| b.ecpl.is_none()), "{tag}");
+            }
+            let (e, s) = (decode_bits(&enhanced), decode_bits(&standard));
+            assert!(!e.is_empty());
+            assert_eq!(e.len(), s.len(), "{tag}");
+            let off = e.iter().zip(&s).filter(|(a, b)| a != b).count();
+            assert_eq!(off, 0, "{tag}: {off} samples differ");
+        }
+    }
+
+    /// A twin whose amplitude is the same in every band is written as before
+    /// the twin went band by band, byte for byte: the bytes of the base.
+    #[test]
+    fn a_band_uniform_twin_is_written_as_at_the_base() {
+        for (plan, tag, hash) in [
+            (
+                "amp sweep-frames\nangle 0\nchaos 0\nseed zero\ntarget standard\n",
+                "lock-sweep",
+                0xb6ba_5df7_1925_c398,
+            ),
+            (
+                "amp pattern 0,9,31,12,4\nchannel 1\nrest 3\nseed zero\ntarget standard\n",
+                "lock-pattern",
+                0xd30b_ccb3_d412_7d82,
+            ),
+            (
+                "amp 5\ntarget standard\n",
+                "lock-fixed",
+                0x216b_b354_8a68_134f,
+            ),
+        ] {
+            let stream = inject(plan, tag).concat();
+            assert_eq!(fnv1a(&stream), hash, "{tag}: {:#018x}", fnv1a(&stream));
+        }
+    }
+
+    /// A band that would have to carry two amplitudes is refused, not
+    /// rounded: the twin names the band, the channel and both codes.
+    #[test]
+    fn a_band_joining_two_amplitudes_is_refused_not_rounded() {
+        // sub-bands 0..6; bit s joins sub-band s to the one before
+        let joined = 1 << 2 | 1 << 3 | 1 << 5;
+        assert_eq!(
+            band_codes(&[4, 7, 7, 7, 1, 1], joined, 0).unwrap(),
+            [4, 7, 1]
+        );
+        assert_eq!(
+            band_codes(&[4, 7, 7, 7, 1, 1], 0, 0).unwrap(),
+            [4, 7, 7, 7, 1, 1]
+        );
+        let e = band_codes(&[4, 7, 9, 7, 1, 1], joined, 1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("band 1 of channel 1") && e.contains("code 7") && e.contains("code 9"),
+            "{e}"
+        );
+        assert!(e.contains("not rounded"), "{e}");
+    }
+
+    // ---- round 7, extra: phase flags in the twin ----------------------------
+
+    /// Where the coupling coordinates of a 2/0 block end, read from the bits
+    /// as clause 7.4.3 (TS 102 366 clause 4.3.3, `audblk`; E.1.2.4 for
+    /// E-AC-3, where the first `cplcoe` of a channel is implied) writes them,
+    /// and whether any channel sent new ones: the phase flags follow there,
+    /// one a band, when `phsflginu` is set and any `cplcoe` is.
+    fn after_coordinates(bytes: &[u8], info: &BlockInfo, first: &mut [bool]) -> (usize, bool) {
+        let (start, _) = info.cpl_coord_span.expect("coordinates");
+        let mut r = oadec_bits::BitReader::new(bytes);
+        r.seek(start).expect("seek");
+        let mut any_new = false;
+        for (ch, &coupled) in info.chincpl.iter().enumerate() {
+            if !coupled {
+                first[ch] = true;
+                continue;
+            }
+            let cplcoe = if first[ch] {
+                first[ch] = false;
+                true
+            } else {
+                r.read_bool().expect("cplcoe")
+            };
+            if cplcoe {
+                any_new = true;
+                // mstrcplco (2), then cplcoexp (4) and cplcomant (4) a band
+                r.skip(2 + 8 * info.ncplbnd).expect("coordinates");
+            }
+        }
+        (r.position(), any_new)
+    }
+
+    /// The frames of the stereo coupled fixture, as they are.
+    fn fixture_frames() -> Vec<Vec<u8>> {
+        let stream = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3"),
+        )
+        .expect("fixture");
+        let mut frames = Vec::new();
+        let mut at = 0usize;
+        while at + 8 <= stream.len() {
+            let h = FrameHeader::parse(&stream[at..]).expect("a syncframe");
+            frames.push(stream[at..at + h.frame_bytes].to_vec());
+            at += h.frame_bytes;
+        }
+        frames
+    }
+
+    /// The phase flags a source frame is given: band `bnd` of block
+    /// `global` of the stream is flagged where this is true.
+    fn flag(global: usize, bnd: usize) -> bool {
+        (global + bnd).is_multiple_of(2)
+    }
+
+    /// Rewrites every frame of a 2/0 stream with coupling so that it uses
+    /// phase flags: `phsflginu` 1 in every coupling strategy, the bit before
+    /// `cplbegf` (TS 102 366 E.1.2.4, `audblk`: `if (acmod == 0x2)
+    /// {phsflginu}` opens the strategy), and after the coordinates of every
+    /// block where any channel sends new ones, `ncplbnd` flags (clause
+    /// 4.3.3: `if ((acmod == 0x2) && phsflginu && (cplcoe[0] || cplcoe[1]))
+    /// for (bnd = 0; bnd < ncplbnd; bnd++) {phsflg[bnd]}`), set by [`flag`].
+    /// The frame grows by the flags; it is padded to a whole word, given the
+    /// `frmsiz` that says so, and closed with the CRC that checks.
+    fn with_phase_flags(frames: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let opts = Options {
+            block_info: true,
+            ..Options::default()
+        };
+        frames
+            .iter()
+            .enumerate()
+            .map(|(f, bytes)| {
+                let frame = Frame::parse(bytes, &mut Noise::default(), opts).expect("frame");
+                assert_eq!(frame.header.acmod, 2, "a 2/0 stream");
+                let blocks = frame.blocks.len();
+                let mut first = vec![true; 2];
+                // (position, bits written there, bits of the source replaced)
+                let mut edits: Vec<(usize, Vec<bool>, usize)> = Vec::new();
+                for (i, b) in frame.blocks.iter().enumerate() {
+                    let info = b.info.as_ref().expect("records");
+                    if !info.cplinu {
+                        first.fill(true);
+                        continue;
+                    }
+                    assert!(!info.ecplinu);
+                    if let Some((s, _)) = info.cpl_strategy_span {
+                        assert!(!info.phsflginu, "the source already uses phase flags");
+                        edits.push((s - 1, vec![true], 1));
+                    }
+                    let (end, any_new) = after_coordinates(bytes, info, &mut first);
+                    if any_new {
+                        let flags = (0..info.ncplbnd).map(|bnd| flag(f * blocks + i, bnd));
+                        edits.push((end, flags.collect(), 0));
+                    }
+                }
+                let mut w = BitWriter::with_capacity(bytes.len() * 2);
+                let mut pos = 0;
+                for (at, bits, replaced) in &edits {
+                    w.copy_bits(bytes, pos, at - pos);
+                    for &bit in bits {
+                        w.write_bit(bit);
+                    }
+                    pos = at + replaced;
+                }
+                w.copy_bits(bytes, pos, frame.end_bit - pos);
+                let body = w.position();
+                let words = (body + TAIL_BITS).div_ceil(16);
+                w.write_zeros(words * 16 - body);
+                let mut out = w.finish();
+                put_bits(&mut out, FRMSIZ_BIT, FRMSIZ_BITS, (words - 1) as u32);
+                oadec_eac3::repair::fix_crcs(&mut out).expect("a syncframe");
+                out
+            })
+            .collect()
+    }
+
+    /// The phase flags of every 2/0 block that sends them, read from the
+    /// bits after the coordinates: `(global block, ncplbnd, flags)`.
+    fn phase_flags(frames: &[Vec<u8>]) -> Vec<(usize, usize, Vec<bool>)> {
+        let opts = Options {
+            block_info: true,
+            ..Options::default()
+        };
+        let mut found = Vec::new();
+        for (f, bytes) in frames.iter().enumerate() {
+            let frame = Frame::parse(bytes, &mut Noise::default(), opts).expect("frame");
+            let blocks = frame.blocks.len();
+            let mut first = vec![true; 2];
+            for (i, b) in frame.blocks.iter().enumerate() {
+                let info = b.info.as_ref().expect("records");
+                if !info.cplinu {
+                    first.fill(true);
+                    continue;
+                }
+                assert!(info.phsflginu, "block {}: phsflginu 0", f * blocks + i);
+                let (end, any_new) = after_coordinates(bytes, info, &mut first);
+                let (_, span_end) = info.cpl_coord_span.expect("coordinates");
+                if !any_new {
+                    assert_eq!(
+                        span_end,
+                        end,
+                        "block {}: flags without coordinates",
+                        f * blocks + i
+                    );
+                    continue;
+                }
+                // the decoder read exactly ncplbnd flags after the coordinates
+                assert_eq!(span_end, end + info.ncplbnd, "block {}", f * blocks + i);
+                let mut r = oadec_bits::BitReader::new(bytes);
+                r.seek(end).expect("seek");
+                let flags = (0..info.ncplbnd)
+                    .map(|_| r.read_bool().expect("phsflg"))
+                    .collect();
+                found.push((f * blocks + i, info.ncplbnd, flags));
+            }
+        }
+        found
+    }
+
+    /// `verify`'s verdict of `frames`, written to a file of `tag`.
+    fn verified_clean(frames: &[Vec<u8>], tag: &str) -> bool {
+        let path =
+            std::env::temp_dir().join(format!("oadec-ecpl-phase-{}-{tag}.ec3", std::process::id()));
+        std::fs::write(&path, frames.concat()).expect("write");
+        let report = oadec_engine::verify(
+            &oadec_engine::source::Source::file(&path),
+            &oadec_engine::api::VerifyOptions::default(),
+        )
+        .expect("verify");
+        let _ = std::fs::remove_file(&path);
+        report.clean
+    }
+
+    /// The source the test below makes uses phase flags as written: `verify`
+    /// calls it clean, every coupling block has `phsflginu` 1, the decoder
+    /// reads `ncplbnd` flags exactly where clause 4.3.3 puts them, they are
+    /// the flags [`flag`] gave, and they change the samples (a flag negates
+    /// the right channel's coupled coefficients of its band, clause 7.4.3).
+    #[test]
+    fn the_phase_flag_source_is_what_it_was_made_to_be() {
+        let fixture = fixture_frames();
+        let source = with_phase_flags(&fixture);
+        assert!(verified_clean(&source, "source"), "the source is not clean");
+        let flags = phase_flags(&source);
+        assert!(flags.len() > 20, "{} blocks with flags", flags.len());
+        let (mut set, mut clear) = (0, 0);
+        for (global, nbnd, got) in &flags {
+            let want: Vec<bool> = (0..*nbnd).map(|bnd| flag(*global, bnd)).collect();
+            assert_eq!(got, &want, "block {global}");
+            set += got.iter().filter(|&&b| b).count();
+            clear += got.iter().filter(|&&b| !b).count();
+        }
+        assert!(set > 0 && clear > 0);
+        assert_ne!(
+            decode_bits(&fixture),
+            decode_bits(&source),
+            "the flags did nothing"
+        );
+    }
+
+    /// The band-by-band twin of a stream that uses phase flags: `verify`
+    /// calls it clean, every block that sends coordinates sends as many
+    /// phase flags as the twin has bands now (every sub-band its own band,
+    /// more than the source had), every flag 0, and it decodes in oadec bit
+    /// for bit as the enhanced coupling stream of the same plan and source.
+    #[test]
+    fn a_band_by_band_twin_of_a_phase_flag_stream_writes_a_flag_a_band() {
+        let fixture = fixture_frames();
+        let source = with_phase_flags(&fixture);
+        let path =
+            std::env::temp_dir().join(format!("oadec-ecpl-phase-{}-src.ec3", std::process::id()));
+        std::fs::write(&path, source.concat()).expect("write");
+        // the bands of every coupled block of the source (the twin may send
+        // coordinates, and so flags, where the source sent none)
+        let source_bands: std::collections::HashMap<usize, usize> = source
+            .iter()
+            .enumerate()
+            .flat_map(|(f, bytes)| {
+                let opts = Options {
+                    block_info: true,
+                    ..Options::default()
+                };
+                let frame = Frame::parse(bytes, &mut Noise::default(), opts).expect("frame");
+                let blocks = frame.blocks.len();
+                frame
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| {
+                        let info = b.info.as_ref().expect("records");
+                        info.cplinu.then_some((f * blocks + i, info.ncplbnd))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let twin = inject_from(
+            &path,
+            &format!("{BAND_VARYING}target standard\n"),
+            "phase-twin",
+        );
+        let enhanced = inject_from(&path, BAND_VARYING, "phase-ecpl");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(verified_clean(&twin, "twin"), "the twin is not clean");
+        let opts = Options {
+            block_info: true,
+            ..Options::default()
+        };
+        let flags = phase_flags(&twin);
+        assert!(flags.len() > 20, "{} blocks with flags", flags.len());
+        let blocks = Frame::parse(&twin[0], &mut Noise::default(), opts)
+            .expect("frame")
+            .blocks
+            .len();
+        let mut more = 0;
+        for (global, nbnd, got) in &flags {
+            let frame =
+                Frame::parse(&twin[global / blocks], &mut Noise::default(), opts).expect("frame");
+            let info = frame.blocks[global % blocks]
+                .info
+                .as_ref()
+                .expect("records");
+            let nsub = (3 + info.cplendf - info.cplbegf) as usize;
+            assert_eq!(*nbnd, nsub, "block {global}: a band a sub-band");
+            let had = source_bands[global];
+            assert!(
+                *nbnd >= had,
+                "block {global}: {nbnd} flags, the source had {had}"
+            );
+            more += usize::from(*nbnd > had);
+            assert!(got.iter().all(|&b| !b), "block {global}: {got:?}");
+        }
+        // the twin has more bands than the source, where flags counted by
+        // the source's bands would leave the frame a bit out of step
+        assert!(more > 0, "no block has more bands than the source");
+        let (e, s) = (decode_bits(&enhanced), decode_bits(&twin));
+        assert!(!e.is_empty());
+        assert_eq!(e.len(), s.len());
+        let off = e.iter().zip(&s).filter(|(a, b)| a != b).count();
+        assert_eq!(off, 0, "{off} samples differ");
     }
 }

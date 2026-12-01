@@ -680,6 +680,7 @@ fn what_no_output_writes_is_kept_beside_the_state() {
         2,
         Element::Trim(TrimElement {
             warp_mode: 1,
+            reserved: 0,
             global_trim_mode: 2,
             configs: configs.clone(),
             disable_per_object: None,

@@ -1,0 +1,2169 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "7",
+ "scenario": "M8",
+ "title": "TrueHD object PCM on the frozen holdout (M8.6) and the extended precision repeat round (M8.1b)",
+ "created_utc": "2026-11-29T14:56:16Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-29T07:17:57Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": "ffmpeg version 2026-11-19-git-01ca75d350-full_build-www.gyan.dev",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): first line of -version",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "a1a28bd5875aec85aadc5ae367f92a7351539977b2cab728df70b931c1519fbb",
+   "bytes": 4716032,
+   "tool_files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "holdout-freeze.json",
+   "sha256": "6dcc15deb022eb9dcf6c6cbe96f72adbab2f802c03a29f93f454bf1f8851d391",
+   "bytes": 197358
+  },
+  {
+   "label": "m81b-preregistration.json",
+   "sha256": "686c46710d1bad99d161f3b1a619dc91abf45d45443353d6d7938b2af5518546",
+   "bytes": 3573
+  },
+  {
+   "label": "m8.holdout-01.thd",
+   "sha256": "1e7ae4cd90ef735e79c5aaad056de7b6c8ef3877e914c42609abaf7b030703e3",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-02.thd",
+   "sha256": "8e2df23c206f9836fb9b22db44f6525a4f94ce5beae3c9a1d0a099bce2c05953",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-03.thd",
+   "sha256": "0bfd038fe9cd0d81c5187ac11c07be6063e52ad2a11373e3a391eaa7f38bb9c1",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-04.thd",
+   "sha256": "12490cea880d92e89f339b3e5a28aef57afa77bda371c7acfc67e9aded0cbac2",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-05.thd",
+   "sha256": "2ad7a3f404810b6368c8c0be19bf115d6fc3e410df58975180b4d543693b2fa0",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-06.thd",
+   "sha256": "56db3504d1bd4fe17691baf523255dc3fa888280d5ef878b6e0a4272c4e91a62",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-07.thd",
+   "sha256": "e7f77dbd81a8169046cd386bdd230c3c69d943419dee444c3335598edfdf2e63",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-08.thd",
+   "sha256": "78a6d86345e1bde04e01d8de72bee9e1522a3fdf21b5df786b4f5a0e3349c0e1",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-09.thd",
+   "sha256": "fe98d93bf213b179aebfd53bae4b50da7773a50a5f4d881e6c0d1a4b95bbb0b0",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-10.thd",
+   "sha256": "f2c1bb846f26be41090211751094998636b437e1a5d3b00d41d18009072bd351",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-11.thd",
+   "sha256": "e94859481772a0c29b6b102d6aaae826dac0c2265947f4ad8c89840cec682391",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-12.thd",
+   "sha256": "88ff7caf53caf648eb09b2e720b067717f5e3a40ddca2963bf39a362ac5f3952",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-13.thd",
+   "sha256": "a7a4e211b11f7bc3139128d2d784a6fe84bb23fbf274ade1866eba72be6fd0c0",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-14.thd",
+   "sha256": "c8f158dcab3d90b26f2967b0e54e7c45ced843bbda87014ac7557d70ca871833",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-15.thd",
+   "sha256": "f6b608843e2e29d9795200de496f1bafa67a53457e5259529e7099812a3f9181",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-16.thd",
+   "sha256": "33e87285c32f724bc42eb7488632cfb38c94313244e9efb5c39292fe31b84103",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-17.thd",
+   "sha256": "9c8bb9d5c8ce0785fffb9733fb272cb79d8b8075af91cb34b4bba078a02e6ae2",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-18.thd",
+   "sha256": "63740a4db850d213fdcab9ee608820131c5a459dc07b273585fd66f116fb0922",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-19.thd",
+   "sha256": "35f1633a714d1e0515415b6d951aa6eba9409584c265ca5e9e3e914e5416af52",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-20.thd",
+   "sha256": "a2f9a217958e1025cbbe35678b11a3d6c7c40c540a07a6b7a10c45dd5fa8fcf3",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-21.thd",
+   "sha256": "60947c1d9ef86df5caad9941a4691f407d08a4dba9e6f9e09ceea1a55d0018a0",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-22.thd",
+   "sha256": "4afd501f313c5586eaca87217397ac6eaf69c55fb2c60f57644c817a0ff2f780",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-23.thd",
+   "sha256": "dbe1689cd212dcc13d1f7f41255fe072fadc2f9c4f64a9a670e845b2eee9e441",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-24.thd",
+   "sha256": "e1b6486a62a9c08a9e84f1713686845a5ac5bb3b6733fe54122763e07b460743",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-25.thd",
+   "sha256": "60a82b604285897bc69397cec1c5ad862c756abd969b092c8e13d7aed1857620",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-26.thd",
+   "sha256": "a01ed0e6ac234ff5b58d00f4e76c76c6b52b3446be0d55210ea5cafd42720760",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-27.thd",
+   "sha256": "c60cdd7bc5981150c1615361a30629210560f22be084fa97da7ce6258aa9f810",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.holdout-28.thd",
+   "sha256": "9eb2675289460ad9ccc038b8fd76772898c90957c60745f166508ffb65d28ac3",
+   "bytes": 50000000
+  },
+  {
+   "label": "m8.m81b-nx.atmos.metadata",
+   "sha256": "b4f8cc03da02d60e23a382642cc8495b8c75e5848ca2a8384b0bd00a8d6b2633",
+   "bytes": 10469
+  },
+  {
+   "label": "m8.m81b-nz.atmos.metadata",
+   "sha256": "b71a5acf16933a73183e09f7bbcb2f54f7ec1764dda4a9aeb593253136f33c98",
+   "bytes": 11177
+  },
+  {
+   "label": "m8.m81b-nxz.atmos.metadata",
+   "sha256": "3407a5b11d084d014587139c87f66ee096623ab0b7d471a25e9084cfa3cbf863",
+   "bytes": 11208
+  }
+ ],
+ "outputs": [
+  {
+   "label": "m8.holdout-02.dolby43.s32",
+   "sha256": "a6d643b3e625adb8e53295ba5c8066d9fd8e3df544c59f87bde8a41deb648a0b",
+   "bytes": 331351040
+  },
+  {
+   "label": "m8.holdout-03.dolby43.s32",
+   "sha256": "b2c8c429dc3156c8541af42fbe9c5baa029ab88d66d9a96f661bccde27da0333",
+   "bytes": 378329600
+  },
+  {
+   "label": "m8.holdout-04.dolby43.s32",
+   "sha256": "19d293c5100d4291aaf5320233bc27b024ace94492cb0c166f46f003abcdf470",
+   "bytes": 293056000
+  },
+  {
+   "label": "m8.holdout-05.dolby43.s32",
+   "sha256": "e7e1b14d77dccd91c6539c406a09eb8edcf199551ecdca65e796f3580ca3fa76",
+   "bytes": 423127040
+  },
+  {
+   "label": "m8.holdout-06.dolby43.s32",
+   "sha256": "69f166ed3a5c636082b3f072993eb007d72734716f930197cc08ef4e26143165",
+   "bytes": 219709440
+  },
+  {
+   "label": "m8.holdout-07.dolby43.s32",
+   "sha256": "06c5d4a454880327e29bd7722947032fc2f047ffbaad3fa5bfc27506b0a4827d",
+   "bytes": 306862080
+  },
+  {
+   "label": "m8.holdout-08.dolby43.s32",
+   "sha256": "54f89df4839fef85343a1afee6b4d41493979d7e577f41268ec54c00aa2aa740",
+   "bytes": 271400960
+  },
+  {
+   "label": "m8.holdout-09.dolby43.s32",
+   "sha256": "6e42ac7ef067e3d1a076cbcfe77326987ef445b678e0570b0842e5900ee336a5",
+   "bytes": 320320000
+  },
+  {
+   "label": "m8.holdout-10.dolby43.s32",
+   "sha256": "6a00f5c1f68976ac3336b4cd0c9f95bbe6c76e207ddcd1b4d9f4aa762ee020a6",
+   "bytes": 302187520
+  },
+  {
+   "label": "m8.holdout-11.dolby43.s32",
+   "sha256": "b5529c1473ff1d3f434e4d701de5f3920dde06d04d43ef2400d065b4d0d662ad",
+   "bytes": 263984640
+  },
+  {
+   "label": "m8.holdout-13.dolby43.s32",
+   "sha256": "56cb59c0aae2ce41c39598edd01e9ebfc6c705e25451df6eab478eb15a7099e7",
+   "bytes": 459005440
+  },
+  {
+   "label": "m8.holdout-14.dolby43.s32",
+   "sha256": "5ec0539f13836400e23de35e1629151c5179e9e5dd2abce6e2bb6672f94fa947",
+   "bytes": 281054720
+  },
+  {
+   "label": "m8.holdout-16.dolby43.s32",
+   "sha256": "a513cd08d915677b00f4a76f647453d76fc1a3ffa0a0092504239dd60ced0763",
+   "bytes": 232714240
+  },
+  {
+   "label": "m8.holdout-18.dolby43.s32",
+   "sha256": "cc4fa222863960c7713517faa90060ae0305550bd8ce42ba1cc7e39c265841ec",
+   "bytes": 352286720
+  },
+  {
+   "label": "m8.holdout-22.dolby43.s32",
+   "sha256": "e3a8c45096b2452a3f1bb3b11082202664e94be578f1f03e6c00da8260e7bb4b",
+   "bytes": 440243200
+  },
+  {
+   "label": "m8.holdout-24.dolby43.s32",
+   "sha256": "d2444e2932976f71081ec0e2fc4b0a3ca82701ec3fea7451edf6f8462ee5c354",
+   "bytes": 263974400
+  },
+  {
+   "label": "m8.holdout-25.dolby43.s32",
+   "sha256": "68fe3d8d46802469f39c9bf25a8c8386c6555cbc2a80ffb6cdaf49a664a5de66",
+   "bytes": 461793280
+  },
+  {
+   "label": "m8.holdout-27.dolby43.s32",
+   "sha256": "884adb04e94d823004f9dfa4061d84cdf19167e2978af7ffcc9575fd0241aaa7",
+   "bytes": 461440000
+  },
+  {
+   "label": "m8.m81b-nx.y.mlp",
+   "sha256": "f979f38ec9718f66c7199cd32899e8113a15aaa81f4503a6eed3abfb3e6a3f04",
+   "bytes": 563042
+  },
+  {
+   "label": "m8.m81b-nx.y.ec3",
+   "sha256": "d8f16ed1a726cec15617858e9f5d8d796e6f33176d2a6a1c87ce384ff8983ad0",
+   "bytes": 112896
+  },
+  {
+   "label": "m8.m81b-nz.y.mlp",
+   "sha256": "052bf3a00c9fc7991eb1ff79b0ea8a5a5337cfaebf027fcfcacd3a7fd615e89d",
+   "bytes": 525190
+  },
+  {
+   "label": "m8.m81b-nz.y.ec3",
+   "sha256": "8cbfbda884c399626fe8bb43b7d56c99127caa09aa0d08cc6d0ce603ec8e90f0",
+   "bytes": 112896
+  },
+  {
+   "label": "m8.m81b-nxz.y.mlp",
+   "sha256": "6c366b80c71e42db16226813dc1ac8d2367c25d0ebc5613e0e5c5087742a9328",
+   "bytes": 562422
+  },
+  {
+   "label": "m8.m81b-nxz.y.ec3",
+   "sha256": "92c1a30d84f0e58779091d6405800ec17bc797cf941d5160f876ae1dcf203a10",
+   "bytes": 112896
+  },
+  {
+   "label": "m8.holdout-01.diagnostic.run.json",
+   "sha256": "ed94a41b65680cf793f2334aa7e407a25b2105c17b0d7b47147141705f9b0c56",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-01.diagnostic.log.txt",
+   "sha256": "ea5c2d771554e72bc1d7d493714f4b7a6f3c3182f96770251f999e11af3d9630",
+   "bytes": 5755
+  },
+  {
+   "label": "m8.holdout-01.diagnostic-wrap.run.json",
+   "sha256": "b279a00f3b24ba0fb55970094830135b2f5f61069aedc113bda3233f8e3e8c38",
+   "bytes": 560
+  },
+  {
+   "label": "m8.holdout-12.diagnostic.run.json",
+   "sha256": "e2f2c857788ed5fd15edac5baabbaf67c71e985256fd4c1f8eb7339952af1575",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-12.diagnostic.log.txt",
+   "sha256": "d16ffc096ebfbb00e248e4bef28add673030570236b8abdc4af469854d164de6",
+   "bytes": 4324
+  },
+  {
+   "label": "m8.holdout-12.diagnostic-wrap.run.json",
+   "sha256": "a429c75b685bd06d1858e2f31617afa64aa37046ab6bd46255a4aaf1d8901f2f",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-15.diagnostic.run.json",
+   "sha256": "e0ddc6996331dbb160352433fee957111556fb7f3028efa0d7a31dcb0653acda",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-15.diagnostic.log.txt",
+   "sha256": "1171bd536aa364e6fa5383d9989c6974e43f4043df228a67df1b349aadf78f72",
+   "bytes": 9094
+  },
+  {
+   "label": "m8.holdout-15.diagnostic-wrap.run.json",
+   "sha256": "895f860e673f09bfa8803994f410286e3a414368e51008968ab4a11be2a7e789",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-17.diagnostic.run.json",
+   "sha256": "b2c7c96f137ed9f521f9a26411afd09a91b7de619bbfd33ab0bfe74f2ed99135",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-17.diagnostic.log.txt",
+   "sha256": "04e1f8d586f7fb34670f76d818f72768520e684cb65c0d1e3a886e6537341428",
+   "bytes": 5755
+  },
+  {
+   "label": "m8.holdout-17.diagnostic-wrap.run.json",
+   "sha256": "7779b89720663f92f1e0761f57a8a2d95920e366d24f41b1ff3bc8ef2c3fddc5",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-19.diagnostic.run.json",
+   "sha256": "225c1f4229de45aef0f89ee60473c1e123ae8da6509115b5575eaca5cca5d360",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-19.diagnostic.log.txt",
+   "sha256": "bf4b0bc1e9c13e795fa9ac64cf5860461500978ad0981cb6f33b2d231d52640b",
+   "bytes": 5755
+  },
+  {
+   "label": "m8.holdout-19.diagnostic-wrap.run.json",
+   "sha256": "117e365c2b530e3280215b381ea879ddb05b04289cd984520a1942adebb505c5",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-20.diagnostic.run.json",
+   "sha256": "fbe81aef1f3ed325b3d66245665f2c5dbbd05911568f4f76530dc9d852e1b828",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-20.diagnostic.log.txt",
+   "sha256": "cb47214ec04e8648c4315ee05a1246553ef2182ea986c400db4395979eb9f80a",
+   "bytes": 4324
+  },
+  {
+   "label": "m8.holdout-20.diagnostic-wrap.run.json",
+   "sha256": "0cf23320e70dc0890590ebc2c4f228d6f12feeac998cb6d44512cf6f2fac5972",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-21.diagnostic.run.json",
+   "sha256": "38a80cb857b55f9ad67e1460747e810ce27a1b0ce9dcad27c543717501dc901b",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-21.diagnostic.log.txt",
+   "sha256": "bf8271417d57e06c20cc3af8c0116dfed860920789a718dc7a83c172247ba9c2",
+   "bytes": 3391
+  },
+  {
+   "label": "m8.holdout-21.diagnostic-wrap.run.json",
+   "sha256": "f36a6e2db5afd5ad1342b34e1f36f46ce6ebe566142fa9e69598e1a019a42280",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-23.diagnostic.run.json",
+   "sha256": "58535fef4ee86f444420e8661e7be03563d1caca82288b11310eac01ecda86d1",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-23.diagnostic.log.txt",
+   "sha256": "46e235962526462d064a5d9da0eecf161c1c44dd9263a5c60e9d0d663043e71e",
+   "bytes": 4324
+  },
+  {
+   "label": "m8.holdout-23.diagnostic-wrap.run.json",
+   "sha256": "7d21adb7fe1ac21440c876927e2db1492d33aebe1a2101c9bf3ffe34be94a8a6",
+   "bytes": 560
+  },
+  {
+   "label": "m8.holdout-26.diagnostic.run.json",
+   "sha256": "c21246a5d51d6cc1c45c8912073de07b6d6b0bbe487934d39d3d6c2aa4476dbb",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-26.diagnostic.log.txt",
+   "sha256": "cd8165520ae61eeb0be80c7d838cbea4e0f5e2c18f76eb3dc7a28a62a3e07267",
+   "bytes": 5755
+  },
+  {
+   "label": "m8.holdout-26.diagnostic-wrap.run.json",
+   "sha256": "1eeb496b880c816ba53e2212507efb119a2235c8e243a49e3483d2381a93a694",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-28.diagnostic.run.json",
+   "sha256": "fe7ef9908672dea1f106385fb2776476863fc3ad2b7847dff8355ed522f10364",
+   "bytes": 744
+  },
+  {
+   "label": "m8.holdout-28.diagnostic.log.txt",
+   "sha256": "6378f94131de349f6016ea7c2ea4f8c5017ee106b437266a90e03281d04459c1",
+   "bytes": 4324
+  },
+  {
+   "label": "m8.holdout-28.diagnostic-wrap.run.json",
+   "sha256": "48d39e434c572c66d113d7b8f5383d2a5a970d00b3fe8bee79cfbe707f630bb4",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-27.diagnostic.run.json",
+   "sha256": "4033d0efb8aec2a211b778e92f1cc6872718ea44f56b0b17aa96ad16a0f38f38",
+   "bytes": 745
+  },
+  {
+   "label": "m8.holdout-27.diagnostic.log.txt",
+   "sha256": "ab355fe9bb5e39598c1c3a9789456233030d160218a876df2062d42283b10eab",
+   "bytes": 155396059
+  },
+  {
+   "label": "m8.holdout-27.diagnostic-wrap.run.json",
+   "sha256": "15e10c0252da44796233722ca9a57a2d9a84ede72d122777c9367d310a79451a",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-15-au1.thd",
+   "sha256": "5f62b0ccd897218db23dbbacc62dc4d7a62e79cb5a86255dc33a27856a803be6",
+   "bytes": 6000000
+  },
+  {
+   "label": "m8.holdout-15-au1651.thd",
+   "sha256": "593ceb7c90d05bbef44dd787bf61099b3eeaceb2c1e318a358b4c74bd367cc51",
+   "bytes": 6000000
+  },
+  {
+   "label": "m8.holdout-27-au1.thd",
+   "sha256": "51a0a302267af5edd56ed89b434ec2487f7809bfc347e9c20fdde89dca7b52dd",
+   "bytes": 6000000
+  },
+  {
+   "label": "m8.holdout-27-au1420.thd",
+   "sha256": "e1bb5f1f3a5907a16472df58b9d8b6065ed1290979dfbbc223dfcc37608660e5",
+   "bytes": 6000000
+  },
+  {
+   "label": "m8.holdout-27-au3340.thd",
+   "sha256": "de225f078eddc37f1fcfe699e286460f96932fba73bee877bf9a62642dd9eb3a",
+   "bytes": 6000000
+  },
+  {
+   "label": "m8.holdout-27-au1420-p0.thd",
+   "sha256": "4d7f2e0cb826c823f3955790274cbe0efb0cb59a87aa03860cd50e87b9a890f4",
+   "bytes": 6000000
+  },
+  {
+   "label": "m8.holdout-27-au1420-p1.thd",
+   "sha256": "8ee5048533c15f1fc49cde3bd4d7258325ceaaca767c1fff9bd091132d364ae4",
+   "bytes": 6000000
+  },
+  {
+   "label": "m8.holdout-15.parser.run.json",
+   "sha256": "735ff5b3235809b09d2b4d70909e70e47a37d5d7ac48f89ac2d4e4372b282068",
+   "bytes": 669
+  },
+  {
+   "label": "m8.holdout-15.parser.log.txt",
+   "sha256": "627a3b7a877cf04089cad371fbdb663a0e711dc0a458973e0ee138be2953a78f",
+   "bytes": 68684869
+  },
+  {
+   "label": "m8.holdout-15.parser-wrap.run.json",
+   "sha256": "a17dc8a1bc8473c08ea0fff37804b61044164b83c335e70a17fd9f4149a074ff",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-27.parser.run.json",
+   "sha256": "da7ed8b7ef30fa58df5bd54f563a4adab050869509559bf78007a602c72babc6",
+   "bytes": 669
+  },
+  {
+   "label": "m8.holdout-27.parser.log.txt",
+   "sha256": "33d75ab644119609fdefd45348ac62067fc13eef9d7b197da5f436e7d452f238",
+   "bytes": 96677344
+  },
+  {
+   "label": "m8.holdout-27.parser-wrap.run.json",
+   "sha256": "573d130102bc1804d94ba83337b7660da756ad80461b90bf4f7e6bccfb4e451d",
+   "bytes": 561
+  },
+  {
+   "label": "m8.holdout-15-au1.diagnostic.run.json",
+   "sha256": "24f232a90b130d61c362a24457cb5f8f180e6afaab906f32eab321702e8dd165",
+   "bytes": 751
+  },
+  {
+   "label": "m8.holdout-15-au1.diagnostic.log.txt",
+   "sha256": "749f97c39e59cd6511aea8813a34cf31b8a67a42c58f419031032cdc36a1eb71",
+   "bytes": 4324
+  },
+  {
+   "label": "m8.holdout-15-au1.diagnostic-wrap.run.json",
+   "sha256": "c42b8e5ab10e3681da3f67774d57eebe7eaee5d33f5785a53b7c2beb5bedf018",
+   "bytes": 569
+  },
+  {
+   "label": "m8.holdout-15-au1651.diagnostic.run.json",
+   "sha256": "460530d84542d407b87452e6e8772d311dae989f01a09548770b70d72bb40c76",
+   "bytes": 758
+  },
+  {
+   "label": "m8.holdout-15-au1651.diagnostic.log.txt",
+   "sha256": "0e415f505f647c6c66978446aa819e16bd9ef2ee97cd1e331606ac08a85e4a5f",
+   "bytes": 4324
+  },
+  {
+   "label": "m8.holdout-15-au1651.diagnostic-wrap.run.json",
+   "sha256": "6c7890c471b2e58aeddda054fc718892c815119e432414e4f5027418d24d1c15",
+   "bytes": 578
+  },
+  {
+   "label": "m8.holdout-27-au1.diagnostic.run.json",
+   "sha256": "acc8fa7a73a54ae4f7293f77b909bfe14be6b6fb84b8fbc719f3c0c8851dc4f1",
+   "bytes": 752
+  },
+  {
+   "label": "m8.holdout-27-au1.diagnostic.log.txt",
+   "sha256": "f2d1222622f05429fb26505bbb9ed902dda52c6f321d7a6acf66acb594f8bf37",
+   "bytes": 10002806
+  },
+  {
+   "label": "m8.holdout-27-au1.diagnostic-wrap.run.json",
+   "sha256": "75c71d5b440a744d4685df08b0fa293506afb72cf5d01cdc5b9120bf387ffa2d",
+   "bytes": 570
+  },
+  {
+   "label": "m8.holdout-27-au1420.diagnostic.run.json",
+   "sha256": "9a583e6909755f5c900d0c02910b7d92a240163ffe6846eae7aba6bff7b1313e",
+   "bytes": 758
+  },
+  {
+   "label": "m8.holdout-27-au1420.diagnostic.log.txt",
+   "sha256": "2f2724ee4372c0dc603537d17148a5e28830dea7de72d10d400f8bcff40fcd14",
+   "bytes": 9784000
+  },
+  {
+   "label": "m8.holdout-27-au1420.diagnostic-wrap.run.json",
+   "sha256": "c0e3004b097b5044c1d4403c5056f2d57c85c82cd533060bb3db3ea48ac95e5c",
+   "bytes": 578
+  },
+  {
+   "label": "m8.holdout-27-au3340.diagnostic.run.json",
+   "sha256": "f9349cabf254fdbb176d3fdbaa8805705e989537e88361eaa1719ec7652c0a25",
+   "bytes": 758
+  },
+  {
+   "label": "m8.holdout-27-au3340.diagnostic.log.txt",
+   "sha256": "b88ffc6a8eb45e1b2bc48dd9067dfc64a214171151b6ce33221d9f7b09a95666",
+   "bytes": 9632512
+  },
+  {
+   "label": "m8.holdout-27-au3340.diagnostic-wrap.run.json",
+   "sha256": "ca0f1ee01906d5ff1d490cc8d9d516b65b11668baa77d3bc46a621786aba146e",
+   "bytes": 579
+  },
+  {
+   "label": "m8.holdout-27-au1420-p0.diagnostic.run.json",
+   "sha256": "84d13cf062d5a960c5d39ef4a90bb4abc585216906bc4c185ce79d08db33da64",
+   "bytes": 763
+  },
+  {
+   "label": "m8.holdout-27-au1420-p0.diagnostic.log.txt",
+   "sha256": "a555f9ebab0654cfdb35fa658921cc2adcaefd6d6de5037e52827f8f7a4e44cc",
+   "bytes": 4324
+  },
+  {
+   "label": "m8.holdout-27-au1420-p0.diagnostic-wrap.run.json",
+   "sha256": "f114fb634968de903076cfd1e244fc70666664ecce27dc1b0e8f856250045e8e",
+   "bytes": 588
+  },
+  {
+   "label": "m8.holdout-27-au1420-p1.diagnostic.run.json",
+   "sha256": "763574246e8686daf5f411022aed7993fe3b45c8280225d3be779a04d33fa4d1",
+   "bytes": 764
+  },
+  {
+   "label": "m8.holdout-27-au1420-p1.diagnostic.log.txt",
+   "sha256": "3e4ae2d92af25976641bdae9a40795afbf4a7177b2221b7acf1a4eda8de6f84c",
+   "bytes": 9784464
+  },
+  {
+   "label": "m8.holdout-27-au1420-p1.diagnostic-wrap.run.json",
+   "sha256": "7b0b1c83856e8b23365809746dc0e5f7c9029bdcf03f7d7b4f6b66ae9030c143",
+   "bytes": 588
+  }
+ ],
+ "measurements": [
+  {
+   "id": "M8.6",
+   "question": "TrueHD object PCM, 4.3, frozen holdout",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "differing samples at dialnorm -31",
+    "comparison": "==",
+    "value": 0,
+    "unit": "samples",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M8.6; d-thd-meta M-D6",
+    "conditions": {
+     "others": {
+      "gain_db_within": 3e-05,
+      "residual_lsb": [
+       0.398,
+       0.418
+      ],
+      "abs_r_max": 0.01
+     },
+     "truehdd": "identical bytes",
+     "refused": "counted, not a failure"
+    }
+   },
+   "metric": "differing samples at dialnorm -31",
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "R6 M3.1 decoded other titles the same way against 4.3"
+   },
+   "value": {
+    "titles": 28,
+    "opened": 18,
+    "refused": 10,
+    "opened_at_minus31": 14,
+    "differing_samples_at_minus31": 0,
+    "other_dialnorm_within": "4 of 4",
+    "truehdd_identical": "27 of 28",
+    "per_title": {
+     "holdout-01": {
+      "dialnorm": 31,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-02": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 5177360,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-03": {
+      "dialnorm": 27,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 5911400,
+      "channels": 12,
+      "same_length": true,
+      "fit_minus_nominal_db": 2.981701134174772e-05,
+      "residual_std_lsb24": 0.40826619893352234,
+      "corr_residual_signal": 1.6315674238330853e-07
+     },
+     "holdout-04": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 4579000,
+      "channels": 16,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-05": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 6611360,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-06": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 3432960,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-07": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 4794720,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-08": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 4240640,
+      "channels": 14,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-09": {
+      "dialnorm": 27,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 5005000,
+      "channels": 14,
+      "same_length": true,
+      "fit_minus_nominal_db": 2.9818754523523642e-05,
+      "residual_std_lsb24": 0.4082625767716502,
+      "corr_residual_signal": 2.7982168247147276e-08
+     },
+     "holdout-10": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 4721680,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-11": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 4124760,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-12": {
+      "dialnorm": 31,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-13": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 7171960,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-14": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 4391480,
+      "channels": 16,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-15": {
+      "dialnorm": 31,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-16": {
+      "dialnorm": 27,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 3636160,
+      "channels": 14,
+      "same_length": true,
+      "fit_minus_nominal_db": 2.981482848794422e-05,
+      "residual_std_lsb24": 0.4082416292757435,
+      "corr_residual_signal": 1.0758285713225778e-07
+     },
+     "holdout-17": {
+      "dialnorm": 27,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-18": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 5504480,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-19": {
+      "dialnorm": 31,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-20": {
+      "dialnorm": 31,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-21": {
+      "dialnorm": 27,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-22": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 6878800,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-23": {
+      "dialnorm": 27,
+      "opened": false,
+      "truehdd_identical": false,
+      "truehdd_note": "oadec is one access unit (40 samples) ahead of truehdd b54f209 from sample 1053080 on, the samples are otherwise equal; oadec verify puts a seamless branch (advance 1800 -> 0) at access unit 26327 = sample 1053080"
+     },
+     "holdout-24": {
+      "dialnorm": 27,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 4124600,
+      "channels": 14,
+      "same_length": true,
+      "fit_minus_nominal_db": 2.9817900209467305e-05,
+      "residual_std_lsb24": 0.4082883129817071,
+      "corr_residual_signal": 2.7731143936547036e-08
+     },
+     "holdout-25": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 7215520,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-26": {
+      "dialnorm": 31,
+      "opened": false,
+      "truehdd_identical": true
+     },
+     "holdout-27": {
+      "dialnorm": 31,
+      "opened": true,
+      "truehdd_identical": true,
+      "frames": 7210000,
+      "channels": 12,
+      "same_length": true,
+      "differing_samples": 0
+     },
+     "holdout-28": {
+      "dialnorm": 31,
+      "opened": false,
+      "truehdd_identical": true
+     }
+    },
+    "holdout_composition": {
+     "tracks": 28,
+     "original_tracks": {
+      "count": 26,
+      "languages": {
+       "eng": 25,
+       "kor": 1
+      },
+      "opened": 16,
+      "refused": 10
+     },
+     "added_later": {
+      "titles": [
+       "holdout-02",
+       "holdout-06"
+      ],
+      "what": "a track added later, encoded from a restored master",
+      "language": "tur",
+      "encoder": "Dolby's encoder (the owner's record); encoder version not recorded",
+      "opened": 2,
+      "refused": 0
+     },
+     "standing": "the two were frozen and measured like the rest; they are Dolby-encoded streams, so the comparison of decoders stands, but they are not disc tracks",
+     "basis": "the language and title tags of each source track (ffprobe -select_streams <track> -show_entries stream_tags=language,title; FFmpeg build 2026-11-30 b26a28e9f1, ffprobe SHA-256 e71b4f7e8c5a8979d84dde04722b2530d6c12056e0f9b5393ff83cd4187ce4e3, not the FFmpeg build of tool_versions, which was replaced on this machine; tags only, no audio read) and the owner's record for the two added tracks; neither added track carries an encoder tag"
+    }
+   },
+   "commands": [
+    "ffmpeg -v error -y -i <cut.thd> -c:a copy -strict -2 -movflags faststart -f mp4 <cut.mp4>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input.mp4> ! qtdemux ! capssetter caps=audio/x-true-hd replace=true join=false ! dlbtruehdparse enable-metadata=true ! dlbtruehddec out-ch-config=21 presentation=16 ! audio/x-raw(meta:DlbObjectAudioMeta),format=S32LE ! identity ! filesink location=<output>",
+    "oadec decode -p 3 --format pcm --order stream -o <out> <cut.thd>",
+    "truehdd decode --loglevel error --presentation 3 --output-path <base> <cut.thd> (b54f209, locked)"
+   ],
+   "inputs": [
+    "m8.holdout-01.thd",
+    "m8.holdout-02.thd",
+    "m8.holdout-03.thd",
+    "m8.holdout-04.thd",
+    "m8.holdout-05.thd",
+    "m8.holdout-06.thd",
+    "m8.holdout-07.thd",
+    "m8.holdout-08.thd",
+    "m8.holdout-09.thd",
+    "m8.holdout-10.thd",
+    "m8.holdout-11.thd",
+    "m8.holdout-12.thd",
+    "m8.holdout-13.thd",
+    "m8.holdout-14.thd",
+    "m8.holdout-15.thd",
+    "m8.holdout-16.thd",
+    "m8.holdout-17.thd",
+    "m8.holdout-18.thd",
+    "m8.holdout-19.thd",
+    "m8.holdout-20.thd",
+    "m8.holdout-21.thd",
+    "m8.holdout-22.thd",
+    "m8.holdout-23.thd",
+    "m8.holdout-24.thd",
+    "m8.holdout-25.thd",
+    "m8.holdout-26.thd",
+    "m8.holdout-27.thd",
+    "m8.holdout-28.thd"
+   ],
+   "verdict": "changed",
+   "differences": 1,
+   "verdict_reason": "14 titles at -31 opened, 0 differing samples; the 4 opened at other dialnorms hold gain, residual and correlation; but truehdd b54f209 is not byte-identical on 1 title (holdout-23, refused by Dolby): a one-access-unit offset from a seamless branch in oadec's reading",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "value.holdout_composition",
+     "old": null,
+     "new": {
+      "tracks": 28,
+      "original_tracks": {
+       "count": 26,
+       "languages": {
+        "eng": 25,
+        "kor": 1
+       },
+       "opened": 16,
+       "refused": 10
+      },
+      "added_later": {
+       "titles": [
+        "holdout-02",
+        "holdout-06"
+       ],
+       "what": "a track added later, encoded from a restored master",
+       "language": "tur",
+       "encoder": "Dolby's encoder (the owner's record); encoder version not recorded",
+       "opened": 2,
+       "refused": 0
+      },
+      "standing": "the two were frozen and measured like the rest; they are Dolby-encoded streams, so the comparison of decoders stands, but they are not disc tracks",
+      "basis": "the language and title tags of each source track (ffprobe -select_streams <track> -show_entries stream_tags=language,title; FFmpeg build 2026-11-30 b26a28e9f1, ffprobe SHA-256 e71b4f7e8c5a8979d84dde04722b2530d6c12056e0f9b5393ff83cd4187ce4e3, not the FFmpeg build of tool_versions, which was replaced on this machine; tags only, no audio read) and the owner's record for the two added tracks; neither added track carries an encoder tag"
+     },
+     "reason": "composition of the frozen holdout, written after M8.6, M8.6b and M8.6c: 26 of 28 tracks are the source file's original track, holdout-02 and holdout-06 are tracks added later, encoded from a restored master; verdict, threshold and counts unchanged"
+    }
+   ]
+  },
+  {
+   "id": "M8.1b",
+   "question": "extended precision per axis (repeat round, pre-registered reading rule)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "off-grid count per axis; |error| on the moving axis",
+    "comparison": "<=",
+    "value": "1/310 + 1/620",
+    "unit": "position units; fixed axis 0 off-grid, moving axis > 0",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M8.1; d-thd-meta M-D1 (one payload off-grid on a fixed axis is 'changed')"
+   },
+   "metric": "off-grid count per axis; |error| on the moving axis",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "new_encodings": {
+     "nx": {
+      "thd": {
+       "object": 11,
+       "events": 62,
+       "off_grid": {
+        "x": 49,
+        "y": 0,
+        "z": 0
+       },
+       "max_abs_error": {
+        "x": 0.005572256259292641,
+        "z": 0.0
+       },
+       "x_within": false,
+       "z_within_description": true,
+       "verdict": "changed",
+       "exit": 0,
+       "payloads_with_extended": 49
+      },
+      "joc": {
+       "object": 11,
+       "events": 44,
+       "off_grid": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+       },
+       "max_abs_error": {
+        "x": 0.010242015581099995,
+        "z": 0.0
+       },
+       "x_within": false,
+       "z_within_description": true,
+       "verdict": "unmeasurable",
+       "exit": 0,
+       "payloads_with_extended": 0
+      }
+     },
+     "nz": {
+      "thd": {
+       "object": 11,
+       "events": 59,
+       "off_grid": {
+        "x": 0,
+        "y": 0,
+        "z": 47
+       },
+       "max_abs_error": {
+        "x": 1.0161289976107213e-08,
+        "z": 0.01087801213814571
+       },
+       "x_within": true,
+       "z_within_description": true,
+       "verdict": "reproduced",
+       "exit": 0,
+       "payloads_with_extended": 50
+      },
+      "joc": {
+       "object": 11,
+       "events": 13,
+       "off_grid": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+       },
+       "max_abs_error": {
+        "x": 1.0161289976107213e-08,
+        "z": 0.03754467213814566
+       },
+       "x_within": true,
+       "z_within_description": false,
+       "verdict": "unmeasurable",
+       "exit": 0,
+       "payloads_with_extended": 0
+      }
+     },
+     "nxz": {
+      "thd": {
+       "object": 11,
+       "events": 62,
+       "off_grid": {
+        "x": 51,
+        "y": 0,
+        "z": 49
+       },
+       "max_abs_error": {
+        "x": 0.004794891723230138,
+        "z": 0.008809704748842573
+       },
+       "x_within": true,
+       "z_within_description": true,
+       "verdict": "reproduced",
+       "exit": 0,
+       "payloads_with_extended": 58
+      },
+      "joc": {
+       "object": 11,
+       "events": 48,
+       "off_grid": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+       },
+       "max_abs_error": {
+        "x": 0.010932545474282684,
+        "z": 0.03339190271228881
+       },
+       "x_within": false,
+       "z_within_description": false,
+       "verdict": "unmeasurable",
+       "exit": 0,
+       "payloads_with_extended": 0
+      }
+     }
+    },
+    "description_only_m81_encodings": {
+     "mx-thd": {
+      "encoding_sha256": "914ff1ea8a771802c2bb959f0b7533a7005837abbdbca10356a666008ad26e5e",
+      "object": 11,
+      "events": 62,
+      "off_grid": {
+       "x": 50,
+       "y": 0,
+       "z": 0
+      },
+      "max_abs_error": {
+       "x": 0.00645164677419352,
+       "z": 0.0
+      },
+      "x_within": false,
+      "z_within_description": true,
+      "verdict": "changed"
+     },
+     "mx-joc": {
+      "encoding_sha256": "89621fe490657fc8fd39e0c0d0ee05ce366a8e6367ffc39aa2358c96b2c8d2f1",
+      "object": 11,
+      "events": 50,
+      "off_grid": {
+       "x": 0,
+       "y": 0,
+       "z": 0
+      },
+      "max_abs_error": {
+       "x": 0.009677446774193577,
+       "z": 0.0
+      },
+      "x_within": false,
+      "z_within_description": true,
+      "verdict": "unmeasurable"
+     },
+     "mz-thd": {
+      "encoding_sha256": "f9091502d5c8f7cd1a6dcf1f7bb7d2b837d1e559511da34fab0b0e3e04905aa9",
+      "object": 11,
+      "events": 60,
+      "off_grid": {
+       "x": 0,
+       "y": 0,
+       "z": 48
+      },
+      "max_abs_error": {
+       "x": 0.0,
+       "z": 0.01118279403225806
+      },
+      "x_within": true,
+      "z_within_description": true,
+      "verdict": "reproduced"
+     },
+     "mz-joc": {
+      "encoding_sha256": "09e1e2f615b89414cc93e672c182dacf86736ba467ecfc9a7df647df025b5c68",
+      "object": 11,
+      "events": 13,
+      "off_grid": {
+       "x": 0,
+       "y": 0,
+       "z": 0
+      },
+      "max_abs_error": {
+       "x": 0.0,
+       "z": 0.027956992580645157
+      },
+      "x_within": true,
+      "z_within_description": false,
+      "verdict": "unmeasurable"
+     },
+     "mxz-thd": {
+      "encoding_sha256": "75be821c1e8ae142f787e9f053d983734b2215a943faa6e08db063d91ba164d9",
+      "object": 11,
+      "events": 62,
+      "off_grid": {
+       "x": 50,
+       "y": 0,
+       "z": 50
+      },
+      "max_abs_error": {
+       "x": 0.00645164677419352,
+       "z": 0.009032253064516119
+      },
+      "x_within": false,
+      "z_within_description": true,
+      "verdict": "changed"
+     },
+     "mxz-joc": {
+      "encoding_sha256": "77c3794066fc9cc3dbc942dc496f2b09960d4aaf2415200e87bca077228e15af",
+      "object": 11,
+      "events": 53,
+      "off_grid": {
+       "x": 0,
+       "y": 0,
+       "z": 0
+      },
+      "max_abs_error": {
+       "x": 0.012903232903225814,
+       "z": 0.034408595483870985
+      },
+      "x_within": false,
+      "z_within_description": false,
+      "verdict": "unmeasurable"
+     }
+    }
+   },
+   "commands": [
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <master> -o <out> --overwrite 1",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --overwrite 1",
+    "oadec decode --format damf -o <base> <stream>"
+   ],
+   "inputs": [
+    "m81b-preregistration.json",
+    "m8.m81b-nx.atmos.metadata",
+    "m8.m81b-nz.atmos.metadata",
+    "m8.m81b-nxz.atmos.metadata"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "by the pre-registered rule: on all three TrueHD encodings the fixed axes have 0 off-grid events and the moving axes have off-grid events (x 49/51, z 47/49), which is the x <-> z order oadec reads; but on the x-only master the largest x error against the nearest master event is 0.00557, above 1/310 + 1/620 = 0.00484, so the TrueHD line is 'changed'. JOC writes no extended object element: unmeasurable",
+   "differences": 1
+  },
+  {
+   "id": "M8.6b",
+   "question": "why Reference Player 4.3 in object mode does not open 10 titles of the frozen holdout (written after M8.6, descriptive)",
+   "answer": "Read from the decoder's own log (gst-launch --gst-debug through measure.py run, M8.6's pipeline with fakesink, no PCM read). Five titles (holdout-01, holdout-15, holdout-17, holdout-19, holdout-26): on the first access unit the parser and the decoder report \"code 0xf9: Evolution metadata validity failure\" (parser and decoder info), on the second the decoder reports \"Dolby TrueHD decoder error, code 0xfe: Consecutive Evo frames fail security check\" (three lines), and then decode_oamdi gives \"error: Selected Dolby TrueHD presentation is not available\". In holdout-15, logged at parser level 6 and decoder level 7, the 0xf9 lines come at the access unit at byte 0 and the 0xfe lines at the one at byte 484; the other four were logged at level 5, which gives no offsets, and show the same lines in the same order around the parser's frames. Four titles (holdout-12, holdout-20, holdout-23, holdout-28): the same 0xf9 lines on the first access unit, no 0xfe, then the same \"error: Selected Dolby TrueHD presentation is not available\". One title (holdout-21): no code before the same \"error: Selected Dolby TrueHD presentation is not available\"; by oadec's reading its first Evolution frame is in access unit 14 (in access unit 0 on the other 27 cuts). Control holdout-27 (opened in M8.6): exit 0, 180251 decoder \"handle frame\" lines, 0 lines of 0xf9 and 0xfe. Why the check fails on these nine titles was not measured and is not known: the cuts are the first 50 000 000 bytes of the tracks with their bytes untouched (the cut SHA-256 of the freeze); by oadec's reading the header and frame parities of the first four Evolution frames hold and the cut has no container or sync error; key_id 0 and a 1-byte primary protection word, as on the titles that open. The protection word was not verified and no key was searched. Why holdout-21 gives no code is not known either.",
+   "evidence_class": "K",
+   "threshold": null,
+   "metric": "decoder log lines per title by code (gst-launch --gst-debug, Dolby plug-in categories only); oadec's own reading of the cut (emdf --dump 4)",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "a diagnostic look after M8.6; no older decoder log of these titles exists"
+   },
+   "value": {
+    "refused_titles": 10,
+    "security_check": {
+     "titles": [
+      "holdout-01",
+      "holdout-15",
+      "holdout-17",
+      "holdout-19",
+      "holdout-26"
+     ],
+     "messages": [
+      "Dolby TrueHD parser info, code 0xf9: Evolution metadata validity failure",
+      "Dolby TrueHD decoder info, code 0xf9: Evolution metadata validity failure",
+      "Dolby TrueHD decoder error, code 0xfe: Consecutive Evo frames fail security check",
+      "error: Selected Dolby TrueHD presentation is not available"
+     ]
+    },
+    "validity_only": {
+     "titles": [
+      "holdout-12",
+      "holdout-20",
+      "holdout-23",
+      "holdout-28"
+     ],
+     "messages": [
+      "Dolby TrueHD parser info, code 0xf9: Evolution metadata validity failure",
+      "Dolby TrueHD decoder info, code 0xf9: Evolution metadata validity failure",
+      "error: Selected Dolby TrueHD presentation is not available"
+     ]
+    },
+    "no_code": {
+     "titles": [
+      "holdout-21"
+     ],
+     "messages": [
+      "error: Selected Dolby TrueHD presentation is not available"
+     ]
+    },
+    "control": {
+     "title": "holdout-27",
+     "gst_launch_exit": 0,
+     "decoder_handle_frame_lines": 180251,
+     "code_0xf9_lines": 0,
+     "code_0xfe_lines": 0
+    },
+    "per_title": {
+     "holdout-01": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 3,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-12": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 0,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-15": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:7,dlbtruehdparse:6",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 3,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-17": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 3,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-19": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 3,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-20": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 0,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-21": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 0,
+       "code_0xfe": 0,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 14
+     },
+     "holdout-23": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 0,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-26": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 3,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-28": {
+      "opened_in_m8_6": false,
+      "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+      "gst_launch_exit": 1,
+      "log_lines": {
+       "code_0xf9": 2,
+       "code_0xfe": 0,
+       "presentation_not_available": 2
+      },
+      "oadec_first_evolution_access_unit": 0
+     },
+     "holdout-27": {
+      "opened_in_m8_6": true,
+      "gst_debug": "dlbtruehddec:7,dlbtruehdparse:6",
+      "gst_launch_exit": 0,
+      "log_lines": {
+       "code_0xf9": 0,
+       "code_0xfe": 0,
+       "presentation_not_available": 0,
+       "decoder_handle_frame": 180252,
+       "decoder_finish_frame": 180250
+      },
+      "oadec_first_evolution_access_unit": 0
+     }
+    },
+    "oadec_reading_of_the_28_cuts": {
+     "first_evolution_access_unit": {
+      "holdout-21": 14,
+      "the other 27": 0
+     },
+     "first_four_evolution_frames": "header parity ok, frame parity ok, key_id 0, primary protection 1 byte, on all 28 (opened and refused alike)",
+     "container_errors": 0,
+     "sync_errors": 0,
+     "cut_bytes": 50000000
+    },
+    "holdout_composition": "all 10 refused are original tracks; both re-encoded tracks (holdout-02 and holdout-06) open"
+   },
+   "commands": [
+    "<FFMPEG>/ffmpeg.exe -v error -y -i <cut.thd> -c:a copy -strict -2 -movflags faststart -f mp4 <cut.mp4>",
+    "<DRP>/gst-launch-1.0.exe --gst-debug=<SPEC> --gst-debug-no-color filesrc location=<cut.mp4> ! qtdemux ! capssetter caps=audio/x-true-hd replace=true join=false ! dlbtruehdparse enable-metadata=true ! dlbtruehddec out-ch-config=21 presentation=16 ! fakesink (SPEC dlbtruehddec:5,dlbtruehdparse:5; dlbtruehddec:7,dlbtruehdparse:6 for holdout-15 and holdout-27)",
+    "<CARGO_BIN>/oadec.exe emdf --dump 4 <cut.thd> (all 28 cuts)"
+   ],
+   "inputs": [
+    "m8.holdout-01.thd",
+    "m8.holdout-02.thd",
+    "m8.holdout-03.thd",
+    "m8.holdout-04.thd",
+    "m8.holdout-05.thd",
+    "m8.holdout-06.thd",
+    "m8.holdout-07.thd",
+    "m8.holdout-08.thd",
+    "m8.holdout-09.thd",
+    "m8.holdout-10.thd",
+    "m8.holdout-11.thd",
+    "m8.holdout-12.thd",
+    "m8.holdout-13.thd",
+    "m8.holdout-14.thd",
+    "m8.holdout-15.thd",
+    "m8.holdout-16.thd",
+    "m8.holdout-17.thd",
+    "m8.holdout-18.thd",
+    "m8.holdout-19.thd",
+    "m8.holdout-20.thd",
+    "m8.holdout-21.thd",
+    "m8.holdout-22.thd",
+    "m8.holdout-23.thd",
+    "m8.holdout-24.thd",
+    "m8.holdout-25.thd",
+    "m8.holdout-26.thd",
+    "m8.holdout-27.thd",
+    "m8.holdout-28.thd"
+   ],
+   "verdict": "unmeasurable",
+   "verdict_reason": "description: no threshold or prediction was written before these runs, so the measurement gives no reproduced or changed; the counts and messages are in value and answer",
+   "oracle_version_family": "drp-4.3",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "value.holdout_composition",
+     "old": null,
+     "new": "all 10 refused are original tracks; both re-encoded tracks (holdout-02 and holdout-06) open",
+     "reason": "composition of the frozen holdout, written after M8.6, M8.6b and M8.6c: 26 of 28 tracks are the source file's original track, holdout-02 and holdout-06 are tracks added later, encoded from a restored master; verdict, threshold and counts unchanged; see M8.6 value.holdout_composition"
+    }
+   ]
+  },
+  {
+   "id": "M8.6c",
+   "question": "does the refusal of M8.6b go with the title, with where the cut begins, or with the protection word of the first Evolution frame (written after M8.6, descriptive)",
+   "answer": "Read from the player's own log (measure.py run --gst-debug, Reference Player 4.3, fakesink, no PCM read) and oadec's own parse. (1) Parser alone (no decoder element, dlbtruehdparse:6), whole cut: holdout-15 (refused in M8.6) exit 0 with one line \"Dolby TrueHD parser info, code 0xf9: Evolution metadata validity failure\"; holdout-27 (opened) exit 0, no code line. (2) Sub-cuts of 6 000 000 bytes that begin at an access unit with a major sync and an Evolution frame: holdout-15 from access unit 1 and from 1651 both give \"code 0xf9: Evolution metadata validity failure\" (parser and decoder) and \"Selected Dolby TrueHD presentation is not available\", exit 1; holdout-27 from access units 1, 1420 and 3340 all preroll and reach EOS, exit 0, no 0xf9 or 0xfe. So on these two titles the refusal goes with the title, not with where the cut begins or with the data before it. (3) holdout-27 from access unit 1420 with one bit of the primary protection word flipped and the frame parity put right (2 bytes changed; oadec reads both parities ok): edited in the first Evolution frame (access unit 0), the same 0xf9 lines and \"Selected Dolby TrueHD presentation is not available\", exit 1; edited only in the second (access unit 39), one decoder line \"Dolby TrueHD decoder info, code 0xf9: Evolution metadata validity failure\", no 0xfe, prerolled and EOS, exit 0. A one-bit change of the first frame's protection word on a title that opens gives the same refusal; a single bad frame in mid-stream is tolerated. Predictions A and B were written before (3) in a local note of the lead, not in scenarios.json, so no verdict is given on them; both held. Limits: the sub-cuts and the edit were made on two titles only (holdout-15 and holdout-27); the same was not measured on the other refused titles. Why the protection words of the nine titles that report 0xf9 do not pass was not measured and is not known: oadec does not verify the protection word, and no key was searched.",
+   "evidence_class": "K",
+   "threshold": null,
+   "metric": "decoder and parser log lines by code, exit, preroll and EOS per run (gst-launch --gst-debug, Dolby plug-in categories only); oadec's own reading of sub-cuts and edits (emdf --dump)",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "diagnostic looks after M8.6b; no older decoder log of these files exists"
+   },
+   "value": {
+    "parser_only": {
+     "holdout-15": {
+      "gst_debug": "dlbtruehdparse:6",
+      "gst_launch_exit": 0,
+      "decoder_in_pipeline": false,
+      "code_0xf9_lines": 1,
+      "code_0xfe_lines": 0,
+      "presentation_not_available_lines": 0,
+      "prerolled": true,
+      "eos": true
+     },
+     "holdout-27": {
+      "gst_debug": "dlbtruehdparse:6",
+      "gst_launch_exit": 0,
+      "decoder_in_pipeline": false,
+      "code_0xf9_lines": 0,
+      "code_0xfe_lines": 0,
+      "presentation_not_available_lines": 0,
+      "prerolled": true,
+      "eos": true
+     }
+    },
+    "sub_cuts": {
+     "holdout-15-au1": {
+      "sha256": "5f62b0ccd897218db23dbbacc62dc4d7a62e79cb5a86255dc33a27856a803be6",
+      "bytes": 6000000,
+      "from": "m8.holdout-15.thd",
+      "start_access_unit": 1,
+      "start_byte": 484,
+      "starts_at_major_sync": true,
+      "evolution_frame_at_start": true,
+      "first_two_evolution_frames_oadec": [
+       {
+        "access_unit": 0,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         227
+        ]
+       },
+       {
+        "access_unit": 37,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         97
+        ]
+       }
+      ],
+      "run": {
+       "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+       "gst_launch_exit": 1,
+       "decoder_in_pipeline": true,
+       "code_0xf9_lines": 2,
+       "code_0xfe_lines": 0,
+       "presentation_not_available_lines": 2,
+       "prerolled": false,
+       "eos": false
+      }
+     },
+     "holdout-15-au1651": {
+      "sha256": "593ceb7c90d05bbef44dd787bf61099b3eeaceb2c1e318a358b4c74bd367cc51",
+      "bytes": 6000000,
+      "from": "m8.holdout-15.thd",
+      "start_access_unit": 1651,
+      "start_byte": 188420,
+      "starts_at_major_sync": true,
+      "evolution_frame_at_start": true,
+      "first_two_evolution_frames_oadec": [
+       {
+        "access_unit": 0,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         176
+        ]
+       },
+       {
+        "access_unit": 38,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         243
+        ]
+       }
+      ],
+      "run": {
+       "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+       "gst_launch_exit": 1,
+       "decoder_in_pipeline": true,
+       "code_0xf9_lines": 2,
+       "code_0xfe_lines": 0,
+       "presentation_not_available_lines": 2,
+       "prerolled": false,
+       "eos": false
+      }
+     },
+     "holdout-27-au1": {
+      "sha256": "51a0a302267af5edd56ed89b434ec2487f7809bfc347e9c20fdde89dca7b52dd",
+      "bytes": 6000000,
+      "from": "m8.holdout-27.thd",
+      "start_access_unit": 1,
+      "start_byte": 340,
+      "starts_at_major_sync": true,
+      "evolution_frame_at_start": true,
+      "first_two_evolution_frames_oadec": [
+       {
+        "access_unit": 0,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         7
+        ]
+       },
+       {
+        "access_unit": 37,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         20
+        ]
+       }
+      ],
+      "run": {
+       "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+       "gst_launch_exit": 0,
+       "decoder_in_pipeline": true,
+       "code_0xf9_lines": 0,
+       "code_0xfe_lines": 0,
+       "presentation_not_available_lines": 0,
+       "prerolled": true,
+       "eos": true
+      }
+     },
+     "holdout-27-au1420": {
+      "sha256": "e1bb5f1f3a5907a16472df58b9d8b6065ed1290979dfbbc223dfcc37608660e5",
+      "bytes": 6000000,
+      "from": "m8.holdout-27.thd",
+      "start_access_unit": 1420,
+      "start_byte": 183224,
+      "starts_at_major_sync": true,
+      "evolution_frame_at_start": true,
+      "first_two_evolution_frames_oadec": [
+       {
+        "access_unit": 0,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         99
+        ]
+       },
+       {
+        "access_unit": 39,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         147
+        ]
+       }
+      ],
+      "run": {
+       "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+       "gst_launch_exit": 0,
+       "decoder_in_pipeline": true,
+       "code_0xf9_lines": 0,
+       "code_0xfe_lines": 0,
+       "presentation_not_available_lines": 0,
+       "prerolled": true,
+       "eos": true
+      }
+     },
+     "holdout-27-au3340": {
+      "sha256": "de225f078eddc37f1fcfe699e286460f96932fba73bee877bf9a62642dd9eb3a",
+      "bytes": 6000000,
+      "from": "m8.holdout-27.thd",
+      "start_access_unit": 3340,
+      "start_byte": 537262,
+      "starts_at_major_sync": true,
+      "evolution_frame_at_start": true,
+      "first_two_evolution_frames_oadec": [
+       {
+        "access_unit": 0,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         211
+        ]
+       },
+       {
+        "access_unit": 39,
+        "header_parity": "ok",
+        "frame_parity": "ok",
+        "key_id": 0,
+        "primary_protection": [
+         55
+        ]
+       }
+      ],
+      "run": {
+       "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+       "gst_launch_exit": 0,
+       "decoder_in_pipeline": true,
+       "code_0xf9_lines": 0,
+       "code_0xfe_lines": 0,
+       "presentation_not_available_lines": 0,
+       "prerolled": true,
+       "eos": true
+      }
+     }
+    },
+    "edits": {
+     "holdout-27-au1420-p0": {
+      "sha256": "4d7f2e0cb826c823f3955790274cbe0efb0cb59a87aa03860cd50e87b9a890f4",
+      "bytes": 6000000,
+      "from": "holdout-27-au1420",
+      "edited_evolution_frame": 0,
+      "access_unit": 0,
+      "unit_bytes": 732,
+      "changed_bytes": [
+       {
+        "offset_in_unit": 728,
+        "before": 140,
+        "after": 156
+       },
+       {
+        "offset_in_unit": 731,
+        "before": 169,
+        "after": 185
+       }
+      ],
+      "primary_protection_before_after": [
+       99,
+       227
+      ],
+      "oadec_after": "header parity ok, frame parity ok, key_id 0, 0 container errors",
+      "run": {
+       "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+       "gst_launch_exit": 1,
+       "decoder_in_pipeline": true,
+       "code_0xf9_lines": 2,
+       "code_0xfe_lines": 0,
+       "presentation_not_available_lines": 2,
+       "prerolled": false,
+       "eos": false
+      }
+     },
+     "holdout-27-au1420-p1": {
+      "sha256": "8ee5048533c15f1fc49cde3bd4d7258325ceaaca767c1fff9bd091132d364ae4",
+      "bytes": 6000000,
+      "from": "holdout-27-au1420",
+      "edited_evolution_frame": 1,
+      "access_unit": 39,
+      "unit_bytes": 212,
+      "changed_bytes": [
+       {
+        "offset_in_unit": 208,
+        "before": 146,
+        "after": 130
+       },
+       {
+        "offset_in_unit": 211,
+        "before": 95,
+        "after": 79
+       }
+      ],
+      "primary_protection_before_after": [
+       147,
+       19
+      ],
+      "oadec_after": "header parity ok, frame parity ok, key_id 0, 0 container errors",
+      "run": {
+       "gst_debug": "dlbtruehddec:5,dlbtruehdparse:5",
+       "gst_launch_exit": 0,
+       "decoder_in_pipeline": true,
+       "code_0xf9_lines": 1,
+       "code_0xfe_lines": 0,
+       "presentation_not_available_lines": 0,
+       "prerolled": true,
+       "eos": true
+      }
+     }
+    },
+    "edit_recipe": "In the 6 000 000-byte sub-cut holdout-27-au1420 (SHA-256 above), take the Evolution frame named (p0: the first, in access unit 0; p1: the second, in access unit 39). oadec emdf --dump reports its container with key_id 0, a 1-byte primary protection word and bits_offset 451: bit 451 of the Evolution frame, counted from the frame's first byte, most significant bit first, is the first (most significant) bit of that word. Flip it (frame byte 56, mask 0x10). Then XOR the last byte of the same access unit, which carries the frame parity, with the same mask 0x10. Nothing else changes: 2 bytes differ, the length is the same, and oadec reads header parity ok and frame parity ok after. p0: unit 0 of 732 bytes, unit bytes 728 (0x8C -> 0x9C) and 731 (0xA9 -> 0xB9), primary word 99 -> 227. p1: unit 39 of 212 bytes, unit bytes 208 (0x92 -> 0x82) and 211 (0x5F -> 0x4F), primary word 147 -> 19.",
+    "prediction_before_edit_runs": {
+     "written_utc": "2026-11-30T17:21:42Z",
+     "where": "a local note of the lead (not scenarios.json); the time is the note's modification time, before the edited files were made and before the runs",
+     "text": "Written before the run, in English translation: Input: the sub-cut of holdout-27 (a title 4.3 opens) that begins at access unit 1420; edit: one bit of the primary protection word is flipped, the frame parity is put right, no other byte changes. Prediction A (the first Evolution frame is edited): the player writes \"code 0xf9: Evolution metadata validity failure\" at that frame and does not open the object presentation (\"Selected Dolby TrueHD presentation is not available\"). Prediction B (only the second Evolution frame is edited): the presentation opens; at that frame 0xf9 may or may not be written (no prediction), 0xfe is not written, and the stream decodes to its end. If A fails, the reading 'the refusal comes from the protection word' falls. If B fails, the reading that a single error is tolerated falls.",
+     "verdict": "none given (not pre-registered in scenarios.json)",
+     "as_read": {
+      "A": "held",
+      "B": "held"
+     }
+    },
+    "info_scan_of_the_28_cuts": {
+     "by": "the lead's scan, not re-run here",
+     "table_sha256": "fe584d3eb5e1713ef35eec6c0e4a926e20f611bca420adde4c4be85596401520",
+     "reading": "of the 340 fields of oadec info --json and oamd --json, none separates the nine refused titles that report 0xf9 from the eighteen that open, but the file name and the count of trailing bytes"
+    },
+    "looks": {
+     "diagnostic_2_parser_only": 2,
+     "diagnostic_3_sub_cuts": 5,
+     "diagnostic_3_edits": 2,
+     "dolby_looks": 9,
+     "pcm_read": false
+    },
+    "holdout_composition": "all 10 refused are original tracks; both re-encoded tracks (holdout-02 and holdout-06) open"
+   },
+   "commands": [
+    "<FFMPEG>/ffmpeg.exe -v error -y -i <cut or sub-cut .thd> -c:a copy -strict -2 -movflags faststart -f mp4 <x.mp4>",
+    "<DRP>/gst-launch-1.0.exe --gst-debug=dlbtruehdparse:6 --gst-debug-no-color filesrc location=<cut.mp4> ! qtdemux ! capssetter caps=audio/x-true-hd replace=true join=false ! dlbtruehdparse enable-metadata=true ! fakesink",
+    "<DRP>/gst-launch-1.0.exe --gst-debug=dlbtruehddec:5,dlbtruehdparse:5 --gst-debug-no-color filesrc location=<sub-cut.mp4> ! qtdemux ! capssetter caps=audio/x-true-hd replace=true join=false ! dlbtruehdparse enable-metadata=true ! dlbtruehddec out-ch-config=21 presentation=16 ! fakesink",
+    "sub-cut: bytes [start of access unit k, + 6 000 000) of the cut, k a major sync with an Evolution frame",
+    "edit: see value.edit_recipe",
+    "<CARGO_BIN>/oadec.exe emdf --dump <n> <cut, sub-cut or edit .thd>"
+   ],
+   "inputs": [
+    "m8.holdout-15.thd",
+    "m8.holdout-27.thd"
+   ],
+   "verdict": "unmeasurable",
+   "verdict_reason": "description: no threshold was written before (1) and (2); the predictions of (3) were written before its runs only in a local note, not in scenarios.json, so no reproduced or changed is given; counts and messages are in value and answer",
+   "oracle_version_family": "drp-4.3",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "value.holdout_composition",
+     "old": null,
+     "new": "all 10 refused are original tracks; both re-encoded tracks (holdout-02 and holdout-06) open",
+     "reason": "composition of the frozen holdout, written after M8.6, M8.6b and M8.6c: 26 of 28 tracks are the source file's original track, holdout-02 and holdout-06 are tracks added later, encoded from a restored master; verdict, threshold and counts unchanged; see M8.6 value.holdout_composition"
+    }
+   ]
+  }
+ ],
+ "notes": [
+  "The holdout freeze file's SHA-256 (6dcc15de...d391) was recorded by the lead before any Dolby look; one look per title, 28 looks.",
+  "The comparison conventions (lag 0, Dolby words = oadec samples << 8, 16 channels with silent padding, truehdd CAF big-endian 24-bit) were checked on two development clips before the holdout run.",
+  "Two script errors in the comparison step were fixed after the Dolby run, from the stored outputs, without a new Dolby call: oadec's exit 7 (82 trailing bytes of the 50 MB cut) was taken as a failure, and the channel count was read from the wrong CAF field.",
+  "M8.1b's reading rule was pre-registered (SHA-256 686c4671...8546) and recorded by the lead before the masters were written. The M8.1 encodings read with the same rule are a description only.",
+  "Every Dolby call went through tools/measure/measure.py run under the local lock.",
+  "M8.6b, added 2026-11-30 after the runs, descriptive (no threshold): the lead's diagnostic looks of looks.md are 11 Dolby looks, one per title (the 10 refused and holdout-27 as control), the decoder's log only, PCM not read (fakesink). Two earlier rows (holdout-15 and holdout-27, 2026-11-30T16:48Z) made no Dolby call: the gate refused the log option then and only the FFmpeg wrap ran. Each diagnostic run record (outputs m8.holdout-NN.diagnostic.run.json) carries gst_debug and the tokenised call; its output SHA-256 is the log's (m8.holdout-NN.diagnostic.log.txt), and its gst-launch and FFmpeg SHA-256 are the ones in tool_versions. The basis is the player's log and oadec's own parse; the protection word was not verified and no key was searched.",
+  "M8.6c, added 2026-11-30 after the runs, descriptive (no threshold): the lead's diagnostic looks 2 and 3 of looks.md are 9 Dolby looks (2 parser-only on whole cuts, 5 sub-cuts, 2 edited sub-cuts), logs only, PCM not read (fakesink). The sub-cuts and the edited files are bound by SHA-256 in outputs (m8.holdout-NN-auK*.thd), as are each run record (carrying gst_debug and the tokenised call), its log and its FFmpeg wrap; gst-launch and FFmpeg match tool_versions by SHA-256. The predictions of the edit runs were written before them in a local note of the lead, not pre-registered in scenarios.json: no verdict on them.",
+  "Holdout composition, added 2026-11-30 after M8.6, M8.6b and M8.6c (amendments on the three): 26 of the 28 tracks are the source file's original track (25 eng, 1 kor); holdout-02 and holdout-06 are tracks added later, encoded from a restored master (tur), encoder version not recorded. Of the original tracks 16 opened and 10 were refused; both added tracks opened. The two were frozen and measured like the rest; they are Dolby-encoded streams, so the comparison of decoders stands, but they are not disc tracks. No verdict, threshold or count changed."
+ ]
+}

@@ -110,6 +110,7 @@ exit 0
       "secondary_bytes": {
         "0": 63
       },
+      "verification": "not_attempted",
       "versions": {
         "0": 63
       }
@@ -567,6 +568,7 @@ exit 0
       "secondary_bytes": {
         "0": 63
       },
+      "verification": "not_attempted",
       "versions": {
         "0": 63
       }
@@ -936,6 +938,7 @@ exit 0
       "secondary_bytes": {
         "0": 63
       },
+      "verification": "not_attempted",
       "versions": {
         "0": 63
       }
@@ -1240,6 +1243,7 @@ exit 0
     "secondary_bytes": {
       "0": 63
     },
+    "verification": "not_attempted",
     "versions": {
       "0": 63
     }

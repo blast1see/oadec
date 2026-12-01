@@ -2039,3 +2039,144 @@ fn info_says_the_channel_modifiers_as_coded_and_as_meant() {
     assert!(!text.contains("Channel modifiers"), "{text}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The stream of the test below: the fixture with the Evolution frame in
+/// the middle of the stream cut in its protection word, as that test tells,
+/// written to `cut.mlp` in `dir`; and the access unit of the frame.
+fn evolution_frame_cut_in_its_protection_word(
+    dir: &std::path::Path,
+) -> (usize, std::path::PathBuf) {
+    let source = fixture("authored-scene.mlp");
+    let sound = std::fs::read(&source).unwrap();
+    let frames: Vec<(usize, usize, Vec<u8>)> = units(&source)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (unit, au))| {
+            let frame = au.extra.as_ref()?.evolution_frame()?;
+            Some((
+                i,
+                unit.offset as usize + au.segments_end() + 4,
+                frame.to_vec(),
+            ))
+        })
+        .collect();
+    let (unit, at, frame) = frames[frames.len() / 2].clone();
+    assert_eq!(&sound[at..at + frame.len()], frame.as_slice());
+    let declared = oadec_emdf::container::parse_evolution(&frame).unwrap();
+    assert_eq!(
+        (
+            declared.protection.primary_code,
+            declared.protection.secondary_code
+        ),
+        (1, 0)
+    );
+    let words = declared.protection.bits_offset;
+    assert!(
+        frame.len() * 8 < words + 32,
+        "the frame ends before a word of 32 bits would"
+    );
+    // the two bits of the primary length stand four bits in front of the word
+    let mut bytes = sound.clone();
+    let codes = 8 * at + words - 4;
+    for (i, bit) in [true, false].into_iter().enumerate() {
+        let p = codes + i;
+        let mask = 0x80u8 >> (p % 8);
+        if bit {
+            bytes[p / 8] |= mask;
+        } else {
+            bytes[p / 8] &= !mask;
+        }
+    }
+    let (repaired, _) = oadec_truehd::repair_stream(&mut bytes);
+    assert!(repaired.any(), "the parity of the extra data");
+    let file = dir.join("cut.mlp");
+    std::fs::write(&file, &bytes).unwrap();
+    (unit, file)
+}
+
+/// An Evolution frame whose data ends inside its protection word: the
+/// fixture's frame in the middle of the stream, with its primary length
+/// coded 10, a word of 32 bits, where the fixture writes 01, a word of 8
+/// (ETSI TS 102 366 clause H.2.2.4.1, Table H.2.5; the Evolution syntax
+/// itself is class K, no public standard prints it). The frame ends where
+/// its 8-bit word did, so the longer word is cut and the payloads before
+/// it are whole. Before round 7 the frame did not open and was filed as
+/// `evo.container`; round 7 files it as `evo.protection_truncated`, an
+/// error (plan K6), at its access unit, and not as `evo.container`. The
+/// verdict is the one it was, exit 7.
+#[test]
+fn an_evolution_frame_cut_in_its_protection_word_is_named_as_such() {
+    let dir = temp("evo-protection-cut");
+    let (unit, file) = evolution_frame_cut_in_its_protection_word(&dir);
+    let out = oadec(&["verify", "--json", file.to_str().unwrap()]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(7), "{}", report["diagnostics"]);
+    let rules = report["diagnostics"]["rules"]
+        .as_array()
+        .expect("the rules that fired");
+    assert!(
+        !rules.iter().any(|rule| rule["id"] == "evo.container"),
+        "the frame is there and its payloads are whole: {}",
+        report["diagnostics"]
+    );
+    let cut = rules
+        .iter()
+        .find(|rule| rule["id"] == "evo.protection_truncated")
+        .unwrap_or_else(|| {
+            panic!(
+                "evo.protection_truncated did not fire: {}",
+                report["diagnostics"]
+            )
+        });
+    assert_eq!(cut["severity"], "error");
+    assert_eq!(cut["count"], 1);
+    assert_eq!(cut["first"]["unit"], unit, "{cut}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The frame cut in its protection word is counted where it was counted
+/// before it had a name of its own: under `evolution_container_errors`,
+/// once, as `decode` counts the same frame (the Evolution frame does not
+/// parse, `oadec_truehd::decoder`), and it damages the object metadata of
+/// its unit, the region `verify` gave it when it was `evo.container`.
+/// Reports only gain (round 7 fix, P2).
+#[test]
+fn an_evolution_frame_cut_in_its_protection_word_is_counted_as_decode_counts_it() {
+    let dir = temp("evo-protection-cut-counted");
+    let (unit, file) = evolution_frame_cut_in_its_protection_word(&dir);
+    let file = file.to_str().unwrap();
+    let out = oadec(&["verify", "--json", file]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(7), "{}", report["diagnostics"]);
+    let counted = report["failures"]["evolution_container_errors"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(counted, 1, "{}", report["failures"]);
+    let wav = dir.join("w.wav");
+    let run = oadec(&[
+        "decode",
+        file,
+        "--format",
+        "wav",
+        "-o",
+        wav.to_str().unwrap(),
+    ]);
+    let err = stderr(&run);
+    assert_eq!(run.status.code(), Some(7), "{err}");
+    assert!(
+        err.contains(&format!("{counted} Evolution container errors")),
+        "decode counts what verify counts: {err}"
+    );
+    let regions = report["diagnostics"]["regions"].as_array().unwrap();
+    let region = regions
+        .iter()
+        .find(|r| r["kind"] == "metadata")
+        .unwrap_or_else(|| panic!("no metadata region: {regions:?}"));
+    assert_eq!(region["first_unit"], unit, "{region}");
+    assert_eq!(region["last_unit"], unit, "{region}");
+    assert_eq!(
+        region["rules"],
+        serde_json::json!(["evo.protection_truncated"])
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

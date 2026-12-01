@@ -117,6 +117,13 @@ pub struct Bsi {
     pub mixing_metadata: bool,
     /// E-AC-3 `infomdate`.
     pub info_metadata: bool,
+    /// E-AC-3: bit position of `infomdate` (from the start of the frame),
+    /// and the bit span `[start, end)` of the informational metadata it
+    /// switches on (`bsmod` through `sourcefscod`, clause E.1.2.2) when it is
+    /// set. Kept for the tools that change one region of a frame on purpose;
+    /// nothing in the decoder reads them.
+    pub infomdate_bit: Option<usize>,
+    pub infomdat_span: Option<(usize, usize)>,
     pub convsync: Option<bool>,
     pub blkid: Option<bool>,
     pub converted_frmsizecod: Option<u8>,
@@ -349,8 +356,10 @@ fn parse_eac3(r: &mut BitReader<'_>, h: &FrameHeader, bsi: &mut Bsi) -> Result<(
             }
         }
     }
+    bsi.infomdate_bit = Some(r.position());
     bsi.info_metadata = r.read_bool()?;
     if bsi.info_metadata {
+        let start = r.position();
         bsi.bsmod = r.read(3)? as u8;
         r.skip(1 + 1)?; // copyrightb, origbs
         if acmod == 2 {
@@ -369,6 +378,7 @@ fn parse_eac3(r: &mut BitReader<'_>, h: &FrameHeader, bsi: &mut Bsi) -> Result<(
         if h.fscod < 3 {
             r.skip(1)?; // sourcefscod
         }
+        bsi.infomdat_span = Some((start, r.position()));
     }
     if h.stream_type == StreamType::Independent && h.blocks != 6 {
         bsi.convsync = Some(r.read_bool()?);
@@ -655,5 +665,33 @@ mod tests {
                 Some("-inf")
             ]
         );
+    }
+
+    /// `infomdate` stands after the 52 bits of `syncinfo`, the fixed `bsi`
+    /// fields, `compre` and `mixmdate` (clause E.1.2.2); for 2/0 at 48 kHz the
+    /// informational metadata is `bsmod` 3, `copyrightb` 1, `origbs` 1,
+    /// `dsurmod` 2, `dheadphonmod` 2, `audprodie` 1 and `sourcefscod` 1:
+    /// eleven bits after it.
+    #[test]
+    fn the_informational_metadata_is_located_and_nothing_else_changes() {
+        let mut w = eac3_head(2, false, false);
+        w.write_bit(true); // infomdate
+        w.write(5, 3); // bsmod
+        w.write_bit(true); // copyrightb
+        w.write_bit(false); // origbs
+        w.write(2, 2); // dsurmod
+        w.write(0, 2); // dheadphonmod
+        w.write_bit(false); // audprodie
+        w.write_bit(false); // sourcefscod
+        let frame = addbsi(w);
+        let bsi = parsed(&frame);
+        assert_eq!(bsi.infomdate_bit, Some(52));
+        assert_eq!(bsi.infomdat_span, Some((53, 64)));
+        assert_eq!((bsi.bsmod, bsi.dsurmod), (5, Some(2)));
+        assert_eq!(bsi.addbsi, vec![0xA5, 0x3C]);
+
+        let off = parsed(&eac3_tail(eac3_head(2, false, false), false, false));
+        assert_eq!(off.infomdate_bit, Some(52));
+        assert_eq!(off.infomdat_span, None);
     }
 }

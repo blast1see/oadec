@@ -65,7 +65,11 @@ pub struct Failures {
 
 impl Failures {
     /// Adds `magnitude` to the counter of `rule`, if the rule had one before
-    /// rules had names (`RuleInfo::legacy_counter`).
+    /// rules had names (`RuleInfo::legacy_counter`), or, for
+    /// `evo.protection_truncated`, the counter of `evo.container`, under
+    /// which the frame was counted before round 7 gave it a name of its own
+    /// and under which `decode` still counts it. The catalog gives one
+    /// counter to one rule, so the second rule of the counter is here.
     pub fn bump(&mut self, rule: RuleId, magnitude: u64) {
         let slot = match rule {
             RuleId::AuHeaderParity => &mut self.header_parity,
@@ -76,7 +80,9 @@ impl Failures {
             RuleId::ExtraTruncated => &mut self.extra_truncated,
             RuleId::ExtraParity => &mut self.extra_evolution_parity,
             RuleId::ExtraPadding => &mut self.extra_padding_nonzero,
-            RuleId::EvoContainer => &mut self.evolution_container_errors,
+            RuleId::EvoContainer | RuleId::EvoProtectionTruncated => {
+                &mut self.evolution_container_errors
+            }
             RuleId::EvoOamd => &mut self.oamd_errors,
             RuleId::SyncResync => &mut self.resyncs,
             RuleId::SyncSkippedBytes => &mut self.skipped_bytes,
@@ -143,14 +149,144 @@ pub(crate) fn note_read_on(diag: &mut Diagnostics, at: Location, oamd: &oadec_em
             reserved_text(reserved)
         });
     }
+    let texts = unread_texts(oamd);
+    if let Some(text) = texts.unknown {
+        diag.add(RuleId::EvoOamdUnknownElement, at, 1, || text);
+    }
+    if let Some(text) = texts.unread {
+        diag.add(RuleId::EvoOamdUnreadElement, at, 1, || text);
+    }
+    if let Some(text) = texts.padding {
+        diag.add(RuleId::EvoOamdPadding, at, 1, || text);
+    }
 }
 
-/// What a `*.oamd_reserved_value` finding says of its payload.
+/// What a `*.oamd_reserved_value` finding says of its payload: the two
+/// counts of round 6 always, as they were, and each count round 7 adds
+/// when it is not 0.
 pub(crate) fn reserved_text(r: oadec_emdf::oamd::ReservedValues) -> String {
-    format!(
+    let mut text = format!(
         "{} updates of object_size_idx 3 (table 17), {} blocks of object_div_mode 3 (table 40)",
         r.sizes, r.divergences
-    )
+    );
+    for (n, what) in [
+        (
+            r.trim_codes,
+            "trim values of a reserved code (tables 36 and 37)",
+        ),
+        (
+            r.global_trim_modes,
+            "trim elements of global_trim_mode 3 (table 33)",
+        ),
+        (r.divergence_codes, "blocks of object_div_code 0 (table 42)"),
+        (r.zones, "updates of zone_constraints_idx 6 or 7 (table 20)"),
+    ] {
+        if n > 0 {
+            text.push_str(&format!(", {n} {what}"));
+        }
+    }
+    text
+}
+
+/// What the three round 7 findings of a payload say, each when it has
+/// something to say: its elements of a reserved id (`*.oamd_unknown_element`),
+/// the elements no output reads (`*.oamd_unread_element`), and padding or
+/// trim reserved bits that are not zero (`*.oamd_padding`). One finding of
+/// each per payload, whatever it carries.
+pub(crate) struct UnreadTexts {
+    pub unknown: Option<String>,
+    pub unread: Option<String>,
+    pub padding: Option<String>,
+}
+
+/// See [`UnreadTexts`].
+pub(crate) fn unread_texts(oamd: &oadec_emdf::oamd::Oamd) -> UnreadTexts {
+    use oadec_emdf::oamd::Element;
+    let u = oamd.unread_elements();
+    let unknown = (!u.unknown.is_empty()).then(|| {
+        let ids: Vec<String> = u
+            .unknown
+            .iter()
+            .map(|e| {
+                let bytes = if e.size_bytes == 1 { "byte" } else { "bytes" };
+                format!(
+                    "{} ({} {bytes}, discard {})",
+                    e.id,
+                    e.size_bytes,
+                    u8::from(e.discard_unknown)
+                )
+            })
+            .collect();
+        format!(
+            "element ids {} kept unread; ETSI TS 103 420 V1.2.1 table 26 reserves them",
+            ids.join(", ")
+        )
+    });
+    let mut parts: Vec<(usize, String)> = Vec::new();
+    for e in &u.unread_extended {
+        let after = oamd.elements[..e.index]
+            .iter()
+            .any(|x| matches!(x.element, Element::Object(_)));
+        parts.push((
+            e.index,
+            if after {
+                "an extended object element after a second object element, kept unread".to_string()
+            } else {
+                "an extended object element with no object element before it, kept unread"
+                    .to_string()
+            },
+        ));
+    }
+    for e in &u.repeated {
+        parts.push((
+            e.index,
+            format!("a second element of id {}, kept unread", e.id),
+        ));
+    }
+    for e in &u.alternate_ids {
+        parts.push((
+            e.index,
+            format!(
+                "read with alternate_object_data_id_idx {}, which table 27 reserves",
+                e.alternate_id.unwrap_or(0)
+            ),
+        ));
+    }
+    // each element says whether it was kept unread: one read with a
+    // reserved alternate id was read (round 7 fix, P2)
+    parts.sort_by_key(|(index, _)| *index);
+    let unread = (!parts.is_empty()).then(|| {
+        let parts: Vec<String> = parts
+            .iter()
+            .map(|(index, what)| format!("element {index}: {what}"))
+            .collect();
+        parts.join("; ")
+    });
+    let mut fill: Vec<String> = u
+        .nonzero_padding
+        .iter()
+        .map(|e| format!("element {}: padding that is not zero", e.index))
+        .collect();
+    if u.nonzero_trailing_padding {
+        fill.push("padding after the last element that is not zero".to_string());
+    }
+    if u.nonzero_trim_reserved > 0 {
+        fill.push(format!(
+            "{} trim elements with reserved bits that are not zero",
+            u.nonzero_trim_reserved
+        ));
+    }
+    let padding = (!fill.is_empty()).then(|| {
+        format!(
+            "{} (clause 5.6.4.14: padding is zero bits)",
+            fill.join("; ")
+        )
+    });
+    UnreadTexts {
+        unknown,
+        unread,
+        padding,
+    }
 }
 
 pub(crate) fn print_stale_sizes(count: u64, out: &mut dyn Write) -> io::Result<()> {
@@ -903,6 +1039,22 @@ impl Scan {
                                         }
                                     }
                                 }
+                            }
+                            // Every payload whole and the frame ends inside
+                            // the protection: named as such, and its payloads
+                            // are not used, as those of a frame that does not
+                            // open (round 7, P2).
+                            Err(e @ container::ContainerError::ProtectionTruncated(_)) => {
+                                fault(
+                                    &mut self.failures,
+                                    &mut self.diag,
+                                    RuleId::EvoProtectionTruncated,
+                                    at_extra,
+                                    || e.to_string(),
+                                );
+                                note_first(&mut self.first_error, || {
+                                    format!("access unit {index}: evolution frame: {e}")
+                                });
                             }
                             Err(e) => {
                                 fault(
@@ -1763,7 +1915,9 @@ mod tests {
     }
 
     /// A rule bumps the counter its catalog entry names, by the magnitude, and
-    /// no other; a rule without a counter bumps none.
+    /// no other; a rule without a counter bumps none, but for
+    /// `evo.protection_truncated`, which bumps the counter of `evo.container`
+    /// (round 7 fix, P2).
     #[test]
     fn every_rule_bumps_the_counter_the_catalog_names() {
         for rule in RuleId::ALL {
@@ -1772,7 +1926,14 @@ mod tests {
             let value = serde_json::to_value(f).unwrap();
             let fields = value.as_object().unwrap();
             let total: u64 = fields.values().map(|v| v.as_u64().unwrap()).sum();
-            match rule.info().legacy_counter {
+            let counter = match rule {
+                RuleId::EvoProtectionTruncated => {
+                    assert_eq!(rule.info().legacy_counter, None);
+                    RuleId::EvoContainer.info().legacy_counter
+                }
+                _ => rule.info().legacy_counter,
+            };
+            match counter {
                 Some(name) => {
                     assert_eq!(fields[name], 3, "{} -> {name}", rule.info().id);
                     assert_eq!(total, 3, "{} bumped more than its counter", rule.info().id);
@@ -1847,6 +2008,268 @@ mod tests {
         );
         for (name, _) in counters {
             assert_eq!(keys[name], 1, "{name} is not the field its entry sets");
+        }
+    }
+}
+
+/// Round 7, P3: the rules of what an Object Audio Metadata payload carries
+/// that nothing reads, and of the reserved values round 7 adds, on TrueHD:
+/// what `note_read_on` files for payloads written bit by bit
+/// (`crate::oamd::vectors`). A finding is looked for by the name of its
+/// rule, as the tests were written before the rules were in the catalog.
+#[cfg(test)]
+mod r7_oamd {
+    use super::*;
+    use crate::oamd::vectors as V;
+    use oadec_diag::Severity;
+
+    /// A rule of the TrueHD family by its suffix.
+    fn id(suffix: &str) -> &'static str {
+        match suffix {
+            "unknown_element" => "evo.oamd_unknown_element",
+            "unread_element" => "evo.oamd_unread_element",
+            "padding" => "evo.oamd_padding",
+            "reserved_value" => "evo.oamd_reserved_value",
+            _ => unreachable!("{suffix}"),
+        }
+    }
+
+    /// What `note_read_on` files for each payload, one access unit each:
+    /// (rule, count, first message).
+    fn filed(payloads: &[Vec<u8>]) -> Vec<(&'static str, u64, String)> {
+        let mut diag = Diagnostics::new(8);
+        for (unit, bytes) in payloads.iter().enumerate() {
+            let oamd = oadec_emdf::oamd::Oamd::parse(bytes).expect("the payload parses");
+            note_read_on(&mut diag, Location::unit(unit as u64, 0), &oamd);
+        }
+        diag.tally
+            .iter()
+            .map(|(rule, t)| (rule.info().id, t.count, t.first.message.clone()))
+            .collect()
+    }
+
+    fn counts(found: &[(&'static str, u64, String)]) -> Vec<(&'static str, u64)> {
+        found.iter().map(|(r, n, _)| (*r, *n)).collect()
+    }
+
+    fn message(found: &[(&'static str, u64, String)], suffix: &str) -> String {
+        found
+            .iter()
+            .find(|(r, ..)| *r == id(suffix))
+            .map(|(.., m)| m.clone())
+            .unwrap_or_default()
+    }
+
+    /// Table 26 reserves id 3. One finding per payload that carries one:
+    /// two payloads, two findings, the id, size and discard flag in the
+    /// message; the payload without one files nothing.
+    #[test]
+    fn unknown_element_id_3_fires_the_rule_once_per_payload() {
+        let found = filed(&[V::unknown_id_3(), V::clean(), V::unknown_id_3()]);
+        assert_eq!(counts(&found), [(id("unknown_element"), 2)], "{found:?}");
+        let text = message(&found, "unknown_element");
+        assert!(
+            text.contains("element ids 3 (2 bytes, discard 1)"),
+            "{text}"
+        );
+        assert!(text.contains("table 26"), "{text}");
+        assert_eq!(filed(&[V::clean()]), []);
+    }
+
+    /// Every other id table 26 reserves, each alone.
+    #[test]
+    fn unknown_ids_0_4_6_and_15_each_fire() {
+        for element in [0, 4, 6, 15] {
+            let found = filed(&[V::unknown_id(element)]);
+            assert_eq!(counts(&found), [(id("unknown_element"), 1)], "id {element}");
+            let text = message(&found, "unknown_element");
+            assert!(
+                text.contains(&format!("element ids {element} (1 byte, discard 0)")),
+                "{text}"
+            );
+        }
+    }
+
+    /// An extended object element with no object element before it.
+    #[test]
+    fn extended_before_object_fires_unread_element() {
+        let found = filed(&[V::extended_before_object()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains("element 0: an extended object element with no object element before it"),
+            "{text}"
+        );
+    }
+
+    /// Two object elements and an extended object element after them: the
+    /// second object element and the extended one, in one finding.
+    #[test]
+    fn extended_after_second_object_fires_unread_element() {
+        let found = filed(&[V::extended_after_second_object()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains("element 1: a second element of id 1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("element 2: an extended object element after a second object element"),
+            "{text}"
+        );
+    }
+
+    /// A second trim element.
+    #[test]
+    fn second_trim_element_fires_unread_element() {
+        let found = filed(&[V::second_trim()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains("element 2: a second element of id 2"),
+            "{text}"
+        );
+    }
+
+    /// Table 27 reserves `alternate_object_data_id_idx` 1 to 15.
+    #[test]
+    fn alternate_id_1_on_the_first_object_element_fires() {
+        let found = filed(&[V::alternate_id_1()]);
+        assert_eq!(counts(&found), [(id("unread_element"), 1)], "{found:?}");
+        let text = message(&found, "unread_element");
+        assert!(
+            text.contains(
+                "element 0: read with alternate_object_data_id_idx 1, which table 27 reserves"
+            ),
+            "{text}"
+        );
+    }
+
+    /// The message says "kept unread" of the elements that are, each, and
+    /// not of an element that is read: the alternate set is read, its
+    /// `alternate_object_data_id_idx` is what is reserved (round 7 fix, P2).
+    #[test]
+    fn kept_unread_is_said_only_of_what_is_kept_unread() {
+        let read = message(&filed(&[V::alternate_id_1()]), "unread_element");
+        assert_eq!(
+            read,
+            "element 0: read with alternate_object_data_id_idx 1, which table 27 reserves"
+        );
+        let unread = message(
+            &filed(&[V::extended_after_second_object()]),
+            "unread_element",
+        );
+        assert_eq!(
+            unread,
+            "element 1: a second element of id 1, kept unread; element 2: an extended object element after a second object element, kept unread"
+        );
+        let trim = message(&filed(&[V::second_trim()]), "unread_element");
+        assert_eq!(trim, "element 2: a second element of id 2, kept unread");
+        let before = message(&filed(&[V::extended_before_object()]), "unread_element");
+        assert_eq!(
+            before,
+            "element 0: an extended object element with no object element before it, kept unread"
+        );
+    }
+
+    /// Table 36 reserves `trim_surround` 0 to 3; code 5 is -1.5 dB.
+    #[test]
+    fn reserved_trim_surround_code_2_counts_as_reserved_value() {
+        let found = filed(&[V::trim_surround(2)]);
+        assert_eq!(counts(&found), [(id("reserved_value"), 1)], "{found:?}");
+        let text = message(&found, "reserved_value");
+        assert!(
+            text.contains("1 trim values of a reserved code (tables 36 and 37)"),
+            "{text}"
+        );
+        assert_eq!(filed(&[V::trim_surround(5)]), []);
+    }
+
+    /// Table 33 reserves `global_trim_mode` 3.
+    #[test]
+    fn global_trim_mode_3_counts_as_reserved_value() {
+        let found = filed(&[V::global_trim_mode_3()]);
+        assert_eq!(counts(&found), [(id("reserved_value"), 1)], "{found:?}");
+        let text = message(&found, "reserved_value");
+        assert!(
+            text.contains("1 trim elements of global_trim_mode 3 (table 33)"),
+            "{text}"
+        );
+    }
+
+    /// Table 42 reserves `object_div_code` 0; code 2 is 0.004026.
+    #[test]
+    fn object_div_code_0_counts_as_reserved_value() {
+        let found = filed(&[V::divergence_code(0)]);
+        assert_eq!(counts(&found), [(id("reserved_value"), 1)], "{found:?}");
+        let text = message(&found, "reserved_value");
+        assert!(
+            text.contains("1 blocks of object_div_code 0 (table 42)"),
+            "{text}"
+        );
+        assert_eq!(filed(&[V::divergence_code(2)]), []);
+    }
+
+    /// Table 20 reserves `zone_constraints_idx` 6 and 7.
+    #[test]
+    fn zone_6_counts_as_reserved_value() {
+        for zone in [6, 7] {
+            let found = filed(&[V::zone(zone)]);
+            assert_eq!(counts(&found), [(id("reserved_value"), 1)], "zone {zone}");
+            let text = message(&found, "reserved_value");
+            assert!(
+                text.contains("1 updates of zone_constraints_idx 6 or 7 (table 20)"),
+                "{text}"
+            );
+        }
+        assert_eq!(filed(&[V::zone(5)]), []);
+    }
+
+    /// Clause 5.6.4.14: padding is zero bits. A byte 0x01 inside the object
+    /// element's size, and the trim element's two reserved bits 0b01.
+    #[test]
+    fn non_zero_element_padding_is_a_warning() {
+        let found = filed(&[V::element_padding()]);
+        assert_eq!(counts(&found), [(id("padding"), 1)], "{found:?}");
+        let text = message(&found, "padding");
+        assert!(
+            text.contains("element 0: padding that is not zero"),
+            "{text}"
+        );
+        let found = filed(&[V::trim_reserved_bits()]);
+        assert_eq!(counts(&found), [(id("padding"), 1)], "{found:?}");
+        let text = message(&found, "padding");
+        assert!(
+            text.contains("1 trim elements with reserved bits that are not zero"),
+            "{text}"
+        );
+    }
+
+    /// A byte 0x80 after the last element.
+    #[test]
+    fn non_zero_trailing_padding_is_a_warning() {
+        let found = filed(&[V::trailing_padding()]);
+        assert_eq!(counts(&found), [(id("padding"), 1)], "{found:?}");
+        let text = message(&found, "padding");
+        assert!(
+            text.contains("padding after the last element that is not zero"),
+            "{text}"
+        );
+    }
+
+    /// The four are warnings with no counter of the time before rules had
+    /// names: none fails a stream unless asked to.
+    #[test]
+    fn the_round_7_oamd_rules_are_warnings() {
+        for suffix in [
+            "unknown_element",
+            "unread_element",
+            "padding",
+            "reserved_value",
+        ] {
+            let rule = RuleId::from_id(id(suffix)).unwrap_or_else(|| panic!("{}", id(suffix)));
+            assert_eq!(rule.info().severity, Severity::Warning, "{suffix}");
+            assert_eq!(rule.info().legacy_counter, None, "{suffix}");
         }
     }
 }

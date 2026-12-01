@@ -213,7 +213,69 @@ impl<'a> BitReader<'a> {
             value = value.wrapping_add(1).wrapping_shl(n);
         }
     }
+
+    /// Reads a `variable_bits(n)` field of ETSI TS 102 366 clause H.2.1.2.1
+    /// that may take at most `max_num_groups` groups, and refuses one that
+    /// does not fit instead of cutting or wrapping it.
+    ///
+    /// What it is to refuse: a field whose group `max_num_groups` sets its
+    /// `read_more` bit ([`VarBitsError::TooManyGroups`]), and one whose value,
+    /// read as the clause reads it, does not fit in 32 bits
+    /// ([`VarBitsError::Overflow`]). [`Self::read_variable_bits_max`] gives
+    /// the first the value of the groups it read and wraps the second.
+    ///
+    /// The value is carried in 128 bits, so that what does not fit in 32 is
+    /// seen, not wrapped: each group adds its `n` bits, and a group that
+    /// sets `read_more` makes the value `(value + 1) << n` before the next is
+    /// added, which is `value <<= n; value += 1 << n` of the clause.
+    pub fn read_variable_bits_checked(
+        &mut self,
+        n: u32,
+        max_num_groups: u32,
+    ) -> Result<u32, VarBitsError> {
+        debug_assert!(n <= 32, "variable_bits groups of more than 32 bits");
+        let mut value: u128 = 0;
+        let mut groups = 0;
+        loop {
+            value += u128::from(self.read(n).map_err(VarBitsError::Bits)?);
+            let more = self.read_bool().map_err(VarBitsError::Bits)?;
+            groups += 1;
+            if value > u128::from(u32::MAX) {
+                return Err(VarBitsError::Overflow);
+            }
+            if !more {
+                return Ok(value as u32);
+            }
+            if groups >= max_num_groups {
+                return Err(VarBitsError::TooManyGroups);
+            }
+            value = (value + 1) << n;
+        }
+    }
 }
+
+/// Why [`BitReader::read_variable_bits_checked`] refused a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarBitsError {
+    /// The value does not fit in 32 bits.
+    Overflow,
+    /// The last group the field may take asks for one more.
+    TooManyGroups,
+    /// The field ran past the end of the data.
+    Bits(BitError),
+}
+
+impl fmt::Display for VarBitsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Overflow => write!(f, "variable_bits value does not fit in 32 bits"),
+            Self::TooManyGroups => write!(f, "variable_bits field asks for a group past its limit"),
+            Self::Bits(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for VarBitsError {}
 
 #[cfg(test)]
 mod tests {
@@ -327,5 +389,76 @@ mod tests {
             ((15 + 1) << 4) + 15
         );
         assert_eq!(r.position(), 10);
+    }
+
+    /// The bytes of a bit string written out by hand, most significant bit
+    /// first; anything but `0` and `1` is a separator, and the last byte is
+    /// filled with zeroes.
+    fn bits(s: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, c) in s.chars().filter(|c| matches!(c, '0' | '1')).enumerate() {
+            if i % 8 == 0 {
+                out.push(0);
+            }
+            if c == '1' {
+                *out.last_mut().unwrap() |= 0x80 >> (i % 8);
+            }
+        }
+        out
+    }
+
+    /// Fields the clause reads whole are read as before: one group; two,
+    /// the second of which ends the field at the limit of two; and the
+    /// example above, ((15 + 1) << 4) + 2.
+    #[test]
+    fn variable_bits_checked_reads_a_field_that_fits_as_the_clause_reads_it() {
+        // 00000000101 0: 5
+        let data = bits("00000000101 0");
+        assert_eq!(
+            BitReader::new(&data).read_variable_bits_checked(11, 2),
+            Ok(5)
+        );
+        // 00000000101 1 | 00000000011 0: ((5 + 1) << 11) + 3 = 12291, and the
+        // second group is the last the field may take and says so
+        let data = bits("00000000101 1 00000000011 0");
+        let mut r = BitReader::new(&data);
+        assert_eq!(r.read_variable_bits_checked(11, 2), Ok(12_291));
+        assert_eq!(r.position(), 24);
+        let data = bits("1111 1 0010 0");
+        let mut r = BitReader::new(&data);
+        assert_eq!(r.read_variable_bits_checked(4, 4), Ok(258));
+        assert_eq!(r.position(), 10);
+    }
+
+    /// `variable_bits_max(11, 2)` whose second group sets `read_more`: the
+    /// field asks for a third group it may not have. `read_variable_bits_max`
+    /// reads the flag and drops it, and gives the value of two groups.
+    #[test]
+    fn variable_bits_checked_refuses_a_group_past_its_limit() {
+        let data = bits("00000000101 1 00000000011 1 0000");
+        assert_eq!(
+            BitReader::new(&data).read_variable_bits_checked(11, 2),
+            Err(VarBitsError::TooManyGroups)
+        );
+    }
+
+    /// `variable_bits(8)` of five groups, 0x00, 0xFE, 0xFE, 0xFF, 0x01, the
+    /// first four followed by `read_more` 1 and the last by 0. Read as clause
+    /// H.2.1.2.1 reads it, the encoded value 0x00_FEFE_FF01 plus the group
+    /// offset 2^8 + 2^16 + 2^24 + 2^32 of Table H.2.2 is 0x2_0000_0001, past
+    /// 32 bits; wrapped in 32 bits, as `read_variable_bits_max` adds and
+    /// shifts, it is 1.
+    #[test]
+    fn variable_bits_checked_refuses_a_value_past_32_bits() {
+        let data = bits("00000000 1 11111110 1 11111110 1 11111111 1 00000001 0");
+        assert_eq!(
+            BitReader::new(&data).read_variable_bits_max(8, 16),
+            Ok(1),
+            "what the unchecked reader gives"
+        );
+        assert_eq!(
+            BitReader::new(&data).read_variable_bits_checked(8, 16),
+            Err(VarBitsError::Overflow)
+        );
     }
 }

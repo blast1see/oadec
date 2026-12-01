@@ -165,13 +165,17 @@ fn trim_config_text(index: usize, c: &TrimConfig) -> Option<String> {
         return Some(format!("{index}: disabled"));
     }
     let mut text = format!("{index}:");
-    for (name, value) in [
-        ("centre", c.centre_db),
-        ("surround", c.surround_db),
-        ("height", c.height_db),
+    // A surround or height code that tables 36 and 37 reserve gives no
+    // value; it is shown as the code it is.
+    for (name, value, reserved) in [
+        ("centre", c.centre_db, None),
+        ("surround", c.surround_db, c.surround_reserved),
+        ("height", c.height_db, c.height_reserved),
     ] {
         if let Some(db) = value {
             text.push_str(&format!(" {name} {db}"));
+        } else if let Some(code) = reserved {
+            text.push_str(&format!(" {name} reserved {code}"));
         }
     }
     for (name, value) in [
@@ -1133,12 +1137,14 @@ mod tests {
         };
         let custom = TrimElement {
             warp_mode: 1,
+            reserved: 0,
             global_trim_mode: 2,
             configs,
             disable_per_object: Some(vec![true, false]),
         };
         let plain = TrimElement {
             warp_mode: 1,
+            reserved: 0,
             global_trim_mode: 0,
             configs: Vec::new(),
             disable_per_object: None,
@@ -1164,5 +1170,330 @@ mod tests {
         assert_eq!(s.per_object_trim_disables, 1);
         assert_eq!(s.alternate_object_data, 1);
         assert!(s.program.unwrap().bed_chan_distribute);
+    }
+
+    /// Tables 36 and 37 reserve `trim_surround` and `trim_height` 0 to 3:
+    /// the parser gives them no value and keeps the code, and the tally
+    /// names the code (round 7, option B). A centre value is a value.
+    #[test]
+    fn a_reserved_trim_code_is_tallied_as_the_code_it_is() {
+        let mut configs = vec![
+            TrimConfig {
+                default_trim: true,
+                ..TrimConfig::default()
+            };
+            9
+        ];
+        configs[0] = TrimConfig {
+            centre_db: Some(6.0),
+            surround_reserved: Some(2),
+            height_reserved: Some(0),
+            ..TrimConfig::default()
+        };
+        configs[1] = TrimConfig {
+            surround_db: Some(-1.5),
+            height_reserved: Some(3),
+            ..TrimConfig::default()
+        };
+        let trim = TrimElement {
+            warp_mode: 1,
+            reserved: 0,
+            global_trim_mode: 2,
+            configs,
+            disable_per_object: None,
+        };
+        let mut s = OamdSummary::default();
+        s.take(0, None, &payload(trim, false, false));
+        assert_eq!(
+            s.trim_configs,
+            BTreeMap::from([
+                (
+                    "0: centre 6 surround reserved 2 height reserved 0".to_string(),
+                    1
+                ),
+                ("1: surround -1.5 height reserved 3".to_string(), 1),
+            ])
+        );
+    }
+}
+
+/// Round 7, P3: Object Audio Metadata payloads written bit by bit from the
+/// syntax of ETSI TS 103 420 V1.2.1 clause 5.5 (no `oadec-synth`), for the
+/// rule tests of both families (`scan.rs` for TrueHD, `eac3.rs` for the AC-3
+/// family).
+///
+/// Every payload is version 0 with one dynamic object and no bed: the
+/// programme assignment is `b_dyn_object_only_program` 1, `b_lfe_present` 0.
+/// The object element is the one of `oadec-spatial`'s known-answer vectors:
+/// one block at sample offset 0, a ramp of 1536, the object active at 0 dB,
+/// default priority, x 10, y 31, z 0, no distance, the zone given, elevation
+/// on, size 0, no screen reference, no snap, no table data.
+#[cfg(test)]
+pub(crate) mod vectors {
+    /// A bit string, most significant bit first.
+    #[derive(Debug, Clone, Default)]
+    pub struct Bits(pub Vec<bool>);
+
+    impl Bits {
+        pub fn push(&mut self, n: usize, value: u64) {
+            assert!(value < (1 << n), "{value} in {n} bits");
+            for i in (0..n).rev() {
+                self.0.push((value >> i) & 1 == 1);
+            }
+        }
+
+        fn of(n: usize, value: u64) -> Self {
+            let mut b = Self::default();
+            b.push(n, value);
+            b
+        }
+    }
+
+    /// One `oa_element_md()` (clause 5.5.4): its id, the alternate id written
+    /// when the payload declares alternates, `b_discard_unknown_element`,
+    /// the body, and what follows the body inside the declared size (then
+    /// zeros to the byte).
+    #[derive(Debug, Clone)]
+    pub struct El {
+        pub id: u64,
+        pub alternate: u64,
+        pub discard: bool,
+        pub body: Bits,
+        pub padding: Bits,
+    }
+
+    pub fn el(id: u64, body: Bits) -> El {
+        El {
+            id,
+            alternate: 0,
+            discard: false,
+            body,
+            padding: Bits::default(),
+        }
+    }
+
+    /// `object_element()` (clause 5.5.5) for the one object, with
+    /// `zone_constraints_idx` `zone`.
+    pub fn object(zone: u64) -> Bits {
+        let mut b = Bits::default();
+        b.push(2, 0); // sample_offset_code
+        b.push(3, 0); // num_obj_info_blocks_bits: one block
+        b.push(6, 0); // block_offset_factor_bits
+        b.push(2, 2); // ramp_duration_code: 1536
+        b.push(1, 1); // b_reserved_data_not_present
+        b.push(1, 0); // b_object_not_active
+        b.push(2, 0); // object_gain_idx: 0 dB
+        b.push(1, 1); // b_default_object_priority
+        b.push(6, 10); // pos3D_X_bits
+        b.push(6, 31); // pos3D_Y_bits
+        b.push(1, 1); // pos3D_Z_sign_bits
+        b.push(4, 0); // pos3D_Z_bits
+        b.push(1, 0); // b_object_distance_specified
+        b.push(3, zone); // zone_constraints_idx
+        b.push(1, 1); // b_enable_elevation
+        b.push(2, 0); // object_size_idx
+        b.push(1, 0); // b_object_use_screen_ref
+        b.push(1, 0); // b_object_snap
+        b.push(1, 0); // b_additional_table_data_exists
+        b
+    }
+
+    /// `trim_element()` (clause 5.5.12) for one object: `warp_mode` 1, the
+    /// two `reserved` bits, `global_trim_mode`, and for mode 2 configuration
+    /// 0 with `trim_balance_presence[]` and its one code, the other eight
+    /// `b_default_trim`; then `b_disable_trim_per_obj` 0.
+    /// `trim_balance_presence[3]` (surround) is bit 1 of the five.
+    pub fn trim(reserved: u64, global_trim_mode: u64, presence: u64, code: u64) -> Bits {
+        let mut b = Bits::default();
+        b.push(2, 1); // warp_mode
+        b.push(2, reserved);
+        b.push(2, global_trim_mode);
+        if global_trim_mode == 2 {
+            b.push(1, 0); // b_default_trim
+            b.push(1, 0); // b_disable_trim
+            b.push(5, presence);
+            b.push(4, code);
+            for _ in 1..9 {
+                b.push(1, 1); // b_default_trim
+            }
+        }
+        b.push(1, 0); // b_disable_trim_per_obj
+        b
+    }
+
+    /// `extended_object_element()` (clause 5.5.13), and with a divergence
+    /// of `object_div_mode` 2 and `object_div_code` `code` for the object.
+    pub fn extended(divergence_code: Option<u64>) -> Bits {
+        let mut b = Bits::default();
+        match divergence_code {
+            None => b.push(1, 0), // b_obj_div_block
+            Some(code) => {
+                b.push(1, 1); // b_obj_div_block
+                b.push(1, 1); // b_object_divergence
+                b.push(2, 2); // object_div_mode
+                b.push(6, code); // object_div_code
+            }
+        }
+        b.push(1, 0); // b_ext_prec_pos_block
+        b
+    }
+
+    /// `object_audio_metadata_payload()` (clause 5.5.2) with the elements
+    /// given, `trailing` after the last one, and zeros to the byte.
+    pub fn payload(alternate: bool, elements: &[El], trailing: &Bits) -> Vec<u8> {
+        let mut w = Bits::default();
+        w.push(2, 0); // oa_md_version_bits
+        w.push(5, 0); // object_count_bits: one object
+        w.push(1, 1); // b_dyn_object_only_program
+        w.push(1, 0); // b_lfe_present
+        w.push(1, u64::from(alternate)); // b_alternate_object_data_present
+        w.push(4, elements.len() as u64); // oa_element_count_bits
+        for e in elements {
+            let inner = usize::from(alternate) * 4 + 1 + e.body.0.len() + e.padding.0.len();
+            let size = inner.div_ceil(8);
+            w.push(4, e.id); // oa_element_id_idx
+            w.push(4, size as u64 - 1); // oa_element_size_bits, one group
+            w.push(1, 0); // b_read_more
+            if alternate {
+                w.push(4, e.alternate); // alternate_object_data_id_idx
+            }
+            w.push(1, u64::from(e.discard)); // b_discard_unknown_element
+            w.0.extend_from_slice(&e.body.0);
+            w.0.extend_from_slice(&e.padding.0);
+            for _ in inner..size * 8 {
+                w.0.push(false); // padding
+            }
+        }
+        w.0.extend_from_slice(&trailing.0);
+        w.0.chunks(8)
+            .map(|c| {
+                c.iter()
+                    .enumerate()
+                    .fold(0u8, |a, (i, &bit)| a | (u8::from(bit) << (7 - i)))
+            })
+            .collect()
+    }
+
+    fn only(elements: &[El]) -> Vec<u8> {
+        payload(false, elements, &Bits::default())
+    }
+
+    /// The object element alone: nothing unread, nothing reserved.
+    pub fn clean() -> Vec<u8> {
+        only(&[el(1, object(0))])
+    }
+
+    /// An element of id 3 (table 26 reserves it): 15 bits after the discard
+    /// flag make two bytes; `b_discard_unknown_element` 1.
+    pub fn unknown_id_3() -> Vec<u8> {
+        let mut three = el(3, Bits::of(15, 0x2A5A));
+        three.discard = true;
+        only(&[el(1, object(0)), three])
+    }
+
+    /// An element of a reserved `id` after the object element, one byte.
+    pub fn unknown_id(id: u64) -> Vec<u8> {
+        only(&[el(1, object(0)), el(id, Bits::of(7, 0))])
+    }
+
+    /// An extended object element before the object element.
+    pub fn extended_before_object() -> Vec<u8> {
+        only(&[el(5, extended(None)), el(1, object(0))])
+    }
+
+    /// Two object elements, and an extended object element after them.
+    pub fn extended_after_second_object() -> Vec<u8> {
+        only(&[el(1, object(0)), el(1, object(0)), el(5, extended(None))])
+    }
+
+    /// Two trim elements after the object element.
+    pub fn second_trim() -> Vec<u8> {
+        only(&[
+            el(1, object(0)),
+            el(2, trim(0, 0, 0, 0)),
+            el(2, trim(0, 1, 0, 0)),
+        ])
+    }
+
+    /// The object element with `alternate_object_data_id_idx` 1 (table 27
+    /// reserves it).
+    pub fn alternate_id_1() -> Vec<u8> {
+        let mut object = el(1, object(0));
+        object.alternate = 1;
+        payload(true, &[object], &Bits::default())
+    }
+
+    /// The object element with a byte 0x01 of padding inside its size.
+    pub fn element_padding() -> Vec<u8> {
+        let mut object = el(1, object(0));
+        object.padding = Bits::of(8, 0x01);
+        only(&[object])
+    }
+
+    /// A byte 0x80 after the last element.
+    pub fn trailing_padding() -> Vec<u8> {
+        payload(false, &[el(1, object(0))], &Bits::of(8, 0x80))
+    }
+
+    /// A trim element whose two reserved bits are 0b01.
+    pub fn trim_reserved_bits() -> Vec<u8> {
+        only(&[el(1, object(0)), el(2, trim(0b01, 0, 0, 0))])
+    }
+
+    /// `trim_surround` code `code` in configuration 0 (table 36 reserves 0 to 3).
+    pub fn trim_surround(code: u64) -> Vec<u8> {
+        only(&[el(1, object(0)), el(2, trim(0, 2, 0b00010, code))])
+    }
+
+    /// `global_trim_mode` 3 (table 33 reserves it).
+    pub fn global_trim_mode_3() -> Vec<u8> {
+        only(&[el(1, object(0)), el(2, trim(0, 3, 0, 0))])
+    }
+
+    /// `object_div_code` `code` of `object_div_mode` 2 (table 42 reserves 0).
+    pub fn divergence_code(code: u64) -> Vec<u8> {
+        only(&[el(1, object(0)), el(5, extended(Some(code)))])
+    }
+
+    /// The object at `zone_constraints_idx` `zone` (table 20 reserves 6, 7).
+    pub fn zone(zone: u64) -> Vec<u8> {
+        only(&[el(1, object(zone))])
+    }
+
+    /// Every payload above parses, with the element types it is written for.
+    #[test]
+    fn every_vector_parses() {
+        use oadec_emdf::oamd::{Element, Oamd};
+        let mut all = vec![
+            clean(),
+            unknown_id_3(),
+            extended_before_object(),
+            extended_after_second_object(),
+            second_trim(),
+            alternate_id_1(),
+            element_padding(),
+            trailing_padding(),
+            trim_reserved_bits(),
+            trim_surround(2),
+            global_trim_mode_3(),
+            divergence_code(0),
+            zone(6),
+        ];
+        all.extend([0, 4, 6, 15].map(unknown_id));
+        for (k, bytes) in all.iter().enumerate() {
+            let oamd = Oamd::parse(bytes).unwrap_or_else(|e| panic!("vector {k}: {e}"));
+            assert!(
+                oamd.elements
+                    .iter()
+                    .any(|e| matches!(e.element, Element::Object(_))),
+                "vector {k}"
+            );
+        }
+        // the clean payload, by hand: KA-1 payload 1 of oadec-spatial's
+        // ledger_known_answers.rs
+        assert_eq!(
+            clean(),
+            [0x01, 0x04, 0x54, 0x00, 0x14, 0x4a, 0x7e, 0x01, 0x00]
+        );
     }
 }

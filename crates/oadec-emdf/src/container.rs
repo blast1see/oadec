@@ -10,6 +10,7 @@
 
 use core::fmt;
 
+use oadec_bits::reader::VarBitsError;
 use oadec_bits::{BitError, BitReader};
 
 /// Which carrier the container came from.
@@ -30,6 +31,27 @@ pub const PAYLOAD_ID_OAMD: u32 = 11;
 /// Payload id of joint object coding side information (ETSI TS 103 420 table 55).
 pub const PAYLOAD_ID_JOC: u32 = 14;
 
+/// The groups of eleven bits a payload `duration` may take: "a maximum of two
+/// groups" (ETSI TS 102 366 V1.4.1, clause H.2.2.3.4).
+pub const DURATION_MAX_GROUPS: u32 = 2;
+
+/// Whether a payload id is one the standards define: 1 to 7 (ETSI TS 102 366
+/// V1.4.1, clause H.2.2.2.4, Table H.2.3), and 11 and 14 (ETSI TS 103 420
+/// V1.2.1, Table 55). 0 ends the payloads and is never a payload's id.
+#[must_use]
+pub const fn payload_id_is_defined(id: u32) -> bool {
+    matches!(id, 1..=7 | PAYLOAD_ID_OAMD | PAYLOAD_ID_JOC)
+}
+
+/// Whether a payload id is defined and oadec has no reader for it: 3 to 7
+/// (E-AC-3 substream structure, DRC for portable devices, programme
+/// language, external data, headphone rendering). oadec reads 1 and 2
+/// (`programme`), 11 (`oamd`) and 14 (`joc`).
+#[must_use]
+pub const fn payload_id_is_unread(id: u32) -> bool {
+    matches!(id, 3..=7)
+}
+
 /// Errors while reading a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContainerError {
@@ -37,6 +59,14 @@ pub enum ContainerError {
     Bits(BitError),
     /// The syntax was violated.
     Malformed(&'static str),
+    /// Every payload is whole and the id 0 that ends them was read, but the
+    /// data -- the length an E-AC-3 container declares, the bytes of an
+    /// Evolution frame -- ends inside the protection block. The container
+    /// is handed back with [`ProtectionStatus::Truncated`] and the words it
+    /// could not read left empty, so that a check can say what is wrong; it
+    /// is an error, so that nothing takes its payloads for metadata that
+    /// was delivered whole (round 7, plan P2).
+    ProtectionTruncated(Box<Container>),
 }
 
 impl fmt::Display for ContainerError {
@@ -44,6 +74,11 @@ impl fmt::Display for ContainerError {
         match self {
             Self::Bits(e) => write!(f, "container truncated: {e}"),
             Self::Malformed(what) => write!(f, "malformed container: {what}"),
+            Self::ProtectionTruncated(c) => write!(
+                f,
+                "container cut inside its protection block, its payloads whole ({})",
+                c.payloads.len()
+            ),
         }
     }
 }
@@ -56,6 +91,18 @@ impl From<BitError> for ContainerError {
     }
 }
 
+impl From<VarBitsError> for ContainerError {
+    fn from(e: VarBitsError) -> Self {
+        match e {
+            VarBitsError::Bits(e) => Self::Bits(e),
+            VarBitsError::Overflow => Self::Malformed("a variable_bits field past 32 bits"),
+            VarBitsError::TooManyGroups => {
+                Self::Malformed("a variable_bits field asks for a group past its limit")
+            }
+        }
+    }
+}
+
 /// `emdf_payload_config()`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PayloadConfig {
@@ -65,6 +112,9 @@ pub struct PayloadConfig {
     pub sample_offset_reserved_set: bool,
     /// Payload duration in samples.
     pub duration: Option<u32>,
+    /// The groups of eleven bits `duration` took. Clause H.2.2.3.4 of ETSI TS
+    /// 102 366 allows two; a field of more is read on.
+    pub duration_groups: Option<u32>,
     /// Group id.
     pub group_id: Option<u32>,
     /// Codec-specific data (reserved byte).
@@ -99,8 +149,32 @@ pub struct Payload {
     pub data_bit: usize,
 }
 
+/// What can be said of a container's protection words without a key.
+///
+/// The words are never checked: how they are computed is implementation
+/// dependent (ETSI TS 102 366 V1.4.1, clauses H.2.2.4.3 and H.2.2.4.4) and
+/// the key is not public. What is told apart is how the words stand in the
+/// syntax.
+///
+/// A container that opens is [`ProtectionStatus::NotChecked`] or
+/// [`ProtectionStatus::ReservedLength`]; one whose protection is cut does
+/// not open, and the container in its
+/// [`ContainerError::ProtectionTruncated`] is [`ProtectionStatus::Truncated`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProtectionStatus {
+    /// The words are whole where the syntax puts them; they are not checked.
+    #[default]
+    NotChecked,
+    /// `protection_length_primary` is coded 00, which Table H.2.5 reserves,
+    /// and is read as no primary word.
+    ReservedLength,
+    /// The data ends inside the protection block, after every payload was
+    /// read whole.
+    Truncated,
+}
+
 /// `emdf_protection()`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Protection {
     /// Primary protection word (0, 1, 4 or 16 bytes).
     pub primary: Vec<u8>,
@@ -115,6 +189,23 @@ pub struct Protection {
     /// `protection_length_secondary` as coded: 0 is no word, 1, 2 and 3 are 8,
     /// 32 and 128 bits (Table H.2.6).
     pub secondary_code: u8,
+    /// How the words stand in the syntax; they are never checked.
+    pub status: ProtectionStatus,
+}
+
+/// The fields as a derived `Debug` writes them, `status` left out: `emdf
+/// --dump` prints a container's protection with it, and what it prints is
+/// what it printed before the field was added (round 7, decision K16).
+impl fmt::Debug for Protection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Protection")
+            .field("primary", &self.primary)
+            .field("secondary", &self.secondary)
+            .field("bits_offset", &self.bits_offset)
+            .field("primary_code", &self.primary_code)
+            .field("secondary_code", &self.secondary_code)
+            .finish()
+    }
 }
 
 /// A parsed container.
@@ -130,6 +221,11 @@ pub struct Container {
     pub protection: Protection,
     /// Number of bits consumed from the reader.
     pub len_bits: usize,
+    /// A bit between the end of the syntax and the byte the declared length
+    /// names is not zero (ETSI TS 102 366 clause H.2.2.1.2). Only
+    /// [`parse_emdf_with_sync`] knows the length, so only it says so; every
+    /// other parse leaves this `false`.
+    pub fill_nonzero: bool,
 }
 
 impl Container {
@@ -141,10 +237,20 @@ impl Container {
 
 const PROTECTION_SIZES: [usize; 4] = [0, 1, 4, 16];
 
-fn read_variable(reader: &mut BitReader<'_>, n: u32) -> Result<u32, BitError> {
+fn read_variable(reader: &mut BitReader<'_>, n: u32) -> Result<u32, ContainerError> {
     // Bounded so that a corrupt stream cannot spin: sixteen groups is far beyond any
     // legal value for the two- and three-bit escapes and covers 32 bits for n = 8.
-    reader.read_variable_bits_max(n, 16)
+    // A field that asks for more, or whose value does not fit in 32 bits, is a
+    // broken container, not a value cut or wrapped to fit.
+    Ok(reader.read_variable_bits_checked(n, 16)?)
+}
+
+/// `value + escape`, the escapes of the version, the key and the payload id
+/// (clause H.2.1.2.0); a sum past 32 bits is a broken container.
+fn escaped(value: u32, escape: u32) -> Result<u32, ContainerError> {
+    value
+        .checked_add(escape)
+        .ok_or(ContainerError::Malformed("an escaped field past 32 bits"))
 }
 
 fn read_config(
@@ -160,12 +266,15 @@ fn read_config(
                 config.sample_offset_reserved_set = reader.read_bool()?;
             }
             Flavor::Evolution => {
-                config.sample_offset = Some(reader.read_variable_bits_max(11, 2)?);
+                config.sample_offset = Some(reader.read_variable_bits_checked(11, 2)?);
             }
         }
     }
     if reader.read_bool()? {
+        let at = reader.position();
         config.duration = Some(read_variable(reader, 11)?);
+        // every group is eleven bits and its read_more bit
+        config.duration_groups = Some(((reader.position() - at) / 12) as u32);
     }
     if reader.read_bool()? {
         config.group_id = Some(read_variable(reader, 2)?);
@@ -194,16 +303,21 @@ fn read_config(
 
 /// Parses a container starting at the reader position (after any sync/length
 /// wrapper). The reader is left after the protection block.
+///
+/// The data the reader holds is the container's: a container whose data
+/// ends inside its protection block, every payload before it whole, is
+/// [`ContainerError::ProtectionTruncated`]; one that ends sooner is broken
+/// as it always was.
 pub fn parse(reader: &mut BitReader<'_>, flavor: Flavor) -> Result<Container, ContainerError> {
     let start = reader.position();
 
     let mut version = reader.read(2)?;
     if version == 3 {
-        version = version.wrapping_add(read_variable(reader, 2)?);
+        version = escaped(version, read_variable(reader, 2)?)?;
     }
     let mut key_id = reader.read(3)?;
     if key_id == 7 {
-        key_id = key_id.wrapping_add(read_variable(reader, 3)?);
+        key_id = escaped(key_id, read_variable(reader, 3)?)?;
     }
 
     let mut payloads = Vec::new();
@@ -213,11 +327,11 @@ pub fn parse(reader: &mut BitReader<'_>, flavor: Flavor) -> Result<Container, Co
             break;
         }
         if id == 0x1F {
-            id = id.wrapping_add(read_variable(reader, 5)?);
+            id = escaped(id, read_variable(reader, 5)?)?;
         }
         let config = read_config(reader, flavor)?;
         let size = read_variable(reader, 8)? as usize;
-        if size * 8 > reader.remaining() {
+        if size > reader.remaining() / 8 {
             return Err(ContainerError::Malformed(
                 "payload size exceeds the container",
             ));
@@ -235,32 +349,76 @@ pub fn parse(reader: &mut BitReader<'_>, flavor: Flavor) -> Result<Container, Co
         });
     }
 
-    let primary_code = reader.read(2)? as u8;
-    let secondary_code = reader.read(2)? as u8;
-    let primary_len = PROTECTION_SIZES[usize::from(primary_code)];
-    let secondary_len = PROTECTION_SIZES[usize::from(secondary_code)];
-    let bits_offset = reader.position() - start;
-    let mut primary = Vec::with_capacity(primary_len);
-    for _ in 0..primary_len {
-        primary.push(reader.read(8)? as u8);
-    }
-    let mut secondary = Vec::with_capacity(secondary_len);
-    for _ in 0..secondary_len {
-        secondary.push(reader.read(8)? as u8);
-    }
-
-    Ok(Container {
+    let mut container = Container {
         version,
         key_id,
         payloads,
-        protection: Protection {
-            primary,
-            secondary,
-            bits_offset,
-            primary_code,
-            secondary_code,
+        protection: Protection::default(),
+        len_bits: 0,
+        fill_nonzero: false,
+    };
+    match read_protection(reader, start) {
+        Ok(protection) => {
+            container.protection = protection;
+            container.len_bits = reader.position() - start;
+            Ok(container)
+        }
+        // the payloads are whole: say that what is cut is the protection
+        Err(cut) => {
+            container.protection = cut;
+            container.len_bits = reader.position() - start;
+            Err(ContainerError::ProtectionTruncated(Box::new(container)))
+        }
+    }
+}
+
+/// `emdf_protection()` (clause H.2.1.4), or, where the data ends inside it,
+/// what of it was read: the two codes and where the words begin, as far as
+/// the data holds them, and no word.
+fn read_protection(reader: &mut BitReader<'_>, start: usize) -> Result<Protection, Protection> {
+    let mut cut = Protection {
+        status: ProtectionStatus::Truncated,
+        ..Protection::default()
+    };
+    let Ok(primary_code) = reader.read(2).map(|c| c as u8) else {
+        cut.bits_offset = reader.position() - start;
+        return Err(cut);
+    };
+    cut.primary_code = primary_code;
+    let Ok(secondary_code) = reader.read(2).map(|c| c as u8) else {
+        cut.bits_offset = reader.position() - start;
+        return Err(cut);
+    };
+    cut.secondary_code = secondary_code;
+    let primary_len = PROTECTION_SIZES[usize::from(primary_code)];
+    let secondary_len = PROTECTION_SIZES[usize::from(secondary_code)];
+    let bits_offset = reader.position() - start;
+    cut.bits_offset = bits_offset;
+    let mut primary = Vec::with_capacity(primary_len);
+    for _ in 0..primary_len {
+        let Ok(byte) = reader.read(8) else {
+            return Err(cut);
+        };
+        primary.push(byte as u8);
+    }
+    let mut secondary = Vec::with_capacity(secondary_len);
+    for _ in 0..secondary_len {
+        let Ok(byte) = reader.read(8) else {
+            return Err(cut);
+        };
+        secondary.push(byte as u8);
+    }
+    Ok(Protection {
+        primary,
+        secondary,
+        bits_offset,
+        primary_code,
+        secondary_code,
+        status: if primary_code == 0 {
+            ProtectionStatus::ReservedLength
+        } else {
+            ProtectionStatus::NotChecked
         },
-        len_bits: reader.position() - start,
     })
 }
 
@@ -344,6 +502,13 @@ impl Iterator for Candidates<'_> {
 /// container by that length, so a length that disagrees would make it skip the next
 /// container or search inside this one; such a container is refused, not opened as
 /// if the length were right.
+///
+/// The container is read from the bytes its length declares and no further: a
+/// length that ends inside the protection block, every payload before it whole,
+/// is [`ContainerError::ProtectionTruncated`] (round 7, decision K12), and one
+/// that ends sooner is broken. The bits that fill the last byte are looked at
+/// and said in [`Container::fill_nonzero`]. Payload and word offsets are from
+/// the start of `bytes`, as they were.
 pub fn parse_emdf_with_sync(bytes: &[u8]) -> Result<(Container, usize), ContainerError> {
     let mut reader = BitReader::new(bytes);
     if reader.read(16)? != u32::from(EMDF_SYNCWORD) {
@@ -355,12 +520,17 @@ pub fn parse_emdf_with_sync(bytes: &[u8]) -> Result<(Container, usize), Containe
             "EMDF container length exceeds the data",
         ));
     }
-    let container = parse(&mut reader, Flavor::Emdf)?;
+    // the same bytes, ending where the container's length says it ends
+    let mut reader = BitReader::new(&bytes[..4 + length]);
+    reader.skip(32)?;
+    let mut container = parse(&mut reader, Flavor::Emdf)?;
     if container.len_bits.div_ceil(8) != length {
         return Err(ContainerError::Malformed(
             "EMDF container length disagrees with its syntax",
         ));
     }
+    let fill = reader.remaining() as u32;
+    container.fill_nonzero = fill > 0 && reader.read(fill)? != 0;
     Ok((container, length))
 }
 
@@ -637,6 +807,14 @@ mod tests {
     /// the data, so a wrong one opened as if it were right, and a walk that
     /// steps over a container by its declared length could skip the next one
     /// or search inside this one.
+    ///
+    /// Since round 7 the container is read from the bytes its length declares
+    /// and no further (decision K12). The body below takes 53 bits: its one
+    /// payload ends at bit 44, the id 0 that ends the payloads at 49, and the
+    /// codes of its protection take the last 4. A length one byte short, 48
+    /// bits, ends inside that id: the container runs past its data, as one
+    /// that is cut does, before its protection is reached. A length one byte
+    /// long is refused as it was.
     #[test]
     fn a_declared_length_that_disagrees_with_the_syntax_is_refused() {
         let body = {
@@ -672,16 +850,20 @@ mod tests {
         let (_, len) =
             parse_emdf_with_sync(&wrap(body.len(), 0)).expect("the declared length is right");
         assert_eq!(len, body.len());
-        for (declared, extra) in [(body.len() - 1, 0), (body.len() + 1, 1)] {
-            assert!(
-                matches!(
-                    parse_emdf_with_sync(&wrap(declared, extra)),
-                    Err(ContainerError::Malformed(_))
-                ),
-                "{declared} bytes declared for a container of {}",
-                body.len()
-            );
-        }
+        let short = parse_emdf_with_sync(&wrap(body.len() - 1, 0));
+        assert!(
+            matches!(short, Err(ContainerError::Bits(_))),
+            "one byte short: {short:?}"
+        );
+        let (declared, extra) = (body.len() + 1, 1);
+        assert!(
+            matches!(
+                parse_emdf_with_sync(&wrap(declared, extra)),
+                Err(ContainerError::Malformed(_))
+            ),
+            "{declared} bytes declared for a container of {}",
+            body.len()
+        );
     }
 
     /// A container as it stands in a skip field, with one payload of the
@@ -1010,6 +1192,7 @@ mod tests {
             payloads,
             protection: Protection::default(),
             len_bits: 0,
+            fill_nonzero: false,
         };
         let same = container(vec![
             payload(PAYLOAD_ID_OAMD, Some(0)),

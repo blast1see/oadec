@@ -107,26 +107,48 @@ def _env_for(eid: str, lk: dict, out_dir: Path) -> dict:
     return env
 
 
+def _reader_for(a):
+    """The signature reader of a call: the states of `--signature-file`, else
+    Get-AuthenticodeSignature (Windows) or `unsupported`."""
+    if getattr(a, "signature_file", None):
+        return locklib.file_signature_reader(Path(a.signature_file))
+    return locklib.default_signature_reader()
+
+
+def _verify(lk: dict, only: list[str] | None, a=None) -> None:
+    """A lock that records signatures has them read again on every check."""
+    reader = (_reader_for(a) if a is not None else locklib.default_signature_reader()) \
+        if locklib.has_signatures(lk) else None
+    locklib.verify(lk, only, signature_reader=reader)
+
+
 def cmd_lock_init(a) -> int:
     template = json.loads(Path(a.template).read_text(encoding="utf-8"))
     roots = dict(r.split("=", 1) for r in a.root)
-    lk = locklib.init_lock(template, roots)
+    continuity = json.loads(Path(a.continuity).read_text(encoding="utf-8")) if a.continuity else None
+    reader = _reader_for(a) if (a.signature_file or any(
+        t.get("require_signature") is not None or "require_signature" in t for t in template["tools"].values())) else None
+    try:
+        lk = locklib.init_lock(template, roots, signature_reader=reader, continuity=continuity)
+    except locklib.LockError as e:
+        print("LOCK NOT MADE:", *e.problems, sep="\n  ", file=sys.stderr)
+        return EXIT_LOCK
     locklib.write(lk, Path(a.out))
     n = sum(len(t["files"]) for t in lk["tools"].values())
-    print(f"lock written: {len(lk['tools'])} tools, {n} files")
+    print(f"lock written: {len(lk['tools'])} tools, {n} files" + (", signatures recorded" if reader else ""))
     return 0
 
 
 def cmd_lock_verify(a) -> int:
     try:
         lk = locklib.load(Path(a.lock))
-        locklib.verify(lk, a.tool or None)
+        _verify(lk, a.tool or None, a)
     except locklib.LockError as e:
         print("LOCK DOES NOT HOLD:", file=sys.stderr)
         for p in e.problems:
             print("  " + p, file=sys.stderr)
         return EXIT_LOCK
-    print("lock holds")
+    print("lock holds" + (" (signature states read from a file, not from the tools)" if a.signature_file else ""))
     return 0
 
 
@@ -142,7 +164,8 @@ def cmd_capture(a) -> int:
         ex = lk["executables"].get(a.exe)
         if ex is None:
             raise locklib.LockError([f"executable {a.exe} is not in the lock"])
-        locklib.verify(lk, [ex["tool"]])
+        locklib.require_readable_signature(lk, a.exe)
+        _verify(lk, [ex["tool"]], a)
     except locklib.LockError as e:
         print("LOCK DOES NOT HOLD:", *e.problems, sep="\n  ", file=sys.stderr)
         return EXIT_LOCK
@@ -165,6 +188,8 @@ def cmd_capture(a) -> int:
         "output_bytes": len(out),
         "captured_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if getattr(a, "signature_file", None):
+        record["signature_source"] = "file"
     (out_dir / f"{s}.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     print(f"{s}: exit {code}, {len(out)} bytes, {secs:.1f}s" + (" TIMED OUT (process tree killed)" if timed_out else ""))
     return EXIT_TIMEOUT if timed_out else 0
@@ -173,13 +198,31 @@ def cmd_capture(a) -> int:
 SCENARIOS = HERE / "scenarios.json"
 # Tools that are not Dolby's and may run in any scenario (oadec under test, the
 # second opinion, the analysis interpreter, FFmpeg for containers).
-_ANY_SCENARIO = {"oadec_path", "oadec_b0", "truehdd", "ffmpeg", "python_numpy"}
+_ANY_SCENARIO = {"oadec_path", "oadec_b0", "truehdd", "truehdd_b7503a0", "joc_tap", "ffmpeg", "python_numpy"}
 # The trial encodes of stop 2 (S1) are not a measurement of scenarios.json.
 _S1_EXES = {"dee_ddpjoc_encoder", "dee_dthd_encoder", "dee_ddp_encoder"}
 # gst-launch elements a measurement may build a pipeline from.
 _GST_OK = re.compile(r"^(dlb[a-z0-9]+|filesrc|filesink|identity|qtdemux|capssetter|audioconvert|wavenc|"
                      r"fakesink|queue)$")
-_REFUSED_ARGS = re.compile(r"^(-l|--licen[cs]e(-file)?)$")
+# The authorisation-file argument in every spelling (round 7 fix 5): -l alone or
+# with a value joined to it that names a file (a dot, a slash, an equals sign),
+# --license / --licence / ...-file with or without "=value", in any case.
+# -loglevel, -lavfi or --level carry no file and stay allowed.
+_REFUSED_ARGS = re.compile(r"^(-l([^\s]*[./\\=][^\s]*)?|--licen[cs]e(-file)?(=.*)?)$", re.I)
+# GStreamer's own options are not pipeline arguments: the decoder log goes only
+# through `run --gst-debug`, which is checked and recorded.
+_GST_OPTION = re.compile(r"^--gst-", re.I)
+# `run --gst-debug SPEC`: only the Dolby plug-ins' categories, a level 0-9 each.
+_GST_DEBUG_SPEC = re.compile(r"dlb[a-z0-9]+:[0-9](,dlb[a-z0-9]+:[0-9])*")
+
+
+def gst_debug_refused(eid: str, spec: str) -> str | None:
+    """None when `--gst-debug SPEC` may be passed to this executable, otherwise why not."""
+    if eid != "gst_launch":
+        return f"--gst-debug is for gst_launch only, not {eid}"
+    if not _GST_DEBUG_SPEC.fullmatch(spec):
+        return f"--gst-debug {spec!r}: only Dolby plug-in categories, dlb<name>:<0-9>[,...]"
+    return None
 
 
 def _scenario_index() -> dict[str, dict]:
@@ -220,6 +263,9 @@ def run_call_allowed(lk: dict, sid: str, eid: str, args: list[str], index: dict 
     if bad:
         return f"argument {bad[0]} is not passed to any tool"
     if eid == "gst_launch":
+        opt = [a for a in args if _GST_OPTION.match(a)]
+        if opt:
+            return f"gst option {opt[0]} is not a pipeline argument (the log goes through run --gst-debug)"
         elements = [args[0]] + [args[i + 1] for i, a in enumerate(args[:-1]) if a == "!"] if args else []
         for el in elements:
             if not el.startswith(("audio/", '"audio/')) and not _GST_OK.match(el):
@@ -234,12 +280,19 @@ def cmd_run(a) -> int:
     args = list(a.args)
     if args and args[0] == "--":
         args = args[1:]
+    gst_debug = getattr(a, "gst_debug", None)
+    if gst_debug is not None:
+        why = gst_debug_refused(a.exe, gst_debug)
+        if why:
+            print(f"refused: {why}", file=sys.stderr)
+            return EXIT_USAGE
     try:
         lk = locklib.load(Path(a.lock))
         ex = lk["executables"].get(a.exe)
         if ex is None:
             raise locklib.LockError([f"executable {a.exe} is not in the lock"])
-        locklib.verify(lk, [ex["tool"]])
+        locklib.require_readable_signature(lk, a.exe)
+        _verify(lk, [ex["tool"]], a)
     except locklib.LockError as e:
         print("LOCK DOES NOT HOLD:", *e.problems, sep="\n  ", file=sys.stderr)
         return EXIT_LOCK
@@ -248,9 +301,11 @@ def cmd_run(a) -> int:
         print(f"refused: {why}", file=sys.stderr)
         return EXIT_USAGE
     exe, frec, _ = locklib.executable(lk, a.exe)
+    # the pipeline was checked as given; the log option is the runner's own
+    call = [f"--gst-debug={gst_debug}", "--gst-debug-no-color", *args] if gst_debug is not None else args
     out_dir = Path(a.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    code, out, timed_out, secs = run_tool(exe, args, _env_for(a.exe, lk, out_dir), a.timeout, cwd=out_dir)
+    code, out, timed_out, secs = run_tool(exe, call, _env_for(a.exe, lk, out_dir), a.timeout, cwd=out_dir)
     roots = locklib.roots_by_token(lk)
     if a.work:
         roots["WORK"] = a.work
@@ -260,13 +315,17 @@ def cmd_run(a) -> int:
         "scenario": a.scenario, "tag": tag, "executable": a.exe, "exe_sha256": frec["sha256"],
         "exit_code": code, "timed_out": timed_out, "seconds": round(secs, 3),
         "output_sha256": hashlib.sha256(out).hexdigest(),
-        "command_tokenised": scrub.scrub_text(" ".join([f"<{lk['tools'][ex['tool']]['token']}>/{ex['file']}", *args]),
+        "command_tokenised": scrub.scrub_text(" ".join([f"<{lk['tools'][ex['tool']]['token']}>/{ex['file']}", *call]),
                                               roots),
         "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if getattr(a, "signature_file", None):
+        record["signature_source"] = "file"  # the lock was checked against states of a file (fix 3a)
+    if gst_debug is not None:
+        record["gst_debug"] = gst_debug
     (out_dir / f"{tag}.run.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     with open(out_dir / "run-log.local.jsonl", "a", encoding="utf-8") as log:
-        log.write(json.dumps({**record, "command": [str(exe), *args]}) + "\n")
+        log.write(json.dumps({**record, "command": [str(exe), *call]}) + "\n")
     print(f"{a.scenario} {tag}: exit {code}, {secs:.1f}s" + (" TIMED OUT (process tree killed)" if timed_out else ""))
     return EXIT_TIMEOUT if timed_out else (0 if code == 0 else 1)
 
@@ -350,6 +409,11 @@ def build_manifest(lk: dict, records_dir: Path | None, spec: dict, identity: dic
             "tool_files_sha256": locklib.files_digest(tool["files"]),
             "tool_file_count": len(tool["files"]),
         }
+        if isinstance(frec.get("signature"), dict):
+            entry["signature_status"] = frec["signature"]["status"]
+            entry["signature_rule"] = frec["signature"]["rule"]
+            if frec["signature"].get("source"):
+                entry["signature_source"] = frec["signature"]["source"]
         if not vs:
             entry["version_unavailable_reason"] = (override or {}).get("reason") or spec.get(
                 "version_missing_reason", {}).get(eid, why)
@@ -373,7 +437,7 @@ def build_manifest(lk: dict, records_dir: Path | None, spec: dict, identity: dic
     manifest = {
         "schema": "oadec-measurement-manifest",
         "schema_version": 1,
-        "round": spec.get("round", "6"),
+        "round": spec.get("round", "7"),
         "scenario": spec["scenario"],
         "title": spec["title"],
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -414,13 +478,124 @@ def load_identity(path: Path | None = None) -> dict | None:
 def check_manifest(manifest: dict, identity: dict | None = None) -> list[str]:
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     minischema.check_schema(schema)
-    return minischema.validate(manifest, schema) + scrub.find_leaks(manifest) + check_versions(manifest, identity)
+    return (minischema.validate(manifest, schema) + scrub.find_leaks(manifest) + check_versions(manifest, identity)
+            + check_signatures(manifest) + check_oracle_families(manifest) + check_falsifiable(manifest))
+
+
+# ---- Round 7 --------------------------------------------------------------------
+#
+# Scenarios M5 (tool identity and signatures), M6 (Evolution/EMDF and ECPL),
+# M7 (JOC) and M8 (TrueHD and metadata) join M0-M4; the manifest's `round` and
+# the identity manifest it takes versions from become parameters (round 7's
+# identity is not round 6's m0-tool-identity.json).
+ROUND7_SCENARIOS = ("M5", "M6", "M7", "M8")
+# Categorical results, for thresholds that are a class and not a number:
+# `{"kind": "categorical", "comparison": "in", "value": [...]}` names the
+# classes that count as the pre-written outcome, from these sets.
+CATEGORIES = {
+    "decode": ("refused", "decoded"),
+    "hypothesis": ("supported", "rejected", "unresolved"),
+    "splice": ("mute", "reset_without_mute", "no_action"),
+}
+# A measurement names the family of the oracle that answered and the family of
+# the stored result it is compared with; `reproduced` across two families is
+# refused unless the scenario's threshold carries `cross_version_threshold`
+# (a threshold written for that comparison before it ran).
+ORACLE_FAMILY = re.compile(r"^((dee|drp|dme|truehdd|oadec)-\d+\.\d+|none)$")
+# `none`: no oracle answered (oadec against itself, an independent reader of a
+# stream); refused where a command calls a Dolby tool.
+DOLBY_TOKENS = ("<DRP>", "<DME_DEE>")
+
+
+def is_round7(manifest: dict) -> bool:
+    """A manifest of round 7: its round, or one of the round 7 scenarios (M5-M8)."""
+    return manifest.get("round") == "7" or manifest.get("scenario") in ROUND7_SCENARIOS
+# Tools whose maker signs them: a manifest naming one of these with a
+# signature state other than `Valid` is refused (exit 4), as `lock-init`
+# refuses to lock it (exit 3). `not_recorded` (round 6) is accepted as it was.
+SIGNED_PRODUCTS = locklib.DOLBY_PRODUCT
+
+
+def check_falsifiable(manifest: dict) -> list[str]:
+    """A threshold of classes that takes every class of one class set cannot
+    fail: any outcome is inside it. Such a measurement made no prediction, and
+    it gives no `reproduced` or `changed`, only `unmeasurable` (round 7 fix 1,
+    M6.9)."""
+    problems = []
+    for i, m in enumerate(manifest.get("measurements", [])):
+        th = m.get("threshold") or {}
+        if m.get("verdict") == "unmeasurable" or th.get("comparison") != "in" or not isinstance(th.get("value"), list):
+            continue
+        taken = set(th["value"])
+        for name, classes in CATEGORIES.items():
+            if set(classes) <= taken:
+                problems.append(f"$.measurements[{i}]: the threshold takes every class of {name} "
+                                f"({', '.join(classes)}), so it cannot fail: {m.get('verdict')} is no result of it; "
+                                "a measurement with no prediction is unmeasurable")
+    return problems
+
+
+def check_oracle_families(manifest: dict) -> list[str]:
+    """`reproduced` given across oracle version families, without a threshold
+    written for that comparison (`cross_version_threshold` naming both). In a
+    round 7 manifest a `reproduced` must name both families (round 7 fix 2);
+    round 6 manifests, which have none, pass as they were."""
+    problems = []
+    r7 = is_round7(manifest)
+    for i, m in enumerate(manifest.get("measurements", [])):
+        fam, ref = m.get("oracle_version_family"), m.get("reference_version_family")
+        if m.get("verdict") != "reproduced":
+            continue
+        if r7 and (fam is None or ref is None):
+            problems.append(f"$.measurements[{i}]: a round 7 reproduced names no oracle_version_family or "
+                            "reference_version_family, so the version family gate cannot run")
+            continue
+        if "none" in (fam, ref) and any(tok in c for c in m.get("commands", []) for tok in DOLBY_TOKENS):
+            problems.append(f"$.measurements[{i}]: version family none, but a command calls a Dolby tool")
+        if fam is None or ref is None or fam == ref:
+            continue
+        cross = (m.get("threshold") or {}).get("cross_version_threshold") or {}
+        if sorted(cross.get("families", [])) != sorted([fam, ref]):
+            problems.append(f"$.measurements[{i}]: reproduced across oracle version families {ref} -> {fam} "
+                            f"without a cross_version_threshold for them")
+    return problems
+
+
+def check_signatures(manifest: dict) -> list[str]:
+    """A signed maker's tool whose recorded signature state is not `Valid`
+    (`not_recorded` passes in a round 6 manifest: written before round 7). A
+    file of such a tool that the lock took by SHA-256 continuity
+    (`sha256_continuity`) passes in the state it was locked in, which the
+    lock-init that took it checked. Round 7 fix 3: a state the lock took from a
+    `--signature-file` is no reading of a Dolby tool, and a round 7 manifest
+    must carry the state of every Dolby tool it names."""
+    problems = []
+    r7 = is_round7(manifest)
+    for t in manifest.get("tool_versions", []):
+        status = locklib.signature_status_of(t)
+        if not SIGNED_PRODUCTS.match(t.get("product", "")):
+            continue
+        if t.get("signature_source") == "file":
+            problems.append(f"$.tool_versions[{t.get('name')}]: signature {status} was read from a file "
+                            "(--signature-file), not from the tool: no oracle reading")
+            continue
+        if status == "not_recorded":
+            if r7:
+                problems.append(f"$.tool_versions[{t.get('name')}]: signature not_recorded: a round 7 manifest "
+                                f"names the state of every {t.get('product')} file")
+            continue
+        if t.get("signature_rule") == "sha256_continuity" and status in ("NotSigned", "Valid"):
+            continue
+        if status != "Valid":
+            problems.append(f"$.tool_versions[{t.get('name')}]: signature {status}, not Valid: a {t.get('product')} "
+                            f"file that is not Valid is no oracle")
+    return problems
 
 
 def cmd_manifest(a) -> int:
     try:
         lk = locklib.load(Path(a.lock))
-        locklib.verify(lk)
+        _verify(lk, None, a)
     except locklib.LockError as e:
         print("LOCK DOES NOT HOLD:", *e.problems, sep="\n  ", file=sys.stderr)
         return EXIT_LOCK
@@ -441,7 +616,7 @@ def cmd_manifest(a) -> int:
 def cmd_validate(a) -> int:
     rc = 0
     for f in a.files:
-        identity = load_identity(Path(f).parent / IDENTITY.name)
+        identity = load_identity(Path(a.identity)) if a.identity else load_identity(Path(f).parent / IDENTITY.name)
         problems = check_manifest(json.loads(Path(f).read_text(encoding="utf-8")), identity)
         if problems:
             rc = EXIT_MANIFEST
@@ -459,16 +634,19 @@ def cmd_selftest(a) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Version-locked measurement runner (round 6, P4)")
+    ap = argparse.ArgumentParser(description="Version-locked measurement runner (round 6 P4, round 7 P1)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("lock-init")
     p.add_argument("--template", required=True)
     p.add_argument("--root", action="append", default=[], help="tool_id=absolute directory")
     p.add_argument("--out", required=True)
+    p.add_argument("--continuity", help="the round 6 local lock that unsigned files continue from by SHA-256")
+    p.add_argument("--signature-file", help="read signature states from this JSON instead of Authenticode")
     p.set_defaults(fn=cmd_lock_init)
     p = sub.add_parser("lock-verify")
     p.add_argument("--lock", required=True)
     p.add_argument("--tool", action="append", default=[])
+    p.add_argument("--signature-file", help="read signature states from this JSON instead of Authenticode")
     p.set_defaults(fn=cmd_lock_verify)
     p = sub.add_parser("capture")
     p.add_argument("--lock", required=True)
@@ -476,6 +654,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out-dir", required=True)
     p.add_argument("--timeout", type=int, default=TIMEOUT_S)
     p.add_argument("args", nargs=argparse.REMAINDER)
+    p.add_argument("--signature-file", help="read signature states from this JSON instead of Authenticode")
     p.set_defaults(fn=cmd_capture)
     p = sub.add_parser("run")
     p.add_argument("--lock", required=True)
@@ -485,7 +664,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--work", help="directory replaced by <WORK> in the recorded command")
     p.add_argument("--tag")
     p.add_argument("--timeout", type=int, default=3600)
+    p.add_argument("--gst-debug", help="gst_launch only: Dolby plug-in log categories, dlb<name>:<0-9>[,...]; "
+                                       "passed with --gst-debug-no-color and recorded")
     p.add_argument("args", nargs=argparse.REMAINDER)
+    p.add_argument("--signature-file", help="read signature states from this JSON instead of Authenticode")
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("manifest")
     p.add_argument("--lock", required=True)
@@ -496,6 +678,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_manifest)
     p = sub.add_parser("validate")
+    p.add_argument("--identity", help="the identity manifest tool versions are checked against "
+                                       "(default: m0-tool-identity.json beside each file)")
     p.add_argument("files", nargs="+")
     p.set_defaults(fn=cmd_validate)
     p = sub.add_parser("selftest")

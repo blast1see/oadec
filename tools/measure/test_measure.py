@@ -273,12 +273,22 @@ class SchemaTests(unittest.TestCase):
             for m in sc["measurements"]:
                 ids.append(m["id"])
                 self.assertTrue(m["id"].startswith(sc["id"] + "."), m["id"])
-                self.assertEqual(minischema.validate(m["threshold"], threshold, self.schema), [], m["id"])
                 self.assertEqual(minischema.validate(m["comparable_to_legacy"], legacy, self.schema), [], m["id"])
+                if m["threshold"] is None:
+                    # a description: it says why, and gives no verdict but unmeasurable
+                    self.assertTrue(m.get("descriptive_reason"), m["id"])
+                    continue
+                self.assertEqual(minischema.validate(m["threshold"], threshold, self.schema), [], m["id"])
                 self.assertLessEqual(m["threshold"]["written_utc"], plan.get("amended_utc", plan["written_utc"]))
-        self.assertEqual(sorted({i.split(".")[0] for i in ids}), ["M1", "M2", "M3", "M4"])
+        self.assertEqual(sorted({i.split(".")[0] for i in ids}), [f"M{i}" for i in range(1, 9)])
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(scrub.find_leaks(plan), [])
+        # round 7, as the plan and ONAY 1 name them
+        want = (["M5.0"] + [f"M6.{i}" for i in [*range(1, 11), *range(20, 25)]]
+                + [f"M7.{i}" for i in range(1, 11)] + [f"M8.{i}" for i in (1, 2, 3, 4, 6, 7)])
+        self.assertEqual([w for w in want if w not in ids], [])
+        descriptive = sorted(m["id"] for sc in plan["scenarios"] for m in sc["measurements"] if m["threshold"] is None)
+        self.assertEqual(descriptive, ["M6.10", "M6.7"])
 
     def test_committed_manifests_validate(self):
         evidence = HERE.parent.parent / "docs" / "audit" / "evidence" / "round-6-2026-11"
@@ -372,6 +382,687 @@ class ManifestBuildTests(unittest.TestCase):
             rc = measure.main(["manifest", "--lock", str(lock_path), "--spec", str(spec_path), "--out", str(out)])
             self.assertEqual(rc, 4)
             self.assertFalse(out.exists())
+
+
+# ---- Round 7: the signature gate, the oracle families and the M5-M8 scenarios.
+# Written red at stop 1 (expected failures), green from stop 2.
+
+DOLBY_SIGNER = "Dolby Laboratories, Inc."
+
+
+SIGNED_TEMPLATE = {
+    "lock_format": locklib.LOCK_FORMAT,
+    "tools": {
+        "fake": {"label": "Fake signed tool", "product_version": "1.0", "token": "FAKE",
+                 "include": ["*.exe", "*.dll"], "recursive": True,
+                 "require_signature": DOLBY_SIGNER,
+                 "signature_unsigned_by_continuity": ["plugins/*.dll"]},
+        "free": {"label": "Fake unsigned tool", "product_version": "1.0", "token": "FREE",
+                 "include": ["*.exe"], "recursive": False, "require_signature": None},
+    },
+    "executables": {"fake_tool": {"tool": "fake", "file": "tool.exe"},
+                    "free_tool": {"tool": "free", "file": "free.exe"}},
+}
+
+
+def fake_reader(states: dict[str, str]):
+    """A signature reader that answers from a table of file names: what a test
+    injects instead of PowerShell."""
+    def read(path: Path) -> dict:
+        status = states.get(Path(path).name, "NotSigned")
+        return {"status": status, "signer": DOLBY_SIGNER if status in ("Valid", "HashMismatch") else None,
+                "timestamp_utc": None}
+    return read
+
+
+def table_reader(states: dict):
+    """Like fake_reader, with a signer of the test's choosing per file."""
+    def read(path: Path) -> dict:
+        v = states.get(Path(path).name, "NotSigned")
+        if isinstance(v, dict):
+            return {**v, "timestamp_utc": None}
+        return fake_reader({Path(path).name: v})(path)
+    return read
+
+
+ALL_VALID = {"tool.exe": "Valid", "core.dll": "Valid", "elem.dll": "NotSigned", "free.exe": "NotSigned"}
+
+
+class R7SignatureGateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "install"
+        _fake_install(self.root)
+        self.free = Path(self.tmp.name) / "free"
+        self.free.mkdir()
+        (self.free / "free.exe").write_bytes(b"MZ unsigned helper")
+        self.roots = {"fake": str(self.root), "free": str(self.free)}
+        # the round 6 lock the plugins' SHA-256 continues from
+        self.r6 = locklib.init_lock(TEMPLATE, {"fake": str(self.root)})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_init_lock_refuses_a_hash_mismatch_where_a_signature_is_required(self):
+        states = {**ALL_VALID, "tool.exe": "HashMismatch"}
+        with self.assertRaises(locklib.SignatureError) as cm:
+            locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(states), continuity=self.r6)
+        self.assertTrue(any("tool.exe" in p and "HashMismatch" in p for p in cm.exception.problems))
+
+    def test_lock_init_exits_3_on_a_refused_signature(self):
+        tpl = Path(self.tmp.name) / "tpl.json"
+        tpl.write_text(json.dumps(SIGNED_TEMPLATE))
+        states = Path(self.tmp.name) / "states.json"
+        states.write_text(json.dumps({**ALL_VALID, "core.dll": "NotTrusted"}))
+        out = Path(self.tmp.name) / "lock.json"
+        try:
+            rc = measure.main(["lock-init", "--template", str(tpl), "--root", f"fake={self.root}",
+                               "--root", f"free={self.free}", "--signature-file", str(states), "--out", str(out)])
+        except SystemExit as e:
+            rc = e.code
+        self.assertEqual(rc, 3)
+        self.assertFalse(out.exists())
+
+    def test_verify_refuses_a_signature_that_is_no_longer_valid_with_the_same_sha256(self):
+        lk = locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(ALL_VALID), continuity=self.r6)
+        locklib.verify(lk, signature_reader=fake_reader(ALL_VALID))
+        with self.assertRaises(locklib.LockError) as cm:
+            locklib.verify(lk, signature_reader=fake_reader({**ALL_VALID, "tool.exe": "HashMismatch"}))
+        self.assertTrue(any("tool.exe" in p and "signature" in p for p in cm.exception.problems))
+
+    def test_a_tool_with_require_signature_null_locks_unsigned(self):
+        lk = locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(ALL_VALID), continuity=self.r6)
+        rec = lk["tools"]["free"]["files"]["free.exe"]["signature"]
+        self.assertEqual((rec["status"], rec["rule"]), ("NotSigned", "recorded"))
+        self.assertEqual(lk["tools"]["fake"]["files"]["tool.exe"]["signature"]["rule"], "required")
+
+    def test_unsigned_plugins_of_a_signed_tool_lock_by_sha256_continuity(self):
+        lk = locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(ALL_VALID), continuity=self.r6)
+        rec = lk["tools"]["fake"]["files"]["plugins/elem.dll"]["signature"]
+        self.assertEqual((rec["status"], rec["rule"]), ("NotSigned", "sha256_continuity"))
+        # signed by another maker: taken by its round 6 bytes as well
+        other = {**ALL_VALID, "elem.dll": {"status": "Valid", "signer": "Another Maker"}}
+        lk2 = locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=table_reader(other), continuity=self.r6)
+        self.assertEqual(lk2["tools"]["fake"]["files"]["plugins/elem.dll"]["signature"]["rule"], "sha256_continuity")
+        # a HashMismatch is refused even where continuity would take the file
+        with self.assertRaises(locklib.SignatureError):
+            locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(
+                {**ALL_VALID, "elem.dll": "HashMismatch"}), continuity=self.r6)
+        # a plugin that is not the one round 6 locked is refused
+        (self.root / "plugins" / "elem.dll").write_bytes(b"MZ another plugin")
+        with self.assertRaises(locklib.SignatureError):
+            locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(ALL_VALID), continuity=self.r6)
+
+    def test_old_locks_and_manifests_read_as_not_recorded(self):
+        self.assertEqual(locklib.signature_status_of(self.r6["tools"]["fake"]["files"]["tool.exe"]), "not_recorded")
+        evidence = HERE.parent.parent / "docs" / "audit" / "evidence" / "round-6-2026-11"
+        for f in sorted(evidence.glob("m*.json")):
+            for t in json.loads(f.read_text(encoding="utf-8"))["tool_versions"]:
+                self.assertEqual(locklib.signature_status_of(t), "not_recorded", f.name)
+
+    def test_the_old_template_still_initialises_without_a_reader(self):
+        """Round 6's call (no reader) keeps working unchanged."""
+        lk = locklib.init_lock(TEMPLATE, {"fake": str(self.root)})
+        self.assertNotIn("signature", lk["tools"]["fake"]["files"]["tool.exe"])
+
+    def test_the_lock_template_names_only_the_locked_tools(self):
+        tpl = json.loads((HERE / "oracles.lock.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(tpl["tools"]), {"dme_dee", "drp", "ffmpeg", "truehdd", "oadec_path", "oadec_b0",
+                                             "python_numpy", "truehdd_b7503a0", "joc_tap"})
+        self.assertEqual({tid: tpl["tools"][tid]["product_version"] for tid in ("dme_dee", "drp")},
+                         {"dme_dee": "4.0.0", "drp": "4.3.0"})
+        self.assertEqual({e["tool"] for e in tpl["executables"].values()}, set(tpl["tools"]))
+
+    def test_a_platform_without_authenticode_says_unsupported(self):
+        self.assertEqual(locklib.unsupported_signature_reader(Path("x.exe"))["status"], "unsupported")
+        self.assertIn("unsupported", locklib.SIGNATURE_STATUSES)
+        self.assertIn("sha256_continuity", locklib.SIGNATURE_RULES)
+
+
+class R7ReviewTests(unittest.TestCase):
+    """The lead's review of stop 2: no execution policy is set aside, and a
+    Dolby tool is never started under a lock that could not read its signature."""
+
+    def test_the_signature_reader_does_not_set_the_execution_policy_aside(self):
+        import subprocess
+        from unittest import mock
+        seen = []
+
+        def fake_run(cmd, **kw):
+            seen.append(cmd)
+            # a fake PowerShell: answers for the paths of the list the command names
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(
+                [{"path": "x.exe", "status": "Valid", "signer": DOLBY_SIGNER, "timestamped": True}]), stderr="")
+
+        reader = locklib.PowerShellSignatureReader(exe="fake-powershell")
+        with mock.patch("subprocess.run", fake_run):
+            self.assertEqual(reader(Path("x.exe"))["status"], "Valid")
+        self.assertEqual(len(seen), 1)
+        cmd = seen[0]
+        joined = " ".join(cmd).lower()
+        self.assertNotIn("bypass", joined)
+        self.assertNotIn("-executionpolicy", joined)
+        self.assertNotIn("-file", [c.lower() for c in cmd])
+        self.assertEqual(cmd[:4], ["fake-powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand"])
+        import base64
+        script = base64.b64decode(cmd[4]).decode("utf-16-le")
+        self.assertIn("Get-AuthenticodeSignature", script)
+        self.assertNotIn("Set-ExecutionPolicy", script)
+
+    def _unsupported_lock(self, tmp: Path) -> Path:
+        root = tmp / "install"
+        _fake_install(root)
+        free = tmp / "free"
+        free.mkdir()
+        (free / "free.exe").write_bytes(b"MZ unsigned helper")
+        lk = locklib.init_lock(SIGNED_TEMPLATE, {"fake": str(root), "free": str(free)},
+                               signature_reader=locklib.unsupported_signature_reader)
+        path = tmp / "lock.json"
+        locklib.write(lk, path)
+        return path
+
+    def test_an_unsupported_lock_holds_by_sha256_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lk = locklib.load(self._unsupported_lock(Path(tmp)))
+            rec = lk["tools"]["fake"]["files"]["tool.exe"]["signature"]
+            self.assertEqual((rec["status"], rec["rule"]), ("unsupported", "required"))
+
+    def test_run_refuses_a_dolby_tool_under_an_unsupported_lock_with_exit_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._unsupported_lock(Path(tmp))
+            states = Path(tmp) / "states.json"
+            states.write_text(json.dumps({"tool.exe": "unsupported", "core.dll": "unsupported",
+                                          "elem.dll": "unsupported", "free.exe": "unsupported"}))
+            out = Path(tmp) / "out"
+            def main(argv):
+                try:
+                    return measure.main(argv)
+                except SystemExit as e:
+                    return e.code
+            # the states as an unsupported platform reads them, so the lock itself holds
+            self.assertEqual(main(["lock-verify", "--lock", str(path), "--signature-file", str(states)]), 0)
+            rc = main(["run", "--lock", str(path), "--scenario", "S1", "--exe", "fake_tool",
+                       "--signature-file", str(states), "--out-dir", str(out), "--", "--help"])
+            self.assertEqual(rc, 3)
+            self.assertFalse(out.exists(), "nothing was started")
+            rc = main(["capture", "--lock", str(path), "--exe", "fake_tool",
+                       "--signature-file", str(states), "--out-dir", str(out), "--", "--help"])
+            self.assertEqual(rc, 3)
+            self.assertFalse(out.exists())
+
+    def test_a_tool_its_maker_does_not_sign_may_run_under_an_unsupported_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lk = locklib.load(self._unsupported_lock(Path(tmp)))
+            locklib.require_readable_signature(lk, "free_tool")  # no error
+            with self.assertRaises(locklib.LockError):
+                locklib.require_readable_signature(lk, "fake_tool")
+
+
+def _r7_manifest(scenario: str = "M6", mid: str = "M6.1") -> dict:
+    m = _good_manifest()
+    m["round"], m["scenario"] = "7", scenario
+    m["tool_versions"][0].update(product="Dolby Reference Player", signature_status="Valid", signature_rule="required")
+    m["measurements"][0]["id"] = mid
+    return m
+
+
+def _threshold(**extra) -> dict:
+    return {"metric": "m", "comparison": "<=", "value": 1, "written_utc": "2026-11-29T00:00:00Z",
+            "rationale": "r", **extra}
+
+
+class R7ManifestTests(unittest.TestCase):
+    def test_manifest_naming_a_dolby_tool_with_a_valid_signature_passes(self):
+        self.assertEqual(measure.check_manifest(_r7_manifest()), [])
+
+    def test_manifest_naming_a_dolby_tool_with_an_invalid_signature_is_refused(self):
+        m = _r7_manifest()
+        m["tool_versions"][0]["signature_status"] = "HashMismatch"
+        self.assertTrue(any("not Valid" in p for p in measure.check_manifest(m)))
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "m6.json"
+            f.write_text(json.dumps(m))
+            self.assertEqual(measure.main(["validate", str(f)]), 4)
+
+    def test_reproduced_across_oracle_version_families_is_refused(self):
+        m = _r7_manifest()
+        m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold(),
+                                    oracle_version_family="drp-4.3", reference_version_family="drp-3.2")
+        self.assertTrue(any("reproduced across" in p for p in measure.check_manifest(m)))
+
+    def test_reproduced_within_one_family_or_with_a_cross_version_threshold_passes(self):
+        m = _r7_manifest()
+        m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold(),
+                                    oracle_version_family="drp-4.3", reference_version_family="drp-4.3")
+        self.assertEqual(measure.check_manifest(m), [])
+        m["measurements"][0].update(reference_version_family="drp-3.2", threshold=_threshold(
+            cross_version_threshold={"families": ["drp-3.2", "drp-4.3"], "rationale": "written for it"}))
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_manifest_scenarios_m5_to_m8_validate(self):
+        for sc in measure.ROUND7_SCENARIOS:
+            m = _r7_manifest(sc, f"{sc}.1")
+            self.assertEqual(minischema.validate(m, json.loads(measure.SCHEMA.read_text(encoding="utf-8"))), [], sc)
+
+    def test_validate_takes_the_identity_manifest_as_a_parameter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ident = Path(tmp) / "m5-tool-identity.json"
+            ident.write_text(json.dumps({"tool_versions": []}))
+            f = Path(tmp) / "m6.json"
+            f.write_text(json.dumps(_r7_manifest()))
+            try:
+                rc = measure.main(["validate", "--identity", str(ident), str(f)])
+            except SystemExit as e:
+                rc = e.code
+            self.assertEqual(rc, 0)
+
+    def test_categorical_thresholds_validate(self):
+        schema = json.loads(measure.SCHEMA.read_text(encoding="utf-8"))
+        ref = {"$ref": "#/$defs/threshold"}
+        for classes in measure.CATEGORIES.values():
+            t = _threshold(kind="categorical", comparison="in", value=[classes[0]])
+            self.assertEqual(minischema.validate(t, ref, schema), [], classes)
+        bad = _threshold(kind="categorical", comparison="in", value=["pass"])
+        self.assertTrue(minischema.validate(bad, ref, schema))
+
+    def test_no_round_7_scenario_runs_dee_5_2_1_and_joc_tap_may_run_anywhere(self):
+        tpl = json.loads((HERE / "oracles.lock.example.json").read_text(encoding="utf-8"))
+        plan = json.loads((HERE / "scenarios.json").read_text(encoding="utf-8"))
+        r7 = [m["id"] for sc in plan["scenarios"] if sc["id"] in measure.ROUND7_SCENARIOS for m in sc["measurements"]]
+        for mid in r7:
+            allowed = measure.scenario_exes(tpl, mid)
+            self.assertFalse([e for e in allowed if e.startswith("dee521")], mid)
+            self.assertIn("joc_tap", allowed, mid)
+            self.assertIn("truehdd_b7503a0", allowed, mid)
+        self.assertIn("gst_launch", measure.scenario_exes(tpl, "M6.2"))
+        self.assertIn("dee_ddpjoc_encoder", measure.scenario_exes(tpl, "M7.1"))
+        self.assertIn("dee_dthd_encoder", measure.scenario_exes(tpl, "M8.1"))
+        self.assertNotIn("gst_launch", measure.scenario_exes(tpl, "M8.2"))
+
+    def test_a_description_gives_no_verdict(self):
+        m = _r7_manifest()
+        m["measurements"][0].update(verdict="reproduced", value=0, threshold=None)
+        self.assertTrue(measure.check_manifest(m))
+        m["measurements"][0].update(verdict="unmeasurable")
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_a_manifest_built_from_a_signed_lock_carries_the_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "install"
+            _fake_install(root)
+            free = Path(tmp) / "free"
+            free.mkdir()
+            (free / "free.exe").write_bytes(b"MZ unsigned helper")
+            r6 = locklib.init_lock(TEMPLATE, {"fake": str(root)})
+            tpl = copy.deepcopy(SIGNED_TEMPLATE)
+            tpl["tools"]["fake"]["label"] = "Dolby Fake Player"
+            lk = locklib.init_lock(tpl, {"fake": str(root), "free": str(free)},
+                                   signature_reader=fake_reader(ALL_VALID), continuity=r6)
+            spec = {"scenario": "M6", "round": "7", "title": "t", "measurements": _r7_manifest()["measurements"]}
+            m = measure.build_manifest(lk, None, spec)
+            by = {t["name"]: t for t in m["tool_versions"]}
+            self.assertEqual((by["fake_tool"]["signature_status"], by["fake_tool"]["signature_rule"]),
+                             ("Valid", "required"))
+            self.assertEqual(by["free_tool"]["signature_rule"], "recorded")
+            self.assertEqual(measure.check_manifest(m), [])
+
+    def test_a_signed_tool_without_a_reader_is_not_locked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "install"
+            _fake_install(root)
+            with self.assertRaises(locklib.SignatureError):
+                locklib.init_lock(SIGNED_TEMPLATE, {"fake": str(root), "free": str(root)})
+
+    def test_the_template_names_a_signer_or_null_for_every_tool(self):
+        tpl = json.loads((HERE / "oracles.lock.example.json").read_text(encoding="utf-8"))
+        for tid, tool in tpl["tools"].items():
+            self.assertIn("require_signature", tool, tid)
+        self.assertEqual(tpl["tools"]["drp"]["require_signature"], DOLBY_SIGNER)
+        self.assertEqual(tpl["tools"]["dme_dee"]["require_signature"], DOLBY_SIGNER)
+        self.assertNotIn("dee521", tpl["tools"], "DEE 5.2.1 is no oracle of round 7 (K2)")
+        # Dolby signs drp.exe and drpv.exe of the Reference Player and nothing else of it (M5.0 reading)
+        import fnmatch
+        globs = tpl["tools"]["drp"]["signature_unsigned_by_continuity"]
+        for name in ("drp.exe", "drpv.exe"):
+            self.assertFalse(any(fnmatch.fnmatch(name, g) for g in globs), name)
+        for name in ("gst-launch-1.0.exe", "gst-plugins/dlbac3dec.dll", "dlb_udclib.dll"):
+            self.assertTrue(any(fnmatch.fnmatch(name, g) for g in globs), name)
+
+    def test_licence_arguments_stay_refused(self):
+        for arg in ("-l", "--license", "--licence", "--license-file", "--licence-file"):
+            self.assertTrue(measure._REFUSED_ARGS.match(arg), arg)
+        self.assertIsNone(measure._REFUSED_ARGS.match("--level"))
+
+
+
+# ---- Round 7 fix round (P1): the measurement gates the independent review found weak.
+
+R7_EVIDENCE = HERE.parent.parent / "docs" / "audit" / "evidence" / "round-7-2026-11"
+
+
+def _categorical(value: list[str]) -> dict:
+    return _threshold(kind="categorical", comparison="in", value=value, metric="decoder outcome")
+
+
+class R7FixUnfalsifiableTests(unittest.TestCase):
+    """Fix 1: a categorical threshold that takes every class of its set cannot
+    fail, so it gives no verdict but unmeasurable (no prediction)."""
+
+    def test_a_threshold_taking_every_class_gives_no_reproduced_or_changed(self):
+        for classes in measure.CATEGORIES.values():
+            for verdict in ("reproduced", "changed"):
+                m = _r7_manifest()
+                m["measurements"][0].update(verdict=verdict, value=classes[0], threshold=_categorical(list(classes)),
+                                            oracle_version_family="drp-4.3", reference_version_family="drp-4.3",
+                                            differences=1)
+                found = measure.check_manifest(m)
+                self.assertTrue(any("every class" in p for p in found), (classes, verdict, found))
+
+    def test_the_same_threshold_passes_as_unmeasurable(self):
+        m = _r7_manifest()
+        m["measurements"][0].update(verdict="unmeasurable", verdict_reason="no prediction: either outcome is information",
+                                    threshold=_categorical(["refused", "decoded"]))
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_a_threshold_taking_part_of_the_set_still_gives_reproduced(self):
+        m = _r7_manifest()
+        m["measurements"][0].update(verdict="reproduced", value="refused", threshold=_categorical(["refused"]),
+                                    oracle_version_family="drp-4.3", reference_version_family="drp-4.3")
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_an_amended_verdict_keeps_the_old_one(self):
+        schema = json.loads(measure.SCHEMA.read_text(encoding="utf-8"))
+        m = _r7_manifest()
+        m["measurements"][0].update(verdict="unmeasurable", threshold=_categorical(["refused", "decoded"]),
+                                    amendments=[{"utc": "2026-11-30T00:00:00Z", "field": "verdict",
+                                                 "old": "reproduced", "new": "unmeasurable", "reason": "r"}])
+        self.assertEqual(minischema.validate(m, schema), [])
+        m["measurements"][0]["amendments"][0].pop("old")
+        self.assertTrue(minischema.validate(m, schema))
+
+    def test_the_committed_round_7_manifests_validate(self):
+        files = sorted(R7_EVIDENCE.glob("m*.json"))
+        self.assertTrue(files)
+        for f in files:
+            with self.subTest(f.name):
+                self.assertEqual(measure.check_manifest(json.loads(f.read_text(encoding="utf-8"))), [])
+
+    def test_m6_9_is_no_prediction_and_keeps_its_old_verdict(self):
+        m = json.loads((R7_EVIDENCE / "m6-evo-refusal.json").read_text(encoding="utf-8"))
+        x = next(x for x in m["measurements"] if x["id"] == "M6.9")
+        self.assertEqual(x["verdict"], "unmeasurable")
+        self.assertEqual(x["threshold"]["value"], ["refused", "decoded"], "the threshold text stays")
+        self.assertTrue(any(a["field"] == "verdict" and a["old"] == "reproduced" for a in x["amendments"]))
+
+
+
+class R7FixFamilyTests(unittest.TestCase):
+    """Fix 2: a round 7 reproduced names the family of the oracle that answered
+    and of what it was compared with; round 6 manifests pass as they were."""
+
+    def _reproduced(self, **fam):
+        m = _r7_manifest()
+        m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold(), **fam)
+        return m
+
+    def test_a_round_7_reproduced_without_families_is_refused(self):
+        for fam in ({}, {"oracle_version_family": "drp-4.3"}, {"reference_version_family": "drp-4.3"}):
+            found = measure.check_manifest(self._reproduced(**fam))
+            self.assertTrue(any("version famil" in p for p in found), (fam, found))
+        self.assertEqual(measure.check_manifest(self._reproduced(
+            oracle_version_family="drp-4.3", reference_version_family="drp-4.3")), [])
+
+    def test_a_round_6_reproduced_passes_without_families(self):
+        m = _good_manifest()
+        m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold())
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_no_oracle_is_said_as_none_and_only_without_a_dolby_call(self):
+        m = self._reproduced(oracle_version_family="none", reference_version_family="none")
+        m["measurements"][0]["commands"] = ["python -I reader.py <cut> <out>"]
+        self.assertEqual(measure.check_manifest(m), [])
+        m["measurements"][0]["commands"].append("<DRP>/gst-launch-1.0.exe filesrc location=<input> ! fakesink")
+        self.assertTrue(any("none" in p for p in measure.check_manifest(m)))
+
+    def test_every_committed_round_7_reproduced_names_both_families(self):
+        for f in sorted(R7_EVIDENCE.glob("m*.json")):
+            for x in json.loads(f.read_text(encoding="utf-8"))["measurements"]:
+                if x["verdict"] == "reproduced":
+                    with self.subTest(f"{f.name} {x['id']}"):
+                        self.assertIn("oracle_version_family", x)
+                        self.assertIn("reference_version_family", x)
+
+
+
+class R7FixSignatureTests(unittest.TestCase):
+    """Fix 3: where a signature state came from is on the record, a state read
+    from a file is no reading of a Dolby tool, and round 7 needs the states."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.root = self.dir / "install"
+        _fake_install(self.root)
+        self.free = self.dir / "free"
+        self.free.mkdir()
+        (self.free / "free.exe").write_bytes(b"MZ unsigned helper")
+        self.roots = {"fake": str(self.root), "free": str(self.free)}
+        self.r6 = locklib.init_lock(TEMPLATE, {"fake": str(self.root)})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _main(self, argv):
+        try:
+            return measure.main(argv)
+        except SystemExit as e:
+            return e.code
+
+    def test_a_state_read_from_a_file_is_recorded_as_such_in_lock_and_manifest(self):
+        tpl = copy.deepcopy(SIGNED_TEMPLATE)
+        tpl["tools"]["fake"]["label"] = "Dolby Fake Player"
+        (self.dir / "tpl.json").write_text(json.dumps(tpl))
+        (self.dir / "states.json").write_text(json.dumps(
+            {k: ({"status": v, "signer": DOLBY_SIGNER} if v == "Valid" else v) for k, v in ALL_VALID.items()}))
+        (self.dir / "r6.json").write_text(json.dumps(self.r6))
+        lock = self.dir / "lock.json"
+        rc = self._main(["lock-init", "--template", str(self.dir / "tpl.json"), "--root", f"fake={self.root}",
+                         "--root", f"free={self.free}", "--continuity", str(self.dir / "r6.json"),
+                         "--signature-file", str(self.dir / "states.json"), "--out", str(lock)])
+        self.assertEqual(rc, 0)
+        lk = locklib.load(lock)
+        self.assertEqual(lk["tools"]["fake"]["files"]["tool.exe"]["signature"]["source"], "file")
+        m = measure.build_manifest(lk, None, {"scenario": "M6", "round": "7", "title": "t",
+                                              "measurements": _r7_manifest()["measurements"]})
+        entry = next(t for t in m["tool_versions"] if t["name"] == "fake_tool")
+        self.assertEqual(entry["signature_source"], "file")
+        self.assertTrue(any("from a file" in p for p in measure.check_manifest(m)))
+
+    def test_readers_say_where_their_states_come_from(self):
+        self.assertEqual(locklib.PowerShellSignatureReader.source, "authenticode")
+        self.assertEqual(locklib.unsupported_signature_reader.source, "unsupported")
+        (self.dir / "s.json").write_text("{}")
+        self.assertEqual(locklib.file_signature_reader(self.dir / "s.json").source, "file")
+        # a test's own reader names no source, and the lock then records none
+        lk = locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(ALL_VALID), continuity=self.r6)
+        self.assertNotIn("source", lk["tools"]["fake"]["files"]["tool.exe"]["signature"])
+
+    def test_run_records_a_state_read_from_a_file(self):
+        lk = locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=fake_reader(ALL_VALID), continuity=self.r6)
+        lock = self.dir / "lock.json"
+        locklib.write(lk, lock)
+        states = self.dir / "states.json"
+        states.write_text(json.dumps({"free.exe": "NotSigned"}))
+        out = self.dir / "out"
+        from unittest import mock
+        started = mock.patch.object(measure, "run_tool", lambda *a, **k: (0, b"", False, 0.0))
+        allowed = mock.patch.object(measure, "run_call_allowed", lambda *a, **k: None)
+        with started, allowed:
+            rc = self._main(["run", "--lock", str(lock), "--scenario", "S1", "--exe", "free_tool", "--tag", "t",
+                             "--signature-file", str(states), "--out-dir", str(out), "--", "--help"])
+        self.assertEqual(rc, 0)
+        rec = json.loads((out / "t.run.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec.get("signature_source"), "file")
+
+    def test_a_round_7_manifest_needs_the_state_of_a_dolby_tool(self):
+        m = _r7_manifest()
+        m["tool_versions"][0].pop("signature_status")
+        m["tool_versions"][0].pop("signature_rule")
+        self.assertTrue(any("not_recorded" in p for p in measure.check_manifest(m)))
+        r6 = _good_manifest()
+        r6["tool_versions"][0]["product"] = "Dolby Reference Player"
+        self.assertEqual(measure.check_manifest(r6), [], "round 6 manifests pass as they were")
+
+    def test_a_round_7_template_does_not_lock_a_dolby_tool_unsigned(self):
+        for spec in ({"require_signature": None}, {}):
+            tpl = copy.deepcopy(SIGNED_TEMPLATE)
+            tpl["tools"]["free"].pop("require_signature")
+            tpl["tools"]["free"].update(label="Dolby helper", **spec)
+            with self.assertRaises(locklib.SignatureError, msg=spec):
+                locklib.init_lock(tpl, self.roots, signature_reader=fake_reader(ALL_VALID), continuity=self.r6)
+        # round 6's template names no signature anywhere and locks as it did
+        tpl6 = copy.deepcopy(TEMPLATE)
+        tpl6["tools"]["fake"]["label"] = "Dolby Fake Player"
+        locklib.init_lock(tpl6, {"fake": str(self.root)})
+
+    def test_the_product_match_takes_case_and_leading_space(self):
+        for product in ("Dolby Reference Player", "DOLBY Media Encoder", " dolby reference player", "	Dolby x"):
+            m = _r7_manifest()
+            m["tool_versions"][0].update(product=product, signature_status="HashMismatch")
+            self.assertTrue(any("not Valid" in p for p in measure.check_manifest(m)), product)
+        m = _r7_manifest()
+        m["tool_versions"][0].update(product="Dolbyish tool", signature_status="NotSigned", signature_rule="recorded")
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_a_required_file_valid_under_another_signer_is_refused(self):
+        states = {**ALL_VALID, "tool.exe": {"status": "Valid", "signer": "Another Maker"}}
+        with self.assertRaises(locklib.SignatureError) as cm:
+            locklib.init_lock(SIGNED_TEMPLATE, self.roots, signature_reader=table_reader(states), continuity=self.r6)
+        self.assertTrue(any("tool.exe" in p and "Another Maker" in p for p in cm.exception.problems))
+
+
+
+class R7FixSmallTests(unittest.TestCase):
+    """Fix 5: the authorisation-file refusal takes every spelling."""
+
+    def test_every_spelling_of_the_licence_argument_is_refused(self):
+        for arg in ("-l", "-L", "--license", "--LICENSE", "--Licence", "--license=x", "--licence=a.lic",
+                    "--license-file=a.lic", "--LICENCE-FILE", "-lx.lic", "-La.lic", "-l=a.lic", "-l/x/a"):
+            self.assertTrue(measure._REFUSED_ARGS.match(arg), arg)
+        for arg in ("--level", "-loglevel", "-lavfi", "--loudness", "-map", "--licensed-to-nobody"):
+            self.assertIsNone(measure._REFUSED_ARGS.match(arg), arg)
+        lk = {"executables": {}, "tools": {}}
+        self.assertIn("not passed", measure.run_call_allowed(lk, "S1", "ffmpeg", ["--license=x"]) or "")
+
+
+GST_TEMPLATE = {
+    "lock_format": locklib.LOCK_FORMAT,
+    "tools": {"drp": {"label": "Fake player", "product_version": "1.0", "token": "DRP",
+                      "include": ["*.exe"], "recursive": False}},
+    "executables": {"gst_launch": {"tool": "drp", "file": "gst-launch-1.0.exe"},
+                    "drp": {"tool": "drp", "file": "drp.exe"}},
+}
+GST_PIPE = ["filesrc", "location=a.mp4", "!", "qtdemux", "!", "dlbtruehdparse", "!", "dlbtruehddec", "!",
+            "fakesink"]
+
+
+class R7GstDebugTests(unittest.TestCase):
+    """`run --gst-debug SPEC`: the decoder plug-ins' log through the gate, on
+    the record. Only Dolby plug-in categories, only for gst-launch; a log
+    option among the pipeline's own arguments stays refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        root = self.dir / "drp"
+        root.mkdir()
+        (root / "gst-launch-1.0.exe").write_bytes(b"MZ fake gst-launch")
+        (root / "drp.exe").write_bytes(b"MZ fake player")
+        self.lock = self.dir / "lock.json"
+        locklib.write(locklib.init_lock(GST_TEMPLATE, {"drp": str(root)}), self.lock)
+        self.out = self.dir / "out"
+        self.calls = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, *opts, exe="gst_launch", args=GST_PIPE, lock=None, scenario="M1.1"):
+        from unittest import mock
+        import contextlib
+        import io
+
+        def fake_run_tool(path, args, env, timeout, cwd=None):
+            self.calls.append(list(args))
+            return 0, b"", False, 0.0
+
+        err = io.StringIO()
+        argv = ["run", "--lock", str(lock or self.lock), "--scenario", scenario, "--exe", exe, "--tag", "t",
+                "--out-dir", str(self.out), *opts, "--", *args]
+        with mock.patch.object(measure, "run_tool", fake_run_tool), contextlib.redirect_stderr(err):
+            try:
+                rc = measure.main(argv)
+            except SystemExit as e:
+                rc = e.code
+        return rc, err.getvalue()
+
+    def _record(self):
+        return json.loads((self.out / "t.run.json").read_text(encoding="utf-8"))
+
+    def test_the_option_reaches_gst_launch_and_the_record(self):
+        rc, err = self._run("--gst-debug", "dlbtruehddec:6,dlbtruehdparse:5")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, [["--gst-debug=dlbtruehddec:6,dlbtruehdparse:5", "--gst-debug-no-color",
+                                       *GST_PIPE]])
+        rec = self._record()
+        self.assertEqual(rec.get("gst_debug"), "dlbtruehddec:6,dlbtruehdparse:5")
+        self.assertIn("--gst-debug=dlbtruehddec:6,dlbtruehdparse:5 --gst-debug-no-color filesrc",
+                      rec["command_tokenised"])
+
+    def test_without_the_option_the_call_and_the_record_are_as_before(self):
+        rc, err = self._run()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, [GST_PIPE])
+        rec = self._record()
+        self.assertEqual(set(rec), {"scenario", "tag", "executable", "exe_sha256", "exit_code", "timed_out",
+                                    "seconds", "output_sha256", "command_tokenised", "utc"})
+        self.assertTrue(rec["command_tokenised"].startswith("<DRP>/gst-launch-1.0.exe filesrc "))
+
+    def test_only_dolby_plugin_categories_are_taken(self):
+        for spec in ("*:9", "GST_CAPS:5", "qtdemux:7", "dlbtruehddec:6,*:9", "dlbtruehddec:6,qtdemux:7",
+                     "dlbtruehddec", "dlbtruehddec:10", "dlbtruehddec:x", "dlb*:6", "DLBTRUEHDDEC:6",
+                     "dlbtruehddec:6,", ",dlbtruehddec:6", "dlbtruehddec:6 dlbac3dec:6", ""):
+            self.calls.clear()
+            rc, err = self._run("--gst-debug", spec)
+            self.assertEqual(rc, 2, spec)
+            self.assertIn("refused", err, spec)
+            self.assertEqual(self.calls, [], spec)
+        self.assertFalse(self.out.exists(), "no record is written for a refused call")
+
+    def test_the_option_is_refused_before_the_lock_is_read(self):
+        rc, err = self._run("--gst-debug", "*:9", lock=self.dir / "nonexistent.json")
+        self.assertEqual(rc, 2)
+        self.assertIn("refused", err)
+
+    def test_only_gst_launch_takes_the_option(self):
+        # M4.4 names drp.exe, so the call itself would run: the option alone refuses it
+        rc, err = self._run(exe="drp", args=["--help"], scenario="M4.4")
+        self.assertEqual((rc, self.calls), (0, [["--help"]]), err)
+        self.calls.clear()
+        rc, err = self._run("--gst-debug", "dlbtruehddec:6", exe="drp", args=["--help"], scenario="M4.4")
+        self.assertEqual(rc, 2)
+        self.assertIn("gst_launch only", err)
+        self.assertEqual(self.calls, [])
+
+    def test_a_log_option_among_the_pipeline_arguments_stays_refused(self):
+        lk = locklib.load(self.lock)
+        for bad in (["--gst-debug=*:9", *GST_PIPE],
+                    ["filesrc", "location=a.mp4", "--gst-debug=*:9", "!", "fakesink"],
+                    ["filesrc", "location=a.mp4", "--gst-debug", "*:9", "!", "fakesink"],
+                    ["filesrc", "location=a.mp4", "--gst-debug-level=9", "!", "fakesink"],
+                    ["filesrc", "location=a.mp4", "--gst-plugin-path=x", "!", "fakesink"],
+                    ["filesrc", "location=a.mp4", "--GST-DEBUG=*:9", "!", "fakesink"]):
+            self.assertIsNotNone(measure.run_call_allowed(lk, "M1.1", "gst_launch", bad), bad)
+        self.assertIsNone(measure.run_call_allowed(lk, "M1.1", "gst_launch", GST_PIPE))
 
 
 if __name__ == "__main__":

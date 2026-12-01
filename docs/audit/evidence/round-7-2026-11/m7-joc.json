@@ -1,0 +1,4220 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "7",
+ "scenario": "M7",
+ "title": "E-AC-3 JOC against Reference Player 4.3: first frame, joins and gaps, coupling, encoders, flags (M7.1-M7.10)",
+ "created_utc": "2026-11-29T16:02:36Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-29T07:17:57Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": "ffmpeg version 2026-11-19-git-01ca75d350-full_build-www.gyan.dev",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): first line of -version",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "a1a28bd5875aec85aadc5ae367f92a7351539977b2cab728df70b931c1519fbb",
+   "bytes": 4716032,
+   "tool_files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "r5.dee572.aht-stationary.ec3",
+   "sha256": "8f08dab1ee4debc3d89c231f7eea31e597af5900e0b5551db86073a8a1c94b45",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.aht-stationary.ec3",
+   "sha256": "b748321671635100e510b64aa2f09fc8393c8f03904264a8bf67980e5f843bd9",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.aht-transient.ec3",
+   "sha256": "2be98374955267afae013199da07845f61e510caf46076ffb44d2c6995c1b382",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.aht-transient.ec3",
+   "sha256": "757ff1e8c3b2c9b322f82e5018f9fde973d1ed3e9da032c607bf6da206d17d3d",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.band-12k.ec3",
+   "sha256": "dce3e5ac2299c6e587f767e98efe40cd06ced2666a3039509c1c31d1df90b79d",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.band-12k.ec3",
+   "sha256": "50a78733e8102c2dab57666e584a743bdea71f95b1bf9c1f097b3345b7d5b3d5",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.band-18k.ec3",
+   "sha256": "74cd87c5b0f610f0be0c6fed0202e91cbc231be8b7e4bacd56a3d8495e0d75cc",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.band-18k.ec3",
+   "sha256": "8be39d8e3dfb44e5b9fd802859183b69fe19fc44620adedad3524ef7c431147e",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.band-21k.ec3",
+   "sha256": "fc27aed314b5e06bbc6b1b73e17cb97d5775829d55b77f3bd60722230990d056",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.band-21k.ec3",
+   "sha256": "dbfc1bd24dc5f6bd656c44ce5097863e79211d5a1860b6e0fc851fd20f6e702a",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.band-6k.ec3",
+   "sha256": "10d3db7d685394e3e282265af065670353267e6a623996006e22bf32477f4888",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.band-6k.ec3",
+   "sha256": "0d1d4169632b7f4d6686cb81b484a16b20185cd5185e6e2ec840de2faf710092",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.dither-noise-384.ec3",
+   "sha256": "5d711f665f5009c3ba032c2c1f339a7fcd2ae8c5740b20faca5cfa540f86e93b",
+   "bytes": 1920000
+  },
+  {
+   "label": "r6.dee654.dither-noise-384.ec3",
+   "sha256": "9364d93ff3d6ee678565b277455477d6573cd55c6b257260c743bc6bd292b78f",
+   "bytes": 1920000
+  },
+  {
+   "label": "r5.dee572.dither-noise-768.ec3",
+   "sha256": "f8b981a6e908a473677edc61dfc1d6465cddb7dd6d5052258dc92602ed8cefa4",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.dither-noise-768.ec3",
+   "sha256": "193844a87b36d7fcb7bf402371abd89fa596da765fef4b497876b68965d22914",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.dither-tone-384.ec3",
+   "sha256": "a620f3d87b591348041a4b18604a4c5dd14e6b644d5c3b023860a3931ba1d856",
+   "bytes": 1920000
+  },
+  {
+   "label": "r6.dee654.dither-tone-384.ec3",
+   "sha256": "e34540b29914b93a37f0e29d3e594266217c42d16abdddd08587d551760a4076",
+   "bytes": 1920000
+  },
+  {
+   "label": "r5.dee572.dither-tone-768.ec3",
+   "sha256": "65b4a000b9e8201a8fd4ad8a709a4ab3d23a2b9134a1b50e04c95af5781ca80c",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.dither-tone-768.ec3",
+   "sha256": "398ea2bdce546f7b10ece608acdd657890a155aa8f4a9c09da9ca4c8cf4c33b2",
+   "bytes": 3840000
+  },
+  {
+   "label": "r5.dee572.spx-1024.ec3",
+   "sha256": "aa2831edaab0cffd8c11902b72b269a1af976a6046385e767f12b93593549ef8",
+   "bytes": 5120000
+  },
+  {
+   "label": "r6.dee654.spx-1024.ec3",
+   "sha256": "07ac94a03cb16ce7bcd540c025caa244dc372a5763d66c0909eded1069171fd0",
+   "bytes": 5120000
+  },
+  {
+   "label": "r5.dee572.spx-384.ec3",
+   "sha256": "368666a5eabe8e8cbf440682af28d023828ac4f56b46521701fb15047810a274",
+   "bytes": 1920000
+  },
+  {
+   "label": "r6.dee654.spx-384.ec3",
+   "sha256": "b08bc9e00def089ed7357c1f2e280dab546d104aeccf6447949b78891b2424b2",
+   "bytes": 1920000
+  },
+  {
+   "label": "r5.dee572.spx-448.ec3",
+   "sha256": "08be05469bbf740738314b15b6a456ce92d35a5892089a5ca9c70ee1b3649467",
+   "bytes": 2240000
+  },
+  {
+   "label": "r6.dee654.spx-448.ec3",
+   "sha256": "df9310552aeb52d2414dd3189ff3c41a3b4c0935da2b635b49f17495216fd047",
+   "bytes": 2240000
+  },
+  {
+   "label": "r5.dee572.spx-576.ec3",
+   "sha256": "683baac05e789d7d2315e09bcb43b02dae291b9060291918f10a023217b1ec0e",
+   "bytes": 2880000
+  },
+  {
+   "label": "r6.dee654.spx-576.ec3",
+   "sha256": "1b496beaee6ca5dfc4010788bf2139bdc105ca92b68c8fee1547f2f73c9ad2c6",
+   "bytes": 2880000
+  },
+  {
+   "label": "r5.dee572.spx-640.ec3",
+   "sha256": "2d9f78c1ab77efb41ec6063b89802cd470d01afcd42cf08268653e2e4cffa019",
+   "bytes": 3200000
+  },
+  {
+   "label": "r6.dee654.spx-640.ec3",
+   "sha256": "21258d958c0b86c33f8398319810fa6a47e6abe5bad1d864209f47db307f1621",
+   "bytes": 3200000
+  },
+  {
+   "label": "r5.dee572.spx-768.ec3",
+   "sha256": "f0f30f86f63526291ba48d65d1344b6d06b384a1dd44148a3a83e3c6faf3d5a1",
+   "bytes": 3840000
+  },
+  {
+   "label": "r6.dee654.spx-768.ec3",
+   "sha256": "8013e80e33529bfa55d35b0691fee202b41cb2d9a98910193c93625979444cf2",
+   "bytes": 3840000
+  },
+  {
+   "label": "gate-1.ec3",
+   "sha256": "e3fd543f3a59265416ba38893e228e9f6d32835058ecb5d921a87d4e8ba8a0df",
+   "bytes": 3000000
+  },
+  {
+   "label": "gate-2.ec3",
+   "sha256": "dac14f85a9e14e882a06b986718924cfac6164ab140eafcb9b6f11de3e0601b1",
+   "bytes": 3000000
+  },
+  {
+   "label": "gate-3.ec3",
+   "sha256": "cc5c5dc9d30772e8079249b749ed66990ec23be1fd520a4d4b42af470e399294",
+   "bytes": 3000000
+  },
+  {
+   "label": "gate-4.ec3",
+   "sha256": "0b33a4bb9b38d904d75ce0060ca1fc863dde4c902611735c43258602ecb4901d",
+   "bytes": 3000000
+  },
+  {
+   "label": "gate-5.ec3",
+   "sha256": "f0de56cd936b2e5e2ab31a8d210574e75cb513f1248be8d059db9144921bbdba",
+   "bytes": 3000000
+  },
+  {
+   "label": "gate-6.ec3",
+   "sha256": "f59753c32f005c11f8f52be7d3fe8507e49a6c00f34559a6f13b0e71771a1027",
+   "bytes": 3000000
+  },
+  {
+   "label": "gate-7.ec3",
+   "sha256": "f7a968cf8386a135ad41a00cb82a3d50d4db0877b157b62b584c796159ec2d05",
+   "bytes": 3000000
+  },
+  {
+   "label": "gate-8.ec3",
+   "sha256": "dfee43688c913d5b2de00b15e87b0aeaf91f9be57acb7217a30ec393bf9f0aae",
+   "bytes": 11520000
+  },
+  {
+   "label": "fixture-joc-clip-gain.ec3",
+   "sha256": "86e560fd69a00063edb453e18108840ebd69f353b543b182f19a62ba60e0d2d6",
+   "bytes": 3864576
+  },
+  {
+   "label": "fixture-joc-onset-steep.ec3",
+   "sha256": "dda548f81fdc6bfe38d00f120614872473fa7c4dbb3d62018e62fe89e6efdb75",
+   "bytes": 961536
+  },
+  {
+   "label": "fixture-joc-steep.ec3",
+   "sha256": "1dc278551fd75c40eac85ea262214d12ab53f82302e51df933880453c9f2fb7c",
+   "bytes": 2304000
+  },
+  {
+   "label": "fixture-joc-counter-restarts.ec3",
+   "sha256": "1797c89c8bf1c631df4feb44af06f57705d7b224b00e27e21628ab1f4740b862",
+   "bytes": 5760000
+  },
+  {
+   "label": "r5.splice-spx768x2.ec3",
+   "sha256": "aba1cd3ef61f367698ca18c73004c3251255ee90d66b040ddd52e7445424f79d",
+   "bytes": 7680000
+  },
+  {
+   "label": "m7.m71-a-static.ec3",
+   "sha256": "10d4ee8880f3862de8b104e5759604841580b303cdfe8ca1e672cfbfd76ad19f",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m71-b-moving.ec3",
+   "sha256": "82c411304c143cf87715c6d607af21b55afaa4feed1fa8401f3e3ea4d268fcf8",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m71-c-silent-head.ec3",
+   "sha256": "3bd2a6f4917d24a8fc9d421d45c2f0284e186f54309439c5075974d7e8c0e38b",
+   "bytes": 3938304
+  },
+  {
+   "label": "m7.m71-d-mid-cut.ec3",
+   "sha256": "79ffc20da718bd75ab96c1d72962f3599670805caa22e4f486035f98033568ca",
+   "bytes": 3532800
+  },
+  {
+   "label": "m7.m71-e-clip-head.ec3",
+   "sha256": "4942c8949c2ec2dd5551ec301e52e7f484b25ceab282d35d67f562f6c8c3d8c3",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72-b-two-masters.ec3",
+   "sha256": "3e706b6fb69bf1baedea834410a6f587da64c2a28e6d211736778e2fb013e8cc",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72-e-cut-points.ec3",
+   "sha256": "10d4ee8880f3862de8b104e5759604841580b303cdfe8ca1e672cfbfd76ad19f",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72-e-seg1.ec3",
+   "sha256": "ab74d0f78b9699cdb6c7e9cb3ac596404d423cd5bc1c865204cca5f5c0adc371",
+   "bytes": 961536
+  },
+  {
+   "label": "m7.m72-e-seg2.ec3",
+   "sha256": "d92ffc73025d1c8c4d676070aa6b9e09057891a14305ac398da6f393a502fb42",
+   "bytes": 958464
+  },
+  {
+   "label": "m7.m72-e-seg3.ec3",
+   "sha256": "cafdb2f870ef89bd356787bdc915bff89c5376f63b3c3aee9c30e708ffea1ac4",
+   "bytes": 1920000
+  },
+  {
+   "label": "m7.m72-e-tmp12.ec3",
+   "sha256": "377ff68ac32afd6aaed55e9bbfc97390c7555d9b1f61a1464221244ec7170682",
+   "bytes": 1920000
+  },
+  {
+   "label": "m7.m72-f-clip-splice.ec3",
+   "sha256": "32d3eccfa8b097102561e78ebe851e9df3276a3afdebb6927c4714ab585d8db9",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.c1.ec3",
+   "sha256": "478fa6ef7966459ad4517eaab37afd27e93606f12aadbc253da271f5e8079f95",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.c2.ec3",
+   "sha256": "35cf5b02f58e17713b9f6242f753a453dd1298d51b2f3d7e6cfb5157e9582748",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.c3.ec3",
+   "sha256": "84d248cf779842eab84cc966c3c5b5adc7acd0b140e80d4d98cd09b07d1884e7",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72c-noise-moving-y.ec3",
+   "sha256": "8ba422a698ef50c541be164c2bb4730c843e55de38ec1e0ed957b5b2c73468a6",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72c-three-objects.ec3",
+   "sha256": "780e238c3db87c2057266e818ada997dfd7f42f45db1694ec3c01a892f4beaf9",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72c-tone-moving-x.ec3",
+   "sha256": "90125877a2976495b5d12dc51db41e3a2c29ebeb6abf3f5b473b4ad023bf1461",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72c-tone-static.ec3",
+   "sha256": "e17da58e1de111a9806e85399c58580ebde86eb174d1eac450995739aaf4f1dc",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m78-11obj-1024.ec3",
+   "sha256": "c2ddccc82cbbc593a68f6f46a4e8d0cbec64dd5f747be640b1572a82b61886d7",
+   "bytes": 5120000
+  },
+  {
+   "label": "m7.m78-11obj-384.ec3",
+   "sha256": "c3fecc8ffa6bfeb9936d9d4a5cf259806bdac474ef62b7ffc202cc58705d3399",
+   "bytes": 1920000
+  },
+  {
+   "label": "m7.m78-11obj-448.ec3",
+   "sha256": "f26e9b6745d60ec653d486fae482457bd5cd7e74aa886446dd1cc093fed9ceb4",
+   "bytes": 2240000
+  },
+  {
+   "label": "m7.m78-11obj-576.ec3",
+   "sha256": "baac272d6726b036ae093b1b11ad098d6d73f1c7737a46896a12a2f6c6a17084",
+   "bytes": 2880000
+  },
+  {
+   "label": "m7.m78-11obj-640.ec3",
+   "sha256": "b79a6098be0f761fe34f6e318b69c5062b611e8eea384e4a878984a8c6c21f77",
+   "bytes": 3200000
+  },
+  {
+   "label": "m7.m78-11obj-768.ec3",
+   "sha256": "92132d03022737afa7bde01087f0b6bcda17306274f3e0ed4ea54fd614cf5a61",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m78-15obj-1024.ec3",
+   "sha256": "d1fbf59b28d5aa3cf98b5eb04493310a2697a09be8b3aa582911cf0ec3d45f57",
+   "bytes": 5120000
+  },
+  {
+   "label": "m7.m78-15obj-384.ec3",
+   "sha256": "579741fcea85f03da77d13413134eb980179c56660b43782991f4e9744e95c23",
+   "bytes": 1920000
+  },
+  {
+   "label": "m7.m78-15obj-448.ec3",
+   "sha256": "8889f035c1066c4dbde09a255d782cad1f8adbc7ae651894136403cfd7ed8a03",
+   "bytes": 2240000
+  },
+  {
+   "label": "m7.m78-15obj-576.ec3",
+   "sha256": "861716f8f90a2ed25c9075b73f655acffaeb4869ba5870a60f655dab349b86bd",
+   "bytes": 2880000
+  },
+  {
+   "label": "m7.m78-15obj-640.ec3",
+   "sha256": "ddcc530f3d3af57b48989771f3a3a1e7d17c3c7440ad703d63ad1d358db7ccd0",
+   "bytes": 3200000
+  },
+  {
+   "label": "m7.m78-15obj-768.ec3",
+   "sha256": "b6e8add21eb0172a7f649fdb948e8544ebcb8afabb7dadf28915ecdd1d550430",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m73-wide-noise-384.ec3",
+   "sha256": "5ae902a7827bd458b888c778baa443afc2109181b8d5e9cc89d27920fb14dedd",
+   "bytes": 1920000
+  },
+  {
+   "label": "m7.m75-two-jumps-384.ec3",
+   "sha256": "fe3864d064ac17b9ea0c89f122a1e6a109128b8942c7c18f5ef3293bf69358e2",
+   "bytes": 1920000
+  },
+  {
+   "label": "m7.m75-two-jumps-768.ec3",
+   "sha256": "ed1c111ed9faaafaff2cc804a9b2c92aaa0f40b4ae86529b7ae6ecd388cd831e",
+   "bytes": 3840000
+  },
+  {
+   "label": "m7.m72-gap-1.ec3",
+   "sha256": "d58f62ad01cbf9c855c7a5ad140148b343285dfb8eefb67c6363fb58dc30abf9",
+   "bytes": 3836928
+  },
+  {
+   "label": "m7.m72-gap-100.ec3",
+   "sha256": "f86637732297c247d4176de0c4b2d2b995f7b4cc7d6476a13b5288f0e11c1c07",
+   "bytes": 3532800
+  },
+  {
+   "label": "m7.master.m71-clip-head.atmos",
+   "sha256": "3c99dd1c9a3a60e726b2a5ebdf03a06ecb591edb5ab6dd18ea7b7836089bd770",
+   "bytes": 411
+  },
+  {
+   "label": "m7.master.m71-clip-head.atmos.audio",
+   "sha256": "69d2ed48889d2fb1ba0905eaec823d04a2a93389536917e0db3a1eb546bf0dcf",
+   "bytes": 28800068
+  },
+  {
+   "label": "m7.master.m71-clip-head.atmos.metadata",
+   "sha256": "a10956ca27807ff86aadddad955c9ae5615b50059919e7a4bf80518eb8cb1d6b",
+   "bytes": 1543
+  },
+  {
+   "label": "m7.master.m71-moving-noise.atmos",
+   "sha256": "21cc1e318c36b4c872fdeaac0787a9317af5abacf4d7c43943ac5df18f5c0b2e",
+   "bytes": 372
+  },
+  {
+   "label": "m7.master.m71-moving-noise.atmos.audio",
+   "sha256": "81f5d942c0812c8fb690d5fdeee34095bde87e9850d804112e233e9d7641608e",
+   "bytes": 11520068
+  },
+  {
+   "label": "m7.master.m71-moving-noise.atmos.metadata",
+   "sha256": "7c4043eeb7842f3b3b2fb6a86db9249ec47b9b03ff0de737fe13bab090512c49",
+   "bytes": 79277
+  },
+  {
+   "label": "m7.master.m71-static-noise.atmos",
+   "sha256": "5007de6a9c51e92244d95bb8977c3facc149ef2b24f286b5ebbe1c18c1c7526a",
+   "bytes": 372
+  },
+  {
+   "label": "m7.master.m71-static-noise.atmos.audio",
+   "sha256": "c8a16b1651583d96d1d9a8ccfe90fd50f808c21a18a9e9fe24c8675bd9de74ad",
+   "bytes": 11520068
+  },
+  {
+   "label": "m7.master.m71-static-noise.atmos.metadata",
+   "sha256": "425692f28f4af00a34ab67721490c1669c820687045db841572695c11fab0272",
+   "bytes": 539
+  },
+  {
+   "label": "m7.master.m72c-noise-moving-y.atmos",
+   "sha256": "5b30abfc763c367941b57e75d25f8515c805a8fcedfe9ee4e6f4541dc22710f2",
+   "bytes": 378
+  },
+  {
+   "label": "m7.master.m72c-noise-moving-y.atmos.audio",
+   "sha256": "ba9a8ecc17b05de80d2e8c50157c5f62eacfb7cf5d79a87faef9e6864ec3dd86",
+   "bytes": 11520068
+  },
+  {
+   "label": "m7.master.m72c-noise-moving-y.atmos.metadata",
+   "sha256": "b0bd1e9dc85168507137a1db5f559d07b8b1a84f24a67ea5f040ab8d93f4a8d7",
+   "bytes": 79277
+  },
+  {
+   "label": "m7.master.m72c-three-objects.atmos",
+   "sha256": "515af0479a169edba739a88580315f16d8dc98a1f8fff368444b3a9410b931a9",
+   "bytes": 406
+  },
+  {
+   "label": "m7.master.m72c-three-objects.atmos.audio",
+   "sha256": "51aeeb12feac657df324700bbd54602fa09bcdfee859286846ce9ef35219e44a",
+   "bytes": 23040068
+  },
+  {
+   "label": "m7.master.m72c-three-objects.atmos.metadata",
+   "sha256": "c90358c695721e99b0b7f2957ec4518a26eaeeb351ccd63a25f65b75c33f96b3",
+   "bytes": 1209
+  },
+  {
+   "label": "m7.master.m72c-tone-moving-x.atmos",
+   "sha256": "0f9357c83099141264097447c5205b3286fb3a42ff166468fe3a41ebfb35acbf",
+   "bytes": 376
+  },
+  {
+   "label": "m7.master.m72c-tone-moving-x.atmos.audio",
+   "sha256": "b649575ef0a2d0290204a7efd7e5f6b695b2b52006dd0809859d1676c93ede7d",
+   "bytes": 11520068
+  },
+  {
+   "label": "m7.master.m72c-tone-moving-x.atmos.metadata",
+   "sha256": "6e6d85aebc8418fbce64b6115c09d6980728616cd658974b2fc574ea0967f0f1",
+   "bytes": 79277
+  },
+  {
+   "label": "m7.master.m72c-tone-static.atmos",
+   "sha256": "91e8e30b9e928120b4c1354883193bd96afcec7640e79e03cf47eca0c055f31f",
+   "bytes": 372
+  },
+  {
+   "label": "m7.master.m72c-tone-static.atmos.audio",
+   "sha256": "eeecbb79d2d71f014a164dbe896c2a27fe1baa3931e7311212286226b5da6327",
+   "bytes": 11520068
+  },
+  {
+   "label": "m7.master.m72c-tone-static.atmos.metadata",
+   "sha256": "d2754259d8c09e4c77443765b52b5b1f12887bf02b3e2fdad83f227f6ef81f31",
+   "bytes": 539
+  },
+  {
+   "label": "m7.master.m75-two-jumps.atmos",
+   "sha256": "76d31dadf138e566d2f8773d7585c7366501dca270ef61a96e560d1a440233d0",
+   "bytes": 381
+  },
+  {
+   "label": "m7.master.m75-two-jumps.atmos.audio",
+   "sha256": "bc00605f953a796133873f3a88c6a17a89944b6b9b92a10d3a8674bec098c18f",
+   "bytes": 17280068
+  },
+  {
+   "label": "m7.master.m75-two-jumps.atmos.metadata",
+   "sha256": "6241b9d426c2d2e541b22430ed655ef4d5fcefed21aef92cdbbf493ddea1a401",
+   "bytes": 136874
+  },
+  {
+   "label": "m7.master.m78-11obj.atmos",
+   "sha256": "ecf1234056040f4a8bfdcf34393aa6bef6742f1dacbdf37072a1fb2791b21560",
+   "bytes": 508
+  },
+  {
+   "label": "m7.master.m78-11obj.atmos.audio",
+   "sha256": "e5eb63255591a2ca8e43f8746d6a0c179b0c486c3ef61e4c1286be33ab7866fb",
+   "bytes": 69120068
+  },
+  {
+   "label": "m7.master.m78-11obj.atmos.metadata",
+   "sha256": "d928c28bf2b1d2b888455b02451264f5a99b33c2d2c1cdf799a891b8e44accbb",
+   "bytes": 3954
+  },
+  {
+   "label": "m7.master.m78-15obj.atmos",
+   "sha256": "d51e815caedfd8e219d0273ea20420613d64bb1f86ff51a87d493223a3e5f5a9",
+   "bytes": 568
+  },
+  {
+   "label": "m7.master.m78-15obj.atmos.audio",
+   "sha256": "a518eef761b314f5cf94539a6c24e12dc4add495f0015e4fd06c5e4f0a2856ae",
+   "bytes": 92160068
+  },
+  {
+   "label": "m7.master.m78-15obj.atmos.metadata",
+   "sha256": "d62f988ae6fedbe625bdd3cc5991ed0ab03b5a9a6e67aa706a79eeb203041d2a",
+   "bytes": 5322
+  },
+  {
+   "label": "m7.holdout.1d26d8ffaddb698e-0.ec3",
+   "sha256": "ed585ac85897484648014d1200fd73a4ef26e14103c860ecc28f8fc3cbb1d08b",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.334d5e420e567a56-0.ec3",
+   "sha256": "3bfce93f6ddff36422e831a2620c706a3fff2ebf7cc1f6b5c42d0fe5a5792396",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.3d7a4a927d245e4b-0.ec3",
+   "sha256": "c0a411acc8d1339ba81156c89ee0fa7907167f944306a24ec1960237e218cbcb",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.4a8f7d5df07883c3-0.ec3",
+   "sha256": "eedb6bf56e17c2044abfd57dcc9357c313ebe4826fcd3401ad6e5b413d493f40",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.54c875599bf4a83e-0.ec3",
+   "sha256": "8e0cab21a29f77bf819d250e2aa1e695d71b10e7d222bf1ad47d086ee9e086df",
+   "bytes": 7680000
+  },
+  {
+   "label": "m7.holdout.54c875599bf4a83e-1.ec3",
+   "sha256": "773065c158255b836d964efda7876f15af000292c1fa8cece99c7be6bdd62db3",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.55cdf8c7cc57ddc2-0.ec3",
+   "sha256": "c9068b2246a33e3ca14a4b69d106a7bec148ba596924bfe972b2240039279f3b",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.5da74a91e1991343-0.ec3",
+   "sha256": "215f0c2816780dbbca50113af38288bbe5f579cccdef9eaf41e214a4d5816e47",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.a1f195619b15f66a-0.ec3",
+   "sha256": "14483c224778b4a72a605f05c2a831f065e5b4b2e7718ca4e8ada9b6ba94c560",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.c614d77897cc1b04-0.ec3",
+   "sha256": "da9567cc97193a017e31c7d9b1636057d3caa0a555386d0ab06cd09671f2f610",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.c614d77897cc1b04-1.ec3",
+   "sha256": "5c09f79823e482c6c04f3e35125493717688c9353a14bc759b6a1c90d623e5c9",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.c90dd6e277d70933-0.ec3",
+   "sha256": "402228eded107d80a8f164937e809fc80a653766b6b9b33d985736be113e599c",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.dc2474758d8c189e-0.ec3",
+   "sha256": "386071f693f3cd01e19e7d16156964ed5340ab5bb87e0d08456f0f09a6a3cf5e",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.eee54d20c53be960-0.ec3",
+   "sha256": "2a61f7fd02c80b469c3df86bf89176f190822978eccdf96a8fbc10e53187a7bd",
+   "bytes": 5760000
+  },
+  {
+   "label": "m7.holdout.holdout-freeze.json",
+   "sha256": "852436be7b80b4edcafba1cdca333f9017555997fc4c1e0484740fa498431a0b",
+   "bytes": 3705
+  },
+  {
+   "label": "m7.holdout.looks.md",
+   "sha256": "fddf2f2ab6ba5d29a17416162837790ea2e0d4d61c5f6ae64092da940b5e7b40",
+   "bytes": 2440
+  },
+  {
+   "label": "m7.preregistration.m71-onkayit.md",
+   "sha256": "302ab127d853999ca9e53fcc273acd27bb9c1b285460b258871735bf46c90490",
+   "bytes": 2194
+  },
+  {
+   "label": "m7.preregistration.m710-onkayit.md",
+   "sha256": "a820edbfdda9a4a1ce58c976078676e21af1b7f5670228fe9c339435d436c0dd",
+   "bytes": 1725
+  },
+  {
+   "label": "m7.preregistration.m72-onkayit.md",
+   "sha256": "a926892d1a648df47aa0ac2979d130fe87830df669becc211dc3447634a8cef4",
+   "bytes": 3027
+  },
+  {
+   "label": "m7.preregistration.m72b-onkayit.json",
+   "sha256": "a1a88ee533c29d65628303a7cc4b42084d0a3784a8fdce80f7d4b6fb821f201e",
+   "bytes": 5590
+  },
+  {
+   "label": "m7.preregistration.m72c-onkayit.json",
+   "sha256": "45bf6d7005754dc2d340eb097717d1cdd4338ad21a15cd1383a3e742e7ec076a",
+   "bytes": 3994
+  },
+  {
+   "label": "m7.preregistration.m76-onkayit.md",
+   "sha256": "2b332f508c21a61dc6bc52d79f72fa4a22ba1b1d872c462baf588305c47f2e51",
+   "bytes": 2209
+  },
+  {
+   "label": "m7.preregistration.m77-onkayit.md",
+   "sha256": "ce398ff71f0de3ed1f67de187bf4b6c4dcf9c7833485632ff83deeccff7206f6",
+   "bytes": 1677
+  },
+  {
+   "label": "m7.preregistration.m78-onkayit.md",
+   "sha256": "e39d9145164a7e0bb079692ae1dcf130692c1748d779908f5e621d13834480f2",
+   "bytes": 2029
+  },
+  {
+   "label": "m7.preregistration.m79-onkayit.md",
+   "sha256": "c849b8623366781d3170f6e447ed276e88b3e563d0b0f1ccca30d7f02ac64b6d",
+   "bytes": 1454
+  },
+  {
+   "label": "m7.m71b.m71b-w08.atmos",
+   "sha256": "062f6c0cc03a031b89800a178be857226aba426cf69ab95d754d1decc1773209",
+   "bytes": 831
+  },
+  {
+   "label": "m7.m71b.m71b-w08.atmos.metadata",
+   "sha256": "02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7",
+   "bytes": 1235
+  },
+  {
+   "label": "m7.m71b.m71b-w08.atmos.audio",
+   "sha256": "4090624b144439830542236e49d59feb2a4030fdd5b464debd056de54bd2b15b",
+   "bytes": 2160068
+  },
+  {
+   "label": "m7.m71b.m71b-w08.ec3",
+   "sha256": "06fe309a0cb9d8128442f7f5bcdc16badd343b6d63b0ce011152d50c3473a028",
+   "bytes": 98304
+  },
+  {
+   "label": "m7.m71b.m71b-w12.atmos",
+   "sha256": "45e7881749fbd5cde9062ddcc860e3c58473a2b297c2e0a5e8438555809404d4",
+   "bytes": 831
+  },
+  {
+   "label": "m7.m71b.m71b-w12.atmos.metadata",
+   "sha256": "02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7",
+   "bytes": 1235
+  },
+  {
+   "label": "m7.m71b.m71b-w12.atmos.audio",
+   "sha256": "e10e9092d6d078cbb52d501c07a54c032b63bc8b75e9b61ad0dbb2885e2c8cf1",
+   "bytes": 2160068
+  },
+  {
+   "label": "m7.m71b.m71b-w12.ec3",
+   "sha256": "d9a2270668f746082ac983aa0050463735713818c0fc18ed844967fff1608d57",
+   "bytes": 98304
+  },
+  {
+   "label": "m7.m71b.m71b-w16.atmos",
+   "sha256": "8fc8a672bb8c430a61c76c1537d608c82853d7c220603004e55d5296b7c49c89",
+   "bytes": 831
+  },
+  {
+   "label": "m7.m71b.m71b-w16.atmos.metadata",
+   "sha256": "02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7",
+   "bytes": 1235
+  },
+  {
+   "label": "m7.m71b.m71b-w16.atmos.audio",
+   "sha256": "8a0933bd0a91bdf0aa36cedc55c20ff8b2dbc8fe3370b7bb73535ad207fe3957",
+   "bytes": 2160068
+  },
+  {
+   "label": "m7.m71b.m71b-w16.ec3",
+   "sha256": "066a590fa174d5da4f70492a1d2050351005558d48928a8093effd7758d1124b",
+   "bytes": 98304
+  },
+  {
+   "label": "m7.m71b.m71b-w20.atmos",
+   "sha256": "15f819f73be8ce9af5f56c0f6f04836ef82ebf239bd2660e6dd973e78ea44017",
+   "bytes": 831
+  },
+  {
+   "label": "m7.m71b.m71b-w20.atmos.metadata",
+   "sha256": "02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7",
+   "bytes": 1235
+  },
+  {
+   "label": "m7.m71b.m71b-w20.atmos.audio",
+   "sha256": "252d7528b491a7acb9637c6d44d51d11f2cd436f5d027833ca08943764aa5fbc",
+   "bytes": 2160068
+  },
+  {
+   "label": "m7.m71b.m71b-w20.ec3",
+   "sha256": "e09418771074c3d13bfb6d6bff86335b20e3b893d9ad985f4645edf7213cb0da",
+   "bytes": 131072
+  },
+  {
+   "label": "m7.m71b.m71b-w24.atmos",
+   "sha256": "3974bab418cd9a9e338352bed8bb174725cbdeacaddafe171f68dfe3dc098b0f",
+   "bytes": 831
+  },
+  {
+   "label": "m7.m71b.m71b-w24.atmos.metadata",
+   "sha256": "02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7",
+   "bytes": 1235
+  },
+  {
+   "label": "m7.m71b.m71b-w24.atmos.audio",
+   "sha256": "102741410ef8dbf1b5af19ff33883cd418a53ad7d049db65ec946f3b3dff9402",
+   "bytes": 2160068
+  },
+  {
+   "label": "m7.m71b.m71b-w24.ec3",
+   "sha256": "0c54858556b506eca44df9d295b172000fd4cd907c3a6bd078f8e4953e20f3ac",
+   "bytes": 131072
+  },
+  {
+   "label": "m7.m71b.m71b-w32.atmos",
+   "sha256": "5af46b5e84387ffbcafa80f46eba38f971b582e719b41aff740b04ffd06957c1",
+   "bytes": 831
+  },
+  {
+   "label": "m7.m71b.m71b-w32.atmos.metadata",
+   "sha256": "02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7",
+   "bytes": 1235
+  },
+  {
+   "label": "m7.m71b.m71b-w32.atmos.audio",
+   "sha256": "6afc5c42a1ce0fdcb38f018f14815eca7178924910d0d74566ca28008204fb62",
+   "bytes": 2160068
+  },
+  {
+   "label": "m7.m71b.m71b-w32.ec3",
+   "sha256": "1dbb13cb756a0e5df0abadfe9c9bb859179b97f663c2dc6ea063b6841e308510",
+   "bytes": 131072
+  },
+  {
+   "label": "m7.m72d.m72d-n46592.atmos",
+   "sha256": "0769921fb0ad504fa08ec36b39bfce92d62b8f19a275975c6af1b46878b4669f",
+   "bytes": 837
+  },
+  {
+   "label": "m7.m72d.m72d-n46592.atmos.metadata",
+   "sha256": "60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca",
+   "bytes": 1236
+  },
+  {
+   "label": "m7.m72d.m72d-n46592.atmos.audio",
+   "sha256": "b9110cd8e6f68d99fc7397200f03240b5a4798ab735982542c596e9e2bbbd8f8",
+   "bytes": 2096708
+  },
+  {
+   "label": "m7.m72d.m72d-n46592.ec3",
+   "sha256": "f7654a3624550497c5912c6147aeba809cec83e5d1dec1fe72e0f89d3a87f689",
+   "bytes": 95232
+  },
+  {
+   "label": "m7.m72d.m72d-n46592-joined.ec3",
+   "sha256": "71786561f360dd8a16eb789eae8ee7636777eef75af3cc434e2a1d150a9ffc16",
+   "bytes": 190464
+  },
+  {
+   "label": "m7.m72d.m72d-n47250.atmos",
+   "sha256": "265ad2323ef45bb86a0b3000c1b20701df93d9b5762ecbd3d718f75a9af321c6",
+   "bytes": 837
+  },
+  {
+   "label": "m7.m72d.m72d-n47250.atmos.metadata",
+   "sha256": "60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca",
+   "bytes": 1236
+  },
+  {
+   "label": "m7.m72d.m72d-n47250.atmos.audio",
+   "sha256": "1a39202007dc79e2591c4280208cfc351a95d96dfd8d4fa924acc991c87de073",
+   "bytes": 2126318
+  },
+  {
+   "label": "m7.m72d.m72d-n47250.ec3",
+   "sha256": "9f667ff18b809c3ff96468d99fa0ceb1a1c538f4b012fc45598c985dce69d68c",
+   "bytes": 95232
+  },
+  {
+   "label": "m7.m72d.m72d-n47250-joined.ec3",
+   "sha256": "0cf257992647b8b3121e4210eb7da57157bad0b16d0e6d60312b05b7e03220c4",
+   "bytes": 190464
+  },
+  {
+   "label": "m7.m72d.m72d-n47750.atmos",
+   "sha256": "6cbd674bdba2ca77c8b056017fd9f4bcbd059f2dc11f1007bf41f8752c7d33f1",
+   "bytes": 837
+  },
+  {
+   "label": "m7.m72d.m72d-n47750.atmos.metadata",
+   "sha256": "60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca",
+   "bytes": 1236
+  },
+  {
+   "label": "m7.m72d.m72d-n47750.atmos.audio",
+   "sha256": "07a99c8406a3995d63525e78dbd5cc8c7d189bfc200b9cfe11b4ced749c432f3",
+   "bytes": 2148818
+  },
+  {
+   "label": "m7.m72d.m72d-n47750.ec3",
+   "sha256": "5a1f4df0b4ceecee63f006a56edbec9c7470d80c86c4dec7cfd787b888ab854f",
+   "bytes": 98304
+  },
+  {
+   "label": "m7.m72d.m72d-n47750-joined.ec3",
+   "sha256": "287a270b07ac3575b9a150b534fcd760d0f62581d1f200efaa6ecdc2a9ee464d",
+   "bytes": 196608
+  },
+  {
+   "label": "m7.m72d.m72d-n48000.atmos",
+   "sha256": "208170d9937d5d0851bb57be3747c436e1cc730579d620080b5ef792bb0add28",
+   "bytes": 837
+  },
+  {
+   "label": "m7.m72d.m72d-n48000.atmos.metadata",
+   "sha256": "60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca",
+   "bytes": 1236
+  },
+  {
+   "label": "m7.m72d.m72d-n48000.atmos.audio",
+   "sha256": "24280fc3f59dbfc0cf988b751cf656366139069aaba6c99f5c6def03af15d3aa",
+   "bytes": 2160068
+  },
+  {
+   "label": "m7.m72d.m72d-n48000.ec3",
+   "sha256": "07d544eda3b9b88ef6d745609c179f20014b1d4859091de17368d6275c2879ab",
+   "bytes": 98304
+  },
+  {
+   "label": "m7.m72d.m72d-n48000-joined.ec3",
+   "sha256": "e1d3cec6c74934f840d13a3fb64d03fc4814df283e21924e4dc956318db40b97",
+   "bytes": 196608
+  },
+  {
+   "label": "m7.preregistration.m71b-m72d-onkayit.md",
+   "sha256": "6b1e39b06ac5c4668fecc9b1d34cc01308445f6ba2227240d9a2084ac03dc60c",
+   "bytes": 4357
+  },
+  {
+   "label": "m7.m71b.make_masters.py",
+   "sha256": "6d734f970384bbf3e6061b12a012a81705e9ec127dc275665741d1a7ce350f5e",
+   "bytes": 8522
+  },
+  {
+   "label": "m7.m71b.m71b_analyse.py",
+   "sha256": "8425570925bf45beaaafc821bd42a85de4c7bac96b2cab699515d667503d9e72",
+   "bytes": 9568
+  },
+  {
+   "label": "m7.m72d.m72d_analyse.py",
+   "sha256": "13dab8214862854a0b424a22687796f56828ff94e25f3691a64a81ca1ca78458",
+   "bytes": 13733
+  }
+ ],
+ "outputs": [
+  {
+   "label": "m7.m71.aht-stationary.obj.f32.dolby43",
+   "sha256": "f21f2c5ef5efa73ff96f822739b47aa6b6551fa1531d8aca88ea782aeb3b68a0",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.aht-transient.obj.f32.dolby43",
+   "sha256": "f34910bd578d92e3ebdcf5c17de0a2a0166971b1b405f3d99a1e5219edf6c88a",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.band-12k.obj.f32.dolby43",
+   "sha256": "e26daba4c21d88fc453ecd3af621c1d87e4519104d4e317d311a7ce7fdda6c82",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.band-18k.obj.f32.dolby43",
+   "sha256": "5d873381d1ac212c41372283ec0fa521607cfa65e44fc0a93ec7569267cd59a5",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.band-21k.obj.f32.dolby43",
+   "sha256": "c7cee38f7b83a3d685761af70e135aaf05c6c85cd1ed42a196220df1e50e90af",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.band-6k.obj.f32.dolby43",
+   "sha256": "2eff90540a4f772cf2fb9883efd84c9cfc2478dec80350df85197000bf0edab2",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.dither-noise-384.obj.f32.dolby43",
+   "sha256": "561e93ecb7adc469747fa06b0e4756dc9d16552695c70b6757d9e84010356875",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.dither-noise-768.obj.f32.dolby43",
+   "sha256": "fc40b872e99a6ba8045ce588faeaed5b06deb3718e419cf50d515f36c949844d",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.dither-tone-384.obj.f32.dolby43",
+   "sha256": "7840d404dd84900627a43d741286886215c2522ec56cd7b979241ee2fbf639aa",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.dither-tone-768.obj.f32.dolby43",
+   "sha256": "e9413fc351714e250566e2631f4e9791cd49dcbbe174641da3f3b268e04c7fa4",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.fixture-joc-clip-gain.obj.f32.dolby43",
+   "sha256": "0dca79846f2b372ead0a30822a178017930e958a2577f1b0ff5e8c9d8a05bb35",
+   "bytes": 123572160
+  },
+  {
+   "label": "m7.m71.m71-a-static.obj.f32.dolby43",
+   "sha256": "084c0c5b173ca422c0613696340face420b03de238bd8ce1220e4bdef3867826",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.m71-b-moving.obj.f32.dolby43",
+   "sha256": "982012b95f5eafd5e4d4aefbfaa842245f72e1186eea32d65ba46ee0a7d2ddf0",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.m71-c-silent-head.obj.f32.dolby43",
+   "sha256": "9050cb85cfc97eb501e35196fa61ae5538274785f10fa9611b7fb0ae9e481801",
+   "bytes": 125931456
+  },
+  {
+   "label": "m7.m71.m71-d-mid-cut.obj.f32.dolby43",
+   "sha256": "8217c8854097c0d2cb0d094940df762f324e7a1f0d3602b2936853c4fb7e88da",
+   "bytes": 112955328
+  },
+  {
+   "label": "m7.m71.spx-1024.obj.f32.dolby43",
+   "sha256": "a6c2c10b34a7deca3d6a0b80cf0dff30ff0827d61d87061cfb03b14adc2038b0",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.spx-384.obj.f32.dolby43",
+   "sha256": "8679f230b145f027bf358532d635a50e33e5c22f922b8fc198bf1f1bf006bde9",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.spx-448.obj.f32.dolby43",
+   "sha256": "7e326d235533faece038a6929f7fe0e5c5ab08bdd7d8769c5ce8d513be26df7b",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.spx-576.obj.f32.dolby43",
+   "sha256": "2170926f7c82c58e4df572a834cf479b4277406cf7440ff797fa6bb3a8696a72",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.spx-640.obj.f32.dolby43",
+   "sha256": "38e78e89f3d12d6e4f35e12db492abf8050204e96065faeac8b54c4ebabbaa8f",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71.spx-768.obj.f32.dolby43",
+   "sha256": "114d74ede180962948d0b22a7772ec414aaf418dc7a2fd7a237cae31df747e93",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m72.gap-1.core.f32.dolby43",
+   "sha256": "a2ccfc0dd6ccd3b42d61a9e512181f1c9e113f27e1398357e54194f880e3945f",
+   "bytes": 46036224
+  },
+  {
+   "label": "m7.m72.gap-1.obj.f32.dolby43",
+   "sha256": "c0e6500ec96d394796bff4ae228bf54ce070dcb5f251b5fc8e1de9af8c728b4e",
+   "bytes": 122687424
+  },
+  {
+   "label": "m7.m72.gap-100.core.f32.dolby43",
+   "sha256": "cd705367d2c14d5aad32c9e0dfaa0180a6fcba88eeb634a372f65dc0447289ed",
+   "bytes": 42386688
+  },
+  {
+   "label": "m7.m72.gap-100.obj.f32.dolby43",
+   "sha256": "78f7811fc9f6c66e539785ed6576699feea69ffcf514fdabc121e41b3ad9da97",
+   "bytes": 112955328
+  },
+  {
+   "label": "m7.m72.spx768x2.core.f32.dolby43",
+   "sha256": "25b9a9bc6a3c17c5316e84d0d037b04d9fb8476ab365779256861525b9a6e11e",
+   "bytes": 92153088
+  },
+  {
+   "label": "m7.m72.spx768x2.obj.f32.dolby43",
+   "sha256": "9fbc05532fb0c54200ddb0d1ef642563d583c4cd44aa0825fe596437e14e2097",
+   "bytes": 245665728
+  },
+  {
+   "label": "m7.m72b.m72-b-two-masters.core.f32.dolby43",
+   "sha256": "adcaf4b0de39d541406ac97a61339c0a31829940262c54ddc179ce2fb58a122a",
+   "bytes": 46073088
+  },
+  {
+   "label": "m7.m72b.m72-b-two-masters.obj.f32.dolby43",
+   "sha256": "90f6837285b6a66634db79cf3fe41c491e72ea9cd6b06fa4ca3d9117ead59fee",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m72b.m72-f-clip-splice.core.f32.dolby43",
+   "sha256": "483b0e0782ed9bbc4eb71a28b5a45509b3af09b876e46395c84e57253f28f34d",
+   "bytes": 46073088
+  },
+  {
+   "label": "m7.m72b.m72-f-clip-splice.obj.f32.dolby43",
+   "sha256": "fab925578521a1479675b4f4933e0216160ca78fc6512457ca6afe53f789ef20",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m72c.c1.obj.f32.dolby43",
+   "sha256": "f79d6bea1bbc915b692e7adb0886581a89eca9e349b7a347ad159b0ae9b949f7",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m72c.c2.obj.f32.dolby43",
+   "sha256": "487782ea2b0833497a2b79ecc7407d2d00ec89aaf445b9377ec2cb44992dae42",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m72c.c3.obj.f32.dolby43",
+   "sha256": "b7993d02befbe440896c0662a29a4dec0f89b7093842ae15ad8c3d46bb16ede2",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m76.dither-noise-384.core.f32.dolby43",
+   "sha256": "f0ebbedeec08139047eaa74f07d9f123c5c3261364281d00cb9d89a21a6d7750",
+   "bytes": 46073088
+  },
+  {
+   "label": "m7.m76.dither-tone-384.core.f32.dolby43",
+   "sha256": "5168b6ea3bf39ed912c8f97e80a2b56dd5e6d39d37d61463c5b261af31741597",
+   "bytes": 46073088
+  },
+  {
+   "label": "m7.m76.spx-384.core.f32.dolby43",
+   "sha256": "828bda757ffbf37cba1c006d8760fcba37d2c9820e4b996fbad190b748809cf0",
+   "bytes": 46073088
+  },
+  {
+   "label": "m7.m76.spx-448.core.f32.dolby43",
+   "sha256": "a88987f58ecd3d4b367cda941fd84afd753d72b77553f49b7d0c9d39c52b0f58",
+   "bytes": 46073088
+  },
+  {
+   "label": "m7.m76.spx-576.core.f32.dolby43",
+   "sha256": "ebc990898eb97b8ac9efa7affcfd0bb082b6d3c56d12bf04999f19c49cca10e4",
+   "bytes": 46073088
+  },
+  {
+   "label": "m7.m77.gate-1.obj.f32.dolby43",
+   "sha256": "6d717b493232fbe6f7e5bca45e402d454efa40185eb7ad83975273a5e7f39f8e",
+   "bytes": 95850432
+  },
+  {
+   "label": "m7.m77.gate-2.obj.f32.dolby43",
+   "sha256": "7fa519f59b5256bda1fddce00e2e44029bb6c10eae8c44d31ac59f2ca62b0242",
+   "bytes": 95850432
+  },
+  {
+   "label": "m7.m77.gate-8.obj.f32.dolby43",
+   "sha256": "88e6af8e40c02dce4e853c6991920be08057e54d19dc440c91ffbafdf97ec6db",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77.fixture-joc-clip-gain.obj.f32.dolby43",
+   "sha256": "0dca79846f2b372ead0a30822a178017930e958a2577f1b0ff5e8c9d8a05bb35",
+   "bytes": 123572160
+  },
+  {
+   "label": "m7.m77.fixture-joc-counter-restarts.obj.f32.dolby43",
+   "sha256": "9663f222d4b208a56b5fe8dd7e24cb4dcb85bae56cdc0df693e59161fc530c85",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77.fixture-joc-onset-steep.obj.f32.dolby43",
+   "sha256": "76bef135052c917a0f211b2c15aeea53558c87b1859948e6248436209fd6acee",
+   "bytes": 30674880
+  },
+  {
+   "label": "m7.m77.fixture-joc-steep.obj.f32.dolby43",
+   "sha256": "cbe0b75ccdde1c35b11aad351eee89bd517c2ac7ead4ddc123a8ece690eea48f",
+   "bytes": 88379328
+  },
+  {
+   "label": "m7.m77.gate-3.obj.f32.dolby43",
+   "sha256": "cecbd326f77ea04db51712cb709e3e132b529b31a33ea228ca30d263ad4267da",
+   "bytes": 95850432
+  },
+  {
+   "label": "m7.m77.gate-4.obj.f32.dolby43",
+   "sha256": "a093a3cd1e4f4f89dfc885e8ce3682852f14299685b6ebbc4293fb991fa62110",
+   "bytes": 95850432
+  },
+  {
+   "label": "m7.m77.gate-5.obj.f32.dolby43",
+   "sha256": "a3102252da37bcfcc79c72bd8e28a5c01b6bf0ae6efa9a36d0bac7b14e4e82a9",
+   "bytes": 95850432
+  },
+  {
+   "label": "m7.m77.gate-6.obj.f32.dolby43",
+   "sha256": "5f3b0e45e0cc0ed7c723474bf9f1b0c9ec6e2c273546cb00b765f85b8c73f87a",
+   "bytes": 71864256
+  },
+  {
+   "label": "m7.m77.gate-7.obj.f32.dolby43",
+   "sha256": "065d8e33eb05938fdf3a1b16ff7ba7b7f4c467d355a15cd306abcbc52a5101a0",
+   "bytes": 95850432
+  },
+  {
+   "label": "m7.m77h.1d26d8ffaddb698e-0.obj.f32.dolby43",
+   "sha256": "6799e4746ccb1843e843bdf388af3286132bd633005938d06d6a0212da74adcb",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.334d5e420e567a56-0.obj.f32.dolby43",
+   "sha256": "04a0308c8de092187fd84c917f99625a072567defc1da1f0f3808a72e20c0e92",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.3d7a4a927d245e4b-0.obj.f32.dolby43",
+   "sha256": "94e3af2d7e35bd0b652b38933ae9c786094333923b07d59df61b15b6c4bd8f6d",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.4a8f7d5df07883c3-0.obj.f32.dolby43",
+   "sha256": "701458624264d729122e87b6be2ed7546c0315fdf3c3c093bb18e64084d2367a",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.54c875599bf4a83e-0.obj.f32.dolby43",
+   "sha256": "72b0aa52dce348d5e0be63492bd5a918c3df9047b4e88f57fac9bf04eef1c8fa",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.54c875599bf4a83e-1.obj.f32.dolby43",
+   "sha256": "50c8c1fdc14a8ddf6073469e18da148b2b709a3127f9004c934d4757c40202ff",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.55cdf8c7cc57ddc2-0.obj.f32.dolby43",
+   "sha256": "17c5f5fbe49e9ecc1b50c763bd56720c5a6b48bab4d8adb9727ca66ca0167b17",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.5da74a91e1991343-0.obj.f32.dolby43",
+   "sha256": "2c34888f789ddc1cb3073b019e792c9f3d20eefede3a1e12c40cf16620355486",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.a1f195619b15f66a-0.obj.f32.dolby43",
+   "sha256": "d3c213a10ea1d2a44093b1fc352b7b33d61ff292d801e5ed19c2fd0ba3650cc9",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.c614d77897cc1b04-0.obj.f32.dolby43",
+   "sha256": "1250f3505fed0566021fd716220e9933ba067477277a7f57cdbcd852cff6d0b3",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.c614d77897cc1b04-1.obj.f32.dolby43",
+   "sha256": "94de87235b55c6f21b55c8164993a36eab85c02461fcd2d86612cb64e5f2b71e",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.c90dd6e277d70933-0.obj.f32.dolby43",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m7.m77h.dc2474758d8c189e-0.obj.f32.dolby43",
+   "sha256": "cbca2ff72497b72aa7aa62ca3b8e4f7b18358c90280805f8b84388691a8dc9b3",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m77h.eee54d20c53be960-0.obj.f32.dolby43",
+   "sha256": "e31cef802de281591aeae5eb537cd4c34fc8dc432642876575a3de2dadf056ad",
+   "bytes": 184225728
+  },
+  {
+   "label": "m7.m78.m78-11obj-1024.obj.f32.dolby43",
+   "sha256": "ff0ba4d365f024700e23d07e19dbf8e25ee9c58957b29c4feafa2af5424c0813",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-11obj-384.obj.f32.dolby43",
+   "sha256": "27c59491ed65ad1ff3930a822369cf7e9f7384379845ed455bf8214a8d8eaa2d",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-11obj-448.obj.f32.dolby43",
+   "sha256": "3f80ac39d0e753939029378210e6d7918ad13ec28379d59d324d0be1d606a030",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-11obj-576.obj.f32.dolby43",
+   "sha256": "bb1370a9e9fbffc7184f623eadb68d51d0ac2873a4b5bb6f58e4227243dfc9ff",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-11obj-640.obj.f32.dolby43",
+   "sha256": "44fa646bb7ae1cacd68f9ce6b9f80f4e42417adcd8fc3fb9527b50a96243f3a6",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-11obj-768.obj.f32.dolby43",
+   "sha256": "7ce086bdcbb400e15a40b4ade012ab2ac2c9902c80b898104e6311e51d986dca",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-15obj-1024.obj.f32.dolby43",
+   "sha256": "f1857a79c310a9eafbd868311e590e6d333a8ace398f8f622421b02229f11b52",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-15obj-384.obj.f32.dolby43",
+   "sha256": "4b61f36abda8eb802b73eaa2917ea9ae66390f9296eb08643db465bb22d50ae0",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-15obj-448.obj.f32.dolby43",
+   "sha256": "0e8231123acb2b5059447b02d3392a9dd1f19b7606434a1a7335b81f57631592",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-15obj-576.obj.f32.dolby43",
+   "sha256": "49028d6b75e56980f056d9ed4e4a28c59fca2c0182be19df99a4d1efd62b4613",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-15obj-640.obj.f32.dolby43",
+   "sha256": "f133c05352f534476c25d032c30fd986f6ee02a23ab82b25a3fc7333ed8fbeb0",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m78.m78-15obj-768.obj.f32.dolby43",
+   "sha256": "b67b1eb3a9dd4d17c8010a529a3392bf5e8f41e1ce007a9016454c1065f40f7e",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.aht-stationary.obj.f32.dolby43",
+   "sha256": "5c71e7679e1101f4e21e3a732a65fce41911342a6a236fc699f5c262eb2e95af",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.aht-transient.obj.f32.dolby43",
+   "sha256": "b59e037ee84cb47bec07368148a6f9396785c5d862543fe8ce1bd1408bb67f1b",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.band-12k.obj.f32.dolby43",
+   "sha256": "6f133547d7a3210d6a9b650f5bc29cf486d3cf1817e2470068ffdbaaba010555",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.band-18k.obj.f32.dolby43",
+   "sha256": "aac9ceb459fce9dfffc9e1bb66ad9fb43f76747372377d8f918304cc1e420c69",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.band-21k.obj.f32.dolby43",
+   "sha256": "a32e68f66c1e4fc787dea29219e7d1fd66c17aaad7e1108500459ab22ddb6c59",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.band-6k.obj.f32.dolby43",
+   "sha256": "ad32ee9d245c3361eb15c4447febe72809fcd034e6d55d6babfe4130edd0e581",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.dither-noise-384.obj.f32.dolby43",
+   "sha256": "56c432e810048560575db2dba70976535cdce980bae5925d7d81d193d68cdea8",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.dither-noise-768.obj.f32.dolby43",
+   "sha256": "b5548d91cbc11b720a2015d9abd85579475121947a6cd7289ecc0f50fcc8d1f9",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.dither-tone-384.obj.f32.dolby43",
+   "sha256": "d2059eb392785875f464edeb5cb7879c11b083c603aa06d0eb349fe23ffc072e",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.dither-tone-768.obj.f32.dolby43",
+   "sha256": "2296d1ed78624b073f996c361fc6f2614e25abad0d93568e4d440b28261ca85d",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.spx-1024.obj.f32.dolby43",
+   "sha256": "dadec71b39a16029f17a3d04bf1d1c01e2769393fe1b39da625bf643e1722340",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.spx-384.obj.f32.dolby43",
+   "sha256": "e5d85692d186c193010be615c3f18c7c2b59f3ddb71927ad37200c217531b02b",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.spx-448.obj.f32.dolby43",
+   "sha256": "1b50c0e271eed3a58e5254c84c7c625678af4060ff186d8f6e7afe03bf827585",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.spx-576.obj.f32.dolby43",
+   "sha256": "048eaf817806082dff47eed0d35503af326b46283be9b413f6f1f50cd66dac5a",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.spx-640.obj.f32.dolby43",
+   "sha256": "6d6125799770c5af903b80f07460e785bd0b4dd257e9297e22c6a3219a3265af",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m79.spx-768.obj.f32.dolby43",
+   "sha256": "7bc45a4130c8ae5f4e2beffd14b00df621c81ab8bfa12a660a31978dde50e6d7",
+   "bytes": 122785728
+  },
+  {
+   "label": "m7.m71b.m71b-w08.obj.f32.dolby43",
+   "sha256": "4d4389f95f3e803f8d7e86523317820d0f90d3b8dec97961994275aa1c09b2b0",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m71b.m71b-w12.obj.f32.dolby43",
+   "sha256": "956a98de3f02a514d83b0842e8ab2c3717e4c371a8a97296fd2f9b427a950c76",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m71b.m71b-w16.obj.f32.dolby43",
+   "sha256": "49c7a449f1225898e520b04181ae35d5f82a8aba4ab661f5bc5a4e8c50a0021a",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m71b.m71b-w20.obj.f32.dolby43",
+   "sha256": "593e0e95e761aa07500002c5d3af0d9145be5e86c7061671287b558a0d29a774",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m71b.m71b-w24.obj.f32.dolby43",
+   "sha256": "8ff68b92c7da268cbcd0759afae8641cf30723ccf5b8b1180a6634a763ab13ba",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m71b.m71b-w32.obj.f32.dolby43",
+   "sha256": "a5af653de48071bd6dd937380608f8852eca1eeff7e28d54389c4c4ec831fdfb",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m72d.m72d-n46592.obj.f32.dolby43",
+   "sha256": "b08b9bac718e7ac5b78ac1e7385ee93cd4bdf682e1614261534b8e211dc0c96b",
+   "bytes": 2953152
+  },
+  {
+   "label": "m7.m72d.m72d-n46592-joined.obj.f32.dolby43",
+   "sha256": "bb5db55c467442113fff6234934b32feb25d4d51f54de869368647e754c54bdb",
+   "bytes": 6000576
+  },
+  {
+   "label": "m7.m72d.m72d-n47250.obj.f32.dolby43",
+   "sha256": "24773d60ff0b04092ddd06ccb9c8c8898003c2dbf290c16e2c48f1d234036d6e",
+   "bytes": 2953152
+  },
+  {
+   "label": "m7.m72d.m72d-n47250-joined.obj.f32.dolby43",
+   "sha256": "ff7e08dad87fd12dd95cf5f4080c04082b18d75b7f8de5614e1361299883417f",
+   "bytes": 6000576
+  },
+  {
+   "label": "m7.m72d.m72d-n47750.obj.f32.dolby43",
+   "sha256": "ee8d59f319f5e04bec52ae3e36f28a50a35faae65b96188f74af18f792ae06c6",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m72d.m72d-n47750-joined.obj.f32.dolby43",
+   "sha256": "6aed0478f944a3e56c9103e5db026c2d54d25709e24663164b4b324b79545084",
+   "bytes": 6197184
+  },
+  {
+   "label": "m7.m72d.m72d-n48000.obj.f32.dolby43",
+   "sha256": "3521bffe562be9efe950220e0881fa6e8224edbd536316f8e8ee39e9dded1ca1",
+   "bytes": 3051456
+  },
+  {
+   "label": "m7.m72d.m72d-n48000-joined.obj.f32.dolby43",
+   "sha256": "3561d47320b59b73c88d2ecd3fed3f1f0362ca6d04f9b16ab93461aa2a6b22f8",
+   "bytes": 6197184
+  },
+  {
+   "label": "m7.m71b.m71b-summary.json",
+   "sha256": "ee1ff4133f2a7448dde40dfc63f9776765104c3086da8637c5aac227d4575747",
+   "bytes": 12647
+  },
+  {
+   "label": "m7.m72d.m72d-summary.json",
+   "sha256": "0dc1a2f2b5693e78c59f841215a3fabd52ac771ce87a7b73dcb7110196112684",
+   "bytes": 11387
+  },
+  {
+   "label": "m7.m72d.m72d-before-join-description.json",
+   "sha256": "b60282ffbbb6d29595cd4e5b2d4f24694702709f179bef4d6567fb9c51ca1137",
+   "bytes": 1681
+  }
+ ],
+ "measurements": [
+  {
+   "id": "M7.1",
+   "question": "the shape of the first-frame difference (H-A1/H-A2)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "Q = Z_dolby / Z_candidate over frame 0, the Dolby decode and the OwnMatrix candidate through the same QMF analysis (tools/joc_start_ratio.py), lag 0, object o to Dolby channel o+1",
+    "comparison": "<=",
+    "value": {
+     "imag_over_abs": 0.001,
+     "spread_bands_objects": 0.005,
+     "per_slot_median_q_minus_1": 0.01
+    },
+    "unit": "ratio (tools/joc_start_ratio.py)",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M7.1 as ONAY 1 corrected it: the sharp 24/(ts+1) slot curve is not a criterion, since a decode through synthesis and analysis spreads a slot over its neighbours; the measured ratio is held to the candidate's simulated ratio slot by slot",
+    "conditions": {
+     "candidate": {
+      "frame0_window_object_samples": [
+       0,
+       639
+      ],
+      "frame0_snr_db_min": 90,
+      "frame0_below_frame1_db_max": 3,
+      "identical_bytes_from_object_sample": {
+       "FirstFrame": 639,
+       "clip_gain_option": 1215
+      },
+      "holdout_once_frame0_snr_db_min_per_group": 80
+     }
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "metric": "Q = Z_dolby / Z_candidate over frame 0, the Dolby decode and the OwnMatrix candidate through the same QMF analysis (tools/joc_start_ratio.py), lag 0, object o to Dolby channel o+1",
+   "value": {
+    "aht-stationary": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.6191047857994079e-07,
+     "q_imag_over_abs_max": 7.568175234910855e-06,
+     "q_band_spread": 7.741843221569018e-06,
+     "candidate_frame0_snr_db_worst": 130.78331757379698,
+     "default_frame0_snr_db_worst": 31.933328499469518,
+     "candidate_holds": true
+    },
+    "aht-transient": {
+     "verdict": "unmeasurable",
+     "why": "error: no side carries signal"
+    },
+    "band-12k": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.1861714888095065e-07,
+     "q_imag_over_abs_max": 2.4700309951075545e-05,
+     "q_band_spread": 4.973636898654916e-05,
+     "candidate_frame0_snr_db_worst": 133.5134399011898,
+     "default_frame0_snr_db_worst": 31.865019653625744,
+     "candidate_holds": true
+    },
+    "band-18k": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.6010512110531394e-06,
+     "q_imag_over_abs_max": 2.3102860399462462e-05,
+     "q_band_spread": 2.4325939888989176e-05,
+     "candidate_frame0_snr_db_worst": 127.64598179045254,
+     "default_frame0_snr_db_worst": 29.967359687027017,
+     "candidate_holds": false
+    },
+    "band-21k": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.1734116944772666e-07,
+     "q_imag_over_abs_max": 1.0492339259004865e-05,
+     "q_band_spread": 4.50377033747683e-06,
+     "candidate_frame0_snr_db_worst": 132.39565331551023,
+     "default_frame0_snr_db_worst": 32.106975822144655,
+     "candidate_holds": true
+    },
+    "band-6k": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.6555465776058043e-07,
+     "q_imag_over_abs_max": 4.277633266447247e-05,
+     "q_band_spread": 6.555249660724068e-05,
+     "candidate_frame0_snr_db_worst": 131.37432068124673,
+     "default_frame0_snr_db_worst": 31.284742266710666,
+     "candidate_holds": true
+    },
+    "dither-noise-384": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.4197525074255424e-05,
+     "q_imag_over_abs_max": 0.000269579293453564,
+     "q_band_spread": 0.0003623090137133446,
+     "candidate_frame0_snr_db_worst": 94.34250594817937,
+     "default_frame0_snr_db_worst": 32.644602883303506,
+     "candidate_holds": true
+    },
+    "dither-noise-768": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 6.341488580696719e-06,
+     "q_imag_over_abs_max": 0.000255331990596331,
+     "q_band_spread": 0.00014577045720734374,
+     "candidate_frame0_snr_db_worst": 98.28891589463906,
+     "default_frame0_snr_db_worst": 31.739461124151514,
+     "candidate_holds": true
+    },
+    "dither-tone-384": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 3.4671324584678587e-06,
+     "q_imag_over_abs_max": 3.287628765817096e-05,
+     "q_band_spread": 0.000154141286687424,
+     "candidate_frame0_snr_db_worst": 90.24837876861498,
+     "default_frame0_snr_db_worst": 31.98978972939679,
+     "candidate_holds": true
+    },
+    "dither-tone-768": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 6.012018147316667e-06,
+     "q_imag_over_abs_max": 5.7512228399306325e-05,
+     "q_band_spread": 4.2313302605175245e-05,
+     "candidate_frame0_snr_db_worst": 131.08801308231565,
+     "default_frame0_snr_db_worst": 31.991053809364946,
+     "candidate_holds": false
+    },
+    "fixture-joc-clip-gain": {
+     "H-A1": "supported",
+     "H-A2": "unresolved",
+     "slot_error": 2.3971124532007337e-06,
+     "q_imag_over_abs_max": 0.0001771470010665851,
+     "q_band_spread": 7.754839751260177e-05,
+     "candidate_frame0_snr_db_worst": 111.33819760422428,
+     "default_frame0_snr_db_worst": 18.38262605796787,
+     "candidate_holds": true
+    },
+    "m71-a-static": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 8.401817569558823e-06,
+     "q_imag_over_abs_max": 0.000154634628650404,
+     "q_band_spread": 0.0002349918851821546,
+     "candidate_frame0_snr_db_worst": 96.543215516039,
+     "default_frame0_snr_db_worst": 31.95722027005396,
+     "candidate_holds": true
+    },
+    "m71-b-moving": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 3.1032719376433704e-06,
+     "q_imag_over_abs_max": 0.0003366528353960279,
+     "q_band_spread": 0.00033161112654969986,
+     "candidate_frame0_snr_db_worst": 106.34123834852087,
+     "default_frame0_snr_db_worst": 31.624301278849867,
+     "candidate_holds": true
+    },
+    "m71-c-silent-head": {
+     "verdict": "unmeasurable",
+     "why": "no active object in the first 10 frames"
+    },
+    "m71-d-mid-cut": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 5.946485671537438e-06,
+     "q_imag_over_abs_max": 0.0004250456433128194,
+     "q_band_spread": 0.00038705090270503014,
+     "candidate_frame0_snr_db_worst": 96.52460366907418,
+     "default_frame0_snr_db_worst": 20.98349420557411,
+     "candidate_holds": true
+    },
+    "spx-1024": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 4.428376924048294e-07,
+     "q_imag_over_abs_max": 0.00023060350849526699,
+     "q_band_spread": 0.0001775278183857762,
+     "candidate_frame0_snr_db_worst": 100.35964939159732,
+     "default_frame0_snr_db_worst": 30.916645611919932,
+     "candidate_holds": false
+    },
+    "spx-384": {
+     "H-A1": "unresolved",
+     "H-A2": "supported",
+     "slot_error": 1.555660515784041e-05,
+     "q_imag_over_abs_max": 0.0011316778308576492,
+     "q_band_spread": 0.000845085668936997,
+     "candidate_frame0_snr_db_worst": 93.64660736256096,
+     "default_frame0_snr_db_worst": 29.404226541446615,
+     "candidate_holds": true
+    },
+    "spx-448": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.534676594860951e-05,
+     "q_imag_over_abs_max": 0.0004664546437736953,
+     "q_band_spread": 0.0010146872066423614,
+     "candidate_frame0_snr_db_worst": 94.0545099027701,
+     "default_frame0_snr_db_worst": 30.137507430176914,
+     "candidate_holds": true
+    },
+    "spx-576": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.1481845025973492e-05,
+     "q_imag_over_abs_max": 0.0005004335435498081,
+     "q_band_spread": 0.000509340631672576,
+     "candidate_frame0_snr_db_worst": 94.86950096676217,
+     "default_frame0_snr_db_worst": 30.429639603911795,
+     "candidate_holds": true
+    },
+    "spx-640": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.372830151991078e-05,
+     "q_imag_over_abs_max": 0.000574331949960887,
+     "q_band_spread": 0.0005493444575651317,
+     "candidate_frame0_snr_db_worst": 94.58006635646447,
+     "default_frame0_snr_db_worst": 30.86024735973389,
+     "candidate_holds": true
+    },
+    "spx-768": {
+     "H-A1": "supported",
+     "H-A2": "supported",
+     "slot_error": 1.086419968099328e-05,
+     "q_imag_over_abs_max": 0.000500665030785333,
+     "q_band_spread": 0.0006949755476530695,
+     "candidate_frame0_snr_db_worst": 96.09631390602163,
+     "default_frame0_snr_db_worst": 31.02548873202608,
+     "candidate_holds": true
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "examples/joc_tap (r7/p4-joc 4998235, sha256 e49a809dfa5260f6a34c2b68ba76d96426f53e16cad4eb13e115510d822e2694) <input> <dir> [<switch>] ; --first-frame-own",
+    "python tools/joc_start_ratio.py --dolby <D> --oadec <O> --candidate <C>",
+    "frame 0 of each side through tools/joc_qmf_reference.analysis (ETSI prot64), local script m71_analyse.py"
+   ],
+   "inputs": [
+    "r5.dee572.aht-stationary.ec3",
+    "r5.dee572.aht-transient.ec3",
+    "r5.dee572.band-12k.ec3",
+    "r5.dee572.band-18k.ec3",
+    "r5.dee572.band-21k.ec3",
+    "r5.dee572.band-6k.ec3",
+    "r5.dee572.dither-noise-384.ec3",
+    "r5.dee572.dither-noise-768.ec3",
+    "r5.dee572.dither-tone-384.ec3",
+    "r5.dee572.dither-tone-768.ec3",
+    "r5.dee572.spx-1024.ec3",
+    "r5.dee572.spx-384.ec3",
+    "r5.dee572.spx-448.ec3",
+    "r5.dee572.spx-576.ec3",
+    "r5.dee572.spx-640.ec3",
+    "r5.dee572.spx-768.ec3",
+    "fixture-joc-clip-gain.ec3",
+    "m7.m71-a-static.ec3",
+    "m7.m71-b-moving.ec3",
+    "m7.m71-c-silent-head.ec3",
+    "m7.m71-d-mid-cut.ec3"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "H-A1 supported on 18 of 19 measured inputs (slot error 1e-7 to 1.6e-5); spx-384 has Im Q/|Q| 1.13e-3 > 1e-3, and the pre-registered rule asks for every input. Candidate (FirstFrame::OwnMatrix): frame 0 >= 90 dB on 19 of 19 and bytes identical from object sample 639 on 19 of 19, but 'at most 3 dB below frame 1' fails on 3 inputs (band-18k 127.6/134.2, spx-1024 100.4/103.7, dither-tone-768 131.1/134.2): the candidate threshold is not met. Unmeasurable: aht-transient (no signal in frame 0), m71-c-silent-head (negative control, both sides exactly zero), m71-e-clip-head (DEE 6.5.4 wrote clip gain 1000).",
+   "answer": "H-A1 unresolved; H-A2 unresolved; candidate threshold not met",
+   "differences": 4
+  },
+  {
+   "id": "M7.2",
+   "question": "what Dolby does at a join and at a counter gap (H-B1)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "zero run at the join (a)(b)",
+    "comparison": "in",
+    "value": [
+     897,
+     1025
+    ],
+    "unit": "samples (961 +- 64) of zero run at the join, inputs (a) and (b)",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M7.2 as ONAY 1 corrected it; c-joc M-C2",
+    "conditions": {
+     "gap_classes": {
+      "kind": "categorical",
+      "value": [
+       "mute",
+       "reset_without_mute",
+       "no_action"
+      ],
+      "definitions": "zero run >= 512 -> mute; no run but the 3 frames after the join >= 6 dB from oadec's do-nothing -> reset_without_mute; neither -> no_action",
+      "prediction": null
+     },
+     "candidate": {
+      "window_snr_db_min": 80,
+      "window": "[k-2, k+3]",
+      "outside": "identical bytes"
+     },
+     "also": {
+      "start": "k*1536 - 897 +- 64 samples (ONAY 1: -897 from the code, not -896)",
+      "next_frame_ramp": "(ts+1)/24 +- 1 %, only on the stationary inputs (a) and (c) (ONAY 1: it holds only while dq_k = dq_{k+1})",
+      "core": "in the join window the oadec-Dolby core difference at most 1 dB above its level outside the window (ONAY 1; the core is not muted)"
+     }
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "metric": "zero run at the join (a)(b)",
+   "value": {
+    "a": {
+     "k": 1250,
+     "zero_run": {
+      "0": {
+       "length": 961,
+       "start_rel": -897
+      }
+     },
+     "rule3_ramp_worst": 36.40581852765709,
+     "rule4_core": {
+      "window_worst_dbfs": -122.81702259361663,
+      "outside_median_dbfs": -124.45671999750112,
+      "holds": false
+     },
+     "H-B1": "unresolved",
+     "candidate": {
+      "window_snr_db": {
+       "0": 10.887621350893689
+      },
+      "default_window_snr_db": {
+       "0": 8.531367900256706
+      },
+      "outside_identical_bytes": true,
+      "holds": false
+     },
+     "dolby_bytes_equal_round6_dump": true
+    },
+    "c-gap-100": {
+     "gap": {
+      "snr_after_db": 28.774421234289562,
+      "snr_before_db": 96.40476564629279
+     },
+     "class": "reset_without_mute"
+    },
+    "d-gap-1": {
+     "gap": {
+      "snr_after_db": 29.468660991526107,
+      "snr_before_db": 96.40476564629279
+     },
+     "class": "reset_without_mute"
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>",
+    "examples/joc_tap (r7/p4-joc 4998235, sha256 e49a809dfa5260f6a34c2b68ba76d96426f53e16cad4eb13e115510d822e2694) <input> <dir> [<switch>] ; --splice-mute",
+    "python tools/ec3_splice.py --a <A> --a-groups 600 --b <A> --b-from <700|601> --b-groups <550|649> -o <output>"
+   ],
+   "inputs": [
+    "r5.splice-spx768x2.ec3",
+    "m7.m72-gap-100.ec3",
+    "m7.m72-gap-1.ec3"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "input (a): zero run 961 samples from k*1536-897 as predicted; the frame after does not ramp from zero (|Q-1| up to 36.4), the core condition misses by 0.64 dB (window worst against outside median, a rule that may be biased); H-B1 unresolved; the splice_mute candidate gives 10.9 dB in the window (threshold 80). The two counter gaps are 'reset_without_mute' (96.4 -> 28.8 / 29.5 dB). Inputs (b), (e), (f) went to M7.2b.",
+   "answer": "H-B1 unresolved; splice_mute candidate threshold not met; gaps: reset_without_mute (no prediction)",
+   "differences": 1
+  },
+  {
+   "id": "M7.2b",
+   "question": "a hypothesis formed after the result (H-B2: the join frame gives zero objects, the frame after keeps the join frame's own history), tested with a pre-registration on independent inputs",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "window SNR Dolby vs H-B2 construction over [k-2, k+3] frames; zero run; start; outside bytes",
+    "comparison": ">=",
+    "value": 80,
+    "unit": "dB (and 961 +- 64 samples from k*1536-897 +- 64)",
+    "written_utc": "2026-11-29T12:34:12Z",
+    "rationale": "pre-registration sha256 a1a88ee533c29d65628303a7cc4b42084d0a3784a8fdce80f7d4b6fb821f201e, registered by the lead before any input was encoded"
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "a hypothesis of this round"
+   },
+   "metric": "as the pre-registration",
+   "value": {
+    "a": {
+     "role": "development",
+     "k": 1250,
+     "bank_ok": true,
+     "all_conditions": true,
+     "rejecting": false,
+     "objects": {
+      "0": {
+       "window_snr_hb2_db": 96.89035410420709,
+       "window_snr_default_db": 8.531367900256706,
+       "window_snr_h_b1_candidate_db": 10.887621350893689,
+       "zero_run": 961,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 15.504372551324558
+      }
+     }
+    },
+    "b": {
+     "role": "independent",
+     "k": 600,
+     "bank_ok": true,
+     "all_conditions": true,
+     "rejecting": false,
+     "objects": {
+      "0": {
+       "window_snr_hb2_db": 99.51724577462059,
+       "window_snr_default_db": 8.31445158680871,
+       "window_snr_h_b1_candidate_db": 10.335739820181098,
+       "zero_run": 961,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 10.335742425503149
+      }
+     }
+    },
+    "f": {
+     "role": "independent",
+     "k": 600,
+     "bank_ok": true,
+     "all_conditions": false,
+     "rejecting": true,
+     "objects": {
+      "0": {
+       "window_snr_hb2_db": 56.46077383611348,
+       "window_snr_default_db": 35.168112477926925,
+       "window_snr_h_b1_candidate_db": 20.770869855280438,
+       "zero_run": 961,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 21.932797737764144
+      }
+     }
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "examples/joc_tap (r7/p4-joc 4998235, sha256 e49a809dfa5260f6a34c2b68ba76d96426f53e16cad4eb13e115510d822e2694) <input> <dir> [<switch>]",
+    "H-B2 built from the default tap's synthesis input with frame k set to zero, through tools/joc_qmf_reference.synthesis"
+   ],
+   "inputs": [
+    "m7.m72-b-two-masters.ec3",
+    "m7.m72-f-clip-splice.ec3",
+    "m7.m72-e-cut-points.ec3"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "(e) dropped: DEE 6.5.4 cut-point segments keep counting (0/313/625), no splice; (b) meets all four conditions (99.5 dB); (f) window SNR 56.5 dB < 60: rejected by the rule. Descriptive, not changing the verdict: the residual of (f) lies before the join, where Dolby clamps its float object output at 1.0 and oadec's tap does not (13 723 samples on both sides); clamped, 108.0 dB.",
+   "answer": "H-B2 rejected (by the pre-registered rule)",
+   "differences": 1
+  },
+  {
+   "id": "M7.2c",
+   "question": "a hypothesis formed after the result (H-B2: the join frame gives zero objects, the frame after keeps the join frame's own history), tested with a pre-registration on independent inputs",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "window SNR Dolby vs H-B2 construction over [k-2, k+3] frames; zero run; start; outside bytes",
+    "comparison": ">=",
+    "value": 80,
+    "unit": "dB (and 961 +- 64 samples from k*1536-897 +- 64)",
+    "written_utc": "2026-11-29T12:45:55Z",
+    "rationale": "pre-registration sha256 45bf6d7005754dc2d340eb097717d1cdd4338ad21a15cd1383a3e742e7ec076a, registered by the lead before any input was encoded"
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "a hypothesis of this round"
+   },
+   "metric": "as the pre-registration",
+   "value": {
+    "c1": {
+     "role": "independent",
+     "k": 600,
+     "bank_ok": true,
+     "all_conditions": true,
+     "rejecting": false,
+     "objects": {
+      "0": {
+       "window_snr_hb2_db": 129.49531222510583,
+       "window_snr_default_db": 4.5869886641223365,
+       "window_snr_h_b1_candidate_db": 11.624021477508087,
+       "zero_run": 961,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 12.336790323643283
+      }
+     }
+    },
+    "c2": {
+     "role": "independent",
+     "k": 600,
+     "bank_ok": true,
+     "all_conditions": false,
+     "rejecting": false,
+     "objects": {
+      "0": {
+       "window_snr_hb2_db": 96.05319806385774,
+       "window_snr_default_db": 10.967352318205084,
+       "window_snr_h_b1_candidate_db": 12.335843011774399,
+       "zero_run": 961,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 8.063947377845547
+      },
+      "1": {
+       "window_snr_hb2_db": 96.89847527087628,
+       "window_snr_default_db": 10.066843813774307,
+       "window_snr_h_b1_candidate_db": 9.214561857350143,
+       "zero_run": 4672,
+       "zero_run_start_rel": -4608,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 9.214561857350143
+      },
+      "2": {
+       "window_snr_hb2_db": 96.86266796625159,
+       "window_snr_default_db": 10.176059701241872,
+       "window_snr_h_b1_candidate_db": 9.620599459839665,
+       "zero_run": 4672,
+       "zero_run_start_rel": -4608,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 9.620599459839665
+      }
+     }
+    },
+    "c3": {
+     "role": "independent",
+     "k": 600,
+     "bank_ok": true,
+     "all_conditions": false,
+     "rejecting": false,
+     "objects": {
+      "0": {
+       "window_snr_hb2_db": 109.49349066942177,
+       "window_snr_default_db": 6.950766970329948,
+       "window_snr_h_b1_candidate_db": 9.620937039681149,
+       "zero_run": 961,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 9.620938102901178
+      },
+      "1": {
+       "window_snr_hb2_db": 96.56782650226955,
+       "window_snr_default_db": 96.56782650221339,
+       "window_snr_h_b1_candidate_db": 96.56782650221339,
+       "zero_run": 5505,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 9.903578928884137
+      },
+      "2": {
+       "window_snr_hb2_db": 96.2594350315304,
+       "window_snr_default_db": 96.25943503160563,
+       "window_snr_h_b1_candidate_db": 96.25943503160563,
+       "zero_run": 5505,
+       "zero_run_start_rel": -897,
+       "outside_identical_bytes": true,
+       "window_snr_hb2_alt_db": 6.5381164579325945
+      }
+     }
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "examples/joc_tap (r7/p4-joc 4998235, sha256 e49a809dfa5260f6a34c2b68ba76d96426f53e16cad4eb13e115510d822e2694) <input> <dir> [<switch>]",
+    "H-B2 built from the default tap's synthesis input with frame k set to zero, through tools/joc_qmf_reference.synthesis"
+   ],
+   "inputs": [
+    "m7.c1.ec3",
+    "m7.c2.ec3",
+    "m7.c3.ec3"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "all three new inputs met the input condition; H-B2 gives 96.1-129.5 dB on every active object and the outside bytes are equal; objects present on one side of the join only (c2, c3) show zero runs of 4672 / 5505 samples, not 961 +- 64, so not supported; no input under 60 dB or without a 512-sample run, so not rejected. H-B2-alt (history from before the join) gives at most 12.3 dB. Last round for M7.2.",
+   "answer": "H-B2 unresolved (by the pre-registered rule)",
+   "differences": 2
+  },
+  {
+   "id": "M7.6",
+   "question": "do core and object residuals follow coupling",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "--decorrelate: R/Ls/Rs difference in the coupled band",
+    "comparison": ">=",
+    "value": 30,
+    "unit": "dB drop in the coupled band, +-1 dB below it; object residual >= 80 % in the coupled band",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M7.6; c-joc M-C6",
+    "conditions": {
+     "object_input_candidate_snr_gain_db_min": 20
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "R5 Dolby .core.f32 dumps of these encodes are stored"
+   },
+   "metric": "--decorrelate: R/Ls/Rs difference in the coupled band",
+   "value": {
+    "spx-384": {
+     "drop_db": {
+      "0": 0.0,
+      "1": 1.1745418764349473,
+      "2": 0.0,
+      "3": 0.0,
+      "4": -1.3273423634990174,
+      "5": -1.4297414951379324
+     },
+     "below_change_db": {
+      "0": 0.0,
+      "1": 1.2484281103995816,
+      "2": 0.0,
+      "3": 0.0,
+      "4": 1.2177418878849369,
+      "5": 1.555102492053468
+     },
+     "object_residual_coupled_share": {
+      "0": 0.9978356477310876
+     }
+    },
+    "dither-noise-384": {
+     "drop_db": {
+      "0": 0.0,
+      "1": 1.0353853633647994,
+      "2": 0.0,
+      "3": 0.0,
+      "4": -1.153078717421339,
+      "5": -1.3193938349893086
+     },
+     "below_change_db": {
+      "0": 0.0,
+      "1": 1.0337224783888956,
+      "2": 0.0,
+      "3": 0.0,
+      "4": 1.0107364138015313,
+      "5": 1.386906999678601
+     },
+     "object_residual_coupled_share": {
+      "0": 0.5213404656562397
+     }
+    },
+    "dither-tone-384": {
+     "drop_db": {
+      "0": 0.0,
+      "1": 0.0,
+      "2": 0.0,
+      "3": 0.0,
+      "4": 0.0,
+      "5": 0.0
+     },
+     "below_change_db": {
+      "0": 0.0,
+      "1": 0.0,
+      "2": 0.0,
+      "3": 0.0,
+      "4": 0.0,
+      "5": 0.0
+     },
+     "object_residual_coupled_share": {
+      "0": 0.001524088552091036
+     }
+    },
+    "spx-448": {
+     "drop_db": {
+      "0": 0.0,
+      "1": 18.3247218635142,
+      "2": 0.0,
+      "4": -4.378758321313949,
+      "5": -4.473595165276151
+     },
+     "below_change_db": {
+      "0": 0.0,
+      "1": 18.213995808236966,
+      "2": 0.0,
+      "4": 3.9930961222379957,
+      "5": 4.801630911353522
+     },
+     "object_residual_coupled_share": {
+      "0": 0.6071654261302961
+     }
+    },
+    "spx-576": {
+     "drop_db": {
+      "0": 0.0,
+      "1": 13.622315573638947,
+      "2": 0.0,
+      "4": -4.637057827859497,
+      "5": -4.705167546093797
+     },
+     "below_change_db": {
+      "0": 0.0,
+      "1": 12.994328514275171,
+      "2": 0.0,
+      "4": 4.291061882938234,
+      "5": 5.052512962155088
+     },
+     "object_residual_coupled_share": {
+      "0": 0.45504449789703205
+     }
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>",
+    "oadec-b0 decode --format wav [--decorrelate] -o <output> <input>"
+   ],
+   "inputs": [
+    "r5.dee572.spx-384.ec3",
+    "r5.dee572.spx-448.ec3",
+    "r5.dee572.spx-576.ec3",
+    "r5.dee572.dither-noise-384.ec3",
+    "r5.dee572.dither-tone-384.ec3"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "H-C1: no input drops R, Ls and Rs by 30 dB in the coupled band (R falls 18.3 / 13.6 dB at 448 / 576, Ls and Rs rise 4-5 dB, below coupling moves); H-C2: share >= 80 % only on spx-384; the candidate (object input from the decorrelated core) does not exist in oadec: unmeasurable. Dolby cores equal the R5 dumps byte for byte. M7.6-r2 (fixed channel map) changes only dither-tone-384, where the core already matches.",
+   "answer": "H-C1 unresolved; H-C2 unresolved; candidate unmeasurable",
+   "differences": 5
+  },
+  {
+   "id": "M7.7",
+   "question": "regression gate (development part)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "median object SNR drop; worst object drop",
+    "comparison": "<=",
+    "value": {
+     "median_db": 0.5,
+     "worst_db": 1.0
+    },
+    "unit": "dB",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M7.7; R6 M1.3 rule",
+    "conditions": {
+     "floor_dbfs": -128.9
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "R6 M1.3 figures of the same gates against 4.3"
+   },
+   "metric": "median object SNR drop; worst object drop",
+   "value": {
+    "gate-1": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 114.234,
+     "b0_median_snr_db": 122.85,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "gate-2": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 10,
+     "b0_worst_snr_db": 101.948,
+     "b0_median_snr_db": 113.0625,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "gate-3": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 14,
+     "b0_worst_snr_db": 98.559,
+     "b0_median_snr_db": 104.847,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "gate-4": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 9,
+     "b0_worst_snr_db": 73.89,
+     "b0_median_snr_db": 77.422,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "gate-5": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 99.368,
+     "b0_median_snr_db": 110.35050000000001,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "gate-6": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 100.654,
+     "b0_median_snr_db": 106.18950000000001,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "gate-7": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 16,
+     "b0_worst_snr_db": 107.078,
+     "b0_median_snr_db": 112.3075,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "gate-8": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 8,
+     "b0_worst_snr_db": 108.339,
+     "b0_median_snr_db": 111.8635,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "fixture-joc-clip-gain": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 16,
+     "b0_worst_snr_db": 109.517,
+     "b0_median_snr_db": 114.5515,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "fixture-joc-onset-steep": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 5,
+     "b0_worst_snr_db": 100.745,
+     "b0_median_snr_db": 108.192,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "fixture-joc-steep": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 10,
+     "b0_worst_snr_db": 92.802,
+     "b0_median_snr_db": 106.149,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    },
+    "fixture-joc-counter-restarts": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 16,
+     "b0_worst_snr_db": 88.527,
+     "b0_median_snr_db": 103.464,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "oadec-b0 / oadec (r7/p4-joc 4998235, sha256 66e8b832d755e36c3286d8bbf937d562b9df5c49b73a810974a1029ee0d38632) decode --format damf --no-bed-conform -o <base> <input>"
+   ],
+   "inputs": [
+    "gate-1.ec3",
+    "gate-2.ec3",
+    "gate-3.ec3",
+    "gate-4.ec3",
+    "gate-5.ec3",
+    "gate-6.ec3",
+    "gate-7.ec3",
+    "gate-8.ec3",
+    "fixture-joc-clip-gain.ec3",
+    "fixture-joc-onset-steep.ec3",
+    "fixture-joc-steep.ec3",
+    "fixture-joc-counter-restarts.ec3"
+   ],
+   "verdict": "reproduced",
+   "verdict_reason": "12 of 12 streams: the DAMF audio of the branch tip and of B0 are byte-identical, so no drop",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decodes against the R6 M1.3 gate figures, which were DRP 4.3 decodes"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decodes against the R6 M1.3 gate figures, which were DRP 4.3 decodes"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M7.7-holdout",
+   "question": "regression gate (frozen holdout, one look per cut)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "median object SNR drop; worst object drop",
+    "comparison": "<=",
+    "value": {
+     "median_db": 0.5,
+     "worst_db": 1.0
+    },
+    "unit": "dB",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M7.7; R6 M1.3 rule",
+    "conditions": {
+     "floor_dbfs": -128.9
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "first Dolby look at these holdout cuts"
+   },
+   "metric": "median object SNR drop; worst object drop",
+   "value": {
+    "1d26d8ffaddb698e-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 98.311,
+     "b0_median_snr_db": 113.8655,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "334d5e420e567a56-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 80.669,
+     "b0_median_snr_db": 96.7505,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "3d7a4a927d245e4b-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 108.876,
+     "b0_median_snr_db": 112.894,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 14
+    },
+    "4a8f7d5df07883c3-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 10,
+     "b0_worst_snr_db": 79.435,
+     "b0_median_snr_db": 81.3615,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "54c875599bf4a83e-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 10,
+     "b0_worst_snr_db": 98.137,
+     "b0_median_snr_db": 102.11500000000001,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "54c875599bf4a83e-1": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 16,
+     "b0_worst_snr_db": 89.069,
+     "b0_median_snr_db": 110.2175,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "55cdf8c7cc57ddc2-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 16,
+     "b0_worst_snr_db": 75.775,
+     "b0_median_snr_db": 109.1455,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 1
+    },
+    "5da74a91e1991343-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 8,
+     "b0_worst_snr_db": 84.434,
+     "b0_median_snr_db": 86.56450000000001,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "a1f195619b15f66a-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 81.15,
+     "b0_median_snr_db": 98.023,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "c614d77897cc1b04-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 7,
+     "b0_worst_snr_db": 82.793,
+     "b0_median_snr_db": 88.969,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "c614d77897cc1b04-1": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 11,
+     "b0_worst_snr_db": 107.893,
+     "b0_median_snr_db": 112.099,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 2
+    },
+    "c90dd6e277d70933-0": {
+     "damf_audio_identical_tip_b0": true,
+     "verdict": "unmeasurable",
+     "reason": "Reference Player 4.3 refused the stream: EVO substream decode error (DDPI_UDC_EVO_STATUS_ERROR) before the first sample; the look is spent. The cut is an unmodified library slice (a byte-identical run of 1875 groups of the stream-copied track, starting on a group boundary); its first EMDF container has the structure of the accepted cuts (version 0, key_id 0, payloads 11, 14, 2, 1) and oadec reads all 1875 containers with 0 errors. No second Dolby look; no protection word computed."
+    },
+    "dc2474758d8c189e-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 7,
+     "b0_worst_snr_db": 63.547,
+     "b0_median_snr_db": 73.725,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    },
+    "eee54d20c53be960-0": {
+     "damf_audio_identical_tip_b0": true,
+     "elements": 12,
+     "b0_worst_snr_db": 49.387,
+     "b0_median_snr_db": 96.64,
+     "median_drop_db": 0.0,
+     "worst_drop_db": 0.0,
+     "dolby_abs_ge_1_samples": 0
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "oadec-b0 / oadec (r7/p4-joc 4998235, sha256 66e8b832d755e36c3286d8bbf937d562b9df5c49b73a810974a1029ee0d38632) decode --format damf --no-bed-conform -o <base> <input>"
+   ],
+   "inputs": [
+    "m7.holdout.1d26d8ffaddb698e-0.ec3",
+    "m7.holdout.334d5e420e567a56-0.ec3",
+    "m7.holdout.3d7a4a927d245e4b-0.ec3",
+    "m7.holdout.4a8f7d5df07883c3-0.ec3",
+    "m7.holdout.54c875599bf4a83e-0.ec3",
+    "m7.holdout.54c875599bf4a83e-1.ec3",
+    "m7.holdout.55cdf8c7cc57ddc2-0.ec3",
+    "m7.holdout.5da74a91e1991343-0.ec3",
+    "m7.holdout.a1f195619b15f66a-0.ec3",
+    "m7.holdout.c614d77897cc1b04-0.ec3",
+    "m7.holdout.c614d77897cc1b04-1.ec3",
+    "m7.holdout.c90dd6e277d70933-0.ec3",
+    "m7.holdout.dc2474758d8c189e-0.ec3",
+    "m7.holdout.eee54d20c53be960-0.ec3",
+    "m7.holdout.holdout-freeze.json",
+    "m7.holdout.looks.md"
+   ],
+   "verdict": "reproduced",
+   "verdict_reason": "13 of 14 cuts measured: the DAMF audio of the branch tip and of B0 are byte-identical on all 14, so no drop on any measured cut; 1 cut unmeasurable (the Dolby decoder refused it). The analysis script's overall flag reads 'changed' only because it counts an unmeasurable input as failing; no cut exceeds the threshold. Dolby object samples with |x| >= 1.0 are counted and reported, not corrected (lead rule): 14, 1 and 2 in three cuts, 0 elsewhere. M7.1/M7.2 options were not run on the holdout (lead).",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decodes of the frozen holdout; first look, no older family"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decodes of the frozen holdout; first look, no older family"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M7.8",
+   "question": "rate / AHT / coupling / object count",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decomposition rules",
+    "comparison": "in",
+    "value": [
+     "object_count",
+     "aht",
+     "coupling",
+     "unresolved"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "c-joc M-C8: 11-object 384->448 step <= 3 dB -> object count; coupled/uncoupled pair >= 3 dB and >= 80 % in the coupled band -> coupling; none -> unresolved"
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "new encodes"
+   },
+   "metric": "decomposition rules",
+   "value": {
+    "encodes": {
+     "m78-11obj-384": {
+      "payload_objects": 11,
+      "active": 11,
+      "median_db": 58.6218215632111,
+      "worst_db": 57.616505634811936,
+      "coupled_share_median": 0.9900676558294492
+     },
+     "m78-11obj-448": {
+      "payload_objects": 15,
+      "active": 11,
+      "median_db": 92.35663560545763,
+      "worst_db": 90.66534693267586,
+      "coupled_share_median": 0.48506691846338
+     },
+     "m78-11obj-576": {
+      "payload_objects": 15,
+      "active": 11,
+      "median_db": 93.07486095453771,
+      "worst_db": 91.50114685761923,
+      "coupled_share_median": 0.34989136252506653
+     },
+     "m78-11obj-640": {
+      "payload_objects": 15,
+      "active": 11,
+      "median_db": 94.19094123712681,
+      "worst_db": 92.19743036575004,
+      "coupled_share_median": null
+     },
+     "m78-11obj-768": {
+      "payload_objects": 15,
+      "active": 11,
+      "median_db": 95.70293807353983,
+      "worst_db": 94.8359692197311,
+      "coupled_share_median": null
+     },
+     "m78-11obj-1024": {
+      "payload_objects": 15,
+      "active": 11,
+      "median_db": 103.96311954031162,
+      "worst_db": 102.8886282792218,
+      "coupled_share_median": null
+     },
+     "m78-15obj-384": {
+      "payload_objects": 11,
+      "active": 11,
+      "median_db": 64.52130571953039,
+      "worst_db": 63.10306452956531,
+      "coupled_share_median": 0.9718729661189824
+     },
+     "m78-15obj-448": {
+      "payload_objects": 15,
+      "active": 15,
+      "median_db": 91.9266029577196,
+      "worst_db": 90.25091711960114,
+      "coupled_share_median": 0.5588632245166942
+     },
+     "m78-15obj-576": {
+      "payload_objects": 15,
+      "active": 15,
+      "median_db": 92.84829773088526,
+      "worst_db": 91.5236826705359,
+      "coupled_share_median": 0.38326478104846073
+     },
+     "m78-15obj-640": {
+      "payload_objects": 15,
+      "active": 15,
+      "median_db": 94.17920818178418,
+      "worst_db": 92.54764680254218,
+      "coupled_share_median": null
+     },
+     "m78-15obj-768": {
+      "payload_objects": 15,
+      "active": 15,
+      "median_db": 95.3198061304095,
+      "worst_db": 94.40770806405959,
+      "coupled_share_median": null
+     },
+     "m78-15obj-1024": {
+      "payload_objects": 15,
+      "active": 15,
+      "median_db": 104.25913045741012,
+      "worst_db": 103.80488142011936,
+      "coupled_share_median": null
+     }
+    },
+    "rules": {
+     "object_count": {
+      "step_11obj_db": 33.734814042246526,
+      "step_15obj_db": 27.405297238189206,
+      "holds": false
+     },
+     "coupling": {
+      "pair": [
+       "m78-11obj-576",
+       "m78-11obj-640"
+      ],
+      "diff_db": 1.1160802825890954,
+      "coupled_share_at_hc": 0.34989136252506653,
+      "holds": false
+     },
+     "aht": {
+      "note": "no pair differs in AHT alone: AHT only at 384, where the object count (11) and the coupling band also differ from 448; described, not judged"
+     }
+    }
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "examples/joc_tap (r7/p4-joc 4998235, sha256 e49a809dfa5260f6a34c2b68ba76d96426f53e16cad4eb13e115510d822e2694) <input> <dir> [<switch>]"
+   ],
+   "inputs": [
+    "m7.m78-11obj-384.ec3",
+    "m7.m78-11obj-448.ec3",
+    "m7.m78-11obj-576.ec3",
+    "m7.m78-11obj-640.ec3",
+    "m7.m78-11obj-768.ec3",
+    "m7.m78-11obj-1024.ec3",
+    "m7.m78-15obj-384.ec3",
+    "m7.m78-15obj-448.ec3",
+    "m7.m78-15obj-576.ec3",
+    "m7.m78-15obj-640.ec3",
+    "m7.m78-15obj-768.ec3",
+    "m7.m78-15obj-1024.ec3"
+   ],
+   "verdict": "unmeasurable",
+   "verdict_reason": "no prediction: the threshold written before the run takes every outcome of its decomposition rules (object_count, aht, coupling, and unresolved when none holds), so it cannot fail; the outcome is recorded in value: unresolved (object-count rule: the 384 -> 448 step is 33.7 dB on the 11-object master; coupling rule: 576 -> 640 is 1.1 dB with 35 % of the residual in the coupled band; AHT only at 384, described, not judged)",
+   "answer": "class unresolved (neither object_count nor coupling holds)",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "verdict",
+     "old": "changed",
+     "new": "unmeasurable",
+     "reason": "round 7 fix 1 rule, applied by the lead's decision: the threshold's classes object_count, aht, coupling and unresolved ('none -> unresolved') cover every outcome its rules can give, so it cannot fail; the measurement made no prediction and gives no changed. The threshold text is unchanged."
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "verdict_reason",
+     "old": "the 384 -> 448 step is 33.7 dB on the 11-object master too (not object count); 576 -> 640 is 1.1 dB with 35 % of the residual in the coupled band (not coupling); AHT occurs only at 384 together with the other two. DEE 6.5.4 writes 15 objects per payload from 448 up even for the 11-object master.",
+     "new": "no prediction: the threshold written before the run takes every outcome of its decomposition rules (object_count, aht, coupling, and unresolved when none holds), so it cannot fail; the outcome is recorded in value: unresolved (object-count rule: the 384 -> 448 step is 33.7 dB on the 11-object master; coupling rule: 576 -> 640 is 1.1 dB with 35 % of the residual in the coupled band; AHT only at 384, described, not judged)",
+     "reason": "round 7 fix 1 rule, applied by the lead's decision: the threshold's classes object_count, aht, coupling and unresolved ('none -> unresolved') cover every outcome its rules can give, so it cannot fail; the measurement made no prediction and gives no changed. The threshold text is unchanged."
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "differences",
+     "old": 2,
+     "new": null,
+     "reason": "round 7 fix 1 rule, applied by the lead's decision: the threshold's classes object_count, aht, coupling and unresolved ('none -> unresolved') cover every outcome its rules can give, so it cannot fail; the measurement made no prediction and gives no changed. The threshold text is unchanged."
+    }
+   ]
+  },
+  {
+   "id": "M7.9",
+   "question": "three encoders, one decoder",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "oadec vs DRP 4.3 object SNR per encoder version, below the development level of the same rate/objects",
+    "comparison": "<=",
+    "value": 3,
+    "unit": "dB",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "c-joc M-C9"
+   },
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "DEE 5.7.2 encodes of round 5 and DEE 6.5.4 encodes of round 6 M1.6"
+   },
+   "metric": "oadec vs DRP 4.3 object SNR per encoder version, below the development level of the same rate/objects",
+   "value": {
+    "aht-stationary": {
+     "dee572_median_db": 137.37835877108867,
+     "dee654_median_db": 137.22868879724714,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": 0.14966997384152592,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "aht-transient": {
+     "dee572_median_db": 135.3759734036317,
+     "dee654_median_db": 137.50940696276263,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": -2.1334335591309355,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "band-12k": {
+     "dee572_median_db": 135.63461071406235,
+     "dee654_median_db": 135.62566229448328,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": 0.008948419579070332,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "band-18k": {
+     "dee572_median_db": 135.9603762454721,
+     "dee654_median_db": 135.9337619340328,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": 0.026614311439317362,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "band-21k": {
+     "dee572_median_db": 136.06890735497197,
+     "dee654_median_db": 136.06119348094543,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": 0.00771387402653545,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "band-6k": {
+     "dee572_median_db": 137.4008052441415,
+     "dee654_median_db": 137.26512339911633,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": 0.1356818450251751,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "dither-noise-384": {
+     "dee572_median_db": 86.22188077156471,
+     "dee654_median_db": 86.21219098395636,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      11,
+      11
+     ],
+     "drop_db": 0.009689787608351708,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "dither-noise-768": {
+     "dee572_median_db": 100.71432538389944,
+     "dee654_median_db": 100.81816060839905,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": -0.10383522449961902,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "dither-tone-384": {
+     "dee572_median_db": 89.33686548455469,
+     "dee654_median_db": 90.3286076597399,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      11,
+      11
+     ],
+     "drop_db": -0.9917421751852089,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "dither-tone-768": {
+     "dee572_median_db": 137.044484992069,
+     "dee654_median_db": 136.87852647738592,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": 0.16595851468306932,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "spx-1024": {
+     "dee572_median_db": 108.26218704569378,
+     "dee654_median_db": 108.40043834753419,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": -0.13825130184041257,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "spx-384": {
+     "dee572_median_db": 62.813080646283424,
+     "dee654_median_db": 61.772147181439045,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      11,
+      11
+     ],
+     "drop_db": 1.0409334648443789,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "spx-448": {
+     "dee572_median_db": 91.86034881825483,
+     "dee654_median_db": 91.85827908208923,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": 0.002069736165609015,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "spx-576": {
+     "dee572_median_db": 93.10727918569265,
+     "dee654_median_db": 93.11066534179398,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": -0.003386156101328197,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "spx-640": {
+     "dee572_median_db": 94.69591346743303,
+     "dee654_median_db": 94.6987501619172,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": -0.002836694484173563,
+     "encodes_identical_bytes": false,
+     "holds": true
+    },
+    "spx-768": {
+     "dee572_median_db": 96.62625999422633,
+     "dee654_median_db": 96.64942612595823,
+     "active": [
+      1,
+      1
+     ],
+     "objects": [
+      15,
+      15
+     ],
+     "drop_db": -0.023166131731898076,
+     "encodes_identical_bytes": false,
+     "holds": true
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "examples/joc_tap (r7/p4-joc 4998235, sha256 e49a809dfa5260f6a34c2b68ba76d96426f53e16cad4eb13e115510d822e2694) <input> <dir> [<switch>]"
+   ],
+   "inputs": [
+    "r5.dee572.aht-stationary.ec3",
+    "r5.dee572.aht-transient.ec3",
+    "r5.dee572.band-12k.ec3",
+    "r5.dee572.band-18k.ec3",
+    "r5.dee572.band-21k.ec3",
+    "r5.dee572.band-6k.ec3",
+    "r5.dee572.dither-noise-384.ec3",
+    "r5.dee572.dither-noise-768.ec3",
+    "r5.dee572.dither-tone-384.ec3",
+    "r5.dee572.dither-tone-768.ec3",
+    "r5.dee572.spx-1024.ec3",
+    "r5.dee572.spx-384.ec3",
+    "r5.dee572.spx-448.ec3",
+    "r5.dee572.spx-576.ec3",
+    "r5.dee572.spx-640.ec3",
+    "r5.dee572.spx-768.ec3",
+    "r6.dee654.aht-stationary.ec3",
+    "r6.dee654.aht-transient.ec3",
+    "r6.dee654.band-12k.ec3",
+    "r6.dee654.band-18k.ec3",
+    "r6.dee654.band-21k.ec3",
+    "r6.dee654.band-6k.ec3",
+    "r6.dee654.dither-noise-384.ec3",
+    "r6.dee654.dither-noise-768.ec3",
+    "r6.dee654.dither-tone-384.ec3",
+    "r6.dee654.dither-tone-768.ec3",
+    "r6.dee654.spx-1024.ec3",
+    "r6.dee654.spx-384.ec3",
+    "r6.dee654.spx-448.ec3",
+    "r6.dee654.spx-576.ec3",
+    "r6.dee654.spx-640.ec3",
+    "r6.dee654.spx-768.ec3"
+   ],
+   "verdict": "reproduced",
+   "verdict_reason": "16 of 16 pairs within 3 dB (largest drop 1.04 dB, spx-384)",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): the decoder that answered is DRP 4.3 on both sides (both encodes decoded in this run); the encoder families DEE 5.7.2 (round 5 encodes) and DEE 6.5.4 (round 6 M1.6 encodes) are the variable the threshold was written for (per encoder version), not the oracle"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): the decoder that answered is DRP 4.3 on both sides (both encodes decoded in this run); the encoder families DEE 5.7.2 (round 5 encodes) and DEE 6.5.4 (round 6 M1.6 encodes) are the variable the threshold was written for (per encoder version), not the oracle"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M7.10",
+   "question": "flagged paths against 4.3",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "difference from default: same sign, magnitude within the recorded value",
+    "comparison": "<=",
+    "value": 1,
+    "unit": "dB",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "c-joc M-C10"
+   },
+   "comparable_to_legacy": {
+    "value": "yes",
+    "reason": "round 5 values of the same streams against Reference Player 4.3"
+   },
+   "metric": "difference from default: same sign, magnitude within the recorded value",
+   "value": {
+    "thresholded": {
+     "no-dither dither-noise-384": {
+      "recorded": [
+       86.22,
+       40.2,
+       -46.02
+      ],
+      "measured": [
+       86.22,
+       40.18,
+       -46.04
+      ],
+      "same_sign": true,
+      "within_1db": true
+     },
+     "no-dither dither-tone-384": {
+      "recorded": [
+       89.34,
+       84.3,
+       -5.04
+      ],
+      "measured": [
+       89.34,
+       84.26,
+       -5.08
+      ],
+      "same_sign": true,
+      "within_1db": true
+     },
+     "reset_banks spx768x2": {
+      "recorded": [
+       14.21,
+       16.47,
+       2.26
+      ],
+      "measured": [
+       29.87,
+       29.87,
+       0.0
+      ],
+      "same_sign": true,
+      "within_1db": false
+     }
+    },
+    "r2_r5_alignment_descriptive": {
+     "default": {
+      "ek karesi": -4.7,
+      "sonraki": 16.24,
+      "20 kare": 14.21,
+      "oncesi kararli": 96.63,
+      "geri kalan": 96.63
+     },
+     "reset_banks": {
+      "ek karesi": -2.36,
+      "sonraki": 16.24,
+      "20 kare": 16.47,
+      "oncesi kararli": 96.63,
+      "geri kalan": 96.63
+     },
+     "note": "M7.10-r2, descriptive: windows one frame earlier, (k-1)*1536, as R5 ab.txt shows its frame k to be; not the pre-registered window"
+    },
+    "descriptive": {
+     "gate-1": {
+      "default": {
+       "median": 122.85,
+       "worst": 114.23
+      },
+      "flat-quadrature": {
+       "median": 15.47,
+       "worst": 7.26
+      },
+      "steep-as-printed": {
+       "median": 122.85,
+       "worst": 114.23
+      }
+     },
+     "gate-2": {
+      "default": {
+       "median": 113.06,
+       "worst": 101.95
+      },
+      "flat-quadrature": {
+       "median": 21.36,
+       "worst": 7.14
+      },
+      "steep-as-printed": {
+       "median": 113.06,
+       "worst": 101.95
+      }
+     },
+     "gate-3": {
+      "default": {
+       "median": 104.85,
+       "worst": 98.56
+      },
+      "flat-quadrature": {
+       "median": 20.3,
+       "worst": 18.73
+      },
+      "steep-as-printed": {
+       "median": 104.85,
+       "worst": 98.56
+      }
+     },
+     "gate-4": {
+      "default": {
+       "median": 77.42,
+       "worst": 73.89
+      },
+      "flat-quadrature": {
+       "median": 4.39,
+       "worst": 3.44
+      },
+      "steep-as-printed": {
+       "median": 77.42,
+       "worst": 73.89
+      }
+     },
+     "gate-5": {
+      "default": {
+       "median": 110.35,
+       "worst": 99.37
+      },
+      "flat-quadrature": {
+       "median": 9.06,
+       "worst": 3.27
+      },
+      "steep-as-printed": {
+       "median": 110.35,
+       "worst": 99.37
+      }
+     },
+     "gate-6": {
+      "default": {
+       "median": 106.19,
+       "worst": 100.65
+      },
+      "flat-quadrature": {
+       "median": 28.02,
+       "worst": 13.41
+      },
+      "steep-as-printed": {
+       "median": 50.4,
+       "worst": 43.85
+      }
+     },
+     "gate-7": {
+      "default": {
+       "median": 112.31,
+       "worst": 107.08
+      },
+      "flat-quadrature": {
+       "median": 10.08,
+       "worst": 3.66
+      },
+      "steep-as-printed": {
+       "median": 112.31,
+       "worst": 107.08
+      }
+     },
+     "gate-8": {
+      "default": {
+       "median": 111.86,
+       "worst": 108.34
+      },
+      "flat-quadrature": {
+       "median": 26.22,
+       "worst": 17.33
+      },
+      "steep-as-printed": {
+       "median": 109.55,
+       "worst": 83.42
+      }
+     },
+     "fixture-joc-clip-gain": {
+      "default": {
+       "median": 114.55,
+       "worst": 109.52
+      },
+      "flat-quadrature": {
+       "median": 21.22,
+       "worst": 18.8
+      },
+      "steep-as-printed": {
+       "median": 42.57,
+       "worst": 25.14
+      }
+     },
+     "fixture-joc-onset-steep": {
+      "default": {
+       "median": 108.19,
+       "worst": 100.75
+      },
+      "flat-quadrature": {
+       "median": 30.2,
+       "worst": 28.19
+      },
+      "steep-as-printed": {
+       "median": 45.39,
+       "worst": 37.63
+      }
+     },
+     "fixture-joc-steep": {
+      "default": {
+       "median": 106.15,
+       "worst": 92.8
+      },
+      "flat-quadrature": {
+       "median": 17.26,
+       "worst": 14.88
+      },
+      "steep-as-printed": {
+       "median": 42.36,
+       "worst": 26.59
+      }
+     },
+     "fixture-joc-counter-restarts": {
+      "default": {
+       "median": 103.46,
+       "worst": 88.53
+      },
+      "flat-quadrature": {
+       "median": 103.46,
+       "worst": 88.53
+      },
+      "steep-as-printed": {
+       "median": 103.46,
+       "worst": 88.53
+      }
+     }
+    },
+    "unmeasurable": [
+     "steep-as-printed",
+     "sparse-as-printed",
+     "no-clip-gain",
+     "joc-lag",
+     "decorrelate"
+    ]
+   },
+   "commands": [
+    "examples/joc_tap (r7/p4-joc 4998235, sha256 e49a809dfa5260f6a34c2b68ba76d96426f53e16cad4eb13e115510d822e2694) <input> <dir> [<switch>] ; --no-dither | --reset-banks",
+    "oadec-b0 decode --format damf --no-bed-conform [--flat-quadrature|--steep-as-printed]"
+   ],
+   "inputs": [
+    "r5.dee572.dither-noise-384.ec3",
+    "r5.dee572.dither-tone-384.ec3",
+    "r5.splice-spx768x2.ec3",
+    "gate-1.ec3",
+    "gate-2.ec3",
+    "gate-3.ec3",
+    "gate-4.ec3",
+    "gate-5.ec3",
+    "gate-6.ec3",
+    "gate-7.ec3",
+    "gate-8.ec3",
+    "fixture-joc-clip-gain.ec3",
+    "fixture-joc-onset-steep.ec3",
+    "fixture-joc-steep.ec3",
+    "fixture-joc-counter-restarts.ec3"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "--no-dither reproduces both round 5 values within 0.1 dB; reset_banks with the pre-registered window (from k*1536) gives 29.87 -> 29.87, not 14.21 -> 16.47. Descriptive r2: round 5's frame k starts at (k-1)*1536 in this timeline, and with that window the values are 14.21 -> 16.47 exactly. The pre-registered verdict stands.",
+   "answer": "reset_banks outside the recorded value with the pre-registered window",
+   "differences": 1
+  },
+  {
+   "id": "M7.3",
+   "question": "is there JOC with SPX to measure",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "streams with spectral extension in JOC",
+    "comparison": ">=",
+    "value": 1,
+    "unit": "streams; 0 -> unmeasurable (no material)",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "c-joc M-C3",
+    "conditions": {
+     "if_material": {
+      "object_snr_below_spx_band_db_max_below_equivalent": 1
+     }
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "material probe"
+   },
+   "metric": "streams with spectral extension in JOC",
+   "value": {
+    "found": 0
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "oadec-b0 info <input>"
+   ],
+   "inputs": [
+    "m7.m73-wide-noise-384.ec3"
+   ],
+   "verdict": "unmeasurable",
+   "verdict_reason": "no material: 0 of 100 JOC tracks of the library's first-minute sweep carry SPX; DEE 6.5.4 at 384 kbit/s wrote none (coupling and AHT instead)"
+  },
+  {
+   "id": "M7.4",
+   "question": "is there downmix configuration 1/2 to measure",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "dmx config in {1, 2} seen",
+    "comparison": "==",
+    "value": true,
+    "unit": "flag; not seen -> unmeasurable, SPEC-REF stays",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "c-joc M-C4",
+    "conditions": {
+     "if_material": {
+      "worst_object_db_min": 35,
+      "median_db_min": 45,
+      "height_pair_swap_worsens_db_min": 20
+     }
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "material probe"
+   },
+   "metric": "dmx config in {1, 2} seen",
+   "value": {
+    "found": 0
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "oadec-b0 info <input>"
+   ],
+   "inputs": [],
+   "verdict": "unmeasurable",
+   "verdict_reason": "no material: DEE 6.5.4 offers no core or configuration choice; the library has configurations 3, 4 and 0 only"
+  },
+  {
+   "id": "M7.5",
+   "question": "are there two-data-point frames to measure",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "frames 'with two data points' (oadec info)",
+    "comparison": ">=",
+    "value": 1,
+    "unit": "frames; 0 -> unmeasurable",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "c-joc M-C5",
+    "conditions": {
+     "if_material": {
+      "default_vs_printed_db_min": 3,
+      "single_sharp_optimum_within_slots": 3
+     }
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "material probe"
+   },
+   "metric": "frames 'with two data points' (oadec info)",
+   "value": {
+    "found": 0
+   },
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "oadec-b0 info <input>"
+   ],
+   "inputs": [
+    "m7.m75-two-jumps-768.ec3",
+    "m7.m75-two-jumps-384.ec3"
+   ],
+   "verdict": "unmeasurable",
+   "verdict_reason": "no material: DEE 6.5.4 wrote 0 updates with two data points and 0 steep ones for a master jumping twice a frame, at 768 and 384"
+  },
+  {
+   "id": "M7.1b",
+   "question": "the first frame on fresh masters whose slot 0 carries signal: does Dolby follow the OwnMatrix candidate (H-A1b)?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per master, Q = Z_dolby / Z_candidate over frame 0 (tools/joc_start_ratio.py, unchanged: the Dolby decode, oadec's default and the OwnMatrix candidate through the same QMF analysis, floor 60 dB, lag 0, object o to Dolby channel o+1)",
+    "comparison": "<=",
+    "value": {
+     "imag_over_abs": 0.001,
+     "spread_bands_objects": 0.005,
+     "per_slot_median_q_minus_1": 0.01
+    },
+    "unit": "ratio (tools/joc_start_ratio.py limits as they stand)",
+    "written_utc": "2026-11-30T18:41:44Z",
+    "rationale": "M7.1 measured frame 0 only from slot 2 on: its inputs put nothing above the floor in slots 0-1. Development measurements made outside the gate (results seen; not evidence; their masters are not used here) showed that an onset pulse of 8-32 samples followed by silence to sample 2400 lifts slot 0 above the -60 dB floor when the objects are active from the start. M7.1b repeats the test on six new masters made to that recipe with new values, so that slot 0 is judged. This is a new pre-registration; M7.1's is not changed.",
+    "conditions": {
+     "materials": "6 new DAMF masters from m71b make_masters.py: 48 kHz, 24 bit, 10 silent bed channels and 5 objects active from sample 0, each a tone plus uniform noise (frequencies 457, 1129, 2311, 3967, 7013 Hz; numpy seeds 7101-7105; fixed positions; none of them the development values); object k's sample 0 is +0.23, -0.27, +0.21, -0.29, +0.26 of full scale, samples 1..w-1 its tone plus noise, samples w..2399 zero, then tone plus noise again; w = 8, 12, 16, 20, 24, 32 samples; 48000 samples each",
+     "encode": "DME 4.0's dee_ddpjoc_encoder (DEE 6.5.4) through measure.py run, scenario M7.1b, the dolby queue: w 8, 12, 16 at 768 kbit/s and w 20, 24, 32 at 1024 kbit/s",
+     "decode": "Reference Player 4.3, M7.1's pipeline (as M1.1); oadec joc_tap default and --first-frame-own",
+     "active_object": "mean Dolby power over the first 10 frames above -100 dB (M7.1's rule)",
+     "H-A1b": {
+      "per_master": "within the limits: joc_start_ratio's H-A1 is supported; a master with a measured cell and H-A1 not supported exceeds them",
+      "coverage": "at least 4 of the 6 masters have >= 8 measured cells in slot 0 and a measured cell in every one of the 24 slots of frame 0 (cells counted with joc_start_ratio's own floor rule)",
+      "supported": "the coverage condition holds and every master (all 6, each with measured cells) is within the limits",
+      "rejected": "any master with a measured cell exceeds the limits",
+      "unresolved": "anything else"
+     },
+     "candidate": {
+      "frame0_snr_db_min": 90,
+      "window_object_samples": [
+       0,
+       1536
+      ],
+      "per": "every active object of every master, SNR of Dolby against OwnMatrix over the first 1536 output samples",
+      "identical_bytes_from_object_sample": 639,
+      "identical_between": "oadec default and OwnMatrix outputs",
+      "supported": "6/6 masters",
+      "rejected": "any master fails",
+      "unresolved": "a master could not be measured; never counted as a success",
+      "no_relative_condition": "there is no condition relative to the next frame: M7.1's 'within 3 dB of the next window' compared with a quantity that does not bear on the hypothesis. This is a new pre-registration; M7.1's condition stays as written there"
+     },
+     "rules": "every Dolby call through measure.py run after the lock is verified, under r7-heavy.sh dolby, without --gst-debug; the decoder's default path does not change and no TapOptions field or CLI flag is added; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the masters are new, no older Dolby result of them exists"
+   },
+   "metric": "as the pre-registration",
+   "value": {
+    "m71b-w08": {
+     "slot0_cells": 35,
+     "slots_with_cells": 24,
+     "within_limits": true,
+     "slot_error": 7.840302267414501e-07,
+     "imag_over_abs_max": 6.706463722041053e-05,
+     "band_spread": 2.1846607679391243e-05,
+     "object_spread": 3.1750309518958642e-06,
+     "candidate_min_snr_first_frame_db": 115.46541048836517,
+     "identical_from_639": true
+    },
+    "m71b-w12": {
+     "slot0_cells": 54,
+     "slots_with_cells": 24,
+     "within_limits": true,
+     "slot_error": 3.270008376299316e-07,
+     "imag_over_abs_max": 4.4876965873462146e-05,
+     "band_spread": 2.8633725454194142e-05,
+     "object_spread": 6.229932645241518e-06,
+     "candidate_min_snr_first_frame_db": 124.49949487999334,
+     "identical_from_639": true
+    },
+    "m71b-w16": {
+     "slot0_cells": 43,
+     "slots_with_cells": 24,
+     "within_limits": true,
+     "slot_error": 1.0535110085418964e-06,
+     "imag_over_abs_max": 6.439687731404462e-05,
+     "band_spread": 3.09417532449334e-05,
+     "object_spread": 5.948578707888416e-06,
+     "candidate_min_snr_first_frame_db": 112.51446546668653,
+     "identical_from_639": true
+    },
+    "m71b-w20": {
+     "slot0_cells": 71,
+     "slots_with_cells": 24,
+     "within_limits": true,
+     "slot_error": 5.947842173226192e-07,
+     "imag_over_abs_max": 0.0007745253660216523,
+     "band_spread": 0.0005969622540392404,
+     "object_spread": 1.7178817462189548e-06,
+     "candidate_min_snr_first_frame_db": 110.23913416382827,
+     "identical_from_639": true
+    },
+    "m71b-w24": {
+     "slot0_cells": 50,
+     "slots_with_cells": 24,
+     "within_limits": true,
+     "slot_error": 6.126008568196895e-07,
+     "imag_over_abs_max": 0.00021318327249733712,
+     "band_spread": 0.0004056675296809436,
+     "object_spread": 1.2534962441928938e-05,
+     "candidate_min_snr_first_frame_db": 110.34665320464404,
+     "identical_from_639": true
+    },
+    "m71b-w32": {
+     "slot0_cells": 49,
+     "slots_with_cells": 24,
+     "within_limits": true,
+     "slot_error": 1.1534786408251563e-06,
+     "imag_over_abs_max": 0.00041696936550676597,
+     "band_spread": 5.8278593463732584e-05,
+     "object_spread": 7.104170696406368e-06,
+     "candidate_min_snr_first_frame_db": 107.49234741412052,
+     "identical_from_639": true
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "examples/joc_tap (r7/p4-joc, sources equal to ca8ddca, sha256 af422bb6be1ba0b4618ba6361063628e20a84657a10533426268ddcd22d2d277) <input> <dir> [--first-frame-own]"
+   ],
+   "inputs": [
+    "m7.m71b.m71b-w08.ec3",
+    "m7.m71b.m71b-w12.ec3",
+    "m7.m71b.m71b-w16.ec3",
+    "m7.m71b.m71b-w20.ec3",
+    "m7.m71b.m71b-w24.ec3",
+    "m7.m71b.m71b-w32.ec3"
+   ],
+   "verdict": "reproduced",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "verdict_reason": "all 6 masters measured and within joc_start_ratio's limits; slot 0 has 35-71 measured cells and every one of the 24 slots has cells on all 6 (coverage 6/6, 4 needed); candidate: SNR of Dolby against OwnMatrix over the first 1536 samples >= 107.5 dB on every active object, default and OwnMatrix identical from sample 639 on all 6",
+   "answer": "H-A1b supported; candidate supported (by the pre-registered rule)"
+  },
+  {
+   "id": "M7.2d",
+   "question": "a join of a stream to itself: does Dolby's object output follow a restart of the decoder (H-B3, the join as a restart)?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "start and length of the zero run at the join J in Dolby's decode of S+S, per object",
+    "comparison": "in",
+    "value": {
+     "start_rel_J": [
+      -961,
+      -833
+     ],
+     "length": [
+      897,
+      1025
+     ]
+    },
+    "unit": "samples: start J-897 +- 64, length 961 +- 64",
+    "written_utc": "2026-11-30T18:44:14Z",
+    "rationale": "Development measurements made outside the gate (results seen; not evidence; their streams are not used here) put the Dolby output of two copies of one stream at exact zero over [J-897, J+64) and back to the stand-alone decode from about J+1028 on (J+1107 for one length). The model below is that of a restart, from the frame AFTER the restarting frame (amended before any run, 2026-11-30T18:44:14Z); it is built in the analysis script from oadec's own decode, with no new decoder code. New masters and encodes; M7.2, M7.2b and M7.2c are not changed.",
+    "conditions": {
+     "materials": "4 new DAMF masters from m71b make_masters.py, continuous (no pulse), 5 objects active from sample 0, tone plus uniform noise (frequencies 389, 863, 1747, 3301, 6151 Hz; numpy seeds 7201-7205; fixed positions; none of them the development values nor M7.1b's), 46592, 47250, 47750 and 48000 samples, 48 kHz, 24 bit, 10 silent bed channels",
+     "encode": "DME 4.0's dee_ddpjoc_encoder (DEE 6.5.4) at 768 kbit/s through measure.py run, scenario M7.2d, the dolby queue",
+     "join": "S+S is two copies of S byte for byte; J = 1536 x (frames of S); oadec verify --json must show 0 counter restarts on S and exactly 1 restart and 0 gaps on S+S, else the master is dropped and said so",
+     "decode": "Reference Player 4.3, M7.1's pipeline (as M1.1), of S and of S+S; oadec joc_tap --first-frame-own on S gives A",
+     "model": {
+      "n < J-897": "A[n]",
+      "J-897 <= n < J+64": "0",
+      "J+64 <= n < J+1536": "no prediction",
+      "n >= J+1536": "A[n-J]"
+     },
+     "per_object": "every one of the 5 objects of every master (Dolby channels 1-5): the longest run of exact zeros within [J-3*1536, J+3*1536) starts at J-897 +- 64 and is 961 +- 64 samples long; every sample of [J-897+64, J+64-64) is exactly 0; SNR(Dolby, model) >= 90 dB over n < J-897 and >= 90 dB over n >= J+1536 (to the end of the shorter of Dolby's joined output and J + len(A))",
+     "supported": "4/4 masters, every object, every condition",
+     "rejected": "any condition fails",
+     "unresolved": "a master could not be measured; never counted as a success",
+     "described_not_judged": "over [J+64, J+1536): per-object SNR of Dolby against A[n-J] and the count of samples where Dolby's joined output differs from Dolby's stand-alone decode of S; whether Dolby's joined output equals its stand-alone decode bit for bit for n >= J+1536; per master, the last sample (relative to J) where Dolby's joined output differs from its stand-alone decode; development observations outside the gate, for reference only: last differing sample J+1027, and J+1107 for one length",
+     "rules": "every Dolby call through measure.py run after the lock is verified, under r7-heavy.sh dolby, without --gst-debug; the decoder's default path does not change and no TapOptions field or CLI flag is added; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the masters are new, no older Dolby result of them exists"
+   },
+   "metric": "as the pre-registration (amended before any run: the model resumes at J+1536)",
+   "value": {
+    "m72d-n46592": {
+     "J": 47616,
+     "holds": false,
+     "zero_run_start_rel": [
+      -897
+     ],
+     "zero_run_length": [
+      961
+     ],
+     "core_all_zero": true,
+     "snr_before_db": [
+      24.89,
+      25.19,
+      25.43,
+      24.93,
+      25.43
+     ],
+     "snr_after_db": [
+      100.81,
+      100.65,
+      101.11,
+      100.02,
+      98.17
+     ],
+     "described_window_snr_vs_A_db": [
+      16.29,
+      16.2,
+      16.15,
+      15.37,
+      16.11
+     ],
+     "described_window_differs_from_dolby_single": [
+      575,
+      575,
+      805,
+      795,
+      797
+     ],
+     "described_after_identical_to_dolby_single": true,
+     "described_last_differing_from_dolby_single_rel_J": 991,
+     "described_before_join": {
+      "J": 47616,
+      "len_dolby_single": 46143,
+      "len_oadec": 47360,
+      "first_sample_err_gt_1e-4_rel_J": -1458,
+      "snr_before_excluding_last_frame": [
+       100.8,
+       100.7,
+       101.1,
+       99.8,
+       98.0
+      ],
+      "dolby_joined_vs_single_first_copy_identical_to_len_single": true,
+      "min_snr_per_1536_block_tail": {
+       "41472": 99.5,
+       "43008": 98.0,
+       "44544": 98.4,
+       "46080": 3.3
+      }
+     }
+    },
+    "m72d-n47250": {
+     "J": 47616,
+     "holds": false,
+     "zero_run_start_rel": [
+      -897
+     ],
+     "zero_run_length": [
+      961
+     ],
+     "core_all_zero": true,
+     "snr_before_db": [
+      22.18,
+      22.76,
+      22.51,
+      22.02,
+      22.56
+     ],
+     "snr_after_db": [
+      100.79,
+      100.63,
+      101.09,
+      100.0,
+      98.16
+     ],
+     "described_window_snr_vs_A_db": [
+      16.29,
+      16.2,
+      16.15,
+      15.37,
+      16.11
+     ],
+     "described_window_differs_from_dolby_single": [
+      575,
+      575,
+      798,
+      790,
+      800
+     ],
+     "described_after_identical_to_dolby_single": true,
+     "described_last_differing_from_dolby_single_rel_J": 991,
+     "described_before_join": {
+      "J": 47616,
+      "len_dolby_single": 46143,
+      "len_oadec": 47360,
+      "first_sample_err_gt_1e-4_rel_J": -1458,
+      "snr_before_excluding_last_frame": [
+       100.8,
+       100.7,
+       101.1,
+       99.8,
+       98.0
+      ],
+      "dolby_joined_vs_single_first_copy_identical_to_len_single": true,
+      "min_snr_per_1536_block_tail": {
+       "41472": 99.5,
+       "43008": 98.0,
+       "44544": 98.2,
+       "46080": 0.6
+      }
+     }
+    },
+    "m72d-n47750": {
+     "J": 49152,
+     "holds": false,
+     "zero_run_start_rel": [
+      -897
+     ],
+     "zero_run_length": [
+      961
+     ],
+     "core_all_zero": true,
+     "snr_before_db": [
+      74.82,
+      71.77,
+      72.32,
+      74.31,
+      74.68
+     ],
+     "snr_after_db": [
+      100.82,
+      100.67,
+      101.12,
+      100.03,
+      98.17
+     ],
+     "described_window_snr_vs_A_db": [
+      16.29,
+      16.2,
+      16.15,
+      15.37,
+      16.11
+     ],
+     "described_window_differs_from_dolby_single": [
+      575,
+      575,
+      809,
+      796,
+      797
+     ],
+     "described_after_identical_to_dolby_single": true,
+     "described_last_differing_from_dolby_single_rel_J": 991,
+     "described_before_join": {
+      "J": 49152,
+      "len_dolby_single": 47679,
+      "len_oadec": 48896,
+      "first_sample_err_gt_1e-4_rel_J": -1286,
+      "snr_before_excluding_last_frame": [
+       100.8,
+       100.7,
+       101.1,
+       99.8,
+       98.0
+      ],
+      "dolby_joined_vs_single_first_copy_identical_to_len_single": true,
+      "min_snr_per_1536_block_tail": {
+       "43008": 98.0,
+       "44544": 98.2,
+       "46080": 98.4,
+       "47616": 46.3
+      }
+     }
+    },
+    "m72d-n48000": {
+     "J": 49152,
+     "holds": false,
+     "zero_run_start_rel": [
+      -897
+     ],
+     "zero_run_length": [
+      961
+     ],
+     "core_all_zero": true,
+     "snr_before_db": [
+      34.16,
+      33.88,
+      34.02,
+      35.22,
+      33.21
+     ],
+     "snr_after_db": [
+      100.81,
+      100.67,
+      101.12,
+      100.03,
+      98.17
+     ],
+     "described_window_snr_vs_A_db": [
+      16.29,
+      16.2,
+      16.15,
+      15.37,
+      16.11
+     ],
+     "described_window_differs_from_dolby_single": [
+      575,
+      575,
+      801,
+      789,
+      797
+     ],
+     "described_after_identical_to_dolby_single": true,
+     "described_last_differing_from_dolby_single_rel_J": 991,
+     "described_before_join": {
+      "J": 49152,
+      "len_dolby_single": 47679,
+      "len_oadec": 48896,
+      "first_sample_err_gt_1e-4_rel_J": -1456,
+      "snr_before_excluding_last_frame": [
+       100.8,
+       100.7,
+       101.1,
+       99.8,
+       98.0
+      ],
+      "dolby_joined_vs_single_first_copy_identical_to_len_single": true,
+      "min_snr_per_1536_block_tail": {
+       "43008": 98.0,
+       "44544": 98.2,
+       "46080": 98.4,
+       "47616": 11.6
+      }
+     }
+    }
+   },
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <output> --start 0 --data-rate <rate> --overwrite 1",
+    "examples/joc_tap (r7/p4-joc, sources equal to ca8ddca, sha256 af422bb6be1ba0b4618ba6361063628e20a84657a10533426268ddcd22d2d277) <input> <dir> [--first-frame-own]",
+    "S+S: two copies of S, byte for byte; counter read with oadec-b0 verify --json (S: 0 restarts; S+S: 1 restart, 0 gaps, on all 4)"
+   ],
+   "inputs": [
+    "m7.m72d.m72d-n46592.ec3",
+    "m7.m72d.m72d-n46592-joined.ec3",
+    "m7.m72d.m72d-n47250.ec3",
+    "m7.m72d.m72d-n47250-joined.ec3",
+    "m7.m72d.m72d-n47750.ec3",
+    "m7.m72d.m72d-n47750-joined.ec3",
+    "m7.m72d.m72d-n48000.ec3",
+    "m7.m72d.m72d-n48000-joined.ec3"
+   ],
+   "verdict": "changed",
+   "verdict_reason": "zero run at J-897, 961 samples, exact zero over [J-833, J) and SNR >= 98.2 dB over n >= J+1536 on every object of all 4 masters; SNR over n < J-897 is 22.0-74.8 dB, below 90 dB on every object of every master (20 failed conditions). Described, not judged: the error sits in the last 389-561 samples before J-897; excluding the last frame before it the SNR is 98.0-101.1 dB",
+   "answer": "H-B3 rejected (by the pre-registered rule)",
+   "differences": 20
+  }
+ ],
+ "notes": [
+  "Every Dolby call went through tools/measure/measure.py run after lock-verify; encodes by DEE 6.5.4 of Media Encoder 4.0.0, decodes by Reference Player 4.3.0.19359; DEE 5.2.1 was not used.",
+  "The joc_tap measurement tap is not in the local lock (no root); it is not a Dolby tool; its SHA-256 is in the commands.",
+  "Pre-registrations of how each threshold was applied are listed as inputs (m7.preregistration.*); M7.2b and M7.2c were registered by the lead before their inputs were made.",
+  "Dolby's float object output is clamped at +-1.0; oadec's DAMF/ADM 24-bit objects clamp too (to_i24), the tap's f64 does not (M7.2b input f).",
+  "M7.7-holdout: the analysis script m77h_analyse.py (the development script unchanged in its verdict logic) prints an overall flag of changed because it counts an unmeasurable input as failing; the manifest verdict reproduced follows the pre-registered rule (changed only if a stream exceeds the threshold): 13 of 14 cuts measured, none exceeds it, 1 unmeasurable. Confirmed by the lead.",
+  "M7.7 is a regression gate: the default path did not change since B0, so the drop is 0 by construction; the B0 SNRs of the holdout are record only (lowest: worst element 49.39 dB on eee54d20c53be960-0, which has no Dolby sample at |x| >= 1).",
+  "Holdout of M7.7: frozen with tools/joc_holdout.py freeze (seed 20261129, round 5 salt), lead go-ahead before any decoder looked at it; one look per cut, logged in looks.md before the Dolby call; group digests only, names outside the repository.",
+  "Amended 2026-11-30 (round 7 fix 2): oracle_version_family and reference_version_family filled in for every reproduced (M7.7 drp-4.3/drp-4.3, M7.7-holdout drp-4.3/drp-4.3, M7.9 drp-4.3/drp-4.3), from the lock and identity records of this manifest; dated in each measurement's amendments. No verdict changed.",
+  "M7.1, noted 2026-11-30 (round 7 fix 4): the H-A1 count 18/19 supported is over the measured cells. Read again from the recorded frame-0 dumps with tools/joc_start_ratio.py (no Dolby call), the 19 inputs keep their classes and cell counts; measured cells per input 77-8635 of 1536-16896 (5.0%-85.0%); slots measured 23/24 on 2 inputs, 22/24 on 13, 21/24 on 4. After the bank the first slots of frame 0 have no cell above the -60 dB floor: slot 0 was measured on no input, slot 1 on 2 (17 without), slot 2 on 15 (4 without); slots 3-23 on every input. 18 of the 19 inputs have one active object, so the spread over objects is not exercised there. The verdict stays unresolved; the threshold and the rule are unchanged.",
+  "Amended 2026-11-30 (round 7 fix round, lead decision): M7.8's verdict changed became unmeasurable (no prediction): its classes cover every outcome. The old verdict, reason and count of differences are kept in the measurement's amendments; threshold and value unchanged.",
+  "M7.9, noted 2026-11-30: oracle_version_family and reference_version_family are drp-4.3 on both sides, the decoder that answered (both encodes decoded by Reference Player 4.3 in this run). The encoder families compared are DEE 5.7.2 (round 5 encodes) and DEE 6.5.4 (round 6 M1.6 encodes, Media Encoder 4.0.0): they are the measured object, which the threshold was written for (per encoder version), not the oracle. The verdict is unchanged.",
+  "M7.1b and M7.2d (2026-11-30): pre-registered in scenarios.json before any encode or decode; M7.2d's model boundary amended from J+1028 to J+1536 before the run. Their joc_tap was built once without the cargo queue wrapper, by the lead's exception for that one command, from sources equal to ca8ddca. M7.2d's analysis first asked for exactly 5 object slots and measured nothing (joc_tap and the player lay out 15 slots); it was corrected, before any verdict, to judge objects 0-4 when every further slot is exact zero on both sides, which held on all 4 masters. The development measurements M7.1b and M7.2d follow were made outside the gate and are not evidence; none of their inputs is used."
+ ]
+}

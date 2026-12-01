@@ -9,7 +9,7 @@
     "schema": {"const": "oadec-measurement-manifest"},
     "schema_version": {"const": 1},
     "round": {"type": "string", "minLength": 1},
-    "scenario": {"enum": ["M0", "M1", "M2", "M3", "M4"], "description": "M0 tool identity, M1 JOC, M2 ECPL, M3 TrueHD Atmos, M4 metadata."},
+    "scenario": {"enum": ["M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"], "description": "Round 6: M0 tool identity, M1 JOC, M2 ECPL, M3 TrueHD Atmos, M4 metadata. Round 7: M5 tool identity and signatures, M6 Evolution/EMDF protection and ECPL, M7 JOC, M8 TrueHD and metadata."},
     "title": {"type": "string", "minLength": 1},
     "created_utc": {"$ref": "#/$defs/utc"},
     "lock": {
@@ -54,7 +54,10 @@
           "sha256": {"$ref": "#/$defs/sha256"},
           "bytes": {"type": "integer", "minimum": 0},
           "tool_files_sha256": {"$ref": "#/$defs/sha256"},
-          "tool_file_count": {"type": "integer", "minimum": 1}
+          "tool_file_count": {"type": "integer", "minimum": 1},
+          "signature_status": {"enum": ["Valid", "UnknownError", "NotSigned", "HashMismatch", "NotTrusted", "NotSupportedFileFormat", "Incompatible", "unsupported", "not_recorded"], "description": "Authenticode state of the executable when the lock was made (round 7). Absent: not_recorded (round 6). A Dolby tool that is not Valid is refused, but for a file locked by sha256_continuity."},
+          "signature_source": {"enum": ["authenticode", "unsupported", "file"], "description": "Where the lock took the state from (round 7 fix 3): Get-AuthenticodeSignature, a platform that cannot read it, or a --signature-file. Absent: not recorded (locks made before the fix). A Dolby tool's state from a file is refused."},
+          "signature_rule": {"enum": ["required", "sha256_continuity", "recorded", "not_recorded"], "description": "required: Valid under the template's signer; sha256_continuity: shipped unsigned or signed by another, locked by its round 6 SHA-256; recorded: a tool its maker does not sign, state kept and not required."}
         },
         "if": {"properties": {"version_string": {"type": "null"}}},
         "then": {"required": ["version_unavailable_reason"]}
@@ -93,15 +96,39 @@
         "value": {},
         "unit": {"type": "string"},
         "written_utc": {"$ref": "#/$defs/utc"},
-        "rationale": {"type": "string", "minLength": 1}
+        "rationale": {"type": "string", "minLength": 1},
+        "conditions": {"type": "object", "description": "Further conditions of the same threshold, written with it (all must hold): a candidate's acceptance limits, a hypothesis rule, the limits that apply only if material is found."},
+        "kind": {"enum": ["numeric", "categorical"], "description": "Absent: numeric. categorical: comparison 'in' and a value that lists the classes counting as the pre-written outcome, from one class set."},
+        "cross_version_threshold": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["families", "rationale"],
+          "description": "This threshold was written for a comparison across two oracle version families; only then may reproduced be given across them.",
+          "properties": {
+            "families": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/oracle_family"}},
+            "rationale": {"type": "string", "minLength": 1}
+          }
+        }
+      },
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "categorical"}}},
+      "then": {
+        "properties": {
+          "comparison": {"const": "in"},
+          "value": {"anyOf": [
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["refused", "decoded"]}},
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["supported", "rejected", "unresolved"]}},
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mute", "reset_without_mute", "no_action"]}}
+          ]}
+        }
       }
     },
+    "oracle_family": {"type": "string", "pattern": "^((dee|drp|dme|truehdd|oadec)-\\d+\\.\\d+|none)$", "description": "Product and major.minor of the tool that answered, e.g. drp-4.3, dee-6.5; none when no oracle answered (oadec against itself, an independent reader of a stream), which a Dolby call in the commands refuses. Round 7: a reproduced names both families."},
     "measurement": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "question", "evidence_class", "verdict", "verdict_reason", "comparable_to_legacy", "commands"],
       "properties": {
-        "id": {"type": "string", "pattern": "^M[0-4]\\.[A-Za-z0-9_.-]+$"},
+        "id": {"type": "string", "pattern": "^M[0-8]\\.[A-Za-z0-9_.-]+$"},
         "question": {"type": "string", "minLength": 1},
         "answer": {"type": "string"},
         "evidence_class": {"enum": ["S", "K", "B", "V"], "description": "S standard text, K measured or read from code, B the tool's own documentation or help text, V assumption."},
@@ -111,22 +138,26 @@
         "verdict": {"enum": ["reproduced", "changed", "unmeasurable"], "description": "reproduced: within the pre-written threshold; changed: outside it (with the count of differences); unmeasurable: with its reason. unmeasurable is not a success."},
         "verdict_reason": {"type": "string", "minLength": 1},
         "differences": {"type": "integer", "minimum": 0},
+        "oracle_version_family": {"$ref": "#/$defs/oracle_family"},
+        "reference_version_family": {"$ref": "#/$defs/oracle_family", "description": "Family of the stored result the measurement is compared with. reproduced across two families needs the threshold's cross_version_threshold."},
         "comparable_to_legacy": {
           "type": "object",
           "additionalProperties": false,
           "required": ["value", "reason"],
           "properties": {
-            "value": {"enum": ["yes", "no"], "description": "yes: a stored decode or result of the old Dolby tools exists for the same input; no: the new tools only establish a 4.0/4.3 baseline and neither confirm nor refute the old result."},
+            "value": {"enum": ["yes", "no"], "description": "yes: a stored decode or result of an older oracle family exists for the same input; no: the measurement only sets a baseline for the oracle family that ran it and neither confirms nor refutes an older result."},
             "reason": {"type": "string", "minLength": 1},
             "legacy_reference": {"type": "string", "description": "Title-free name and date of the stored legacy result."}
           }
         },
         "commands": {"type": "array", "items": {"type": "string"}, "description": "Command lines with every root replaced by a token such as <DME_DEE> or <DRP>."},
+        "amendments": {"type": "array", "description": "Corrections made after the manifest was written (a wrong label, a field filled in later), dated; the old value stays here. A threshold is never amended.", "items": {"type": "object", "additionalProperties": false, "required": ["utc", "field", "old", "new", "reason"], "properties": {"utc": {"$ref": "#/$defs/utc"}, "field": {"type": "string", "minLength": 1}, "old": {}, "new": {}, "reason": {"type": "string", "minLength": 1}}}},
         "inputs": {"type": "array", "items": {"type": "string"}, "description": "Labels from the manifest's inputs."}
       },
       "allOf": [
         {"if": {"properties": {"verdict": {"const": "changed"}}}, "then": {"required": ["differences", "threshold"]}},
-        {"if": {"properties": {"verdict": {"const": "reproduced"}}}, "then": {"required": ["threshold", "value"]}}
+        {"if": {"properties": {"verdict": {"const": "reproduced"}}}, "then": {"required": ["threshold", "value"]}},
+        {"if": {"required": ["threshold"], "properties": {"threshold": {"type": "null"}}}, "then": {"properties": {"verdict": {"const": "unmeasurable"}}}, "description": "A measurement with no threshold written before it ran is a description: it gives no reproduced or changed."}
       ]
     }
   }

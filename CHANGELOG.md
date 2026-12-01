@@ -6,8 +6,54 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **`verify` names what an EMDF container carries that the clause does not
+  allow.** Six rules for the AC-3 family and one for TrueHD:
+  `emdf.duration_groups` (warning), `emdf.reserved_bit`,
+  `emdf.container_padding`, `emdf.payload_unknown` and
+  `emdf.payload_unparsed` (information), and `emdf.protection_truncated` and
+  `evo.protection_truncated` (errors) for a container whose data ends inside
+  its protection block with every payload before it whole. Such a container
+  was counted as a missing one before; its payloads are still not used and
+  the exit code is the same. In a stream that never shows it carries EMDF
+  such a read is the false sync word it was (`docs/conformance-rules.md`).
+- **`verify` names what an Object Audio Metadata payload carries that nothing
+  reads**, in both families, as warnings: `*.oamd_unknown_element`,
+  `*.oamd_unread_element` and `*.oamd_padding`.
+- **Every JSON report says the protection words were not checked**:
+  `protection.verification` is `"not_attempted"`, always. oadec has no key.
+- **The oracle lock of `tools/measure/` records each tool's Authenticode
+  signature.** A Dolby tool whose signature is not valid cannot be locked,
+  a manifest that names one is refused, and a verdict of `reproduced` cannot
+  be given across two version families. The measurements of round 7 against
+  Dolby Reference Player 4.3 and Dolby Media Encoder 4.0 are in
+  `docs/audit/evidence/round-7-2026-11/`; what could not be measured, and
+  every hypothesis that did not hold as it was written down, is recorded as
+  that.
+
 ### Changed
 
+- **Reserved trim codes give no value.** `trim_surround` and `trim_height`
+  0 to 3 (ETSI TS 103 420 tables 36 and 37) were read as the decibels of the
+  centre table; the code is now kept, `oamd --json` shows it as reserved,
+  `*.oamd_reserved_value` says so and the loss ledger counts it. The same
+  rule now marks `global_trim_mode` 3, `object_div_code` 0 and
+  `zone_constraints_idx` 6 and 7. No output of a stream that decoded before
+  changes.
+- **An EMDF container is read from the bytes its length declares and no
+  further**, and a variable-length field that asks for a group past its
+  limit, or whose value does not fit in 32 bits, breaks the container
+  instead of being cut or wrapped.
+- **`decode --core-only` keeps the channels of the first frame's core**, with
+  silence in a channel a later core does not carry, as the decode of the
+  programme to a file does. A stream whose core changed its channels in the
+  middle could end the decode in a panic (5.1 to fewer channels) or write
+  samples under the wrong channel (as many channels, other positions); the
+  first is fixed and has a fixture, the second is covered by unit tests
+  only, no stream of the corpus having it. A decode of such a stream that
+  did not panic before writes other bytes now; where the core does not
+  change, nothing does.
 - **The release workflow checks a tag before it builds, and the archive
   before it publishes.** A tag `v*` is refused unless it is a commit of
   `main`, the version in `Cargo.toml` names it, a run of CI on `main` has

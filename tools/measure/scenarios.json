@@ -1,8 +1,9 @@
 {
  "what": "Round 6 P4: the measurements of stop 2 and their acceptance thresholds, written at stop 1 before any of them ran. A threshold here is never loosened after a result is seen; a measurement that cannot be taken is 'unmeasurable', which is not a success. Input names are title-free labels; the local plan maps them to files and their SHA-256.",
  "written_utc": "2026-11-22T09:50:00Z",
- "amended_utc": "2026-11-22T11:13:00Z",
- "amendments": ["2026-11-22T11:13:00Z: M4.7 and M4.8 added at stop 2 by the lead's decision (ONAY 1), before either ran. No earlier threshold changed."],
+ "amended_utc": "2026-11-30T18:44:14Z",
+ "amendments": ["2026-11-22T11:13:00Z: M4.7 and M4.8 added at stop 2 by the lead's decision (ONAY 1), before either ran. No earlier threshold changed.", "2026-11-29T07:14:01Z: round 7 (ONAY 1): M5.0, M6.1-M6.10, M6.20-M6.24, M7.1-M7.10, M8.1-M8.4, M8.6, M8.7 written before any of them ran, with the corrections of ONAY 1. M6.7, M6.10 and the --flat-quadrature row of M7.10 are descriptions without a threshold. No round 6 threshold changed.", "2026-11-30T18:41:44Z: round 7 (lead, 2026-11-30): M7.1b and M7.2d written before any of their encodes or decodes ran, on new masters; the development measurements they follow were seen and none of their inputs is used. No earlier threshold changed.", "2026-11-30T18:44:14Z: round 7 (lead, 2026-11-30), before any encode or decode of M7.1b or M7.2d: M7.2d's model resumes at J+1536 (the end of the frame after the join) instead of J+1028, since a development observation put the last differing sample at J+1107 for one length; its SNR window and described window follow. The development measurements are named as made outside the gate, not as the lead's. No other threshold changed."],
+ "round7": {"written_utc": "2026-11-29T07:14:01Z", "oracles": "Reference Player 4.3.0.19359 and DEE 6.5.4 of Media Encoder 4.0.0, signatures Valid (M5.0); DEE 5.2.1 is in no allow-list of round 7", "verdicts": "reproduced | changed | unmeasurable; hypotheses supported | rejected | unresolved; a measurement with threshold null is a description (descriptive_reason) and gives no reproduced or changed"},
  "verdicts": {
   "reproduced": "the new tools give the result within the threshold written here",
   "changed": "outside the threshold, with the count of differences",
@@ -252,6 +253,359 @@
      "dolby_calls": ["<DME_DEE>/atmos_info.exe -i <damf> --validate 1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out>", "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 -i <damf> -o <out>"],
      "threshold": {"metric": "trim configurations read by oadec oamd --json against the values written in the master", "comparison": "==", "value": "the configured trim equals the master's value; every other trim at its default", "unit": "trim fields that differ; a stream without a trim element counts the set value as differing", "written_utc": "2026-11-22T11:13:00Z", "rationale": "Added at stop 2 by ONAY 1, before running; second array for the bit-order rule. How a DAMF master states trim is not documented here: only keys atmos_info accepts are tried, nothing is invented; if no form is accepted the measurement is unmeasurable. Reproduced = trim element present and matching; changed = absent or not matching (reported as which)."},
      "comparable_to_legacy": {"value": "no", "reason": "round 5 found no trim in any encode (DEE 5.7.2), but from masters without trim values"}
+    }
+   ]
+  },
+  {
+   "id": "M5",
+   "title": "Tool identity and signatures",
+   "measurements": [
+    {
+     "id": "M5.0",
+     "question": "oracle identity: is every locked Dolby binary the one Dolby signed",
+     "inputs": ["every locked tool"],
+     "dolby_calls": [],
+     "threshold": {"metric": "Authenticode state of every locked binary its maker signs (Dolby: CN 'Dolby Laboratories, Inc.'); every file the template takes by SHA-256 continuity equal to the round 6 lock", "comparison": "==", "value": "Valid; continuity files equal", "unit": "status", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M5.0 ('every locked signed Dolby binary Valid'), WP-A1; the continuity rule is K19 of ONAY 1 for what the Reference Player ships unsigned or signed by another"},
+     "comparable_to_legacy": {"value": "no", "reason": "round 6 recorded no signature state"},
+     "source": "plan section 7 M5.0, WP-A1"
+    }
+   ]
+  },
+  {
+   "id": "M6",
+   "title": "Evolution/EMDF protection and ECPL",
+   "measurements": [
+    {
+     "id": "M6.1",
+     "question": "DRP 4.3 EVO refusal: control: the stream through the tool unchanged (identity)",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome; PCM SHA-256 against the source decode", "comparison": "in", "value": ["decoded"], "unit": "class (and identical bytes)", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.1: predicted under H1 (tool correctness)", "kind": "categorical", "conditions": {"hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.2",
+     "question": "DRP 4.3 EVO refusal: one AHT/mantissa bit of block 5 flipped (protected region), size kept",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome", "comparison": "in", "value": ["refused"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.2: predicted under H1 (H1)", "kind": "categorical", "conditions": {"hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.3",
+     "question": "DRP 4.3 EVO refusal: a meaningless flag of infomdat (e.g. copyrightb) flipped",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome", "comparison": "in", "value": ["decoded"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.3: predicted under H1 (H1 scope)", "kind": "categorical", "conditions": {"hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.4",
+     "question": "DRP 4.3 EVO refusal: one zero word after the last audio block, frmsiz + 1",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome", "comparison": "in", "value": ["decoded"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.4: predicted under H1 (H2 / H4)", "kind": "categorical", "conditions": {"hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.5",
+     "question": "DRP 4.3 EVO refusal: a fill byte after the container in the skip field changed (where there is one)",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome", "comparison": "in", "value": ["decoded"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.5: predicted under H1 (H1 scope, H3)", "kind": "categorical", "conditions": {"hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.6",
+     "question": "DRP 4.3 EVO refusal: dialnorm (bsi, protected region) moved by 1 dB",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome", "comparison": "in", "value": ["refused"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.6: predicted under H1 (H1 vs H6)", "kind": "categorical", "conditions": {"hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.7",
+     "question": "DRP 4.3 EVO refusal: M6.2 in frame n=300 only",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": null,
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame",
+     "descriptive_reason": "ONAY 1: no category was written for this outcome; it is described, no verdict of reproduced or changed is given"
+    },
+    {
+     "id": "M6.8",
+     "question": "DRP 4.3 EVO refusal: one bit of the primary protection word flipped (inside the container)",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome", "comparison": "in", "value": ["refused"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.8: predicted under H1 (does 4.3 check the word)", "kind": "categorical", "conditions": {"hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.9",
+     "question": "DRP 4.3 EVO refusal: one bit of the secondary word only",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decoder outcome", "comparison": "in", "value": ["refused", "decoded"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.2 M7B.9 writes no prediction: either outcome is information (which word 4.3 checks)", "kind": "categorical", "conditions": {"prediction": null, "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame"
+    },
+    {
+     "id": "M6.10",
+     "question": "DRP 4.3 EVO refusal: CRC broken on purpose (control)",
+     "inputs": ["dee-51-384-noise (sha256 00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a, key 1, 625 frames)", "lib-51-256-D (first 16 hex 7bfb47eace190975; full SHA-256 written before the run)", "key-0 JOC clip of the corpus (SHA-256 written before the run)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": null,
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "edit made with tools/ec3_bitedit.py; first frame 300 alone, then every frame",
+     "descriptive_reason": "ONAY 1: no category was written for this outcome; it is described, no verdict of reproduced or changed is given"
+    },
+    {
+     "id": "M6.20",
+     "question": "4.3: ECPL equal to its standard-coupling twin, constant amplitude in a band",
+     "inputs": ["ff-st128-film amp (sha256 d2dad3232cf5a3b745368c978a3fca790ba64b2fb410424b773c81b0286e9f9d), twin (sha256 5931a6007e85356eb0c0a4c6f6dc274015459838173f96b2e0fab4bc4c585d95)", "ff-st192-noise amp (sha256 305366f0993ebdbd5aba415e4959c497b743c92cfad1ad0c32304a73a30e6231), twin (sha256 ed228a9f6f531bc3385baa324b21ae99cb75d7e337ee87f531b24102eee824ec)", "ff-51-384-tones amp (sha256 14f2967eca73d620f41cfdfb7fb1fc3906f084ecfc5d0b06298272b3b1c50e2e), twin (sha256 8275d99c0027782939800a24e97555cdcedde2bf44f45f5d8b3929ebda08c859)", "tc-51-192-six amp (sha256 3d3c97ec901a2811e3073d089f129cdef5c0bfe5ec061c8431964c38c3ee7b33), twin (sha256 c368ff685bc4f421f48c41846dc5c0c2aa6671dc8c2c4f5a70f57bb828ecead8)", "tc-st128-wide amp (sha256 861dd9d73990e8d64b37cfc3375b23ee8b1d5e58d08711b2055002507349586a), twin (sha256 69e85e3420af21090eb2cab2a690afa63c6d00c460a11665b20fb7bd43ee5d5f)", "ff-51-640-film amp (sha256 da6e7c9ed456937c34df8f475ccae860c9b5cba3ffb2fa1318f7d69204b4aa87), twin (sha256 f8f688dc45143f955c2778a39a8a7d29d71439500abc3b0803ede71392b6c1bf)", "ff-st128-tones amp (sha256 50210594d999af40962c525bb65ca114f033ee64e524bb41216dea1613467b4b), twin (sha256 f3f6c1d2dc5c8927c03c3ab5a7bce9ffdcf0486614d1b096facb731b3581f92a)", "lib-st128-C amp (sha256 4281be681f4570823ea132a1d027baff6bcfa0c4ea559c69e54e2163902ffd06), twin (sha256 17bcacae88d857dd501c6b393b4ccaa2b7e403d0a08d1135bfa687e69d8af727)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "amp and twin decodes byte-identical (SHA-256)", "comparison": "==", "value": "8/8", "unit": "streams", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M6.20-M6.24; report 4.4 M7B.20"},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "only EMDF-free carriers (their refusal or not depends on M6.1-M6.10)"
+    },
+    {
+     "id": "M6.21",
+     "question": "4.3: the twin with amplitude varying within a band",
+     "inputs": ["ff-st128-film amp (sha256 d2dad3232cf5a3b745368c978a3fca790ba64b2fb410424b773c81b0286e9f9d), twin (sha256 5931a6007e85356eb0c0a4c6f6dc274015459838173f96b2e0fab4bc4c585d95)", "ff-st192-noise amp (sha256 305366f0993ebdbd5aba415e4959c497b743c92cfad1ad0c32304a73a30e6231), twin (sha256 ed228a9f6f531bc3385baa324b21ae99cb75d7e337ee87f531b24102eee824ec)", "ff-51-384-tones amp (sha256 14f2967eca73d620f41cfdfb7fb1fc3906f084ecfc5d0b06298272b3b1c50e2e), twin (sha256 8275d99c0027782939800a24e97555cdcedde2bf44f45f5d8b3929ebda08c859)", "tc-51-192-six amp (sha256 3d3c97ec901a2811e3073d089f129cdef5c0bfe5ec061c8431964c38c3ee7b33), twin (sha256 c368ff685bc4f421f48c41846dc5c0c2aa6671dc8c2c4f5a70f57bb828ecead8)", "tc-st128-wide amp (sha256 861dd9d73990e8d64b37cfc3375b23ee8b1d5e58d08711b2055002507349586a), twin (sha256 69e85e3420af21090eb2cab2a690afa63c6d00c460a11665b20fb7bd43ee5d5f)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "holdouts byte-identical, and none different", "comparison": ">=", "value": 4, "unit": "of 5 holdouts, 0 different", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7; report 4.4 M7B.21"},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "needs the injector to write a per-band twin; if it cannot, unmeasurable and 140a stays PARTIAL only EMDF-free carriers (their refusal or not depends on M6.1-M6.10)"
+    },
+    {
+     "id": "M6.22",
+     "question": "oadec: ECPL equal to its twin",
+     "inputs": ["the 13 round 5 pairs"],
+     "dolby_calls": [],
+     "threshold": {"metric": "oadec decodes bit-identical", "comparison": "==", "value": "13/13", "unit": "pairs", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7; report 4.4 M7B.22"},
+     "comparable_to_legacy": {"value": "no", "reason": "oadec against itself; no Dolby tool"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "only EMDF-free carriers (their refusal or not depends on M6.1-M6.10)"
+    },
+    {
+     "id": "M6.23",
+     "question": "4.3 ignores angle and chaos",
+     "inputs": ["ff-st128-film amp (sha256 d2dad3232cf5a3b745368c978a3fca790ba64b2fb410424b773c81b0286e9f9d), twin (sha256 5931a6007e85356eb0c0a4c6f6dc274015459838173f96b2e0fab4bc4c585d95)", "ff-st192-noise amp (sha256 305366f0993ebdbd5aba415e4959c497b743c92cfad1ad0c32304a73a30e6231), twin (sha256 ed228a9f6f531bc3385baa324b21ae99cb75d7e337ee87f531b24102eee824ec)", "ff-51-384-tones amp (sha256 14f2967eca73d620f41cfdfb7fb1fc3906f084ecfc5d0b06298272b3b1c50e2e), twin (sha256 8275d99c0027782939800a24e97555cdcedde2bf44f45f5d8b3929ebda08c859)", "tc-51-192-six amp (sha256 3d3c97ec901a2811e3073d089f129cdef5c0bfe5ec061c8431964c38c3ee7b33), twin (sha256 c368ff685bc4f421f48c41846dc5c0c2aa6671dc8c2c4f5a70f57bb828ecead8)", "tc-st128-wide amp (sha256 861dd9d73990e8d64b37cfc3375b23ee8b1d5e58d08711b2055002507349586a), twin (sha256 69e85e3420af21090eb2cab2a690afa63c6d00c460a11665b20fb7bd43ee5d5f)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "decode byte-identical to the same amplitude plan", "comparison": "==", "value": "identical bytes", "unit": "every plan", "written_utc": "2026-11-29T07:14:01Z", "rationale": "report 4.4 M7B.23"},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "only EMDF-free carriers (their refusal or not depends on M6.1-M6.10)"
+    },
+    {
+     "id": "M6.24",
+     "question": "is ECPL's remaining difference to 4.3 the standard coupling difference",
+     "inputs": ["ff-st128-film amp (sha256 d2dad3232cf5a3b745368c978a3fca790ba64b2fb410424b773c81b0286e9f9d), twin (sha256 5931a6007e85356eb0c0a4c6f6dc274015459838173f96b2e0fab4bc4c585d95)", "ff-st192-noise amp (sha256 305366f0993ebdbd5aba415e4959c497b743c92cfad1ad0c32304a73a30e6231), twin (sha256 ed228a9f6f531bc3385baa324b21ae99cb75d7e337ee87f531b24102eee824ec)", "ff-51-384-tones amp (sha256 14f2967eca73d620f41cfdfb7fb1fc3906f084ecfc5d0b06298272b3b1c50e2e), twin (sha256 8275d99c0027782939800a24e97555cdcedde2bf44f45f5d8b3929ebda08c859)", "tc-51-192-six amp (sha256 3d3c97ec901a2811e3073d089f129cdef5c0bfe5ec061c8431964c38c3ee7b33), twin (sha256 c368ff685bc4f421f48c41846dc5c0c2aa6671dc8c2c4f5a70f57bb828ecead8)", "tc-st128-wide amp (sha256 861dd9d73990e8d64b37cfc3375b23ee8b1d5e58d08711b2055002507349586a), twin (sha256 69e85e3420af21090eb2cab2a690afa63c6d00c460a11665b20fb7bd43ee5d5f)"],
+     "dolby_calls": ["as M2.1"],
+     "threshold": {"metric": "|SNR(ECPL, oadec vs Dolby) - SNR(twin, oadec vs Dolby)| per channel", "comparison": "<=", "value": 0.01, "unit": "dB", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7; report 4.4 M7B.24 (0 expected from bit-identical decodes)"},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "b-evo-ecpl report section 4.2/4.4",
+     "note": "only EMDF-free carriers (their refusal or not depends on M6.1-M6.10)"
+    }
+   ]
+  },
+  {
+   "id": "M7",
+   "title": "E-AC-3 JOC",
+   "measurements": [
+    {
+     "id": "M7.1",
+     "question": "the shape of the first-frame difference (H-A1/H-A2)",
+     "inputs": ["aht-stationary.ec3 (sha256 8f08dab1ee4debc3d89c231f7eea31e597af5900e0b5551db86073a8a1c94b45)", "aht-transient.ec3 (sha256 2be98374955267afae013199da07845f61e510caf46076ffb44d2c6995c1b382)", "band-12k.ec3 (sha256 dce3e5ac2299c6e587f767e98efe40cd06ced2666a3039509c1c31d1df90b79d)", "band-18k.ec3 (sha256 74cd87c5b0f610f0be0c6fed0202e91cbc231be8b7e4bacd56a3d8495e0d75cc)", "band-21k.ec3 (sha256 fc27aed314b5e06bbc6b1b73e17cb97d5775829d55b77f3bd60722230990d056)", "band-6k.ec3 (sha256 10d3db7d685394e3e282265af065670353267e6a623996006e22bf32477f4888)", "dither-noise-384.ec3 (sha256 5d711f665f5009c3ba032c2c1f339a7fcd2ae8c5740b20faca5cfa540f86e93b)", "dither-noise-768.ec3 (sha256 f8b981a6e908a473677edc61dfc1d6465cddb7dd6d5052258dc92602ed8cefa4)", "dither-tone-384.ec3 (sha256 a620f3d87b591348041a4b18604a4c5dd14e6b644d5c3b023860a3931ba1d856)", "dither-tone-768.ec3 (sha256 65b4a000b9e8201a8fd4ad8a709a4ab3d23a2b9134a1b50e04c95af5781ca80c)", "spx-1024.ec3 (sha256 aa2831edaab0cffd8c11902b72b269a1af976a6046385e767f12b93593549ef8)", "spx-384.ec3 (sha256 368666a5eabe8e8cbf440682af28d023828ac4f56b46521701fb15047810a274)", "spx-448.ec3 (sha256 08be05469bbf740738314b15b6a456ce92d35a5892089a5ca9c70ee1b3649467)", "spx-576.ec3 (sha256 683baac05e789d7d2315e09bcb43b02dae291b9060291918f10a023217b1ec0e)", "spx-640.ec3 (sha256 2d9f78c1ab77efb41ec6063b89802cd470d01afcd42cf08268653e2e4cffa019)", "spx-768.ec3 (sha256 f0f30f86f63526291ba48d65d1344b6d06b384a1dd44148a3a83e3c6faf3d5a1)", "joc-clip-gain clip (sha256 86e560fd69a00063edb453e18108840ebd69f353b543b182f19a62ba60e0d2d6)", "5 new DEE 6.5.4 masters (a)-(e) and their encodes (SHA-256 written before the run)"],
+     "dolby_calls": ["as M1.1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --data-rate <rate>"],
+     "threshold": {"metric": "Q = Z_dolby / Z_candidate over frame 0, the Dolby decode and the OwnMatrix candidate through the same QMF analysis (tools/joc_start_ratio.py), lag 0, object o to Dolby channel o+1", "comparison": "<=", "value": {"imag_over_abs": 0.001, "spread_bands_objects": 0.005, "per_slot_median_q_minus_1": 0.01}, "unit": "ratio (tools/joc_start_ratio.py)", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M7.1 as ONAY 1 corrected it: the sharp 24/(ts+1) slot curve is not a criterion, since a decode through synthesis and analysis spreads a slot over its neighbours; the measured ratio is held to the candidate's simulated ratio slot by slot", "conditions": {"candidate": {"frame0_window_object_samples": [0, 639], "frame0_snr_db_min": 90, "frame0_below_frame1_db_max": 3, "identical_bytes_from_object_sample": {"FirstFrame": 639, "clip_gain_option": 1215}, "holdout_once_frame0_snr_db_min_per_group": 80}}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "c-joc report section 4"
+    },
+    {
+     "id": "M7.2",
+     "question": "what Dolby does at a join and at a counter gap (H-B1)",
+     "inputs": ["splice spx768x2 (sha256 aba1cd3ef61f367698ca18c73004c3251255ee90d66b040ddd52e7445424f79d)", "R6 M1.5 Dolby object dump of it (sha256 9fbc05532fb0c54200ddb0d1ef642563d583c4cd44aa0825fe596437e14e2097)", "joins (b)-(f) of DEE 6.5.4 encodes, made with tools/ec3_splice.py (SHA-256 written before the run)"],
+     "dolby_calls": ["as M1.1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --data-rate <rate>"],
+     "threshold": {"metric": "zero run at the join (a)(b)", "comparison": "in", "value": [897, 1025], "unit": "samples (961 +- 64) of zero run at the join, inputs (a) and (b)", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M7.2 as ONAY 1 corrected it; c-joc M-C2", "conditions": {"gap_classes": {"kind": "categorical", "value": ["mute", "reset_without_mute", "no_action"], "definitions": "zero run >= 512 -> mute; no run but the 3 frames after the join >= 6 dB from oadec's do-nothing -> reset_without_mute; neither -> no_action", "prediction": null}, "candidate": {"window_snr_db_min": 80, "window": "[k-2, k+3]", "outside": "identical bytes"}, "also": {"start": "k*1536 - 897 +- 64 samples (ONAY 1: -897 from the code, not -896)", "next_frame_ramp": "(ts+1)/24 +- 1 %, only on the stationary inputs (a) and (c) (ONAY 1: it holds only while dq_k = dq_{k+1})", "core": "in the join window the oadec-Dolby core difference at most 1 dB above its level outside the window (ONAY 1; the core is not muted)"}}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "c-joc report section 4",
+     "note": "if DRP 4.3 refuses the joined stream (M6), unmeasurable"
+    },
+    {
+     "id": "M7.3",
+     "question": "is there JOC with SPX to measure",
+     "inputs": ["133 library JOC tracks, first minute (oadec info)", "DEE 6.5.4 384 kbit/s wide-band encodes"],
+     "dolby_calls": ["<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --data-rate 384"],
+     "threshold": {"metric": "streams with spectral extension in JOC", "comparison": ">=", "value": 1, "unit": "streams; 0 -> unmeasurable (no material)", "written_utc": "2026-11-29T07:14:01Z", "rationale": "c-joc M-C3", "conditions": {"if_material": {"object_snr_below_spx_band_db_max_below_equivalent": 1}}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "c-joc report section 4"
+    },
+    {
+     "id": "M7.4",
+     "question": "is there downmix configuration 1/2 to measure",
+     "inputs": ["DEE 6.5.4 --morehelp topics (capture)"],
+     "dolby_calls": [],
+     "threshold": {"metric": "dmx config in {1, 2} seen", "comparison": "==", "value": true, "unit": "flag; not seen -> unmeasurable, SPEC-REF stays", "written_utc": "2026-11-29T07:14:01Z", "rationale": "c-joc M-C4", "conditions": {"if_material": {"worst_object_db_min": 35, "median_db_min": 45, "height_pair_swap_worsens_db_min": 20}}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "c-joc report section 4",
+     "note": "DEE 5.2.1 is used in no round 7 measurement (K2): the 5.2.1 trial of the report is not run"
+    },
+    {
+     "id": "M7.5",
+     "question": "are there two-data-point frames to measure",
+     "inputs": ["DEE 6.5.4 masters with two jumps in a frame"],
+     "dolby_calls": ["<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --data-rate <rate>"],
+     "threshold": {"metric": "frames 'with two data points' (oadec info)", "comparison": ">=", "value": 1, "unit": "frames; 0 -> unmeasurable", "written_utc": "2026-11-29T07:14:01Z", "rationale": "c-joc M-C5", "conditions": {"if_material": {"default_vs_printed_db_min": 3, "single_sharp_optimum_within_slots": 3}}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "c-joc report section 4"
+    },
+    {
+     "id": "M7.6",
+     "question": "do core and object residuals follow coupling",
+     "inputs": ["dither-noise-384.ec3 (sha256 5d711f665f5009c3ba032c2c1f339a7fcd2ae8c5740b20faca5cfa540f86e93b)", "dither-tone-384.ec3 (sha256 a620f3d87b591348041a4b18604a4c5dd14e6b644d5c3b023860a3931ba1d856)", "spx-384.ec3 (sha256 368666a5eabe8e8cbf440682af28d023828ac4f56b46521701fb15047810a274)", "spx-448.ec3 (sha256 08be05469bbf740738314b15b6a456ce92d35a5892089a5ca9c70ee1b3649467)", "spx-576.ec3 (sha256 683baac05e789d7d2315e09bcb43b02dae291b9060291918f10a023217b1ec0e)"],
+     "dolby_calls": ["as M1.1"],
+     "threshold": {"metric": "--decorrelate: R/Ls/Rs difference in the coupled band", "comparison": ">=", "value": 30, "unit": "dB drop in the coupled band, +-1 dB below it; object residual >= 80 % in the coupled band", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M7.6; c-joc M-C6", "conditions": {"object_input_candidate_snr_gain_db_min": 20}},
+     "comparable_to_legacy": {"value": "yes", "reason": "R5 Dolby .core.f32 dumps of these encodes are stored"},
+     "source": "c-joc report section 4"
+    },
+    {
+     "id": "M7.7",
+     "question": "regression gate",
+     "inputs": ["8 gates + 4 fixtures", "frozen holdout (tools/joc_holdout.py freeze)"],
+     "dolby_calls": ["as M1.1"],
+     "threshold": {"metric": "median object SNR drop; worst object drop", "comparison": "<=", "value": {"median_db": 0.5, "worst_db": 1.0}, "unit": "dB", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M7.7; R6 M1.3 rule", "conditions": {"floor_dbfs": -128.9}},
+     "comparable_to_legacy": {"value": "yes", "reason": "R6 M1.3 figures of the same gates against 4.3"},
+     "source": "c-joc report section 4"
+    },
+    {
+     "id": "M7.8",
+     "question": "rate / AHT / coupling / object count",
+     "inputs": ["DEE 6.5.4 masters, 11 and 15 objects, 384-1024 kbit/s"],
+     "dolby_calls": ["as M1.1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --data-rate <rate>"],
+     "threshold": {"metric": "decomposition rules", "comparison": "in", "value": ["object_count", "aht", "coupling", "unresolved"], "unit": "class", "written_utc": "2026-11-29T07:14:01Z", "rationale": "c-joc M-C8: 11-object 384->448 step <= 3 dB -> object count; coupled/uncoupled pair >= 3 dB and >= 80 % in the coupled band -> coupling; none -> unresolved"},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "c-joc report section 4",
+     "note": "object count of every encode read with oadec info into the table before the measurement (ONAY 1: '11 objects at 384' was a 5.7.2 observation)"
+    },
+    {
+     "id": "M7.9",
+     "question": "three encoders, one decoder",
+     "inputs": ["M7.8 15-object masters + R5's 8 masters"],
+     "dolby_calls": ["as M1.1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --data-rate <rate>"],
+     "threshold": {"metric": "oadec vs DRP 4.3 object SNR per encoder version, below the development level of the same rate/objects", "comparison": "<=", "value": 3, "unit": "dB", "written_utc": "2026-11-29T07:14:01Z", "rationale": "c-joc M-C9"},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "c-joc report section 4",
+     "note": "DEE 5.2.1: none (K2)"
+    },
+    {
+     "id": "M7.10",
+     "question": "flagged paths against 4.3",
+     "inputs": ["gates + fixtures + DEE encodes"],
+     "dolby_calls": ["as M1.1"],
+     "threshold": {"metric": "difference from default: same sign, magnitude within the recorded value", "comparison": "<=", "value": 1, "unit": "dB", "written_utc": "2026-11-29T07:14:01Z", "rationale": "c-joc M-C10"},
+     "comparable_to_legacy": {"value": "yes", "reason": "DRP 3.2-era values of the flags are recorded"},
+     "source": "c-joc report section 4",
+     "descriptive_reason": "ONAY 1: --flat-quadrature has no recorded library value; its row is described without a threshold. The threshold below holds for every other flag"
+    },
+    {
+     "id": "M7.1b",
+     "question": "the first frame on fresh masters whose slot 0 carries signal: does Dolby follow the OwnMatrix candidate (H-A1b)?",
+     "inputs": ["m71b-w08 (pulse 8 samples, 768 kbit/s; .atmos sha256 062f6c0cc03a031b89800a178be857226aba426cf69ab95d754d1decc1773209, .metadata sha256 02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7, .audio sha256 4090624b144439830542236e49d59feb2a4030fdd5b464debd056de54bd2b15b)", "m71b-w12 (pulse 12 samples, 768 kbit/s; .atmos sha256 45e7881749fbd5cde9062ddcc860e3c58473a2b297c2e0a5e8438555809404d4, .metadata sha256 02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7, .audio sha256 e10e9092d6d078cbb52d501c07a54c032b63bc8b75e9b61ad0dbb2885e2c8cf1)", "m71b-w16 (pulse 16 samples, 768 kbit/s; .atmos sha256 8fc8a672bb8c430a61c76c1537d608c82853d7c220603004e55d5296b7c49c89, .metadata sha256 02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7, .audio sha256 8a0933bd0a91bdf0aa36cedc55c20ff8b2dbc8fe3370b7bb73535ad207fe3957)", "m71b-w20 (pulse 20 samples, 1024 kbit/s; .atmos sha256 15f819f73be8ce9af5f56c0f6f04836ef82ebf239bd2660e6dd973e78ea44017, .metadata sha256 02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7, .audio sha256 252d7528b491a7acb9637c6d44d51d11f2cd436f5d027833ca08943764aa5fbc)", "m71b-w24 (pulse 24 samples, 1024 kbit/s; .atmos sha256 3974bab418cd9a9e338352bed8bb174725cbdeacaddafe171f68dfe3dc098b0f, .metadata sha256 02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7, .audio sha256 102741410ef8dbf1b5af19ff33883cd418a53ad7d049db65ec946f3b3dff9402)", "m71b-w32 (pulse 32 samples, 1024 kbit/s; .atmos sha256 5af46b5e84387ffbcafa80f46eba38f971b582e719b41aff740b04ffd06957c1, .metadata sha256 02131ac901644c57fd8a0e2f13e2f5989e34c8ed929d2c2650bdcd0d1eda35c7, .audio sha256 6afc5c42a1ce0fdcb38f018f14815eca7178924910d0d74566ca28008204fb62)", "their six DEE 6.5.4 encodes (SHA-256 recorded before any Dolby decode)", "development, not used: a first-slot development master made outside the gate, continuous (audio sha256 23bf97260a0a4dcb9f2c7f3d48d1214900bd4d8329ccf4006fcb0c560e9c0ee6)", "development, not used: the same with a 16-sample onset pulse (audio sha256 7e3f1348703fbb4622abc9b887b1b4d640a105bdfd03b915b00ee8e7c0c40f28) and its encode (sha256 869ba89c104bb253a1d6248ede3e4f332aef61c522e083b6e8e5365ad8c225aa)", "development, not used: the continuous master's encode (sha256 a741eb84d5ac71c5de174b99f44fba390be727fd1fb326cce97d97420cc49400) and its two copies joined (sha256 9f1a9e7feadb1bd51360c0fe832c27be463b48a0c9e62a525df27d7cf25859f5)", "development, not used: the join-length results of four truncations of the continuous master (sha256 25fd78dbb134efd108b4b4a2ac0b4449ab100e333e7a261392a9364daab587c0)"],
+     "dolby_calls": ["as M1.1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --start 0 --data-rate <rate> --overwrite 1"],
+     "threshold": {"metric": "per master, Q = Z_dolby / Z_candidate over frame 0 (tools/joc_start_ratio.py, unchanged: the Dolby decode, oadec's default and the OwnMatrix candidate through the same QMF analysis, floor 60 dB, lag 0, object o to Dolby channel o+1)", "comparison": "<=", "value": {"imag_over_abs": 0.001, "spread_bands_objects": 0.005, "per_slot_median_q_minus_1": 0.01}, "unit": "ratio (tools/joc_start_ratio.py limits as they stand)", "written_utc": "2026-11-30T18:41:44Z", "rationale": "M7.1 measured frame 0 only from slot 2 on: its inputs put nothing above the floor in slots 0-1. Development measurements made outside the gate (results seen; not evidence; their masters are not used here) showed that an onset pulse of 8-32 samples followed by silence to sample 2400 lifts slot 0 above the -60 dB floor when the objects are active from the start. M7.1b repeats the test on six new masters made to that recipe with new values, so that slot 0 is judged. This is a new pre-registration; M7.1's is not changed.", "conditions": {"materials": "6 new DAMF masters from m71b make_masters.py: 48 kHz, 24 bit, 10 silent bed channels and 5 objects active from sample 0, each a tone plus uniform noise (frequencies 457, 1129, 2311, 3967, 7013 Hz; numpy seeds 7101-7105; fixed positions; none of them the development values); object k's sample 0 is +0.23, -0.27, +0.21, -0.29, +0.26 of full scale, samples 1..w-1 its tone plus noise, samples w..2399 zero, then tone plus noise again; w = 8, 12, 16, 20, 24, 32 samples; 48000 samples each", "encode": "DME 4.0's dee_ddpjoc_encoder (DEE 6.5.4) through measure.py run, scenario M7.1b, the dolby queue: w 8, 12, 16 at 768 kbit/s and w 20, 24, 32 at 1024 kbit/s", "decode": "Reference Player 4.3, M7.1's pipeline (as M1.1); oadec joc_tap default and --first-frame-own", "active_object": "mean Dolby power over the first 10 frames above -100 dB (M7.1's rule)", "H-A1b": {"per_master": "within the limits: joc_start_ratio's H-A1 is supported; a master with a measured cell and H-A1 not supported exceeds them", "coverage": "at least 4 of the 6 masters have >= 8 measured cells in slot 0 and a measured cell in every one of the 24 slots of frame 0 (cells counted with joc_start_ratio's own floor rule)", "supported": "the coverage condition holds and every master (all 6, each with measured cells) is within the limits", "rejected": "any master with a measured cell exceeds the limits", "unresolved": "anything else"}, "candidate": {"frame0_snr_db_min": 90, "window_object_samples": [0, 1536], "per": "every active object of every master, SNR of Dolby against OwnMatrix over the first 1536 output samples", "identical_bytes_from_object_sample": 639, "identical_between": "oadec default and OwnMatrix outputs", "supported": "6/6 masters", "rejected": "any master fails", "unresolved": "a master could not be measured; never counted as a success", "no_relative_condition": "there is no condition relative to the next frame: M7.1's 'within 3 dB of the next window' compared with a quantity that does not bear on the hypothesis. This is a new pre-registration; M7.1's condition stays as written there"}, "rules": "every Dolby call through measure.py run after the lock is verified, under r7-heavy.sh dolby, without --gst-debug; the decoder's default path does not change and no TapOptions field or CLI flag is added; a threshold is not changed after a result is seen; what cannot be measured is not a success"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the masters are new, no older Dolby result of them exists"},
+     "source": "R7 P4, the lead's decision of 2026-11-30 on the development measurements of the first slot"
+    },
+    {
+     "id": "M7.2d",
+     "question": "a join of a stream to itself: does Dolby's object output follow a restart of the decoder (H-B3, the join as a restart)?",
+     "inputs": ["m72d-n46592 (46592 samples, continuous, 768 kbit/s; .atmos sha256 0769921fb0ad504fa08ec36b39bfce92d62b8f19a275975c6af1b46878b4669f, .metadata sha256 60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca, .audio sha256 b9110cd8e6f68d99fc7397200f03240b5a4798ab735982542c596e9e2bbbd8f8)", "m72d-n47250 (47250 samples, continuous, 768 kbit/s; .atmos sha256 265ad2323ef45bb86a0b3000c1b20701df93d9b5762ecbd3d718f75a9af321c6, .metadata sha256 60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca, .audio sha256 1a39202007dc79e2591c4280208cfc351a95d96dfd8d4fa924acc991c87de073)", "m72d-n47750 (47750 samples, continuous, 768 kbit/s; .atmos sha256 6cbd674bdba2ca77c8b056017fd9f4bcbd059f2dc11f1007bf41f8752c7d33f1, .metadata sha256 60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca, .audio sha256 07a99c8406a3995d63525e78dbd5cc8c7d189bfc200b9cfe11b4ced749c432f3)", "m72d-n48000 (48000 samples, continuous, 768 kbit/s; .atmos sha256 208170d9937d5d0851bb57be3747c436e1cc730579d620080b5ef792bb0add28, .metadata sha256 60f0f234daeb19c5f94893b735cc64b9edd16edd24e708eb790ba54f733c11ca, .audio sha256 24280fc3f59dbfc0cf988b751cf656366139069aaba6c99f5c6def03af15d3aa)", "their four DEE 6.5.4 encodes S and the joins S+S (two copies, byte for byte; SHA-256 recorded before any Dolby decode)", "development, not used: a first-slot development master made outside the gate, continuous (audio sha256 23bf97260a0a4dcb9f2c7f3d48d1214900bd4d8329ccf4006fcb0c560e9c0ee6)", "development, not used: the same with a 16-sample onset pulse (audio sha256 7e3f1348703fbb4622abc9b887b1b4d640a105bdfd03b915b00ee8e7c0c40f28) and its encode (sha256 869ba89c104bb253a1d6248ede3e4f332aef61c522e083b6e8e5365ad8c225aa)", "development, not used: the continuous master's encode (sha256 a741eb84d5ac71c5de174b99f44fba390be727fd1fb326cce97d97420cc49400) and its two copies joined (sha256 9f1a9e7feadb1bd51360c0fe832c27be463b48a0c9e62a525df27d7cf25859f5)", "development, not used: the join-length results of four truncations of the continuous master (sha256 25fd78dbb134efd108b4b4a2ac0b4449ab100e333e7a261392a9364daab587c0)"],
+     "dolby_calls": ["as M1.1", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <master> -o <out> --start 0 --data-rate <rate> --overwrite 1"],
+     "threshold": {"metric": "start and length of the zero run at the join J in Dolby's decode of S+S, per object", "comparison": "in", "value": {"start_rel_J": [-961, -833], "length": [897, 1025]}, "unit": "samples: start J-897 +- 64, length 961 +- 64", "written_utc": "2026-11-30T18:44:14Z", "rationale": "Development measurements made outside the gate (results seen; not evidence; their streams are not used here) put the Dolby output of two copies of one stream at exact zero over [J-897, J+64) and back to the stand-alone decode from about J+1028 on (J+1107 for one length). The model below is that of a restart, from the frame AFTER the restarting frame (amended before any run, 2026-11-30T18:44:14Z); it is built in the analysis script from oadec's own decode, with no new decoder code. New masters and encodes; M7.2, M7.2b and M7.2c are not changed.", "conditions": {"materials": "4 new DAMF masters from m71b make_masters.py, continuous (no pulse), 5 objects active from sample 0, tone plus uniform noise (frequencies 389, 863, 1747, 3301, 6151 Hz; numpy seeds 7201-7205; fixed positions; none of them the development values nor M7.1b's), 46592, 47250, 47750 and 48000 samples, 48 kHz, 24 bit, 10 silent bed channels", "encode": "DME 4.0's dee_ddpjoc_encoder (DEE 6.5.4) at 768 kbit/s through measure.py run, scenario M7.2d, the dolby queue", "join": "S+S is two copies of S byte for byte; J = 1536 x (frames of S); oadec verify --json must show 0 counter restarts on S and exactly 1 restart and 0 gaps on S+S, else the master is dropped and said so", "decode": "Reference Player 4.3, M7.1's pipeline (as M1.1), of S and of S+S; oadec joc_tap --first-frame-own on S gives A", "model": {"n < J-897": "A[n]", "J-897 <= n < J+64": "0", "J+64 <= n < J+1536": "no prediction", "n >= J+1536": "A[n-J]"}, "per_object": "every one of the 5 objects of every master (Dolby channels 1-5): the longest run of exact zeros within [J-3*1536, J+3*1536) starts at J-897 +- 64 and is 961 +- 64 samples long; every sample of [J-897+64, J+64-64) is exactly 0; SNR(Dolby, model) >= 90 dB over n < J-897 and >= 90 dB over n >= J+1536 (to the end of the shorter of Dolby's joined output and J + len(A))", "supported": "4/4 masters, every object, every condition", "rejected": "any condition fails", "unresolved": "a master could not be measured; never counted as a success", "described_not_judged": "over [J+64, J+1536): per-object SNR of Dolby against A[n-J] and the count of samples where Dolby's joined output differs from Dolby's stand-alone decode of S; whether Dolby's joined output equals its stand-alone decode bit for bit for n >= J+1536; per master, the last sample (relative to J) where Dolby's joined output differs from its stand-alone decode; development observations outside the gate, for reference only: last differing sample J+1027, and J+1107 for one length", "rules": "every Dolby call through measure.py run after the lock is verified, under r7-heavy.sh dolby, without --gst-debug; the decoder's default path does not change and no TapOptions field or CLI flag is added; a threshold is not changed after a result is seen; what cannot be measured is not a success"}},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the masters are new, no older Dolby result of them exists"},
+     "source": "R7 P4, the lead's decision of 2026-11-30 on the development measurements of the join"
+    }
+   ]
+  },
+  {
+   "id": "M8",
+   "title": "TrueHD and metadata",
+   "measurements": [
+    {
+     "id": "M8.1",
+     "question": "extended precision per axis",
+     "inputs": ["three new DAMF masters (x only, z only, x and z)"],
+     "dolby_calls": ["as M3.4", "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <damf> -o <out>"],
+     "threshold": {"metric": "off-grid count per axis; |error| on the moving axis", "comparison": "<=", "value": "1/310 + 1/620", "unit": "position units; fixed axis 0 off-grid, moving axis > 0", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M8.1; d-thd-meta M-D1 (one payload off-grid on a fixed axis is 'changed')"},
+     "comparable_to_legacy": {"value": "no", "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"},
+     "source": "d-thd-meta report section 4",
+     "note": "y unmeasurable (symmetry); JOC part unmeasurable if JOC writes no extended precision"
+    },
+    {
+     "id": "M8.2",
+     "question": "bit order of trim_balance_presence[]",
+     "inputs": ["FFmpeg cuts of two library E-AC-3 tracks (names local)"],
+     "dolby_calls": [],
+     "threshold": {"metric": "trim elements passing size and zero-fill under reading B", "comparison": "==", "value": "1855/1855", "unit": "elements", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M8.2; if reading A also passes 1855/1855: 'does not separate', not a success"},
+     "comparable_to_legacy": {"value": "no", "reason": "no Dolby tool; an independent reading of a Dolby-made stream"},
+     "source": "d-thd-meta report section 4"
+    },
+    {
+     "id": "M8.3",
+     "question": "does Dolby read the nested trimMode form",
+     "inputs": ["R6 M4.8 base + variants (a)-(c)"],
+     "dolby_calls": ["as M4.8"],
+     "threshold": {"metric": "atmos_info shows the value; the stream has global_trim_mode 2 and trim_centre -3 dB in one configuration only", "comparison": "==", "value": true, "unit": "flag; atmos_info shows nothing -> unmeasurable, no name invented", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M8.3; d-thd-meta M-D3"},
+     "comparable_to_legacy": {"value": "yes", "reason": "R6 M4.8 tried the flat form on the same base"},
+     "source": "d-thd-meta report section 4"
+    },
+    {
+     "id": "M8.4",
+     "question": "what the new rules find in the corpus",
+     "inputs": ["127 streams + census cuts"],
+     "dolby_calls": [],
+     "threshold": {"metric": "findings of the new rules; PCM/DAMF/ADM byte differences B0 vs candidate", "comparison": "==", "value": 0, "unit": "findings, bytes", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M8.4; d-thd-meta M-D4"},
+     "comparable_to_legacy": {"value": "no", "reason": "oadec against oadec B0; no Dolby tool"},
+     "source": "d-thd-meta report section 4"
+    },
+    {
+     "id": "M8.6",
+     "question": "TrueHD object PCM, 4.3, frozen holdout",
+     "inputs": [">= 8 opened titles of the frozen TrueHD holdout"],
+     "dolby_calls": ["as M3.1"],
+     "threshold": {"metric": "differing samples at dialnorm -31", "comparison": "==", "value": 0, "unit": "samples", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M8.6; d-thd-meta M-D6", "conditions": {"others": {"gain_db_within": 3e-05, "residual_lsb": [0.398, 0.418], "abs_r_max": 0.01}, "truehdd": "identical bytes", "refused": "counted, not a failure"}},
+     "comparable_to_legacy": {"value": "yes", "reason": "R6 M3.1 decoded other titles the same way against 4.3"},
+     "source": "d-thd-meta report section 4"
+    },
+    {
+     "id": "M8.7",
+     "question": "timestamps against current truehdd (second opinion, not Dolby)",
+     "inputs": ["R6 timing titles + authored scene + 8 holdout"],
+     "dolby_calls": [],
+     "threshold": {"metric": "events whose samplePos differs", "comparison": "==", "value": 0, "unit": "events", "written_utc": "2026-11-29T07:14:01Z", "rationale": "plan section 7 M8.7; d-thd-meta M-D7"},
+     "comparable_to_legacy": {"value": "no", "reason": "truehdd b7503a0 is not a Dolby tool"},
+     "source": "d-thd-meta report section 4"
     }
    ]
   }
