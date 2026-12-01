@@ -719,6 +719,33 @@ fn splice_mute_leaves_a_gap_alone() {
     assert_eq!(bits(&plain), bits(&muted));
 }
 
+/// The numbers of the array under `key` in a JSON text, in the order they
+/// are printed, each parsed from its own digits with `str::parse`.
+fn printed_numbers(text: &str, key: &str) -> Vec<f64> {
+    let start = text
+        .find(&format!("\"{key}\":"))
+        .expect("the key is printed");
+    let open = start + text[start..].find('[').expect("an array follows");
+    let mut depth = 0usize;
+    let mut end = open;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            end = open + i;
+            break;
+        }
+    }
+    text[open..=end]
+        .split(['[', ']', ','])
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().parse::<f64>().expect("a printed number"))
+        .collect()
+}
+
 /// A dump says which switches it ran with and holds the first frame of the
 /// objects through an analysis bank, `[ts][sb][obj]` for its 24 slots: what
 /// the ratio of round 7, M7.1, is worked out on. With every switch off it is
@@ -760,8 +787,25 @@ fn a_dump_records_its_switches_and_the_first_frame_analysed() {
         let chunk: [f64; BANDS] = std::array::from_fn(|i| pcm.objects[0][ts * BANDS + i]);
         bank.step(&chunk, &mut slot);
     }
-    assert_eq!(frame0["re"][SLOTS - 1][5][0].as_f64().unwrap(), slot[5].re);
-    assert_eq!(frame0["im"][SLOTS - 1][5][0].as_f64().unwrap(), slot[5].im);
+    // Read back from the text, not from `serde_json::Value`: the dump prints
+    // each f64 in its shortest round-trip form, but serde_json without its
+    // `float_roundtrip` feature parses a number as significand / 10^k, which
+    // can land one ULP off. `str::parse` rounds correctly, so the equality
+    // stays exact. The value below is one the Linux CI met: serde_json gives
+    // -9.29546254072426e-5 for it.
+    assert_eq!(
+        printed_numbers(r#"{"x":[-9.295462540724261e-5]}"#, "x"),
+        [-9.295462540724261e-5]
+    );
+    let text = std::fs::read_to_string(root.join("off").join("frame0.json")).unwrap();
+    let (re, im) = (printed_numbers(&text, "re"), printed_numbers(&text, "im"));
+    assert_eq!(
+        (re.len(), im.len()),
+        (SLOTS * BANDS * objects, SLOTS * BANDS * objects)
+    );
+    let at = (SLOTS - 1) * BANDS * objects + 5 * objects;
+    assert_eq!(re[at], slot[5].re);
+    assert_eq!(im[at], slot[5].im);
     let (index, _) = read(
         "on",
         TapOptions {
