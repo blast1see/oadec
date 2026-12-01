@@ -22,6 +22,7 @@ mod au_dump;
 mod author;
 mod catalog;
 mod compare;
+mod eac3_fields;
 mod ecpl_inject;
 mod every;
 mod joc_config;
@@ -460,6 +461,16 @@ enum Command {
         /// Also print the exponents and bit allocation of every coded channel.
         #[arg(long)]
         detail: bool,
+    },
+    /// Print where each part of every E-AC-3 syncframe sits, as bit ranges
+    /// (for tools that change one region on purpose).
+    #[command(hide = true)]
+    Eac3Fields {
+        /// Raw E-AC-3 (.ec3/.eac3) elementary stream.
+        file: PathBuf,
+        /// Machine-readable JSON; the only output there is.
+        #[arg(long, required = true)]
+        json: bool,
     },
     /// Write a Dolby Atmos master from a scene description, so a decode can be
     /// checked against authored metadata rather than against another decoder.
@@ -1339,6 +1350,9 @@ where
             detail,
         } => stream_named(&file)
             .and_then(|source| eac3::blocks(&source, frame, part, detail, out))
+            .map(|()| ExitCode::SUCCESS),
+        Command::Eac3Fields { file, json: _ } => stream_named(&file)
+            .and_then(|source| eac3_fields::run(&source, out))
             .map(|()| ExitCode::SUCCESS),
         Command::AtmosAuthor { scene, output } => {
             author::run(&scene, &output).map(|()| ExitCode::SUCCESS)

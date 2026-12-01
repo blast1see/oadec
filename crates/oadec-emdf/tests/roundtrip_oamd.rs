@@ -2468,11 +2468,15 @@ fn seed_files_hold_their_sources() {
             Err(e) => wrong.push(format!("{name}: {e}")),
         }
     }
+    // the `r7-` seeds were written out by hand and are held by what they
+    // parse to (`crates/oadec-fuzz/tests/oamd_seeds.rs`), not by a source here
     let on_disk = std::fs::read_dir(&dir)
         .unwrap()
         .filter(|e| {
-            e.as_ref()
-                .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "bin"))
+            e.as_ref().is_ok_and(|e| {
+                e.path().extension().is_some_and(|x| x == "bin")
+                    && !e.file_name().to_string_lossy().starts_with("r7-")
+            })
         })
         .count();
     assert_eq!(on_disk, sources.len(), "seed files on disk");

@@ -44,7 +44,7 @@ python tools/measure/measure.py lock-init --template tools/measure/oracles.lock.
     --root dme_dee=<Media Encoder>/resources/dee-dir --root drp=<Reference Player> \
     --root dee521=<standalone DEE> --root ffmpeg=<dir> --root truehdd=<dir> \
     --root oadec_path=<dir> --root oadec_b0=<dir> --root python_numpy=<venv Scripts> \
-    --out <work>/oracles.local.json
+    --continuity <round 6 oracles.local.json> --out <work>/oracles.local.json
 python tools/measure/measure.py lock-verify --lock <work>/oracles.local.json
 python tools/measure/measure.py capture --lock <work>/oracles.local.json --exe dee_dthd_encoder \
     --out-dir <work>/m0 -- --help
@@ -77,6 +77,63 @@ python tools/measure/measure.py run --lock <work>/oracles.local.json --scenario 
 
 Exit codes: 0 done, 2 usage or a refused call, 3 the lock does not hold,
 4 the manifest is refused, 5 the tool timed out.
+
+## Round 7
+
+- **Signature gate.** A tool's template entry names `require_signature` (the
+  certificate subject CN, compared exactly) or `null`. `lock-init` reads every
+  file's Authenticode state (`Get-AuthenticodeSignature`, which runs no tool;
+  `--signature-file` for states read elsewhere) and refuses (exit 3) a file
+  not `Valid` under its signer, but for the files `signature_unsigned_by_continuity`
+  names: those may be unsigned or signed by another maker and must carry the
+  SHA-256 of the round 6 lock (`--continuity`). The Reference Player 4.3 signs
+  only `drp.exe` and `drpv.exe`; its decoder libraries, GStreamer and plugins
+  are unsigned, its Qt files signed by Qt. A signed lock has its states read
+  again on every check. A manifest naming a Dolby tool that is not `Valid`
+  (outside continuity) is refused (exit 4). Locks and manifests from before
+  round 7 read as `not_recorded`.
+- **Where the signature cannot be read.** On a platform without Authenticode
+  (Linux CI) every state is `unsupported` and the lock is made with SHA-256
+  alone. Such a lock is enough for oadec, FFmpeg, truehdd and Python, not for
+  a Dolby oracle: `run` and `capture` refuse to start a tool whose template
+  names `require_signature` under an `unsupported` lock (exit 3). Dolby
+  measurements run only on Windows, where the signature is read.
+- **No execution policy is touched.** The reader passes its script to
+  `powershell -NoProfile -NonInteractive -EncodedCommand` (stdin closed); no
+  script file runs and the execution policy is not changed in any scope.
+- **Not in the template:** DEE 5.2.1 (unsigned; no oracle of round 7).
+- **The decoder's log.** `run --gst-debug dlb<name>:<0-9>[,...]` (gst_launch
+  only, Dolby plug-in categories only, else exit 2 before any call) passes
+  `--gst-debug=SPEC --gst-debug-no-color` ahead of the checked pipeline and
+  records `gst_debug` and the full call in `command_tokenised`; without it the
+  record is as before. A `--gst-*` option among the pipeline's own arguments
+  stays refused, and no environment variable is read for the log.
+- **Oracle families.** `reproduced` across `oracle_version_family` and
+  `reference_version_family` needs a `cross_version_threshold` naming both.
+- **Scenarios M5-M8**, categorical thresholds, `conditions`, and measurements
+  with `threshold: null` (descriptions: only `unmeasurable`). `validate --identity`.
+
+Round 7 fix round (the gates an independent review found weak):
+- **A threshold that cannot fail gives no verdict.** An `in` threshold whose
+  classes cover a whole class set (`decode`, `hypothesis`, `splice`) takes any
+  outcome; such a measurement made no prediction and is `unmeasurable`.
+- **Amendments.** A label corrected after the manifest was written keeps its
+  old value in the measurement's dated `amendments`; a threshold is never
+  amended.
+- **Families are required in round 7.** A round 7 `reproduced` (round 7, or
+  scenario M5-M8) names `oracle_version_family` and `reference_version_family`;
+  `none` says no oracle answered and is refused next to a `<DRP>` or `<DME_DEE>`
+  call. Round 6 manifests pass as they were.
+- **Where a signature state came from.** Each lock signature record says
+  `source`: `authenticode`, `unsupported` or `file` (`--signature-file`); the
+  manifest carries it as `signature_source`, and `run` / `capture` records note
+  a file. A Dolby tool's state from a file is refused in a manifest: the option
+  stays for tests, and the difference shows. A round 7 manifest must carry the
+  state of every Dolby tool (`not_recorded` is refused there), a template that
+  names signers does not lock a Dolby-labelled tool without one, and the
+  product match is "dolby" as a word, in any case, after any leading space.
+- **Every spelling of the authorisation-file argument** is refused:
+  `-l`, `-L`, `-lx.lic`, `--license=x`, `--LICENCE-FILE`.
 
 ## Verdicts
 

@@ -131,6 +131,7 @@ fn entry(ledger: &LossLedger, name: &str) -> Option<Entry> {
 fn trims(global_trim_mode: u8, configs: Vec<TrimConfig>) -> Element {
     Element::Trim(TrimElement {
         warp_mode: 1,
+        reserved: 0,
         global_trim_mode,
         configs,
         disable_per_object: None,
@@ -216,6 +217,7 @@ fn marked_reserved_divergence(block: usize) -> Oamd {
                 block,
                 code: 26,
             }],
+            reserved_divergence_codes: Vec::new(),
         }),
     ));
     p

@@ -129,10 +129,16 @@ pub struct Ledgers {
 /// Writes `payloads`, each at its own first sample, through the timeline
 /// into a DAMF set and an ADM file in a directory of their own.
 pub fn outputs(tag: &str, payloads: &[(Payload, u64)], how: &Outputs) -> Ledgers {
+    let parsed: Vec<(Oamd, u64)> = payloads.iter().map(|(p, at)| (parsed(p), *at)).collect();
+    outputs_of_parsed(tag, &parsed, how)
+}
+
+/// [`outputs`] for payloads that are already parsed (bytes written by hand
+/// and read by `Oamd::parse`).
+pub fn outputs_of_parsed(tag: &str, parsed: &[(Oamd, u64)], how: &Outputs) -> Ledgers {
     let dir = std::env::temp_dir().join(format!("oadec-ledger-bytes-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let parsed: Vec<(Oamd, u64)> = payloads.iter().map(|(p, at)| (parsed(p), *at)).collect();
     let program = Program::from_oamd(&parsed[0].0);
     let isf = if how.isf_drop {
         IsfPolicy::Drop

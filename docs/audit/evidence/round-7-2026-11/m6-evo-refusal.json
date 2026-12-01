@@ -1,0 +1,1635 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "7",
+ "scenario": "M6",
+ "title": "Reference Player 4.3: which bits of an E-AC-3 frame its Evolution check guards (M6.1-M6.10)",
+ "created_utc": "2026-11-29T11:52:10Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-29T07:17:57Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": "ffmpeg version 2026-11-19-git-01ca75d350-full_build-www.gyan.dev",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): first line of -version",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "a1a28bd5875aec85aadc5ae367f92a7351539977b2cab728df70b931c1519fbb",
+   "bytes": 4716032,
+   "tool_files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "dee-51-384-noise",
+   "sha256": "00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a",
+   "bytes": 960000
+  },
+  {
+   "label": "lib-51-256-D",
+   "sha256": "7bfb47eace190975c0aba1955275a7b0eb8417afc92351f8f46fdc20a0cb4a88",
+   "bytes": 1918976
+  },
+  {
+   "label": "fixture-joc-clip-gain",
+   "sha256": "86e560fd69a00063edb453e18108840ebd69f353b543b182f19a62ba60e0d2d6",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.1-id.ec3",
+   "sha256": "00bd29548f8336ec876728f061f998b0b4d048335aeaaeca758ca1283ee8ae0a",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.2-all.ec3",
+   "sha256": "a231a30f47a5efb0a0688f151a2c8b5c3eaab10b11082df909b1631547e01a3e",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.3-f300.ec3",
+   "sha256": "543990362af2eaad102be6ec8dc8146b072e3e3a039435e50080dae2feb243b9",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.3-all.ec3",
+   "sha256": "2427f726d28dd6e92eb7be47447a05c53713d924fd370f6b6dd30abc251ae14f",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.4-f300.ec3",
+   "sha256": "c530d63656ca56dc0e9977ef6a707b4d194e070e768369adab0bc28f487d1b0d",
+   "bytes": 960002
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.4-all.ec3",
+   "sha256": "a5165c96d428e8908d06e7ebe8dd4de3a23cf30204efaedfacc489f2844bfaae",
+   "bytes": 961250
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.6-f300.ec3",
+   "sha256": "58439f3f52f5b7be0b9b1a8d7a907e21ff687a9a71ccf66219b1238697556214",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.6-all.ec3",
+   "sha256": "fda3c0f1d74652ca738006e793d6fa5ff66e0de82fbbdeb242bf920cfd5e55ba",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.8-f300.ec3",
+   "sha256": "1ef28ba29b5da74562795bcf8832184ab0a35d1711b500d3183d2f44affaf909",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.8-all.ec3",
+   "sha256": "55ceef1537252e6d56b64f2a96fd5ad7a2a656bb0b4d9bca3fae42c4073667e3",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.9-f300.ec3",
+   "sha256": "dac71138fb11d57365d3c74d37f69c6999cfbf9d0a7adeadbaee642ec10b46ff",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.9-all.ec3",
+   "sha256": "a4001fc406b2703fadd4bbb766a3f497aeb64736257acdb0879d1a0dcf7e387d",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.10-f300.ec3",
+   "sha256": "c45b0015bdd7fafbf0cfaeab904e80a8aedc1880eef3f49eccf278bcd46934d7",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.10-all.ec3",
+   "sha256": "f8c9f12a174320de483d016b4c8de1b20093bd9766e2beaa43e707fe5fe8d0b8",
+   "bytes": 960000
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.1-id.ec3",
+   "sha256": "7bfb47eace190975c0aba1955275a7b0eb8417afc92351f8f46fdc20a0cb4a88",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.2-all.ec3",
+   "sha256": "ae3ee1583e6192d233946de6cc127e64e1c9df776936546b45c664edf8e2e90b",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.7-f300.ec3",
+   "sha256": "0f04ef43ec7b843812f6aa9cd8cb3d5afa87f3c9c59418480d93108a5e11fd55",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.3-f300.ec3",
+   "sha256": "39058c8f47e4ba0aced464346623cade1f3ac1ba2d930864616b2aea0e68739d",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.3-all.ec3",
+   "sha256": "fc176892d6b2b7b5820afd9274dfab61bd0968e560ab515f41d2ee9a026c692b",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.4-f300.ec3",
+   "sha256": "53573384a5ef73e6296d82091d31ada006932d44cd23b4b66be6b0fba49bcded",
+   "bytes": 1918978
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.4-all.ec3",
+   "sha256": "a7f6ff2bd40744a89f0c433a953868b3ac3d59397baacec867856471bcee4bb9",
+   "bytes": 1922724
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.6-f300.ec3",
+   "sha256": "59e26ce462cbae4aa518d095439de0882bfb16981ead6f5ad3c0353fa5a8bd62",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.6-all.ec3",
+   "sha256": "f40222c3e5bda17b99547e23b5afbbe2f7fefe16718dea680026748d28695a00",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.8-f300.ec3",
+   "sha256": "0571a8ad2b9eb4e2cee28f82ff8195aba69eed7d5a7830905ee69c28550a9eb7",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.8-all.ec3",
+   "sha256": "7a23079a2d0c4ff082dbf21273bd97413e9d15c81caa55d6b67cd9c973963fb7",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.9-f300.ec3",
+   "sha256": "a94040f116a83187d04db564afea24922ad6bae3fdd52e8e80288972238dcf2b",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.9-all.ec3",
+   "sha256": "a11c0dec7170e305c3008c6bd03063bd055a374cfa23eecb542b1b9ec182a5ec",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.10-f300.ec3",
+   "sha256": "e52ab4c9c238b2f182d21f6920640ed1e3c7dd74e90f4f8960c89fa790a58936",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.10-all.ec3",
+   "sha256": "7178ebea6655a1a99e080993e503cf2bc9037974224a44372c3452e23e5b926f",
+   "bytes": 1918976
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.1-id.ec3",
+   "sha256": "86e560fd69a00063edb453e18108840ebd69f353b543b182f19a62ba60e0d2d6",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.2-all.ec3",
+   "sha256": "00291204ff4371cdaea0be43d2ee53220472084dc8c767b22ce1d08c0a5af292",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.7-f300.ec3",
+   "sha256": "55809dcaa1605d09bff95a219fcc5da60fca7c4a7bd28a5430aa3b9fa10a9c11",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.3-f300.ec3",
+   "sha256": "0d74ed048f598a2ac4ed1490bda2e0706dc4c57540dcef8816f2c15ae02ba2c0",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.3-all.ec3",
+   "sha256": "1e4261f1b8181faf67d56f96067a8926c0e3e169a2e2928eb8ce011d28f6852b",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.4-f300.ec3",
+   "sha256": "f716644a9b859bd003ecc6242d15b84a0b0fd5104a02b379e39d52fa5bf4661f",
+   "bytes": 3864578
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.4-all.ec3",
+   "sha256": "de781a185b4186031e1f07e5211304bff61325bec0ea47ba75932c65b806d2e4",
+   "bytes": 3867092
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.6-f300.ec3",
+   "sha256": "251eb865b8ef8f711b7cb8fdb6fd1327253350e5935b0b38caa184257a655935",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.6-all.ec3",
+   "sha256": "d9e218cdd3c23a6633e52e5ed7492108444b0a9b8e779d52615515433c643b67",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.8-f300.ec3",
+   "sha256": "1141df1c04362db53c5a1fdb49a156df534ef86610b4bd3f40471e4c096139ae",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.8-all.ec3",
+   "sha256": "3ce766b2f30b130f46b4d063432ed3fbbca5f95cd0d69cfd6afbe989999ca45f",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.9-f300.ec3",
+   "sha256": "43423b0406ee1327067c931158f3a8aebe50bbfe8a1eb0654d74e528d8be1f0f",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.9-all.ec3",
+   "sha256": "6a5aa1746063949d7a21acdc74f78d26c189c4ec5c4b3b00dd3ecaf81740e63b",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.10-f300.ec3",
+   "sha256": "9312eeb37e2fe273ca10b62eb0cb6b6d7f0b8dbd6e4da9554d502a5eeb0f89fc",
+   "bytes": 3864576
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.10-all.ec3",
+   "sha256": "50ff8f86eae146cf976aef8026f8c6ce56efe8254b09535f3c371a4fdfda0da5",
+   "bytes": 3864576
+  }
+ ],
+ "outputs": [
+  {
+   "label": "m6.dee-51-384-noise.M6.1-src.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.1-id.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.2-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.3-f300.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.3-all.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.4-f300.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.4-all.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.6-f300.dolby43.f32",
+   "sha256": "b9c49e5e1baf6f79021b0b4a2ecdabb445b76ccecb2fa342936a3e1baf4ea8f2",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.6-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.8-f300.dolby43.f32",
+   "sha256": "b9c49e5e1baf6f79021b0b4a2ecdabb445b76ccecb2fa342936a3e1baf4ea8f2",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.8-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.9-f300.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.9-all.dolby43.f32",
+   "sha256": "f65974eaa3da8efe4b387522c1f046224c9c67b5800765041c82622c49152fb7",
+   "bytes": 23033088
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.10-f300.dolby43.f32",
+   "sha256": "8a8dc923e848715b917e9eccbc967cd6d1e680780eb452519e65296543d64279",
+   "bytes": 22922496
+  },
+  {
+   "label": "m6.dee-51-384-noise.M6.10-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.1-src.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.1-id.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.2-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.7-f300.dolby43.f32",
+   "sha256": "0e9f2c6c229174dbc3ca83cd43ceefab1acf057d3828fc99a820aef001627e8b",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.3-f300.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.3-all.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.4-f300.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.4-all.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.6-f300.dolby43.f32",
+   "sha256": "0e9f2c6c229174dbc3ca83cd43ceefab1acf057d3828fc99a820aef001627e8b",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.6-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.8-f300.dolby43.f32",
+   "sha256": "0e9f2c6c229174dbc3ca83cd43ceefab1acf057d3828fc99a820aef001627e8b",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.8-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.9-f300.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.9-all.dolby43.f32",
+   "sha256": "d53d9bbe6d02b6aacb3043c9dd3d2b682a039fbe3f56704e2678046baf48ede7",
+   "bytes": 69076224
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.10-f300.dolby43.f32",
+   "sha256": "8c5a8e03a61067a6bb904f7df4ee6ded598960896e338870cc5db59366a7e40c",
+   "bytes": 68965632
+  },
+  {
+   "label": "m6.lib-51-256-D.M6.10-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.1-src.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.1-id.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.2-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.7-f300.dolby43.f32",
+   "sha256": "56f7940eb0e6594c4c5e88f9ce8ba5c7434b8c197fcc76630b5a6c69748312e0",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.3-f300.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.3-all.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.4-f300.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.4-all.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.6-f300.dolby43.f32",
+   "sha256": "56f7940eb0e6594c4c5e88f9ce8ba5c7434b8c197fcc76630b5a6c69748312e0",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.6-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.8-f300.dolby43.f32",
+   "sha256": "56f7940eb0e6594c4c5e88f9ce8ba5c7434b8c197fcc76630b5a6c69748312e0",
+   "bytes": 11052288
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.8-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.9-f300.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.9-all.dolby43.f32",
+   "sha256": "575f840e51b8e08380f87348630f228d659ca39596be55d2cc1555446fb84e18",
+   "bytes": 46368000
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.10-f300.dolby43.f32",
+   "sha256": "5ee2fd6ed3a90f6fb21dcaa22b03806caf378f647f8e0965553bed50a0ee5c69",
+   "bytes": 46257408
+  },
+  {
+   "label": "m6.fixture-joc-clip-gain.M6.10-all.dolby43.f32",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "bytes": 0
+  }
+ ],
+ "measurements": [
+  {
+   "id": "M6.1",
+   "question": "DRP 4.3 EVO refusal: control: the stream through the tool unchanged (identity)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome; PCM SHA-256 against the source decode",
+    "comparison": "in",
+    "value": [
+     "decoded"
+    ],
+    "unit": "class (and identical bytes)",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.1: predicted under H1 (tool correctness)",
+    "kind": "categorical",
+    "conditions": {
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "id": {
+      "outcome": "decoded",
+      "output_bytes": 23033088,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "lib-51-256-D": {
+     "id": {
+      "outcome": "decoded",
+      "output_bytes": 69076224,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "id": {
+      "outcome": "decoded",
+      "output_bytes": 46368000,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region identity",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome; PCM SHA-256 against the source decode",
+   "verdict": "reproduced",
+   "verdict_reason": "3 of 3 sources in the class written before the run (variant 'id'); edited stream SHA-256 equal to the source and decode byte-identical",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decodes of edited streams against DRP 4.3 decodes of their sources"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decodes of edited streams against DRP 4.3 decodes of their sources"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M6.2",
+   "question": "DRP 4.3 EVO refusal: one AHT/mantissa bit of block 5 flipped (protected region), size kept",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome",
+    "comparison": "in",
+    "value": [
+     "refused"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.2: predicted under H1 (H1)",
+    "kind": "categorical",
+    "conditions": {
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    },
+    "lib-51-256-D": {
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region mantissa --block 5 --frame all",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome",
+   "verdict": "reproduced",
+   "verdict_reason": "3 of 3 sources in the class written before the run (variant 'all')",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M6.3",
+   "question": "DRP 4.3 EVO refusal: a meaningless flag of infomdat (e.g. copyrightb) flipped",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome",
+    "comparison": "in",
+    "value": [
+     "decoded"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.3: predicted under H1 (H1 scope)",
+    "kind": "categorical",
+    "conditions": {
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 23033088,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 23033088,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 69076224,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 69076224,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 46368000,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 46368000,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region infomdat --frame <300|all>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome",
+   "verdict": "reproduced",
+   "verdict_reason": "3 of 3 sources in the class written before the run (variant 'all')",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M6.4",
+   "question": "DRP 4.3 EVO refusal: one zero word after the last audio block, frmsiz + 1",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome",
+    "comparison": "in",
+    "value": [
+     "decoded"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.4: predicted under H1 (H2 / H4)",
+    "kind": "categorical",
+    "conditions": {
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 23033088,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 23033088,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 69076224,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 69076224,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 46368000,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 46368000,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region pad-word --frame <300|all>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome",
+   "verdict": "reproduced",
+   "verdict_reason": "3 of 3 sources in the class written before the run (variant 'all')",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M6.5",
+   "question": "DRP 4.3 EVO refusal: a fill byte after the container in the skip field changed (where there is one)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome",
+    "comparison": "in",
+    "value": [
+     "decoded"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.5: predicted under H1 (H1 scope, H3)",
+    "kind": "categorical",
+    "conditions": {
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "unmeasurable",
+      "why": "the bit editor refused: the frame has no skip-field bytes outside an EMDF container"
+     },
+     "all": {
+      "outcome": "unmeasurable",
+      "why": "the bit editor refused: no frame has the region skipfill: the frame has no skip-field bytes outside an EMDF container"
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "unmeasurable",
+      "why": "the bit editor refused: the frame has no skip-field bytes outside an EMDF container"
+     },
+     "all": {
+      "outcome": "unmeasurable",
+      "why": "the bit editor refused: no frame has the region skipfill: the frame has no skip-field bytes outside an EMDF container"
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "unmeasurable",
+      "why": "the bit editor refused: the frame has no skip-field bytes outside an EMDF container"
+     },
+     "all": {
+      "outcome": "unmeasurable",
+      "why": "the bit editor refused: no frame has the region skipfill: the frame has no skip-field bytes outside an EMDF container"
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region skipfill --frame <300|all>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome",
+   "verdict": "unmeasurable",
+   "verdict_reason": "the region is absent in every source: refused: no frame has the region skipfill: the frame has no skip-field bytes outside an EMDF container"
+  },
+  {
+   "id": "M6.6",
+   "question": "DRP 4.3 EVO refusal: dialnorm (bsi, protected region) moved by 1 dB",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome",
+    "comparison": "in",
+    "value": [
+     "refused"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.6: predicted under H1 (H1 vs H6)",
+    "kind": "categorical",
+    "conditions": {
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     },
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     },
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     },
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region bsi-dialnorm --delta 1 --frame <300|all>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome",
+   "verdict": "reproduced",
+   "verdict_reason": "3 of 3 sources in the class written before the run (variant 'all')",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M6.7",
+   "question": "DRP 4.3 EVO refusal: M6.2 in frame n=300 only",
+   "evidence_class": "K",
+   "threshold": null,
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "unmeasurable",
+      "why": "the bit editor refused: the region is empty in this frame"
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region mantissa --block 5 --frame 300",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "verdict": "unmeasurable",
+   "verdict_reason": "a description (threshold null, ONAY 1): no reproduced or changed is given",
+   "answer": "Main source: block 5 of frame 300 has no mantissa bits, so the single-frame mantissa edit was not made. Second and key-0 sources: the decoder writes frames 0-299 byte-identical to the source decode and stops the stream at frame 300 with DDPI_UDC_EVO_STATUS_ERROR; the single-frame dialnorm (M6.6) and primary-word (M6.8) edits do the same on all three sources. The refusal stops the stream at the first frame whose protection fails; that frame is not concealed and the stream does not resume."
+  },
+  {
+   "id": "M6.8",
+   "question": "DRP 4.3 EVO refusal: one bit of the primary protection word flipped (inside the container)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome",
+    "comparison": "in",
+    "value": [
+     "refused"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.8: predicted under H1 (does 4.3 check the word)",
+    "kind": "categorical",
+    "conditions": {
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     },
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     },
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 11052288,
+      "evo_status_error": true,
+      "identical_to_source_decode": false,
+      "output_frames": 300.0
+     },
+     "all": {
+      "outcome": "refused",
+      "output_bytes": 0,
+      "evo_status_error": true
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region protection-primary --frame <300|all>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome",
+   "verdict": "reproduced",
+   "verdict_reason": "3 of 3 sources in the class written before the run (variant 'all')",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decoder outcome against a class written for DRP 4.3"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  },
+  {
+   "id": "M6.9",
+   "question": "DRP 4.3 EVO refusal: one bit of the secondary word only",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "decoder outcome",
+    "comparison": "in",
+    "value": [
+     "refused",
+     "decoded"
+    ],
+    "unit": "class",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "report 4.2 M7B.9 writes no prediction: either outcome is information (which word 4.3 checks)",
+    "kind": "categorical",
+    "conditions": {
+     "prediction": null,
+     "hypothesis_rule": "H1 'supported' only if M6.2 and M6.6 refused, M6.3, M6.4 and M6.5 decoded, M6.1 byte-identical, and the pattern repeats on the two other sources; any other pattern: 'H1 falls' (plan section 7, M6.1-M6.10)"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 23033088,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 23033088,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 69076224,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 69076224,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "decoded",
+      "output_bytes": 46368000,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     },
+     "all": {
+      "outcome": "decoded",
+      "output_bytes": 46368000,
+      "evo_status_error": false,
+      "identical_to_source_decode": true
+     }
+    }
+   },
+   "commands": [
+    "python tools/ec3_bitedit.py <source> <output> --region protection-secondary --frame <300|all>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "metric": "decoder outcome",
+   "verdict": "unmeasurable",
+   "verdict_reason": "no prediction: the threshold written before the run takes both decoder outcomes, so it cannot fail; the outcome is recorded in value: decoded, byte-identical to the source decode, on 3 of 3 sources (the secondary word is not checked by 4.3)",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "verdict",
+     "old": "reproduced",
+     "new": "unmeasurable",
+     "reason": "round 7 fix 1: the threshold takes both classes of the decode set, so it cannot fail; the measurement made no prediction (its rationale says so) and gives no reproduced. The threshold text is unchanged."
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "verdict_reason",
+     "old": "3 of 3 sources in the class written before the run (variant 'all')",
+     "new": "no prediction: the threshold written before the run takes both decoder outcomes, so it cannot fail; the outcome is recorded in value: decoded, byte-identical to the source decode, on 3 of 3 sources (the secondary word is not checked by 4.3)",
+     "reason": "round 7 fix 1: the threshold takes both classes of the decode set, so it cannot fail; the measurement made no prediction (its rationale says so) and gives no reproduced. The threshold text is unchanged."
+    }
+   ]
+  },
+  {
+   "id": "M6.10",
+   "question": "DRP 4.3 EVO refusal: CRC broken on purpose (control)",
+   "evidence_class": "K",
+   "threshold": null,
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "dee-51-384-noise": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 22922496,
+      "evo_status_error": false,
+      "identical_to_source_decode": false,
+      "first_differing_frame": 298,
+      "output_frames": 622.0
+     },
+     "all": {
+      "outcome": "other",
+      "output_bytes": 0,
+      "evo_status_error": false
+     }
+    },
+    "lib-51-256-D": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 68965632,
+      "evo_status_error": false,
+      "identical_to_source_decode": false,
+      "first_differing_frame": 298,
+      "output_frames": 1871.0
+     },
+     "all": {
+      "outcome": "other",
+      "output_bytes": 0,
+      "evo_status_error": false
+     }
+    },
+    "fixture-joc-clip-gain": {
+     "f300": {
+      "outcome": "other",
+      "output_bytes": 46257408,
+      "evo_status_error": false,
+      "identical_to_source_decode": false,
+      "first_differing_frame": 298,
+      "output_frames": 1255.0
+     },
+     "all": {
+      "outcome": "other",
+      "output_bytes": 0,
+      "evo_status_error": false
+     }
+    }
+   },
+   "commands": [
+    "the first bit of crc2 flipped in frame 300 or in every frame of the M6.1 output; CRC not repaired (local measurement script, no tool of the repository changed)",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=7 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "dee-51-384-noise",
+    "lib-51-256-D",
+    "fixture-joc-clip-gain"
+   ],
+   "verdict": "unmeasurable",
+   "verdict_reason": "a description (threshold null, ONAY 1): no reproduced or changed is given",
+   "answer": "crc2 broken in frame 300: no EVO error; the decode runs to the end, frames 0-297 byte-identical, output 4608 samples per channel (3 frames) shorter than the source decode; on the key-0 source the rest equals the source decode shifted by those 3 frames, on the other two it does not (max difference 0.0064 and 0.0015). crc2 broken in every frame: the parser finds no valid frame (0 bytes, no EVO error). A CRC failure is a different behaviour from the EVO refusal."
+  }
+ ],
+ "notes": [
+  "Hypothesis H1 (the primary protection word covers the audio blocks and the bsi, not infomdat, the tail after the last audio block or the secondary word): every measured cell on all three sources is in the class H1 predicts; by the rule written before the run H1 is 'unresolved', not 'supported', because M6.5 (skip-field fill) could not be measured: no source has skip-field bytes outside an EMDF container.",
+  "The secondary protection word is not checked by Reference Player 4.3: a flipped bit in it decodes byte-identical (M6.9, three sources, frame 300 and every frame).",
+  "The key-0 source of the research report is not on disk; by a rule written before any Dolby call the first clean key-0 JOC clip of the corpus with at least 301 frames was taken.",
+  "No protection word was computed and no key was used; the bit editor rewrites only the CRC words.",
+  "Every decode went through tools/measure/measure.py run under the local lock, re-verified with the signature reading at each call.",
+  "Amended 2026-11-30 (round 7 fix 1): M6.9's verdict reproduced became unmeasurable (no prediction); its threshold takes both decoder outcomes and cannot fail. The old verdict and reason are kept in the measurement's amendments; the threshold and the measured value are unchanged.",
+  "Amended 2026-11-30 (round 7 fix 2): oracle_version_family and reference_version_family filled in for every reproduced (M6.1 drp-4.3/drp-4.3, M6.2 drp-4.3/drp-4.3, M6.3 drp-4.3/drp-4.3, M6.4 drp-4.3/drp-4.3, M6.6 drp-4.3/drp-4.3, M6.8 drp-4.3/drp-4.3), from the lock and identity records of this manifest; dated in each measurement's amendments. No verdict changed."
+ ]
+}

@@ -264,3 +264,34 @@ fn a_stream_written_with_a_plan_is_clean() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A `target standard` twin whose amplitude differs from band to band (round
+/// 7: its band structure rewritten, every sub-band its own band) is a
+/// stream `verify` calls clean, with no frame of enhanced coupling.
+#[test]
+fn a_band_by_band_twin_is_clean() {
+    let dir = temp("twin-bands");
+    for (tag, plan) in [
+        (
+            "twin-select",
+            "amp pattern 0,9,31\nband 1,4\nrest 3\nseed zero\ntarget standard\n",
+        ),
+        ("twin-all", "amp all\nseed zero\ntarget standard\n"),
+    ] {
+        let (ran, _) = injected(&dir, tag, &[], Some(plan));
+        assert_eq!(ran.status.code(), Some(0), "{tag}: {}", text(&ran.stderr));
+        let out = dir.join(format!("{tag}.ec3"));
+        let verified = oadec(&["verify", "--json", out.to_str().unwrap()]);
+        assert_eq!(
+            verified.status.code(),
+            Some(0),
+            "{tag}: {}",
+            text(&verified.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
+        assert_eq!(report["clean"], true, "{tag}: {report}");
+        assert_eq!(report["frames"], 63, "{tag}");
+        assert_eq!(report["ecpl_frames"], 0, "{tag}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

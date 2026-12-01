@@ -288,7 +288,12 @@ fn a_warning_fails_a_stream_of_the_ac3_family_only_below_the_default_threshold()
     );
     assert_eq!(d["rules"][0]["id"], "oamd.stale_size");
     assert_eq!(d["rules"][0]["delivery"], false);
-    assert_eq!(d["counts"]["warning"], 1);
+    // The changed bit also makes the element's id 8, which table 26 reserves:
+    // round 7's `oamd.unknown_element` names it, a second warning on the same
+    // payload (it was 1 warning before round 7).
+    assert_eq!(d["rules"][1]["id"], "oamd.unknown_element");
+    assert_eq!(d["rules"][1]["delivery"], false);
+    assert_eq!(d["counts"]["warning"], 2);
 
     // the same bytes, with the threshold at the warning
     for threshold in ["warning", "info"] {

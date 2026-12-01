@@ -1,0 +1,471 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "7",
+ "scenario": "M5",
+ "title": "Round 7 oracle identity: SHA-256 and Authenticode state of every locked file",
+ "created_utc": "2026-11-29T09:59:39Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-29T07:17:57Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": "ffmpeg version 2026-11-19-git-01ca75d350-full_build-www.gyan.dev",
+   "version_source": "m0-tool-identity.json (same SHA-256): first line of -version",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "a1a28bd5875aec85aadc5ae367f92a7351539977b2cab728df70b931c1519fbb",
+   "bytes": 4716032,
+   "tool_files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "its SHA-256 differs from the one m0-tool-identity.json names, so that record's version is not used"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "its SHA-256 differs from the one m0-tool-identity.json names, so that record's version is not used"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  }
+ ],
+ "inputs": [],
+ "outputs": [],
+ "measurements": [
+  {
+   "id": "M5.0",
+   "question": "oracle identity: is every locked Dolby binary the one Dolby signed",
+   "answer": "Every Dolby-signed locked binary is Valid: 12/12 of Media Encoder 4.0's dee-dir, 2/2 of Reference Player 4.3 (drp.exe, drpv.exe). The other 242 Reference Player files ship unsigned or signed by Qt or Microsoft and are locked by SHA-256 continuity: 242/242 equal to the round 6 lock.",
+   "evidence_class": "K",
+   "metric": "Authenticode state of every locked binary its maker signs (Dolby: CN 'Dolby Laboratories, Inc.'); every file the template takes by SHA-256 continuity equal to the round 6 lock",
+   "value": {
+    "dolby_signed_valid": {
+     "dme_dee": 12,
+     "drp": 2
+    },
+    "dolby_signed": {
+     "dme_dee": 12,
+     "drp": 2
+    },
+    "continuity_files": 242,
+    "continuity_equal_to_round_6": 242,
+    "states": {
+     "dme_dee": [
+      {
+       "status": "Valid",
+       "signer": "Dolby Laboratories, Inc.",
+       "rule": "required",
+       "files": 12
+      }
+     ],
+     "drp": [
+      {
+       "status": "NotSigned",
+       "signer": null,
+       "rule": "sha256_continuity",
+       "files": 143
+      },
+      {
+       "status": "Valid",
+       "signer": "Dolby Laboratories, Inc.",
+       "rule": "required",
+       "files": 2
+      },
+      {
+       "status": "Valid",
+       "signer": "Microsoft Corporation",
+       "rule": "sha256_continuity",
+       "files": 1
+      },
+      {
+       "status": "Valid",
+       "signer": "Microsoft Windows",
+       "rule": "sha256_continuity",
+       "files": 1
+      },
+      {
+       "status": "Valid",
+       "signer": "The QT Company Oy",
+       "rule": "sha256_continuity",
+       "files": 96
+      },
+      {
+       "status": "Valid",
+       "signer": "The Qt Company Oy",
+       "rule": "sha256_continuity",
+       "files": 1
+      }
+     ],
+     "ffmpeg": [
+      {
+       "status": "NotSigned",
+       "signer": null,
+       "rule": "recorded",
+       "files": 2
+      }
+     ],
+     "truehdd": [
+      {
+       "status": "NotSigned",
+       "signer": null,
+       "rule": "recorded",
+       "files": 1
+      }
+     ],
+     "oadec_path": [
+      {
+       "status": "NotSigned",
+       "signer": null,
+       "rule": "recorded",
+       "files": 1
+      }
+     ],
+     "oadec_b0": [
+      {
+       "status": "NotSigned",
+       "signer": null,
+       "rule": "recorded",
+       "files": 1
+      }
+     ],
+     "python_numpy": [
+      {
+       "status": "Valid",
+       "signer": "Python Software Foundation",
+       "rule": "recorded",
+       "files": 1
+      }
+     ]
+    }
+   },
+   "threshold": {
+    "metric": "Authenticode state of every locked binary its maker signs (Dolby: CN 'Dolby Laboratories, Inc.'); every file the template takes by SHA-256 continuity equal to the round 6 lock",
+    "comparison": "==",
+    "value": "Valid; continuity files equal",
+    "unit": "status",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7 M5.0 ('every locked signed Dolby binary Valid'), WP-A1; the continuity rule is K19 of ONAY 1 for what the Reference Player ships unsigned or signed by another"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "within the threshold written before the run",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "round 6 recorded no signature state"
+   },
+   "commands": [
+    "tools/measure/measure.py lock-init --template <local template> --continuity <round 6 lock> --root <tool>=<directory> ... (Get-AuthenticodeSignature reads each file's signature block; no tool is run)",
+    "tools/measure/measure.py lock-verify --lock <local lock>"
+   ],
+   "oracle_version_family": "none",
+   "reference_version_family": "none",
+   "amendments": [
+    {
+     "utc": "2026-11-30T16:00:00Z",
+     "field": "oracle_version_family, reference_version_family",
+     "old": null,
+     "new": "none",
+     "reason": "filled in for the gate the fix round added: no decoder or encoder answered; the signature block of each locked file was read and its bytes held to the round 6 lock. No verdict changed."
+    }
+   ]
+  }
+ ],
+ "notes": [
+  "No Dolby tool was run: SHA-256 and Get-AuthenticodeSignature only.",
+  "truehdd at b7503a0 and the joc_tap example are in the template but not built yet, so not in this lock; they are locked before the measurements that use them.",
+  "The Authenticode states were first read (K19 of ONAY 1) before the M5.0 threshold text was written into scenarios.json; the threshold is the plan's (section 7), worded for the continuity rule K19 decided."
+ ]
+}

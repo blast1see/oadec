@@ -768,10 +768,17 @@ fn container_lengths(frame: &Frame) -> Vec<(usize, usize)> {
 /// exactly that frame counted, the object decode holds the matrices of the frame
 /// before and names the frame, and the PCM decode exits 7.
 fn every_command_fails_on_frame_10(file: &Path, dir: &Path) {
+    every_command_fails_on_frame_10_as(file, dir, "no EMDF container in the skip fields");
+}
+
+/// [`every_command_fails_on_frame_10`], with what `verify` names as the
+/// first problem of frame 10.
+fn every_command_fails_on_frame_10_as(file: &Path, dir: &Path, first: &str) {
     let (code, report) = verify_json(file);
     assert_eq!(code, Some(7), "verify: {report}");
     assert_eq!(
-        report["first_error"], "frame 10: no EMDF container in the skip fields",
+        report["first_error"],
+        format!("frame 10: {first}"),
         "{report}"
     );
     for command in ["emdf", "oamd"] {
@@ -839,13 +846,27 @@ fn with_frame_10_container(
 /// length were right, and every command called the copy clean. The length is
 /// held to the syntax now. `verify` had counted such a frame and named it as the
 /// first problem, and still called the file clean.
+///
+/// Since round 7 a container is read from the bytes its length declares and no
+/// further (decision K12). The last byte of the fixture's container is its
+/// secondary protection word, so one byte fewer ends inside that word, its four
+/// payloads whole: `verify` names it `emdf.protection_truncated`, not a
+/// missing container. Every command still fails on frame 10, and the payloads
+/// are not used.
 #[test]
 fn a_container_whose_declared_length_disagrees_with_its_syntax_does_not_open() {
     let dir = temp("length");
     let file = with_frame_10_container(&dir, "short.ec3", |at, declared| {
         (at, 16, declared as u32 - 1)
     });
-    every_command_fails_on_frame_10(&file, &dir);
+    every_command_fails_on_frame_10_as(
+        &file,
+        &dir,
+        "container cut inside its protection block, its payloads whole (4)",
+    );
+    let (_, report) = verify_json(&file);
+    assert_eq!(fired(&report, "emdf.protection_truncated")["count"], 1);
+    assert_eq!(report["failures"]["missing_containers"], 0, "{report}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -2320,4 +2341,114 @@ fn a_joc_tap_leaves_the_objects_unchanged() {
         assert!(!dir.join("refused").exists());
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Writes to `dir` a copy of the fixture whose frame 10 container codes
+/// `protection_length_primary` as 11, a word of 128 bits where the fixture
+/// writes 32 (clause H.2.2.4.1, Table H.2.5). Nothing else of the frame
+/// moves and its check is repaired. The container is the last thing its
+/// skip fields hold, so the bytes there end inside the longer word: the
+/// payloads before it are whole, and its protection is cut.
+fn with_frame_10_protection_cut(dir: &Path, name: &str) -> PathBuf {
+    let mut bytes = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let mut index = 0;
+    let changed = rewrite_frames(&mut bytes, |frame| {
+        index += 1;
+        if index != 11 {
+            return Vec::new();
+        }
+        let mut fields = Vec::new();
+        for (skip, &skip_bit) in frame.skip_fields.iter().zip(&frame.skip_bits) {
+            for (i, read) in container::candidates(skip) {
+                let Ok((c, declared)) = read else { continue };
+                assert_eq!(
+                    (c.protection.primary_code, c.protection.secondary_code),
+                    (2, 1),
+                    "a primary word of 32 bits and a secondary word of 8"
+                );
+                // what follows the container in its skip field is fewer
+                // than the twelve bytes the longer word needs
+                let after = skip.len() - (i + 4 + declared);
+                assert!(after < 12, "{after} bytes after the container");
+                // the two bits of the primary length stand four bits in
+                // front of the words
+                let start = skip_bit + 8 * (i + 4);
+                fields.push((start + c.protection.bits_offset - 4, 2, 3));
+            }
+        }
+        assert_eq!(fields.len(), 1, "frame 10 carries one container");
+        fields
+    });
+    assert_eq!(changed, 1);
+    let file = dir.join(name);
+    std::fs::write(&file, &bytes).unwrap();
+    file
+}
+
+/// A container whose data ends inside its protection word has its payloads
+/// whole. Before round 7 the read of the word failed, the container did not open,
+/// and the frame is filed as one with no container, `emdf.missing_container`.
+/// Round 7 names what is wrong: `emdf.protection_truncated`, an error (plan
+/// K6), filed once at frame 10, and no missing container. The verdict is
+/// the one it was, exit 7, and the payloads of the cut container are not
+/// used (plan section 4, P2).
+#[test]
+fn verify_names_a_truncated_protection_word_and_not_a_missing_container() {
+    let dir = temp("protection-cut");
+    let file = with_frame_10_protection_cut(&dir, "cut.ec3");
+    let (code, report) = verify_json(&file);
+    assert_eq!(code, Some(7), "{}", report["diagnostics"]);
+    let ids: Vec<&str> = report["diagnostics"]["rules"]
+        .as_array()
+        .expect("the rules that fired")
+        .iter()
+        .map(|rule| rule["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !ids.contains(&"emdf.missing_container"),
+        "the container is there and its payloads are whole: {ids:?}"
+    );
+    let rule = fired(&report, "emdf.protection_truncated");
+    assert_eq!(rule["severity"], "error");
+    assert_eq!(rule["count"], 1);
+    assert_eq!(
+        (&rule["first"]["frame"], &rule["last"]["frame"]),
+        (&serde_json::json!(10), &serde_json::json!(10)),
+        "{rule}"
+    );
+    assert_eq!(report["failures"]["missing_containers"], 0, "{report}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Every JSON report that says what the containers declare of their
+/// protection says too that the words were not checked: `verify`, `emdf`
+/// and `info`, on the E-AC-3 and on the TrueHD fixture, carry
+/// `protection.verification: "not_attempted"`. oadec has no key, and how a
+/// word is computed is not public (ETSI TS 102 366 clause H.2.2.4.3).
+#[test]
+fn every_json_report_says_the_protection_was_not_checked() {
+    for (name, family) in [
+        ("authored-scene.ec3", "emdf"),
+        ("authored-scene.mlp", "extra"),
+    ] {
+        let path = fixture(name);
+        for command in ["verify", "emdf", "info"] {
+            let out = oadec(&[command, "--json", path.to_str().unwrap()]);
+            let report: Value = serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|e| panic!("{command} --json {name}: {e}: {}", stderr(&out)));
+            let protection = if command == "emdf" {
+                &report["protection"]
+            } else {
+                &report[family]["protection"]
+            };
+            assert!(
+                protection["containers"].as_u64().is_some_and(|n| n > 0),
+                "{command} {name}: {protection}"
+            );
+            assert_eq!(
+                protection["verification"], "not_attempted",
+                "{command} --json {name}: {protection}"
+            );
+        }
+    }
 }

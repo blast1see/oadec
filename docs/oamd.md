@@ -14,7 +14,9 @@ implements the whole syntax; `oadec oamd` walks a TrueHD stream and reports.
   of an `n`-bit array is bit `n − 1 − k`. TS 103 420 does not print the order
   of the bits of an array; this is the repository's rule, and Dolby data has
   measured it for **one array alone**, `ext_prec_pos_presence[]` (next item, one
-  title). For every other array it is inferred from the rule, with no Dolby
+  title), and there for two of its three elements: reversing an array of three
+  bits leaves the middle one where it is, so what is measured tells x from z
+  and says nothing of y. For every other array it is inferred from the rule, with no Dolby
   stream to hold it: the streams of the corpus do not send them. Every one of
   the 64 OAMD streams the round 6 lead measured is dynamic objects and an LFE
   (`b_dyn_object_only_program`, so no `content_description[]` or bed
@@ -117,12 +119,85 @@ any of them.
   `oamd.reserved_value` on the AC-3 family. It fails a stream only at
   `--fail-on warning` or below.
 
+Decided in round 7, each with a payload built by hand from the standard
+(the tests of `crates/oadec-emdf/src/oamd.rs` and
+`crates/oadec-spatial/tests/ledger_known_answers.rs`); no stream of the corpus
+is known to have any of them.
+
+* **Reserved trim codes give no value.** Tables 36 and 37 reserve codes 0 to 3
+  of `trim_surround` and `trim_height` (+6 to +0.75 dB are table 35's centre
+  values, and centre 0 to 3 are values). Such a code leaves `surround_db` or
+  `height_db` `None` and is kept in `TrimConfig::surround_reserved` or
+  `height_reserved`; `oamd --json` names it in `trim_configs` as
+  `"<n>: surround reserved <code>"`. Until round 7 the parser gave them the
+  centre table's first four values; no output writes a trim value, so no file
+  changed with it.
+* **`global_trim_mode` 3** is reserved by table 33. The syntax reads no
+  configurations for it, as before; it still reads as "not 1" (no trim
+  bypass) and is now counted.
+* **`object_div_code` 0** is reserved by table 42 (PDF page 53: code 1 is a
+  divergence of 0, code 2 the first above it). Coded with `object_div_mode` 2
+  it reads as 0, as before, and the block is kept in
+  `ExtendedObjectElement::reserved_divergence_codes`.
+* **`zone_constraints_idx` 6 and 7** (table 20) are read as given and written
+  as all zones, as before, and now counted with the other reserved codes.
+* `Oamd::reserved_values` counts all of them beside the two of round 6
+  (`trim_codes`, `global_trim_modes`, `divergence_codes`, `zones`). The
+  `verify` warning that says the reserved values (`evo.oamd_reserved_value`,
+  `oamd.reserved_value`) fires on a payload with any of them, once per
+  payload. Its text keeps the two counts of round 6 and adds each count of
+  round 7 that is not 0, for example "0 updates of object_size_idx 3 (table
+  17), 0 blocks of object_div_mode 3 (table 40), 1 trim values of a reserved
+  code (tables 36 and 37)".
+* **The trim element's two `reserved` bits** (clause 5.5.12) are read and kept
+  in `TrimElement::reserved`; they were skipped.
+* **What a payload carries that nothing reads** is listed by
+  `Oamd::unread_elements`: elements of an id table 26 reserves, extended object
+  elements kept as their bytes, a second element of an id that is read, an
+  element read with an `alternate_object_data_id_idx` other than 0 (table 27),
+  padding that is not zero (clause 5.6.4.14: "a sequence of zero bits"), and a
+  trim element whose reserved bits are not zero. Every element is either read
+  or in exactly one of the first three lists. Three `verify` warnings say
+  them, each once per payload that has any, on TrueHD and on the AC-3 family:
+  `evo.oamd_unknown_element` / `oamd.unknown_element` (the reserved ids, with
+  each element's size and discard flag), `evo.oamd_unread_element` /
+  `oamd.unread_element` (the extended object elements kept as their bytes, a
+  second element of an id, a reserved alternate id), and `evo.oamd_padding` /
+  `oamd.padding` (padding and trim reserved bits that are not zero). Like the
+  reserved-value warning, none fails a stream unless `--fail-on warning` or
+  below is asked for, and none moves a counter of the verdict.
+
+How the loss ledger counts, by kind, as the known-answer vectors KA-1 to KA-8c
+fix it (each a run of payloads counted by hand):
+
+| Rule | Kinds | Vector |
+|---|---|---|
+| Once per change of a payload-wide value or set, at the payload's first sample, under element 0; a payload without it is a change to "none" (for the trim configurations and the reserved trim codes and `global_trim_mode` 3, a payload without a trim element changes nothing) | `trim-config-dropped`, `warp-mode-dropped`, `unknown-element-dropped`, `alternate-object-data-dropped`, `reserved-data-dropped`, `bed-distribute-dropped` | KA-2, KA-3, KA-4, KA-8, KA-8b, KA-8c |
+| On every event, and on an update that is no event when the value appears or changes | `distance-dropped`, `divergence-dropped`, `additional-table-data-dropped` | KA-1 |
+| On every event only | `reserved-zone-read-as-all`; in each writer `size-axes-collapsed` | KA-7, KA-6 |
+| On every block of an object but its first whose ramp is not 250 (ADM) | `ramp-replaced`, with a histogram by source length | KA-5 |
+
+Two counts are decisions (round 7):
+
+* **Each source of reserved data is counted on its own** (KA-4: 2). A payload
+  with a reserved size and a reserved divergence mode adds 2: the meaning of
+  each field is lost apart, and one count per payload would hide which field a
+  change came from. The sources are `reserved_data` with the object element's
+  `reserved` bits, `object_div_mode` 3, `object_size_idx` 3, the reserved trim
+  codes, `global_trim_mode` 3 and `object_div_code` 0.
+* **A reserved zone is counted on events only** (KA-7: 1). Three updates
+  with zone 6 and nothing else changing make one event and add 1: the ledger
+  says what the outputs lose, and an update that is no event is written to
+  neither. How often a stream carries the zone is what
+  `ReservedValues::zones` and the reserved-value warning count.
+
 What the loss ledger says of the two elements kept as their bytes: the one after
 a second object element is `alternate-object-data-dropped`, the one before any
 object element `unknown-element-dropped` (it has a syntax and nothing to read it
-against; no kind of the ledger names that exactly). `verify` has no rule for
-either: they show in the count of payloads with unknown ids that `oamd` prints,
-and in the ledger when an object output is written.
+against; no kind of the ledger names that exactly). `verify` says both under
+`*.oamd_unread_element` (round 7, above); they also show in the count of
+payloads with unknown ids that `oamd` prints, and in the ledger when an object
+output is written.
 
 **A bed channel in two bed instances.** Clauses 5.6.0.9 and 5.6.0.10 allow more
 than one bed instance and say nothing against two of them carrying the same
@@ -141,11 +216,6 @@ Known limits of this parser, kept as they are:
   `evo.oamd`).
 * **`intermediate_spatial_format_idx` 6 and 7** are reserved (table 11b) and
   give the programme no object count; the payload is refused, as before.
-* **Reserved trim codes are given a value.** Tables 36 and 37 reserve codes 0 to
-  3 of `trim_surround` and `trim_height`; the parser reads them with the first
-  four values of the centre trim's table, +6, +3, +1.5 and +0.75 dB. No output
-  writes a trim value, so what this changes is whether `trim-config-dropped`
-  is counted. Found by the reserved-code census of round 6 and left as it is.
 * **The order of the flag arrays has one Dolby anchor.** The standard does not
   say which element of a flag array is sent first. Element 0 first is measured
   on Dolby-written `ext_prec_pos_presence[]` alone (above, and again on the
@@ -155,7 +225,10 @@ Known limits of this parser, kept as they are:
 * **The order of the bed objects is an assumption.** The objects of a standard
   bed are taken in the order L/R, C, LFE, … (table 12 from index 9 down).
   Clause 5.6.1.1.4 orders the labels "like the array elements, starting with
-  bit 0", which can also be read as starting from LFE2. The writer of the
+  bit 0", which can also be read as starting from LFE2. For a non-standard
+  bed clause 5.6.1.1.5 says "starting with index 0", and index 0 of table 13
+  is LFE2: read to the letter that order starts from LFE2 and ends with L,
+  where this reader starts from L. The writer of the
   tests makes the same assumption, so no test of the repository can tell; no
   Dolby stream with such a bed exists to ask.
 

@@ -22,11 +22,14 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use oadec_emdf::joc::MAX_CHANNELS;
-use oadec_joc::{BANDS, Carry, Complex, JocDecoder};
+use oadec_joc::{Analysis, BANDS, Carry, Complex, FirstFrame, JocDecoder};
 use serde_json::{Value, json};
 
 /// Measurement switches of a tapped decode, kept out of
 /// [`super::JocOverrides`] until the command line carries them.
+///
+/// Every default is the decode without a tap; each switch changes the
+/// objects only where it says (round 7, M7.1 and M7.2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TapOptions {
     /// At a splice of the JOC sequence counter, clear the analysis,
@@ -34,6 +37,36 @@ pub struct TapOptions {
     /// (`--joc-reset-banks` once the command line has it). Off by default:
     /// the decode is then the one without a tap.
     pub reset_banks: bool,
+    /// Where the interpolation of the first frame of the stream starts from
+    /// ([`FirstFrame`]). [`FirstFrame::Printed`] by default: from the zero
+    /// history of clause 6.6.5. A frame after a splice ramps from zero either
+    /// way.
+    pub first_frame: FirstFrame,
+    /// What the clip gain of the first frame of the stream starts from
+    /// ([`ClipGainStart`]). [`ClipGainStart::One`] by default. A frame after a
+    /// splice starts from the gain of the frame before it either way.
+    pub clip_gain_start: ClipGainStart,
+    /// At a splice of the JOC sequence counter (a zero after the first
+    /// frame, clause 6.3.3.3), give no object out for the frame that
+    /// restarts the counter, forget the matrix history with it, and so ramp
+    /// the next frame from zero. The core and the LFE are left alone, and a
+    /// counter that skips without a zero is not a splice. Off by default.
+    pub splice_mute: bool,
+}
+
+/// What the clip gain of the first frame of a stream starts from.
+///
+/// The gain of a frame is reached over its first block from the gain of the
+/// frame before (`clip_gain_at`); the first frame has none before it, and the
+/// decode starts it from 1. The other choice starts it at the gain of the
+/// frame itself, so the first block has no ramp.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClipGainStart {
+    /// From 1, as if the frame before had no gain (the decode).
+    #[default]
+    One,
+    /// From the first frame's own `joc_clipgain`.
+    OwnValue,
 }
 
 /// What a tap is told once, before the first time slot.
@@ -119,6 +152,13 @@ struct DirTap {
     objects: BufWriter<File>,
     start: Option<TapStart>,
     slots: Vec<Value>,
+    /// Whether the first frame's JOC payload was read, so that its matrices
+    /// and its clip gain were used; `None` until its first slot. A payload
+    /// refused for a reserved extension starts the pipeline with its header
+    /// alone, and the first frame then holds the zero history.
+    first_frame_read: Option<bool>,
+    /// Time slots of the first frame, its flush aside.
+    first_frame_slots: usize,
     error: Option<std::io::Error>,
 }
 
@@ -141,6 +181,8 @@ impl DirTap {
             objects: plane(dir, "objects.f64")?,
             start: None,
             slots: Vec::new(),
+            first_frame_read: None,
+            first_frame_slots: 0,
             error: None,
         })
     }
@@ -190,6 +232,11 @@ impl JocTap for DirTap {
     }
 
     fn slot(&mut self, slot: &TapSlot<'_>) {
+        if slot.frame == 0 && !slot.flush {
+            self.first_frame_slots += 1;
+            self.first_frame_read
+                .get_or_insert(slot.seq_count.is_some());
+        }
         if self.error.is_none()
             && let Err(e) = self.write_slot(slot)
         {
@@ -224,8 +271,23 @@ fn interleaved(path: &Path, columns: &[&[f64]]) -> std::io::Result<()> {
 ///   gives them, aligned with the core;
 /// - `pcm_core.f64`: `[sample][ch]`, the core decode of every programme
 ///   channel without the clip gain, the decoder delay dropped;
+/// - `frame0.json`: `{"re", "im"}`, each `[ts][sb][obj]`: the first 24 time
+///   slots of `pcm_objects` through an analysis bank of clause 7.2 of its
+///   own, from object sample 0 with an empty history: what a tool holds a
+///   Dolby decode of the same samples against, through the same bank. They
+///   are the first frame only in a stream of six-block frames: `index.json`
+///   gives the 24 as `frame0_slots` and the slots of the first frame as
+///   `first_frame_slots`, and where those differ the 24 slots run into the
+///   frames after it;
 /// - `slots` in `index.json`: frame, slot, sequence counter, reset, flush and
-///   the two clip gains of every slot.
+///   the two clip gains of every slot; and the switches the decode ran with,
+///   as they were asked for. Beside them, `first_frame_read` says whether the
+///   first frame's JOC payload was read (one refused for a reserved extension
+///   starts the pipeline with its header and is not), and
+///   `first_frame_applied` and `clip_gain_start_applied` whether
+///   [`FirstFrame::OwnMatrix`] and [`ClipGainStart::OwnValue`] were asked for
+///   and had that payload to act on (the second also needs the clip gain to
+///   be applied at all). A switch that did not act changed nothing.
 ///
 /// Slots run from the first slot of the first frame; an object sample `i` is
 /// synthesis output sample `i + object_delay`. The decode is one of its own:
@@ -261,14 +323,42 @@ pub fn tap_to_dir(
 }
 
 /// The files of a dump.
-const FILES: [&str; 6] = [
+const FILES: [&str; 7] = [
     "downmix.f64",
     "matrix.f64",
     "objects.f64",
     "pcm_objects.f64",
     "pcm_core.f64",
+    "frame0.json",
     "index.json",
 ];
+
+/// Time slots of a frame, which `frame0.json` holds.
+const FRAME_SLOTS: usize = 24;
+
+/// One part, real or imaginary, of subband samples: `[ts][sb][obj]`.
+type Plane = Vec<Vec<Vec<f64>>>;
+
+/// The first [`FRAME_SLOTS`] slots of every object through an analysis bank
+/// of its own: `(re, im)`.
+fn first_frame_analysed(objects: &[Vec<f64>]) -> (Plane, Plane) {
+    let mut re = vec![vec![vec![0.0; objects.len()]; BANDS]; FRAME_SLOTS];
+    let mut im = re.clone();
+    for (obj, x) in objects.iter().enumerate() {
+        let mut bank = Analysis::new();
+        let mut slot = [Complex::default(); BANDS];
+        for ts in 0..FRAME_SLOTS {
+            let chunk: [f64; BANDS] =
+                std::array::from_fn(|i| x.get(ts * BANDS + i).copied().unwrap_or(0.0));
+            bank.step(&chunk, &mut slot);
+            for (sb, c) in slot.iter().enumerate() {
+                re[ts][sb][obj] = c.re;
+                im[ts][sb][obj] = c.im;
+            }
+        }
+    }
+    (re, im)
+}
 
 /// Whether a dump can go into `dir`: it holds no files, or is not there yet.
 /// Asked before a decode whose dump follows it, so that the decode is not
@@ -305,9 +395,15 @@ fn dump(
     interleaved(&dir.join("pcm_objects.f64"), &objects)?;
     let core: Vec<&[f64]> = pcm.core.iter().map(Vec::as_slice).collect();
     interleaved(&dir.join("pcm_core.f64"), &core)?;
+    let (re, im) = first_frame_analysed(&pcm.objects);
+    fs::write(
+        dir.join("frame0.json"),
+        serde_json::to_vec(&json!({"re": re, "im": im}))?,
+    )?;
     let Some(start) = tap.start.as_ref() else {
         bail!("the stream gave the tap no JOC payload to start from");
     };
+    let first_frame_read = tap.first_frame_read.unwrap_or(false);
     let index = json!({
         "what": "the JOC object path of oadec, slot by slot (eac3_objects::tap_to_dir)",
         "planes": {
@@ -316,6 +412,7 @@ fn dump(
             "objects.f64": ["slot", "obj", "sb", "re_im"],
             "pcm_objects.f64": ["sample", "obj"],
             "pcm_core.f64": ["sample", "ch"],
+            "frame0.json": ["ts", "sb", "obj"],
         },
         "rate": start.rate,
         "dmx_config": start.dmx_config,
@@ -330,6 +427,22 @@ fn dump(
         "frames": pcm.frames,
         "splices": pcm.splices,
         "reset_banks": measure.reset_banks,
+        "first_frame": match measure.first_frame {
+            FirstFrame::Printed => "printed",
+            FirstFrame::OwnMatrix => "own-matrix",
+        },
+        "clip_gain_start": match measure.clip_gain_start {
+            ClipGainStart::One => "one",
+            ClipGainStart::OwnValue => "own-value",
+        },
+        "first_frame_read": first_frame_read,
+        "first_frame_applied": first_frame_read && measure.first_frame == FirstFrame::OwnMatrix,
+        "clip_gain_start_applied": first_frame_read
+            && opts.clip_gain
+            && measure.clip_gain_start == ClipGainStart::OwnValue,
+        "frame0_slots": FRAME_SLOTS,
+        "first_frame_slots": tap.first_frame_slots,
+        "splice_mute": measure.splice_mute,
         "dither": opts.core.dither,
         "slot_fields": ["frame", "ts", "seq_count", "reset", "flush", "clip_gain_before", "clip_gain"],
         "slots": tap.slots,

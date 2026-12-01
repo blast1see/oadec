@@ -1,87 +1,191 @@
 {
  "lock_format": "oadec-oracles-lock/1",
  "example": true,
- "_comment": "Template only: no roots, no hashes. On the measuring machine run `measure.py lock-init --template this --root <tool>=<directory> ... --out <outside the repository>/oracles.local.json`. The local lock holds absolute roots and machine data and never enters the repository.",
+ "_comment": "Template only: no roots, no hashes. On the measuring machine run `measure.py lock-init --template this --root <tool>=<directory> ... --out <outside the repository>/oracles.local.json`. The local lock holds absolute roots and machine data and never enters the repository. Round 7: every tool names `require_signature` (the certificate subject CN its files must be Valid under, or null for a tool its maker does not sign); `signature_unsigned_by_continuity` names the files of a signed tool that ship unsigned or signed by another, which are locked by their round 6 SHA-256 (`lock-init --continuity`). DEE 5.2.1 (standalone, unsigned) was a tool of round 6; it is no oracle of round 7 (K2) and is not in this template: a Dolby tool that cannot be shown Valid is no oracle.",
  "tools": {
   "dme_dee": {
    "label": "Dolby Media Encoder (resources/dee-dir)",
    "product_version": "4.0.0",
    "token": "DME_DEE",
-   "include": ["*.exe", "*.dll"],
-   "recursive": false
+   "include": [
+    "*.exe",
+    "*.dll"
+   ],
+   "recursive": false,
+   "require_signature": "Dolby Laboratories, Inc."
   },
   "drp": {
    "label": "Dolby Reference Player (with gst-plugins)",
    "product_version": "4.3.0",
    "token": "DRP",
-   "include": ["*.exe", "*.dll"],
-   "recursive": true
-  },
-  "dee521": {
-   "label": "Dolby Encoding Engine (standalone)",
-   "product_version": "5.2.1",
-   "token": "DEE521",
-   "include": ["*.exe", "*.dll"],
-   "recursive": true
+   "include": [
+    "*.exe",
+    "*.dll"
+   ],
+   "recursive": true,
+   "require_signature": "Dolby Laboratories, Inc.",
+   "signature_unsigned_by_continuity": [
+    "*.dll",
+    "gst-*.exe",
+    "regmaker.exe"
+   ]
   },
   "ffmpeg": {
    "label": "FFmpeg",
    "product_version": "see version_string",
    "token": "FFMPEG",
-   "include": ["ffmpeg.exe", "ffprobe.exe"],
-   "recursive": false
+   "include": [
+    "ffmpeg.exe",
+    "ffprobe.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
   },
   "truehdd": {
    "label": "truehdd (second opinion, not an oracle)",
    "product_version": "see version_string",
    "token": "CARGO_BIN",
-   "include": ["truehdd.exe"],
-   "recursive": false
+   "include": [
+    "truehdd.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
   },
   "oadec_path": {
-   "label": "oadec on PATH (release 0.9.1)",
-   "product_version": "0.9.1",
+   "label": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
    "token": "CARGO_BIN",
-   "include": ["oadec.exe"],
-   "recursive": false
+   "include": [
+    "oadec.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
   },
   "oadec_b0": {
-   "label": "oadec built at round 6 base B0",
-   "product_version": "0.9.1+B0",
+   "label": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
    "token": "B0_BIN",
-   "include": ["oadec-b0.exe"],
-   "recursive": false
+   "include": [
+    "oadec-b0.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
   },
   "python_numpy": {
    "label": "Python with numpy (analysis interpreter)",
    "product_version": "see version_string",
    "token": "PY_VENV",
-   "include": ["python.exe"],
-   "recursive": false
+   "include": [
+    "python.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
+  },
+  "truehdd_b7503a0": {
+   "label": "truehdd at b7503a0 (second opinion, not an oracle)",
+   "product_version": "b7503a0",
+   "token": "TRUEHDD_R7",
+   "include": [
+    "truehdd.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
+  },
+  "joc_tap": {
+   "label": "oadec example joc_tap, built at the round's candidate (QMF tap)",
+   "product_version": "see version_string",
+   "token": "JOC_TAP",
+   "include": [
+    "joc_tap.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
   }
  },
  "executables": {
-  "dee_ddp_encoder": {"tool": "dme_dee", "file": "dee_ddp_encoder.exe"},
-  "dee_ddpjoc_encoder": {"tool": "dme_dee", "file": "dee_ddpjoc_encoder.exe"},
-  "dee_dthd_encoder": {"tool": "dme_dee", "file": "dee_dthd_encoder.exe"},
-  "dee_ac4_encoder": {"tool": "dme_dee", "file": "dee_ac4_encoder.exe"},
-  "dee_ac4ajoc_encoder": {"tool": "dme_dee", "file": "dee_ac4ajoc_encoder.exe"},
-  "dee_ac4ims_encoder": {"tool": "dme_dee", "file": "dee_ac4ims_encoder.exe"},
-  "dee_convert_sample_rate": {"tool": "dme_dee", "file": "dee_convert_sample_rate.exe"},
-  "dee_mp4demuxer": {"tool": "dme_dee", "file": "dee_mp4demuxer.exe"},
-  "dee_mp4muxer": {"tool": "dme_dee", "file": "dee_mp4muxer.exe"},
-  "atmos_info": {"tool": "dme_dee", "file": "atmos_info.exe"},
-  "mediainfo": {"tool": "dme_dee", "file": "MediaInfo.exe"},
-  "drp": {"tool": "drp", "file": "drp.exe"},
-  "gst_inspect": {"tool": "drp", "file": "gst-inspect-1.0.exe"},
-  "gst_launch": {"tool": "drp", "file": "gst-launch-1.0.exe"},
-  "dee521_dee": {"tool": "dee521", "file": "dee.exe"},
-  "dee521_ddp_encoder": {"tool": "dee521", "file": "dee_ddp_encoder.exe"},
-  "dee521_atmos_info": {"tool": "dee521", "file": "atmos_info.exe"},
-  "ffmpeg": {"tool": "ffmpeg", "file": "ffmpeg.exe"},
-  "truehdd": {"tool": "truehdd", "file": "truehdd.exe"},
-  "oadec_path": {"tool": "oadec_path", "file": "oadec.exe"},
-  "oadec_b0": {"tool": "oadec_b0", "file": "oadec-b0.exe"},
-  "python_numpy": {"tool": "python_numpy", "file": "python.exe"}
+  "dee_ddp_encoder": {
+   "tool": "dme_dee",
+   "file": "dee_ddp_encoder.exe"
+  },
+  "dee_ddpjoc_encoder": {
+   "tool": "dme_dee",
+   "file": "dee_ddpjoc_encoder.exe"
+  },
+  "dee_dthd_encoder": {
+   "tool": "dme_dee",
+   "file": "dee_dthd_encoder.exe"
+  },
+  "dee_ac4_encoder": {
+   "tool": "dme_dee",
+   "file": "dee_ac4_encoder.exe"
+  },
+  "dee_ac4ajoc_encoder": {
+   "tool": "dme_dee",
+   "file": "dee_ac4ajoc_encoder.exe"
+  },
+  "dee_ac4ims_encoder": {
+   "tool": "dme_dee",
+   "file": "dee_ac4ims_encoder.exe"
+  },
+  "dee_convert_sample_rate": {
+   "tool": "dme_dee",
+   "file": "dee_convert_sample_rate.exe"
+  },
+  "dee_mp4demuxer": {
+   "tool": "dme_dee",
+   "file": "dee_mp4demuxer.exe"
+  },
+  "dee_mp4muxer": {
+   "tool": "dme_dee",
+   "file": "dee_mp4muxer.exe"
+  },
+  "atmos_info": {
+   "tool": "dme_dee",
+   "file": "atmos_info.exe"
+  },
+  "mediainfo": {
+   "tool": "dme_dee",
+   "file": "MediaInfo.exe"
+  },
+  "drp": {
+   "tool": "drp",
+   "file": "drp.exe"
+  },
+  "gst_inspect": {
+   "tool": "drp",
+   "file": "gst-inspect-1.0.exe"
+  },
+  "gst_launch": {
+   "tool": "drp",
+   "file": "gst-launch-1.0.exe"
+  },
+  "ffmpeg": {
+   "tool": "ffmpeg",
+   "file": "ffmpeg.exe"
+  },
+  "truehdd": {
+   "tool": "truehdd",
+   "file": "truehdd.exe"
+  },
+  "oadec_path": {
+   "tool": "oadec_path",
+   "file": "oadec.exe"
+  },
+  "oadec_b0": {
+   "tool": "oadec_b0",
+   "file": "oadec-b0.exe"
+  },
+  "python_numpy": {
+   "tool": "python_numpy",
+   "file": "python.exe"
+  },
+  "truehdd_b7503a0": {
+   "tool": "truehdd_b7503a0",
+   "file": "truehdd.exe"
+  },
+  "joc_tap": {
+   "tool": "joc_tap",
+   "file": "joc_tap.exe"
+  }
  }
 }

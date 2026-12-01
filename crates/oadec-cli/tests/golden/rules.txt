@@ -663,13 +663,55 @@ exit 0
     "legacy_counter": null,
     "provenance": [
       {
-        "clause": "5.5.11, table 17; 5.5.14, table 40",
+        "clause": "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42",
         "doc": "ETSI TS 103 420 V1.2.1",
         "kind": "spec"
       }
     ],
     "severity": "warning",
-    "summary": "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence"
+    "summary": "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked"
+  },
+  {
+    "format": "truehd",
+    "id": "evo.oamd_unknown_element",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "5.6.4.2, table 26",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it"
+  },
+  {
+    "format": "truehd",
+    "id": "evo.oamd_unread_element",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "5.5.13; 5.6.4.4, table 27",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an Object Audio Metadata payload carries an element no output reads: an extended object element with no object element to read it against, a second element of an id, or an element read with an alternate_object_data_id_idx the standard reserves"
+  },
+  {
+    "format": "truehd",
+    "id": "evo.oamd_padding",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "5.6.4.14; 5.5.12",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an Object Audio Metadata payload has padding, or reserved bits of its trim element, that are not zero bits"
   },
   {
     "format": "truehd",
@@ -724,6 +766,20 @@ exit 0
     ],
     "severity": "info",
     "summary": "an Evolution container declares another key identifier, or another length of a protection word, than the container before it: what is counted is what is declared, and no word is read"
+  },
+  {
+    "format": "truehd",
+    "id": "evo.protection_truncated",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "H.2.1.4",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "error",
+    "summary": "an Evolution frame that ends inside its protection block, every payload before it whole: its payloads are not used, as those of a frame that does not open, and the words are not read"
   },
   {
     "format": "truehd",
@@ -1381,13 +1437,58 @@ exit 0
     "legacy_counter": null,
     "provenance": [
       {
-        "clause": "5.5.11, table 17; 5.5.14, table 40",
+        "clause": "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42",
         "doc": "ETSI TS 103 420 V1.2.1",
         "kind": "spec"
       }
     ],
     "severity": "warning",
-    "summary": "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence"
+    "summary": "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "oamd.unknown_element",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "5.6.4.2, table 26",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "oamd.unread_element",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "5.5.13; 5.6.4.4, table 27",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an Object Audio Metadata payload carries an element no output reads: an extended object element with no object element to read it against, a second element of an id, or an element read with an alternate_object_data_id_idx the standard reserves"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "oamd.padding",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "5.6.4.14; 5.5.12",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an Object Audio Metadata payload has padding, or reserved bits of its trim element, that are not zero bits"
   },
   {
     "delivery": true,
@@ -1506,6 +1607,101 @@ exit 0
   {
     "delivery": false,
     "format": "ac3",
+    "id": "emdf.duration_groups",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "H.2.2.3.4",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "warning",
+    "summary": "a payload of an EMDF container codes its duration in more than the two groups of eleven bits the clause allows; the field is read on, and a value past 32 bits breaks the container"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "emdf.reserved_bit",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "H.2.1.3",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "info",
+    "summary": "a payload of an EMDF container sets the reserved bit that follows its sample offset"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "emdf.container_padding",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "H.2.2.1.2",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "info",
+    "summary": "a bit between the end of an EMDF container's syntax and the byte its length names is not zero"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "emdf.payload_unknown",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "H.2.2.2.4, Table H.2.3",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "clause": "Table 55",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "info",
+    "summary": "a payload whose id neither ETSI TS 102 366 Table H.2.3 nor ETSI TS 103 420 Table 55 defines; it is stepped over by its size, once a payload"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "emdf.payload_unparsed",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "H.2.2.2.4, Table H.2.3",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "info",
+    "summary": "a payload of id 3 to 7, which Table H.2.3 defines and oadec does not read; it is stepped over by its size, once a payload"
+  },
+  {
+    "delivery": true,
+    "format": "ac3",
+    "id": "emdf.protection_truncated",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "H.2.1.1, H.2.1.4, H.2.2.1.2",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      }
+    ],
+    "severity": "error",
+    "summary": "an EMDF container whose declared length ends inside its protection block, every payload before it whole: it is named for what is cut and not counted as a missing container, its payloads are not used, as those of a container that does not open, and the words are not read"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
     "id": "joc.sequence_restart",
     "legacy_counter": null,
     "provenance": [
@@ -1601,10 +1797,14 @@ most, and fails a stream only when asked to with `--fail-on warning`.
 | `evo.program_mismatch` | warning | the object metadata describes another bed or object count than the major sync declares | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.3; ETSI TS 103 420 V1.2.1, clause 5; measured: `docs/audit/evidence/verification-upgrade-2026-11/04-integrity-rule-census.json` | -- |
 | `evo.oamd_unusable` | error | an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so | measured: `docs/audit/conformance-matrix.md` | -- |
 | `evo.oamd_version` | warning | an Object Audio Metadata payload declares a syntax version other than 0, the only one ETSI TS 103 420 V1.2.1 defines; it is read with that syntax, and its size and object count checks still hold it | ETSI TS 103 420 V1.2.1, 5.6.0.1 | -- |
-| `evo.oamd_reserved_value` | warning | an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence | ETSI TS 103 420 V1.2.1, 5.5.11, table 17; 5.5.14, table 40 | -- |
+| `evo.oamd_reserved_value` | warning | an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked | ETSI TS 103 420 V1.2.1, 5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42 | -- |
+| `evo.oamd_unknown_element` | warning | an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it | ETSI TS 103 420 V1.2.1, 5.6.4.2, table 26 | -- |
+| `evo.oamd_unread_element` | warning | an Object Audio Metadata payload carries an element no output reads: an extended object element with no object element to read it against, a second element of an id, or an element read with an alternate_object_data_id_idx the standard reserves | ETSI TS 103 420 V1.2.1, 5.5.13; 5.6.4.4, table 27 | -- |
+| `evo.oamd_padding` | warning | an Object Audio Metadata payload has padding, or reserved bits of its trim element, that are not zero bits | ETSI TS 103 420 V1.2.1, 5.6.4.14; 5.5.12 | -- |
 | `evo.protection_reserved` | warning | an Evolution container codes its primary protection length as 00, which ETSI TS 102 366 reserves | ETSI TS 102 366 V1.4.1, H.2.2.4.1, Table H.2.5; measured: `docs/audit/evidence/verification-upgrade-2026-11/05-protection-census.json` | -- |
 | `evo.syntax_version` | info | an Evolution container declares a syntax version other than 0, the version of the syntax it is read by | ETSI TS 102 366 V1.4.1, H.2.2.2.2; measured: `docs/audit/evidence/engine-round-2026-11/33-what-an-evolution-frame-declares.json` | -- |
 | `evo.protection_changed` | info | an Evolution container declares another key identifier, or another length of a protection word, than the container before it: what is counted is what is declared, and no word is read | ETSI TS 102 366 V1.4.1, H.2.2.2.3, H.2.2.4; measured: `docs/audit/evidence/engine-round-2026-11/33-what-an-evolution-frame-declares.json` | -- |
+| `evo.protection_truncated` | error | an Evolution frame that ends inside its protection block, every payload before it whole: its payloads are not used, as those of a frame that does not open, and the words are not read | ETSI TS 102 366 V1.4.1, H.2.1.4 | -- |
 | `buffer.substream_depth` | warning | a substream fills the decoder buffer beyond 15 000 bytes for each channel its restart header spans | measured: `docs/audit/evidence/verification-upgrade-2026-11/06-fifo-model.json` | -- |
 | `buffer.stream_depth` | warning | the stream fills the decoder buffer beyond the 120 000 bytes every decoder has | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 2.7; measured: `docs/audit/evidence/verification-upgrade-2026-11/06-fifo-model.json` | -- |
 | `buffer.latency_over_75ms` | warning | an access unit waits more than 75 ms in the decoder buffer before its output | measured: `docs/audit/evidence/verification-upgrade-2026-11/06-fifo-model.json`; secondary: the bound Dolby's TrueHD encoder writes to (74.2 ms in its report) and states in its messages | -- |
@@ -1652,12 +1852,21 @@ verdict (`docs/exit-codes.md`).
 | `oamd.unusable` | error | an Object Audio Metadata payload that parses and has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so | measured: `docs/audit/evidence/engine-round-2026-11/22-verdict-parity.json`; measured: `docs/audit/conformance-matrix.md` | `oamd_unusable` | yes |
 | `oamd.stale_size` | warning | an element of an Object Audio Metadata payload whose declared size is not the size its syntax takes; counted, and no verdict rests on it | ETSI TS 103 420 V1.2.1, clause 5; measured: `docs/audit/conformance-matrix.md` | `oamd_stale_sizes` | no |
 | `oamd.version` | warning | an Object Audio Metadata payload declares a syntax version other than 0, the only one ETSI TS 103 420 V1.2.1 defines; it is read with that syntax, and its size and object count checks still hold it | ETSI TS 103 420 V1.2.1, 5.6.0.1 | -- | no |
-| `oamd.reserved_value` | warning | an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence | ETSI TS 103 420 V1.2.1, 5.5.11, table 17; 5.5.14, table 40 | -- | no |
+| `oamd.reserved_value` | warning | an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked | ETSI TS 103 420 V1.2.1, 5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42 | -- | no |
+| `oamd.unknown_element` | warning | an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it | ETSI TS 103 420 V1.2.1, 5.6.4.2, table 26 | -- | no |
+| `oamd.unread_element` | warning | an Object Audio Metadata payload carries an element no output reads: an extended object element with no object element to read it against, a second element of an id, or an element read with an alternate_object_data_id_idx the standard reserves | ETSI TS 103 420 V1.2.1, 5.5.13; 5.6.4.4, table 27 | -- | no |
+| `oamd.padding` | warning | an Object Audio Metadata payload has padding, or reserved bits of its trim element, that are not zero bits | ETSI TS 103 420 V1.2.1, 5.6.4.14; 5.5.12 | -- | no |
 | `joc.parse` | error | a JOC payload that cannot be parsed | ETSI TS 103 420 V1.2.1, clause 6; measured: `docs/audit/conformance-matrix.md` | `joc_errors` | yes |
 | `joc.reserved_ext_config` | error | a JOC payload whose joc_ext_config_idx is reserved: what follows cannot be read, and the matrices of the frame before are held in its place | ETSI TS 103 420 V1.2.1, Table 49; measured: `docs/audit/conformance-matrix.md` | `joc_reserved_ext_config` | yes |
 | `joc.size_mismatch` | error | a JOC payload whose declared size is not the size its syntax takes | ETSI TS 103 420 V1.2.1, clause 6; measured: `docs/audit/conformance-matrix.md` | `joc_size_mismatches` | yes |
 | `emdf.syntax_version` | info | an EMDF container declares a syntax version other than 0, the version of the syntax it is read by | ETSI TS 102 366 V1.4.1, H.2.2.2.2; measured: `docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json` | -- | no |
 | `emdf.protection_reserved` | info | an EMDF container codes its primary protection length as 00, which the table reserves | ETSI TS 102 366 V1.4.1, H.2.2.4.1, Table H.2.5; measured: `docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json` | -- | no |
 | `emdf.protection_changed` | info | an EMDF container declares another key identifier, or another length of a protection word, than the container before it: what is counted is what is declared, and no word is read | ETSI TS 102 366 V1.4.1, H.2.2.2.3, H.2.2.4; measured: `docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json` | -- | no |
+| `emdf.duration_groups` | warning | a payload of an EMDF container codes its duration in more than the two groups of eleven bits the clause allows; the field is read on, and a value past 32 bits breaks the container | ETSI TS 102 366 V1.4.1, H.2.2.3.4 | -- | no |
+| `emdf.reserved_bit` | info | a payload of an EMDF container sets the reserved bit that follows its sample offset | ETSI TS 102 366 V1.4.1, H.2.1.3 | -- | no |
+| `emdf.container_padding` | info | a bit between the end of an EMDF container's syntax and the byte its length names is not zero | ETSI TS 102 366 V1.4.1, H.2.2.1.2 | -- | no |
+| `emdf.payload_unknown` | info | a payload whose id neither ETSI TS 102 366 Table H.2.3 nor ETSI TS 103 420 Table 55 defines; it is stepped over by its size, once a payload | ETSI TS 102 366 V1.4.1, H.2.2.2.4, Table H.2.3; ETSI TS 103 420 V1.2.1, Table 55 | -- | no |
+| `emdf.payload_unparsed` | info | a payload of id 3 to 7, which Table H.2.3 defines and oadec does not read; it is stepped over by its size, once a payload | ETSI TS 102 366 V1.4.1, H.2.2.2.4, Table H.2.3 | -- | no |
+| `emdf.protection_truncated` | error | an EMDF container whose declared length ends inside its protection block, every payload before it whole: it is named for what is cut and not counted as a missing container, its payloads are not used, as those of a container that does not open, and the words are not read | ETSI TS 102 366 V1.4.1, H.2.1.1, H.2.1.4, H.2.2.1.2 | -- | yes |
 | `joc.sequence_restart` | info | a JOC payload after the first whose sequence counter is 0: the first frame after a splice | ETSI TS 103 420 V1.2.1, 6.3.3.3; measured: `docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json` | -- | no |
 | `joc.sequence_gap` | info | a JOC payload whose sequence counter is neither 0 nor the one after the counter of the payload before it: frames are missing, repeated or out of order | ETSI TS 103 420 V1.2.1, 6.3.3.3; measured: `docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json` | -- | no |

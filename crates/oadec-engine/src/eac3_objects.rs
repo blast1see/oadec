@@ -32,7 +32,8 @@ use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
 
 mod tap;
-pub use tap::{JocTap, TapOptions, TapSlot, TapStart, check_tap_dir, tap_to_dir};
+pub use oadec_joc::FirstFrame;
+pub use tap::{ClipGainStart, JocTap, TapOptions, TapSlot, TapStart, check_tap_dir, tap_to_dir};
 
 /// Samples the core decoder emits before the first frame's audio proper (the
 /// first block's half window). The Dolby decoder drops them; the metadata
@@ -168,6 +169,13 @@ struct Pipeline {
     /// well as the matrix history ([`TapOptions::reset_banks`]). Off but for
     /// a measurement that asks for it.
     reset_banks: bool,
+    /// At a splice, give the frame that restarts the counter no objects and
+    /// ramp the next one from zero ([`TapOptions::splice_mute`]). Off but for
+    /// a measurement that asks for it.
+    splice_mute: bool,
+    /// Where the clip gain of the first frame starts from
+    /// ([`TapOptions::clip_gain_start`]).
+    clip_gain_start: ClipGainStart,
 }
 
 /// `--joc-low-band`: how the lowest subband of a channel that carries the
@@ -611,6 +619,8 @@ impl Pipeline {
             carry,
             lag,
             reset_banks: false,
+            splice_mute: false,
+            clip_gain_start: ClipGainStart::One,
         })
     }
 
@@ -628,9 +638,21 @@ impl Pipeline {
     ) {
         let samples = pcm[0].len();
         let num_ts = samples / BANDS;
-        // what this frame starts from: a frame without a payload keeps it
+        // what this frame starts from: a frame without a payload keeps it, and
+        // the first frame starts from 1 unless it is to start from its own
         let before = self.clip_gain;
+        let before = match joc {
+            Some(j)
+                if self.frames == 0
+                    && self.apply_clip_gain
+                    && self.clip_gain_start == ClipGainStart::OwnValue =>
+            {
+                j.clipgain
+            }
+            _ => before,
+        };
         let mut reset = false;
+        let mut cut = false;
         match joc {
             Some(j) => {
                 // Clause 6.3.3.3: the sequence counter increments every frame
@@ -645,6 +667,7 @@ impl Pipeline {
                         self.reset_the_banks();
                     }
                     reset = true;
+                    cut = self.splice_mute;
                     self.splices += 1;
                 } else if let Some(prev) = self.last_seq
                     && j.seq_count != Joc::seq_count_after(prev)
@@ -652,7 +675,13 @@ impl Pipeline {
                     self.seq_gaps += 1;
                 }
                 self.last_seq = Some(j.seq_count);
-                self.joc.update(j, num_ts);
+                if cut {
+                    // a measurement of what the Dolby decoder does at a
+                    // splice: no object for this frame, the next from zero
+                    self.joc.cut(num_ts);
+                } else {
+                    self.joc.update(j, num_ts);
+                }
                 self.clip_gain = if self.apply_clip_gain {
                     j.clipgain
                 } else {
@@ -1019,6 +1048,9 @@ pub struct JocPcm {
     pub frames: u64,
     /// Frames whose sequence counter said the stream was spliced.
     pub splices: u64,
+    /// Frames whose sequence counter did not follow the previous one and did
+    /// not say so with a zero: counted, not acted on.
+    pub seq_gaps: u64,
 }
 
 /// Decodes the JOC objects of an E-AC-3 stream into memory with the pipeline
@@ -1099,6 +1131,9 @@ fn joc_pcm_with(
             core = vec![Vec::new(); channels.len()];
             let pl = pipeline.as_mut().expect("created above");
             pl.reset_banks = measure.reset_banks;
+            pl.joc.set_first_frame(measure.first_frame);
+            pl.splice_mute = measure.splice_mute;
+            pl.clip_gain_start = measure.clip_gain_start;
             if let Some(tap) = tap.as_mut() {
                 tap.start(&TapStart {
                     rate,
@@ -1166,6 +1201,7 @@ fn joc_pcm_with(
         object_delay: DECODER_DELAY + DELAY + pl.low_delay,
         frames: pl.frames,
         splices: pl.splices,
+        seq_gaps: pl.seq_gaps,
     })
 }
 

@@ -1475,3 +1475,12 @@ the figures, thresholds and verdicts are in
   `legacy_authoring=0`. `binauralRenderMode`, `dialog`, `music` and `decorr` of a
   DAMF event change no byte; `size3D` with unequal axes is refused, with equal
   axes it is `size`.
+
+## The references of round 7 and their signatures
+
+The references of round 7 are Dolby Reference Player 4.3.0.19359 and the Dolby Encoding
+Engine 6.5.4 of Dolby Media Encoder 4.0.0; every file of theirs that Dolby signs reports
+the Authenticode state `Valid`. Since round 7 the lock of `tools/measure` records the
+signature state of every file it locks and refuses a Dolby tool whose state is not
+`Valid`: a tool whose bytes are not the ones its signature was made over cannot stand
+behind a measurement.

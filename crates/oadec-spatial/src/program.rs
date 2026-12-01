@@ -461,6 +461,17 @@ pub struct Timeline {
     /// the reserved `object_size_idx` 3: each set counted once per change.
     last_reserved_divergence: Vec<(usize, usize)>,
     last_reserved_size: Vec<(usize, usize)>,
+    /// The reserved codes of the last trim element (a payload without one
+    /// keeps them, as it keeps [`Self::trim`]) and of the last payload's
+    /// extended object element, each set counted once per change as the two
+    /// above: the (configuration,
+    /// field, code) of each `trim_surround` and `trim_height` of 0 to 3
+    /// (tables 36 and 37), whether its `global_trim_mode` was the reserved
+    /// 3 (table 33), and the (object, block) pairs of the extended object
+    /// element whose `object_div_code` was the reserved 0 (table 42).
+    last_reserved_trim: Vec<(usize, &'static str, u8)>,
+    last_reserved_trim_mode: bool,
+    last_reserved_divergence_code: Vec<(usize, usize)>,
 }
 
 /// How a programme asks to be rendered to speakers without the height it was
@@ -800,6 +811,53 @@ impl Timeline {
             self.losses.note(LossKind::ReservedDataDropped, 0, at);
         }
         self.last_reserved_size = size;
+        // Round 7 (option B): the trim codes tables 36 and 37 reserve give
+        // no value, `global_trim_mode` 3 (table 33) and `object_div_code` 0
+        // (table 42) are marked; each is reserved data of a source of its
+        // own, counted once per change of its set as the two above are.
+        //
+        // The trim sets follow the trim: a payload without a trim element
+        // leaves the trim in force and its last value (`push`), and so leaves
+        // its reserved codes; a trim element of another mode or without them
+        // is a change. The extended object element is not kept so: a payload
+        // without it has no divergence, and none of its reserved codes either,
+        // as the round 6 `object_div_mode` 3 set above has none.
+        if let Some(trim) = oamd.trim_element() {
+            let trim_codes: Vec<(usize, &'static str, u8)> = trim
+                .configs
+                .iter()
+                .enumerate()
+                .flat_map(|(cfg, c)| {
+                    [
+                        c.surround_reserved.map(|code| (cfg, "surround", code)),
+                        c.height_reserved.map(|code| (cfg, "height", code)),
+                    ]
+                })
+                .flatten()
+                .collect();
+            if !trim_codes.is_empty() && trim_codes != self.last_reserved_trim {
+                self.losses.note(LossKind::ReservedDataDropped, 0, at);
+            }
+            self.last_reserved_trim = trim_codes;
+            let trim_mode = trim.global_trim_mode == 3;
+            if trim_mode && !self.last_reserved_trim_mode {
+                self.losses.note(LossKind::ReservedDataDropped, 0, at);
+            }
+            self.last_reserved_trim_mode = trim_mode;
+        }
+        let divergence_code: Vec<(usize, usize)> = oamd
+            .extended_object_element()
+            .map(|x| {
+                x.reserved_divergence_codes
+                    .iter()
+                    .map(|r| (r.object, r.block))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !divergence_code.is_empty() && divergence_code != self.last_reserved_divergence_code {
+            self.losses.note(LossKind::ReservedDataDropped, 0, at);
+        }
+        self.last_reserved_divergence_code = divergence_code;
         let distribute = oamd.program.bed_chan_distribute;
         if distribute && self.bed_chan_distribute != Some(true) {
             self.losses.note(LossKind::BedDistributeDropped, 0, at);
@@ -1010,6 +1068,7 @@ mod tests {
             8,
             Element::Trim(TrimElement {
                 warp_mode: code,
+                reserved: 0,
                 global_trim_mode: 0,
                 configs: Vec::new(),
                 disable_per_object: None,
@@ -1101,6 +1160,7 @@ mod tests {
             8,
             Element::Trim(TrimElement {
                 warp_mode: 3,
+                reserved: 0,
                 global_trim_mode: 0,
                 configs: Vec::new(),
                 disable_per_object: None,
@@ -1227,6 +1287,166 @@ mod tests {
         };
         assert_eq!(s.size, [0.2, 0.5, 0.8]);
         assert_eq!(s.uniform_size(), 0.2, "the width stands for the size");
+    }
+
+    /// Table 33 reserves `global_trim_mode` 3. Round 7 (option B) marks it
+    /// and counts it as reserved data, payload-wide, once per change, as the
+    /// other reserved codes the parser reads on past are counted. The mode
+    /// still reads as "not 1" (no trim bypass).
+    ///
+    /// Payloads: mode 3, mode 3, mode 0, mode 3. Once per change: payload 1
+    /// +1 (it appears), 2 +0 (the same), 3 +0 (gone), 4 +1 (back) = 2.
+    #[test]
+    fn a_reserved_global_trim_mode_is_counted_as_reserved_data_once_per_change() {
+        use crate::loss::LossKind;
+        use oadec_emdf::oamd::TrimElement;
+        let with_mode = |global_trim_mode: u8| {
+            let mut oamd = one_update(0, 0);
+            oamd.elements.push(element_md(
+                2,
+                Element::Trim(TrimElement {
+                    warp_mode: 1,
+                    reserved: 0,
+                    global_trim_mode,
+                    configs: Vec::new(),
+                    disable_per_object: None,
+                }),
+            ));
+            oamd
+        };
+        let mut t = Timeline::new(false);
+        for (k, mode) in [3u8, 3, 0, 3].into_iter().enumerate() {
+            t.push(&with_mode(mode), k as u64 * 1536, 0, |_| {})
+                .expect("well formed");
+        }
+        assert_eq!(t.losses.count(LossKind::ReservedDataDropped), 2);
+        assert_eq!(
+            t.losses.examples(LossKind::ReservedDataDropped),
+            &[(0, 0), (0, 4608)]
+        );
+        // nothing else: warping is what the output reads as, and mode 3
+        // carries no configurations
+        assert_eq!(t.losses.count(LossKind::WarpModeDropped), 0);
+        assert_eq!(t.losses.count(LossKind::TrimConfigDropped), 0);
+    }
+
+    /// A payload of the one update, with a trim element when `trim` is given.
+    fn with_trim(trim: Option<oadec_emdf::oamd::TrimElement>) -> Oamd {
+        let mut oamd = one_update(0, 0);
+        if let Some(t) = trim {
+            oamd.elements.push(element_md(2, Element::Trim(t)));
+        }
+        oamd
+    }
+
+    /// A trim element of `global_trim_mode` 2 whose one configuration has
+    /// the reserved `trim_surround` code 2 (table 36): no value, the code
+    /// kept.
+    fn reserved_surround_trim() -> oadec_emdf::oamd::TrimElement {
+        oadec_emdf::oamd::TrimElement {
+            warp_mode: 1,
+            reserved: 0,
+            global_trim_mode: 2,
+            configs: vec![oadec_emdf::oamd::TrimConfig {
+                surround_reserved: Some(2),
+                ..Default::default()
+            }],
+            disable_per_object: None,
+        }
+    }
+
+    /// A payload without a trim element leaves the trim in force and its last
+    /// value (`Timeline::trim`, KA-2: "no trim element: the last stays"), so
+    /// it leaves the reserved codes of that trim too: they are counted when
+    /// the set changes, not again when the element comes back unchanged.
+    ///
+    /// Payloads: trim (surround code 2), none, trim (surround code 2).
+    /// Reserved data 1, at payload 1; trim configurations 1, as KA-2.
+    #[test]
+    fn a_payload_without_a_trim_element_keeps_its_reserved_codes() {
+        use crate::loss::LossKind;
+        let mut t = Timeline::new(false);
+        for (k, trim) in [
+            Some(reserved_surround_trim()),
+            None,
+            Some(reserved_surround_trim()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.push(&with_trim(trim), k as u64 * 1536, 0, |_| {})
+                .expect("well formed");
+        }
+        assert_eq!(t.losses.count(LossKind::ReservedDataDropped), 1);
+        assert_eq!(t.losses.examples(LossKind::ReservedDataDropped), &[(0, 0)]);
+        assert_eq!(t.losses.count(LossKind::TrimConfigDropped), 1);
+    }
+
+    /// The same for `global_trim_mode` 3 (table 33): mode 3, none, mode 3 is
+    /// counted once. A trim element of another mode is a change (see
+    /// `a_reserved_global_trim_mode_is_counted_as_reserved_data_once_per_change`).
+    #[test]
+    fn a_payload_without_a_trim_element_keeps_its_reserved_mode() {
+        use crate::loss::LossKind;
+        let mode_3 = || oadec_emdf::oamd::TrimElement {
+            warp_mode: 1,
+            reserved: 0,
+            global_trim_mode: 3,
+            configs: Vec::new(),
+            disable_per_object: None,
+        };
+        let mut t = Timeline::new(false);
+        for (k, trim) in [Some(mode_3()), None, Some(mode_3())]
+            .into_iter()
+            .enumerate()
+        {
+            t.push(&with_trim(trim), k as u64 * 1536, 0, |_| {})
+                .expect("well formed");
+        }
+        assert_eq!(t.losses.count(LossKind::ReservedDataDropped), 1);
+        assert_eq!(t.losses.examples(LossKind::ReservedDataDropped), &[(0, 0)]);
+    }
+
+    /// The extended object element is not kept as the trim is: a payload
+    /// without it has no divergence (the timeline reads it as 0, and the next
+    /// one carrying a divergence is counted as appearing). Its reserved
+    /// `object_div_code` 0 (table 42) is kept the same way, and the same
+    /// holds for the round 6 `object_div_mode` 3 set: a payload without the
+    /// element is a change of the set.
+    ///
+    /// Payloads: code 0, no extended element, code 0. Reserved data 2.
+    #[test]
+    fn a_payload_without_the_extended_element_has_no_reserved_divergence_code() {
+        use crate::loss::LossKind;
+        use oadec_emdf::oamd::{ExtendedObjectElement, ReservedDivergence};
+        let with_code_0 = |code_0: bool| {
+            let mut oamd = one_update(0, 0);
+            if code_0 {
+                oamd.elements.push(element_md(
+                    5,
+                    Element::ExtendedObject(ExtendedObjectElement {
+                        divergence: Some(vec![vec![0.0]]),
+                        reserved_divergence_codes: vec![ReservedDivergence {
+                            object: 0,
+                            block: 0,
+                            code: 0,
+                        }],
+                        ..Default::default()
+                    }),
+                ));
+            }
+            oamd
+        };
+        let mut t = Timeline::new(false);
+        for (k, code_0) in [true, false, true].into_iter().enumerate() {
+            t.push(&with_code_0(code_0), k as u64 * 1536, 0, |_| {})
+                .expect("well formed");
+        }
+        assert_eq!(t.losses.count(LossKind::ReservedDataDropped), 2);
+        assert_eq!(
+            t.losses.examples(LossKind::ReservedDataDropped),
+            &[(0, 0), (0, 3072)]
+        );
     }
 
     #[test]

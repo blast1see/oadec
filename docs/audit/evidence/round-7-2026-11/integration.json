@@ -1,0 +1,73 @@
+{
+ "id": "round-7-integration",
+ "title": "Round 7, integration: the gates run on the integration branch, what was compared against the round's base, and what stays open",
+ "evidence_class": "MEASURED",
+ "date": "2026-11-30, the registered mutations of before the round finished on 2026-12-01",
+ "base": {
+  "commit": "8918832",
+  "what": "main after v0.10.0; the binary every comparison is against",
+  "binary_sha256": "a1a28bd5875aec85aadc5ae367f92a7351539977b2cab728df70b931c1519fbb"
+ },
+ "head": {
+  "what": "the integration branch the gates below ran on. The Rust sources, Cargo files and fuzz crate are those of the candidate the lead audited; what was added after it is documents, evidence and the Python of tools/measure, and the Python gates were run again at the tip",
+  "binary_sha256": "581f0a87d74803677053f0ecdf82b6d4aa5332e6b26532a2076d9cdfcc50ce38"
+ },
+ "packages": {
+  "measurement": "tools/measure: the lock records the Authenticode state of every file and refuses a Dolby tool that is not Valid; a reproduced names its version families; a threshold that takes every outcome gives no reproduced; run --gst-debug passes the Dolby plug-ins' log on the record. tools/ec3_bitedit.py, ec3_splice.py, joc_start_ratio.py, joc_holdout.py; oadec eac3-fields --json",
+  "container": "a variable-length field checked against its limit and 32 bits; a container read from the bytes its length declares; emdf.protection_truncated and evo.protection_truncated; five rules of verify for what the clause does not allow; protection.verification in every JSON report",
+  "object_metadata": "three rules of verify for what a payload carries that nothing reads; reserved trim codes give no value and are counted; the ledger held to vectors counted by hand",
+  "joc": "FirstFrame::OwnMatrix, the start of the clip gain and a splice mute, reachable through TapOptions only; decode --core-only keeps the channels of the first frame's core"
+ },
+ "gates": {
+  "fmt": "clean",
+  "clippy": "clean, warnings denied",
+  "tests": {"passed": 1297, "failed": 0, "ignored": 39, "note": "the 39 are the base's: media, long runs"},
+  "deny": "advisories ok, bans ok, licenses ok, sources ok",
+  "mutants_check": "838 mutations, the text of every one in its file (751 before the round; one of them, of round 5, retired with the refusal it guarded when the coupling twin went band by band, its counterparts among the round's; 88 added; two of the round's own re-pointed after the fix round moved their lines)",
+  "media_regression": "every stage passed, the ADM stage with it",
+  "measurement_package": "86 tests pass, four tool self tests pass, the 5 manifests of round 6 and the 7 of round 7 meet the schema"
+ },
+ "against_the_base": {
+  "streams": 127,
+  "stream_bytes": 6400004056,
+  "old_new_decode_all": {"streams_changed": 0, "what": "PCM of every presentation, WAVE, DAMF, ADM, the reports and the exit codes"},
+  "fields_added": "protection.verification, in emdf, info and verify",
+  "verify_decode_and_loss_report": {"runs": 127, "same": 127},
+  "core_only": {
+   "corpus": "80 streams of the AC-3 family, PCM and WAVE: 80 the same, bytes and exit code",
+   "made_for_the_fix": "8 streams whose core changes its channels in the middle: 2 that ended in a panic at the base decode with exit 7, 2 decode to other bytes (the first frame's layout is kept), 4 the same"
+  }
+ },
+ "mutations": {
+  "round_7": {"registered": 88, "caught": 88, "survived": 0, "how": "tools/mutants.py --only, the whole suite for each"},
+  "registered_before_in_the_files_the_round_changed": {"files": 17, "run": 291, "caught": 291, "survived": 0},
+  "python": {"run": 29, "caught": 29, "how": "by hand on an exported copy of the tip, each alone: tools/measure and the four tools, against test_measure.py and the self tests"},
+  "not_run": "the other 459 registered mutations, in files round 7 did not change"
+ },
+ "fuzz": {
+  "seeded": {"iterations_per_target": 200000, "targets": 22, "failed": 0},
+  "found_and_fixed": "verdict_parity found a panic of decode --core-only that the base has too: a core that goes from 5.1 to fewer channels in the middle of a stream. The input is a fixture of the fuzz crate and the decode keeps the first frame's channels now"
+ },
+ "dolby_measurements": {
+  "files": ["m5-tool-identity.json", "m6-evo-refusal.json", "m6-ecpl-twin.json", "m6-ecpl-twin-m621.json", "m7-joc.json", "m8-trim-extprec.json", "m8-holdout-extprec2.json"],
+  "tools": "Dolby Reference Player 4.3.0.19359 and Dolby Media Encoder 4.0.0 (Dolby Encoding Engine 6.5.4); every file of theirs that Dolby signs Valid; each by version and SHA-256 in every file",
+  "measurements": 39,
+  "verdicts": {"reproduced": 18, "changed": 9, "unmeasurable": 12},
+  "checked_by_the_lead": "the numbers of M7.1b and M7.2d computed again from the decodes with the lead's own code; the M8.6 diagnostics run by the lead; the six thresholds of the amended verdicts unchanged; a threshold written after a result nowhere",
+  "unmeasurable_is_not_a_pass": "no row of the conformance matrix changed its verdict but the enhanced coupling row, which was split: what Dolby's decoder reads of a stream is PASS on carriers without Evolution data, the decorrelation of the coupled channels stays NOT MET"
+ },
+ "open": [
+  "Dolby's decoder holds the first frame's own JOC matrix from its first slot (M7.1b, supported under a threshold written beforehand); the default decode is the standard's, and whether to follow Dolby there is a decision of a later round",
+  "at a restart of the JOC sequence counter the frame before the zeros and the frame after them are not explained (M7.2d rejected as written); outside one frame either side of the join the two decoders agree at 98 dB; only streams joined to themselves were measured, no natural splice",
+  "Reference Player 4.3 opens 16 of 26 original TrueHD tracks in object mode; on nine of the ten others the first Evolution frame fails the player's check and why is not known; this decoder verifies no protection word",
+  "what the primary protection word of an E-AC-3 frame covers is unresolved (M6.9 could not be made); 4.3 refuses a stream rewritten from a source that carries Evolution data",
+  "no material: spectral extension with JOC, JOC downmix configurations 1 and 2, two data points, a bed or ISF update, TrueHD Atmos at 96 kHz",
+  "the y axis of ext_prec_pos_presence[] cannot be measured with symmetric masters; the bound on x was exceeded on one master",
+  "two decoders differ by one access unit where a seamless branch repeats a unit; one Dolby title is not a rule",
+  "M8.7 (time stamps against the current truehdd) was not run",
+  "the refusal by tools/measure of an authorisation-file argument does not take a value joined to -l without a dot, slash or equals sign; left as it is",
+  "the containers cut in their protection that a stream shows before it shows that it carries EMDF are held in a list bounded only by the input",
+  "nothing of the round was run on Linux",
+  "the lead did not read line by line the test files of the packages; the production changes were read, and the tests stand on the mutations above"
+ ]
+}

@@ -1,0 +1,158 @@
+{
+ "schema": "joc-holdout-freeze/1",
+ "what": "JOC holdout of round 7, frozen before any decoder looked at it: salted group digests, the SHA-256 and place of each cut, the seed; the names stay outside the repository (tools/joc_holdout.py freeze)",
+ "salt_sha256": "2c5f228fac472342758fffea06606ec12baf014494566b34ff8a8f96d10bd1d3",
+ "seed": 20261129,
+ "window": {
+  "skip_groups": 1875,
+  "groups": 1875
+ },
+ "groups": [
+  {
+   "group": "1d26d8ffaddb698e",
+   "cuts": [
+    {
+     "from_group": 75773,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "ed585ac85897484648014d1200fd73a4ef26e14103c860ecc28f8fc3cbb1d08b"
+    }
+   ]
+  },
+  {
+   "group": "334d5e420e567a56",
+   "cuts": [
+    {
+     "from_group": 208745,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "3bfce93f6ddff36422e831a2620c706a3fff2ebf7cc1f6b5c42d0fe5a5792396"
+    }
+   ]
+  },
+  {
+   "group": "3d7a4a927d245e4b",
+   "cuts": [
+    {
+     "from_group": 42911,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "c0a411acc8d1339ba81156c89ee0fa7907167f944306a24ec1960237e218cbcb"
+    }
+   ]
+  },
+  {
+   "group": "4a8f7d5df07883c3",
+   "cuts": [
+    {
+     "from_group": 60845,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "eedb6bf56e17c2044abfd57dcc9357c313ebe4826fcd3401ad6e5b413d493f40"
+    }
+   ]
+  },
+  {
+   "group": "54c875599bf4a83e",
+   "cuts": [
+    {
+     "from_group": 172601,
+     "groups": 1875,
+     "bytes": 7680000,
+     "sha256": "8e0cab21a29f77bf819d250e2aa1e695d71b10e7d222bf1ad47d086ee9e086df"
+    },
+    {
+     "from_group": 90735,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "773065c158255b836d964efda7876f15af000292c1fa8cece99c7be6bdd62db3"
+    }
+   ]
+  },
+  {
+   "group": "55cdf8c7cc57ddc2",
+   "cuts": [
+    {
+     "from_group": 191399,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "c9068b2246a33e3ca14a4b69d106a7bec148ba596924bfe972b2240039279f3b"
+    }
+   ]
+  },
+  {
+   "group": "5da74a91e1991343",
+   "cuts": [
+    {
+     "from_group": 60152,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "215f0c2816780dbbca50113af38288bbe5f579cccdef9eaf41e214a4d5816e47"
+    }
+   ]
+  },
+  {
+   "group": "a1f195619b15f66a",
+   "cuts": [
+    {
+     "from_group": 125542,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "14483c224778b4a72a605f05c2a831f065e5b4b2e7718ca4e8ada9b6ba94c560"
+    }
+   ]
+  },
+  {
+   "group": "c614d77897cc1b04",
+   "cuts": [
+    {
+     "from_group": 251781,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "da9567cc97193a017e31c7d9b1636057d3caa0a555386d0ab06cd09671f2f610"
+    },
+    {
+     "from_group": 8209,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "5c09f79823e482c6c04f3e35125493717688c9353a14bc759b6a1c90d623e5c9"
+    }
+   ]
+  },
+  {
+   "group": "c90dd6e277d70933",
+   "cuts": [
+    {
+     "from_group": 121735,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "402228eded107d80a8f164937e809fc80a653766b6b9b33d985736be113e599c"
+    }
+   ]
+  },
+  {
+   "group": "dc2474758d8c189e",
+   "cuts": [
+    {
+     "from_group": 206355,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "386071f693f3cd01e19e7d16156964ed5340ab5bb87e0d08456f0f09a6a3cf5e"
+    }
+   ]
+  },
+  {
+   "group": "eee54d20c53be960",
+   "cuts": [
+    {
+     "from_group": 244460,
+     "groups": 1875,
+     "bytes": 5760000,
+     "sha256": "2a61f7fd02c80b469c3df86bf89176f190822978eccdf96a8fbc10e53187a7bd"
+    }
+   ]
+  }
+ ],
+ "refused_too_short": 0,
+ "list_sha256": "93e4a4cec0667605c57109bc0655882e54ef96d7641f31c86f195a6ba59ff353"
+}

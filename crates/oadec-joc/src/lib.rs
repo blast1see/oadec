@@ -87,6 +87,33 @@ pub enum SteepReading {
     Measured,
 }
 
+/// Where the interpolation of the first frame starts from, when no frame has
+/// come before it.
+///
+/// Clause 6.6.5 requires the history to be zero before the first frame, so
+/// the first frame ramps from zero to its own matrix. Another decoder may take
+/// the frame's own first data point as the history instead, so that the frame
+/// meets it from its first slot. The choice is for measuring which of the two
+/// the Dolby decoder makes; the decode keeps the printed one.
+///
+/// It applies to the first frame after [`JocDecoder::new`] only: a splice
+/// ([`JocDecoder::reset`]) forgets the history and the frame after it ramps
+/// from zero whichever is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FirstFrame {
+    /// From the zero history, exactly as clause 6.6.5 prints it.
+    #[default]
+    Printed,
+    /// The first frame's own first data point stands in for the history, so
+    /// nothing ramps from zero. With one data point that is the frame's matrix
+    /// in every slot, for the smooth slope as for the steep one. With two, the
+    /// slots up to the second point meet the first, and the second is reached
+    /// as clause 6.6.5 has it from the first: ramped over the second half of
+    /// the frame for the smooth slope, switched to at its offset for the steep
+    /// one. Only the start of the frame changes, never the second point.
+    OwnMatrix,
+}
+
 /// Object reconstruction state: the previous frame's matrices.
 #[derive(Debug, Clone)]
 pub struct JocDecoder {
@@ -107,6 +134,11 @@ pub struct JocDecoder {
     carried: Vec<Vec<[[f64; BANDS]; MAX_CHANNELS]>>,
     /// Which reading of the steep switch point to apply.
     steep: SteepReading,
+    /// Where the first frame starts from.
+    first_frame: FirstFrame,
+    /// A frame has been given since [`Self::new`] ([`Self::update`],
+    /// [`Self::hold`] or [`Self::cut`]); a splice does not clear it.
+    has_previous: bool,
 }
 
 impl JocDecoder {
@@ -124,7 +156,21 @@ impl JocDecoder {
             lag: 0,
             carried: Vec::new(),
             steep: SteepReading::default(),
+            first_frame: FirstFrame::default(),
+            has_previous: false,
         }
+    }
+
+    /// Chooses where the first frame starts from. The default is
+    /// [`FirstFrame::Printed`].
+    pub fn set_first_frame(&mut self, first_frame: FirstFrame) {
+        self.first_frame = first_frame;
+    }
+
+    /// Where the first frame starts from, as [`Self::set_first_frame`] chose.
+    #[must_use]
+    pub fn first_frame(&self) -> FirstFrame {
+        self.first_frame
     }
 
     /// Chooses between the printed and the measured reading of the steep
@@ -199,15 +245,38 @@ impl JocDecoder {
     /// Keeps the previous matrices for a frame without side information.
     pub fn hold(&mut self, num_ts: usize) {
         self.carry();
-        if self.interp.len() != self.num_objects
-            || self.interp.first().is_some_and(|v| v.len() != num_ts)
-        {
-            self.interp = vec![vec![[[0.0; BANDS]; MAX_CHANNELS]; num_ts]; self.num_objects];
-        }
+        self.frame_of(num_ts);
         for obj in 0..self.num_objects {
             for ts in 0..num_ts {
                 self.interp[obj][ts] = self.prev[obj];
             }
+        }
+        self.has_previous = true;
+    }
+
+    /// Gives every object a zero matrix in every slot of a frame, the slots the
+    /// lag takes from the frame before included, and forgets the history, so
+    /// that the next frame ramps from zero. For measuring what the Dolby
+    /// decoder does at a splice (round 7, M7.2); no decode uses it by default.
+    pub fn cut(&mut self, num_ts: usize) {
+        self.carry();
+        self.frame_of(num_ts);
+        for obj in &mut self.interp {
+            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);
+        }
+        for obj in &mut self.carried {
+            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);
+        }
+        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);
+        self.has_previous = true;
+    }
+
+    /// Makes the interpolated matrices a frame of `num_ts` slots.
+    fn frame_of(&mut self, num_ts: usize) {
+        if self.interp.len() != self.num_objects
+            || self.interp.first().is_some_and(|v| v.len() != num_ts)
+        {
+            self.interp = vec![vec![[[0.0; BANDS]; MAX_CHANNELS]; num_ts]; self.num_objects];
         }
     }
 
@@ -216,11 +285,7 @@ impl JocDecoder {
     /// from the payload keep the previous matrix.
     pub fn update(&mut self, joc: &Joc, num_ts: usize) {
         self.carry();
-        if self.interp.len() != self.num_objects
-            || self.interp.first().is_some_and(|v| v.len() != num_ts)
-        {
-            self.interp = vec![vec![[[0.0; BANDS]; MAX_CHANNELS]; num_ts]; self.num_objects];
-        }
+        self.frame_of(num_ts);
         let nch = self.num_channels.min(joc.num_channels);
         for obj in 0..self.num_objects {
             let Some(Some(info)) = joc.objects.get(obj) else {
@@ -232,6 +297,7 @@ impl JocDecoder {
             };
             self.update_object(obj, info, nch, num_ts);
         }
+        self.has_previous = true;
     }
 
     #[allow(
@@ -252,7 +318,10 @@ impl JocDecoder {
             }
             dq.push(m);
         }
-        let prev = self.prev[obj];
+        // the first frame of a stream starts from the zero history (clause
+        // 6.6.5) unless its own first data point is to stand in for it
+        let own = !self.has_previous && self.first_frame == FirstFrame::OwnMatrix;
+        let prev = if own { dq[0] } else { self.prev[obj] };
         let steep = self.steep;
         let interp = &mut self.interp[obj];
         let n = num_ts as f64;
@@ -683,6 +752,212 @@ mod tests {
                     (got - held).abs() < 1e-12,
                     "offset {offset}, slot {ts}: {got} is not the matrix that was held, {held}"
                 );
+            }
+        }
+    }
+
+    /// Clause 6.6.4 by hand, `quant_idx` 1: `(150 - 96) * 820 / 8192`.
+    const FIRST_150: f64 = 5.405_273_437_5;
+    /// The same for code 120: `(120 - 96) * 820 / 8192`.
+    const FIRST_120: f64 = 2.402_343_75;
+
+    /// The first frame of a decoder that has seen none: one object, code 150
+    /// on channel 0 and 120 on channel 1 in the lowest parameter band (the
+    /// subband 0 this reads), 96 -- zero gain -- elsewhere.
+    fn first_frame_of(slope: Slope, offset_ts: [u8; 2]) -> Joc {
+        one_object(slope, 1, offset_ts, &[[150, 120, 96, 96, 96]], 5)
+    }
+
+    /// Round 7, P4: today's first frame, held. The history is zero before the
+    /// first frame (clause 6.6.5, last paragraph), so a smooth first frame
+    /// with one data point is `(ts + 1) / 24` of its own matrix in slot `ts`,
+    /// and a steep one is zero before its switch and its matrix from there.
+    /// The values are worked out by hand from clause 6.6.4, not read back.
+    #[test]
+    fn the_first_frame_ramps_from_zero_as_printed_by_default() {
+        const NCH: usize = 5;
+        const NUM_TS: usize = 24;
+        let mut d = JocDecoder::new(NCH, 1);
+        assert_eq!(d.first_frame(), FirstFrame::Printed, "the default");
+        d.update(&first_frame_of(Slope::Smooth, [0, 0]), NUM_TS);
+        for ts in 0..NUM_TS {
+            let f = (ts as f64 + 1.0) / NUM_TS as f64;
+            for (ch, own) in [(0, FIRST_150), (1, FIRST_120)] {
+                let got = coefficient(&d, ts, ch, 0, NCH);
+                assert!(
+                    (got - f * own).abs() < 1e-12,
+                    "smooth, slot {ts}, channel {ch}: {got} != {}",
+                    f * own
+                );
+            }
+        }
+        // steep, offset 7, the measured reading: the switch is at slot 6
+        let mut d = JocDecoder::new(NCH, 1);
+        d.update(&first_frame_of(Slope::Steep, [7, 0]), NUM_TS);
+        for ts in 0..NUM_TS {
+            let want = if ts < 6 { 0.0 } else { FIRST_150 };
+            let got = coefficient(&d, ts, 0, 0, NCH);
+            assert!((got - want).abs() < 1e-12, "steep, slot {ts}: {got}");
+        }
+    }
+
+    /// Round 7, P4, hypothesis H-A1 of the JOC research: with
+    /// [`FirstFrame::OwnMatrix`] the first frame meets its own matrix in every
+    /// slot, smooth or steep, so nothing ramps from zero.
+    #[test]
+    fn with_its_own_matrix_the_first_frame_holds_it_in_every_slot() {
+        const NCH: usize = 5;
+        const NUM_TS: usize = 24;
+        for (slope, offset_ts) in [(Slope::Smooth, [0u8, 0]), (Slope::Steep, [7, 0])] {
+            let mut d = JocDecoder::new(NCH, 1);
+            d.set_first_frame(FirstFrame::OwnMatrix);
+            assert_eq!(d.first_frame(), FirstFrame::OwnMatrix);
+            d.update(&first_frame_of(slope, offset_ts), NUM_TS);
+            for ts in 0..NUM_TS {
+                for (ch, own) in [(0, FIRST_150), (1, FIRST_120)] {
+                    let got = coefficient(&d, ts, ch, 0, NCH);
+                    assert!(
+                        (got - own).abs() < 1e-12,
+                        "{slope:?}, slot {ts}, channel {ch}: {got} != {own}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The same for code 121, the second data point [`first_frame_of_two`]
+    /// gives channel 0: `(121 - 96) * 820 / 8192`.
+    const SECOND_121: f64 = 2.502_441_406_25;
+
+    /// [`first_frame_of`] with two data points: code 150 then 121 on channel
+    /// 0 (the second point of `one_object` adds one to its row).
+    fn first_frame_of_two(slope: Slope, offset_ts: [u8; 2]) -> Joc {
+        one_object(
+            slope,
+            2,
+            offset_ts,
+            &[[150, 120, 96, 96, 96], [120, 120, 96, 96, 96]],
+            5,
+        )
+    }
+
+    /// Round 7 fix: [`FirstFrame::OwnMatrix`] with two data points stands the
+    /// first point in for the history and nothing else. The smooth slope
+    /// holds the first point over the first half of the frame and ramps to
+    /// the second over the other half; the steep one holds the first up to
+    /// its second offset and switches there. Worked out by hand from clause
+    /// 6.6.5, not read back; the printed start is beside it, so the two are
+    /// seen to differ only before the second point.
+    #[test]
+    fn with_its_own_matrix_a_first_frame_of_two_points_still_reaches_the_second() {
+        const NCH: usize = 5;
+        const NUM_TS: usize = 24;
+        const HALF: usize = NUM_TS / 2;
+        let mut own = JocDecoder::new(NCH, 1);
+        own.set_first_frame(FirstFrame::OwnMatrix);
+        own.update(&first_frame_of_two(Slope::Smooth, [0, 0]), NUM_TS);
+        let mut printed = JocDecoder::new(NCH, 1);
+        printed.update(&first_frame_of_two(Slope::Smooth, [0, 0]), NUM_TS);
+        for ts in 0..NUM_TS {
+            let (want, want_printed) = if ts < HALF {
+                let f = (ts as f64 + 1.0) / HALF as f64;
+                (FIRST_150, f * FIRST_150)
+            } else {
+                let f = (ts - HALF + 1) as f64 / (NUM_TS - HALF) as f64;
+                let v = FIRST_150 + f * (SECOND_121 - FIRST_150);
+                (v, v)
+            };
+            let got = coefficient(&own, ts, 0, 0, NCH);
+            assert!(
+                (got - want).abs() < 1e-12,
+                "smooth, slot {ts}: {got} != {want}"
+            );
+            let got = coefficient(&printed, ts, 0, 0, NCH);
+            assert!(
+                (got - want_printed).abs() < 1e-12,
+                "smooth printed, slot {ts}: {got} != {want_printed}"
+            );
+        }
+        // steep, offsets 7 and 13, the measured reading: switches at slots 6
+        // and 12
+        let mut own = JocDecoder::new(NCH, 1);
+        own.set_first_frame(FirstFrame::OwnMatrix);
+        own.update(&first_frame_of_two(Slope::Steep, [7, 13]), NUM_TS);
+        for ts in 0..NUM_TS {
+            let want = if ts < 12 { FIRST_150 } else { SECOND_121 };
+            let got = coefficient(&own, ts, 0, 0, NCH);
+            assert!(
+                (got - want).abs() < 1e-12,
+                "steep, slot {ts}: {got} != {want}"
+            );
+        }
+    }
+
+    /// Round 7, decision K17: [`FirstFrame::OwnMatrix`] is for the first frame
+    /// of a stream only. After a splice the history is forgotten and the next
+    /// frame ramps from zero as clause 6.6.5 prints it, whichever is chosen;
+    /// and the second frame interpolates from the first as it always does.
+    #[test]
+    fn own_matrix_holds_for_the_first_frame_of_the_stream_and_not_after_a_splice() {
+        const NCH: usize = 5;
+        const NUM_TS: usize = 24;
+        let mut d = JocDecoder::new(NCH, 1);
+        d.set_first_frame(FirstFrame::OwnMatrix);
+        d.update(&first_frame_of(Slope::Smooth, [0, 0]), NUM_TS);
+        assert!((coefficient(&d, 0, 0, 0, NCH) - FIRST_150).abs() < 1e-12);
+        // the second frame, code 120 on channel 0: from 150 towards 120
+        let second = one_object(Slope::Smooth, 1, [0, 0], &[[120, 120, 96, 96, 96]], NCH);
+        d.update(&second, NUM_TS);
+        for ts in 0..NUM_TS {
+            let f = (ts as f64 + 1.0) / NUM_TS as f64;
+            let want = FIRST_150 + f * (FIRST_120 - FIRST_150);
+            let got = coefficient(&d, ts, 0, 0, NCH);
+            assert!((got - want).abs() < 1e-12, "second frame, slot {ts}: {got}");
+        }
+        d.reset();
+        d.update(&first_frame_of(Slope::Smooth, [0, 0]), NUM_TS);
+        for ts in 0..NUM_TS {
+            let want = (ts as f64 + 1.0) / NUM_TS as f64 * FIRST_150;
+            let got = coefficient(&d, ts, 0, 0, NCH);
+            assert!(
+                (got - want).abs() < 1e-12,
+                "after the splice, slot {ts}: {got}"
+            );
+        }
+    }
+
+    /// `cut` gives a zero matrix in every slot, the slots the lag carries from
+    /// the frame before included, and the frame after it ramps from zero.
+    #[test]
+    fn a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero() {
+        const NCH: usize = 5;
+        const NUM_TS: usize = 24;
+        for lag in [0usize, 3] {
+            let mut d = JocDecoder::new(NCH, 1);
+            d.set_lag(lag);
+            let joc = first_frame_of(Slope::Steep, [1, 0]);
+            d.update(&joc, NUM_TS);
+            d.update(&joc, NUM_TS);
+            assert!(
+                coefficient(&d, 0, 0, 0, NCH).abs() > 1.0,
+                "lag {lag}: settled"
+            );
+            d.cut(NUM_TS);
+            for ts in 0..NUM_TS {
+                let m = d.applied(0, ts).expect("a matrix");
+                assert!(
+                    m.iter().all(|row| row.iter().all(|&v| v == 0.0)),
+                    "lag {lag}, slot {ts} of the cut frame"
+                );
+            }
+            d.update(&first_frame_of(Slope::Smooth, [0, 0]), NUM_TS);
+            for ts in lag..NUM_TS {
+                let want = (ts - lag + 1) as f64 / NUM_TS as f64 * FIRST_150;
+                let got = coefficient(&d, ts, 0, 0, NCH);
+                assert!((got - want).abs() < 1e-12, "lag {lag}, slot {ts}: {got}");
+            }
+            for ts in 0..lag {
+                assert_eq!(coefficient(&d, ts, 0, 0, NCH), 0.0, "carried from the cut");
             }
         }
     }

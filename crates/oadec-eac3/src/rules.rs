@@ -228,8 +228,32 @@ oadec_diag::catalog! {
         id: "oamd.reserved_value",
         severity: Warning,
         legacy: None,
-        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence",
-        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40")],
+        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked",
+        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42")],
+    },
+    /// An Object Audio Metadata element of a reserved id (round 7).
+    OamdUnknownElement {
+        id: "oamd.unknown_element",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it",
+        provenance: [spec(TS_103_420, "5.6.4.2, table 26")],
+    },
+    /// An Object Audio Metadata element nothing reads (round 7).
+    OamdUnreadElement {
+        id: "oamd.unread_element",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload carries an element no output reads: an extended object element with no object element to read it against, a second element of an id, or an element read with an alternate_object_data_id_idx the standard reserves",
+        provenance: [spec(TS_103_420, "5.5.13; 5.6.4.4, table 27")],
+    },
+    /// Object Audio Metadata padding that is not zero (round 7).
+    OamdPadding {
+        id: "oamd.padding",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload has padding, or reserved bits of its trim element, that are not zero bits",
+        provenance: [spec(TS_103_420, "5.6.4.14; 5.5.12")],
     },
     /// A JOC payload that will not parse.
     JocParse {
@@ -278,6 +302,54 @@ oadec_diag::catalog! {
         legacy: None,
         summary: "an EMDF container declares another key identifier, or another length of a protection word, than the container before it: what is counted is what is declared, and no word is read",
         provenance: [spec(TS_102_366, "H.2.2.2.3, H.2.2.4"), measured(CENSUS)],
+    },
+    /// A payload duration of more groups than the clause allows.
+    EmdfDurationGroups {
+        id: "emdf.duration_groups",
+        severity: Warning,
+        legacy: None,
+        summary: "a payload of an EMDF container codes its duration in more than the two groups of eleven bits the clause allows; the field is read on, and a value past 32 bits breaks the container",
+        provenance: [spec(TS_102_366, "H.2.2.3.4")],
+    },
+    /// The reserved bit after the sample offset.
+    EmdfReservedBit {
+        id: "emdf.reserved_bit",
+        severity: Info,
+        legacy: None,
+        summary: "a payload of an EMDF container sets the reserved bit that follows its sample offset",
+        provenance: [spec(TS_102_366, "H.2.1.3")],
+    },
+    /// Fill after a container that is not zero.
+    EmdfContainerPadding {
+        id: "emdf.container_padding",
+        severity: Info,
+        legacy: None,
+        summary: "a bit between the end of an EMDF container's syntax and the byte its length names is not zero",
+        provenance: [spec(TS_102_366, "H.2.2.1.2")],
+    },
+    /// A payload id no table defines.
+    EmdfPayloadUnknown {
+        id: "emdf.payload_unknown",
+        severity: Info,
+        legacy: None,
+        summary: "a payload whose id neither ETSI TS 102 366 Table H.2.3 nor ETSI TS 103 420 Table 55 defines; it is stepped over by its size, once a payload",
+        provenance: [spec(TS_102_366, "H.2.2.2.4, Table H.2.3"), spec(TS_103_420, "Table 55")],
+    },
+    /// A defined payload oadec does not read.
+    EmdfPayloadUnparsed {
+        id: "emdf.payload_unparsed",
+        severity: Info,
+        legacy: None,
+        summary: "a payload of id 3 to 7, which Table H.2.3 defines and oadec does not read; it is stepped over by its size, once a payload",
+        provenance: [spec(TS_102_366, "H.2.2.2.4, Table H.2.3")],
+    },
+    /// A container whose length ends inside its protection block.
+    EmdfProtectionTruncated {
+        id: "emdf.protection_truncated",
+        severity: Error,
+        legacy: None,
+        summary: "an EMDF container whose declared length ends inside its protection block, every payload before it whole: it is named for what is cut and not counted as a missing container, its payloads are not used, as those of a container that does not open, and the words are not read",
+        provenance: [spec(TS_102_366, "H.2.1.1, H.2.1.4, H.2.2.1.2")],
     },
     /// The JOC sequence counter starts again.
     JocSequenceRestart {
@@ -377,15 +449,25 @@ mod tests {
         }
         // the ones that came with their names: what an Object Audio Metadata
         // payload is read on past, what a container declares of its
-        // protection, and the sequence counter of the JOC payloads
+        // protection, what round 7 holds a container's syntax to, and the
+        // sequence counter of the JOC payloads
         assert_eq!(
             named_first,
             [
                 "oamd.version",
                 "oamd.reserved_value",
+                "oamd.unknown_element",
+                "oamd.unread_element",
+                "oamd.padding",
                 "emdf.syntax_version",
                 "emdf.protection_reserved",
                 "emdf.protection_changed",
+                "emdf.duration_groups",
+                "emdf.reserved_bit",
+                "emdf.container_padding",
+                "emdf.payload_unknown",
+                "emdf.payload_unparsed",
+                "emdf.protection_truncated",
                 "joc.sequence_restart",
                 "joc.sequence_gap",
             ]
@@ -402,28 +484,56 @@ mod tests {
     /// Their TrueHD counterparts, `evo.oamd_version` and
     /// `evo.oamd_reserved_value`, are warnings, and what they say is the same
     /// in both formats: the payload was read with a syntax or past a value no
-    /// table defines. Neither fails a stream by default. The list is exactly
-    /// these two: one that leaves the catalog, or a third that joins the list,
-    /// fails this test.
+    /// table defines. Neither fails a stream by default.
+    ///
+    /// Two more, decided in round 7 (plan K6): a payload duration of more
+    /// groups than clause H.2.2.3.4 allows is a warning, as the two above,
+    /// and a container whose length ends inside its protection block is an
+    /// error, as the missing container it was counted as before.
+    ///
+    /// Three more, decided in round 7 (K6, K9): what an Object Audio
+    /// Metadata payload carries that nothing reads, an element of a reserved
+    /// id (`oamd.unknown_element`) or one no output reads
+    /// (`oamd.unread_element`), and padding that is not zero
+    /// (`oamd.padding`), are warnings, as `oamd.reserved_value` is. The list
+    /// is exactly these seven: one that leaves the catalog, or an eighth that
+    /// joins the list, fails this test.
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const WARNINGS: [&str; 2] = ["oamd.version", "oamd.reserved_value"];
+        const EXCEPTIONS: [(&str, Severity); 7] = [
+            ("oamd.version", Severity::Warning),
+            ("oamd.reserved_value", Severity::Warning),
+            ("oamd.unknown_element", Severity::Warning),
+            ("oamd.unread_element", Severity::Warning),
+            ("oamd.padding", Severity::Warning),
+            ("emdf.duration_groups", Severity::Warning),
+            ("emdf.protection_truncated", Severity::Error),
+        ];
         let mut excepted = Vec::new();
         for rule in RuleId::ALL {
             let info = rule.info();
             if info.legacy_counter.is_none() {
-                if WARNINGS.contains(&info.id) {
-                    assert_eq!(info.severity, Severity::Warning, "{}", info.id);
-                    excepted.push(info.id);
-                } else {
-                    assert_eq!(info.severity, Severity::Info, "{}", info.id);
+                match EXCEPTIONS.iter().find(|(id, _)| *id == info.id) {
+                    Some(&(_, severity)) => {
+                        assert_eq!(info.severity, severity, "{}", info.id);
+                        excepted.push(info.id);
+                    }
+                    None => assert_eq!(info.severity, Severity::Info, "{}", info.id),
                 }
             }
         }
         assert_eq!(
             excepted,
-            ["oamd.version", "oamd.reserved_value"],
-            "the exceptions are these two, and both are in the catalog"
+            [
+                "oamd.version",
+                "oamd.reserved_value",
+                "oamd.unknown_element",
+                "oamd.unread_element",
+                "oamd.padding",
+                "emdf.duration_groups",
+                "emdf.protection_truncated"
+            ],
+            "the exceptions are these seven, and all are in the catalog"
         );
     }
 
@@ -462,9 +572,17 @@ mod tests {
                 "oamd.stale_size",
                 "oamd.version",
                 "oamd.reserved_value",
+                "oamd.unknown_element",
+                "oamd.unread_element",
+                "oamd.padding",
                 "emdf.syntax_version",
                 "emdf.protection_reserved",
                 "emdf.protection_changed",
+                "emdf.duration_groups",
+                "emdf.reserved_bit",
+                "emdf.container_padding",
+                "emdf.payload_unknown",
+                "emdf.payload_unparsed",
                 "joc.sequence_restart",
                 "joc.sequence_gap",
             ]
@@ -473,6 +591,25 @@ mod tests {
             if rule.info().severity < Severity::Error {
                 assert!(!rule.faults_a_delivery(), "{}", rule.info().id);
             }
+        }
+    }
+
+    /// The rules round 7 adds are in the catalog, each with the severity
+    /// plan K6 gives it, and with no counter of the time before rules had
+    /// names.
+    #[test]
+    fn the_round_7_rules_are_in_the_catalog() {
+        for (id, severity) in [
+            ("emdf.duration_groups", Severity::Warning),
+            ("emdf.reserved_bit", Severity::Info),
+            ("emdf.container_padding", Severity::Info),
+            ("emdf.payload_unknown", Severity::Info),
+            ("emdf.payload_unparsed", Severity::Info),
+            ("emdf.protection_truncated", Severity::Error),
+        ] {
+            let rule = RuleId::from_id(id).unwrap_or_else(|| panic!("{id} is not in the catalog"));
+            assert_eq!(rule.info().severity, severity, "{id}");
+            assert!(rule.info().legacy_counter.is_none(), "{id}");
         }
     }
 

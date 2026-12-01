@@ -85,6 +85,7 @@ exit 0
       "primary_bytes": {},
       "reserved_primary_code": 0,
       "secondary_bytes": {},
+      "verification": "not_attempted",
       "versions": {}
     },
     "units_with_extra": 0
@@ -456,6 +457,7 @@ exit 0
       "primary_bytes": {},
       "reserved_primary_code": 0,
       "secondary_bytes": {},
+      "verification": "not_attempted",
       "versions": {}
     },
     "units_with_extra": 0
@@ -762,6 +764,7 @@ exit 0
       "primary_bytes": {},
       "reserved_primary_code": 0,
       "secondary_bytes": {},
+      "verification": "not_attempted",
       "versions": {}
     },
     "units_with_extra": 0
@@ -989,6 +992,7 @@ exit 0
     "primary_bytes": {},
     "reserved_primary_code": 0,
     "secondary_bytes": {},
+    "verification": "not_attempted",
     "versions": {}
   },
   "seconds": "<masked>",

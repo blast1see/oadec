@@ -526,7 +526,8 @@ extend it. Four clauses settle everything a decoder needs.
   without waiting for the pending window. On the command line
   `decode --on-layout-change split` decodes with `Follow` and writes each
   layout to a file of its own (`docs/streaming.md`); `fixed`, and a decode to
-  a file without the option, decode with `Fixed`.
+  a file without the option, decode with `Fixed`. `--core-only` keeps the
+  channels of the first frame's independent substream by the same rule.
 
 **Two maps occur in the wild, and the file name does not say which.** Sweeping
 the 40 eight-channel E-AC-3 tracks in one library, ten seconds from ten minutes
@@ -773,9 +774,17 @@ carriers of Dolby's encoder, FFmpeg and TotalCode Studio, 2/0 and 5.1, 128 to
 Ten of the 13 were made for the measurement, from six independent sources;
 one is the clip above, and two are library streams whose independence from it
 is not verified. Angle, chaos, the angle interpolation and the transient flag
-are not read. The twin writes one coordinate a channel, so only amplitudes
-that are the same in every band were measured; amplitudes that differ from
-band to band were not. The decorrelation that moves with the amplitude code
+are not read. The twin wrote one coordinate a channel then, so only
+amplitudes that are the same in every band were measured. Round 7 measured
+the rest with Dolby Reference Player 4.3, on carriers without Evolution data:
+the twin of a plan whose amplitude differs from band to band is written with
+every coupling sub-band a band of its own and one coordinate a sub-band,
+nothing rounded (a band that would have to carry two amplitudes is refused,
+exit 2), and stream and twin decode to the same bytes on 5 of 5 holdout
+carriers; with one code a frame, on 8 of 8
+(`docs/audit/evidence/round-7-2026-11/m6-ecpl-twin.json`,
+`m6-ecpl-twin-m621.json`). A source that carries Evolution data is not a
+carrier for this: 4.3 refuses a stream rewritten from one. The decorrelation that moves with the amplitude code
 is then the one Dolby's decoder applies to every coupled channel (the
 decorrelation row of the conformance matrix). A model for enhanced coupling
 would be a model of that decorrelation: the experimental rule, laid over

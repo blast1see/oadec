@@ -41,9 +41,26 @@ macro_rules! oamd_files {
     };
 }
 
-/// The known-answer vectors and one payload per reserved code, from
+/// The known-answer vectors, one payload per reserved code, and the
+/// payloads of round 7's rules of what nothing reads, from
 /// `crates/oadec-synth/tests/oamd_seeds` (its README says what each is).
 pub const OAMD_WRITTEN: &[(&str, &[u8])] = oamd_files!("oamd_seeds":
+    "r7-alternate-id-1.bin",
+    "r7-div-code-0.bin",
+    "r7-extended-after-second-object.bin",
+    "r7-extended-before-object.bin",
+    "r7-global-trim-mode-3.bin",
+    "r7-nonzero-element-padding.bin",
+    "r7-nonzero-trailing-padding.bin",
+    "r7-second-trim-element.bin",
+    "r7-size-3-and-div-mode-3.bin",
+    "r7-trim-height-code-3.bin",
+    "r7-trim-reserved-bits.bin",
+    "r7-trim-surround-and-height-reserved.bin",
+    "r7-trim-surround-code-0.bin",
+    "r7-unknown-id-3-discard.bin",
+    "r7-unknown-ids-0-4-6-15.bin",
+    "r7-zone-7.bin",
     "reserved-alternate-object-data-id-idx-1.bin",
     "reserved-alternate-object-data-id-idx-15.bin",
     "reserved-content-description-0-reserved-data.bin",
@@ -161,6 +178,100 @@ pub const OAMD_DOLBY: &[(&str, &[u8])] = oamd_files!("oamd_anchor":
     "scene-mlp-033.bin",
     "scene-mlp-034.bin",
 );
+
+/// EMDF containers written out by hand, bit by bit, from ETSI TS 102 366
+/// V1.4.1 Annex H.2.1, each in both its carriages: as an Evolution frame and
+/// behind the sync word and length of an E-AC-3 skip field. They reach the
+/// escapes and the limits no fixture cut does (round 7, P2): a payload id
+/// past 0x1F, versions and keys past their escapes, a payload size of five
+/// groups that does not fit in 32 bits, a duration of three groups, the
+/// reserved bit after `smploffst`, fill that is not zero, and a container
+/// whose protection is cut. The vectors and what each field is are in the
+/// tests of `oadec-emdf` (`tests/r7_container.rs`) and of `oadec-engine`
+/// (`eac3::r7_emdf`).
+pub const EMDF_WRITTEN: [(&str, &[u8]); 18] = [
+    (
+        "escape-id-31-evolution",
+        &[0x07, 0xc0, 0x08, 0x0b, 0x0c, 0x08, 0xb4],
+    ),
+    (
+        "escape-id-31-skip-field",
+        &[
+            0x58, 0x38, 0x00, 0x07, 0x07, 0xc0, 0x08, 0x0b, 0x0c, 0x08, 0xb4,
+        ],
+    ),
+    (
+        "escape-id-63-evolution",
+        &[0x07, 0xc1, 0x00, 0x20, 0x2c, 0x30, 0x22, 0xd0],
+    ),
+    (
+        "escape-id-63-skip-field",
+        &[
+            0x58, 0x38, 0x00, 0x08, 0x07, 0xc1, 0x00, 0x20, 0x2c, 0x30, 0x22, 0xd0,
+        ],
+    ),
+    ("version-4-key-12-evolution", &[0xd7, 0xa0, 0x22, 0xd0]),
+    (
+        "version-4-key-12-skip-field",
+        &[0x58, 0x38, 0x00, 0x04, 0xd7, 0xa0, 0x22, 0xd0],
+    ),
+    (
+        "version-7-key-15-evolution",
+        &[0xc8, 0xe2, 0x00, 0x45, 0xa0],
+    ),
+    (
+        "version-7-key-15-skip-field",
+        &[0x58, 0x38, 0x00, 0x05, 0xc8, 0xe2, 0x00, 0x45, 0xa0],
+    ),
+    (
+        "size-five-groups-evolution",
+        &[
+            0x00, 0x42, 0x01, 0xfe, 0xff, 0x7f, 0xe0, 0x2a, 0xb0, 0x22, 0xd0,
+        ],
+    ),
+    (
+        "size-five-groups-skip-field",
+        &[
+            0x58, 0x38, 0x00, 0x0b, 0x00, 0x42, 0x01, 0xfe, 0xff, 0x7f, 0xe0, 0x2a, 0xb0, 0x22,
+            0xd0,
+        ],
+    ),
+    (
+        "duration-three-groups-evolution",
+        &[0x00, 0x50, 0x01, 0x00, 0x10, 0x00, 0x20, 0x00, 0x22, 0xd0],
+    ),
+    (
+        "duration-three-groups-skip-field",
+        &[
+            0x58, 0x38, 0x00, 0x0a, 0x00, 0x50, 0x01, 0x00, 0x10, 0x00, 0x20, 0x00, 0x22, 0xd0,
+        ],
+    ),
+    (
+        "reserved-bit-evolution",
+        &[0x00, 0x60, 0x16, 0x20, 0x00, 0x22, 0xd0],
+    ),
+    (
+        "reserved-bit-skip-field",
+        &[
+            0x58, 0x38, 0x00, 0x07, 0x00, 0x60, 0x16, 0x20, 0x00, 0x22, 0xd0,
+        ],
+    ),
+    ("fill-11-evolution", &[0x00, 0x11, 0x6b]),
+    (
+        "fill-11-skip-field",
+        &[0x58, 0x38, 0x00, 0x03, 0x00, 0x11, 0x6b],
+    ),
+    (
+        "protection-cut-evolution",
+        &[0x02, 0xc2, 0x04, 0xaa, 0xbb, 0x04, 0x66, 0x00],
+    ),
+    (
+        "protection-cut-skip-field",
+        &[
+            0x58, 0x38, 0x00, 0x08, 0x02, 0xc2, 0x04, 0xaa, 0xbb, 0x04, 0x66, 0x00,
+        ],
+    ),
+];
 
 /// The inputs of every target, by its name.
 #[derive(Debug, Default)]
@@ -364,6 +475,9 @@ impl Seeds {
         for (_, bytes) in OAMD_WRITTEN.iter().chain(OAMD_DOLBY) {
             self.push("oamd_parse", bytes.to_vec());
         }
+        for (_, bytes) in EMDF_WRITTEN {
+            self.push("emdf_container", bytes.to_vec());
+        }
         let truehd = oadec_synth::RECIPES
             .iter()
             .chain(oadec_synth::PROBES.iter().map(|probe| &probe.recipe));
@@ -518,10 +632,71 @@ mod tests {
             }
             assert!(samples > 0);
         }
-        for seed in seeds.of("emdf_container") {
+        // Two of the hand-written containers are refused in both carriages,
+        // as they are written to be: a payload size past 32 bits, and a
+        // protection that is cut. A third is refused as an Evolution frame:
+        // the reserved bit after an E-AC-3 `smploffst` is the `read_more`
+        // bit of the Evolution field, which then reads on into what follows.
+        // Every other container seed opens.
+        let broken = [
+            "size-five-groups-evolution",
+            "size-five-groups-skip-field",
+            "protection-cut-evolution",
+            "protection-cut-skip-field",
+            "reserved-bit-evolution",
+        ];
+        // The list is what may be refused; each of the four written to be
+        // refused is refused, in both carriages, and for what it was
+        // written for: the cut protection as `ProtectionTruncated` by the
+        // parser of its own carriage, the size past 32 bits as another
+        // error (round 7 fix, P2).
+        for name in &broken[..4] {
+            let (_, bytes) = EMDF_WRITTEN
+                .iter()
+                .find(|(n, _)| n == name)
+                .unwrap_or_else(|| panic!("{name} is not written"));
+            let evolution = container::parse_evolution(bytes);
+            let skip_field = container::parse_emdf_with_sync(bytes);
             assert!(
-                container::parse_evolution(seed).is_ok()
-                    || container::parse_emdf_with_sync(seed).is_ok()
+                evolution.is_err() && skip_field.is_err(),
+                "{name} opens: {:?} {:?}",
+                evolution.map(|_| ()),
+                skip_field.map(|_| ())
+            );
+            let own = if name.ends_with("-evolution") {
+                evolution.err()
+            } else {
+                skip_field.err()
+            };
+            let cut = matches!(own, Some(container::ContainerError::ProtectionTruncated(_)));
+            assert_eq!(
+                cut,
+                name.starts_with("protection-cut-"),
+                "{name}: {}",
+                own.map(|e| e.to_string()).unwrap_or_default()
+            );
+        }
+        for seed in seeds.of("emdf_container") {
+            if container::parse_evolution(seed).is_err()
+                && container::parse_emdf_with_sync(seed).is_err()
+            {
+                let name = EMDF_WRITTEN
+                    .iter()
+                    .find(|(_, bytes)| *bytes == seed.as_slice())
+                    .map(|(name, _)| *name);
+                assert!(
+                    name.is_some_and(|n| broken.contains(&n)),
+                    "a container seed that does not open: {name:?}"
+                );
+            }
+        }
+        for (name, bytes) in EMDF_WRITTEN {
+            assert!(
+                seeds
+                    .of("emdf_container")
+                    .iter()
+                    .any(|seed| seed.as_slice() == bytes),
+                "{name} is not among the seeds"
             );
         }
         // The written OAMD payloads include some the parser may refuse

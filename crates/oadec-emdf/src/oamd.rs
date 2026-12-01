@@ -825,6 +825,13 @@ pub struct TrimConfig {
     pub balance_top_bottom: Option<Balance>,
     /// Balance in the listener plane.
     pub balance_listener: Option<Balance>,
+    /// The `trim_surround` code when it is one of the codes 0 to 3 that
+    /// table 36 reserves. Such a code gives no value: `surround_db` stays
+    /// `None` and the code is kept here.
+    pub surround_reserved: Option<u8>,
+    /// The `trim_height` code when it is one of the codes 0 to 3 that
+    /// table 37 reserves, as [`Self::surround_reserved`] is for surround.
+    pub height_reserved: Option<u8>,
 }
 
 /// `trim_element()`.
@@ -832,6 +839,8 @@ pub struct TrimConfig {
 pub struct TrimElement {
     /// `warp_mode`.
     pub warp_mode: u8,
+    /// The two `reserved` bits after `warp_mode` (clause 5.5.12).
+    pub reserved: u8,
     /// `global_trim_mode`.
     pub global_trim_mode: u8,
     /// Per-configuration trims when `global_trim_mode == 2`.
@@ -843,7 +852,7 @@ pub struct TrimElement {
 impl TrimElement {
     fn parse(reader: &mut BitReader<'_>, object_count: usize) -> Result<Self> {
         let warp_mode = reader.read(2)? as u8;
-        reader.skip(2)?;
+        let reserved = reader.read(2)? as u8;
         let global_trim_mode = reader.read(2)? as u8;
         let mut configs = Vec::new();
         if global_trim_mode == 2 {
@@ -859,11 +868,24 @@ impl TrimElement {
                         if presence & 1 != 0 {
                             c.centre_db = Some(TRIM_DB[reader.read(4)? as usize]);
                         }
+                        // Tables 36 and 37 reserve codes 0 to 3 of surround
+                        // and height (table 35's +6 to +0.75 dB are centre
+                        // values): such a code gives no value and is kept.
                         if presence & 2 != 0 {
-                            c.surround_db = Some(TRIM_DB[reader.read(4)? as usize]);
+                            let code = reader.read(4)? as u8;
+                            if code < 4 {
+                                c.surround_reserved = Some(code);
+                            } else {
+                                c.surround_db = Some(TRIM_DB[usize::from(code)]);
+                            }
                         }
                         if presence & 4 != 0 {
-                            c.height_db = Some(TRIM_DB[reader.read(4)? as usize]);
+                            let code = reader.read(4)? as u8;
+                            if code < 4 {
+                                c.height_reserved = Some(code);
+                            } else {
+                                c.height_db = Some(TRIM_DB[usize::from(code)]);
+                            }
                         }
                         if presence & 8 != 0 {
                             c.balance_top_bottom = Some(read_balance(reader)?);
@@ -887,6 +909,7 @@ impl TrimElement {
         };
         Ok(Self {
             warp_mode,
+            reserved,
             global_trim_mode,
             configs,
             disable_per_object,
@@ -912,6 +935,10 @@ pub struct ExtendedObjectElement {
     /// Blocks whose divergence was coded with the reserved `object_div_mode`
     /// 3, in bitstream order; their `divergence` reads as 0.
     pub reserved_divergence: Vec<ReservedDivergence>,
+    /// Blocks whose divergence was coded with `object_div_mode` 2 and the
+    /// `object_div_code` 0 that table 42 reserves, in bitstream order;
+    /// their `divergence` reads as 0, and `code` is 0.
+    pub reserved_divergence_codes: Vec<ReservedDivergence>,
 }
 
 /// One block whose divergence was coded with the reserved `object_div_mode` 3
@@ -945,6 +972,18 @@ impl ExtendedObjectElement {
                         0.0
                     } else if reader.read_bool()? {
                         match reader.read(2)? {
+                            // Table 42 reserves code 0 of mode 2 (code 1 is a
+                            // divergence of 0): it reads as 0, as table 42's
+                            // first entry, and the block is kept.
+                            2 if reader.peek(6)? == 0 => {
+                                reader.skip(6)?;
+                                e.reserved_divergence_codes.push(ReservedDivergence {
+                                    object: obj,
+                                    block,
+                                    code: 0,
+                                });
+                                0.0
+                            }
                             0 => DIVERGENCE_TABLE[reader.read(2)? as usize],
                             1 => previous,
                             2 => DIVERGENCE_CODE[reader.read(6)? as usize],
@@ -1276,25 +1315,92 @@ impl Oamd {
     }
 
     /// The reserved codes this payload carries and was read on past:
-    /// `object_size_idx` 3 (table 17) and `object_div_mode` 3 (table 40).
+    /// `object_size_idx` 3 (table 17), `object_div_mode` 3 (table 40),
+    /// `trim_surround` and `trim_height` 0 to 3 (tables 36 and 37),
+    /// `global_trim_mode` 3 (table 33), `object_div_code` 0 (table 42) and
+    /// `zone_constraints_idx` 6 and 7 (table 20).
     #[must_use]
     pub fn reserved_values(&self) -> ReservedValues {
         let mut r = ReservedValues::default();
         for e in &self.elements {
             match &e.element {
                 Element::Object(o) => {
-                    r.sizes += o
-                        .objects
-                        .iter()
-                        .flatten()
-                        .filter(|u| u.render_status != Status::Default && u.render.size_reserved)
-                        .count();
+                    let coded = || {
+                        o.objects
+                            .iter()
+                            .flatten()
+                            .filter(|u| u.render_status != Status::Default)
+                    };
+                    r.sizes += coded().filter(|u| u.render.size_reserved).count();
+                    r.zones += coded().filter(|u| u.render.zone_constraints >= 6).count();
                 }
-                Element::ExtendedObject(x) => r.divergences += x.reserved_divergence.len(),
-                _ => {}
+                Element::ExtendedObject(x) => {
+                    r.divergences += x.reserved_divergence.len();
+                    r.divergence_codes += x.reserved_divergence_codes.len();
+                }
+                Element::Trim(t) => {
+                    if t.global_trim_mode == 3 {
+                        r.global_trim_modes += 1;
+                    }
+                    r.trim_codes += t
+                        .configs
+                        .iter()
+                        .map(|c| {
+                            usize::from(c.surround_reserved.is_some())
+                                + usize::from(c.height_reserved.is_some())
+                        })
+                        .sum::<usize>();
+                }
+                Element::Unknown(_) => {}
             }
         }
         r
+    }
+
+    /// The elements of this payload that are kept without being read, or
+    /// read and standing in for data the payload does not carry, and the
+    /// padding that is not zero. See [`UnreadElements`].
+    ///
+    /// The element read for an id with a syntax is the first of that id
+    /// (as [`Oamd::object_element`] and its siblings take it); an extended
+    /// object element the parser kept as its bytes had no object element
+    /// to be read against.
+    #[must_use]
+    pub fn unread_elements(&self) -> UnreadElements {
+        let mut u = UnreadElements::default();
+        let mut read: Vec<u8> = Vec::new();
+        for (index, e) in self.elements.iter().enumerate() {
+            let item = UnreadElement {
+                index,
+                id: e.id,
+                size_bytes: e.size_bytes,
+                alternate_id: e.alternate_id,
+                discard_unknown: e.discard_unknown,
+            };
+            match &e.element {
+                Element::Unknown(_) if e.id == ELEMENT_EXTENDED_OBJECT => {
+                    u.unread_extended.push(item);
+                }
+                Element::Unknown(_) => u.unknown.push(item),
+                _ if read.contains(&e.id) => u.repeated.push(item),
+                _ => {
+                    read.push(e.id);
+                    if e.alternate_id.is_some_and(|k| k != 0) {
+                        u.alternate_ids.push(item);
+                    }
+                }
+            }
+            if !e.padding_zero {
+                u.nonzero_padding.push(item);
+            }
+            if let Element::Trim(t) = &e.element
+                && t.reserved != 0
+            {
+                u.nonzero_trim_reserved += 1;
+            }
+        }
+        u.nonzero_trailing_padding = !self.padding_zero;
+        u
     }
 }
 
@@ -1306,13 +1412,83 @@ pub struct ReservedValues {
     pub sizes: usize,
     /// Blocks of the reserved `object_div_mode` 3.
     pub divergences: usize,
+    /// `trim_surround` and `trim_height` values of a code 0 to 3 (tables 36
+    /// and 37), one per field of each trim configuration that carries one.
+    pub trim_codes: usize,
+    /// Trim elements whose `global_trim_mode` is the reserved 3 (table 33).
+    pub global_trim_modes: usize,
+    /// Blocks whose `object_div_code` is the reserved 0 (table 42), coded
+    /// with `object_div_mode` 2.
+    pub divergence_codes: usize,
+    /// Updates whose `zone_constraints_idx` is the reserved 6 or 7
+    /// (table 20), a reused one included.
+    pub zones: usize,
 }
 
 impl ReservedValues {
     /// Whether there were none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.sizes == 0 && self.divergences == 0
+        self.sizes == 0
+            && self.divergences == 0
+            && self.trim_codes == 0
+            && self.global_trim_modes == 0
+            && self.divergence_codes == 0
+            && self.zones == 0
+    }
+}
+
+/// One element of a payload that the parser keeps without reading it, or
+/// reads and nobody uses: where it is and what its framing says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadElement {
+    /// Its index among the payload's elements.
+    pub index: usize,
+    /// `oa_element_id_idx`.
+    pub id: u8,
+    /// `oa_element_size` in bytes.
+    pub size_bytes: usize,
+    /// `alternate_object_data_id_idx` when present.
+    pub alternate_id: Option<u8>,
+    /// `b_discard_unknown_element`.
+    pub discard_unknown: bool,
+}
+
+/// What [`Oamd::unread_elements`] finds: the elements of a payload no
+/// output reads, and the padding that is not zero.
+///
+/// Every element of a payload is either read (the first object element,
+/// the first trim element, the extended object element read against the
+/// first object element) or in exactly one of `unknown`,
+/// `unread_extended` and `repeated`. `alternate_ids` names elements that
+/// are read, and so overlaps none of the three.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnreadElements {
+    /// Elements of an id table 26 reserves: 0, 3, 4 and 6 to 15.
+    pub unknown: Vec<UnreadElement>,
+    /// Extended object elements kept as their bytes because there is no
+    /// object element to read them against: none before them, or a second
+    /// one between (clause 5.5.13; see `read_element`).
+    pub unread_extended: Vec<UnreadElement>,
+    /// Elements of an id with a syntax after the first of that id: a
+    /// second object, trim or extended object element, an alternate set.
+    pub repeated: Vec<UnreadElement>,
+    /// Elements that are read and carry an `alternate_object_data_id_idx`
+    /// other than 0, which table 27 reserves.
+    pub alternate_ids: Vec<UnreadElement>,
+    /// Elements whose padding up to their declared size is not all zero.
+    pub nonzero_padding: Vec<UnreadElement>,
+    /// The padding after the last element is not all zero.
+    pub nonzero_trailing_padding: bool,
+    /// Trim elements whose two `reserved` bits (clause 5.5.12) are not 0.
+    pub nonzero_trim_reserved: usize,
+}
+
+impl UnreadElements {
+    /// Whether the payload has nothing of the kind.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
     }
 }
 
@@ -1337,7 +1513,7 @@ fn padding_is_zero(reader: &mut BitReader<'_>, bits: usize) -> Result<bool> {
 mod tests {
     use super::*;
 
-    #[derive(Default)]
+    #[derive(Default, Clone)]
     struct Bits {
         bytes: Vec<u8>,
         len: usize,
@@ -1403,6 +1579,12 @@ mod tests {
     }
 
     fn object_element_body() -> Bits {
+        object_element_body_with_zone(2)
+    }
+
+    /// [`object_element_body`] with the dynamic object's
+    /// `zone_constraints_idx` set to `zone`.
+    fn object_element_body_with_zone(zone: u64) -> Bits {
         let mut b = Bits::default();
         // md_update_info: sample_offset_code 1, idx 2 (18 samples), one block
         b.push(2, 1);
@@ -1430,7 +1612,7 @@ mod tests {
         b.push(1, 1);
         b.push(1, 0);
         b.push(4, 3);
-        b.push(3, 2); // zone: side excluded
+        b.push(3, zone); // zone_constraints_idx (2: side excluded)
         b.push(1, 0); // no elevation
         b.push(2, 1); // uniform size
         b.push(5, 31); // 1.0
@@ -2103,5 +2285,464 @@ mod tests {
         assert_eq!(e.padding_bits, 0);
         assert!(oamd.padding_bits < 8 && oamd.padding_zero);
         assert_eq!(oamd.object_element().unwrap().objects.len(), 3);
+    }
+
+    // -----------------------------------------------------------------------
+    // Round 7, P3, stop 1: what a payload carries that nothing reads, and the
+    // reserved codes that are still given a value or not marked.
+    //
+    // Every payload below is written bit by bit from the syntax of TS 103 420
+    // V1.2.1 clause 5.5 (no `oadec-synth`); the tests that were red
+    // (ignored) in stop 1 run now.
+
+    /// One element for [`payload_of`]: its `oa_element_id_idx`, the
+    /// `alternate_object_data_id_idx` written when the payload declares
+    /// alternates, `b_discard_unknown_element`, the body, and the bits that
+    /// follow the body inside the declared size (then zeros to the byte).
+    struct El {
+        id: u8,
+        alternate: u64,
+        discard: bool,
+        body: Bits,
+        padding: Bits,
+    }
+
+    fn el(id: u8, body: Bits) -> El {
+        El {
+            id,
+            alternate: 0,
+            discard: false,
+            body,
+            padding: Bits::default(),
+        }
+    }
+
+    /// Clause 5.5.2 with the program of [`payload`] (dynamic objects only,
+    /// with an LFE) and the elements of clause 5.5.4 as given, `trailing`
+    /// after the last one and zeros to the byte.
+    fn payload_of(object_count: u64, alternate: bool, elements: &[El], trailing: &Bits) -> Vec<u8> {
+        let mut w = Bits::default();
+        w.push(2, 0); // oa_md_version_bits
+        w.push(5, object_count - 1); // object_count_bits
+        w.push(1, 1); // b_dyn_object_only_program
+        w.push(1, 1); // b_lfe_present
+        w.push(1, u64::from(alternate)); // b_alternate_object_data_present
+        w.push(4, elements.len() as u64); // oa_element_count_bits
+        for e in elements {
+            let inner = usize::from(alternate) * 4 + 1 + e.body.len + e.padding.len;
+            let size = inner.div_ceil(8);
+            w.push(4, u64::from(e.id)); // oa_element_id_idx
+            w.push(4, size as u64 - 1); // oa_element_size_bits, one group
+            w.push(1, 0); // b_read_more
+            if alternate {
+                w.push(4, e.alternate); // alternate_object_data_id_idx
+            }
+            w.push(1, u64::from(e.discard)); // b_discard_unknown_element
+            w.append(&e.body);
+            w.append(&e.padding);
+            for _ in inner..size * 8 {
+                w.push(1, 0);
+            }
+        }
+        w.append(trailing);
+        w.finish()
+    }
+
+    fn unread(
+        index: usize,
+        id: u8,
+        size_bytes: usize,
+        alternate_id: Option<u8>,
+        discard_unknown: bool,
+    ) -> UnreadElement {
+        UnreadElement {
+            index,
+            id,
+            size_bytes,
+            alternate_id,
+            discard_unknown,
+        }
+    }
+
+    /// Clause 5.5.13 for the three objects of [`object_element_body`]:
+    /// `b_obj_div_block` 0 and `b_ext_prec_pos_block` 0.
+    fn empty_extended_body() -> Bits {
+        let mut b = Bits::default();
+        b.push(1, 0);
+        b.push(1, 0);
+        b
+    }
+
+    /// Clause 5.5.12 for three objects: `warp_mode` 1, the two `reserved`
+    /// bits, `global_trim_mode`, and for mode 2 the nine configurations,
+    /// the first with `trim_balance_presence[]` = `presence` and its codes in
+    /// syntax order, the other eight `b_default_trim`; then
+    /// `b_disable_trim_per_obj` 0.
+    fn trim_body(reserved: u64, global_trim_mode: u64, presence: u64, codes: &[u64]) -> Bits {
+        let mut t = Bits::default();
+        t.push(2, 1); // warp_mode
+        t.push(2, reserved); // reserved
+        t.push(2, global_trim_mode); // global_trim_mode
+        if global_trim_mode == 2 {
+            t.push(1, 0); // b_default_trim
+            t.push(1, 0); // b_disable_trim
+            t.push(5, presence); // trim_balance_presence[]
+            for &c in codes {
+                t.push(4, c);
+            }
+            for _ in 1..TRIM_CONFIGS {
+                t.push(1, 1); // b_default_trim
+            }
+        }
+        t.push(1, 0); // b_disable_trim_per_obj
+        t
+    }
+
+    /// Bits of a raw body: `n` bits of `value`.
+    fn raw(n: usize, value: u64) -> Bits {
+        let mut b = Bits::default();
+        b.push(n, value);
+        b
+    }
+
+    /// The negative control of every test below: an object, a trim and an
+    /// extended object element, each once, all fill zero. Nothing is unread.
+    #[test]
+    fn a_payload_read_in_full_has_nothing_unread() {
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_TRIM, trim_body(0, 0, 0, &[])),
+                el(ELEMENT_EXTENDED_OBJECT, empty_extended_body()),
+            ],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert!(matches!(
+            oamd.elements[2].element,
+            Element::ExtendedObject(_)
+        ));
+        assert!(oamd.unread_elements().is_empty());
+        assert!(oamd.reserved_values().is_empty());
+    }
+
+    /// Table 26 reserves id 3. Its 15 bits after the discard flag make two
+    /// bytes; the element is listed with its size and its discard flag.
+    #[test]
+    fn unknown_element_id_3_is_listed_with_its_size_and_discard_flag() {
+        let mut three = el(3, raw(15, 0x2A5A));
+        three.discard = true;
+        let bytes = payload_of(
+            3,
+            false,
+            &[el(ELEMENT_OBJECT, object_element_body()), three],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        // the 15 bits 010 1010 0101 1010, the last byte filled from the top
+        assert_eq!(oamd.elements[1].element, Element::Unknown(vec![0x54, 0xB4]));
+        let u = oamd.unread_elements();
+        assert_eq!(u.unknown, vec![unread(1, 3, 2, None, true)]);
+        assert!(u.unread_extended.is_empty() && u.repeated.is_empty());
+        assert!(u.alternate_ids.is_empty() && u.nonzero_padding.is_empty());
+    }
+
+    /// Every id table 26 reserves, each alone after the object element.
+    #[test]
+    fn unknown_ids_0_4_6_to_15_are_each_listed() {
+        for id in [0u8, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+            let bytes = payload_of(
+                3,
+                false,
+                &[el(ELEMENT_OBJECT, object_element_body()), el(id, raw(7, 0))],
+                &Bits::default(),
+            );
+            let oamd = Oamd::parse(&bytes).unwrap();
+            assert_eq!(
+                oamd.unread_elements().unknown,
+                vec![unread(1, id, 1, None, false)],
+                "id {id}"
+            );
+        }
+    }
+
+    /// Clause 5.5.13 reads an extended object element against an object
+    /// element; one before any is kept as its bytes, and is unread (not an
+    /// unknown id: 5 has a syntax).
+    #[test]
+    fn an_extended_element_before_the_object_element_is_listed_as_unread() {
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_EXTENDED_OBJECT, empty_extended_body()),
+                el(ELEMENT_OBJECT, object_element_body()),
+            ],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert!(matches!(oamd.elements[0].element, Element::Unknown(_)));
+        let u = oamd.unread_elements();
+        assert_eq!(u.unread_extended, vec![unread(0, 5, 1, None, false)]);
+        assert!(u.unknown.is_empty() && u.repeated.is_empty());
+    }
+
+    /// Two object elements without alternate ids: the second is an alternate
+    /// set the standard does not describe, and the extended object element
+    /// after it has none it can be read against.
+    #[test]
+    fn an_extended_element_after_a_second_object_element_is_listed_as_unread() {
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_EXTENDED_OBJECT, empty_extended_body()),
+            ],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert!(matches!(oamd.elements[2].element, Element::Unknown(_)));
+        let u = oamd.unread_elements();
+        assert_eq!(u.repeated, vec![unread(1, 1, 11, None, false)]);
+        assert_eq!(u.unread_extended, vec![unread(2, 5, 1, None, false)]);
+        assert!(u.unknown.is_empty());
+    }
+
+    /// A second trim element is parsed and nothing reads it
+    /// (`Oamd::trim_element` gives the first).
+    #[test]
+    fn a_second_trim_element_is_listed_as_repeated() {
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_TRIM, trim_body(0, 0, 0, &[])),
+                el(ELEMENT_TRIM, trim_body(0, 1, 0, &[])),
+            ],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert_eq!(oamd.trim_element().unwrap().global_trim_mode, 0);
+        assert_eq!(
+            oamd.unread_elements().repeated,
+            vec![unread(2, 2, 1, None, false)]
+        );
+    }
+
+    /// Table 27 defines `alternate_object_data_id_idx` 0 alone. The first
+    /// object element is read whatever its alternate id, and one of 1 is
+    /// listed: it stands in for default data the payload does not carry.
+    #[test]
+    fn alternate_id_1_on_the_first_object_element_is_listed() {
+        let mut object = el(ELEMENT_OBJECT, object_element_body());
+        object.alternate = 1;
+        let bytes = payload_of(3, true, &[object], &Bits::default());
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert_eq!(oamd.elements[0].alternate_id, Some(1));
+        let u = oamd.unread_elements();
+        // 4 alternate bits + 1 + 80 body bits: 11 bytes
+        assert_eq!(u.alternate_ids, vec![unread(0, 1, 11, Some(1), false)]);
+        assert!(u.repeated.is_empty());
+    }
+
+    /// The padding of clause 5.5.4 inside an element's declared size, one
+    /// byte of it 0x01.
+    #[test]
+    fn non_zero_element_padding_is_listed() {
+        let mut object = el(ELEMENT_OBJECT, object_element_body());
+        object.padding = raw(8, 0x01);
+        let bytes = payload_of(3, false, &[object], &Bits::default());
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert!(!oamd.elements[0].padding_zero);
+        // 1 + 80 + 8 bits: 12 bytes
+        assert_eq!(
+            oamd.unread_elements().nonzero_padding,
+            vec![unread(0, 1, 12, None, false)]
+        );
+    }
+
+    /// The padding of clause 5.5.2 after the last element, a byte 0x80.
+    #[test]
+    fn non_zero_trailing_padding_is_flagged() {
+        let bytes = payload_of(
+            3,
+            false,
+            &[el(ELEMENT_OBJECT, object_element_body())],
+            &raw(8, 0x80),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert!(!oamd.padding_zero);
+        let u = oamd.unread_elements();
+        assert!(u.nonzero_trailing_padding);
+        assert!(u.nonzero_padding.is_empty());
+    }
+
+    /// Clause 5.5.12: two `reserved` bits after `warp_mode`, here 0b01. The
+    /// parser skips them today.
+    #[test]
+    fn non_zero_trim_reserved_bits_are_counted() {
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_TRIM, trim_body(0b01, 0, 0, &[])),
+            ],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        assert_eq!(oamd.trim_element().unwrap().warp_mode, 1);
+        assert_eq!(oamd.unread_elements().nonzero_trim_reserved, 1);
+    }
+
+    /// The trim configuration of a payload with one custom configuration
+    /// carrying `presence` and `codes`.
+    fn custom_trim(presence: u64, codes: &[u64]) -> (TrimConfig, ReservedValues) {
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_TRIM, trim_body(0, 2, presence, codes)),
+            ],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        let t = oamd.trim_element().unwrap();
+        assert_eq!(t.configs.len(), TRIM_CONFIGS);
+        assert!(t.configs[1..].iter().all(|c| c.default_trim));
+        (t.configs[0], oamd.reserved_values())
+    }
+
+    /// Table 36 reserves `trim_surround` 0 to 3. Option B (K3): such a code
+    /// gives no value, is kept, and is counted; code 4 is -0.75 dB.
+    /// `trim_balance_presence[3]` is surround, bit 1 of the five.
+    #[test]
+    fn reserved_trim_surround_codes_give_no_value() {
+        for code in 0..4u8 {
+            let (c, reserved) = custom_trim(0b00010, &[u64::from(code)]);
+            assert_eq!(c.surround_db, None, "code {code}");
+            assert_eq!(c.surround_reserved, Some(code), "code {code}");
+            assert_eq!(reserved.trim_codes, 1, "code {code}");
+        }
+        let (c, reserved) = custom_trim(0b00010, &[4]);
+        assert_eq!(c.surround_db, Some(-0.75));
+        assert_eq!(c.surround_reserved, None);
+        assert_eq!(reserved.trim_codes, 0);
+    }
+
+    /// Table 37 reserves `trim_height` 0 to 3, as table 36 does surround.
+    /// `trim_balance_presence[2]` is height, bit 2 of the five.
+    #[test]
+    fn reserved_trim_height_codes_give_no_value() {
+        for code in 0..4u8 {
+            let (c, reserved) = custom_trim(0b00100, &[u64::from(code)]);
+            assert_eq!(c.height_db, None, "code {code}");
+            assert_eq!(c.height_reserved, Some(code), "code {code}");
+            assert_eq!(reserved.trim_codes, 1, "code {code}");
+        }
+        let (c, reserved) = custom_trim(0b00100, &[4]);
+        assert_eq!(c.height_db, Some(-0.75));
+        assert_eq!(c.height_reserved, None);
+        assert_eq!(reserved.trim_codes, 0);
+    }
+
+    /// Negative control: table 35 gives `trim_centre` 0 to 3 the values +6,
+    /// +3, +1.5 and +0.75 dB; none of them is reserved, and none is counted.
+    /// `trim_balance_presence[4]` is centre, bit 0 of the five.
+    #[test]
+    fn centre_codes_0_to_3_keep_their_values() {
+        for (code, db) in [(0u64, 6.0f32), (1, 3.0), (2, 1.5), (3, 0.75)] {
+            let (c, reserved) = custom_trim(0b00001, &[code]);
+            assert_eq!(c.centre_db, Some(db), "code {code}");
+            assert_eq!((c.surround_db, c.height_db), (None, None));
+            assert_eq!((c.surround_reserved, c.height_reserved), (None, None));
+            assert!(reserved.is_empty(), "code {code}");
+        }
+    }
+
+    /// Table 33 reserves `global_trim_mode` 3. The syntax reads no
+    /// configurations for it; the mode is kept and counted.
+    #[test]
+    fn global_trim_mode_3_is_marked() {
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_TRIM, trim_body(0, 3, 0, &[])),
+            ],
+            &Bits::default(),
+        );
+        let oamd = Oamd::parse(&bytes).unwrap();
+        let t = oamd.trim_element().unwrap();
+        assert_eq!(t.global_trim_mode, 3);
+        assert!(t.configs.is_empty());
+        assert_eq!(oamd.reserved_values().global_trim_modes, 1);
+    }
+
+    /// The extended object element of [`object_element_body`]'s objects with
+    /// the dynamic object's divergence coded with `object_div_mode` 2 and
+    /// `code` (objects 0, a bed, and 2, inactive, read nothing).
+    fn divergence_code(code: u64) -> Oamd {
+        let mut ext = Bits::default();
+        ext.push(1, 1); // b_obj_div_block
+        ext.push(1, 1); // b_object_divergence
+        ext.push(2, 2); // object_div_mode
+        ext.push(6, code); // object_div_code
+        ext.push(1, 0); // b_ext_prec_pos_block
+        let bytes = payload_of(
+            3,
+            false,
+            &[
+                el(ELEMENT_OBJECT, object_element_body()),
+                el(ELEMENT_EXTENDED_OBJECT, ext),
+            ],
+            &Bits::default(),
+        );
+        Oamd::parse(&bytes).unwrap()
+    }
+
+    /// Table 42 reserves `object_div_code` 0. It reads as no divergence (0)
+    /// as it does today, and is counted; code 2 is 0.004026 and is not (code
+    /// 1 is a divergence of 0; PDF page 53).
+    #[test]
+    fn object_div_code_0_is_marked() {
+        let oamd = divergence_code(0);
+        let x = oamd.extended_object_element().unwrap();
+        assert_eq!(x.divergence.as_ref().unwrap()[1][0], 0.0);
+        assert!(x.reserved_divergence.is_empty(), "mode 2 is not mode 3");
+        assert_eq!(oamd.reserved_values().divergence_codes, 1);
+
+        let oamd = divergence_code(2);
+        let x = oamd.extended_object_element().unwrap();
+        assert_eq!(x.divergence.as_ref().unwrap()[1][0], 0.004026);
+        assert_eq!(oamd.reserved_values().divergence_codes, 0);
+    }
+
+    /// Table 20 reserves `zone_constraints_idx` 6 and 7. The parser keeps the
+    /// index; `reserved_values` counts the update.
+    #[test]
+    fn zone_6_counts_as_reserved_value() {
+        for zone in [6u8, 7] {
+            let bytes = payload_of(
+                3,
+                false,
+                &[el(
+                    ELEMENT_OBJECT,
+                    object_element_body_with_zone(u64::from(zone)),
+                )],
+                &Bits::default(),
+            );
+            let oamd = Oamd::parse(&bytes).unwrap();
+            let o = oamd.object_element().unwrap();
+            assert_eq!(o.objects[1][0].render.zone_constraints, zone);
+            assert_eq!(oamd.reserved_values().zones, 1, "zone {zone}");
+        }
     }
 }

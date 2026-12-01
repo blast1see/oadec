@@ -1,0 +1,735 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "7",
+ "scenario": "M6",
+ "title": "Reference Player 4.3: enhanced coupling against a per-band standard coupling twin (M6.21 re-measurement)",
+ "created_utc": "2026-11-29T19:04:58Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-11-29T07:17:57Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+    "file_count": 2
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": "ffmpeg version 2026-11-19-git-01ca75d350-full_build-www.gyan.dev",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): first line of -version",
+   "sha256": "c11bead2f73a12618b1c48cf74625b79906b13bba4a299a36b3197eefaa321d5",
+   "bytes": 231409152,
+   "tool_files_sha256": "69c3719cd6afba22e44bc3cd0ccd119a50ecb4073fa4a55b54ac9aecdb15f829",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "a1a28bd5875aec85aadc5ae367f92a7351539977b2cab728df70b931c1519fbb",
+   "bytes": 4716032,
+   "tool_files_sha256": "3d00d00ee45699884eca402061782bee013761f61be936debf6f75f90504d526",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "m6.ff-st128-film.clip.ec3",
+   "sha256": "e5d27c1c60e98305b39c07bd518e0964f6ed6fabf5d1dab957401a30e8a14394",
+   "bytes": 480256
+  },
+  {
+   "label": "m6.m621-ff-st128-film-all-amp.ec3",
+   "sha256": "2f9d6e773153efd3b0c4837fb6503908c35a4fb883d3e47ab9bd68e3caf10e09",
+   "bytes": 566254
+  },
+  {
+   "label": "m6.m621-ff-st128-film-all-twin.ec3",
+   "sha256": "5c07cbc09e3d2927e8c72f723e8f52ad44c21672f8d1e70298ddfde6882ac43c",
+   "bytes": 550674
+  },
+  {
+   "label": "m6.m621-ff-st128-film-sel-amp.ec3",
+   "sha256": "8f8e588e59f3f1cc0d9df82897cc6de82548e92e21796dd0cad924ac5ef3f30d",
+   "bytes": 566254
+  },
+  {
+   "label": "m6.m621-ff-st128-film-sel-twin.ec3",
+   "sha256": "8d2bb300a43bdd63d27e4817deb43f3523deb447fab117c5deafd55722ef6242",
+   "bytes": 550674
+  },
+  {
+   "label": "m6.ff-st192-noise.clip.ec3",
+   "sha256": "268d091b41868eb21c5c29fa6dd0b69b6da941a36783de908ad5c5b1c98b806e",
+   "bytes": 480768
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-all-amp.ec3",
+   "sha256": "dd8bba2e1674f4000f85b58e83213ac64dd5299fd5a61a82801719f472d0930e",
+   "bytes": 538284
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-all-twin.ec3",
+   "sha256": "cda523edda87c7c4633c9c3526d6ce7538f88e5a1c76e45f16fe07d9d3d4954b",
+   "bytes": 529026
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-sel-amp.ec3",
+   "sha256": "7fd57cfa9d4622cf9995ecf4fdd72a79f69bdca5b4c771d3d6c4656e3a6e3fa3",
+   "bytes": 538284
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-sel-twin.ec3",
+   "sha256": "a0bdef0a93b7b58cd27e26751ef796500f85f90188ec7a5b34c799cdf7c34f0a",
+   "bytes": 529026
+  },
+  {
+   "label": "m6.ff-51-384-tones.clip.ec3",
+   "sha256": "68ac4716667fea024f010e5b3c49586489a9c16218fc743418fb34d2e3c3ee07",
+   "bytes": 961536
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-all-amp.ec3",
+   "sha256": "92423901f65f1ba16b9518bf05f338bd4054b42060f84044cbd79821388b996b",
+   "bytes": 1144934
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-all-twin.ec3",
+   "sha256": "9a919c0be938d459c5cb56afe2ab14ee69640b4032a603181fd59dbab6aa5a98",
+   "bytes": 1076722
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-sel-amp.ec3",
+   "sha256": "391b020bb1525c448422497f92f84137d7934b7288d9be476089b043b6ab1ae5",
+   "bytes": 1144934
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-sel-twin.ec3",
+   "sha256": "163f4f99541478b9a2a74258fc5251a042a2c7fa5a9f7eff3b4525fecd23840e",
+   "bytes": 1076722
+  },
+  {
+   "label": "m6.tc-51-192-six.clip.ec3",
+   "sha256": "ff067f479b95cdc93aff31f1bcf2853f6c6d76179e94198d32a5cf90b958edd6",
+   "bytes": 576768
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-all-amp.ec3",
+   "sha256": "347e2cd161fe1f2da6d26da6fa9014bd58552070080069d9fb277893ab553a83",
+   "bytes": 731282
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-all-twin.ec3",
+   "sha256": "734f9b0102af9401bee5803f9993e01912855934161ec58b4f771d6111c0be1e",
+   "bytes": 673358
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-sel-amp.ec3",
+   "sha256": "1e544d3347a8695883b94b51e1a9ed11231c426808773888273d4fa9ab15c3b0",
+   "bytes": 731282
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-sel-twin.ec3",
+   "sha256": "c4d655fc1f6479bf0b8d4036f412e8123529e4ea36ae651634494c360a371a1a",
+   "bytes": 673358
+  },
+  {
+   "label": "m6.tc-st128-wide.clip.ec3",
+   "sha256": "d6f728cc881ce7febab828b0d6c09b8cac52f2cc50d8102d29d57a2335ba86c8",
+   "bytes": 384512
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-all-amp.ec3",
+   "sha256": "ee97e64309b1d6a88c827048bb9de799126a67700ba9bf5b22b1857f460be267",
+   "bytes": 436788
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-all-twin.ec3",
+   "sha256": "cb415f2fda6176ce75a0fc32e0677052d533aafd845535ff4e8a327bacd5555d",
+   "bytes": 427620
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-sel-amp.ec3",
+   "sha256": "e22172cff7714661275d0261272d8adfc7e951be75ffd77980e19e48f48fe1d7",
+   "bytes": 436788
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-sel-twin.ec3",
+   "sha256": "568ab5447d5377b37ad5a86f920dd4a729f63a41979134c45ed07743a455f23a",
+   "bytes": 427620
+  }
+ ],
+ "outputs": [
+  {
+   "label": "m6.m621-ff-st128-film-all-amp.dolby43.f32",
+   "sha256": "2f3a9cb51d879dec8297e47f5b810564aee6fc5ac4318337edb3db098ed2bd44",
+   "bytes": 11523840
+  },
+  {
+   "label": "m6.m621-ff-st128-film-all-twin.dolby43.f32",
+   "sha256": "2f3a9cb51d879dec8297e47f5b810564aee6fc5ac4318337edb3db098ed2bd44",
+   "bytes": 11523840
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-all-amp.dolby43.f32",
+   "sha256": "26b9ae67225572157bfaa1a89d2c63eb3a9caf2ad720db7fc88d00d352ead58f",
+   "bytes": 7689984
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-all-twin.dolby43.f32",
+   "sha256": "26b9ae67225572157bfaa1a89d2c63eb3a9caf2ad720db7fc88d00d352ead58f",
+   "bytes": 7689984
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-all-amp.dolby43.f32",
+   "sha256": "3105daf514af3670d28543ba0ee0d1fc87c86a115a4fb5bc1bd6c0e4e14dbfa7",
+   "bytes": 23069952
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-all-twin.dolby43.f32",
+   "sha256": "3105daf514af3670d28543ba0ee0d1fc87c86a115a4fb5bc1bd6c0e4e14dbfa7",
+   "bytes": 23069952
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-all-amp.dolby43.f32",
+   "sha256": "ed5fdac1e41ab8eb58b824abf7484c8b63ed74796cdf56797145da8b1afc9d80",
+   "bytes": 27677952
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-all-twin.dolby43.f32",
+   "sha256": "ed5fdac1e41ab8eb58b824abf7484c8b63ed74796cdf56797145da8b1afc9d80",
+   "bytes": 27677952
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-all-amp.dolby43.f32",
+   "sha256": "098883fba1180b7ba258df1e9ca57057893f2767214405c400299f458fb9d011",
+   "bytes": 9225984
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-all-twin.dolby43.f32",
+   "sha256": "098883fba1180b7ba258df1e9ca57057893f2767214405c400299f458fb9d011",
+   "bytes": 9225984
+  },
+  {
+   "label": "m6.m621-ff-st128-film-sel-amp.dolby43.f32",
+   "sha256": "7740b63edab239342e0209cb3826f8e0ebc6559d750f983a574d7546be5036c1",
+   "bytes": 11523840
+  },
+  {
+   "label": "m6.m621-ff-st128-film-sel-twin.dolby43.f32",
+   "sha256": "7740b63edab239342e0209cb3826f8e0ebc6559d750f983a574d7546be5036c1",
+   "bytes": 11523840
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-sel-amp.dolby43.f32",
+   "sha256": "a05cda05f103748b28426ab64aaca132837be7a698390dffced8e8a0dd0938d9",
+   "bytes": 7689984
+  },
+  {
+   "label": "m6.m621-ff-st192-noise-sel-twin.dolby43.f32",
+   "sha256": "a05cda05f103748b28426ab64aaca132837be7a698390dffced8e8a0dd0938d9",
+   "bytes": 7689984
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-sel-amp.dolby43.f32",
+   "sha256": "fad2e341a3ae2001880d46dc7bc143eb235c0f242ea5a60682e699db0eedaea7",
+   "bytes": 23069952
+  },
+  {
+   "label": "m6.m621-ff-51-384-tones-sel-twin.dolby43.f32",
+   "sha256": "fad2e341a3ae2001880d46dc7bc143eb235c0f242ea5a60682e699db0eedaea7",
+   "bytes": 23069952
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-sel-amp.dolby43.f32",
+   "sha256": "616ede711b451389bf16fe2164474a096921f590beec1c38695dddc0e954d3ec",
+   "bytes": 27677952
+  },
+  {
+   "label": "m6.m621-tc-51-192-six-sel-twin.dolby43.f32",
+   "sha256": "616ede711b451389bf16fe2164474a096921f590beec1c38695dddc0e954d3ec",
+   "bytes": 27677952
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-sel-amp.dolby43.f32",
+   "sha256": "cfb614ab242f50c86da2bb00e315ed9a6588b12ab82b3f85742b529696f0137d",
+   "bytes": 9225984
+  },
+  {
+   "label": "m6.m621-tc-st128-wide-sel-twin.dolby43.f32",
+   "sha256": "cfb614ab242f50c86da2bb00e315ed9a6588b12ab82b3f85742b529696f0137d",
+   "bytes": 9225984
+  }
+ ],
+ "measurements": [
+  {
+   "id": "M6.21",
+   "question": "4.3: the twin with amplitude varying within a band",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "holdouts byte-identical, and none different",
+    "comparison": ">=",
+    "value": 4,
+    "unit": "of 5 holdouts, 0 different",
+    "written_utc": "2026-11-29T07:14:01Z",
+    "rationale": "plan section 7; report 4.4 M7B.21"
+   },
+   "metric": "holdouts byte-identical, and none different",
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the stored round 6 results were already 4.3 runs, no older Dolby result of these edited streams exists"
+   },
+   "value": {
+    "identical": "5/5",
+    "measured": 5,
+    "different": 0,
+    "plan": "amp all\nangle 0\nchaos 0\ninterp 0\ntrans never\nseed zero\n",
+    "per_carrier": {
+     "ff-st128-film": {
+      "precondition": true,
+      "oadec_identical": true,
+      "dolby_identical": true,
+      "dolby_decode_sha256": "2f3a9cb51d879dec8297e47f5b810564aee6fc5ac4318337edb3db098ed2bd44",
+      "dolby_exit": [
+       0,
+       0
+      ]
+     },
+     "ff-st192-noise": {
+      "precondition": true,
+      "oadec_identical": true,
+      "dolby_identical": true,
+      "dolby_decode_sha256": "26b9ae67225572157bfaa1a89d2c63eb3a9caf2ad720db7fc88d00d352ead58f",
+      "dolby_exit": [
+       0,
+       0
+      ]
+     },
+     "ff-51-384-tones": {
+      "precondition": true,
+      "oadec_identical": true,
+      "dolby_identical": true,
+      "dolby_decode_sha256": "3105daf514af3670d28543ba0ee0d1fc87c86a115a4fb5bc1bd6c0e4e14dbfa7",
+      "dolby_exit": [
+       0,
+       0
+      ]
+     },
+     "tc-51-192-six": {
+      "precondition": true,
+      "oadec_identical": true,
+      "dolby_identical": true,
+      "dolby_decode_sha256": "ed5fdac1e41ab8eb58b824abf7484c8b63ed74796cdf56797145da8b1afc9d80",
+      "dolby_exit": [
+       0,
+       0
+      ]
+     },
+     "tc-st128-wide": {
+      "precondition": true,
+      "oadec_identical": true,
+      "dolby_identical": true,
+      "dolby_decode_sha256": "098883fba1180b7ba258df1e9ca57057893f2767214405c400299f458fb9d011",
+      "dolby_exit": [
+       0,
+       0
+      ]
+     }
+    },
+    "secondary_no_verdict": {
+     "plan": "amp pattern 0,9,31\nband 1,4\nrest 3\nangle 0\nchaos 0\ninterp 0\ntrans never\nseed zero\n",
+     "per_carrier": {
+      "ff-st128-film": {
+       "precondition": true,
+       "oadec_identical": true,
+       "dolby_identical": true,
+       "dolby_decode_sha256": "7740b63edab239342e0209cb3826f8e0ebc6559d750f983a574d7546be5036c1",
+       "dolby_exit": [
+        0,
+        0
+       ]
+      },
+      "ff-st192-noise": {
+       "precondition": true,
+       "oadec_identical": true,
+       "dolby_identical": true,
+       "dolby_decode_sha256": "a05cda05f103748b28426ab64aaca132837be7a698390dffced8e8a0dd0938d9",
+       "dolby_exit": [
+        0,
+        0
+       ]
+      },
+      "ff-51-384-tones": {
+       "precondition": true,
+       "oadec_identical": true,
+       "dolby_identical": true,
+       "dolby_decode_sha256": "fad2e341a3ae2001880d46dc7bc143eb235c0f242ea5a60682e699db0eedaea7",
+       "dolby_exit": [
+        0,
+        0
+       ]
+      },
+      "tc-51-192-six": {
+       "precondition": true,
+       "oadec_identical": true,
+       "dolby_identical": true,
+       "dolby_decode_sha256": "616ede711b451389bf16fe2164474a096921f590beec1c38695dddc0e954d3ec",
+       "dolby_exit": [
+        0,
+        0
+       ]
+      },
+      "tc-st128-wide": {
+       "precondition": true,
+       "oadec_identical": true,
+       "dolby_identical": true,
+       "dolby_decode_sha256": "cfb614ab242f50c86da2bb00e315ed9a6588b12ab82b3f85742b529696f0137d",
+       "dolby_exit": [
+        0,
+        0
+       ]
+      }
+     },
+     "identical": "5/5"
+    }
+   },
+   "commands": [
+    "oadec eac3-ecpl-inject <clip> -o <output> --plan <plan>",
+    "oadec decode --format pcm -o <output> <input>",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse ! dlbac3dec out-ch-config=<7 for 5.1, 0 for 2/0> drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw,format=F32LE ! identity ! filesink location=<output>"
+   ],
+   "inputs": [
+    "m6.m621-ff-st128-film-all-amp.ec3",
+    "m6.m621-ff-st128-film-all-twin.ec3",
+    "m6.m621-ff-st192-noise-all-amp.ec3",
+    "m6.m621-ff-st192-noise-all-twin.ec3",
+    "m6.m621-ff-51-384-tones-all-amp.ec3",
+    "m6.m621-ff-51-384-tones-all-twin.ec3",
+    "m6.m621-tc-51-192-six-all-amp.ec3",
+    "m6.m621-tc-51-192-six-all-twin.ec3",
+    "m6.m621-tc-st128-wide-all-amp.ec3",
+    "m6.m621-tc-st128-wide-all-twin.ec3"
+   ],
+   "verdict": "reproduced",
+   "verdict_reason": "5 of 5 EMDF-free holdouts decode amp and per-band twin to the same bytes in Reference Player 4.3 with 'amp all' (a different code for every band, channel and block), 0 different",
+   "amendments": [
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "oracle_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decode of the ECPL stream against DRP 4.3 decode of its per-band twin"
+    },
+    {
+     "utc": "2026-11-30T00:00:00Z",
+     "field": "reference_version_family",
+     "old": null,
+     "new": "drp-4.3",
+     "reason": "round 7 fix 2: the family gate needs both fields; filled from this manifest's tool records (lock product_version / identity version string): DRP 4.3 decode of the ECPL stream against DRP 4.3 decode of its per-band twin"
+    }
+   ],
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3"
+  }
+ ],
+ "notes": [
+  "Re-measurement after the injector change: the earlier M6.21 record in m6-ecpl-twin.json (unmeasurable, the injector could not write a per-band twin) stays as it is; this file stands beside it.",
+  "The injector is that of branch r7/p2-emdf, merged into the measurement branch before the run; it writes the twin's standard coupling coordinates band by band. No production code or tool was changed in this step.",
+  "The run plan, threshold reading and precondition were written before any injection or Dolby call.",
+  "Precondition, Dolby-free: on every carrier and both plans the injector exits 0, the twin stream differs from the amp stream, both read 0 EMDF containers in oadec emdf, and oadec decodes both to the same PCM.",
+  "Control: on every carrier the decodes of 'amp all', of the secondary plan and of the M6.20 constant-amplitude stream are three different byte strings, so the plans change the decoded audio.",
+  "Every Dolby decode went through tools/measure/measure.py run under the local lock.",
+  "Amended 2026-11-30 (round 7 fix 2): oracle_version_family and reference_version_family filled in for every reproduced (M6.21 drp-4.3/drp-4.3), from the lock and identity records of this manifest; dated in each measurement's amendments. No verdict changed."
+ ]
+}

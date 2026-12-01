@@ -373,8 +373,32 @@ oadec_diag::catalog! {
         id: "evo.oamd_reserved_value",
         severity: Warning,
         legacy: None,
-        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence",
-        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40")],
+        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked",
+        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42")],
+    },
+    /// An Object Audio Metadata element of a reserved id (round 7).
+    EvoOamdUnknownElement {
+        id: "evo.oamd_unknown_element",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it",
+        provenance: [spec(TS_103_420, "5.6.4.2, table 26")],
+    },
+    /// An Object Audio Metadata element nothing reads (round 7).
+    EvoOamdUnreadElement {
+        id: "evo.oamd_unread_element",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload carries an element no output reads: an extended object element with no object element to read it against, a second element of an id, or an element read with an alternate_object_data_id_idx the standard reserves",
+        provenance: [spec(TS_103_420, "5.5.13; 5.6.4.4, table 27")],
+    },
+    /// Object Audio Metadata padding that is not zero (round 7).
+    EvoOamdPadding {
+        id: "evo.oamd_padding",
+        severity: Warning,
+        legacy: None,
+        summary: "an Object Audio Metadata payload has padding, or reserved bits of its trim element, that are not zero bits",
+        provenance: [spec(TS_103_420, "5.6.4.14; 5.5.12")],
     },
     /// The reserved primary protection length.
     EvoProtectionReserved {
@@ -400,6 +424,14 @@ oadec_diag::catalog! {
         legacy: None,
         summary: "an Evolution container declares another key identifier, or another length of a protection word, than the container before it: what is counted is what is declared, and no word is read",
         provenance: [spec(TS_102_366, "H.2.2.2.3, H.2.2.4"), measured(DECLARED)],
+    },
+    /// An Evolution frame that ends inside its protection block.
+    EvoProtectionTruncated {
+        id: "evo.protection_truncated",
+        severity: Error,
+        legacy: None,
+        summary: "an Evolution frame that ends inside its protection block, every payload before it whole: its payloads are not used, as those of a frame that does not open, and the words are not read",
+        provenance: [spec(TS_102_366, "H.2.1.4")],
     },
     /// A substream's depth in the decoder buffer.
     BufferSubstreamDepth {
@@ -592,6 +624,16 @@ mod tests {
                 assert!(info.severity <= Severity::Warning, "{}", info.id);
             }
         }
+    }
+
+    /// The rule round 7 adds is in the catalog with the severity plan K6
+    /// gives it.
+    #[test]
+    fn the_round_7_rules_are_in_the_catalog() {
+        let id = "evo.protection_truncated";
+        let rule = RuleId::from_id(id).unwrap_or_else(|| panic!("{id} is not in the catalog"));
+        assert_eq!(rule.info().severity, Severity::Error, "{id}");
+        assert!(rule.info().legacy_counter.is_none(), "{id}");
     }
 
     /// `block_header_crc` has a rule of its own beside `block.data_bits`,

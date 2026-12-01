@@ -43,6 +43,11 @@ Anything that makes the delivered output untrustworthy:
 - in a substream that carries EMDF, an E-AC-3 frame whose skip fields hold no
   container that opens, whether it is erased, broken, or declares a length its
   syntax disagrees with;
+- an EMDF container or an Evolution frame whose data ends inside its
+  protection block, every payload before it whole: `verify` names it
+  `emdf.protection_truncated` or `evo.protection_truncated` rather than a
+  container that does not open, and its payloads are not used, as those of a
+  container that does not open are not;
 - a TrueHD extra-data block whose header parity, padding, parity byte or
   length is wrong, or whose Evolution container will not open;
 - a sample the decoder produced beyond 24 bits, which the writer can only
@@ -71,6 +76,12 @@ And an EMDF payload configuration outside TS 103 420 Table 56, or a
 Audio Metadata, changes neither the audio nor the metadata a decode delivers:
 `verify` counts both and exits 7, and a decode of the same file keeps its
 verdict.
+
+A protection word that is not checked is no fault either. How the words of a
+container are computed is not public (ETSI TS 102 366 clause H.2.2.4.3) and
+oadec has no key, so no word is ever checked: every JSON report that counts
+what the containers declare of their protection says
+`"verification": "not_attempted"`, in every stream, and nothing fails on it.
 
 Each of these is a rule with a name, and the catalog says of every rule of
 the AC-3 family which side of that line it is on: `oadec rules <name>` prints
