@@ -186,6 +186,29 @@ impl Default for Options {
     }
 }
 
+/// What a coefficient without bits (`hebap` 0) of a coupling channel coded
+/// with the adaptive hybrid transform gives the channels coupled to it.
+///
+/// Annex E gives such a coefficient no value: the transform across the six
+/// blocks has nothing to give it, and the standard decode leaves it at zero.
+/// Dolby's Reference Player 4.3 puts a value there, which was read off its
+/// decodes (`docs/eac3.md`). Which of the two a decode takes is the caller's
+/// choice ([`crate::Decoder::set_aht_coupling_fill`]); zero is the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum AhtCouplingFill {
+    /// Zero, and nothing drawn: the decode as the standard has it.
+    #[default]
+    None,
+    /// As Dolby's decoder was measured to fill it: in each coupled channel
+    /// that asks for dither, block by block, the next draw of the channel's
+    /// coupled dither state for each such coefficient in rising order, of
+    /// the size of the hybrid transform's own dither
+    /// ([`crate::dither::Dither::coupled_hybrid`]), times the coupling
+    /// channel's exponent and the channel's coordinate. Not with enhanced
+    /// coupling, which was not measured, and nothing with the dither off.
+    Dolby,
+}
+
 /// Side information of one audio block, kept for inspection and evidence.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockInfo {
@@ -600,6 +623,9 @@ struct Parser<'a> {
     /// The coefficients of each hybrid-transform channel that got no bits,
     /// in order: they take their dither block by block.
     aht_bare: Vec<Vec<usize>>,
+    /// What the coefficients without bits of a hybrid-transform coupling
+    /// channel give the coupled channels.
+    fill: AhtCouplingFill,
     // ---- outputs ----
     out_blocks: Vec<Block>,
     skip_fields: Vec<Vec<u8>>,
@@ -718,6 +744,7 @@ impl<'a> Parser<'a> {
             allocated: std::array::from_fn(|_| bitalloc::Allocation::new()),
             pre_mant: Vec::new(),
             aht_bare: Vec::new(),
+            fill: AhtCouplingFill::None,
             out_blocks: Vec::with_capacity(usize::from(h.blocks)),
             skip_fields: Vec::with_capacity(usize::from(h.blocks)),
             skip_bits: Vec::with_capacity(usize::from(h.blocks)),
@@ -1598,36 +1625,7 @@ impl<'a> Parser<'a> {
                 coeffs,
             }));
         } else if cplinu {
-            for ch in 0..nf {
-                if !self.chincpl[ch] {
-                    continue;
-                }
-                let dith = self.dithflag[ch] && self.opts.dither;
-                let negate_all = acmod == 2 && ch == 1 && self.phsflginu;
-                for sbnd in 0..self.ncplsubnd {
-                    let co = self.cplco[ch][sbnd] * 8.0;
-                    let sign = if negate_all && self.phsflg[sbnd] {
-                        -1.0
-                    } else {
-                        1.0
-                    };
-                    for i in 0..12 {
-                        let bin = self.cplstrt + sbnd * 12 + i;
-                        let v = match cpl_vals[bin - self.cplstrt] {
-                            Some(v) => v,
-                            None => {
-                                if dith {
-                                    noise.dither.coupled(blk, ch)
-                                        * EXP_SCALE[usize::from(self.exps[CPL][bin])]
-                                } else {
-                                    0.0
-                                }
-                            }
-                        };
-                        coef[ch][bin] = v * co * sign;
-                    }
-                }
-            }
+            self.decouple(blk, &cpl_vals, noise, &mut coef);
         }
 
         // ---- spectral extension ----
@@ -1964,6 +1962,82 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// The coupled channels of one block with standard coupling (clause 7.4):
+    /// each takes the coupling channel's coefficients, `cpl_vals` from
+    /// `cplstrt` on, times its coordinate, and a coefficient that got no bits
+    /// (`None`) its own draw of the coupled dither where the channel asks
+    /// for dither. A coefficient that is `Some` is taken as it is, which is
+    /// what a hybrid-transform coupling channel hands over for every bin,
+    /// those without bits included (`aht_coupling_block`); where
+    /// [`AhtCouplingFill::Dolby`] is chosen, those without bits take the
+    /// channel's draw of [`crate::dither::Dither::coupled_hybrid`] instead,
+    /// in rising order, where the channel asks for dither
+    /// (`hybrid_fill_bins`).
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "the channel index addresses several parallel arrays"
+    )]
+    fn decouple(
+        &self,
+        blk: usize,
+        cpl_vals: &[Option<f64>],
+        noise: &mut Noise,
+        coef: &mut [[f64; N]],
+    ) {
+        let acmod = self.h.acmod;
+        for ch in 0..self.nf {
+            if self.chincpl[ch] {
+                let dith = self.dithflag[ch] && self.opts.dither;
+                let negate_all = acmod == 2 && ch == 1 && self.phsflginu;
+                let mut bare = self.hybrid_fill_bins().iter().peekable();
+                for sbnd in 0..self.ncplsubnd {
+                    let co = self.cplco[ch][sbnd] * 8.0;
+                    let sign = if negate_all && self.phsflg[sbnd] {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    for i in 0..12 {
+                        let bin = self.cplstrt + sbnd * 12 + i;
+                        let v = match cpl_vals[bin - self.cplstrt] {
+                            Some(v) => v,
+                            None => {
+                                if dith {
+                                    noise.dither.coupled(blk, ch)
+                                        * EXP_SCALE[usize::from(self.exps[CPL][bin])]
+                                } else {
+                                    0.0
+                                }
+                            }
+                        };
+                        let v = if dith && bare.next_if_eq(&&bin).is_some() {
+                            noise.dither.coupled_hybrid(blk, ch)
+                                * EXP_SCALE[usize::from(self.exps[CPL][bin])]
+                        } else {
+                            v
+                        };
+                        coef[ch][bin] = v * co * sign;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The coefficients without bits of the coupling channel, in rising
+    /// order, that take [`AhtCouplingFill::Dolby`]: those of a coupling
+    /// channel coded with the hybrid transform where that fill is chosen,
+    /// none otherwise. Standard coupling only: `decouple` is not reached
+    /// with enhanced coupling, which was not measured, and none are given
+    /// there should it be.
+    fn hybrid_fill_bins(&self) -> &[usize] {
+        match self.fill {
+            AhtCouplingFill::Dolby if self.ahtinu[CPL] != 0 && !self.ecplinu => {
+                self.aht_bare.get(CPL).map_or(&[], Vec::as_slice)
+            }
+            _ => &[],
+        }
+    }
+
     /// Coupling channel mantissas as coefficients; `None` marks a zero-bit bin
     /// whose dither belongs to each coupled channel.
     fn read_coupling_mantissas(&mut self, m: &mut Mantissas) -> Result<Vec<Option<f64>>> {
@@ -2275,12 +2349,35 @@ impl Frame {
         Self::parse_partial(bytes, noise, opts).map_err(|p| p.error)
     }
 
+    /// Like [`Frame::parse`], with `fill` for the coefficients without bits
+    /// of a coupling channel coded with the hybrid transform
+    /// ([`AhtCouplingFill`]); [`Frame::parse`] is this with
+    /// [`AhtCouplingFill::None`].
+    pub fn parse_with(
+        bytes: &[u8],
+        noise: &mut Noise,
+        opts: Options,
+        fill: AhtCouplingFill,
+    ) -> Result<Self> {
+        Self::parse_partial_with(bytes, noise, opts, fill).map_err(|p| p.error)
+    }
+
     /// Like [`Frame::parse`], but a failure also returns what was parsed
     /// before it (for inspection).
     pub fn parse_partial(
         bytes: &[u8],
         noise: &mut Noise,
         opts: Options,
+    ) -> std::result::Result<Self, Box<Partial>> {
+        Self::parse_partial_with(bytes, noise, opts, AhtCouplingFill::None)
+    }
+
+    /// [`Frame::parse_partial`] with `fill` ([`Frame::parse_with`]).
+    pub fn parse_partial_with(
+        bytes: &[u8],
+        noise: &mut Noise,
+        opts: Options,
+        fill: AhtCouplingFill,
     ) -> std::result::Result<Self, Box<Partial>> {
         let fail = |error: Eac3Error,
                     header: Option<FrameHeader>,
@@ -2318,6 +2415,7 @@ impl Frame {
             noise.dither.seed_from_frame(word);
         }
         let mut p = Parser::new(frame, &header, opts);
+        p.fill = fill;
         if let Err(e) = p.r.seek(bsi.end_bit) {
             return Err(fail(e.into(), Some(header), Some(bsi), Vec::new(), 0));
         }
@@ -2806,6 +2904,553 @@ mod tests {
         for n in 0..MAX_BLOCKS {
             assert!(p.pre_mant[2][n][70..76].iter().all(|&v| v == 0.0));
             assert!(p.pre_mant[2][n][76] == 0.5 && p.pre_mant[2][n][69] == 0.5);
+        }
+    }
+
+    /// A coupling channel coded with the hybrid transform, in a frame of a 5.1
+    /// E-AC-3 stream: what its coefficients without bits (`hebap` 0) give
+    /// the coupled channels with the dither off, whatever fill is chosen,
+    /// and as the decoder is made.
+    ///
+    /// Annex E says nothing of these coefficients. This decoder gives the
+    /// coupled channels zero there and draws nothing unless
+    /// [`AhtCouplingFill::Dolby`] is chosen and the dither is on
+    /// (`aht_coupling_zero_bins_follow_the_identified_fill`): with the dither
+    /// off a decode stays what it is to the bit, and as the decoder is made
+    /// it stays so.
+    #[test]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "the channel index addresses several parallel arrays"
+    )]
+    fn no_dither_output_is_b0_for_aht_coupled_frames() {
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        // two bits of `gaqmod`, then the index of every vector: all zero
+        let frame = [0u8; 768];
+        let no_dither = Options {
+            dither: false,
+            ..Options::default()
+        };
+        for (opts, fill) in [
+            (no_dither, AhtCouplingFill::None),
+            (no_dither, AhtCouplingFill::Dolby),
+            (Options::default(), AhtCouplingFill::None),
+        ] {
+            let mut p = Parser::new(&frame, &h, opts);
+            p.fill = fill;
+            // coupling from coefficient 109 in seven sub-bands, every
+            // full-bandwidth channel in it and asking for dither
+            p.ncplsubnd = 7;
+            p.cplstrt = 109;
+            p.cplend = p.cplstrt + p.ncplsubnd * Coupling::SUB_BAND;
+            p.chincpl = [true; MAX_FBW];
+            p.dithflag = [true; MAX_FBW];
+            for ch in 0..p.nf {
+                for s in 0..p.ncplsubnd {
+                    p.cplco[ch][s] = (1 + ch + s) as f64 / 64.0;
+                }
+            }
+            // every third coefficient a vector of `hebap` 1, the rest none
+            p.pre_mant = vec![vec![[0.0; N]; MAX_BLOCKS]; NCH];
+            p.aht_bare = vec![Vec::new(); NCH];
+            for bin in p.cplstrt..p.cplend {
+                p.exps[CPL][bin] = 6 + (bin % 5) as u8;
+                p.bap[CPL][bin] = u8::from(bin % 3 == 0);
+            }
+            p.read_aht_mantissas(CPL, p.cplstrt, p.cplend).unwrap();
+            p.ahtinu[CPL] = -1;
+            let bare = p.aht_bare[CPL].clone();
+            assert_eq!(bare.len(), 2 * (p.cplend - p.cplstrt) / 3);
+
+            let mut noise = Noise::default();
+            noise.dither.seed_from_frame(0x150A);
+            let (state, dither) = (noise.state, noise.dither.clone());
+            let mut carried = false;
+            for blk in 0..MAX_BLOCKS {
+                let mut plain = [0.0f64; N];
+                p.aht_block(CPL, blk, &mut plain);
+                let cpl_vals = p.aht_coupling_block(blk);
+                let mut coef = vec![[0.25f64; N]; p.nf + 1];
+                p.decouple(blk, &cpl_vals, &mut noise, &mut coef);
+                for ch in 0..p.nf {
+                    for s in 0..p.ncplsubnd {
+                        let co = p.cplco[ch][s] * 8.0;
+                        let first = p.cplstrt + s * Coupling::SUB_BAND;
+                        for bin in first..first + Coupling::SUB_BAND {
+                            let want = if bare.contains(&bin) {
+                                0.0
+                            } else {
+                                plain[bin] * co
+                            };
+                            assert_eq!(
+                                coef[ch][bin].to_bits(),
+                                want.to_bits(),
+                                "{opts:?} {fill:?} block {blk} channel {ch} bin {bin}"
+                            );
+                            carried |= !bare.contains(&bin) && coef[ch][bin] != 0.0;
+                        }
+                    }
+                    let mut outside = coef[ch][..p.cplstrt].iter().chain(&coef[ch][p.cplend..]);
+                    assert!(outside.all(|&v| v == 0.25), "channel {ch}");
+                }
+                assert!(coef[p.nf].iter().all(|&v| v == 0.25), "the LFE");
+            }
+            assert!(carried, "the coefficients with bits gave nothing");
+            assert_eq!(noise.state, state, "{opts:?} {fill:?}: the noise moved");
+            assert_eq!(
+                noise.dither, dither,
+                "{opts:?} {fill:?}: a dither was drawn"
+            );
+        }
+    }
+
+    /// A coupling channel coded with the hybrid transform in a frame of a 5.1
+    /// E-AC-3 stream, coupled into every full-bandwidth channel, all of them
+    /// asking for dither: coefficient `bin` is the first of the coupling
+    /// channel without bits (`hebap` 0), the coefficients before it in the
+    /// region have bits. `aht_bare[CPL]` is read off the same zero frame as
+    /// in `no_dither_output_is_b0_for_aht_coupled_frames`.
+    fn hybrid_coupling<'a>(
+        frame: &'a [u8],
+        h: &'a FrameHeader,
+        opts: Options,
+        fill: AhtCouplingFill,
+        bin: usize,
+        exp: u8,
+        co8: f64,
+    ) -> Parser<'a> {
+        let cplstrt = 37 + Coupling::SUB_BAND * ((bin - 37) / Coupling::SUB_BAND);
+        let p = coupled_hybrid_parser(frame, h, opts, fill, (cplstrt, 2), exp, co8, &|b| b < bin);
+        assert_eq!(p.aht_bare[CPL].first(), Some(&bin));
+        p
+    }
+
+    /// The parser of [`hybrid_coupling`], its coupling region `sub_bands`
+    /// sub-bands from `cplstrt`, and the coefficients `with_bits` names
+    /// given `hebap` 1, the others none.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is one setting of the frame under test"
+    )]
+    fn coupled_hybrid_parser<'a>(
+        frame: &'a [u8],
+        h: &'a FrameHeader,
+        opts: Options,
+        fill: AhtCouplingFill,
+        (cplstrt, sub_bands): (usize, usize),
+        exp: u8,
+        co8: f64,
+        with_bits: &dyn Fn(usize) -> bool,
+    ) -> Parser<'a> {
+        let mut p = Parser::new(frame, h, opts);
+        p.fill = fill;
+        p.cplstrt = cplstrt;
+        p.ncplsubnd = sub_bands;
+        p.cplend = p.cplstrt + p.ncplsubnd * Coupling::SUB_BAND;
+        p.chincpl = [true; MAX_FBW];
+        p.dithflag = [true; MAX_FBW];
+        for ch in 0..p.nf {
+            for s in 0..p.ncplsubnd {
+                p.cplco[ch][s] = co8 / 8.0;
+            }
+        }
+        p.pre_mant = vec![vec![[0.0; N]; MAX_BLOCKS]; NCH];
+        p.aht_bare = vec![Vec::new(); NCH];
+        for b in p.cplstrt..p.cplend {
+            p.exps[CPL][b] = exp;
+            p.bap[CPL][b] = u8::from(with_bits(b));
+        }
+        p.read_aht_mantissas(CPL, p.cplstrt, p.cplend).unwrap();
+        p.ahtinu[CPL] = -1;
+        p
+    }
+
+    /// The coefficients of every block of a frame of `p`, decoupled with the
+    /// dither seeded from `tail`.
+    fn decoupled(p: &Parser, tail: u16, noise: &mut Noise) -> Vec<Vec<[f64; N]>> {
+        noise.dither.seed_from_frame(tail);
+        (0..MAX_BLOCKS)
+            .map(|blk| {
+                let cpl_vals = p.aht_coupling_block(blk);
+                let mut coef = vec![[0.0f64; N]; p.nf + 1];
+                p.decouple(blk, &cpl_vals, noise, &mut coef);
+                coef
+            })
+            .collect()
+    }
+
+    /// What Dolby's Reference Player 4.3 puts in a coefficient without bits
+    /// of a coupling channel coded with the hybrid transform, read off its
+    /// decode of a locally encoded stream: in the frame whose tail word is
+    /// the first number, at coefficient `bin` of the centre, the first of
+    /// the frame without bits in every block, over the exponent `exp` and the
+    /// coordinate `co8` (`cplco` times 8), rounded to whole units of `2^-15`,
+    /// one number a block. Seven such frames of four streams (round 8, WP2a
+    /// step 1, `docs/eac3.md`).
+    const DOLBY_HYBRID_COUPLING_FILL: [(u16, usize, u8, f64, [i32; MAX_BLOCKS]); 7] = [
+        (
+            0x145F,
+            157,
+            9,
+            0.210_937_5,
+            [21273, 46630, 26916, 2902, 33862, 5594],
+        ),
+        (
+            0xCEF0,
+            160,
+            9,
+            0.210_937_5,
+            [6598, 27623, 31710, 6302, 17220, 43259],
+        ),
+        (
+            0x3274,
+            192,
+            9,
+            0.234_375,
+            [-25168, 4698, -34809, -7700, 640, 21776],
+        ),
+        (
+            0xF42F,
+            136,
+            9,
+            0.1875,
+            [22021, -19688, -2264, 35241, -19928, -7072],
+        ),
+        (
+            0x273C,
+            96,
+            10,
+            0.210_937_5,
+            [12508, 21478, 28251, 18946, -18218, 4192],
+        ),
+        (
+            0x88B6,
+            106,
+            9,
+            0.210_937_5,
+            [-16442, 9864, 22165, -38867, 48882, 45397],
+        ),
+        (
+            0x8BB7,
+            103,
+            12,
+            0.328_125,
+            [34533, 9618, 20555, 27413, -1874, 14475],
+        ),
+    ];
+
+    /// The fill of [`AhtCouplingFill::Dolby`] against Dolby's numbers, ±2
+    /// units of `2^-15` a block: Dolby's are read through its 32-bit float
+    /// output and a transform and stand up to a few tenths of a unit off
+    /// whole numbers, and the rule's values are even, so a value the rule
+    /// draws from another state or at another size misses by thousands
+    /// (`a_coefficient_of_the_hybrid_transform_takes_the_blocks_draw_sqrt_6_as_large`).
+    /// Each coupled channel is held on its own: the centre to Dolby's
+    /// numbers, and each other channel to a fill of its own that does not
+    /// move when the others take none.
+    #[test]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "the channel index addresses several parallel arrays"
+    )]
+    fn aht_coupling_zero_bins_follow_the_identified_fill() {
+        const CENTRE: usize = 1;
+        let tolerance = 2;
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        let frame = [0u8; 768];
+        for (tail, bin, exp, co8, dolby) in DOLBY_HYBRID_COUPLING_FILL {
+            let p = hybrid_coupling(
+                &frame,
+                &h,
+                Options::default(),
+                AhtCouplingFill::Dolby,
+                bin,
+                exp,
+                co8,
+            );
+            let mut noise = Noise::default();
+            let all = decoupled(&p, tail, &mut noise);
+            let scale = EXP_SCALE[usize::from(exp)] * co8 / 32768.0;
+            for blk in 0..MAX_BLOCKS {
+                let got = (all[blk][CENTRE][bin] / scale).round() as i32;
+                assert!(
+                    (got - dolby[blk]).abs() <= tolerance,
+                    "tail {tail:#06x} bin {bin} block {blk}: {got}, Dolby's {}",
+                    dolby[blk]
+                );
+            }
+            // every other coupled channel: a fill of its own in every block,
+            // which the others taking none does not move
+            let bare = p.aht_bare[CPL].clone();
+            for ch in (0..p.nf).filter(|&ch| ch != CENTRE) {
+                let mut alone = hybrid_coupling(
+                    &frame,
+                    &h,
+                    Options::default(),
+                    AhtCouplingFill::Dolby,
+                    bin,
+                    exp,
+                    co8,
+                );
+                alone.dithflag = [false; MAX_FBW];
+                alone.dithflag[ch] = true;
+                let by_itself = decoupled(&alone, tail, &mut Noise::default());
+                for blk in 0..MAX_BLOCKS {
+                    assert!(
+                        bare.iter().any(|&b| all[blk][ch][b] != 0.0),
+                        "tail {tail:#06x} block {blk} channel {ch}: no fill"
+                    );
+                    for &b in &bare {
+                        assert_eq!(
+                            by_itself[blk][ch][b].to_bits(),
+                            all[blk][ch][b].to_bits(),
+                            "tail {tail:#06x} block {blk} channel {ch} bin {b}: moved by the others"
+                        );
+                        for other in (0..p.nf).filter(|&o| o != ch) {
+                            assert_eq!(by_itself[blk][other][b], 0.0, "channel {other} drew");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What [`AhtCouplingFill::Dolby`] draws for the first three
+    /// coefficients without bits of each full-bandwidth channel, block by
+    /// block, in a frame whose tail word is 0x145F, in units of `2^-15`:
+    /// what `tools/aht_cpl_fill.py draws --tail 0x145F --channel <ch>
+    /// --count 3` prints, the rule stated again apart from the decoder. The
+    /// centre's first in each block is the one Dolby's decode was read at
+    /// (`DOLBY_HYBRID_COUPLING_FILL`, within one unit).
+    const RULE_DRAWS_0X145F: [[[i32; 3]; MAX_BLOCKS]; MAX_FBW] = [
+        [
+            [-27056, 43110, 17084],
+            [-12168, -17424, -6800],
+            [-17934, 7198, 16172],
+            [25788, 41012, 39526],
+            [-33118, -11118, -5052],
+            [21150, 32244, -7734],
+        ],
+        [
+            [21274, 29598, 23206],
+            [46630, -32384, -39316],
+            [26916, 23352, -52348],
+            [2902, 128, 2258],
+            [33862, -16842, -232],
+            [5594, -19158, -29914],
+        ],
+        [
+            [-25930, -6008, 25248],
+            [-29708, 26864, 5536],
+            [-5086, -6918, -18478],
+            [-28028, -40322, 12482],
+            [-23402, -28144, 40970],
+            [-36796, -30826, 25386],
+        ],
+        [
+            [17314, 116, 5668],
+            [12088, -5650, -26466],
+            [-45688, -18684, 7348],
+            [44600, -20834, -44782],
+            [27630, -23324, -1420],
+            [25314, 3750, -11578],
+        ],
+        [
+            [38464, 2158, -9292],
+            [-42174, -17556, -10312],
+            [37554, -41570, 23218],
+            [4150, -10610, 6250],
+            [16328, -38878, 3934],
+            [13646, 2294, 41408],
+        ],
+    ];
+
+    /// Finding B4 of the round 8 review: the fill of every coefficient
+    /// without bits, not only the first, in every coupled channel, with
+    /// coefficients that have bits between them.
+    ///
+    /// Every third coefficient of the coupling region has bits. Each
+    /// coupled channel takes, block by block, one draw of its own coupled
+    /// state at the size of the hybrid transform for each coefficient
+    /// without bits in rising order, a coefficient with bits taking none
+    /// (WP2a measured that rule over every such coefficient of the centre of
+    /// five streams, `docs/eac3.md`; the first three of each block are held
+    /// to the rule as `tools/aht_cpl_fill.py` states it, every one to the
+    /// draws of [`Dither::coupled_hybrid`] in order). A coefficient with bits
+    /// keeps what the transform across the blocks gives it, as without the
+    /// fill, and nothing outside the region moves.
+    #[test]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "the channel index addresses several parallel arrays"
+    )]
+    fn aht_coupling_fill_draws_every_bare_bin_in_rising_order() {
+        const TAIL: u16 = 0x145F;
+        let (exp, co8) = (9u8, 0.210_937_5);
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        let frame = [0u8; 768];
+        let p = coupled_hybrid_parser(
+            &frame,
+            &h,
+            Options::default(),
+            AhtCouplingFill::Dolby,
+            (109, 2),
+            exp,
+            co8,
+            &|b| (b - 109) % 3 == 0,
+        );
+        let bare = p.aht_bare[CPL].clone();
+        assert_eq!(bare.len(), 16);
+        assert_eq!(bare[..3], [110, 111, 113]);
+        let mut noise = Noise::default();
+        let all = decoupled(&p, TAIL, &mut noise);
+        let mut draws = Noise::default();
+        draws.dither.seed_from_frame(TAIL);
+        let unit = EXP_SCALE[usize::from(exp)];
+        for blk in 0..MAX_BLOCKS {
+            let mut plain = [0.0f64; N];
+            p.aht_block(CPL, blk, &mut plain);
+            for ch in 0..p.nf {
+                let co = p.cplco[ch][0] * 8.0;
+                for (k, &bin) in bare.iter().enumerate() {
+                    let drawn = draws.dither.coupled_hybrid(blk, ch);
+                    let want = drawn * unit * co;
+                    assert_eq!(
+                        all[blk][ch][bin].to_bits(),
+                        want.to_bits(),
+                        "block {blk} channel {ch} bin {bin}"
+                    );
+                    if let Some(rule) = RULE_DRAWS_0X145F[ch][blk].get(k) {
+                        assert_eq!(
+                            drawn,
+                            f64::from(*rule) / 32768.0,
+                            "block {blk} channel {ch}: draw {k}"
+                        );
+                    }
+                }
+                for bin in (p.cplstrt..p.cplend).filter(|b| !bare.contains(b)) {
+                    assert_eq!(
+                        all[blk][ch][bin].to_bits(),
+                        (plain[bin] * co).to_bits(),
+                        "block {blk} channel {ch} bin {bin}: a coefficient with bits"
+                    );
+                }
+                let mut outside = all[blk][ch][..p.cplstrt]
+                    .iter()
+                    .chain(&all[blk][ch][p.cplend..]);
+                assert!(outside.all(|&v| v == 0.0), "block {blk} channel {ch}");
+            }
+            assert!(all[blk][p.nf].iter().all(|&v| v == 0.0), "the LFE");
+        }
+        // and every draw was taken, in that order, and no other
+        assert_eq!(noise.dither, draws.dither);
+    }
+
+    /// Finding B4 of the round 8 review: the fill is drawn before spectral
+    /// extension, so the notch at the border of its region takes it.
+    ///
+    /// The coupling region ends where spectral extension begins (coefficient
+    /// 109), and the centre's coefficient 108, the last of the region and
+    /// its first without bits, is the one the notch scales by the second
+    /// tap of attenuation code 0. Dolby's decode was read there in a frame
+    /// of a stream of a library whose tail word is 0x2CF2 (exponent 12, the
+    /// coordinate 0,34375 over 8): the numbers below, read off it as those
+    /// of `DOLBY_HYBRID_COUPLING_FILL` are and divided by the tap. One of
+    /// them stands three units from the rule, which is why the vector is
+    /// not among those held within two (round 8, decision D24). What this
+    /// holds is the order: in every block the fill taken by the notch, as
+    /// the decoder has it, is nearer Dolby's number than the fill the notch
+    /// did not take.
+    #[test]
+    fn the_spectral_extension_notch_takes_the_fill() {
+        const TAIL: u16 = 0x2CF2;
+        const BIN: usize = 108;
+        const CENTRE: usize = 1;
+        const DOLBY: [i32; MAX_BLOCKS] = [-15604, 30679, -10528, 520, -38184, -15036];
+        let (exp, co8) = (12u8, 0.343_75);
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        let frame = [0u8; 768];
+        let mut p = coupled_hybrid_parser(
+            &frame,
+            &h,
+            Options::default(),
+            AhtCouplingFill::Dolby,
+            (97, 1),
+            exp,
+            co8,
+            &|b| b < BIN,
+        );
+        assert_eq!(p.aht_bare[CPL], [BIN]);
+        // spectral extension from coefficient 109, copied from 25, one band
+        // of twelve, attenuation code 0 in the centre
+        p.spxinu = true;
+        p.spxstrtf = 0;
+        p.spx_begin = 7;
+        assert_eq!(usize::from(SPX_BAND_TABLE[p.spx_begin]), p.cplend);
+        p.nspxbnds = 1;
+        p.spxbndsz[0] = Coupling::SUB_BAND;
+        p.chinspx[CENTRE] = true;
+        p.spxatten[CENTRE] = Some(0);
+        let tap = SPX_ATTEN[0][1];
+        let scale = EXP_SCALE[usize::from(exp)] * co8 * tap / 32768.0;
+        let mut noise = Noise::default();
+        let all = decoupled(&p, TAIL, &mut noise);
+        for (blk, &dolby) in DOLBY.iter().enumerate() {
+            let mut coef = all[blk][CENTRE];
+            let filled = coef[BIN];
+            p.apply_spx(CENTRE, &mut coef, &mut noise);
+            assert_eq!(coef[BIN].to_bits(), (filled * tap).to_bits(), "block {blk}");
+            let notched = coef[BIN] / scale;
+            let not_notched = filled / scale;
+            let dolby = f64::from(dolby);
+            assert!(
+                (notched - dolby).abs() < (not_notched - dolby).abs(),
+                "block {blk}: {notched} notched, {not_notched} not, Dolby's {dolby}"
+            );
+        }
+    }
+
+    /// Finding B4 of the round 8 review: enhanced coupling takes no fill.
+    /// Enhanced coupling with a coupling channel coded with the hybrid
+    /// transform was not measured; its paths take the coupling channel's
+    /// coefficients as the transform across the blocks gives them, a value
+    /// for every one and zero for those without bits, so that nothing is
+    /// left for a dither to take, and the fill names none of them.
+    #[test]
+    fn enhanced_coupling_takes_no_fill() {
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        let frame = [0u8; 768];
+        let mut p = hybrid_coupling(
+            &frame,
+            &h,
+            Options::default(),
+            AhtCouplingFill::Dolby,
+            157,
+            9,
+            0.210_937_5,
+        );
+        let bare = p.aht_bare[CPL].clone();
+        assert_eq!(p.hybrid_fill_bins(), &bare[..]);
+        p.ecplinu = true;
+        assert!(p.hybrid_fill_bins().is_empty());
+        for blk in 0..MAX_BLOCKS {
+            let cpl_vals = p.aht_coupling_block(blk);
+            for &b in &bare {
+                assert_eq!(cpl_vals[b - p.cplstrt], Some(0.0), "block {blk} bin {b}");
+            }
+        }
+        // decoupled all the same, nothing is drawn
+        let mut noise = Noise::default();
+        noise.dither.seed_from_frame(0x145F);
+        let dither = noise.dither.clone();
+        let all = decoupled(&p, 0x145F, &mut noise);
+        assert_eq!(noise.dither, dither, "a dither was drawn");
+        for (blk, block) in all.iter().enumerate() {
+            for (ch, coef) in block.iter().enumerate().take(p.nf) {
+                for &b in &bare {
+                    assert_eq!(coef[b], 0.0, "block {blk} channel {ch} bin {b}");
+                }
+            }
         }
     }
 

@@ -17,12 +17,12 @@ every measurement and refuses to run without it.
 
 | File | What |
 |---|---|
-| `measure.py` | the runner: `lock-init`, `lock-verify`, `capture`, `manifest`, `validate`, `selftest` |
+| `measure.py` | the runner: `lock-init`, `lock-verify`, `capture`, `run`, `manifest`, `validate`, `check-scenarios`, `selftest` |
 | `lock.py` | the oracle lock: every `.exe`/`.dll` of a tool with size and SHA-256 |
 | `scrub.py` | replaces installation roots by tokens (`<DME_DEE>`, `<DRP>`, ...) and finds anything that still names the machine |
 | `minischema.py` | the subset of JSON Schema 2020-12 the manifest schema uses; refuses keywords it does not check |
 | `oracles.lock.example.json` | the lock template: tools, include globs, executables; no roots, no hashes |
-| `scenarios.json` | the stop-2 measurements M1-M4 with thresholds written before they ran |
+| `scenarios.json` | the measurements of rounds 6-8 (M1-M9) with thresholds written before they ran |
 | `test_measure.py` | self-tests; need no Dolby tool |
 | `../../docs/schemas/measurement-manifest.schema.json` | what a committed manifest must look like |
 
@@ -42,15 +42,16 @@ A manifest never carries a path, a user name or authorisation data of a tool:
 ```
 python tools/measure/measure.py lock-init --template tools/measure/oracles.lock.example.json \
     --root dme_dee=<Media Encoder>/resources/dee-dir --root drp=<Reference Player> \
-    --root dee521=<standalone DEE> --root ffmpeg=<dir> --root truehdd=<dir> \
-    --root oadec_path=<dir> --root oadec_b0=<dir> --root python_numpy=<venv Scripts> \
-    --continuity <round 6 oracles.local.json> --out <work>/oracles.local.json
+    --root ffmpeg=<dir> --root truehdd=<dir> --root truehdd_b7503a0=<dir> --root truehdd_5923aaf=<dir> \
+    --root oadec_path=<dir> --root oadec_b0=<dir> --root python_numpy=<venv Scripts> --root joc_tap=<dir> \
+    --continuity <the round's previous oracles.local.json> --out <work>/oracles.local.json
 python tools/measure/measure.py lock-verify --lock <work>/oracles.local.json
 python tools/measure/measure.py capture --lock <work>/oracles.local.json --exe dee_dthd_encoder \
     --out-dir <work>/m0 -- --help
 python tools/measure/measure.py manifest --lock <work>/oracles.local.json --records <work>/m0 \
     --spec <work>/m0-spec.json --out docs/audit/evidence/round-6-2026-11/m0-tool-identity.json
 python tools/measure/measure.py validate docs/audit/evidence/round-6-2026-11/*.json
+python tools/measure/measure.py check-scenarios
 python tools/measure/measure.py selftest
 ```
 
@@ -134,6 +135,46 @@ Round 7 fix round (the gates an independent review found weak):
   product match is "dolby" as a word, in any case, after any leading space.
 - **Every spelling of the authorisation-file argument** is refused:
   `-l`, `-L`, `-lx.lic`, `--license=x`, `--LICENCE-FILE`.
+
+## Round 8
+
+- **truehdd at 5923aaf.** A second truehdd build (`truehdd_5923aaf`, token
+  `TRUEHDD_R8`, unsigned, a second opinion and no oracle) beside the b7503a0
+  build (`TRUEHDD_R7`); like every non-Dolby tool it may run in any scenario.
+  Each build has its own token, so neither root is written as the other.
+- **A truehdd build is a version family.** Both builds report the same
+  version, so a family names a build by its commit, `truehdd-<7 hex>`
+  (`truehdd-5923aaf`, `truehdd-b7503a0`): a `reproduced` between two builds
+  needs a `cross_version_threshold` naming both. `truehdd-0.6`, as written in
+  earlier manifests, is still a family.
+- **Class sets of round 8.** Categorical thresholds may also name classes of
+  `zero_run` (`a`, `b`, `unresolved`), `clip_gain_start` (`One`, `Own`,
+  `unresolved`) and `gate` (`pass`, `fail`); a threshold that takes every class
+  of one of them is refused like any other.
+- **M9 is round 8.** Its rows are written in `scenarios.json` before they run.
+  A round 8 manifest (round `"8"`, or scenario M9, which must say round `"8"`;
+  `manifest` writes it so) is held to every rule of round 7: version families on
+  a reproduced, the signature state of each Dolby tool, no threshold that takes
+  every class. A round 7 measurement taken again in round 8 (M8.7) is filed
+  with round `"8"` under its own scenario. Round 6 and 7 manifests validate as
+  they did, line for line.
+- **References.** `as <id>` in a call recipe names the whole id, letters and
+  digits after the dot (`as M9.7b` is M9.7b); an `as` naming no row is refused
+  (exit 2) instead of read as no call.
+- **`check-scenarios`** checks the M9 rows of the plan (or `--plan`) when they
+  are written, before any of them runs: id of its group and once in the plan,
+  `comparable_to_legacy`, a threshold in the manifest's shape and dated no later
+  than the plan, or `null` with `descriptive_reason`, every `as <id>` naming a
+  row, and no categorical threshold that takes every class (exit 4). Earlier
+  groups stay as they were written (M6.9 keeps its threshold text).
+- **Predicted direction.** A lower bound (`>=`, `>`) on the size of a
+  difference (a metric or unit naming a difference, delta, absolute value or
+  magnitude, or `|...|`) passes an effect in either direction. The threshold may
+  name `predicted_direction` (`of`: the signed difference, `sign`: `positive` or
+  `negative`, `rationale`), written with it; an effect of the other sign is then
+  rejected. Without it, `validate` and `check-scenarios` warn on a round 8
+  threshold (`ok, N warning(s)`, exit code unchanged); it is not an error, since
+  a measurement may be two-sided by design. Earlier rounds are not warned.
 
 ## Verdicts
 

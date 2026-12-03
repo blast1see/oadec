@@ -100,6 +100,16 @@
    ],
    "recursive": false,
    "require_signature": null
+  },
+  "truehdd_5923aaf": {
+   "label": "truehdd at 5923aaf (second opinion, not an oracle)",
+   "product_version": "5923aaf",
+   "token": "TRUEHDD_R8",
+   "include": [
+    "truehdd.exe"
+   ],
+   "recursive": false,
+   "require_signature": null
   }
  },
  "executables": {
@@ -186,6 +196,10 @@
   "joc_tap": {
    "tool": "joc_tap",
    "file": "joc_tap.exe"
+  },
+  "truehdd_5923aaf": {
+   "tool": "truehdd_5923aaf",
+   "file": "truehdd.exe"
   }
  }
 }

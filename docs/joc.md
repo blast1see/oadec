@@ -463,6 +463,89 @@ that the decoder relies on. Clause numbers refer to that document.
   unrelated to level: on a two-hour streaming title the mean core peak is
   0,091 where the gain is 1 and 0,38 to 0,74 where it is not, with the
   maximum pinned at full scale in every bucket.
+- **The sequence counter, a splice and a gap** (clause 6.3.3.3).
+  `joc_seq_count` goes up by one every frame and wraps from 1 023 to 1; zero
+  marks the first frame of a bitstream or the first frame after a splice. The
+  clause says no more. Clause 6.6.5 starts the first frame from a zero
+  history, and oadec does the same after a splice: the matrices from before a
+  zero after the first frame are forgotten and the frame that restarts the
+  counter ramps from zero. A counter that skips without a zero (a gap) is
+  counted (`splices:` on stderr, `seq_count_gaps` in `verify --json`) and
+  changes nothing, and 1 023 followed by 1 is no event at all.
+
+  `--joc-compat dolby` (`decode --format damf` or `adm` of an E-AC-3 stream)
+  follows Dolby's object decoder instead, Dolby Reference Player 4.3, one
+  build of one decoder, so it is a choice, never the default
+  (`--joc-compat standard`, the decode above, is). It changes three rules and
+  nothing else. What each rests on is said beside it: *measured* is a
+  preregistered row that came out for the rule; *matched* is a rule whose
+  candidate met Dolby's output in every event of its row while the row's
+  preregistered class stayed unresolved; *not measured* is a choice no
+  measurement has reached. The rows of round 8 are in
+  `docs/audit/evidence/round-8-2026-12/m9-joc.json`.
+
+  | event | `standard` (default) | `dolby` |
+  |---|---|---|
+  | first frame | ramps from the zero history | starts from its own first data point (measured, round 7, M7.1b) |
+  | a zero after the first frame | history forgotten, the frame ramps from zero | the frame is muted: a zero matrix in every slot, banks untouched (matched, round 8, M9.2: 14 of 14 splices at 95.7 dB or more) |
+  | a run of zeros | each zero as a splice | every frame of the run muted (measured, round 8, M9.4: Dolby's objects are exact zeros over `[J − 897, J_l + 64)` below, at the start of a stream and in its middle) |
+  | the frame after a muted one | -- | starts from the muted frame's own last data point (matched, M9.2); after a run of zeros, from the last muted frame's (not measured) |
+  | an object the muted frame does not carry | -- | keeps the history it had (not measured) |
+  | gap | counted only | history forgotten, the frame after the gap ramps from zero; nothing muted, banks untouched (matched, round 8, M9.3: 9 of 9 gaps at 96.8 dB or more; an object the frame does not carry: not measured) |
+
+  Where the two can differ follows from the constants, before any sample is
+  read. Object sample `i` is synthesis output sample `i + 1473`
+  (`DECODER_DELAY` 256 + `DELAY` 577 + the 640-sample hold of the lowest
+  subband operator), and the synthesis window of time slot `g` reaches
+  synthesis samples `64 g + 1` to `64 g + 639` (its first tap is zero), so
+  slot `g` reaches object samples `64 g − 1472` to `64 g − 834`. A frame
+  differs in the slots whose matrix leans on its history; `J = 1536 k` is the
+  first sample of frame `k`, and a steep switch is at slot
+  `s = joc_offset_ts − 1` (`--steep-as-printed`: one slot later):
+
+  - the first frame: smooth with one data point, `[0, 575)` (slot 23 meets
+    the data point); smooth with two, nothing (slots 0 to 10 lean on the
+    history, and slot 10 reaches no object sample); steep with one data
+    point or two, the slots before the first switch, so nothing when
+    `s ≤ 14`, `[0, 64 s − 897)` for `15 ≤ s ≤ 23`, and `[0, 639)` when the
+    frame never reaches its switch (`s ≥ 24`);
+  - a zero, or a run of zeros from frame `k` to frame `l`:
+    `[J − 1472, J_l + 638]`. Each object is exact zeros over
+    `[J − 897, J_l + 64)`, `(l − k + 1) · 1536 − 575` samples, with signal on
+    either side;
+  - a gap at frame `k`: `[J − 1472, J + 574]`, up to `J + 638` when the frame
+    never reaches its steep switch;
+  - an object not carried by the frame that decides its history -- the last
+    frame of the zero or of the run, the frame after a gap -- holds a history
+    in one mode the other has forgotten, and the two part until the next
+    frame `m` that carries it meets its data point: to `J_m + 574`, or
+    `J_m + 638` when frame `m` never reaches its steep switch, however many
+    frames in a row leave the object out (to the end of the stream if none
+    carries it again).
+
+  The lowest subband of the channels with the 90-degree phase shift carries
+  what preceded a splice through the operator on it up to `J + 1214` in
+  either mode, since neither clears the banks; the core is the same in both.
+
+  `dolby` says so on stderr (`joc compat: dolby (the first frame, a splice
+  and a gap decoded as Dolby Reference Player 4.3 was measured to behave)`)
+  once the first frame has passed its checks and the output is open, and
+  writes the mode and its rules into the loss report as `policy`. On a
+  decode that makes no JOC objects -- a TrueHD stream, a decode to samples
+  -- it is not refused, so that one command line serves a batch; it says in
+  one line that it changes nothing, ahead of the first thing the decode says
+  (or after the decode, if it says nothing), and nothing else changes. A run
+  refused by the command line, or by the decode once it has read what the
+  stream is, says neither line. `standard` given or not is the same decode to the byte, loss
+  report included. The library takes the mode through
+  `api::decode_objects_with`. The measuring example `examples/joc_tap.rs`
+  takes `--joc-compat` and, one rule at a time, `--splice
+  reset-ramp|mute-keep-own` and `--gap ignore|reset-ramp`, and records in its
+  dump what each frame codes of each object; `tools/joc_discontinuity.py`
+  rebuilds the objects around an event under each candidate rule from a dump
+  of the decode, and refuses what that dump cannot give: a frame that never
+  reaches its steep switch, an object absent from the frames it rebuilds, a
+  run of zeros.
 - **The LFE** is not part of JOC (table 47, note); it comes from the core
   decode and is aligned with the objects by delaying the objects' start by
   the filter bank delay.

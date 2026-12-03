@@ -4,7 +4,7 @@ use crate::bsi::Bsi;
 use crate::decorr::{Decorrelation, Decorrelator, NotApplied, ProgrammeScope, Status};
 use crate::ecpl;
 use crate::error::{Eac3Error, Result};
-use crate::frame::{Block, Coverage, Frame, N, Noise, Options, crc_ok};
+use crate::frame::{AhtCouplingFill, Block, Coverage, Frame, N, Noise, Options, crc_ok};
 use crate::header::{FrameHeader, StreamType, Syntax};
 use crate::imdct::Imdct;
 use crate::tables::CHANNEL_ORDER;
@@ -73,6 +73,9 @@ pub struct Decoder {
     /// ([`ecpl::Model`]); [`ecpl::Model::Off`] unless
     /// [`Decoder::set_ecpl_model`] says otherwise.
     ecpl_model: ecpl::Model,
+    /// What the coefficients without bits of a hybrid-transform coupling
+    /// channel give ([`Decoder::set_aht_coupling_fill`]).
+    aht_coupling_fill: AhtCouplingFill,
 }
 
 impl Default for Decoder {
@@ -100,7 +103,24 @@ impl Decoder {
             decorrelator: Decorrelator::new(),
             decorrelation_status: Status::NotApplied(NotApplied::Off),
             ecpl_model: ecpl::Model::Off,
+            aht_coupling_fill: AhtCouplingFill::None,
         }
+    }
+
+    /// What the coefficients without bits of a coupling channel coded with
+    /// the hybrid transform give the channels coupled to it, in the frames
+    /// decoded from now on ([`AhtCouplingFill`]). [`AhtCouplingFill::None`],
+    /// the default, is the decode as it is without the call; with
+    /// [`Options::dither`] off it is so whatever is chosen.
+    pub fn set_aht_coupling_fill(&mut self, fill: AhtCouplingFill) {
+        self.aht_coupling_fill = fill;
+    }
+
+    /// The fill [`Self::set_aht_coupling_fill`] gave last;
+    /// [`AhtCouplingFill::None`] for a decoder never told one.
+    #[must_use]
+    pub fn aht_coupling_fill(&self) -> AhtCouplingFill {
+        self.aht_coupling_fill
     }
 
     /// Lays `model` over the amplitude-only reading of enhanced coupling
@@ -273,7 +293,7 @@ impl Decoder {
     /// filling the one-frame lookahead that enhanced coupling needs. A stream
     /// without enhanced coupling returns `Some` on every call.
     pub fn decode(&mut self, bytes: &[u8]) -> Result<Option<Decoded>> {
-        let frame = Frame::parse(bytes, &mut self.noise, self.opts)?;
+        let frame = Frame::parse_with(bytes, &mut self.noise, self.opts, self.aht_coupling_fill)?;
         self.take(frame, false)
     }
 

@@ -8,9 +8,10 @@
 use clap::ValueEnum;
 use oadec_spatial::{Interpolation, IsfPolicy};
 
+use oadec_engine::damf::TrimMode;
 use oadec_engine::damf::Warp;
 use oadec_engine::decode::{Format, OnError, Order};
-use oadec_engine::eac3_objects::JocLowBand;
+use oadec_engine::eac3_objects::{JocCompat, JocLowBand};
 use oadec_engine::stream::LayoutChange;
 
 /// `--format`: the output container.
@@ -139,7 +140,8 @@ impl From<InterpolationArg> for Interpolation {
 /// `--warp-mode`: the warp mode an object output names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum WarpArg {
-    /// The one the stream declares; a TrueHD stream declares none.
+    /// The one the stream declares; of a TrueHD stream, that of its first
+    /// whole payload.
     Stream,
     /// Direct render.
     Normal,
@@ -164,6 +166,22 @@ impl From<WarpArg> for Warp {
     }
 }
 
+/// `--trim-mode`: the trim configurations a DAMF set writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum TrimModeArg {
+    /// The ones the first payload declares (E-AC-3; a TrueHD output keeps
+    /// none).
+    Stream,
+}
+
+impl From<TrimModeArg> for TrimMode {
+    fn from(arg: TrimModeArg) -> Self {
+        match arg {
+            TrimModeArg::Stream => Self::Stream,
+        }
+    }
+}
+
 /// `--joc-low-band`: how the lowest subband of a channel that carries the
 /// 90-degree phase shift is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -181,6 +199,28 @@ impl From<JocLowBandArg> for JocLowBand {
         match arg {
             JocLowBandArg::Filtered => Self::Filtered,
             JocLowBandArg::Untouched => Self::Untouched,
+        }
+    }
+}
+
+/// `--joc-compat`: which decoder the JOC object reconstruction follows where
+/// the standard prints no rule or one Dolby's decoder does not keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum JocCompatArg {
+    /// Clause 6.6.5 as printed (the default).
+    Standard,
+    /// As Dolby Reference Player 4.3, where it was measured (docs/joc.md says
+    /// which rules were): the first frame from its own matrix, every frame
+    /// that restarts the sequence counter muted, a gap in the counter ramped
+    /// from zero.
+    Dolby,
+}
+
+impl From<JocCompatArg> for JocCompat {
+    fn from(arg: JocCompatArg) -> Self {
+        match arg {
+            JocCompatArg::Standard => Self::Standard,
+            JocCompatArg::Dolby => Self::Dolby,
         }
     }
 }
@@ -211,5 +251,69 @@ impl From<LayoutChangeArg> for LayoutChange {
             LayoutChangeArg::Fixed => Self::Fixed,
             LayoutChangeArg::Split => Self::Split,
         }
+    }
+}
+
+/// `--aht-coupling-fill`: what the coefficients without bits of an E-AC-3
+/// coupling channel coded with the hybrid transform give the coupled
+/// channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AhtCouplingFillArg {
+    /// Zero, as the standard has them (the default).
+    None,
+    /// EXPERIMENTAL: the dither Dolby Reference Player 4.3 was measured to
+    /// draw there.
+    Dolby,
+}
+
+impl From<AhtCouplingFillArg> for oadec_eac3::frame::AhtCouplingFill {
+    fn from(arg: AhtCouplingFillArg) -> Self {
+        match arg {
+            AhtCouplingFillArg::None => Self::None,
+            AhtCouplingFillArg::Dolby => Self::Dolby,
+        }
+    }
+}
+
+/// What `--aht-coupling-fill dolby` says on stderr where it acts.
+pub(crate) const AHT_COUPLING_FILL_DOLBY: &str = "aht coupling fill: dolby (experimental): the \
+     coefficients without bits of an E-AC-3 coupling channel coded with the hybrid transform \
+     take the dither Dolby's decoder was measured to draw; enhanced coupling takes none";
+
+/// What it says where it has nothing to act on: it is not refused there, so
+/// that one command line serves a batch of every kind of stream.
+pub(crate) const AHT_COUPLING_FILL_NOTHING_TO_DO: &str = "aht coupling fill: dolby changes \
+     nothing here: it applies to an AC-3 or E-AC-3 decode with dither, where a coupling channel \
+     is coded with the hybrid transform";
+
+/// What `--aht-coupling-fill` says of a decode of an AC-3 family stream
+/// (`ac3_family`, or else TrueHD or MLP), with the dither on or off: nothing
+/// for `none`; for `dolby`, [`AHT_COUPLING_FILL_DOLBY`] where it can act and
+/// [`AHT_COUPLING_FILL_NOTHING_TO_DO`] where it cannot. It is said once the
+/// command line is accepted and the stream has told what it is.
+pub(crate) fn aht_coupling_fill_said(
+    fill: oadec_eac3::frame::AhtCouplingFill,
+    ac3_family: bool,
+    dither: bool,
+) -> Option<&'static str> {
+    match fill {
+        oadec_eac3::frame::AhtCouplingFill::None => None,
+        oadec_eac3::frame::AhtCouplingFill::Dolby if ac3_family && dither => {
+            Some(AHT_COUPLING_FILL_DOLBY)
+        }
+        oadec_eac3::frame::AhtCouplingFill::Dolby => Some(AHT_COUPLING_FILL_NOTHING_TO_DO),
+    }
+}
+
+/// Says on `err` what [`aht_coupling_fill_said`] gives, if anything.
+pub(crate) fn say_aht_coupling_fill(
+    err: &mut dyn std::io::Write,
+    fill: oadec_eac3::frame::AhtCouplingFill,
+    ac3_family: bool,
+    dither: bool,
+) -> std::io::Result<()> {
+    match aht_coupling_fill_said(fill, ac3_family, dither) {
+        Some(line) => writeln!(err, "{line}"),
+        None => Ok(()),
     }
 }

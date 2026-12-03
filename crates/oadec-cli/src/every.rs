@@ -137,6 +137,10 @@ struct Members<'a> {
     asked: &'a Asked,
     err: &'a mut dyn Write,
     by_id: BTreeMap<u8, Member>,
+    /// The fill of a hybrid-transform coupling channel asked for, and the
+    /// dither, until the first member has opened and the fill is said
+    /// ([`crate::args::aht_coupling_fill_said`]).
+    aht_coupling_fill: Option<(oadec_eac3::frame::AhtCouplingFill, bool)>,
 }
 
 impl std::fmt::Debug for Members<'_> {
@@ -176,6 +180,11 @@ impl EverySink for Members<'_> {
             };
             writeln!(self.err, "{line}")?;
             return Ok(());
+        }
+        if let StreamEvent::Opened { format, .. } = event
+            && let Some((fill, dither)) = self.aht_coupling_fill.take()
+        {
+            crate::args::say_aht_coupling_fill(self.err, fill, format.is_ac3_family(), dither)?;
         }
         let member = self.member(id)?;
         if let StreamEvent::Opened { layout, rate, .. } = event {
@@ -217,6 +226,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         asked,
         err,
         by_id: BTreeMap::new(),
+        aht_coupling_fill: Some((asked.pcm.aht_coupling_fill, asked.pcm.dither)),
     };
     let end = decode_reader_every(reader, options, asked.every, &mut members)?;
     let Members { by_id, err, .. } = members;

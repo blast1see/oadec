@@ -315,6 +315,12 @@ pub struct Session {
     /// What changed at the last access unit, when it carried a change the
     /// session followed.
     pub last_change: Option<&'static str>,
+    /// A change carried by a unit that wrote nothing -- a duplicate that was
+    /// dropped -- which the next unit written begins with.
+    pending_change: Option<&'static str>,
+    /// The last major sync of a session that follows changes: what labels
+    /// the channels of a change of them that a restart header makes.
+    sync: Option<oadec_truehd::MajorSync>,
     /// The presentation is not in the configuration of the stream now: a
     /// change took it away, and none has brought it back yet.
     pub gone: bool,
@@ -347,6 +353,8 @@ impl Session {
             shaper: Shaper::new(order_kind, OnError::Stop),
             follow: false,
             last_change: None,
+            pending_change: None,
+            sync: None,
             gone: false,
         }
     }
@@ -452,40 +460,67 @@ impl Session {
             }
             self.shaper.labels = ChannelLabel::presentation(ms, decoder.source_presentation());
             self.shaper.sampling_frequency = decoder.config().sampling_frequency;
+            if self.follow {
+                self.sync = Some(ms.clone());
+            }
             self.decoder = Some(decoder);
         }
         self.last_change = None;
         if self.follow
-            && unit.has_major_sync
             && let Some(decoder) = &self.decoder
-            && let Some((ms, config, what)) = AccessUnit::parse(&unit.bytes, None)
-                .ok()
-                .and_then(|(au, _)| au.major_sync)
-                .and_then(|ms| {
-                    let config = oadec_truehd::StreamConfig::from_major_sync(&ms).ok()?;
-                    let what = decoder.config().incompatible_with(&config)?;
-                    Some((ms, config, what))
-                })
         {
-            // The unit is decoded with the configuration it carries, and its
-            // samples are labelled and ordered by it.
-            self.shaper.labels =
-                ChannelLabel::presentation(&ms, source_of(&config, self.presentation));
-            self.shaper.sampling_frequency = config.sampling_frequency;
-            self.shaper.order.clear();
-            self.last_change = Some(what);
+            let sync = if unit.has_major_sync {
+                AccessUnit::parse(&unit.bytes, None)
+                    .ok()
+                    .and_then(|(au, _)| au.major_sync)
+            } else {
+                None
+            };
+            if let Some((ms, config, what)) = sync.as_ref().and_then(|ms| {
+                let config = oadec_truehd::StreamConfig::from_major_sync(ms).ok()?;
+                let what = decoder.config().incompatible_with(&config)?;
+                Some((ms, config, what))
+            }) {
+                // The unit is decoded with the configuration it carries, and its
+                // samples are labelled and ordered by it.
+                self.shaper.labels =
+                    ChannelLabel::presentation(ms, source_of(&config, self.presentation));
+                self.shaper.sampling_frequency = config.sampling_frequency;
+                self.shaper.order.clear();
+                self.last_change = Some(what);
+            }
+            if sync.is_some() {
+                self.sync = sync;
+            }
         }
         let decoder = self.decoder.as_mut().expect("decoder created above");
         let index = decoder.stats().units;
         let samples_per_unit = u32::from(decoder.config().samples_per_au);
+        let source = decoder.source_presentation();
         let decoded = match self.shaper.on_error {
-            OnError::Stop => decoder.decode(&unit.bytes).map(|d| (d, None)),
-            OnError::Conceal => decoder.decode_concealing(&unit.bytes),
+            OnError::Stop => decoder.decode_strictly_following(&unit.bytes),
+            OnError::Conceal => decoder.decode_following(&unit.bytes),
         };
         let (decoded, fault) = match decoded {
-            Ok(decoded) => {
+            Ok(following) => {
                 self.gone = false;
-                decoded
+                // The channels changed under one configuration (round 8,
+                // K10), as the decoding of the unit found: its samples are
+                // labelled by the major sync in force and ordered again, as
+                // at a change of configuration.
+                if self.follow
+                    && self.last_change.is_none()
+                    && let Some(change) = following.change
+                    && (change.what == oadec_truehd::ConfigChange::CHANNEL_COUNT
+                        || change.what == oadec_truehd::ConfigChange::CHANNEL_ASSIGNMENT)
+                {
+                    if let Some(ms) = &self.sync {
+                        self.shaper.labels = ChannelLabel::presentation(ms, source);
+                    }
+                    self.shaper.order.clear();
+                    self.last_change = Some(change.what);
+                }
+                (following.decoded, following.fault)
             }
             // a change took the presentation away: nothing of it is decoded
             // until a change brings it back
@@ -498,15 +533,24 @@ impl Session {
                     .context(format!("decoding access unit at byte {}", unit.offset)));
             }
         };
+        // a change a dropped duplicate carried begins the next unit written
+        match self.last_change {
+            Some(_) => self.pending_change = None,
+            None => self.last_change = self.pending_change.take(),
+        }
         let changed = self.last_change.is_some();
-        Ok(self.shaper.shape(
+        let frame = self.shaper.shape(
             unit,
             index,
             samples_per_unit,
             decoded,
             fault.as_ref().map(|e| e as &dyn std::fmt::Display),
             changed,
-        ))
+        );
+        if frame.is_none() {
+            self.pending_change = self.last_change;
+        }
+        Ok(frame)
     }
 
     /// Decoder counters.
@@ -928,7 +972,8 @@ impl Drop for WavOut {
 }
 
 /// Where a decode stopped: an access unit whose major sync changed what the
-/// decoder was set up for (`oadec_truehd::Error::ConfigChanged`).
+/// decoder was set up for, or whose restart header or major sync changed the
+/// channels of the presentation under it (`oadec_truehd::Error::ConfigChanged`).
 ///
 /// Everything before that unit decoded soundly, so a delivery that has
 /// started its output ends it there, finishes the file and exits 7 --
@@ -958,8 +1003,15 @@ impl ConfigStop {
     pub fn print(&self, samples: u64, err: &mut dyn Write) -> io::Result<()> {
         writeln!(
             err,
-            "stopped at access unit {} (byte {}): {} changed at a major sync; {samples} samples written",
-            self.unit, self.offset, self.what
+            "stopped at access unit {} (byte {}): {} changed at {}; {samples} samples written",
+            self.unit,
+            self.offset,
+            self.what,
+            if self.what == oadec_truehd::ConfigChange::CHANNEL_COUNT {
+                "a restart header"
+            } else {
+                "a major sync"
+            }
         )?;
         Ok(())
     }
@@ -1527,6 +1579,26 @@ pub fn run_every(
         };
         for (w, &index) in every.iter_mut().zip(&indices) {
             if w.stopped.is_some() {
+                continue;
+            }
+            if let Some(e) = decoded.stopped(w.presentation) {
+                // a change of this presentation's channels stops it alone,
+                // where `decode -p N` stops (round 8, K10)
+                let what = match e {
+                    &oadec_truehd::Error::ConfigChanged { what } => what,
+                    other => bail!("decoding access unit at byte {}: {other}", unit.offset),
+                };
+                if !w.started {
+                    return Err(
+                        anyhow::Error::new(oadec_truehd::Error::ConfigChanged { what })
+                            .context(format!("decoding access unit at byte {}", unit.offset)),
+                    );
+                }
+                w.stopped = Some(ConfigStop {
+                    unit: index,
+                    offset: unit.offset,
+                    what,
+                });
                 continue;
             }
             let Some(oadec_truehd::PresentationOut::Available { decoded, fault }) =

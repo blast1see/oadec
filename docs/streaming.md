@@ -95,9 +95,19 @@ from a file as from a pipe:
 - the decoder-buffer trace of `verify --trace-fifo`, a row for every access
   unit (some hundred bytes each, written when the stream has ended);
 - the findings of `verify --max-per-rule 0`, which lists every finding in
-  full: a damaged stream may have one in every unit.
+  full: a damaged stream may have one in every unit. Such a pass also keeps
+  every container cut in its protection that an E-AC-3 stream shows before
+  it shows that it carries EMDF, and every frame that lost its container,
+  until it knows; under any other limit it keeps as many as it lists, and
+  counts the rest (round 8).
 
-The last two are asked for, and are outside the bound of 64 MiB.
+The last two are asked for, and are outside the bound of 64 MiB. What a
+pass of `verify` held for each seamless branch of a TrueHD stream, and for
+each frame of an E-AC-3 stream whose skip fields held six bytes that read as
+a cut container, grew with the stream before round 8, and the walk over them
+with its square: the timing model now keeps the first 64 branches, as many
+as the report lists, and counts the rest; the E-AC-3 pass keeps as many cuts
+and frames as a rule lists.
 
 A known limit: `emdf` and `oamd` of an E-AC-3 stream take longer from a pipe
 than from a file, 8.4 s against 4.6 s for the stream of some 500 MB above

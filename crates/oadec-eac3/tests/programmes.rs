@@ -517,6 +517,7 @@ fn new_and_the_default_configuration_decode_as_before() {
             programme: None,
             layout: LayoutPolicy::Fixed,
             decorrelation: oadec_eac3::Decorrelation::Off,
+            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
         }
     );
     assert_eq!(

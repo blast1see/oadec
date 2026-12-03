@@ -595,13 +595,30 @@ pub(crate) fn channel_mask(chans: &[ChannelLoc]) -> (u32, Option<String>) {
 }
 
 /// A container cut in its protection that a stream showed before it showed
-/// that it carries EMDF: its frame, what was wrong, and whether it was all
-/// the frame's skip fields held.
+/// that it carries EMDF: its frame, and what was wrong.
 #[derive(Debug)]
 struct HeldCut {
     frame: u64,
     message: String,
-    alone: bool,
+}
+
+/// Frames of one kind a pass counts in full: the first `bound` of them kept
+/// and the last, where the pass keeps a bound (round 8, P1).
+#[derive(Debug, Default)]
+struct Frames {
+    count: u64,
+    first: Vec<u64>,
+    last: Option<u64>,
+}
+
+impl Frames {
+    fn push(&mut self, frame: u64, bound: usize) {
+        self.count += 1;
+        if self.first.len() < bound {
+            self.first.push(frame);
+        }
+        self.last = Some(frame);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -624,10 +641,18 @@ struct EmdfStats {
     payload_ids: BTreeMap<u32, u64>,
     /// What an object decode asks of every payload, asked here too.
     payloads: oadec_spatial::PayloadCheck,
-    /// The frames whose skip fields held no container that opens. Whether
-    /// that is a fault is known at the end of the pass
-    /// (`missing_containers`), and the findings are filed then.
-    missing_frames: Vec<u64>,
+    /// The frames whose skip fields held no container that opens and no cut
+    /// one held (`held_frames`). Whether that is a fault is known at the end
+    /// of the pass (`missing_containers`), and the findings are filed then.
+    missing_frames: Frames,
+    /// The frames whose skip fields held nothing but cut containers held:
+    /// frames that lost their container unless the stream shows it carries
+    /// EMDF, and that have it after all when it does (round 7, P2). They are
+    /// counted and none is kept: a cut is held only while the stream has
+    /// shown no EMDF, and once it shows it they are no longer frames that
+    /// lost their container, so the findings never list one; a stream that
+    /// never shows it lists no finding of the rule at all.
+    held_frames: Frames,
     oamd_ok: u64,
     oamd_errors: u64,
     /// Payloads that parse and that an object output can make nothing of:
@@ -732,8 +757,17 @@ struct EmdfStats {
     /// JOC extension. Six bytes of a skip field that carries other data read
     /// as such a container by chance (`58 38 00 02 00 10`): they are named
     /// when the stream shows it carries EMDF, and are the false syncs they
-    /// were before round 7 if it never does (round 7 fix, P2).
+    /// were before round 7 if it never does (round 7 fix, P2). The first of
+    /// them are kept in full, as many as a rule lists (round 8, P1), and
+    /// every one is counted (`held_count`), the last at its frame.
     held_cuts: Vec<HeldCut>,
+    held_count: u64,
+    held_last: Option<u64>,
+    /// The records the pass walked over to mark the cuts of a frame that
+    /// held nothing else and to name the cuts it held, counted in the tests:
+    /// what holds the cost of a pass to the frames it reads (round 8, P1).
+    #[cfg(test)]
+    walked: u64,
     /// What the containers declare of their protection: a version, a key
     /// identifier and the lengths of two words. The words are not read.
     protection: crate::protection::ProtectionStats,
@@ -747,6 +781,39 @@ struct EmdfStats {
 }
 
 impl EmdfStats {
+    /// The records of one kind a pass keeps in full beyond its counters, for
+    /// a pass that lists `max_per_rule` findings of a rule: as many as it
+    /// lists (round 8, P1). The cuts held and the frames that lost their
+    /// container are bounded by it. A pass that lists every finding
+    /// (`--max-per-rule 0`) keeps every record, as it did before round 8:
+    /// a finding past a bound cannot be counted without being listed.
+    pub(crate) const fn kept_bound(max_per_rule: usize) -> Option<usize> {
+        if max_per_rule == 0 {
+            None
+        } else {
+            Some(max_per_rule)
+        }
+    }
+
+    /// The records the pass keeps now: the cuts it holds, and the frames
+    /// that lost their container (those that held a cut alone are counted
+    /// and not kept, `held_frames`).
+    fn kept(&self) -> (usize, usize) {
+        (self.held_cuts.len(), self.missing_frames.first.len())
+    }
+
+    /// The frames that lost their container that the pass keeps, in order.
+    #[cfg(test)]
+    fn missing_frames(&self) -> Vec<u64> {
+        self.first_missing_frames(usize::MAX)
+    }
+
+    /// The first `bound` of the frames that lost their container.
+    fn first_missing_frames(&self, bound: usize) -> Vec<u64> {
+        let first = &self.missing_frames.first;
+        first[..first.len().min(bound)].to_vec()
+    }
+
     /// Frames that lost their container: frames whose skip fields held no
     /// container that opens, in a stream in which containers do open or whose
     /// frames declare a JOC extension. Skip fields may carry other data, and two
@@ -770,43 +837,97 @@ impl EmdfStats {
     /// containers cut in their protection still held then were read in a
     /// stream that never showed it carries EMDF, and are false syncs.
     fn file_missing(&mut self, diag: &mut Diag) {
-        self.false_syncs += self.held_cuts.len() as u64;
+        self.false_syncs += self.held_count;
         self.held_cuts.clear();
+        self.held_count = 0;
+        self.held_last = None;
         if self.missing_containers() > 0 {
-            for &frame in &self.missing_frames {
-                diag.add(RuleId::EmdfMissingContainer, frame_at(frame), 1, || {
-                    "no EMDF container that opens in the skip fields".to_string()
-                });
+            let bound = Self::kept_bound(diag.max_per_rule()).unwrap_or(usize::MAX);
+            let message = || "no EMDF container that opens in the skip fields".to_string();
+            let first = self.first_missing_frames(bound);
+            for &frame in &first {
+                diag.add(RuleId::EmdfMissingContainer, frame_at(frame), 1, message);
+            }
+            // the frames past those kept are counted, and none is listed:
+            // the rule has listed as many as it lists; the last of them is
+            // where it last fired
+            let total = self.missing_frames.count + self.held_frames.count;
+            let last = self.missing_frames.last.max(self.held_frames.last);
+            if let Some(last) = last {
+                for _ in first.len() as u64..total {
+                    diag.add(RuleId::EmdfMissingContainer, frame_at(last), 1, message);
+                }
             }
         }
     }
 
     /// Names a container cut in its protection at its frame: an error, and
-    /// its payloads are not used (round 7, P2).
-    fn name_cut(&mut self, frame: u64, message: String, diag: &mut Diag) {
+    /// its payloads are not used (round 7, P2). The message is made only
+    /// where it is said: in the first error, or in a finding listed.
+    fn name_cut(&mut self, frame: u64, message: impl FnOnce() -> String, diag: &mut Diag) {
         self.protection_truncated += 1;
+        let at = frame_at(frame);
         if self.first_error.is_none() {
+            let message = message();
             self.first_error = Some(format!("frame {frame}: {message}"));
+            diag.add(RuleId::EmdfProtectionTruncated, at, 1, || message);
+        } else {
+            diag.add(RuleId::EmdfProtectionTruncated, at, 1, message);
         }
-        diag.add(RuleId::EmdfProtectionTruncated, frame_at(frame), 1, || {
-            message
-        });
     }
 
     /// Names the cut containers held so far, now that the stream has shown
     /// it carries EMDF; a frame whose skip fields held nothing else has its
     /// container after all, and did not lose one.
     fn name_held_cuts(&mut self, diag: &mut Diag) {
-        for held in std::mem::take(&mut self.held_cuts) {
-            if held.alone
-                && let Some(i) = self.missing_frames.iter().position(|&f| f == held.frame)
-            {
-                self.missing_frames.remove(i);
-                self.container_errors -= 1;
-                self.first_missing = self.missing_frames.first().copied();
-            }
-            self.name_cut(held.frame, held.message, diag);
+        if self.held_count == 0 {
+            return;
         }
+        if self.held_frames.count > 0 {
+            self.container_errors -= self.held_frames.count;
+            self.held_frames = Frames::default();
+            self.first_missing = self.missing_frames.first.first().copied();
+        }
+        let count = std::mem::take(&mut self.held_count);
+        let last = self.held_last.take();
+        let kept = std::mem::take(&mut self.held_cuts);
+        let named = kept.len() as u64;
+        for held in kept {
+            #[cfg(test)]
+            {
+                self.walked += 1;
+            }
+            self.name_cut(held.frame, || held.message, diag);
+        }
+        // The cuts past those kept are named and counted, and none is
+        // listed: the first kept are as many as a rule lists. They are
+        // placed at the last, where the rule last fired.
+        if let Some(last) = last {
+            for _ in named..count {
+                #[cfg(test)]
+                {
+                    self.walked += 1;
+                }
+                self.name_cut(
+                    last,
+                    || "a container cut in its protection, one of those not kept".to_string(),
+                    diag,
+                );
+            }
+        }
+    }
+
+    /// Holds a container cut in its protection at `frame` until the stream
+    /// shows whether it carries EMDF, keeping the first `bound` in full.
+    fn hold_cut(&mut self, frame: u64, message: impl FnOnce() -> String, bound: usize) {
+        self.held_count += 1;
+        if self.held_cuts.len() < bound {
+            self.held_cuts.push(HeldCut {
+                frame,
+                message: message(),
+            });
+        }
+        self.held_last = Some(frame);
     }
 
     /// Records where a rare syntax branch occurred, up to a cap: the counts
@@ -819,6 +940,24 @@ impl EmdfStats {
         }
     }
 
+    /// The pass over the skip fields of frame `frame_index`, whose
+    /// substream declares the JOC extension or not (`declares_joc`): a
+    /// stream that declared it in a frame carries EMDF from that frame on,
+    /// whatever the frames after it declare. What `verify` asks of every
+    /// frame, and the fuzz target of the pass with it
+    /// ([`emdf_scan_frames`]).
+    fn scan_frame(
+        &mut self,
+        frame_index: u64,
+        skip_fields: &[Vec<u8>],
+        declares_joc: bool,
+        diag: &mut Diag,
+    ) {
+        let carries_emdf = declares_joc || self.declares_joc;
+        self.scan(frame_index, skip_fields, carries_emdf, diag);
+        self.declares_joc |= declares_joc;
+    }
+
     fn scan(
         &mut self,
         frame_index: u64,
@@ -827,6 +966,7 @@ impl EmdfStats {
         diag: &mut Diag,
     ) {
         let at = frame_at(frame_index);
+        let bound = Self::kept_bound(diag.max_per_rule()).unwrap_or(usize::MAX);
         self.last_clipgain = None;
         if declares_emdf {
             self.name_held_cuts(diag);
@@ -839,7 +979,7 @@ impl EmdfStats {
             // stream that carries no EMDF has lost nothing.
             if declares_emdf {
                 self.container_errors += 1;
-                self.missing_frames.push(frame_index);
+                self.missing_frames.push(frame_index, bound);
                 self.first_missing.get_or_insert(frame_index);
             }
             return;
@@ -852,6 +992,9 @@ impl EmdfStats {
         // not parse is such a false sync, not a broken container; only a frame
         // that yields no container at all is a failure.
         let mut found = false;
+        // a cut held in this frame: the frame held nothing else if no
+        // container opens in it either
+        let mut held_here = false;
         for (_, candidate) in container::candidates(&data) {
             match candidate {
                 Ok((c, _)) => {
@@ -1174,13 +1317,10 @@ impl EmdfStats {
                 Err(cut @ ContainerError::ProtectionTruncated(_)) => {
                     if self.containers > 0 || declares_emdf {
                         found = true;
-                        self.name_cut(frame_index, cut.to_string(), diag);
+                        self.name_cut(frame_index, || cut.to_string(), diag);
                     } else {
-                        self.held_cuts.push(HeldCut {
-                            frame: frame_index,
-                            message: cut.to_string(),
-                            alone: false,
-                        });
+                        self.hold_cut(frame_index, || cut.to_string(), bound);
+                        held_here = true;
                     }
                 }
                 Err(_) => {
@@ -1190,13 +1330,22 @@ impl EmdfStats {
         }
         if !found {
             self.container_errors += 1;
-            self.missing_frames.push(frame_index);
             // a fault only if the stream turns out to carry EMDF, which is known
-            // at the end of the pass (`missing_containers`)
-            self.first_missing.get_or_insert(frame_index);
-            for held in self.held_cuts.iter_mut().filter(|h| h.frame == frame_index) {
-                held.alone = true;
+            // at the end of the pass (`missing_containers`); a frame whose cut
+            // is held has its container after all if it does (round 8, P1:
+            // the frame is marked at once, where every cut held was walked)
+            #[cfg(test)]
+            {
+                self.walked += 1;
             }
+            if held_here {
+                // counted, not kept: a frame of this kind is never listed
+                // (`held_frames`)
+                self.held_frames.push(frame_index, 0);
+            } else {
+                self.missing_frames.push(frame_index, bound);
+            }
+            self.first_missing.get_or_insert(frame_index);
         }
     }
 }
@@ -1273,6 +1422,72 @@ struct SubStats {
     /// Every distinct `chanmap` seen, so a mid-stream change is visible.
     chanmaps: BTreeMap<u16, u64>,
     lfe_implied: u64,
+}
+
+/// What a pass over the skip fields of a run of frames came to
+/// ([`emdf_scan_frames`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmdfScanSummary {
+    /// Containers that opened.
+    pub containers: u64,
+    /// Containers cut in their protection, named.
+    pub protection_truncated: u64,
+    /// Candidates that turned out not to be containers.
+    pub false_syncs: u64,
+    /// Frames whose skip fields held no container that opens.
+    pub container_errors: u64,
+    /// Of those, the ones that are a fault: the stream carries EMDF.
+    pub missing_containers: u64,
+    /// The most cuts held, and the most frames that lost their container
+    /// kept, at the end of any frame.
+    pub most_kept: (usize, usize),
+    /// What the pass keeps of a kind at most, for its limit (`None`: every
+    /// record).
+    pub bound: Option<usize>,
+    /// The findings filed and the counters agree.
+    pub agree: bool,
+}
+
+/// A pass over the skip fields of `frames`, a frame each from frame 0 (its
+/// skip fields, and whether it declares the JOC extension), listing
+/// `max_per_rule` findings a rule and filed to the end, as `verify` makes
+/// it of an E-AC-3 substream: the entry point of the fuzz target
+/// `emdf_scan_frames` (round 8, P1). Not an interface.
+#[doc(hidden)]
+#[must_use]
+pub fn emdf_scan_frames(frames: &[(Vec<Vec<u8>>, bool)], max_per_rule: usize) -> EmdfScanSummary {
+    let mut stats = EmdfStats::default();
+    let mut diag = Diag::new(max_per_rule);
+    let mut most_kept = (0, 0);
+    for (frame, (skip, declares)) in frames.iter().enumerate() {
+        stats.scan_frame(frame as u64, skip, *declares, &mut diag);
+        let (held, missing) = stats.kept();
+        most_kept = (most_kept.0.max(held), most_kept.1.max(missing));
+    }
+    stats.file_missing(&mut diag);
+    let summary = (
+        stats.containers,
+        stats.protection_truncated,
+        stats.false_syncs,
+        stats.container_errors,
+        stats.missing_containers(),
+    );
+    let pass = Pass {
+        emdf: stats,
+        diag,
+        ..Pass::default()
+    };
+    EmdfScanSummary {
+        containers: summary.0,
+        protection_truncated: summary.1,
+        false_syncs: summary.2,
+        container_errors: summary.3,
+        missing_containers: summary.4,
+        most_kept,
+        bound: EmdfStats::kept_bound(max_per_rule),
+        agree: disagreement(&pass, 0, 0).is_none(),
+    }
 }
 
 /// Summary of a full pass over a stream.
@@ -1538,6 +1753,12 @@ pub(crate) struct Walk {
 }
 
 impl Walk {
+    /// The programme its decoder was made with.
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> ProgramConfig {
+        self.dec.config()
+    }
+
     pub(crate) fn new(opts: Options, config: ProgramConfig, listed: usize) -> Self {
         let decorrelating = (config.decorrelation != oadec_eac3::Decorrelation::Off)
             .then(|| config.programme.unwrap_or(0));
@@ -1950,14 +2171,12 @@ fn account(
     // substream declares one.
     let extension = frame.metadata_part().decoded.bsi.joc_extension();
     let declares_joc = matches!(extension, Some((true, _)));
-    let carries_emdf = declares_joc || p.emdf.declares_joc;
-    p.emdf.scan(
+    p.emdf.scan_frame(
         index,
         &frame.metadata_part().decoded.skip_fields,
-        carries_emdf,
+        declares_joc,
         diag,
     );
-    p.emdf.declares_joc |= declares_joc;
     if p.metadata_bsi.is_none() {
         p.metadata_bsi = Some(frame.metadata_part().decoded.bsi.clone());
     }
@@ -3399,6 +3618,9 @@ pub struct DecodeOptions {
     /// The experimental decorrelation of the coupled channels
     /// ([`ProgramConfig::decorrelation`]); off when false.
     pub decorrelate: bool,
+    /// What the coefficients without bits of a hybrid-transform coupling
+    /// channel give ([`ProgramConfig::aht_coupling_fill`]).
+    pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
 }
 
 /// `oadec decode` for AC-3 family streams: 32-bit float samples, as raw
@@ -3429,6 +3651,17 @@ pub fn decode(
     Ok(report.findings().report_clean(err)?)
 }
 
+/// The programme [`decode_into`] decodes: the one `opts` names, with the
+/// decorrelation and the fill of a hybrid-transform coupling channel it asks
+/// for.
+fn program_config(opts: &DecodeOptions) -> ProgramConfig {
+    ProgramConfig {
+        decorrelation: decorrelation(opts.decorrelate),
+        aht_coupling_fill: opts.aht_coupling_fill,
+        ..programme(opts.programme)
+    }
+}
+
 /// Decodes the programme of an AC-3 or E-AC-3 stream into `sink`, as 32-bit
 /// float samples, and prints nothing. What the decode has to say while it
 /// runs goes to `remarks`, a line at a time.
@@ -3456,10 +3689,7 @@ pub fn decode_into(
             block_info: false,
             samples: true,
         },
-        ProgramConfig {
-            decorrelation: decorrelation(opts.decorrelate),
-            ..programme(opts.programme)
-        },
+        program_config(opts),
         |frame| {
             let (chans, pcm) = output_channels(frame, opts.core_only);
             if !header_written {
@@ -4920,7 +5150,7 @@ mod tests {
         let mut stats = EmdfStats::default();
         stats.scan(3, &[vec![0u8; 16]], false, &mut Diag::default());
         stats.scan(9, &[vec![0u8; 16]], false, &mut Diag::default());
-        assert_eq!(stats.missing_frames, [3, 9]);
+        assert_eq!(stats.missing_frames(), [3, 9]);
         assert_eq!((stats.container_errors, stats.missing_containers()), (2, 0));
         let mut diag = Diag::default();
         stats.file_missing(&mut diag);
@@ -5883,13 +6113,13 @@ mod r7_emdf {
     }
 
     /// A container that opens: no payload and an 8-bit primary word.
-    fn opens() -> Vec<u8> {
+    pub(super) fn opens() -> Vec<u8> {
         skip_field(&bits("00 000 00000 01 00 01011010 00"))
     }
 
     /// The six bytes cut in their protection, behind and before bytes that
     /// hold no sync word.
-    fn cut_field() -> Vec<u8> {
+    pub(super) fn cut_field() -> Vec<u8> {
         let mut field = vec![0x11; 5];
         field.extend(CUT_BY_CHANCE);
         field.extend([0x22; 3]);
@@ -5941,7 +6171,10 @@ mod r7_emdf {
             (0, 0, 3)
         );
         assert_eq!((e.container_errors, e.missing_containers()), (3, 0));
-        assert_eq!(e.missing_frames, [0, 1, 2]);
+        // three frames without a container, each of which held a cut alone:
+        // counted, and kept as no more than that (round 8, P1)
+        assert_eq!(e.held_frames.count, 3);
+        assert!(e.missing_frames().is_empty());
         assert_eq!(e.first_error, None);
         assert!(pass.diag.is_empty(), "{:?}", fired(&pass.diag));
         assert!(is_clean(&pass, 0, 0), "verify called it non-conformant");
@@ -5964,7 +6197,7 @@ mod r7_emdf {
             (1, 2, 0)
         );
         assert_eq!((e.container_errors, e.missing_containers()), (0, 0));
-        assert!(e.missing_frames.is_empty() && e.first_missing.is_none());
+        assert!(e.missing_frames().is_empty() && e.first_missing.is_none());
         assert_eq!(fired(&pass.diag), [(RuleId::EmdfProtectionTruncated, 2)]);
         let cut = pass.diag.get(RuleId::EmdfProtectionTruncated).unwrap();
         assert_eq!((cut.first.at, cut.last), (frame_at(0), frame_at(2)));
@@ -5988,7 +6221,7 @@ mod r7_emdf {
             (0, 1, 0)
         );
         // frame 2 lost its container; frame 1 declared nothing and lost none
-        assert_eq!(e.missing_frames, [2]);
+        assert_eq!(e.missing_frames(), [2]);
         assert_eq!(e.missing_containers(), 1);
         assert_eq!(
             fired(&pass.diag),
@@ -6023,6 +6256,339 @@ mod r7_emdf {
                 .at,
             frame_at(1)
         );
+    }
+}
+
+/// Round 8, P1: what a pass over the skip fields keeps of the cuts it holds
+/// and of the frames that lost their container, and what that costs.
+///
+/// A stream whose skip fields carry six bytes that read as a cut container
+/// in every frame, and never show that it carries EMDF, used to keep a
+/// record of every one of them and of every frame, and to walk the records
+/// it held at every frame: memory and time grew with the stream, and time
+/// with its square. The counts are what `verify` reports, and they stay
+/// exact whatever is kept; what is kept in full is bounded by
+/// [`EmdfStats::kept_bound`]. Every frame count below is a multiple of that
+/// bound, so that a pass that keeps a record a frame is told from one that
+/// keeps the bound; a pass that lists every finding has none, and is run
+/// over a multiple of [`EVERY`] frames.
+#[cfg(test)]
+mod r8_bounds {
+    use super::r7_emdf::{cut_field, opens};
+    use super::*;
+
+    /// Frames that keep the bound of a pass listing `limit` findings a
+    /// rule this many times over.
+    const OVER: usize = 16;
+
+    /// The limits a pass is run with: the default listing, and every
+    /// finding listed (`--max-per-rule 0`).
+    const LIMITS: [usize; 2] = [Diag::DEFAULT_MAX_PER_RULE, 0];
+
+    /// The limits that bound what a pass keeps: the default listing, and
+    /// one finding a rule.
+    const BOUNDED: [usize; 2] = [Diag::DEFAULT_MAX_PER_RULE, 1];
+
+    /// What a frame count is a multiple of where a pass lists every finding
+    /// and keeps every record.
+    const EVERY: usize = 64;
+
+    /// The frames a test runs a pass listing `limit` findings a rule over:
+    /// [`OVER`] times its bound.
+    fn frames(limit: usize) -> usize {
+        OVER * EmdfStats::kept_bound(limit).unwrap_or(EVERY)
+    }
+
+    /// Bytes of a skip field that hold no sync word: other data, as two AC-3
+    /// clips of the corpus carry it.
+    fn other_data() -> Vec<u8> {
+        vec![0x11; 8]
+    }
+
+    /// A pass over `fields`, a frame each from frame 0, of a substream that
+    /// never declares the JOC extension, listing `limit` findings a rule and
+    /// filed to the end; with the most records of each kind it kept at the
+    /// end of any frame.
+    fn run(fields: &[Vec<u8>], limit: usize) -> (Pass, (usize, usize)) {
+        let mut stats = EmdfStats::default();
+        let mut diag = Diag::new(limit);
+        let mut peak = (0, 0);
+        for (frame, field) in fields.iter().enumerate() {
+            let skip: Vec<Vec<u8>> = if field.is_empty() {
+                Vec::new()
+            } else {
+                vec![field.clone()]
+            };
+            stats.scan(frame as u64, &skip, false, &mut diag);
+            let (held, missing) = stats.kept();
+            peak = (peak.0.max(held), peak.1.max(missing));
+        }
+        stats.file_missing(&mut diag);
+        let pass = Pass {
+            emdf: stats,
+            diag,
+            ..Pass::default()
+        };
+        (pass, peak)
+    }
+
+    /// The frames of the findings of `rule` listed in full.
+    fn listed(diag: &Diag, rule: RuleId) -> Vec<u64> {
+        diag.get(rule).map_or_else(Vec::new, |t| {
+            t.listed.iter().filter_map(|f| f.at.unit).collect()
+        })
+    }
+
+    /// What the findings of `rule` should list of the frames `frames`.
+    fn first_of(frames: &[u64], limit: usize) -> Vec<u64> {
+        let listed = if limit == 0 { frames.len() } else { limit };
+        frames.iter().copied().take(listed).collect()
+    }
+
+    /// Cuts held past the bound and named when the stream shows it carries
+    /// EMDF, among frames that lost their container and frames that hold
+    /// nothing: every count is the one the frames make, the frames that held
+    /// a cut alone have their container after all, and the findings list
+    /// the frames they listed before round 8, at their first and last place.
+    ///
+    /// Frame `f` below `n` holds a cut alone when `f % 4 == 0`, nothing when
+    /// it is 1 or 2, and other data when it is 3. Frame `n` holds a cut and a
+    /// container that opens, which names every cut held; frame `n + 1` a
+    /// cut, named at once; frame `n + 2` other data again.
+    #[test]
+    fn naming_held_cuts_keeps_every_count() {
+        for limit in LIMITS {
+            let n = 4 * frames(limit);
+            let mut fields: Vec<Vec<u8>> = (0..n)
+                .map(|f| match f % 4 {
+                    0 => cut_field(),
+                    3 => other_data(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            let mut shows = cut_field();
+            shows.extend(opens());
+            fields.extend([shows, cut_field(), other_data()]);
+            let (pass, (held, missing)) = run(&fields, limit);
+            let e = &pass.emdf;
+            // the frames that held a cut alone and those that held other
+            // data are kept together within the bound, not each within it
+            if let Some(bound) = EmdfStats::kept_bound(limit) {
+                assert!(
+                    held <= bound && missing <= bound,
+                    "limit {limit}: kept {held} cuts and {missing} frames that lost their \
+                     container; the bound is {bound}"
+                );
+            }
+
+            let cut: Vec<u64> = (0..n as u64)
+                .filter(|f| f % 4 == 0)
+                .chain([n as u64, n as u64 + 1])
+                .collect();
+            let lost: Vec<u64> = (0..n as u64)
+                .filter(|f| f % 4 == 3)
+                .chain([n as u64 + 2])
+                .collect();
+            assert_eq!(e.containers, 1, "limit {limit}");
+            assert_eq!(e.protection_truncated, cut.len() as u64, "limit {limit}");
+            assert_eq!(e.false_syncs, 0, "limit {limit}");
+            assert_eq!(e.container_errors, lost.len() as u64, "limit {limit}");
+            assert_eq!(e.missing_containers(), lost.len() as u64, "limit {limit}");
+            assert_eq!(e.first_missing, Some(lost[0]), "limit {limit}");
+            assert!(
+                e.first_error
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("frame 0: ")),
+                "limit {limit}: {:?}",
+                e.first_error
+            );
+            for (rule, frames) in [
+                (RuleId::EmdfProtectionTruncated, &cut),
+                (RuleId::EmdfMissingContainer, &lost),
+            ] {
+                let t = pass.diag.get(rule).expect("filed");
+                assert_eq!(t.count, frames.len() as u64, "{rule:?}, limit {limit}");
+                assert_eq!(t.first.at, frame_at(frames[0]), "{rule:?}, limit {limit}");
+                assert_eq!(
+                    t.last,
+                    frame_at(*frames.last().expect("frames")),
+                    "{rule:?}, limit {limit}"
+                );
+                assert_eq!(
+                    listed(&pass.diag, rule),
+                    first_of(frames, limit),
+                    "{rule:?}, limit {limit}"
+                );
+            }
+            assert_eq!(disagreement(&pass, 0, 0), None, "limit {limit}");
+            assert!(!is_clean(&pass, 0, 0), "limit {limit}");
+        }
+    }
+
+    /// A rule and its counter are one fact told twice (`disagreement`, which
+    /// a debug build asserts at the end of every pass): past the bound too,
+    /// in a stream that never shows it carries EMDF and in one that shows it
+    /// in its last frame.
+    #[test]
+    fn findings_and_counters_agree_past_the_bound() {
+        for limit in LIMITS {
+            let n = frames(limit);
+            let never = vec![cut_field(); n];
+            let (pass, _) = run(&never, limit);
+            assert_eq!(
+                (pass.emdf.false_syncs, pass.emdf.container_errors),
+                (n as u64, n as u64),
+                "limit {limit}"
+            );
+            assert_eq!(pass.emdf.missing_containers(), 0, "limit {limit}");
+            assert!(pass.diag.is_empty(), "limit {limit}");
+            assert_eq!(disagreement(&pass, 0, 0), None, "limit {limit}");
+            assert!(is_clean(&pass, 0, 0), "limit {limit}");
+
+            let mut last = never;
+            last.push(opens());
+            let (pass, _) = run(&last, limit);
+            let e = &pass.emdf;
+            assert_eq!(
+                (e.protection_truncated, e.false_syncs, e.container_errors),
+                (n as u64, 0, 0),
+                "limit {limit}"
+            );
+            let t = pass
+                .diag
+                .get(RuleId::EmdfProtectionTruncated)
+                .expect("filed");
+            assert_eq!(t.magnitude, n as u64, "limit {limit}");
+            assert_eq!(t.last, frame_at(n as u64 - 1), "limit {limit}");
+            assert_eq!(disagreement(&pass, 0, 0), None, "limit {limit}");
+        }
+    }
+
+    /// Six bytes that read as a cut container in every frame of a stream
+    /// that never shows it carries EMDF are counted, as the false syncs they
+    /// turn out to be, and not kept: at no frame does the pass hold more
+    /// cuts, or more frames that lost their container, than the bound. When
+    /// the stream shows it carries EMDF in its last frame, every cut is named
+    /// and the walk that names them goes over each once.
+    #[test]
+    fn held_cuts_are_counted_not_kept() {
+        for limit in BOUNDED {
+            let bound = EmdfStats::kept_bound(limit).expect("a bound");
+            let n = frames(limit);
+            let never = vec![cut_field(); n];
+            let (pass, (held, missing)) = run(&never, limit);
+            let e = &pass.emdf;
+            assert_eq!(
+                (e.false_syncs, e.container_errors, e.protection_truncated),
+                (n as u64, n as u64, 0),
+                "limit {limit}"
+            );
+            assert_eq!(e.first_missing, Some(0), "limit {limit}");
+            assert!(
+                held <= bound && missing <= bound,
+                "limit {limit}: {n} frames kept {held} cuts and {missing} frames that lost \
+                 their container; the bound is {bound}"
+            );
+
+            let mut last = never;
+            last.push(opens());
+            let (pass, (held, missing)) = run(&last, limit);
+            assert_eq!(pass.emdf.protection_truncated, n as u64, "limit {limit}");
+            assert!(
+                held <= bound && missing <= bound,
+                "limit {limit}: {n} frames kept {held} cuts and {missing} frames that lost \
+                 their container before they were named; the bound is {bound}"
+            );
+            // marking the cut of each frame and naming it, once each
+            assert!(
+                pass.emdf.walked <= 2 * n as u64,
+                "limit {limit}: {} records walked for {n} cuts",
+                pass.emdf.walked
+            );
+        }
+    }
+
+    /// The entry point of the fuzz target carries what a frame declares on,
+    /// as `verify` does: a stream whose frame declared the JOC extension
+    /// carries EMDF from that frame on, whatever the frames after it
+    /// declare, so a frame without a skip field there lost its container,
+    /// and a cut read after it is named at once.
+    #[test]
+    fn the_fuzz_entry_point_carries_what_a_frame_declares() {
+        let limit = Diag::DEFAULT_MAX_PER_RULE;
+        let s = emdf_scan_frames(&[(Vec::new(), true)], limit);
+        assert_eq!((s.container_errors, s.missing_containers), (1, 1), "{s:?}");
+        assert!(s.agree, "{s:?}");
+
+        let s = emdf_scan_frames(
+            &[(vec![cut_field()], true), (vec![cut_field()], false)],
+            limit,
+        );
+        assert_eq!((s.protection_truncated, s.false_syncs), (2, 0), "{s:?}");
+        assert!(s.agree, "{s:?}");
+    }
+
+    /// The entry point of the fuzz target `emdf_scan_frames` is the pass:
+    /// what it gives of a stream whose cuts are named in its last frame is
+    /// what the pass counts, within the bound, findings and counters agreeing.
+    #[test]
+    fn the_fuzz_entry_point_is_the_pass() {
+        let limit = Diag::DEFAULT_MAX_PER_RULE;
+        let n = frames(limit);
+        let mut fields: Vec<(Vec<Vec<u8>>, bool)> = vec![(vec![cut_field()], false); n];
+        fields.push((vec![opens()], false));
+        let s = emdf_scan_frames(&fields, limit);
+        assert_eq!(
+            (
+                s.containers,
+                s.protection_truncated,
+                s.false_syncs,
+                s.container_errors
+            ),
+            (1, n as u64, 0, 0)
+        );
+        assert!(s.agree);
+        let bound = s.bound.expect("a bound");
+        assert!(s.most_kept.0 <= bound && s.most_kept.1 <= bound, "{s:?}");
+    }
+
+    /// A pass that lists every finding of a rule (`--max-per-rule 0`) keeps
+    /// every record, as it did before round 8: a cut it named past a bound
+    /// could not be counted without being listed, and the counts stay exact.
+    /// Round 8 left the bound of such a pass open (K16); this is what it
+    /// does until it is settled. A frame that held a cut alone is counted
+    /// and not kept whatever the limit: no finding ever lists it.
+    #[test]
+    fn a_pass_that_lists_every_finding_keeps_every_record() {
+        let n = frames(0);
+        let mut fields = vec![cut_field(); n];
+        fields.extend(vec![other_data(); n]);
+        let (pass, (held, missing)) = run(&fields, 0);
+        assert_eq!((held, missing), (n, n));
+        assert_eq!(pass.emdf.held_frames.count, n as u64);
+        // counted, never listed, so none is kept, bound or not
+        assert!(pass.emdf.held_frames.first.is_empty());
+        assert_eq!(pass.emdf.false_syncs, n as u64);
+    }
+
+    /// A pass over a stream that never shows it carries EMDF costs time in
+    /// proportion to its frames. Every frame whose skip fields held a cut and
+    /// nothing else marks its own cut; it walked every cut held so far, the
+    /// whole stream before it, which made the pass quadratic in the frames
+    /// of the stream whether or not it ever carried EMDF (X-C, `eac3.rs`
+    /// line 1197 at round 7).
+    #[test]
+    fn emdf_absent_scan_is_linear() {
+        for limit in LIMITS {
+            let n = frames(limit);
+            let (pass, _) = run(&vec![cut_field(); n], limit);
+            assert_eq!(pass.emdf.false_syncs, n as u64, "limit {limit}");
+            assert!(
+                pass.emdf.walked <= n as u64,
+                "limit {limit}: {} records walked to mark {n} cuts, one a frame",
+                pass.emdf.walked
+            );
+        }
     }
 }
 
@@ -6383,6 +6949,7 @@ mod r7_core_only {
             ecpl_full: false,
             programme: None,
             decorrelate: false,
+            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
         }
     }
 
@@ -6483,5 +7050,49 @@ mod r7_core_only {
             assert!(out.contains("MATCH (within 1e-4)"), "{name}: {out}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Round 8: the fill of a hybrid-transform coupling channel, from the
+/// options of `oadec decode` to the programme decoder.
+#[cfg(test)]
+mod r8_aht_coupling_fill {
+    use super::*;
+
+    fn options(fill: oadec_eac3::frame::AhtCouplingFill) -> DecodeOptions {
+        DecodeOptions {
+            format: Format::Pcm,
+            order: Order::Interchange,
+            core_only: false,
+            dither: true,
+            tpnp: true,
+            ecpl_full: false,
+            programme: None,
+            decorrelate: false,
+            aht_coupling_fill: fill,
+        }
+    }
+
+    /// The programme decoder a decode walks with is made with the fill
+    /// asked for, and with nothing else changed: without it, it is the
+    /// programme it always was.
+    #[test]
+    fn the_fill_asked_for_reaches_the_programme_decoder() {
+        for fill in [
+            oadec_eac3::frame::AhtCouplingFill::None,
+            oadec_eac3::frame::AhtCouplingFill::Dolby,
+        ] {
+            let config = program_config(&options(fill));
+            assert_eq!(config.aht_coupling_fill, fill);
+            let walk = Walk::new(Options::default(), config, 0);
+            assert_eq!(walk.config().aht_coupling_fill, fill, "{fill:?}");
+        }
+        assert_eq!(
+            program_config(&options(oadec_eac3::frame::AhtCouplingFill::None)),
+            ProgramConfig {
+                decorrelation: decorrelation(false),
+                ..programme(None)
+            }
+        );
     }
 }

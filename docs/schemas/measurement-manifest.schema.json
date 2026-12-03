@@ -9,7 +9,7 @@
     "schema": {"const": "oadec-measurement-manifest"},
     "schema_version": {"const": 1},
     "round": {"type": "string", "minLength": 1},
-    "scenario": {"enum": ["M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"], "description": "Round 6: M0 tool identity, M1 JOC, M2 ECPL, M3 TrueHD Atmos, M4 metadata. Round 7: M5 tool identity and signatures, M6 Evolution/EMDF protection and ECPL, M7 JOC, M8 TrueHD and metadata."},
+    "scenario": {"enum": ["M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"], "description": "Round 6: M0 tool identity, M1 JOC, M2 ECPL, M3 TrueHD Atmos, M4 metadata. Round 7: M5 tool identity and signatures, M6 Evolution/EMDF protection and ECPL, M7 JOC, M8 TrueHD and metadata. Round 8: M9, under the rules of round 7 (a manifest of M9 is round 8)."},
     "title": {"type": "string", "minLength": 1},
     "created_utc": {"$ref": "#/$defs/utc"},
     "lock": {
@@ -99,6 +99,17 @@
         "rationale": {"type": "string", "minLength": 1},
         "conditions": {"type": "object", "description": "Further conditions of the same threshold, written with it (all must hold): a candidate's acceptance limits, a hypothesis rule, the limits that apply only if material is found."},
         "kind": {"enum": ["numeric", "categorical"], "description": "Absent: numeric. categorical: comparison 'in' and a value that lists the classes counting as the pre-written outcome, from one class set."},
+        "predicted_direction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["of", "sign"],
+          "description": "Round 8: the sign a difference is predicted to take, written with the threshold. A lower bound on the size of a difference takes an effect in either direction; with this field an effect in the other direction is rejected, not supported. Without it, validate warns on such a round 8 threshold (no error).",
+          "properties": {
+            "of": {"type": "string", "minLength": 1, "description": "The signed difference, e.g. 'SNR(a) - SNR(b)'."},
+            "sign": {"enum": ["positive", "negative"]},
+            "rationale": {"type": "string", "minLength": 1}
+          }
+        },
         "cross_version_threshold": {
           "type": "object",
           "additionalProperties": false,
@@ -117,18 +128,21 @@
           "value": {"anyOf": [
             {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["refused", "decoded"]}},
             {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["supported", "rejected", "unresolved"]}},
-            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mute", "reset_without_mute", "no_action"]}}
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mute", "reset_without_mute", "no_action"]}},
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["a", "b", "unresolved"]}},
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["One", "Own", "unresolved"]}},
+            {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["pass", "fail"]}}
           ]}
         }
       }
     },
-    "oracle_family": {"type": "string", "pattern": "^((dee|drp|dme|truehdd|oadec)-\\d+\\.\\d+|none)$", "description": "Product and major.minor of the tool that answered, e.g. drp-4.3, dee-6.5; none when no oracle answered (oadec against itself, an independent reader of a stream), which a Dolby call in the commands refuses. Round 7: a reproduced names both families."},
+    "oracle_family": {"type": "string", "pattern": "^((dee|drp|dme|truehdd|oadec)-\\d+\\.\\d+|truehdd-[0-9a-f]{7}|none)$", "description": "Product and major.minor of the tool that answered, e.g. drp-4.3, dee-6.5, or a truehdd build by its 7-hex commit, e.g. truehdd-5923aaf (round 8: two builds of one version are two families); none when no oracle answered (oadec against itself, an independent reader of a stream), which a Dolby call in the commands refuses. Round 7: a reproduced names both families."},
     "measurement": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "question", "evidence_class", "verdict", "verdict_reason", "comparable_to_legacy", "commands"],
       "properties": {
-        "id": {"type": "string", "pattern": "^M[0-8]\\.[A-Za-z0-9_.-]+$"},
+        "id": {"type": "string", "pattern": "^M[0-9]\\.[A-Za-z0-9_.-]+$"},
         "question": {"type": "string", "minLength": 1},
         "answer": {"type": "string"},
         "evidence_class": {"enum": ["S", "K", "B", "V"], "description": "S standard text, K measured or read from code, B the tool's own documentation or help text, V assumption."},

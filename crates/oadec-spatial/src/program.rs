@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oadec_emdf::oamd::{
     BedChannel, Distance, ELEMENT_EXTENDED_OBJECT, Element, Gain, Oamd, ObjectElement,
-    ObjectInfoBlock, ScreenRef, TrimConfig,
+    ObjectInfoBlock, ScreenRef, TRIM_CONFIGS, TrimConfig, TrimElement,
 };
 use thiserror::Error;
 
@@ -137,6 +137,33 @@ pub const STANDARD_BED: [BedChannel; 10] = [
     BedChannel::Rb,
     BedChannel::Tsl,
     BedChannel::Tsr,
+];
+
+/// The order of the channels of a DAMF bed: the one Dolby's encoder takes
+/// them in ("SMPTE/ITU order" in its message; round 8, M9.23: a 16-channel
+/// set with Lts and Rts before Lfh and Rfh was refused, the same bed in this
+/// order taken), by DAMF's names L R C LFE Lss Rss Lrs Rrs Lfh Rfh Lts Rts
+/// Lrh Rrh Lw Rw. It is also the order of TS 103 420 tables 12 and 13, in
+/// which the parser lists a bed; LFE2, last there, is last here (no
+/// measurement has had one).
+pub const DAMF_BED_ORDER: [BedChannel; 17] = [
+    BedChannel::L,
+    BedChannel::R,
+    BedChannel::C,
+    BedChannel::LFE,
+    BedChannel::Ls,
+    BedChannel::Rs,
+    BedChannel::Lb,
+    BedChannel::Rb,
+    BedChannel::Tfl,
+    BedChannel::Tfr,
+    BedChannel::Tsl,
+    BedChannel::Tsr,
+    BedChannel::Tbl,
+    BedChannel::Tbr,
+    BedChannel::Lw,
+    BedChannel::Rw,
+    BedChannel::LFE2,
 ];
 
 /// First DAMF id of the dynamic objects.
@@ -430,6 +457,17 @@ pub struct Timeline {
     /// The warp mode the output signals. `None` is an output that says nothing,
     /// which Dolby's encoders read as [`WarpMode::Warping`].
     pub signalled_warp: Option<WarpMode>,
+    /// The trim configurations the output was given to write
+    /// (`DamfOptions::trim`, opt-in). `None`, the default, is an output that
+    /// writes none, and every configuration set of `global_trim_mode` 2 is
+    /// counted as dropped, once per change. With a set given, the output
+    /// carries [`written_trim`] of it, and what a payload's trim element
+    /// declares ([`declared_trim`]: a set of mode 2, the nine disabled of
+    /// mode 1, or the default trims of mode 0 and of the reserved mode 3)
+    /// is counted, once per change of it, only when it is not that: another
+    /// set, one with a field the output does not write, or the default trims
+    /// under a header that writes a set.
+    pub signalled_trim: Option<Vec<TrimConfig>>,
     /// What each dynamic object's last update said that the outputs do not
     /// write (see [`Extras`]), by element id. Not part of the reduced state:
     /// an update that changes only these is no event, and this map is how
@@ -446,6 +484,9 @@ pub struct Timeline {
     last_pos: BTreeMap<u32, u64>,
     last_warp: Option<u8>,
     last_trim: Option<Vec<TrimConfig>>,
+    /// What the last trim element declared ([`declared_trim`]), for an
+    /// output given a set to write; `None` before the first.
+    last_declared: Option<Option<Vec<TrimConfig>>>,
     /// The elements of the last payload the timeline did not read
     /// (`oa_element_id_idx`, `alternate_object_data_id_idx`), the ids of its
     /// elements without a syntax, and its reserved data: each counted once
@@ -536,6 +577,96 @@ pub fn declared_warp(oamd: &Oamd) -> Option<WarpMode> {
         .and_then(|t| WarpMode::from_code(t.warp_mode))
 }
 
+/// The trim configurations a payload declares: those of its trim element
+/// when its `global_trim_mode` is 2 (custom, table 33), in stream order
+/// (index `3 * heights + surrounds`); the nine configurations disabled when
+/// it is 1 (the trims disabled), which is what Dolby's encoders make of
+/// nine configurations each `autoTrim: false` (round 8, M9.21 B); `None`
+/// when it has no trim element or another mode, which declares the default
+/// trims.
+#[must_use]
+pub fn declared_trim(oamd: &Oamd) -> Option<Vec<TrimConfig>> {
+    oamd.trim_element().and_then(declared_set)
+}
+
+/// What a trim element declares: [`declared_trim`] of its payload.
+fn declared_set(t: &TrimElement) -> Option<Vec<TrimConfig>> {
+    match t.global_trim_mode {
+        1 => Some(vec![
+            TrimConfig {
+                disable_trim: true,
+                ..TrimConfig::default()
+            };
+            TRIM_CONFIGS
+        ]),
+        2 => Some(t.configs.clone()),
+        _ => None,
+    }
+}
+
+/// What a DAMF set carries of trim configurations: the set as the output
+/// writes it (`DamfOptions::trim`), to its ninth configuration
+/// (`TRIM_CONFIGS`, all a header names). Of a configuration with its own
+/// trims, every trim and balance it gives a value for: the centre and
+/// surround trims (round 7, M8.3), the height trim and the two balances
+/// (round 8, M9.21 B). A disabled configuration is written as disabled and
+/// nothing else (`autoTrim: false`, M9.21 B). One at its default, and one
+/// with no value to write, are not written, which reads as the default; a
+/// reserved surround or height code gives no value.
+#[must_use]
+pub fn written_trim(configs: &[TrimConfig]) -> Vec<TrimConfig> {
+    configs
+        .iter()
+        .take(TRIM_CONFIGS)
+        .map(written_config)
+        .collect()
+}
+
+fn written_config(c: &TrimConfig) -> TrimConfig {
+    let values = TrimConfig {
+        centre_db: c.centre_db,
+        surround_db: c.surround_db,
+        height_db: c.height_db,
+        balance_top_bottom: c.balance_top_bottom,
+        balance_listener: c.balance_listener,
+        ..TrimConfig::default()
+    };
+    if c.default_trim {
+        TrimConfig {
+            default_trim: true,
+            ..TrimConfig::default()
+        }
+    } else if c.disable_trim {
+        TrimConfig {
+            disable_trim: true,
+            ..TrimConfig::default()
+        }
+    } else if values == TrimConfig::default() {
+        TrimConfig {
+            default_trim: true,
+            ..TrimConfig::default()
+        }
+    } else {
+        values
+    }
+}
+
+/// Whether an output given `signalled` carries `configs`: they are what it
+/// writes of `signalled`.
+fn carries(signalled: &[TrimConfig], configs: &[TrimConfig]) -> bool {
+    written_trim(signalled) == configs
+}
+
+/// Whether an output given `signalled` carries what a trim element declares
+/// (`declared`, [`declared_trim`]): a set it writes, or the default trims
+/// under a header that writes none.
+fn carries_declared(signalled: &[TrimConfig], declared: Option<&[TrimConfig]>) -> bool {
+    match declared {
+        Some(configs) => carries(signalled, configs),
+        None => written_trim(signalled).iter().all(|c| c.default_trim),
+    }
+}
+
 impl Timeline {
     /// Creates an empty timeline.
     #[must_use]
@@ -582,7 +713,18 @@ impl Timeline {
                 self.losses.note(LossKind::WarpModeDropped, 0, at);
             }
             self.last_warp = Some(t.warp_mode);
-            if t.global_trim_mode == 2 {
+            if let Some(signalled) = &self.signalled_trim {
+                // An output that writes a set (opt-in): what the stream
+                // declares, of any mode, is lost where the header does not
+                // say it, once per change.
+                let declared = declared_set(t);
+                if self.last_declared.as_ref() != Some(&declared) {
+                    if !carries_declared(signalled, declared.as_deref()) {
+                        self.losses.note(LossKind::TrimConfigDropped, 0, at);
+                    }
+                    self.last_declared = Some(declared);
+                }
+            } else if t.global_trim_mode == 2 {
                 if self.last_trim.as_deref() != Some(&t.configs[..]) {
                     self.losses.note(LossKind::TrimConfigDropped, 0, at);
                 }
@@ -896,6 +1038,13 @@ mod tests {
 
     use super::*;
 
+    /// DAMF's bed order is the order the parser lists a bed in (tables 12
+    /// and 13), so one bed instance written as coded is in that order too.
+    #[test]
+    fn the_damf_bed_order_is_the_order_of_tables_12_and_13() {
+        assert_eq!(DAMF_BED_ORDER, BedChannel::ALL);
+    }
+
     #[test]
     fn bed_ids_follow_the_ten_slot_layout() {
         assert_eq!(bed_channel_id(BedChannel::L), 0);
@@ -1143,6 +1292,176 @@ mod tests {
         assert_eq!(declared_warp(&with_warp(3)), Some(WarpMode::LoRo));
         assert_eq!(declared_warp(&with_warp(0)), Some(WarpMode::Normal));
         assert_eq!(declared_warp(&one_update(0, 0)), None, "no trim element");
+    }
+
+    /// The configurations a stream declares are those of a trim element of
+    /// `global_trim_mode` 2 (custom, table 33); mode 1 (the trims disabled)
+    /// declares the nine disabled, what Dolby's encoders make of nine
+    /// configurations each `autoTrim: false` (round 8, M9.21 B); mode 0
+    /// declares none, and neither does a payload without a trim element.
+    #[test]
+    fn the_declared_trim_configurations_are_those_of_a_custom_trim_element() {
+        use oadec_emdf::oamd::TrimElement;
+        let with_mode = |global_trim_mode: u8, configs: Vec<TrimConfig>| {
+            let mut oamd = one_update(0, 0);
+            oamd.elements.push(element_md(
+                2,
+                Element::Trim(TrimElement {
+                    warp_mode: 1,
+                    reserved: 0,
+                    global_trim_mode,
+                    configs,
+                    disable_per_object: None,
+                }),
+            ));
+            oamd
+        };
+        let mut custom = vec![
+            TrimConfig {
+                default_trim: true,
+                ..TrimConfig::default()
+            };
+            oadec_emdf::oamd::TRIM_CONFIGS
+        ];
+        custom[4] = TrimConfig {
+            centre_db: Some(-16.0),
+            ..TrimConfig::default()
+        };
+        assert_eq!(
+            declared_trim(&with_mode(2, custom.clone())),
+            Some(custom.clone())
+        );
+        assert_eq!(declared_trim(&with_mode(0, Vec::new())), None);
+        let disabled = TrimConfig {
+            disable_trim: true,
+            ..TrimConfig::default()
+        };
+        assert_eq!(
+            declared_trim(&with_mode(1, Vec::new())),
+            Some(vec![disabled; oadec_emdf::oamd::TRIM_CONFIGS])
+        );
+        assert_eq!(declared_trim(&one_update(0, 0)), None, "no trim element");
+    }
+
+    /// What a DAMF set carries of a configuration (round 8, M9.21 B): every
+    /// trim and balance it has a value for, `b_disable_trim` alone, and
+    /// nothing of one at its default. A reserved surround or height code
+    /// gives no value and is not carried, and a configuration with nothing
+    /// present has nothing to write and reads as the default. A
+    /// configuration made by a caller, not by the parser, may be disabled
+    /// and carry a trim; only the disable is written.
+    #[test]
+    fn a_set_carries_every_field_of_a_configuration_with_a_value() {
+        use oadec_emdf::oamd::Balance;
+        let default = TrimConfig {
+            default_trim: true,
+            ..TrimConfig::default()
+        };
+        let centre_surround = TrimConfig {
+            centre_db: Some(-3.0),
+            surround_db: Some(-6.0),
+            ..TrimConfig::default()
+        };
+        let every = TrimConfig {
+            height_db: Some(-6.0),
+            balance_top_bottom: Some(Balance {
+                sign: 1,
+                amount: 0.5,
+            }),
+            balance_listener: Some(Balance {
+                sign: -1,
+                amount: 0.25,
+            }),
+            ..centre_surround
+        };
+        let with_reserved = TrimConfig {
+            surround_db: None,
+            surround_reserved: Some(2),
+            ..every
+        };
+        let without_reserved = TrimConfig {
+            surround_reserved: None,
+            ..with_reserved
+        };
+        let disabled = TrimConfig {
+            disable_trim: true,
+            ..TrimConfig::default()
+        };
+        let disabled_with_trims = TrimConfig {
+            disable_trim: true,
+            ..centre_surround
+        };
+        let nothing = TrimConfig::default();
+        assert_eq!(
+            written_trim(&[
+                default,
+                centre_surround,
+                every,
+                with_reserved,
+                disabled,
+                disabled_with_trims,
+                nothing
+            ]),
+            vec![
+                default,
+                centre_surround,
+                every,
+                without_reserved,
+                disabled,
+                disabled,
+                default
+            ]
+        );
+        assert!(carries(&[centre_surround], &[centre_surround]));
+        assert!(carries(&[every], &[every]));
+        assert!(carries(&[disabled], &[disabled]));
+        assert!(carries(&[with_reserved], &[without_reserved]));
+        assert!(!carries(&[with_reserved], &[with_reserved]));
+        assert!(!carries(&[disabled_with_trims], &[disabled_with_trims]));
+        assert!(!carries(&[nothing], &[nothing]));
+        assert!(!carries(&[centre_surround], &[default]));
+        assert!(!carries(&[centre_surround], &[centre_surround; 2]));
+        // a reserved height code (table 37, codes 0 to 3) is no more
+        // carried than a reserved surround code (review of stop 2b, F3)
+        let with_height_reserved = TrimConfig {
+            height_db: None,
+            height_reserved: Some(3),
+            ..every
+        };
+        let without_height_reserved = TrimConfig {
+            height_reserved: None,
+            ..with_height_reserved
+        };
+        let height_reserved_alone = TrimConfig {
+            height_reserved: Some(0),
+            ..TrimConfig::default()
+        };
+        assert_eq!(
+            written_trim(&[with_height_reserved, height_reserved_alone]),
+            vec![without_height_reserved, default]
+        );
+        assert!(carries(&[with_height_reserved], &[without_height_reserved]));
+        assert!(!carries(&[with_height_reserved], &[with_height_reserved]));
+        assert!(!carries(&[height_reserved_alone], &[height_reserved_alone]));
+    }
+
+    /// A trim element has nine configurations (`TRIM_CONFIGS`) and the
+    /// writer names nine (review of stop 2, B5): of a longer set given by a
+    /// caller, what is written and what is carried stop at the ninth, as the
+    /// header does.
+    #[test]
+    fn a_set_is_written_and_carried_to_its_ninth_configuration() {
+        use oadec_emdf::oamd::TRIM_CONFIGS;
+        let centre = TrimConfig {
+            centre_db: Some(-3.0),
+            ..TrimConfig::default()
+        };
+        let ten = vec![centre; TRIM_CONFIGS + 1];
+        let nine = vec![centre; TRIM_CONFIGS];
+        assert_eq!(written_trim(&ten), nine);
+        assert!(carries(&ten, &nine));
+        assert!(!carries(&ten, &ten));
+        assert!(carries(&nine, &nine));
     }
 
     /// Distance, divergence and trim configurations reach neither DAMF nor the

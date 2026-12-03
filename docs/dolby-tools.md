@@ -1104,8 +1104,14 @@ It matters unevenly. Rendered by the player's own renderer, on the same objects
   channel of two heads.
 - warping against warping is bit-identical, the control.
 
-A TrueHD stream carries no trim element, so it has no mode to keep. The mode still
-shapes what its encoder derives: `warpMode: normal` changes the 8-, 6- and 2-channel
+No TrueHD stream of the library carries a trim element, so those have no mode to
+keep. Dolby's TrueHD encoder with `legacy_authoring=0` writes the master's mode into
+every payload (round 8, M9.20: each of the four modes, 63 payloads of 63;
+`docs/audit/evidence/round-8-2026-12/m9-metadata.json`), and
+`--warp-mode stream` keeps that of the stream's first whole payload, the first whose
+elements all fit their declared sizes. A TrueHD stream's trim configurations are not
+kept (`docs/oamd.md`, *Trim configurations on request*). The mode shapes what the
+TrueHD encoder derives: `warpMode: normal` changes the 8-, 6- and 2-channel
 presentations and the measured dialogue normalisation. For a title that also has an
 E-AC-3 Atmos track, that track says which mode the mix was delivered with:
 `oadec oamd --json` reports it as `warp_modes`.

@@ -931,8 +931,8 @@ MUTANTS = [
      '        } else if false {'),
     ('the CRC of a restart header written a bit late',
      'crates/oadec-truehd/src/restart.rs',
-     'bit: start + len,',
-     'bit: start + len + 1,'),
+     'bit: crc_bit,',
+     'bit: crc_bit + 1,'),
     ('the CRC of a major sync computed over the CRC as well',
      'crates/oadec-truehd/src/repair.rs',
      'let crc = CRC16_MAJOR_SYNC.update_bytes(0, &unit[4..at]);',
@@ -1046,8 +1046,8 @@ MUTANTS = [
      '                if entry.restart_nonexistent && false {'),
     ('the check word of a section that took silence held against its header',
      'crates/oadec-truehd/src/decoder.rs',
-     'if rt.branch.is_some_and(|b| b.is_valid()) || self.spoiled {',
-     'if rt.branch.is_some_and(|b| b.is_valid()) {'),
+     'if rt.branch.is_some() || self.spoiled {',
+     'if rt.branch.is_some() {'),
     ("a gap's silence written after the unit instead of before it",
      'crates/oadec-engine/src/decode.rs',
      '        buf.resize(frame.lead_silence * frame.order.len() * 3, 0);\n        let clipped = pack_24le(frame.pcm, frame.order, buf);',
@@ -1062,8 +1062,8 @@ MUTANTS = [
      'if fbb.has_group2() && fbb.group2_bits_code != fbb.group1_bits_code {'),
     ('an FBB stream restarting on 0x31EB',
      'crates/oadec-truehd/src/restart.rs',
-     'if state.fbb && sync_word != SYNC_A {',
-     'if state.fbb && sync_word == SYNC_C {'),
+     'if fbb && sync_word != SYNC_A {',
+     'if fbb && sync_word == SYNC_C {'),
     ("an FBB stream decoded at TrueHD's default presentation",
      'crates/oadec-engine/src/decode.rs',
      '.and_then(|ms| ms.presentation_map().max_carried())',
@@ -1312,8 +1312,8 @@ MUTANTS = [
      '                diag.add(*rule, at, 1, || (*says).to_string());\n            }'),
     ('a frame without a container filed in a stream that carries no EMDF',
      'crates/oadec-engine/src/eac3.rs',
-     '        if self.missing_containers() > 0 {\n            for &frame in &self.missing_frames {',
-     '        if !self.missing_frames.is_empty() {\n            for &frame in &self.missing_frames {'),
+     'if self.missing_containers() > 0 {',
+     'if self.missing_frames.count > 0 {'),
     ('a payload configuration outside the table filed with no weight',
      'crates/oadec-engine/src/eac3.rs',
      'diag.add(RuleId::EmdfPayloadConfig, at, 1, || v.clone());',
@@ -2998,7 +2998,7 @@ MUTANTS = [
      'decoded = true;'),
     ('p2-gone-lane-still-needs-substreams',
      'crates/oadec-truehd/src/decoder.rs',
-     '            if !lane.gone {\n                needed |=',
+     '            if lane.live() {\n                needed |=',
      '            if true {\n                needed |='),
     ('p2-waiting-lane-reads-anyway',
      'crates/oadec-truehd/src/decoder.rs',
@@ -3696,8 +3696,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '                        if false {'),
     ('round 7: P2 a cut protection taken for a false sync word',
      'crates/oadec-engine/src/eac3.rs',
-     '                        found = true;\n                        self.name_cut(frame_index, cut.to_string(), diag);',
-     '                        found = false;\n                        self.name_cut(frame_index, cut.to_string(), diag);'),
+     '                        found = true;\n                        self.name_cut(frame_index, || cut.to_string(), diag);',
+     '                        found = false;\n                        self.name_cut(frame_index, || cut.to_string(), diag);'),
     ('round 7: P2 a cut Evolution protection filed as a frame that does not open',
      'crates/oadec-engine/src/scan.rs',
      '                                    RuleId::EvoProtectionTruncated,',
@@ -3881,36 +3881,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/scan.rs',
      'u8::from(e.discard_unknown)',
      '0u8'),
-    # caught by joc_configs::a_splice_forgets_the_matrix_history
-    ('round 7: P4 splice mute at every splice',
-     'crates/oadec-engine/src/eac3_objects.rs',
-     '                    cut = self.splice_mute;\n',
-     '                    cut = true;\n'),
-    # caught by joc_tap::splice_mute_zeroes_one_frame_of_objects_and_ramps_the_next
-    ('round 7: P4 splice mute never applied',
-     'crates/oadec-engine/src/eac3_objects.rs',
-     '                    cut = self.splice_mute;\n',
-     '                    cut = false;\n'),
-    # caught by joc_tap::splice_mute_leaves_a_gap_alone
-    ('round 7: P4 splice mute at a counter gap',
-     'crates/oadec-engine/src/eac3_objects.rs',
-     '                    self.seq_gaps += 1;\n',
-     '                    self.seq_gaps += 1;\n                    cut = self.splice_mute;\n'),
-    # caught by a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero, splice_mute_zeroes_*
-    ('round 7: P4 a cut frame keeps the history',
-     'crates/oadec-joc/src/lib.rs',
-     '        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        self.has_previous = true;\n',
-     '        self.has_previous = true;\n'),
-    # caught by a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero, splice_mute_zeroes_*
-    ('round 7: P4 a cut frame keeps its matrices',
-     'crates/oadec-joc/src/lib.rs',
-     '        for obj in &mut self.interp {\n            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        }\n',
-     ''),
-    # caught by a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero (lag 3)
-    ('round 7: P4 a cut frame keeps the slots the lag carries',
-     'crates/oadec-joc/src/lib.rs',
-     '        }\n        for obj in &mut self.carried {\n            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        }\n        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        self.has_previous = true;\n',
-     '        }\n        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        self.has_previous = true;\n'),
     # caught by own_matrix_holds_for_the_first_frame_of_the_stream_and_not_after_a_splice, the_choice_changes_only_the_first_frame
     ('round 7: P4 the own matrix on every frame',
      'crates/oadec-joc/src/lib.rs',
@@ -3957,11 +3927,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '                    && self.clip_gain_start == ClipGainStart::OwnValue =>',
      '                    && self.clip_gain_start == ClipGainStart::One =>'),
     # caught by joc_tap::a_dump_records_its_switches_and_the_first_frame_analysed
-    ('round 7: P4 the dump records splice mute off',
-     'crates/oadec-engine/src/eac3_objects/tap.rs',
-     '        "splice_mute": measure.splice_mute,',
-     '        "splice_mute": false,'),
-    # caught by joc_tap::a_dump_records_its_switches_and_the_first_frame_analysed
     ('round 7: P4 the first frame analysed from its second slot',
      'crates/oadec-engine/src/eac3_objects/tap.rs',
      'x.get(ts * BANDS + i)',
@@ -3984,8 +3949,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by eac3::r7_emdf::a_cut_candidate_of_a_stream_without_emdf_is_a_false_sync
     ('round 7: fix eac3 held cuts at the end named, not false syncs',
      'crates/oadec-engine/src/eac3.rs',
-     'self.false_syncs += self.held_cuts.len() as u64;',
-     'self.protection_truncated += self.held_cuts.len() as u64;'),
+     'self.false_syncs += self.held_count;',
+     'self.protection_truncated += self.held_count;'),
     # caught by eac3::r7_emdf::a_cut_candidate_of_a_stream_without_emdf_is_a_false_sync
     ('round 7: fix eac3 cut named before the stream shows EMDF',
      'crates/oadec-engine/src/eac3.rs',
@@ -3994,8 +3959,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by eac3::r7_emdf::a_cut_candidate_before_the_stream_shows_emdf_is_named_when_it_does
     ('round 7: fix eac3 frame of a held cut alone stays missing',
      'crates/oadec-engine/src/eac3.rs',
-     'held.alone = true;',
-     'held.alone = false;'),
+     'held_here = true;',
+     'held_here = false;'),
     # caught by the two kept_unread_is_said_only_of_what_is_kept_unread tests
     ('round 7: fix oamd second element not said kept unread',
      'crates/oadec-engine/src/scan.rs',
@@ -4071,6 +4036,733 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-joc/src/lib.rs',
      'let prev = if own { dq[0] } else { self.prev[obj] };',
      'let prev = if own { dq[info.num_dpoints - 1] } else { self.prev[obj] };'),
+    # --- round 8, WP1: --joc-compat, the policy at a JOC counter discontinuity -----
+    # caught by joc_configs::dolby_compat_low_band_carries_across_a_splice
+    ('round 8: WP1 a splice needs no frame before it',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'if j.seq_count == 0 && self.frames > 0 {',
+     'if j.seq_count == 0 {'),
+    # caught by joc_configs::a_splice_forgets_the_matrix_history
+    ('round 8: WP1 a zero of the counter is no splice',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'if j.seq_count == 0 && self.frames > 0 {',
+     'if false && self.frames > 0 {'),
+    # caught by joc_tap::mute_keep_own_zeroes_one_frame_and_the_next_meets_its_matrix
+    ('round 8: WP1 a splice is never muted',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'mute = self.splice == SpliceRule::MuteKeepOwn;',
+     'mute = false;'),
+    # caught by joc_configs::a_splice_forgets_the_matrix_history
+    ("round 8: WP1 every splice is muted, the decode's too",
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'mute = self.splice == SpliceRule::MuteKeepOwn;',
+     'mute = true;'),
+    # caught by joc_tap::dolby_compat_mutes_every_zero_of_a_run
+    ('round 8: WP1c a zero after a zero is not muted',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'mute = self.splice == SpliceRule::MuteKeepOwn;',
+     'mute = self.splice == SpliceRule::MuteKeepOwn && self.last_seq != Some(0);'),
+    # caught by joc_configs::dolby_compat_splice_zero_run_is_exact
+    ('round 8: WP1 a muted splice forgets the history',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                    if !mute {\n                        self.joc.reset();\n                    }\n',
+     '                    self.joc.reset();\n'),
+    # caught by joc_configs::dolby_compat_low_band_carries_across_a_splice
+    ('round 8: WP1 a muted splice resets the banks',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'if self.reset_banks {',
+     'if self.reset_banks || mute {'),
+    # caught by joc_tap::a_gap_ramps_from_zero_under_dolby_compat
+    ('round 8: WP1 a gap is ignored under GapRule::ResetRamp',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'if self.gap == GapRule::ResetRamp {',
+     'if false {'),
+    # caught by joc_tap::a_sequence_gap_is_counted_and_not_acted_on_by_default
+    ("round 8: WP1 every gap ramps from zero, the decode's too",
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'if self.gap == GapRule::ResetRamp {',
+     'if true {'),
+    # caught by joc_tap::a_gap_ramps_from_zero_under_dolby_compat
+    ('round 8: WP1 a gap resets the banks',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'if self.gap == GapRule::ResetRamp {\n                        self.joc.reset();\n',
+     'if self.gap == GapRule::ResetRamp {\n                        self.reset_the_banks();\n                        self.joc.reset();\n'),
+    # caught by lib oadec-joc::mute_keep_own_zeroes_the_frame_and_keeps_its_matrix
+    ('round 8: WP1 a muted frame keeps the history it had',
+     'crates/oadec-joc/src/lib.rs',
+     'self.prev[obj] = data_point(info, info.num_dpoints - 1, nch);',
+     'let _ = info;'),
+    # caught by lib oadec-joc::a_muted_frame_with_two_data_points_hands_on_its_second
+    ('round 8: WP1 a muted frame hands on its first data point',
+     'crates/oadec-joc/src/lib.rs',
+     'data_point(info, info.num_dpoints - 1, nch)',
+     'data_point(info, 0, nch)'),
+    # caught by lib oadec-joc::mute_keep_own_zeroes_the_frame_and_keeps_its_matrix
+    ('round 8: WP1 a muted frame forgets an object it does not carry',
+     'crates/oadec-joc/src/lib.rs',
+     '                self.prev[obj] = data_point(info, info.num_dpoints - 1, nch);\n            }\n',
+     '                self.prev[obj] = data_point(info, info.num_dpoints - 1, nch);\n            } else {\n                self.prev[obj] = [[0.0; BANDS]; MAX_CHANNELS];\n            }\n'),
+    # caught by lib oadec-joc::mute_keep_own_zeroes_the_frame_and_keeps_its_matrix
+    ('round 8: WP1 a muted frame does not carry the tail of the frame before',
+     'crates/oadec-joc/src/lib.rs',
+     '        self.carry();\n        self.frame_of(num_ts);\n        for obj in &mut self.interp {\n',
+     '        self.frame_of(num_ts);\n        for obj in &mut self.interp {\n'),
+    # caught by lib oadec-joc::mute_keep_own_zeroes_the_frame_and_keeps_its_matrix
+    ('round 8: WP1 a muted frame keeps its matrices',
+     'crates/oadec-joc/src/lib.rs',
+     '        for obj in &mut self.interp {\n            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        }\n',
+     ''),
+    # caught by lib oadec-engine::set_compat_gives_the_pipeline_the_three_rules_of_the_mode
+    ('round 8: WP1 --joc-compat leaves the first frame rule out',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        self.joc.set_first_frame(compat.first_frame());\n',
+     ''),
+    # caught by lib oadec-engine::set_compat_gives_the_pipeline_the_three_rules_of_the_mode
+    ('round 8: WP1 --joc-compat leaves the splice rule out',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        self.splice = compat.splice();\n',
+     ''),
+    # caught by lib oadec-engine::set_compat_gives_the_pipeline_the_three_rules_of_the_mode
+    ('round 8: WP1 --joc-compat leaves the gap rule out',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        self.gap = compat.gap();\n',
+     ''),
+    # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
+    ('round 8: WP1 the object decode never told the mode',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            if let Some(pl) = pipeline.as_mut() {\n                pl.set_compat(compat);\n            }\n',
+     ''),
+    # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
+    ('round 8: WP1 --joc-compat dolby not said',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            if compat == JocCompat::Dolby {\n                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;',
+     '            if false {\n                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;'),
+    # caught by cli_eac3::joc_compat_dolby_says_nothing_before_a_refusal
+    ('round 8: WP1c --joc-compat dolby said before the first frame is checked',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '    std::fs::create_dir_all(dir)?;\n    if let Some(line) = opts.joc.line() {',
+     '    std::fs::create_dir_all(dir)?;\n    if compat == JocCompat::Dolby {\n        writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;\n    }\n    if let Some(line) = opts.joc.line() {'),
+    # caught by joc_tap::mute_keep_own_zeroes_one_frame_and_the_next_meets_its_matrix
+    ('round 8: WP1 the tap takes the splice rule from nowhere',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            pl.splice = measure.splice;\n',
+     ''),
+    # caught by joc_tap::a_gap_ramps_from_zero_under_dolby_compat
+    ('round 8: WP1 the tap takes the gap rule from nowhere',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            pl.gap = measure.gap;\n',
+     ''),
+    # caught by joc_tap::a_dump_records_its_switches_and_the_first_frame_analysed
+    ("round 8: WP1 the dump names a muted splice as the decode's",
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     'SpliceRule::MuteKeepOwn => "mute-keep-own",',
+     'SpliceRule::MuteKeepOwn => "reset-ramp",'),
+    # caught by joc_tap::a_dump_records_its_switches_and_the_first_frame_analysed
+    ("round 8: WP1 the dump names a ramped gap as the decode's",
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     'GapRule::ResetRamp => "reset-ramp",',
+     'GapRule::ResetRamp => "ignore",'),
+    # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
+    ('round 8: WP1 the CLI decodes the objects as standard whatever it is told',
+     'crates/oadec-cli/src/lib.rs',
+     'eac3_objects::run_with(&source, &output, &options, joc_compat, err)',
+     'eac3_objects::run_with(&source, &output, &options, JocCompat::Standard, err)'),
+    # caught by joc_tap::a_dump_records_each_objects_slope_offsets_and_presence
+    ('round 8: WP1c the dump records no frame objects',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '"frame_objects": tap.frame_objects,',
+     '"frame_objects": Vec::<Value>::new(),'),
+    # caught by joc_tap::a_dump_records_each_objects_slope_offsets_and_presence
+    ('round 8: WP1c the dump records a steep object as smooth',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     'Slope::Steep => "steep",',
+     'Slope::Steep => "smooth",'),
+    # caught by joc_tap::a_dump_records_each_objects_slope_offsets_and_presence
+    ('round 8: WP1c the dump records no second offset',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '                info.offset_ts[1]\n',
+     '                0\n'),
+    # caught by joc_tap::a_dump_records_each_objects_slope_offsets_and_presence
+    ('round 8: WP1c the dump records an absent object as present',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '            _ => Value::Null,',
+     '            _ => json!(["smooth", 1, 0, 0]),'),
+    # caught by joc_tap::a_dump_records_each_objects_slope_offsets_and_presence
+    ('round 8: WP1c the dump reads every steep switch as measured',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '"steep_reading": if opts.steep_as_printed { "as-printed" } else { "measured" },',
+     '"steep_reading": "measured",'),
+    # caught by joc_tap::a_dump_records_each_objects_slope_offsets_and_presence
+    ('round 8: WP1c the tap is not told the payload',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                    payload: joc,',
+     '                    payload: None,'),
+    # caught by joc_tap::the_tap_example_reads_its_switches
+    ('round 8: WP1c the tap example takes no rule switch over the mode',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '    if let Some(splice) = splice {\n        measure.splice = splice;\n    }\n',
+     ''),
+    # caught by joc_tap::the_tap_example_reads_its_switches
+    ('round 8: WP1c the tap example ignores --joc-compat',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '    let mut measure = TapOptions::compat(compat);',
+     '    let mut measure = TapOptions::compat(JocCompat::Standard);\n    let _ = compat;'),
+    # caught by joc_tap::the_tap_example_reads_its_switches
+    ('round 8: WP1c the tap example takes any switch',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '    if let Some(unknown) = args.iter().find(|a| a.starts_with("--")) {',
+     '    if let Some(unknown) = args.iter().find(|_| false) {'),
+    # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
+    ('round 8: WP1c the loss report names no policy',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            compat_policy(self.compat).as_ref(),',
+     '            None,'),
+    # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
+    ('round 8: WP1c the loss report names a policy under standard',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '    (compat == JocCompat::Dolby).then(|| {',
+     '    (compat == JocCompat::Dolby || true).then(|| {'),
+    # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
+    ('round 8: WP1c the policy is never written',
+     'crates/oadec-engine/src/damf.rs',
+     '            fields.insert("policy".to_string(), policy.clone());',
+     '            let _ = (fields, policy);'),
+    # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
+    ('round 8: WP1c the library decodes the objects as standard whatever it is told',
+     'crates/oadec-engine/src/api.rs',
+     '            source, base, options, compat, remarks,',
+     '            source, base, options, JocCompat::Standard, remarks,'),
+    # caught by lib oadec-engine::nothing_to_do_is_said_ahead_of_the_decodes_first_word
+    ('round 8: WP1d --joc-compat dolby with nothing to act on never says so',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            pending: compat == JocCompat::Dolby,',
+     '            pending: false,'),
+    # caught by lib oadec-engine::nothing_to_do_is_said_ahead_of_the_decodes_first_word
+    ('round 8: WP1d --joc-compat standard says dolby changes nothing',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            pending: compat == JocCompat::Dolby,',
+     '            pending: true,'),
+    # caught by lib oadec-engine::nothing_to_do_is_said_ahead_of_the_decodes_first_word
+    ('round 8: WP1d a decode that says nothing never hears of dolby',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '    pub fn finish(mut self) -> io::Result<()> {\n        self.say()\n    }',
+     '    pub fn finish(mut self) -> io::Result<()> {\n        Ok(())\n    }'),
+    # caught by cli_eac3::joc_compat_dolby_says_nothing_before_the_decode_refuses
+    ('round 8: WP1d --joc-compat dolby says it does nothing before the decode refuses',
+     'crates/oadec-cli/src/lib.rs',
+     '    let done = run(&mut remarks)?;',
+     '    std::io::Write::write_all(&mut remarks, b"")?;\n    let done = run(&mut remarks)?;'),
+    # caught by cli_eac3::joc_compat_dolby_says_nothing_before_a_refusal
+    ('round 8: WP1d --joc-compat dolby says it does nothing before the refusals',
+     'crates/oadec-cli/src/lib.rs',
+     '            let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);\n',
+     '            let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);\n            let _ = joc_compat_does_nothing(joc_compat, err, |_| Ok(()));\n'),
+    # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
+    ('round 8: WP1d --joc-compat dolby on streamed samples says nothing',
+     'crates/oadec-cli/src/lib.rs',
+     "                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {\n                    samples::decode(asked, err)",
+     "                break 'decode joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                    samples::decode(asked, err)"),
+    # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
+    ('round 8: WP1d --joc-compat dolby on E-AC-3 samples says nothing',
+     'crates/oadec-cli/src/lib.rs',
+     '                    joc_compat_does_nothing(joc_compat, err, |err| {\n                        eac3::decode(',
+     '                    joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                        eac3::decode('),
+    # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
+    ('round 8: WP1d --joc-compat dolby on TrueHD objects says nothing',
+     'crates/oadec-cli/src/lib.rs',
+     '                    joc_compat_does_nothing(joc_compat, err, |err| {\n                        damf::run(',
+     '                    joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                        damf::run('),
+    # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
+    ('round 8: WP1d --joc-compat dolby on TrueHD samples says nothing',
+     'crates/oadec-cli/src/lib.rs',
+     '                    joc_compat_does_nothing(joc_compat, err, |err| {\n                        decode::run(',
+     '                    joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                        decode::run('),
+    # caught by cli_eac3::joc_compat_dolby_says_nothing_before_the_decode_refuses
+    ('round 8: WP1d --joc-compat dolby said before the object output is open',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            sink = Some(open_sink_for(\n',
+     '            if compat == JocCompat::Dolby {\n                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;\n            }\n            sink = Some(open_sink_for(\n'),
+    # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
+    ('round 8: WP1d the library says nothing of dolby on TrueHD objects',
+     'crates/oadec-engine/src/api.rs',
+     '        let mut remarks = eac3_objects::JocCompatRemarks::new(compat, remarks);',
+     '        let mut remarks = eac3_objects::JocCompatRemarks::new(JocCompat::Standard, remarks);'),
+    # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
+    ('round 8: WP1d the library says dolby changes nothing before a TrueHD refusal',
+     'crates/oadec-engine/src/api.rs',
+     '        let written = damf::write(source, base, options, &mut remarks)?;',
+     '        remarks.write_all(b"")?;\n        let written = damf::write(source, base, options, &mut remarks)?;'),
+    # --- round 8, WP2: the decorrelation sign, the fill of a hybrid-transform coupling channel, ECPL ---
+    # WP2b: the 3/2 surround signs. Killer: decorr_51_surround_signs_are_ls_minus_rs_plus
+    # (also the_channel_table).
+    ('r8-p2-surround-signs-back-no-lfe',
+     'crates/oadec-eac3/src/decorr.rs',
+     '(7, false) => Some(&[Plus, Untouched, Minus, Minus, Plus]),',
+     '(7, false) => Some(&[Plus, Untouched, Minus, Plus, Minus]),'),
+    ('r8-p2-surround-signs-back-lfe',
+     'crates/oadec-eac3/src/decorr.rs',
+     '(7, true) => Some(&[Plus, Untouched, Minus, Minus, Plus, Untouched]),',
+     '(7, true) => Some(&[Plus, Untouched, Minus, Plus, Minus, Untouched]),'),
+    # WP2b: a pair closed by the same sign. Killer: decorr_51_surround_signs_are_ls_minus_rs_plus.
+    ('r8-p2-pairs-same-sign',
+     'crates/oadec-eac3/src/decorr.rs',
+     'Some((first, sign)) if sign != role => {',
+     'Some((first, sign)) if sign == role => {'),
+    # WP2a: the fill. Killer: aht_coupling_zero_bins_follow_the_identified_fill.
+    ('r8-p2-aht-cpl-fill-dropped',
+     'crates/oadec-eac3/src/frame.rs',
+     'let v = if dith && bare.next_if_eq(&&bin).is_some() {',
+     'let v = if false && bare.next_if_eq(&&bin).is_some() {'),
+    # Killers: no_dither_output_is_b0_for_aht_coupled_frames and the fill test.
+    ('r8-p2-aht-cpl-fill-without-dither',
+     'crates/oadec-eac3/src/frame.rs',
+     'let v = if dith && bare.next_if_eq(&&bin).is_some() {',
+     'let v = if bare.next_if_eq(&&bin).is_some() {'),
+    ('r8-p2-aht-cpl-fill-ordinary-size',
+     'crates/oadec-eac3/src/frame.rs',
+     'noise.dither.coupled_hybrid(blk, ch)',
+     'noise.dither.coupled(blk, ch)'),
+    ('r8-p2-aht-cpl-fill-own-state',
+     'crates/oadec-eac3/src/dither.rs',
+     'self.sum(blk, ch, COUPLED) * HYBRID_SCALE',
+     'self.sum(blk, ch, OWN) * HYBRID_SCALE'),
+    # ecpl.rs (Durak 1 drafts, unchanged code).
+    ('r8-p2-ecpl-chaos-sign',
+     'crates/oadec-eac3/src/ecpl.rs',
+     'a *= 1.0 + 0.38 * chaos[bnd];',
+     'a *= 1.0 - 0.38 * chaos[bnd];'),
+    ('r8-p2-ecpl-amplitude-scale',
+     'crates/oadec-eac3/src/ecpl.rs',
+     'let mut a = ecpl_amplitude(c.amp[bnd]);',
+     'let mut a = 2.0 * ecpl_amplitude(c.amp[bnd]);'),
+    ('r8-p2-ecpl-interp-off',
+     'crates/oadec-eac3/src/ecpl.rs',
+     'if !ecpl.angle_interp || bands.len() < 2 {',
+     'if true || bands.len() < 2 {'),
+    # --- round 8, WP2b: what --aht-coupling-fill says and where the setting goes ---
+    # WP2b, finding B1/D24(5): what --aht-coupling-fill says. Killers in
+    # crates/oadec-cli/tests/cli_aht_coupling_fill.rs.
+    ('r8-p2b-fill-said-without-dither',
+     'crates/oadec-cli/src/args.rs',
+     'oadec_eac3::frame::AhtCouplingFill::Dolby if ac3_family && dither => {',
+     'oadec_eac3::frame::AhtCouplingFill::Dolby if ac3_family => {'),
+    ('r8-p2b-fill-said-in-truehd',
+     'crates/oadec-cli/src/args.rs',
+     'oadec_eac3::frame::AhtCouplingFill::Dolby if ac3_family && dither => {',
+     'oadec_eac3::frame::AhtCouplingFill::Dolby if dither => {'),
+    ('r8-p2b-fill-said-before-opening',
+     'crates/oadec-cli/src/lib.rs',
+     'if fill != oadec_eac3::frame::AhtCouplingFill::None && eac3::is_eac3(source).is_ok() {',
+     'if fill != oadec_eac3::frame::AhtCouplingFill::None {'),
+    ('r8-p2b-fill-unsaid-streamed',
+     'crates/oadec-cli/src/samples.rs',
+     'if let Some((fill, dither)) = self.aht_coupling_fill.take() {',
+     'if let Some((fill, dither)) = self.aht_coupling_fill.take().filter(|_| false) {'),
+    ('r8-p2b-fill-unsaid-every-programme',
+     'crates/oadec-cli/src/every.rs',
+     '&& let Some((fill, dither)) = self.aht_coupling_fill.take()',
+     '&& let Some((fill, dither)) = self.aht_coupling_fill.take().filter(|_| false)'),
+    ('r8-p2b-fill-unsaid-eac3-file',
+     'crates/oadec-cli/src/lib.rs',
+     'crate::args::say_aht_coupling_fill(err, aht_coupling_fill, true, !no_dither)?;',
+     'let _ = (&aht_coupling_fill, no_dither);'),
+    # WP2b, finding B4: the setting on its way to the decoder.
+    ('r8-p2b-fill-not-to-substreams',
+     'crates/oadec-eac3/src/program.rs',
+     'dec.set_aht_coupling_fill(self.config.aht_coupling_fill);',
+     'dec.set_aht_coupling_fill(AhtCouplingFill::None);'),
+    ('r8-p2b-fill-not-to-decode-into',
+     'crates/oadec-engine/src/eac3.rs',
+     'aht_coupling_fill: opts.aht_coupling_fill,',
+     'aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,'),
+    ('r8-p2b-fill-not-to-lane',
+     'crates/oadec-engine/src/stream.rs',
+     'aht_coupling_fill: pcm.aht_coupling_fill,',
+     'aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,'),
+    ('r8-p2b-fill-not-to-objects-core',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'aht_coupling_fill: opts.aht_coupling_fill,',
+     'aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,'),
+    ('r8-p2b-fill-not-from-pcm-options',
+     'crates/oadec-engine/src/api.rs',
+     'aht_coupling_fill: options.aht_coupling_fill,',
+     'aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,'),
+    # WP2b, finding B4: the rule beyond the first bin.
+    ('r8-p2b-fill-first-bare-only',
+     'crates/oadec-eac3/src/frame.rs',
+     'let mut bare = self.hybrid_fill_bins().iter().peekable();',
+     'let mut bare = self.hybrid_fill_bins().iter().take(1).peekable();'),
+    ('r8-p2b-fill-every-bin',
+     'crates/oadec-eac3/src/frame.rs',
+     'let v = if dith && bare.next_if_eq(&&bin).is_some() {',
+     'let v = if dith && bare.next().is_some() {'),
+    ('r8-p2b-fill-with-ecpl',
+     'crates/oadec-eac3/src/frame.rs',
+     'AhtCouplingFill::Dolby if self.ahtinu[CPL] != 0 && !self.ecplinu => {',
+     'AhtCouplingFill::Dolby if self.ahtinu[CPL] != 0 => {'),
+    # Durak 2 record whose text changed with the guard above (replaces the
+    # Durak 2 text 'AhtCouplingFill::Dolby if self.ahtinu[CPL] != 0 => {').
+    ('r8-p2-aht-cpl-fill-unasked',
+     'crates/oadec-eac3/src/frame.rs',
+     'AhtCouplingFill::Dolby if self.ahtinu[CPL] != 0 && !self.ecplinu => {',
+     '_ if self.ahtinu[CPL] != 0 && !self.ecplinu => {'),
+    # --- round 8, P3 (WP3, WP3b, WP3c): TrueHD and EMDF robustness ------------
+    # caught by timing::tests::the_last_jumps_are_known_past_those_kept
+    ('round 8: P3 the second to last jump forgotten',
+     'crates/oadec-truehd/src/timing.rs',
+     'self.recent = [Some(branch.unit), self.recent[0]];',
+     'self.recent = [Some(branch.unit), None];'),
+    # caught by the_last_jumps_are_known_past_those_kept, the_timing_model_keeps_counts_not_every_branch
+    ('round 8: P3 one jump kept past the bound',
+     'crates/oadec-truehd/src/timing.rs',
+     'if self.branches.len() < Self::KEPT_BRANCHES {',
+     'if self.branches.len() <= Self::KEPT_BRANCHES {'),
+    # caught by the_lossless_check_is_excused_at_an_invalid_branch
+    ('round 8: P3 the check word held against an invalid branch',
+     'crates/oadec-truehd/src/decoder.rs',
+     'if rt.branch.is_some() || self.spoiled {',
+     'if rt.branch.is_some_and(|b| b.is_valid()) || self.spoiled {'),
+    # caught by truehd_robustness ..._directory_does_not_announce_is_met, ..._whose_block_fails_is_met_where_it_is_read
+    ('round 8: P3 a channel count change not seen',
+     'crates/oadec-truehd/src/decoder.rs',
+     '.is_some_and(|rh| usize::from(rh.max_matrix_chan) != sd.max_matrix_chan);',
+     '.is_some_and(|_| false);'),
+    # caught by truehd_robustness 6ch, 8ch, bed, FBB and duplicate tests
+    ('round 8: P3 a channel assignment change not seen',
+     'crates/oadec-truehd/src/decoder.rs',
+     '    crate::channel::ChannelLabel::presentation(old, top)\n        != crate::channel::ChannelLabel::presentation(new, top)',
+     '    false'),
+    # caught by a_duplicate_is_judged_for_the_access_unit
+    ('round 8: P3 a duplicate judged by one presentation',
+     'crates/oadec-truehd/src/decoder.rs',
+     'lane.duplicate_timing && lane.duplicate_samples && repeats && !lane.keep_duplicates;',
+     'lane.duplicate_timing && lane.duplicate_samples && !lane.keep_duplicates;'),
+    # caught by a_duplicate_is_judged_for_the_access_unit
+    ('round 8: P3 a unit repeats whatever its bytes',
+     'crates/oadec-truehd/src/decoder.rs',
+     'now.is_some() && now == before',
+     'now.is_some()'),
+    # caught by restart::tests::a_peek_reads_what_a_parse_reads_and_nothing_else
+    ('round 8: P3 a header peeked with a wrong CRC',
+     'crates/oadec-truehd/src/restart.rs',
+     'rh.crc_ok.then_some(rh)',
+     'Some(rh)'),
+    # caught by branches_past_the_sixty_fourth_are_judged_and_open_a_bitstream, an_invalid_branch_past_the_sixty_fourth_is_the_first_error
+    ('round 8: P3 a valid jump named invalid',
+     'crates/oadec-engine/src/scan.rs',
+     '                && !b.is_valid()',
+     '                && b.is_valid()'),
+    # caught by branches_past_the_sixty_fourth_are_judged_and_open_a_bitstream
+    ('round 8: P3 a bitstream opens only at the jumps kept',
+     'crates/oadec-engine/src/scan.rs',
+     '&& !opens_a_bitstream(index, model.recent_branch_units())',
+     '&& !opens_a_bitstream(index, model.branches.iter().map(|b| b.unit))'),
+    # caught by option_a_a_channel_count_change_is_a_change_of_configuration
+    ('round 8: P3 verify silent on a channel count change',
+     'crates/oadec-engine/src/scan.rs',
+     '                    && before != rh.max_matrix_chan',
+     '                    && false'),
+    # caught by truehd_robustness a_channel_assignment_change_..._old_mask
+    ('round 8: P3 verify silent on an assignment changed back',
+     'crates/oadec-engine/src/scan.rs',
+     '        config.presentations.is_carried(p)',
+     '        false'),
+    # caught by r8_bounds::held_cuts_are_counted_not_kept, the_fuzz_entry_point_is_the_pass
+    ('round 8: P3 every frame without its container kept',
+     'crates/oadec-engine/src/eac3.rs',
+     'if self.first.len() < bound {',
+     'if true {'),
+    # caught by r8_bounds::held_cuts_are_counted_not_kept, the_fuzz_entry_point_is_the_pass
+    ('round 8: P3 every held cut kept',
+     'crates/oadec-engine/src/eac3.rs',
+     'if self.held_cuts.len() < bound {',
+     'if true {'),
+    # caught by r8_bounds::held_cuts_are_counted_not_kept, the_fuzz_entry_point_is_the_pass
+    ('round 8: P3 a pass with a limit keeps every record',
+     'crates/oadec-engine/src/eac3.rs',
+     'Some(max_per_rule)',
+     'None'),
+    # caught by r8_bounds::the_fuzz_entry_point_carries_what_a_frame_declares
+    ('round 8: P3 the fuzz entry point forgets a declaration',
+     'crates/oadec-engine/src/eac3.rs',
+     '        self.declares_joc |= declares_joc;\n    }\n\n    fn scan(',
+     '        self.declares_joc |= false;\n    }\n\n    fn scan('),
+    # caught by r8_bounds::the_fuzz_entry_point_carries_what_a_frame_declares
+    ("round 8: P3 a frame's own declaration only",
+     'crates/oadec-engine/src/eac3.rs',
+     '        let carries_emdf = declares_joc || self.declares_joc;\n        self.scan(frame_index',
+     '        let carries_emdf = declares_joc;\n        self.scan(frame_index'),
+    # caught by r8_bounds::a_pass_that_lists_every_finding_keeps_every_record
+    ('round 8: P3 frames of held cuts kept',
+     'crates/oadec-engine/src/eac3.rs',
+     'self.held_frames.push(frame_index, 0);',
+     'self.held_frames.push(frame_index, bound);'),
+    # caught by truehd_robustness a_change_of_one_presentation_s_channels_stops_it_alone
+    ("round 8: P3 one presentation's change stops every one",
+     'crates/oadec-truehd/src/multi.rs',
+     '        engine.stop_lanes_apart();\n',
+     ''),
+    # caught by truehd_robustness a_change_of_one_presentation_s_channels_stops_it_alone
+    ("round 8: P3 decode -p all writes past a presentation's stop",
+     'crates/oadec-engine/src/decode.rs',
+     '            if let Some(e) = decoded.stopped(w.presentation) {',
+     '            if let Some(e) = None::<&oadec_truehd::Error> {'),
+    # caught by truehd_robustness ..._directory_does_not_announce_is_met
+    ('round 8: P3 a header the directory does not announce not looked at',
+     'crates/oadec-truehd/src/decoder.rs',
+     '                .is_some_and(|e| !(lane.damaged[top] && e.restart_nonexistent))',
+     '                .is_some_and(|e| !e.restart_nonexistent)'),
+    # caught by truehd_robustness a_channel_count_changed_in_a_later_block_is_met
+    ('round 8: P3 a count the decoding changed not held to',
+     'crates/oadec-truehd/src/decoder.rs',
+     'matches!(self.lanes[k].outcome, Outcome::Pending) && self.channels(k) != was',
+     'matches!(self.lanes[k].outcome, Outcome::Pending) && self.channels(k) != was && false'),
+    # caught by truehd_robustness ..._later_block_is_met, ..._directory_..., ..._block_fails_..., option_a_...
+    ('round 8: P3 a count change followed not reported',
+     'crates/oadec-truehd/src/decoder.rs',
+     '            } else if counted {\n',
+     '            } else if false {\n'),
+    # caught by truehd_robustness 6ch, 8ch, bed, FBB and duplicate tests
+    ('round 8: P3 an assignment change followed not reported',
+     'crates/oadec-truehd/src/decoder.rs',
+     '            } else if assigned[k] && followed.is_none() {',
+     '            } else if false {'),
+    # caught by truehd_robustness bed and FBB tests
+    ('round 8: P3 verify looks at the six and eight only',
+     'crates/oadec-engine/src/scan.rs',
+     '    (0..oadec_truehd::MAX_PRESENTATIONS).find(|&p| {',
+     '    [1, 2].into_iter().find(|&p| {'),
+    # caught by truehd_robustness ..._later_block_is_met
+    ("round 8: P3 verify reads the first block's restart header only",
+     'crates/oadec-engine/src/scan.rs',
+     '            for rh in seg.blocks.iter().filter_map(|b| b.restart.as_ref()) {',
+     '            for rh in seg.blocks.first().and_then(|b| b.restart.as_ref()) {'),
+    # caught by truehd_robustness a_change_carried_by_a_duplicate_begins_the_next_part_written
+    ('round 8: P3 a change a dropped duplicate carried lost',
+     'crates/oadec-engine/src/decode.rs',
+     '            None => self.last_change = self.pending_change.take(),',
+     '            None => {}'),
+    # caught by nine truehd_robustness tests
+    ('round 8: P3 a channel change followed not labelled',
+     'crates/oadec-engine/src/decode.rs',
+     '                    && self.last_change.is_none()\n                    && let Some(change) = following.change',
+     '                    && false\n                    && let Some(change) = following.change'),
+    # caught by truehd_robustness an_assignment_change_is_named_where_nothing_was_decoded_before_it
+    ('round 8: P3 an assignment change where nothing was decoded before it lost',
+     'crates/oadec-truehd/src/decoder.rs',
+     '            if !self.lanes[k].live() {\n                continue;\n            }\n            let counted',
+     '            if !self.lanes[k].live() || before[k].is_none() {\n                continue;\n            }\n            let counted'),
+    # caught by decoder no_more_than_the_access_unit_is_kept_of_a_longer_slice
+    ('round 8: more than the unit kept for the repeat check',
+     'crates/oadec-truehd/src/decoder.rs',
+     '        let end = au.segments_end().min(unit.len());',
+     '        let end = unit.len();'),
+    # caught by damf the_first_payload_is_not_looked_for_past_an_incompatible_change
+    ('round 8: the first payload looked for past an incompatible change',
+     'crates/oadec-engine/src/damf.rs',
+     '            .is_some_and(|c| c.incompatible_with(&cfg).is_some())\n        {\n            return Err(Found(None).into());',
+     '            .is_some_and(|_| false)\n        {\n            return Err(Found(None).into());'),
+    # caught by damf trim_mode_stream_counts_against_a_first_payload_without_configurations
+    ('round 8: no trim rule under a first payload without configurations',
+     'crates/oadec-engine/src/damf.rs',
+     '        && first.is_some()\n        && timeline.signalled_trim.is_none()',
+     '        && first.is_none()\n        && timeline.signalled_trim.is_none()'),
+    # caught by truehd_robustness a_unit_refused_once_decoded_is_not_counted
+    ('round 8: P3 the counters of a unit a decoder refuses once decoded kept',
+     'crates/oadec-truehd/src/decoder.rs',
+     '                        if let Some(counted) = counted.take() {\n                            lane.stats.put_back(counted);',
+     '                        if let Some(counted) = counted.take() {\n                            let _ = counted;'),
+    # caught by truehd_robustness a_unit_refused_once_decoded_is_not_counted
+    ('round 8: P3 the counters of a presentation a pass stops once decoded kept',
+     'crates/oadec-truehd/src/decoder.rs',
+     '                    self.lanes[k].stats.put_back(counted);',
+     '                    let _ = counted;'),
+    # caught by truehd_robustness a_unit_refused_once_decoded_is_not_counted
+    ('round 8: P3 the counters before a unit not taken',
+     'crates/oadec-truehd/src/decoder.rs',
+     '        if stop {\n            for (k, lane) in self.lanes.iter().enumerate() {\n                counted_before[k]',
+     '        if false {\n            for (k, lane) in self.lanes.iter().enumerate() {\n                counted_before[k]'),
+    # caught by truehd_robustness a_count_change_after_a_repeated_change_of_configuration_is_named
+    ('round 8: P3 verify forgets the counts at a repeated change of configuration',
+     'crates/oadec-engine/src/scan.rs',
+     '                            .is_none_or(|last| config_change(last, ms).is_some())',
+     '                            .is_none_or(|_| true)'),
+    # caught by truehd_robustness a_change_of_the_bed_..., a_change_of_the_intermediate_spatial_format_..., a_change_of_the_assignment_of_a_dvd_audio_stream_...
+    ('round 8: P3 a change of the sixteen followed not labelled',
+     'crates/oadec-engine/src/decode.rs',
+     '                        self.shaper.labels = ChannelLabel::presentation(ms, source);',
+     '                        let _ = (ms, source);'),
+    # --- round 8, WP4: ISF objects in the dumps, an opt-in trimMode ----------------
+    # round 8 WP4: caught by ka11_oamd_dump_labels_an_isf_object_isf and
+    # ka11_emdf_dump_labels_an_isf_object_isf (the helper is shared)
+    ('round 8: WP4 oamd --dump labels an ISF object bed again',
+     'crates/oadec-engine/src/oamd.rs',
+     '} else if index < program.bed_objects() {',
+     '} else if index < program.bed_or_isf_objects() {'),
+    # caught by ka11_emdf_dump_labels_an_isf_object_isf
+    ('round 8: WP4 emdf --dump with its own bed-or-ISF label',
+     'crates/oadec-engine/src/emdf.rs',
+     '''crate::oamd::object_class(
+                                                    &oamd.program,
+                                                    i,
+                                                    u.in_bed_or_isf
+                                                ),''',
+     'if u.in_bed_or_isf { "bed " } else { "" },'),
+    # caught by ka12_trim_mode_stream_writes_the_nine_configurations_by_index
+    ('round 8: WP4 trimMode named by 3 * surrounds + heights',
+     'crates/oadec-spatial/src/damf.rs',
+     'TRIM_AMOUNTS[index % 3],\n        TRIM_AMOUNTS[index / 3]',
+     'TRIM_AMOUNTS[index / 3],\n        TRIM_AMOUNTS[index % 3]'),
+    # caught by ka12_trim_mode_stream_writes_the_nine_configurations_by_index
+    ('round 8: WP4 a surround trim written as the centre trim',
+     'crates/oadec-spatial/src/damf.rs',
+     '("surroundTrim", c.surround_db),',
+     '("centerTrim", c.surround_db),'),
+    # caught by ka12_trim_mode_stream_writes_the_nine_configurations_by_index;
+    # the -16 there is table 35's, not Dolby's (no measurement tells -16 from -15)
+    ('round 8: WP4 trim code 14 read as -15 dB, as another public decoder reads it',
+     'crates/oadec-emdf/src/oamd.rs',
+     '-13.5, -16.0,',
+     '-13.5, -15.0,'),
+    # caught by damf::tests::trim_mode_stream_keeps_the_configurations_of_the_first_payload
+    ('round 8: WP4 --trim-mode stream not reading the stream',
+     'crates/oadec-engine/src/damf.rs',
+     'Some(TrimMode::Stream) => declared_trim,',
+     'Some(TrimMode::Stream) => None,'),
+    # caught by the same (the set without the option has no trimMode)
+    ('round 8: WP4 the trim configurations written without --trim-mode',
+     'crates/oadec-engine/src/damf.rs',
+     '        None => None,\n    };\n    timeline.signalled_trim',
+     '        None => declared_trim,\n    };\n    timeline.signalled_trim'),
+    # caught by damf::tests::trim_mode_with_an_adm_file_is_refused
+    ('round 8: WP4 --trim-mode accepted with an ADM file by the object output',
+     'crates/oadec-engine/src/damf.rs',
+     ') -> Result<Sink> {\n    if opts.adm && opts.trim_mode.is_some() {',
+     ') -> Result<Sink> {\n    if false && opts.trim_mode.is_some() {'),
+    # caught by trim_mode_is_refused_where_there_is_no_damf_header (cli_trim_mode.rs)
+    ('round 8: WP4 --trim-mode accepted on a sample output',
+     'crates/oadec-cli/src/lib.rs',
+     '} else if trim_mode.is_some() && format != Format::Damf {',
+     '} else if false && format != Format::Damf {'),
+    # round 8 WP4b (stop 2b): the opt-in trim count, the written set, the TrueHD warp
+    ('round 8: opt-in trim declaration counted only the first time',
+     'crates/oadec-spatial/src/program.rs',
+     'if self.last_declared.as_ref() != Some(&declared) {',
+     'if self.last_declared.is_none() {'),
+    ('round 8: a mode-0 payload carried under any trim header',
+     'crates/oadec-spatial/src/program.rs',
+     'None => written_trim(signalled).iter().all(|c| c.default_trim),',
+     'None => true,'),
+    ('round 8: a written trim set not stopped at the ninth configuration',
+     'crates/oadec-spatial/src/program.rs',
+     '        .take(TRIM_CONFIGS)\n        .map(written_config)',
+     '        .map(written_config)'),
+    ('round 8: global_trim_mode 1 not declared as nine disabled',
+     'crates/oadec-spatial/src/program.rs',
+     '1 => Some(vec![',
+     '3 => Some(vec!['),
+    ('round 8: a disabled trim configuration written with its trims',
+     'crates/oadec-spatial/src/program.rs',
+     '} else if c.disable_trim {',
+     '} else if false {'),
+    ('round 8: a disabled trim configuration written autoTrim true',
+     'crates/oadec-spatial/src/damf.rs',
+     '"        autoTrim: false\\n"',
+     '"        autoTrim: true\\n"'),
+    ('round 8: a trim balance written without its sign',
+     'crates/oadec-spatial/src/damf.rs',
+     'f32::from(b.sign) * b.amount',
+     'b.amount'),
+    ('round 8: heightTrim written from the surround code',
+     'crates/oadec-spatial/src/damf.rs',
+     '("heightTrim", c.height_db),',
+     '("heightTrim", c.surround_db),'),
+    ('round 8: the TrueHD warp read from the first payload, whole or not',
+     'crates/oadec-engine/src/damf.rs',
+     '.find(is_whole)',
+     '.next()'),
+    ('round 8: a cut-short OAMD payload taken as whole',
+     'crates/oadec-engine/src/damf.rs',
+     'oamd.elements.iter().all(|e| e.size_ok)',
+     'true'),
+    ('round 8: the TrueHD sink not told the warp mode of its first payload',
+     'crates/oadec-engine/src/damf.rs',
+     'first.and_then(declared_warp),\n        None,',
+     'None,\n        None,'),
+    ('round 8: write not refusing --trim-mode with ADM before a directory',
+     'crates/oadec-engine/src/damf.rs',
+     '    // refused before anything is read or made, as the sink would refuse it\n    if opts.adm && opts.trim_mode.is_some() {',
+     '    // refused before anything is read or made, as the sink would refuse it\n    if false {'),
+    ('round 8: decode_objects not refusing --trim-mode with ADM',
+     'crates/oadec-engine/src/api.rs',
+     '    if options.adm && options.trim_mode.is_some() {',
+     '    if false {'),
+    ('round 8: the E-AC-3 sink not given its first payload',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                Some(o),\n                &mut timeline,',
+     '                None,\n                &mut timeline,'),
+    # round 8 WP4c (stop 2c): the opt-in trim count, the DAMF bed order
+    ('round 8: a reserved height code carried as written',
+     'crates/oadec-spatial/src/program.rs',
+     '        balance_listener: c.balance_listener,\n        ..TrimConfig::default()\n    };\n    if c.default_trim {',
+     '        balance_listener: c.balance_listener,\n        height_reserved: c.height_reserved,\n        ..TrimConfig::default()\n    };\n    if c.default_trim {'),
+    ('round 8: a mode-0 payload not taken as a change of declaration',
+     'crates/oadec-spatial/src/program.rs',
+     '                    self.last_declared = Some(declared);',
+     '                    self.last_declared = Some(declared.or(self.last_declared.clone().flatten()));'),
+    ('round 8: a conformed DAMF bed not in the order Dolby takes',
+     'crates/oadec-spatial/src/damf.rs',
+     '        layout.sort_by_key(|ch| DAMF_BED_ORDER.iter().position(|c| c == ch));\n',
+     ''),
+]
+
+
+# Mutations taken out of the run, with why. They are kept as they were
+# written so the record of what the suite was held to is not lost; the run
+# never applies them, and a name here may not come back in MUTANTS.
+RETIRED = [
+    # retired in round 8: splice_mute is gone (L13): the splice rule is SpliceRule, held by the round 8 WP1 records
+    # caught by joc_configs::a_splice_forgets_the_matrix_history
+    ('round 7: P4 splice mute at every splice',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                    cut = self.splice_mute;\n',
+     '                    cut = true;\n'),
+    # retired in round 8: splice_mute is gone (L13): the splice rule is SpliceRule, held by the round 8 WP1 records
+    # caught by joc_tap::splice_mute_zeroes_one_frame_of_objects_and_ramps_the_next
+    ('round 7: P4 splice mute never applied',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                    cut = self.splice_mute;\n',
+     '                    cut = false;\n'),
+    # retired in round 8: its anchor is still there, but what it puts in (`cut = self.splice_mute;`) no longer builds (L13)
+    # caught by joc_tap::splice_mute_leaves_a_gap_alone
+    ('round 7: P4 splice mute at a counter gap',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                    self.seq_gaps += 1;\n',
+     '                    self.seq_gaps += 1;\n                    cut = self.splice_mute;\n'),
+    # retired in round 8: the cut frame is a muted frame now (L13); the WP1 muted-frame records hold it
+    # caught by a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero, splice_mute_zeroes_*
+    ('round 7: P4 a cut frame keeps the history',
+     'crates/oadec-joc/src/lib.rs',
+     '        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        self.has_previous = true;\n',
+     '        self.has_previous = true;\n'),
+    # retired in round 8: the same text and change is 'round 8: WP1 a muted frame keeps its matrices', whose killers are the ones that exist now (L13)
+    # caught by a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero, splice_mute_zeroes_*
+    ('round 7: P4 a cut frame keeps its matrices',
+     'crates/oadec-joc/src/lib.rs',
+     '        for obj in &mut self.interp {\n            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        }\n',
+     ''),
+    # retired in round 8: the cut frame is a muted frame now (L13); the WP1 muted-frame records hold it
+    # caught by a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero (lag 3)
+    ('round 7: P4 a cut frame keeps the slots the lag carries',
+     'crates/oadec-joc/src/lib.rs',
+     '        }\n        for obj in &mut self.carried {\n            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        }\n        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        self.has_previous = true;\n',
+     '        }\n        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);\n        self.has_previous = true;\n'),
+    # retired in round 8: the dump records the compat mode, not splice_mute (L13); the WP1 dump records hold it
+    # caught by joc_tap::a_dump_records_its_switches_and_the_first_frame_analysed
+    ('round 7: P4 the dump records splice mute off',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '        "splice_mute": measure.splice_mute,',
+     '        "splice_mute": false,'),
 ]
 
 
@@ -4119,16 +4811,19 @@ _args = _ap.parse_args()
 selected = [m for m in MUTANTS if not _args.only or re.search(_args.only, m[0])]
 names = [m[0] for m in MUTANTS]
 duplicates = sorted({n for n in names if names.count(n) > 1})
+back = sorted(set(names) & {m[0] for m in RETIRED})
 unknown = sorted(set(EXPECTED_SURVIVORS) - set(names))
 missing = [(name, path) for name, path, old, _ in selected
            if old not in open(path, encoding='utf-8').read()]
 for name in duplicates:
     print(f'  two mutations share the name: {name}')
+for name in back:
+    print(f'  retired, but in MUTANTS again: {name}')
 for name in unknown:
     print(f'  expected to survive, but no mutation has the name: {name}')
 for name, path in missing:
     print(f'  MISSING  {name}: the text is not in {path}')
-if duplicates or unknown or missing:
+if duplicates or back or unknown or missing:
     print(f'\n{len(selected)} mutations, {len(missing)} cannot be applied; nothing was run')
     sys.exit(1)
 if _args.check:

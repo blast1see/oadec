@@ -114,6 +114,120 @@ pub enum FirstFrame {
     OwnMatrix,
 }
 
+/// What a zero of `joc_seq_count` after the first frame does to the
+/// reconstruction (clause 6.3.3.3 names the splice and leaves what follows it
+/// open).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpliceRule {
+    /// The history is forgotten and the frame that restarts the counter
+    /// ramps from zero, as clause 6.6.5 has the first frame of a stream do.
+    /// The decode.
+    #[default]
+    ResetRamp,
+    /// The frame that restarts the counter gives every object a zero matrix
+    /// in every slot it was coded for, and its own last data point becomes
+    /// the history, so the frame after it interpolates from there
+    /// ([`JocDecoder::mute`]). Nothing else is reset: not the banks, not the
+    /// history of an object the frame does not carry. Every zero of a run of
+    /// zeros is muted alike.
+    ///
+    /// Evidence, Dolby Reference Player 4.3: a run of zeros is measured, every
+    /// zero of it muted at the start of a stream and in its middle (round 8,
+    /// M9.4). One muted frame and the frame after it starting from the muted
+    /// frame's own matrix are what the round 8 splices (M9.2) matched, 14 of
+    /// 14 at 95.7 dB or more, but the preregistered class of that row is
+    /// unresolved, so they are not a measured rule. Not measured at all: an
+    /// object the muted frame does not carry keeping its history, and the
+    /// frame after a run of zeros starting from the last muted frame's own
+    /// matrix.
+    MuteKeepOwn,
+}
+
+/// What a `joc_seq_count` that does not follow the one before, and is not
+/// zero, does to the reconstruction (clause 6.3.3.3 gives the count and no
+/// use for a gap in it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GapRule {
+    /// The gap is counted and nothing else: the frame interpolates from the
+    /// frame before it. The decode.
+    #[default]
+    Ignore,
+    /// The history is forgotten and the frame after the gap ramps from zero
+    /// ([`JocDecoder::reset`]), with nothing muted and the banks left alone.
+    ///
+    /// Evidence, Dolby Reference Player 4.3: what the round 8 gaps (M9.3)
+    /// matched, 9 of 9 at 96.8 dB or more, but the preregistered class of
+    /// that row is unresolved, so it is not a measured rule. Not measured: an
+    /// object the frame after the gap does not carry.
+    ResetRamp,
+}
+
+/// Which decoder the reconstruction follows where the standard either
+/// prints a rule or prints none: the first frame of a stream, a splice of
+/// the sequence counter and a gap in it.
+///
+/// [`JocCompat::Standard`] is what clause 6.6.5 prints and the decode does.
+/// [`JocCompat::Dolby`] follows Dolby's object decoder (Reference Player 4.3,
+/// one Dolby build only): the first frame starts from its own matrix
+/// (measured, round 7, M7.1b), every zero of the counter after the first
+/// frame mutes its frame and keeps its matrix (a run of zeros measured,
+/// round 8, M9.4; one zero matched, M9.2, class unresolved), and a gap ramps
+/// from zero (matched, round 8, M9.3, class unresolved). What each rule rests
+/// on, and what was not measured, is on [`SpliceRule::MuteKeepOwn`] and
+/// [`GapRule::ResetRamp`] and in `docs/joc.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JocCompat {
+    /// Clause 6.6.5 as printed. The decode.
+    #[default]
+    Standard,
+    /// Dolby's decoder, as far as it was measured.
+    Dolby,
+}
+
+impl JocCompat {
+    /// Where the first frame of a stream starts from.
+    #[must_use]
+    pub const fn first_frame(self) -> FirstFrame {
+        match self {
+            Self::Standard => FirstFrame::Printed,
+            Self::Dolby => FirstFrame::OwnMatrix,
+        }
+    }
+
+    /// What a zero of the sequence counter after the first frame does.
+    #[must_use]
+    pub const fn splice(self) -> SpliceRule {
+        match self {
+            Self::Standard => SpliceRule::ResetRamp,
+            Self::Dolby => SpliceRule::MuteKeepOwn,
+        }
+    }
+
+    /// What a gap in the sequence counter does.
+    #[must_use]
+    pub const fn gap(self) -> GapRule {
+        match self {
+            Self::Standard => GapRule::Ignore,
+            Self::Dolby => GapRule::ResetRamp,
+        }
+    }
+}
+
+/// Data point `dp` of an object's side information, dequantized (clause
+/// 6.6.4) and spread from the parameter bands over the subbands (table 54),
+/// on the first `nch` channels: `[ch][sb]`.
+fn data_point(info: &JocObject, dp: usize, nch: usize) -> [[f64; BANDS]; MAX_CHANNELS] {
+    let map = band_map(info.num_bands);
+    let mut m = [[0.0; BANDS]; MAX_CHANNELS];
+    for (ch, out) in m.iter_mut().enumerate().take(nch) {
+        let row: &[u8; MAX_BANDS] = &info.mtx_q[dp][ch];
+        for (sb, v) in out.iter_mut().enumerate() {
+            *v = dequantize(row[usize::from(map[sb])], info.quant_idx);
+        }
+    }
+    m
+}
+
 /// Object reconstruction state: the previous frame's matrices.
 #[derive(Debug, Clone)]
 pub struct JocDecoder {
@@ -137,7 +251,7 @@ pub struct JocDecoder {
     /// Where the first frame starts from.
     first_frame: FirstFrame,
     /// A frame has been given since [`Self::new`] ([`Self::update`],
-    /// [`Self::hold`] or [`Self::cut`]); a splice does not clear it.
+    /// [`Self::hold`] or [`Self::mute`]); a splice does not clear it.
     has_previous: bool,
 }
 
@@ -254,20 +368,26 @@ impl JocDecoder {
         self.has_previous = true;
     }
 
-    /// Gives every object a zero matrix in every slot of a frame, the slots the
-    /// lag takes from the frame before included, and forgets the history, so
-    /// that the next frame ramps from zero. For measuring what the Dolby
-    /// decoder does at a splice (round 7, M7.2); no decode uses it by default.
-    pub fn cut(&mut self, num_ts: usize) {
+    /// [`SpliceRule::MuteKeepOwn`]: gives every object a zero matrix in every
+    /// slot the frame's side information was coded for, and keeps what the
+    /// frame carries as the history, so that the next frame interpolates
+    /// from the frame's own last data point. An object the frame does not
+    /// carry keeps the history it had (not measured). The lag moves the zero
+    /// slots as it moves any matrix: the first `lag` slots still meet the
+    /// tail of the frame before, and the next frame's first `lag` slots meet
+    /// zero.
+    pub fn mute(&mut self, joc: &Joc, num_ts: usize) {
         self.carry();
         self.frame_of(num_ts);
         for obj in &mut self.interp {
             obj.fill([[0.0; BANDS]; MAX_CHANNELS]);
         }
-        for obj in &mut self.carried {
-            obj.fill([[0.0; BANDS]; MAX_CHANNELS]);
+        let nch = self.num_channels.min(joc.num_channels);
+        for obj in 0..self.num_objects {
+            if let Some(Some(info)) = joc.objects.get(obj) {
+                self.prev[obj] = data_point(info, info.num_dpoints - 1, nch);
+            }
         }
-        self.prev.fill([[0.0; BANDS]; MAX_CHANNELS]);
         self.has_previous = true;
     }
 
@@ -305,19 +425,10 @@ impl JocDecoder {
         reason = "channel and subband indices address several parallel arrays"
     )]
     fn update_object(&mut self, obj: usize, info: &JocObject, nch: usize, num_ts: usize) {
-        let map = band_map(info.num_bands);
         // dequantized data points: [dp][ch][sb]
-        let mut dq: Vec<[[f64; BANDS]; MAX_CHANNELS]> = Vec::with_capacity(info.num_dpoints);
-        for dp in 0..info.num_dpoints {
-            let mut m = [[0.0; BANDS]; MAX_CHANNELS];
-            for ch in 0..nch {
-                let row: &[u8; MAX_BANDS] = &info.mtx_q[dp][ch];
-                for sb in 0..BANDS {
-                    m[ch][sb] = dequantize(row[usize::from(map[sb])], info.quant_idx);
-                }
-            }
-            dq.push(m);
-        }
+        let dq: Vec<[[f64; BANDS]; MAX_CHANNELS]> = (0..info.num_dpoints)
+            .map(|dp| data_point(info, dp, nch))
+            .collect();
         // the first frame of a stream starts from the zero history (clause
         // 6.6.5) unless its own first data point is to stand in for it
         let own = !self.has_previous && self.first_frame == FirstFrame::OwnMatrix;
@@ -926,38 +1037,183 @@ mod tests {
         }
     }
 
-    /// `cut` gives a zero matrix in every slot, the slots the lag carries from
-    /// the frame before included, and the frame after it ramps from zero.
+    /// Round 8, WP1, `SpliceRule::MuteKeepOwn` with two data points: the
+    /// history the muted frame leaves is its last data point, not its first,
+    /// as an unmuted frame's would be. The muted frame meets zero in every
+    /// slot, every channel and every subband.
     #[test]
-    fn a_cut_frame_meets_zero_everywhere_and_the_next_ramps_from_zero() {
+    fn a_muted_frame_with_two_data_points_hands_on_its_second() {
         const NCH: usize = 5;
         const NUM_TS: usize = 24;
-        for lag in [0usize, 3] {
-            let mut d = JocDecoder::new(NCH, 1);
-            d.set_lag(lag);
-            let joc = first_frame_of(Slope::Steep, [1, 0]);
-            d.update(&joc, NUM_TS);
-            d.update(&joc, NUM_TS);
+        // `one_object` codes the second data point one above the first: code
+        // 121 on channel 0 in the lowest band, `(121 - 96) * 820 / 8192`
+        const SECOND_121: f64 = 2.502_441_406_25;
+        let mut d = JocDecoder::new(NCH, 1);
+        d.update(&first_frame_of(Slope::Smooth, [0, 0]), NUM_TS);
+        d.mute(&first_frame_of_two(Slope::Smooth, [0, 0]), NUM_TS);
+        for ts in 0..NUM_TS {
+            let m = d.applied(0, ts).expect("a matrix");
             assert!(
-                coefficient(&d, 0, 0, 0, NCH).abs() > 1.0,
-                "lag {lag}: settled"
+                m.iter().all(|row| row.iter().all(|&v| v == 0.0)),
+                "slot {ts} of the muted frame"
             );
-            d.cut(NUM_TS);
+        }
+        // a next frame of zero gain (code 96): from the second point to zero
+        d.update(
+            &one_object(Slope::Smooth, 1, [0, 0], &[[96, 96, 96, 96, 96]], NCH),
+            NUM_TS,
+        );
+        for ts in 0..NUM_TS {
+            let f = (ts as f64 + 1.0) / NUM_TS as f64;
+            let want = SECOND_121 * (1.0 - f) + f * (96.0 - 96.0);
+            let got = coefficient(&d, ts, 0, 0, NCH);
+            assert!(
+                (got - want).abs() < 1e-12,
+                "slot {ts} after the mute: {got} != {want} (the first point would give {})",
+                FIRST_150 * (1.0 - f)
+            );
+        }
+    }
+
+    /// Round 8, WP1: `JocCompat::Standard` is the decode, rule for rule, and
+    /// `JocCompat::Dolby` is its three rules and nothing else.
+    #[test]
+    fn each_compat_names_its_three_rules() {
+        assert_eq!(JocCompat::default(), JocCompat::Standard);
+        let standard = JocCompat::Standard;
+        assert_eq!(standard.first_frame(), FirstFrame::default());
+        assert_eq!(standard.splice(), SpliceRule::default());
+        assert_eq!(standard.gap(), GapRule::default());
+        assert_eq!(
+            (
+                FirstFrame::default(),
+                SpliceRule::default(),
+                GapRule::default()
+            ),
+            (FirstFrame::Printed, SpliceRule::ResetRamp, GapRule::Ignore)
+        );
+        let dolby = JocCompat::Dolby;
+        assert_eq!(
+            (dolby.first_frame(), dolby.splice(), dolby.gap()),
+            (
+                FirstFrame::OwnMatrix,
+                SpliceRule::MuteKeepOwn,
+                GapRule::ResetRamp
+            )
+        );
+    }
+
+    /// One frame of side information for two objects, smooth with one data
+    /// point: object `obj` has code `codes[obj]` on every channel and in every
+    /// band, or is absent (`b_joc_obj_present` 0) where it is `None`.
+    fn two_objects(codes: [Option<u8>; 2], nch: usize) -> Joc {
+        let objects = codes
+            .iter()
+            .map(|code| {
+                code.map(|q| {
+                    let mut m = [[0u8; oadec_emdf::joc::MAX_BANDS]; oadec_emdf::joc::MAX_CHANNELS];
+                    for row in m.iter_mut().take(nch) {
+                        row.fill(q);
+                    }
+                    JocObject {
+                        num_bands: 1,
+                        sparse: false,
+                        quant_idx: 1,
+                        slope: Slope::Smooth,
+                        num_dpoints: 1,
+                        offset_ts: [0, 0],
+                        mtx_q: vec![m],
+                        sparse_channel: None,
+                    }
+                })
+            })
+            .collect();
+        Joc {
+            dmx_config: 3,
+            num_channels: nch,
+            num_objects: 2,
+            ext_config: 0,
+            clipgain: 1.0,
+            seq_count: 0,
+            objects,
+            bits_used: 0,
+            padding_zero: true,
+        }
+    }
+
+    /// Round 8, WP1, hypothesis H-A1 (`SpliceRule::MuteKeepOwn`): the frame
+    /// that restarts the counter gives every object a zero matrix in every
+    /// slot it was coded for, and the frame after it interpolates from the
+    /// muted frame's own data point -- not from zero, which is what `cut`
+    /// does (H-B1, the wrong model by round 8's measurements), and not from
+    /// the frame before the mute. An object the muted frame does not carry
+    /// keeps the history it had. With a lag the zero slots move with it:
+    /// the muted frame's first `lag` slots still meet the tail of the frame
+    /// before, and the next frame's first `lag` slots meet zero.
+    ///
+    /// The matrices move from frame to frame, so the three histories the
+    /// next frame could start from are three different values; every value
+    /// is worked out by hand from clause 6.6.4 (`dequantize`) and the
+    /// smooth interpolation of clause 6.6.5.
+    #[test]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "slot and object index the decoder's matrices and the tail alike"
+    )]
+    fn mute_keep_own_zeroes_the_frame_and_keeps_its_matrix() {
+        const NCH: usize = 5;
+        const NUM_TS: usize = 24;
+        // codes: two frames before, the muted frame (object 1 absent), the next
+        let before = [
+            two_objects([Some(150), Some(120)], NCH),
+            two_objects([Some(60), Some(170)], NCH),
+        ];
+        let muted = two_objects([Some(130), None], NCH);
+        let next = two_objects([Some(40), Some(80)], NCH);
+        let q = |code: u8| dequantize(code, 1);
+        // what each object's history is after the muted frame: object 0 its
+        // own data point in the muted frame, object 1 the frame before's
+        let history = [q(130), q(170)];
+        let target = [q(40), q(80)];
+        for lag in [0usize, 3] {
+            let mut d = JocDecoder::new(NCH, 2);
+            d.set_lag(lag);
+            for joc in &before {
+                d.update(joc, NUM_TS);
+            }
+            // the tail of the frame before the mute, which the lag carries
+            let tail: Vec<[f64; 2]> = (NUM_TS - lag..NUM_TS)
+                .map(|t| [0, 1].map(|obj| d.matrix(obj, t).expect("a matrix")[0][0]))
+                .collect();
+            d.mute(&muted, NUM_TS);
             for ts in 0..NUM_TS {
-                let m = d.applied(0, ts).expect("a matrix");
-                assert!(
-                    m.iter().all(|row| row.iter().all(|&v| v == 0.0)),
-                    "lag {lag}, slot {ts} of the cut frame"
-                );
+                for obj in 0..2 {
+                    let got = d.applied(obj, ts).expect("a matrix")[0][0];
+                    let want = if ts < lag { tail[ts][obj] } else { 0.0 };
+                    assert!(
+                        (got - want).abs() < 1e-12,
+                        "lag {lag}, muted frame, slot {ts}, object {obj}: {got} != {want}"
+                    );
+                }
             }
-            d.update(&first_frame_of(Slope::Smooth, [0, 0]), NUM_TS);
-            for ts in lag..NUM_TS {
-                let want = (ts - lag + 1) as f64 / NUM_TS as f64 * FIRST_150;
-                let got = coefficient(&d, ts, 0, 0, NCH);
-                assert!((got - want).abs() < 1e-12, "lag {lag}, slot {ts}: {got}");
-            }
-            for ts in 0..lag {
-                assert_eq!(coefficient(&d, ts, 0, 0, NCH), 0.0, "carried from the cut");
+            d.update(&next, NUM_TS);
+            for ts in 0..NUM_TS {
+                for obj in 0..2 {
+                    let got = d.applied(obj, ts).expect("a matrix")[0][0];
+                    let want = if ts < lag {
+                        0.0
+                    } else {
+                        let f = (ts - lag + 1) as f64 / NUM_TS as f64;
+                        history[obj] + f * (target[obj] - history[obj])
+                    };
+                    assert!(
+                        (got - want).abs() < 1e-12,
+                        "lag {lag}, the frame after the mute, slot {ts}, object {obj}: {got} != {want} \
+                         (from the history {}, a ramp from zero would give {})",
+                        history[obj],
+                        (ts as f64 + 1.0) / NUM_TS as f64 * target[obj]
+                    );
+                }
             }
         }
     }

@@ -11,13 +11,13 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use oadec_emdf::oamd::{BedChannel, Gain};
+use oadec_emdf::oamd::{Balance, BedChannel, Gain, TRIM_CONFIGS, TrimConfig};
 
 use crate::caf::CafWriter;
 use crate::loss::{LossKind, LossLedger};
 use crate::program::{
-    BedState, ElementState, Event, FIRST_OBJECT_ID, IsfPolicy, ObjectState, Program, STANDARD_BED,
-    WarpMode, bed_channel_id, damf_channel_name, zones_name,
+    BedState, DAMF_BED_ORDER, ElementState, Event, FIRST_OBJECT_ID, IsfPolicy, ObjectState,
+    Program, STANDARD_BED, WarpMode, bed_channel_id, damf_channel_name, written_trim, zones_name,
 };
 
 /// DAMF version written.
@@ -31,8 +31,10 @@ pub const DAMF_FRAME_RATES: [&str; 5] = ["23.976", "24", "25", "29.97", "30"];
 /// Options of the writer.
 #[derive(Debug, Clone)]
 pub struct DamfOptions {
-    /// Write the full ten-channel 7.1.2 bed (silence in unused slots) so that the
-    /// first ten audio channels are always the standard bed.
+    /// Write the full ten-channel 7.1.2 bed (silence in unused slots) beside
+    /// the other coded bed channels, all in the order Dolby's encoder takes
+    /// ([`DAMF_BED_ORDER`]): a bed without Lfh and Rfh starts with the ten of
+    /// 7.1.2, one with them has them before Lts and Rts.
     pub bed_conform: bool,
     /// Frame rate written to the `.atmos` file.
     pub fps: String,
@@ -45,6 +47,14 @@ pub struct DamfOptions {
     /// The warp mode to write. `None` writes no `warpMode`, which Dolby's
     /// encoders read as warping.
     pub warp_mode: Option<WarpMode>,
+    /// The trim configurations a trim element declares
+    /// (`program::declared_trim`: those of `global_trim_mode` 2, the nine
+    /// disabled of mode 1) to write as a nested `trimMode` block, by index
+    /// (`3 * heights + surrounds`). What of them is written is
+    /// [`written_trim`]; a set with nothing to write writes no block. Opt-in (`--trim-mode stream`):
+    /// `None`, the default, writes no `trimMode` and the set is byte for
+    /// byte what it was without the option.
+    pub trim: Option<Vec<TrimConfig>>,
 }
 
 impl Default for DamfOptions {
@@ -56,8 +66,73 @@ impl Default for DamfOptions {
             creation_tool_version: env!("CARGO_PKG_VERSION").to_string(),
             isf: IsfPolicy::Error,
             warp_mode: None,
+            trim: None,
         }
     }
+}
+
+/// How many surrounds and how many heights, in the names of the trim
+/// configurations, by count index (0, 1, 2).
+const TRIM_AMOUNTS: [&str; 3] = ["No", "Some", "Many"];
+
+/// The DAMF name of the trim configuration at `index` of a trim element:
+/// the index is `3 * heights + surrounds` (round 7, M8.3: nine masters, a
+/// centre trim in one configuration each, came back at these indices).
+fn trim_config_name(index: usize) -> String {
+    format!(
+        "{}Surrounds{}Heights",
+        TRIM_AMOUNTS[index % 3],
+        TRIM_AMOUNTS[index / 3]
+    )
+}
+
+/// A balance as a master writes it: a fraction, positive towards the back
+/// (round 8, M9.21 B: +0.5, -0.5, +0.25 and -0.75 came back as sign codes
+/// 1, 0, 1, 0 and amounts 7, 7, 3, 11, `(amount + 1) / 16`).
+fn balance_value(b: Balance) -> f32 {
+    f32::from(b.sign) * b.amount
+}
+
+/// The `trimMode` block of the presentation for `configs`: under it, each
+/// configuration [`written_trim`] keeps, by name, with its fields, the form
+/// Dolby's encoders were measured to read: `centerTrim` and `surroundTrim`
+/// (round 7, M8.3), `heightTrim` in dB and the two balances as fractions
+/// (round 8, M9.21 B), and `autoTrim: false` alone for a disabled
+/// configuration (M9.21 B). Empty when none is kept.
+fn trim_mode_block(configs: &[TrimConfig]) -> String {
+    let mut block = String::new();
+    for (index, c) in written_trim(configs).iter().enumerate().take(TRIM_CONFIGS) {
+        if c.default_trim {
+            continue;
+        }
+        if block.is_empty() {
+            block.push_str("    trimMode:");
+            block.push('\n');
+        }
+        block.push_str(&format!("      {}:\n", trim_config_name(index)));
+        if c.disable_trim {
+            block.push_str("        autoTrim: false\n");
+        }
+        let fields = [
+            ("centerTrim", c.centre_db),
+            ("surroundTrim", c.surround_db),
+            ("heightTrim", c.height_db),
+            (
+                "frontBackBalanceOverheadFloor",
+                c.balance_top_bottom.map(balance_value),
+            ),
+            (
+                "frontBackBalanceListener",
+                c.balance_listener.map(balance_value),
+            ),
+        ];
+        for (name, value) in fields {
+            if let Some(v) = value {
+                block.push_str(&format!("        {name}: {v}\n"));
+            }
+        }
+    }
+    block
 }
 
 /// Errors of the writer.
@@ -86,6 +161,26 @@ pub enum DamfError {
         "bed channel {0:?} is carried by more than one bed instance, and a Dolby Atmos master file has one channel for it"
     )]
     RepeatedBedChannel(BedChannel),
+}
+
+/// The bed channels of a set and their ids, in the order they are written,
+/// in the header and in the audio: conformed, the ten of the 7.1.2 bed and
+/// every other channel coded, in [`DAMF_BED_ORDER`] (round 8, M9.23: Dolby's
+/// encoder refuses Lts and Rts before Lfh and Rfh), which moves only Lfh and
+/// Rfh of where they were; otherwise the coded channels as coded.
+fn bed_layout(coded: &[BedChannel], conform: bool) -> Vec<(u32, BedChannel)> {
+    let mut layout: Vec<BedChannel> = Vec::new();
+    if conform {
+        layout.extend(STANDARD_BED);
+        layout.extend(coded.iter().filter(|ch| !STANDARD_BED.contains(ch)));
+        layout.sort_by_key(|ch| DAMF_BED_ORDER.iter().position(|c| c == ch));
+    } else {
+        layout.extend_from_slice(coded);
+    }
+    layout
+        .into_iter()
+        .map(|ch| (bed_channel_id(ch), ch))
+        .collect()
 }
 
 /// Where an element's audio goes.
@@ -163,21 +258,7 @@ impl DamfWriter {
         }
         // Audio layout: bed channels (conformed or as coded), then objects.
         let coded_beds = program.bed_channels();
-        let mut bed_layout: Vec<(u32, BedChannel)> = Vec::new();
-        if options.bed_conform {
-            for ch in STANDARD_BED {
-                bed_layout.push((bed_channel_id(ch), ch));
-            }
-            for &ch in &coded_beds {
-                if !STANDARD_BED.contains(&ch) {
-                    bed_layout.push((bed_channel_id(ch), ch));
-                }
-            }
-        } else {
-            for &ch in &coded_beds {
-                bed_layout.push((bed_channel_id(ch), ch));
-            }
-        }
+        let bed_layout = bed_layout(&coded_beds, options.bed_conform);
         let mut slots = Vec::with_capacity(program.elements());
         for (i, ch) in coded_beds.iter().enumerate() {
             let slot = bed_layout
@@ -223,6 +304,9 @@ impl DamfWriter {
         ));
         if let Some(w) = options.warp_mode {
             atmos.push_str(&format!("    warpMode: {}\n", w.damf_name()));
+        }
+        if let Some(trim) = &options.trim {
+            atmos.push_str(&trim_mode_block(trim));
         }
         atmos.push_str("    bedInstances:\n");
         atmos.push_str("      - channels:\n");
@@ -766,5 +850,138 @@ mod tests {
         assert_eq!(sample(12 + 3), 1);
         assert_eq!(sample(24 + 11), 6);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The order Dolby's encoder takes the channels of a bed in, by the
+    /// names DAMF gives them ("SMPTE/ITU order" in its message; round 8,
+    /// M9.23: L R C LFE Lss Rss Lrs Rrs Lfh Rfh Lts Rts Lrh Rrh Lw Rw), with
+    /// LFE2 last, where tables 12 and 13 and the parser put it (not
+    /// measured). Written here apart from the code's own list.
+    const DOLBY_BED_ORDER: [BedChannel; 17] = [
+        BedChannel::L,
+        BedChannel::R,
+        BedChannel::C,
+        BedChannel::LFE,
+        BedChannel::Ls,
+        BedChannel::Rs,
+        BedChannel::Lb,
+        BedChannel::Rb,
+        BedChannel::Tfl,
+        BedChannel::Tfr,
+        BedChannel::Tsl,
+        BedChannel::Tsr,
+        BedChannel::Tbl,
+        BedChannel::Tbr,
+        BedChannel::Lw,
+        BedChannel::Rw,
+        BedChannel::LFE2,
+    ];
+
+    /// Every bed of table 12 (`bed_channel_assignment[]`, ten bits) and of
+    /// table 13 (`nonstd_bed_channel_assignment[]`, seventeen bits).
+    fn every_bed() -> impl Iterator<Item = Vec<BedChannel>> {
+        (0..1u16 << 10)
+            .map(BedChannel::from_standard)
+            .chain((0..1u32 << 17).map(BedChannel::from_non_standard))
+    }
+
+    fn channels_of(layout: &[(u32, BedChannel)]) -> Vec<BedChannel> {
+        layout
+            .iter()
+            .map(|&(id, ch)| {
+                assert_eq!(id, bed_channel_id(ch), "{ch:?}");
+                ch
+            })
+            .collect()
+    }
+
+    /// Round 8, M9.23: Dolby's encoder refused a conformed 16-channel bed
+    /// written with the ten of 7.1.2 first (Lts and Rts before Lfh and
+    /// Rfh) as "Bed channels not in SMPTE/ITU order", and took the same bed
+    /// in its coded order. A conformed bed is written in that order: the
+    /// header names the channels in it, with the ids they always had, and
+    /// each channel's audio is in its column.
+    #[test]
+    fn a_conformed_bed_is_written_in_the_order_dolby_takes() {
+        let dir = std::env::temp_dir().join(format!("oadec-damf-bed-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = Program {
+            // table 12 bits 0 to 8: L/R, C, LFE, Ls/Rs, Lb/Rb, Tfl/Tfr,
+            // Tsl/Tsr, Tbl/Tbr, Lw/Rw
+            beds: vec![BedChannel::from_standard(0x1ff)],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut w =
+            DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default()).unwrap();
+        assert_eq!(w.channels(), 16);
+        let frame: Vec<i32> = (1..=16).collect();
+        w.write_frame(&frame).unwrap();
+        w.finish().unwrap();
+
+        let atmos = std::fs::read_to_string(dir.join("t.atmos")).unwrap();
+        assert!(
+            atmos.contains(
+                "    scBedConfiguration: [0, 1, 2, 3, 4, 5, 6, 7, 130, 131, 8, 9, 132, 133, 134, 135]
+"
+            ),
+            "{atmos}"
+        );
+        let names: Vec<&str> = atmos
+            .lines()
+            .filter_map(|l| l.strip_prefix("          - channel: "))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs", "Lfh", "Rfh", "Lts", "Rts",
+                "Lrh", "Rrh", "Lw", "Rw"
+            ]
+        );
+        // the coded order is that order: element k is in column k
+        let audio = std::fs::read(dir.join("t.atmos.audio")).unwrap();
+        let data = &audio[68..];
+        let sample =
+            |i: usize| i32::from_be_bytes([data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 0]) >> 8;
+        for (k, want) in frame.iter().enumerate() {
+            assert_eq!(sample(k), *want, "column {k}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every conformed bed, of either table, is the ten of 7.1.2 and every
+    /// other channel coded, once, in Dolby's order.
+    #[test]
+    fn every_conformed_bed_is_in_the_order_dolby_takes() {
+        let rank = |ch: &BedChannel| DOLBY_BED_ORDER.iter().position(|c| c == ch).unwrap();
+        for coded in every_bed() {
+            let layout = channels_of(&bed_layout(&coded, true));
+            let mut want: Vec<BedChannel> = STANDARD_BED.to_vec();
+            want.extend(coded.iter().filter(|ch| !STANDARD_BED.contains(ch)));
+            want.sort_by_key(rank);
+            assert_eq!(layout, want, "{coded:?}");
+        }
+    }
+
+    /// What does not change (round 8, M9.23 fix): a bed without Lfh and Rfh
+    /// (Tfl, Tfr) is laid out as before, the ten of 7.1.2 and then the
+    /// other coded channels as coded, so a bed of 7.1.2 or less is the ten
+    /// of 7.1.2 alone; and a bed not conformed is the coded bed.
+    #[test]
+    fn a_bed_without_front_heights_is_laid_out_as_before() {
+        for coded in every_bed() {
+            assert_eq!(channels_of(&bed_layout(&coded, false)), coded);
+            if coded.contains(&BedChannel::Tfl) || coded.contains(&BedChannel::Tfr) {
+                continue;
+            }
+            let mut before: Vec<BedChannel> = STANDARD_BED.to_vec();
+            before.extend(coded.iter().filter(|ch| !STANDARD_BED.contains(ch)));
+            let layout = channels_of(&bed_layout(&coded, true));
+            assert_eq!(layout, before, "{coded:?}");
+            if coded.iter().all(|ch| STANDARD_BED.contains(ch)) {
+                assert_eq!(layout, STANDARD_BED, "{coded:?}");
+            }
+        }
     }
 }

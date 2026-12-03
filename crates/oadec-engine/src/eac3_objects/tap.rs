@@ -21,8 +21,10 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use oadec_emdf::joc::MAX_CHANNELS;
-use oadec_joc::{Analysis, BANDS, Carry, Complex, FirstFrame, JocDecoder};
+use oadec_emdf::joc::{Joc, MAX_CHANNELS, Slope};
+use oadec_joc::{
+    Analysis, BANDS, Carry, Complex, FirstFrame, GapRule, JocCompat, JocDecoder, SpliceRule,
+};
 use serde_json::{Value, json};
 
 /// Measurement switches of a tapped decode, kept out of
@@ -46,12 +48,105 @@ pub struct TapOptions {
     /// ([`ClipGainStart`]). [`ClipGainStart::One`] by default. A frame after a
     /// splice starts from the gain of the frame before it either way.
     pub clip_gain_start: ClipGainStart,
-    /// At a splice of the JOC sequence counter (a zero after the first
-    /// frame, clause 6.3.3.3), give no object out for the frame that
-    /// restarts the counter, forget the matrix history with it, and so ramp
-    /// the next frame from zero. The core and the LFE are left alone, and a
-    /// counter that skips without a zero is not a splice. Off by default.
-    pub splice_mute: bool,
+    /// What a zero of the JOC sequence counter after the first frame does
+    /// ([`SpliceRule`], clause 6.3.3.3). [`SpliceRule::ResetRamp`] by
+    /// default, the decode; [`SpliceRule::MuteKeepOwn`] is what
+    /// `--joc-compat dolby` does. The core and the LFE are left alone either
+    /// way.
+    pub splice: SpliceRule,
+    /// What a JOC sequence counter that skips without a zero does
+    /// ([`GapRule`]). [`GapRule::Ignore`] by default, the decode;
+    /// [`GapRule::ResetRamp`] is what `--joc-compat dolby` does.
+    pub gap: GapRule,
+}
+
+impl TapOptions {
+    /// The three rules of `compat` -- the first frame, a splice and a gap --
+    /// and every other switch as the decode has it.
+    /// `TapOptions::compat(JocCompat::Standard)` is `TapOptions::default()`.
+    #[must_use]
+    pub fn compat(compat: JocCompat) -> Self {
+        Self {
+            first_frame: compat.first_frame(),
+            splice: compat.splice(),
+            gap: compat.gap(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Takes `name` and the value after it out of `args`: `Ok(None)` when the
+/// flag is not there, an error when it has no value or one `parse` refuses.
+fn take<T>(
+    args: &mut Vec<String>,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let Some(at) = args.iter().position(|a| a == name) else {
+        return Ok(None);
+    };
+    if at + 1 >= args.len() {
+        return Err(format!("{name} needs a value"));
+    }
+    let value = args.remove(at + 1);
+    args.remove(at);
+    parse(&value)
+        .map(Some)
+        .ok_or_else(|| format!("{name}: {value:?} is not one of the values it takes"))
+}
+
+/// The switches of `examples/joc_tap.rs`, taken out of `args` wherever they
+/// stand, and whether the core is dithered (`--no-dither` turns it off):
+/// `--joc-compat standard|dolby` sets the three rules of the mode, and
+/// `--splice reset-ramp|mute-keep-own`, `--gap ignore|reset-ramp`,
+/// `--reset-banks`, `--first-frame-own` and `--clip-gain-own` change one
+/// each over it. What is left in `args` is the stream and the directory.
+///
+/// # Errors
+/// A switch without its value or with one it does not take, and anything
+/// else that starts with `--` (the round 7 `--splice-mute` among it).
+pub fn tap_args(args: &mut Vec<String>) -> Result<(TapOptions, bool), String> {
+    let compat = take(args, "--joc-compat", |v| match v {
+        "standard" => Some(JocCompat::Standard),
+        "dolby" => Some(JocCompat::Dolby),
+        _ => None,
+    })?
+    .unwrap_or_default();
+    let splice = take(args, "--splice", |v| match v {
+        "reset-ramp" => Some(SpliceRule::ResetRamp),
+        "mute-keep-own" => Some(SpliceRule::MuteKeepOwn),
+        _ => None,
+    })?;
+    let gap = take(args, "--gap", |v| match v {
+        "ignore" => Some(GapRule::Ignore),
+        "reset-ramp" => Some(GapRule::ResetRamp),
+        _ => None,
+    })?;
+    let mut flag = |name: &str| {
+        let had = args.iter().any(|a| a == name);
+        args.retain(|a| a != name);
+        had
+    };
+    let mut measure = TapOptions::compat(compat);
+    measure.reset_banks = flag("--reset-banks");
+    if flag("--first-frame-own") {
+        measure.first_frame = FirstFrame::OwnMatrix;
+    }
+    if flag("--clip-gain-own") {
+        measure.clip_gain_start = ClipGainStart::OwnValue;
+    }
+    if let Some(splice) = splice {
+        measure.splice = splice;
+    }
+    if let Some(gap) = gap {
+        measure.gap = gap;
+    }
+    let dither = !flag("--no-dither");
+    if let Some(unknown) = args.iter().find(|a| a.starts_with("--")) {
+        // `--splice-mute` (round 7) was taken out in round 8 for `--splice`
+        return Err(format!("{unknown} is not a switch of joc_tap"));
+    }
+    Ok((measure, dither))
 }
 
 /// What the clip gain of the first frame of a stream starts from.
@@ -103,8 +198,11 @@ pub struct TapSlot<'a> {
     /// `joc_seq_count` of the frame's payload, `None` for a frame without one
     /// and for the flush.
     pub seq_count: Option<u16>,
-    /// This frame's counter said the stream was spliced, and the matrix
-    /// history was forgotten before its first slot (clause 6.3.3.3).
+    /// This frame's counter said the stream was spliced: a zero after the
+    /// first frame (clause 6.3.3.3). What the splice did is
+    /// [`TapOptions::splice`]: the matrix history forgotten before the
+    /// frame's first slot, or the frame muted. A gap in the counter is not a
+    /// splice, whatever [`TapOptions::gap`] does with it.
     pub reset: bool,
     /// The slot belongs to the zeros run through the banks after the last
     /// frame.
@@ -114,6 +212,10 @@ pub struct TapSlot<'a> {
     pub downmix: &'a [[Complex; BANDS]],
     /// The objects the matrix makes of it, `[obj][sb]`, before synthesis.
     pub objects: &'a [[Complex; BANDS]],
+    /// The frame's JOC payload as the decode read it, `None` for a frame
+    /// without one and for the flush: what it codes of each object, its
+    /// slope, data points and offsets, and which objects it does not carry.
+    pub payload: Option<&'a Joc>,
     /// The decoder, for the matrix each object meets in this slot
     /// ([`TapSlot::matrix`]).
     pub(super) decoder: &'a JocDecoder,
@@ -152,6 +254,9 @@ struct DirTap {
     objects: BufWriter<File>,
     start: Option<TapStart>,
     slots: Vec<Value>,
+    /// What each frame's payload codes of each object ([`frame_objects`]),
+    /// frame by frame.
+    frame_objects: Vec<Value>,
     /// Whether the first frame's JOC payload was read, so that its matrices
     /// and its clip gain were used; `None` until its first slot. A payload
     /// refused for a reserved extension starts the pipeline with its header
@@ -181,6 +286,7 @@ impl DirTap {
             objects: plane(dir, "objects.f64")?,
             start: None,
             slots: Vec::new(),
+            frame_objects: Vec::new(),
             first_frame_read: None,
             first_frame_slots: 0,
             error: None,
@@ -237,12 +343,69 @@ impl JocTap for DirTap {
             self.first_frame_read
                 .get_or_insert(slot.seq_count.is_some());
         }
+        if slot.ts == 0
+            && !slot.flush
+            && let Some(start) = &self.start
+        {
+            self.frame_objects
+                .push(frame_objects(slot.payload, start.objects));
+        }
         if self.error.is_none()
             && let Err(e) = self.write_slot(slot)
         {
             self.error = Some(e);
         }
     }
+}
+
+/// The name of a first-frame rule in a dump and in the loss report.
+pub(super) const fn first_frame_name(rule: FirstFrame) -> &'static str {
+    match rule {
+        FirstFrame::Printed => "printed",
+        FirstFrame::OwnMatrix => "own-matrix",
+    }
+}
+
+/// The name of a splice rule in a dump and in the loss report.
+pub(super) const fn splice_name(rule: SpliceRule) -> &'static str {
+    match rule {
+        SpliceRule::ResetRamp => "reset-ramp",
+        SpliceRule::MuteKeepOwn => "mute-keep-own",
+    }
+}
+
+/// The name of a gap rule in a dump and in the loss report.
+pub(super) const fn gap_name(rule: GapRule) -> &'static str {
+    match rule {
+        GapRule::Ignore => "ignore",
+        GapRule::ResetRamp => "reset-ramp",
+    }
+}
+
+/// What `payload` codes of each of `objects` objects, as `index.json` gives
+/// it: `[slope, num_dpoints, offset_ts_0, offset_ts_1]` (the offsets one-based
+/// as coded, zero for a smooth slope), `null` for an object the payload does
+/// not carry (`b_joc_obj_present` 0), and `null` for the whole frame without
+/// a payload. A frame ends on its last data point unless that is switched
+/// to at a slot the frame never reaches, which these say.
+fn frame_objects(payload: Option<&Joc>, objects: usize) -> Value {
+    let Some(payload) = payload else {
+        return Value::Null;
+    };
+    (0..objects)
+        .map(|obj| match payload.objects.get(obj) {
+            Some(Some(info)) => json!([
+                match info.slope {
+                    Slope::Smooth => "smooth",
+                    Slope::Steep => "steep",
+                },
+                info.num_dpoints,
+                info.offset_ts[0],
+                info.offset_ts[1]
+            ]),
+            _ => Value::Null,
+        })
+        .collect()
 }
 
 fn interleaved(path: &Path, columns: &[&[f64]]) -> std::io::Result<()> {
@@ -287,7 +450,16 @@ fn interleaved(path: &Path, columns: &[&[f64]]) -> std::io::Result<()> {
 ///   `first_frame_applied` and `clip_gain_start_applied` whether
 ///   [`FirstFrame::OwnMatrix`] and [`ClipGainStart::OwnValue`] were asked for
 ///   and had that payload to act on (the second also needs the clip gain to
-///   be applied at all). A switch that did not act changed nothing.
+///   be applied at all). A switch that did not act changed nothing. `splice`
+///   (`reset-ramp` or `mute-keep-own`) and `gap` (`ignore` or `reset-ramp`)
+///   name the rules of [`TapOptions::splice`] and [`TapOptions::gap`],
+///   `splices` and `seq_gaps` count what they acted on. `frame_objects`
+///   gives, frame by frame, what the payload codes of each object
+///   (`frame_object_fields`: the slope, the number of data points and the two
+///   offsets as coded), `null` for an object it does not carry and for a
+///   frame without a payload, and `steep_reading` the reading of the steep
+///   switch (`measured` or `as-printed`): together they say where a frame's
+///   last slot is not its last data point.
 ///
 /// Slots run from the first slot of the first frame; an object sample `i` is
 /// synthesis output sample `i + object_delay`. The decode is one of its own:
@@ -427,10 +599,7 @@ fn dump(
         "frames": pcm.frames,
         "splices": pcm.splices,
         "reset_banks": measure.reset_banks,
-        "first_frame": match measure.first_frame {
-            FirstFrame::Printed => "printed",
-            FirstFrame::OwnMatrix => "own-matrix",
-        },
+        "first_frame": first_frame_name(measure.first_frame),
         "clip_gain_start": match measure.clip_gain_start {
             ClipGainStart::One => "one",
             ClipGainStart::OwnValue => "own-value",
@@ -442,7 +611,12 @@ fn dump(
             && measure.clip_gain_start == ClipGainStart::OwnValue,
         "frame0_slots": FRAME_SLOTS,
         "first_frame_slots": tap.first_frame_slots,
-        "splice_mute": measure.splice_mute,
+        "splice": splice_name(measure.splice),
+        "gap": gap_name(measure.gap),
+        "seq_gaps": pcm.seq_gaps,
+        "steep_reading": if opts.steep_as_printed { "as-printed" } else { "measured" },
+        "frame_object_fields": ["slope", "num_dpoints", "offset_ts_0", "offset_ts_1"],
+        "frame_objects": tap.frame_objects,
         "dither": opts.core.dither,
         "slot_fields": ["frame", "ts", "seq_count", "reset", "flush", "clip_gain_before", "clip_gain"],
         "slots": tap.slots,

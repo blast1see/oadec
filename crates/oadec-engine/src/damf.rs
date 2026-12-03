@@ -1,17 +1,18 @@
 //! `oadec decode --format damf|adm`: the object presentation and its metadata
 //! as a Dolby Atmos Master Format set or an ADM BWF file.
 
+use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use oadec_emdf::container::{self, PAYLOAD_ID_OAMD};
-use oadec_emdf::oamd::{BedChannel, Oamd};
+use oadec_emdf::oamd::{BedChannel, Oamd, TRIM_CONFIGS, TrimConfig};
 use oadec_spatial::program::ISF_TYPES;
 use oadec_spatial::{
     AdmError, AdmOptions, AdmWriter, DamfError, DamfOptions, DamfWriter, Event, Interpolation,
-    IsfPolicy, LossLedger, Program, Timeline, WarpMode,
+    IsfPolicy, LossLedger, Program, Timeline, WarpMode, declared_trim, declared_warp,
 };
 use oadec_truehd::channel::ExtraChannelMeaning;
 use oadec_truehd::{
@@ -65,7 +66,9 @@ pub(crate) fn note_non_profile(opts: &Options, err: &mut dyn Write) -> io::Resul
 /// The warp mode an object output names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Warp {
-    /// The one the stream declares; a TrueHD stream declares none.
+    /// The one the stream declares: that of its first Object Audio
+    /// Metadata payload (of a TrueHD stream, the first whose elements fit
+    /// their sizes, read before the output opens).
     Stream,
     /// Direct render.
     Normal,
@@ -100,20 +103,203 @@ pub(crate) fn note_no_warp_mode(why: &str, remarks: &mut dyn Write) -> io::Resul
     )
 }
 
-/// Opens the output for a stream that declares `declared`, with the warp mode
-/// the options ask for, and tells the timeline what the output will read as.
-pub(crate) fn open_sink(
+/// The trim configurations an object output writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrimMode {
+    /// The ones the first payload declares, when its trim element is of
+    /// `global_trim_mode` 1 or 2, as a `trimMode` block of a DAMF set
+    /// (`oadec_spatial::program::written_trim`). A TrueHD stream's object
+    /// output keeps none.
+    Stream,
+}
+
+/// What `--trim-mode` with an ADM BWF file is told.
+pub const TRIM_MODE_IS_DAMF: &str = "--trim-mode writes trim configurations into the header of a \
+     DAMF set: it applies to --format damf";
+
+/// What `--trim-mode stream` does when it has no configurations to keep, in
+/// a line to `remarks`.
+pub(crate) fn note_no_trim(why: &str, remarks: &mut dyn Write) -> io::Result<()> {
+    writeln!(
+        remarks,
+        "note: {why}, so the output writes no trim configurations; a stream's are counted as dropped"
+    )
+}
+
+/// Opens the output for a stream whose first payload is `first` (`None`
+/// when the output opens before it reads one), with the warp mode and the
+/// trim configurations the options ask for, and tells the timeline what the
+/// output will read as.
+pub(crate) fn open_sink_for(
     dir: &Path,
     name: &str,
     program: &Program,
     rate: u32,
     opts: &Options,
-    declared: Option<WarpMode>,
+    first: Option<&Oamd>,
     timeline: &mut Timeline,
 ) -> Result<Sink> {
-    let warp = opts.warp.and_then(|w| w.resolve(declared));
+    let sink = open(
+        dir,
+        name,
+        program,
+        rate,
+        opts,
+        first.and_then(declared_warp),
+        first.and_then(declared_trim),
+        timeline,
+    )?;
+    if opts.trim_mode == Some(TrimMode::Stream)
+        && first.is_some()
+        && timeline.signalled_trim.is_none()
+    {
+        // The first payload declares no configurations, so the header writes
+        // none, which says the defaults: what a later payload declares is
+        // held against that.
+        timeline.signalled_trim = Some(vec![
+            TrimConfig {
+                default_trim: true,
+                ..TrimConfig::default()
+            };
+            TRIM_CONFIGS
+        ]);
+    }
+    Ok(sink)
+}
+
+/// Opens the output of a TrueHD stream whose first whole payload is
+/// `first` (see [`first_truehd_payload`]; `None` when it has none or the
+/// options do not ask for it): its warp mode, and no trim configurations,
+/// which the TrueHD output does not keep (Dolby's TrueHD encoder writes
+/// both, M8.3 and M9.20; no measurement has taken a TrueHD stream's trims
+/// through a DAMF set and an encoder again).
+fn open_truehd_sink(
+    dir: &Path,
+    name: &str,
+    program: &Program,
+    rate: u32,
+    opts: &Options,
+    first: Option<&Oamd>,
+    timeline: &mut Timeline,
+) -> Result<Sink> {
+    open(
+        dir,
+        name,
+        program,
+        rate,
+        opts,
+        first.and_then(declared_warp),
+        None,
+        timeline,
+    )
+}
+
+/// Whether every element of `oamd` fits the size it declares. An encoder
+/// writes the first payload of a segment with another payload's size, and
+/// `Oamd::parse` reads it anyway (`ElementMd::size_ok`); a stream's
+/// declarations are not read from such a payload.
+fn is_whole(oamd: &Oamd) -> bool {
+    oamd.elements.iter().all(|e| e.size_ok)
+}
+
+/// The first of `payloads`, Object Audio Metadata payloads in stream order,
+/// that parses and is whole ([`is_whole`]).
+fn first_whole<'a>(payloads: impl IntoIterator<Item = &'a [u8]>) -> Option<Oamd> {
+    payloads
+        .into_iter()
+        .filter_map(|p| Oamd::parse(p).ok())
+        .find(is_whole)
+}
+
+/// What stops [`first_truehd_payload`]'s pass: the payload it was after, or
+/// `None` at a change of configuration the decode stops at too.
+#[derive(Debug)]
+struct Found(Option<Oamd>);
+
+impl fmt::Display for Found {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.0 {
+            Some(_) => "the first whole payload",
+            None => "no whole payload before a change of configuration",
+        })
+    }
+}
+
+impl std::error::Error for Found {}
+
+/// The first whole Object Audio Metadata payload of a TrueHD stream
+/// ([`first_whole`]), read in a pass of its own that stops there, so that
+/// the output, which opens at the first access unit, can name what it
+/// declares. A unit that does not parse is passed over, as the decode
+/// conceals it, and the pass ends where the decode does, at a change to
+/// another layout. `None` when there is no whole payload before that.
+fn first_truehd_payload(source: &Source) -> Option<Oamd> {
+    let mut config: Option<StreamConfig> = None;
+    let pass = input::for_each_unit(source, |unit| {
+        let Ok((au, cfg)) = AccessUnit::parse(&unit.bytes, config.as_ref()) else {
+            return Ok(());
+        };
+        if config
+            .as_ref()
+            .is_some_and(|c| c.incompatible_with(&cfg).is_some())
+        {
+            return Err(Found(None).into());
+        }
+        config = Some(cfg);
+        if let Some(extra) = &au.extra
+            && let ExtraKind::Evolution { frame: evo, .. } = &extra.kind
+            && !evo.is_empty()
+            && let Ok(c) = container::parse_evolution(evo)
+            && let Some(first) = first_whole(
+                c.payloads
+                    .iter()
+                    .filter(|p| p.id == PAYLOAD_ID_OAMD)
+                    .map(|p| &p.data[..]),
+            )
+        {
+            return Err(Found(Some(first)).into());
+        }
+        Ok(())
+    });
+    pass.err()
+        .and_then(|e| e.downcast::<Found>().ok())
+        .and_then(|found| found.0)
+}
+
+/// Why `--warp-mode stream` has no mode to keep for a TrueHD stream whose
+/// first whole payload is `first`; `None` when it has one.
+fn truehd_warp_note(first: Option<&Oamd>) -> Option<&'static str> {
+    match first {
+        None => Some("no Object Audio Metadata payload of this stream fits its declared size"),
+        Some(o) if declared_warp(o).is_none() => {
+            Some("the first payload of this stream declares no warp mode")
+        }
+        Some(_) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open(
+    dir: &Path,
+    name: &str,
+    program: &Program,
+    rate: u32,
+    opts: &Options,
+    declared_warp: Option<WarpMode>,
+    declared_trim: Option<Vec<TrimConfig>>,
+    timeline: &mut Timeline,
+) -> Result<Sink> {
+    if opts.adm && opts.trim_mode.is_some() {
+        return Err(crate::calls::refusal(TRIM_MODE_IS_DAMF));
+    }
+    let warp = opts.warp.and_then(|w| w.resolve(declared_warp));
     timeline.signalled_warp = warp;
-    Sink::create(dir, name, program, rate, opts, warp)
+    let trim = match opts.trim_mode {
+        Some(TrimMode::Stream) => declared_trim,
+        None => None,
+    };
+    timeline.signalled_trim.clone_from(&trim);
+    Sink::create(dir, name, program, rate, opts, warp, trim)
 }
 
 /// Options of the object output.
@@ -138,6 +324,10 @@ pub struct Options {
     /// `--ecpl-spec` entirely, which made three measurement flags read as
     /// applied while the object path decoded with the defaults.
     pub core: oadec_eac3::Options,
+    /// E-AC-3 only: what the coefficients without bits of a coupling channel
+    /// of the core coded with the hybrid transform give
+    /// ([`oadec_eac3::frame::AhtCouplingFill`]); zero by default.
+    pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// E-AC-3 JOC: the hidden measurement overrides (`--joc-lag`,
     /// `--joc-low-band`, `--joc-phase`), none by default.
     pub joc: crate::eac3_objects::JocOverrides,
@@ -160,6 +350,9 @@ pub struct Options {
     pub interpolation: Interpolation,
     /// The warp mode the output names, if it is asked to name one.
     pub warp: Option<Warp>,
+    /// DAMF: the trim configurations the set writes, if it is asked to
+    /// write any; `None`, the default, writes none (opt-in, round 8).
+    pub trim_mode: Option<TrimMode>,
     /// TrueHD: what to do with an access unit that cannot be read; `None`
     /// for the default, which is to conceal it. An E-AC-3 decode has its own
     /// way with a bad frame, and is not to be handed one.
@@ -175,6 +368,7 @@ impl Default for Options {
             sparse_as_printed: false,
             steep_as_printed: false,
             core: oadec_eac3::Options::default(),
+            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
             joc: crate::eac3_objects::JocOverrides::default(),
             keep_duplicates: false,
             bed_conform: true,
@@ -187,6 +381,7 @@ impl Default for Options {
             fps: "24".to_string(),
             interpolation: Interpolation::Profile,
             warp: None,
+            trim_mode: None,
             on_error: None,
         }
     }
@@ -225,12 +420,14 @@ pub(crate) fn print_profile(sink: &SinkSummary, err: &mut dyn Write) -> io::Resu
 /// Writes the loss ledger of an output as JSON when a path was given.
 /// `overrides` are the measurement overrides the run was given (see
 /// `eac3_objects::JocOverrides`); the report always carries the list, empty
-/// when there were none.
+/// when there were none. `policy` is written only when given
+/// (`--joc-compat dolby`).
 pub(crate) fn write_loss_report(
     target: &str,
     losses: &LossLedger,
     path: Option<&Path>,
     overrides: &[serde_json::Value],
+    policy: Option<&serde_json::Value>,
 ) -> Result<()> {
     if let Some(p) = path {
         let kinds: Vec<serde_json::Value> = losses
@@ -253,7 +450,7 @@ pub(crate) fn write_loss_report(
             .iter()
             .map(|(ramp, n)| (ramp.to_string(), json!(n)))
             .collect();
-        let doc = json!({
+        let mut doc = json!({
             "schema": oadec_spatial::loss::REPORT_SCHEMA,
             "target": target,
             "declared_loss": losses.declared_loss(),
@@ -261,6 +458,9 @@ pub(crate) fn write_loss_report(
             "ramp_sources": ramps,
             "overrides": overrides,
         });
+        if let (Some(policy), Some(fields)) = (policy, doc.as_object_mut()) {
+            fields.insert("policy".to_string(), policy.clone());
+        }
         let mut text = serde_json::to_string_pretty(&doc)?;
         text.push('\n');
         std::fs::write(p, text).with_context(|| format!("writing {}", p.display()))?;
@@ -394,6 +594,7 @@ impl Sink {
         rate: u32,
         opts: &Options,
         warp: Option<WarpMode>,
+        trim: Option<Vec<TrimConfig>>,
     ) -> Result<Self> {
         if opts.adm {
             let mut options = AdmOptions {
@@ -424,6 +625,7 @@ impl Sink {
                 isf: opts.isf,
                 fps: opts.fps.clone(),
                 warp_mode: warp,
+                trim,
                 ..DamfOptions::default()
             };
             match DamfWriter::create(dir, name, program, rate, &options) {
@@ -591,6 +793,7 @@ impl Written {
             &self.losses,
             self.opts.loss_report.as_deref(),
             &[],
+            None,
         )
     }
 
@@ -632,6 +835,10 @@ pub fn write(
     opts: &Options,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
+    // refused before anything is read or made, as the sink would refuse it
+    if opts.adm && opts.trim_mode.is_some() {
+        return Err(crate::calls::refusal(TRIM_MODE_IS_DAMF));
+    }
     let started = Instant::now();
     // the checks of `verify` read the stream in a pass of their own, beside the
     // decode: a presentation reads only its substreams, and only some outputs
@@ -687,21 +894,37 @@ pub fn write(
                 bail!("the stream does not start with a major sync");
             };
             let program = program_from_major_sync(ms)?;
-            // No TrueHD stream measured carries a trim element, so nothing is read
-            // here and the note says so; if one ever does, the timeline counts it.
-            if opts.warp == Some(Warp::Stream) {
-                note_no_warp_mode(
-                    "no TrueHD stream measured has declared a warp mode",
+            // The output opens here, before this unit's payloads are read.
+            // Dolby's TrueHD encoder writes a trim element with the master's
+            // warp mode in every payload (round 8, M9.20: all four modes, 63
+            // payloads of 63) and the trim configurations too (round 7, M8.3).
+            // Under `--warp-mode stream` the mode is that of the first whole
+            // payload, read in a pass of its own; the payloads before it, if
+            // any, are counted against it as every later one is. The trim
+            // configurations are not kept: the note says so and the timeline
+            // counts them.
+            let first = if opts.warp == Some(Warp::Stream) {
+                let first = first_truehd_payload(source);
+                if let Some(why) = truehd_warp_note(first.as_ref()) {
+                    note_no_warp_mode(why, remarks)?;
+                }
+                first
+            } else {
+                None
+            };
+            if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {
+                note_no_trim(
+                    "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
                     remarks,
                 )?;
             }
-            sink = Some(open_sink(
+            sink = Some(open_truehd_sink(
                 dir,
                 &name,
                 &program,
                 rate,
                 opts,
-                None,
+                first.as_ref(),
                 &mut timeline,
             )?);
             program_from_sync = Some(program);
@@ -1004,6 +1227,7 @@ mod tests {
             sparse_as_printed: false,
             steep_as_printed: false,
             core: oadec_eac3::Options::default(),
+            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
             keep_duplicates: false,
             bed_conform: false,
             all_events: false,
@@ -1015,8 +1239,495 @@ mod tests {
             fps: "24".to_string(),
             interpolation: Interpolation::Profile,
             warp: None,
+            trim_mode: None,
             on_error: Some(crate::decode::OnError::Stop),
         }
+    }
+
+    /// Round 8, WP4 (D3): under `--warp-mode stream` the TrueHD object
+    /// output names the warp mode of the first whole payload (KA-10 below).
+    /// The fixture's payloads carry no trim element, so there is none to
+    /// name: the note says so, as the E-AC-3 output's does, and the set names
+    /// no `warpMode`, which an encoder reads as warping. A mode given by name
+    /// is written.
+    #[test]
+    fn truehd_warp_mode_stream_says_when_the_first_payload_declares_none() {
+        let dir = std::env::temp_dir().join(format!("oadec-thd-warp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Source::file(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oadec-cli/tests/fixtures/authored-scene.mlp"),
+        );
+        let run = |name: &str, warp: Warp| {
+            let opts = Options {
+                warp: Some(warp),
+                ..Options::default()
+            };
+            let mut remarks = Vec::new();
+            let written = write(&source, &dir.join(name), &opts, &mut remarks).unwrap();
+            let warp_dropped = written
+                .losses
+                .count(oadec_spatial::LossKind::WarpModeDropped);
+            written.findings().unwrap();
+            let atmos = std::fs::read_to_string(dir.join(format!("{name}.atmos"))).unwrap();
+            (String::from_utf8(remarks).unwrap(), atmos, warp_dropped)
+        };
+        let (remarks, atmos, dropped) = run("stream", Warp::Stream);
+        let mut note = Vec::new();
+        note_no_warp_mode(
+            "the first payload of this stream declares no warp mode",
+            &mut note,
+        )
+        .unwrap();
+        assert!(
+            remarks.contains(std::str::from_utf8(&note).unwrap()),
+            "{remarks}"
+        );
+        assert!(!atmos.contains("warpMode"), "{atmos}");
+        // the fixture carries no trim element: nothing to drop
+        assert_eq!(dropped, 0);
+        let (remarks, atmos, _) = run("normal", Warp::Normal);
+        assert!(!remarks.contains("warp mode"), "{remarks}");
+        assert!(
+            atmos.contains(&format!("    warpMode: {}\n", WarpMode::Normal.damf_name())),
+            "{atmos}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same, a payload further: a sink opened as the TrueHD output
+    /// opens it under `--warp-mode stream` when the stream has no whole
+    /// payload (no declared mode) tells the timeline that the output reads as
+    /// warping, so a payload that declares another mode -- Lo/Ro, code 3 --
+    /// has it counted as dropped, once.
+    #[test]
+    fn a_sink_opened_without_a_declared_mode_counts_the_mode_a_payload_declares() {
+        use crate::oamd::vectors as V;
+        use oadec_emdf::oamd::Element;
+        let dir = std::env::temp_dir().join(format!("oadec-thd-warp-sink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = V::payload(
+            false,
+            &[V::el(1, V::object(0)), V::el(2, V::trim(0, 0, 0, 0))],
+            &V::Bits::default(),
+        );
+        let mut oamd = Oamd::parse(&bytes).unwrap();
+        for e in &mut oamd.elements {
+            if let Element::Trim(t) = &mut e.element {
+                t.warp_mode = WarpMode::LoRo.code();
+            }
+        }
+        let program = Program::from_oamd(&oamd);
+        let opts = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        let mut timeline = Timeline::new(false);
+        let mut sink =
+            open_truehd_sink(&dir, "s", &program, 48_000, &opts, None, &mut timeline).unwrap();
+        assert_eq!(timeline.signalled_warp, None);
+        for at in [0, 1536] {
+            timeline
+                .push(&oamd, at, 0, |e| sink.push_event(e).unwrap())
+                .unwrap();
+        }
+        let rows = [[0i32; 1]; 3072];
+        sink.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
+        sink.finish(timeline.events).unwrap();
+        assert_eq!(
+            timeline
+                .losses
+                .count(oadec_spatial::LossKind::WarpModeDropped),
+            1
+        );
+        let atmos = std::fs::read_to_string(dir.join("s.atmos")).unwrap();
+        assert!(!atmos.contains("warpMode"), "{atmos}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// KA-10's payloads: the object element and a trim element of
+    /// `warp_mode` `warp` (`global_trim_mode` 0). `stale` declares the trim
+    /// element two bytes longer than the payload holds, as the first payload
+    /// of a segment can (`Oamd::parse` reads it; its `size_ok` is false):
+    /// the element is written with 16 bits of zero padding inside its size
+    /// and the payload cut by those two bytes, which leaves the element
+    /// whole and less than a byte of zero fill after it.
+    fn ka10_payload(warp: u64, stale: bool) -> Vec<u8> {
+        use crate::oamd::vectors as V;
+        let mut trim = V::el(2, V::warp(warp));
+        if stale {
+            trim.padding.push(16, 0);
+        }
+        let mut bytes = V::payload(false, &[V::el(1, V::object(0)), trim], &V::Bits::default());
+        if stale {
+            bytes.truncate(bytes.len() - 2);
+        }
+        bytes
+    }
+
+    fn trim_of(oamd: &Oamd) -> (u8, bool) {
+        oamd.elements
+            .iter()
+            .find_map(|e| match &e.element {
+                oadec_emdf::oamd::Element::Trim(t) => Some((t.warp_mode, e.size_ok)),
+                _ => None,
+            })
+            .expect("a trim element")
+    }
+
+    /// KA-10 (round 8, D3; M9.20 measured Dolby's TrueHD encoder writing
+    /// each of the four warp modes into every payload): the mode a TrueHD
+    /// stream declares is that of its first whole payload. A first payload
+    /// whose trim element runs past its declared size (`warp_mode` 1 here)
+    /// is passed over for the next whole one (`warp_mode` 3, Lo/Ro).
+    ///
+    /// | payloads                      | first whole | declared   | note                        |
+    /// |-------------------------------|-------------|------------|-----------------------------|
+    /// | stale (warp 1), whole (warp 3) | the second  | Lo/Ro      | none                        |
+    /// | stale (warp 1)                | none        | none       | no payload fits its size    |
+    /// | whole, no trim element        | it          | none       | first payload declares none |
+    #[test]
+    fn ka10_the_first_whole_payload_declares_the_warp_mode() {
+        use crate::oamd::vectors as V;
+        let stale = ka10_payload(1, true);
+        let whole = ka10_payload(3, false);
+        // what the two payloads are
+        assert_eq!(trim_of(&Oamd::parse(&stale).unwrap()), (1, false));
+        assert_eq!(trim_of(&Oamd::parse(&whole).unwrap()), (3, true));
+        assert!(!is_whole(&Oamd::parse(&stale).unwrap()));
+
+        let first = first_whole([&stale[..], &whole[..]]).expect("a whole payload");
+        assert_eq!(declared_warp(&first), Some(WarpMode::LoRo));
+        assert_eq!(truehd_warp_note(Some(&first)), None);
+
+        assert!(first_whole([&stale[..]]).is_none());
+        assert!(first_whole(std::iter::empty()).is_none());
+        assert_eq!(
+            truehd_warp_note(None),
+            Some("no Object Audio Metadata payload of this stream fits its declared size")
+        );
+
+        let plain = V::clean();
+        let first = first_whole([&plain[..], &whole[..]]).expect("a whole payload");
+        assert_eq!(declared_warp(&first), None);
+        assert_eq!(
+            truehd_warp_note(Some(&first)),
+            Some("the first payload of this stream declares no warp mode")
+        );
+    }
+
+    /// KA-10, the output: a TrueHD sink opened under `--warp-mode stream`
+    /// for that first whole payload names Lo/Ro, `warpMode: LoRo` in a DAMF
+    /// set and byte 152 of `dbmd` segment 9 at 0x83 (0x80 plus the code,
+    /// `dbmd.rs`) in an ADM BWF file, and the timeline reads it so: the
+    /// payloads that declare Lo/Ro lose nothing, and the stale one before
+    /// them (warping) is counted once.
+    #[test]
+    fn ka10_a_truehd_sink_names_the_warp_mode_of_the_first_whole_payload() {
+        /// Byte 152 of segment 9: after the chunk version (4 bytes), segment
+        /// 7 (100) and the id and size of segment 9 (3).
+        const WARP: usize = 4 + 100 + 3 + 152;
+        let dir = std::env::temp_dir().join(format!("oadec-thd-ka10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = Oamd::parse(&ka10_payload(1, true)).unwrap();
+        let whole = Oamd::parse(&ka10_payload(3, false)).unwrap();
+        let program = Program::from_oamd(&whole);
+        for adm in [false, true] {
+            let opts = Options {
+                warp: Some(Warp::Stream),
+                ..sink_options(adm)
+            };
+            let mut timeline = Timeline::new(false);
+            let mut sink = open_truehd_sink(
+                &dir,
+                "k",
+                &program,
+                48_000,
+                &opts,
+                Some(&whole),
+                &mut timeline,
+            )
+            .unwrap();
+            assert_eq!(timeline.signalled_warp, Some(WarpMode::LoRo));
+            assert_eq!(timeline.signalled_trim, None);
+            for (oamd, at) in [(&stale, 0), (&whole, 1536), (&whole, 3072)] {
+                timeline
+                    .push(oamd, at, 0, |e| sink.push_event(e).unwrap())
+                    .unwrap();
+            }
+            let rows = [[0i32; 1]; 4608];
+            sink.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
+            sink.finish(timeline.events).unwrap();
+            assert_eq!(
+                timeline
+                    .losses
+                    .examples(oadec_spatial::LossKind::WarpModeDropped),
+                &[(0, 0)],
+                "the stale payload, once"
+            );
+            if adm {
+                let wav = std::fs::read(dir.join("k.wav")).unwrap();
+                let at = wav
+                    .windows(4)
+                    .position(|w| w == b"dbmd")
+                    .expect("a dbmd chunk");
+                assert_eq!(wav[at + 8 + WARP], 0x80 | WarpMode::LoRo.code());
+                assert_eq!(wav[at + 8 + WARP], 0x83);
+            } else {
+                let atmos = std::fs::read_to_string(dir.join("k.atmos")).unwrap();
+                assert!(
+                    atmos.contains(&format!("    warpMode: {}\n", WarpMode::LoRo.damf_name())),
+                    "{atmos}"
+                );
+                assert!(atmos.contains("    warpMode: LoRo\n"), "{atmos}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `--trim-mode stream` under a first payload that declares no trim
+    /// configurations: the header writes none, and a later payload that
+    /// declares some is counted by the option's own rule, each time the
+    /// declaration changes to one the header does not carry. A set of nine
+    /// default configurations is what a header without a block says.
+    #[test]
+    fn trim_mode_stream_counts_against_a_first_payload_without_configurations() {
+        use crate::oamd::vectors as V;
+        use oadec_emdf::oamd::Element;
+        let dir = std::env::temp_dir().join(format!("oadec-trim-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = Oamd::parse(&V::trim_surround(6)).unwrap();
+        let with = |edit: &dyn Fn(&mut oadec_emdf::oamd::TrimElement)| {
+            let mut oamd = b.clone();
+            for e in &mut oamd.elements {
+                if let Element::Trim(t) = &mut e.element {
+                    edit(t);
+                }
+            }
+            oamd
+        };
+        let none = with(&|t| t.global_trim_mode = 0);
+        let off = with(&|t| t.global_trim_mode = 1);
+        let defaults = with(&|t| {
+            for c in &mut t.configs {
+                *c = TrimConfig {
+                    default_trim: true,
+                    ..TrimConfig::default()
+                };
+            }
+        });
+        let program = Program::from_oamd(&none);
+        let opts = Options {
+            trim_mode: Some(TrimMode::Stream),
+            ..sink_options(false)
+        };
+        for (what, payloads, dropped) in [
+            ("trims off", vec![&none, &off], 1),
+            ("B twice", vec![&none, &b, &none, &b], 2),
+            ("the defaults", vec![&none, &defaults], 0),
+        ] {
+            let mut timeline = Timeline::new(false);
+            let first = Some(payloads[0]);
+            let _sink = open_sink_for(&dir, "s", &program, 48_000, &opts, first, &mut timeline);
+            for (i, oamd) in payloads.iter().enumerate() {
+                timeline.push(oamd, 1536 * i as u64, 0, |_| {}).unwrap();
+            }
+            let counted = timeline
+                .losses
+                .count(oadec_spatial::LossKind::TrimConfigDropped);
+            assert_eq!(counted, dropped, "{what}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The pass that looks for the first whole payload ends where the decode
+    /// ends: at a major sync of another layout. What comes after it is not
+    /// in the output, so its warp mode is not this output's.
+    #[test]
+    fn the_first_payload_is_not_looked_for_past_an_incompatible_change() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-cli/tests/fixtures");
+        let read = |name: &str| std::fs::read(fixtures.join(name)).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("oadec-first-payload-{}.thd", std::process::id()));
+        let objects = read("authored-scene.mlp");
+        std::fs::write(&path, &objects).unwrap();
+        assert!(first_truehd_payload(&Source::file(&path)).is_some());
+        std::fs::write(&path, [read("truehd-51-88k.thd"), objects].concat()).unwrap();
+        assert!(first_truehd_payload(&Source::file(&path)).is_none());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// `--trim-mode stream`: a sink opened for a first payload whose trim
+    /// element is of `global_trim_mode` 2 writes its configurations and tells
+    /// the timeline, so the payloads that declare them have lost nothing.
+    /// Configuration 0 (`NoSurroundsNoHeights`) carries a surround trim of
+    /// code 6, -3 dB (table 36). Without the option the set has no
+    /// `trimMode` and the configurations are counted as dropped, once.
+    #[test]
+    fn trim_mode_stream_keeps_the_configurations_of_the_first_payload() {
+        use crate::oamd::vectors as V;
+        let dir = std::env::temp_dir().join(format!("oadec-trim-sink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let oamd = Oamd::parse(&V::trim_surround(6)).unwrap();
+        let program = Program::from_oamd(&oamd);
+        let run = |name: &str, trim_mode: Option<TrimMode>| {
+            let opts = Options {
+                trim_mode,
+                ..sink_options(false)
+            };
+            let mut timeline = Timeline::new(false);
+            let mut sink = open_sink_for(
+                &dir,
+                name,
+                &program,
+                48_000,
+                &opts,
+                Some(&oamd),
+                &mut timeline,
+            )
+            .unwrap();
+            for at in [0, 1536] {
+                timeline
+                    .push(&oamd, at, 0, |e| sink.push_event(e).unwrap())
+                    .unwrap();
+            }
+            let rows = [[0i32; 1]; 3072];
+            sink.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
+            sink.finish(timeline.events).unwrap();
+            let dropped = timeline
+                .losses
+                .count(oadec_spatial::LossKind::TrimConfigDropped);
+            let atmos = std::fs::read_to_string(dir.join(format!("{name}.atmos"))).unwrap();
+            (atmos, dropped, timeline.signalled_trim)
+        };
+        let block: String = [
+            "    trimMode:",
+            "      NoSurroundsNoHeights:",
+            "        surroundTrim: -3",
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat();
+        let block = block.as_str();
+        let (atmos, dropped, signalled) = run("kept", Some(TrimMode::Stream));
+        assert!(atmos.contains(block), "{atmos}");
+        assert_eq!(dropped, 0);
+        assert_eq!(signalled, declared_trim(&oamd));
+        let (default, dropped, signalled) = run("default", None);
+        assert!(!default.contains("trimMode"), "{default}");
+        assert_eq!(dropped, 1);
+        assert_eq!(signalled, None);
+        assert_eq!(
+            atmos.replace(block, "").replace("kept.", "default."),
+            default
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `--trim-mode` with an ADM BWF file is refused before a file is made:
+    /// the ADM profile has no trim configurations to write them in.
+    #[test]
+    fn trim_mode_with_an_adm_file_is_refused() {
+        use crate::oamd::vectors as V;
+        let dir = std::env::temp_dir().join(format!("oadec-trim-adm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let oamd = Oamd::parse(&V::trim_surround(6)).unwrap();
+        let opts = Options {
+            trim_mode: Some(TrimMode::Stream),
+            ..sink_options(true)
+        };
+        let mut timeline = Timeline::new(false);
+        let refused = open_sink_for(
+            &dir,
+            "a",
+            &Program::from_oamd(&oamd),
+            48_000,
+            &opts,
+            Some(&oamd),
+            &mut timeline,
+        )
+        .err()
+        .expect("refused");
+        assert_eq!(refused.to_string(), TRIM_MODE_IS_DAMF);
+        assert!(!dir.join("a.wav").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An ADM output asked for `--trim-mode` is refused before anything is
+    /// read or made (round 8, review of stop 2, B4): by `write` for a TrueHD
+    /// stream, and by `decode_objects` for either kind, so the directory of
+    /// the output is not made.
+    #[test]
+    fn trim_mode_with_an_adm_file_is_refused_before_a_directory_is_made() {
+        let dir = std::env::temp_dir().join(format!("oadec-trim-adm-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-cli/tests/fixtures");
+        let opts = Options {
+            adm: true,
+            trim_mode: Some(TrimMode::Stream),
+            ..Options::default()
+        };
+        let truehd = Source::file(&fixtures.join("authored-scene.mlp"));
+        let refused = write(&truehd, &dir.join("x"), &opts, &mut Vec::new()).expect_err("refused");
+        assert_eq!(refused.to_string(), TRIM_MODE_IS_DAMF);
+        assert!(!dir.exists());
+        for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+            let source = Source::file(&fixtures.join(name));
+            let refused =
+                crate::api::decode_objects(&source, &dir.join("x"), &opts, &mut Vec::new())
+                    .expect_err("refused");
+            assert_eq!(refused.to_string(), TRIM_MODE_IS_DAMF, "{name}");
+            assert!(!dir.exists(), "{name}");
+        }
+    }
+
+    /// The TrueHD object output under `--trim-mode stream` keeps no trim
+    /// configurations: it says so in a note and the set is the one written
+    /// without the option, byte for byte (round 8 reads the warp mode alone
+    /// of a TrueHD stream's first whole payload; its trims, which Dolby's
+    /// TrueHD encoder writes too, M8.3, are not kept).
+    #[test]
+    fn truehd_trim_mode_stream_keeps_none_and_says_so() {
+        let dir = std::env::temp_dir().join(format!("oadec-thd-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Source::file(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oadec-cli/tests/fixtures/authored-scene.mlp"),
+        );
+        let run = |name: &str, trim_mode: Option<TrimMode>| {
+            let opts = Options {
+                trim_mode,
+                ..Options::default()
+            };
+            let mut remarks = Vec::new();
+            let written = write(&source, &dir.join(name), &opts, &mut remarks).unwrap();
+            written.findings().unwrap();
+            let atmos = std::fs::read_to_string(dir.join(format!("{name}.atmos"))).unwrap();
+            let metadata = std::fs::read(dir.join(format!("{name}.atmos.metadata"))).unwrap();
+            (String::from_utf8(remarks).unwrap(), atmos, metadata)
+        };
+        let (remarks, atmos, metadata) = run("stream", Some(TrimMode::Stream));
+        let mut note = Vec::new();
+        note_no_trim(
+            "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
+            &mut note,
+        )
+        .unwrap();
+        assert!(
+            remarks.contains(std::str::from_utf8(&note).unwrap()),
+            "{remarks}"
+        );
+        let (remarks, default, default_metadata) = run("default", None);
+        assert!(!remarks.contains("trim configurations"), "{remarks}");
+        assert_eq!(atmos.replace("stream.", "default."), default);
+        assert_eq!(metadata, default_metadata);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A sink dropped before `finish` -- an error, or a decode that stopped
@@ -1037,8 +1748,16 @@ mod tests {
         let rows = [[1i32, -1]; 5];
         let pcm_bytes = 5 * 2 * 3;
 
-        let mut sink =
-            Sink::create(&dir, "d", &program, 48_000, &sink_options(false), None).unwrap();
+        let mut sink = Sink::create(
+            &dir,
+            "d",
+            &program,
+            48_000,
+            &sink_options(false),
+            None,
+            None,
+        )
+        .unwrap();
         sink.write_frames(rows.iter().map(|r| &r[..]), 2).unwrap();
         drop(sink);
         let caf = std::fs::read(dir.join("d.atmos.audio")).unwrap();
@@ -1050,7 +1769,7 @@ mod tests {
         );
 
         let mut sink =
-            Sink::create(&dir, "a", &program, 48_000, &sink_options(true), None).unwrap();
+            Sink::create(&dir, "a", &program, 48_000, &sink_options(true), None, None).unwrap();
         sink.write_frames(rows.iter().map(|r| &r[..]), 2).unwrap();
         drop(sink);
         let wav = std::fs::read(dir.join("a.wav")).unwrap();

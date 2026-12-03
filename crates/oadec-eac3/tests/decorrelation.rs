@@ -434,11 +434,11 @@ fn the_channel_table() {
     assert_eq!(roles(2, false), Some(&[Plus, Minus][..]));
     assert_eq!(
         roles(7, false),
-        Some(&[Plus, Untouched, Minus, Plus, Minus][..])
+        Some(&[Plus, Untouched, Minus, Minus, Plus][..])
     );
     assert_eq!(
         roles(7, true),
-        Some(&[Plus, Untouched, Minus, Plus, Minus, Untouched][..])
+        Some(&[Plus, Untouched, Minus, Minus, Plus, Untouched][..])
     );
     for (acmod, lfeon) in [(0, false), (1, false), (2, true), (3, false), (6, true)] {
         assert_eq!(roles(acmod, lfeon), None, "{acmod} {lfeon}");
@@ -626,9 +626,32 @@ fn left_and_right_take_opposite_signs() {
     signs_of_a_pair(STEREO, 0, 1);
 }
 
+/// On a 5.1 stream Dolby's decoders give the filtered part to the left
+/// surround negative and to the right surround positive, the left and the
+/// right keeping theirs, the left positive: evidence 52
+/// (`more_than_two_channels`, the 5.1 stream of Dolby's encoder, one mix for
+/// all blocks: L +0,5009, R -0,4608, Ls -0,5926, Rs +0,4512), and the same
+/// sign in all but a few hundredths of a percent of the blocks of the 5.1
+/// carriers measured since. The surround pair stays a pair.
 #[test]
-fn the_surround_pair_takes_opposite_signs() {
-    signs_of_a_pair(SCENE, 3, 4);
+fn decorr_51_surround_signs_are_ls_minus_rs_plus() {
+    use Role::{Minus, Plus, Untouched};
+    // On the scene, block by block: the right surround (4) takes b > 0, the
+    // left surround (3) b < 0.
+    signs_of_a_pair(SCENE, 4, 3);
+    for lfeon in [false, true] {
+        let roles = roles(7, lfeon).expect("3/2 is a layout whose mapping was seen");
+        assert_eq!(
+            roles[..5],
+            [Plus, Untouched, Minus, Minus, Plus],
+            "lfeon {lfeon}"
+        );
+        assert_eq!(
+            oadec_eac3::decorr::pairs(roles),
+            vec![(0, 2), (3, 4)],
+            "lfeon {lfeon}"
+        );
+    }
 }
 
 #[test]

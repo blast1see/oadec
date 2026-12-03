@@ -1,0 +1,1663 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "8",
+ "scenario": "M9",
+ "title": "E-AC-3 JOC against Reference Player 4.3: the sequence counter at joins and gaps, clip gain, configuration 1 (M9.1-M9.7)",
+ "created_utc": "2026-12-03T06:09:40Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-12-01T19:25:37Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "024c03997e7f317072ecff0c1e65dd697622432212784efcb422ede0c0f9feed",
+    "file_count": 2
+   },
+   "joc_tap": {
+    "label": "oadec example joc_tap, built at the round's candidate (QMF tap)",
+    "product_version": "see version_string",
+    "files_sha256": "72927aa46f01c2e18953b3d10f630e86340e812df6f15af2c3396c6a5606a18b",
+    "file_count": 1
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "4925153ecedd3a65133bc1066080f41b5d54cb20e081f650dfc416a881e8b2a1",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   },
+   "truehdd_5923aaf": {
+    "label": "truehdd at 5923aaf (second opinion, not an oracle)",
+    "product_version": "5923aaf",
+    "files_sha256": "9445f4d33c302961ea75861672a32065dd164da1db5137491b31dfd1d23d5c93",
+    "file_count": 1
+   },
+   "truehdd_b7503a0": {
+    "label": "truehdd at b7503a0 (second opinion, not an oracle)",
+    "product_version": "b7503a0",
+    "files_sha256": "b1072bc2927e9cf239d2a2b1e6062c8ef1fba6da5d42babfa87f569f1010ecbb",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "e39a0fa297b9a4ecc1dd68e1b2f57e1df08535c024e35a37002812de8bae31c5",
+   "bytes": 234283008,
+   "tool_files_sha256": "024c03997e7f317072ecff0c1e65dd697622432212784efcb422ede0c0f9feed",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "its SHA-256 differs from the one m5-tool-identity.json names, so that record's version is not used"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "joc_tap",
+   "file": "joc_tap.exe",
+   "product": "oadec example joc_tap, built at the round's candidate (QMF tap)",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "ce1cbf49e846a76954af43a8543b6dbb74c1ab9b9292bd8ea9ba9edca5678e17",
+   "bytes": 738304,
+   "tool_files_sha256": "72927aa46f01c2e18953b3d10f630e86340e812df6f15af2c3396c6a5606a18b",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": "oadec 0.10.0",
+   "version_source": "built from 505a2f1, the round's base",
+   "sha256": "29d9324226743a0f75bd1eb91ba64bedab9ff81fb7c69efb9c39053729fdee62",
+   "bytes": 4886528,
+   "tool_files_sha256": "4925153ecedd3a65133bc1066080f41b5d54cb20e081f650dfc416a881e8b2a1",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd_5923aaf",
+   "file": "truehdd.exe",
+   "product": "truehdd at 5923aaf (second opinion, not an oracle)",
+   "product_version": "5923aaf",
+   "version_string": "truehdd 0.6.2-81-g5923aaf (truehd library 0.7.2)",
+   "version_source": "the build record of the round (--version)",
+   "sha256": "1e797ed196b28c3f3439ce360ad87800f66706e71e5832ae4fec574eaa994b5b",
+   "bytes": 3527680,
+   "tool_files_sha256": "9445f4d33c302961ea75861672a32065dd164da1db5137491b31dfd1d23d5c93",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd_b7503a0",
+   "file": "truehdd.exe",
+   "product": "truehdd at b7503a0 (second opinion, not an oracle)",
+   "product_version": "b7503a0",
+   "version_string": "truehdd 0.6.2-63-gb7503a0 (truehd library 0.7.2)",
+   "version_source": "the build record of the round (--version)",
+   "sha256": "4fdcc7b14066fbc111a4c31bd3b2cc5a9d86bd3c27ac0b4577043d8d2bb6a2a9",
+   "bytes": 3441664,
+   "tool_files_sha256": "b1072bc2927e9cf239d2a2b1e6062c8ef1fba6da5d42babfa87f569f1010ecbb",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "M9.1.m71b-w08.ec3",
+   "sha256": "06fe309a0cb9d8128442f7f5bcdc16badd343b6d63b0ce011152d50c3473a028",
+   "bytes": 98304
+  },
+  {
+   "label": "M9.1.m72d-n46592-joined.ec3",
+   "sha256": "71786561f360dd8a16eb789eae8ee7636777eef75af3cc434e2a1d150a9ffc16",
+   "bytes": 190464
+  },
+  {
+   "label": "M9.2.a2-a-1023.atmos",
+   "sha256": "197f44452de420c46d62471e2abe1c62ef297a983b155f8f5fa6f6415703d9e2",
+   "bytes": 821
+  },
+  {
+   "label": "M9.2.a2-a-1023.atmos.audio",
+   "sha256": "8c7f1c673d90921952740794361de644f7d2be43047bd21beb3833454c9e8837"
+  },
+  {
+   "label": "M9.2.a2-a-1023.atmos.metadata",
+   "sha256": "01273e08743345cdbcdbd347e7dda224fc2fbd73a89add62bff7efee05b8a26d"
+  },
+  {
+   "label": "M9.2.a2-a-full.atmos",
+   "sha256": "b518c90a4395f8f917c1d7dca36abf7986cfb114065a2acabe6bbf211a52fc80",
+   "bytes": 821
+  },
+  {
+   "label": "M9.2.a2-a-full.atmos.audio",
+   "sha256": "9eb5b4b7f65d575e5c613a720c388b52e661c7aba67aef66958cb0605b932c91"
+  },
+  {
+   "label": "M9.2.a2-a-full.atmos.metadata",
+   "sha256": "fe982dda1b5eec8879962e8ece1c028749a922de9155c44b59ee849fd0dacff2"
+  },
+  {
+   "label": "M9.2.a2-a-quiet.atmos",
+   "sha256": "f3509bdfad84c0944c8b08d4a4358e01bdb816c23788219a735468114e2b9d96",
+   "bytes": 823
+  },
+  {
+   "label": "M9.2.a2-a-quiet.atmos.audio",
+   "sha256": "774b83624a9dfddb3d6c1e7acace8a83f7289440d7a5c1e0dbff5f9ac7528dce"
+  },
+  {
+   "label": "M9.2.a2-a-quiet.atmos.metadata",
+   "sha256": "d2d08db591cb76bc7726d93bf2681afd3ab35b1510ef05dc930dbaad639c0456"
+  },
+  {
+   "label": "M9.2.a2-a-zero.atmos",
+   "sha256": "5650b61df4729a8c17e8424109752a03e064c66e6497c4b480f66ff90fe3afd0",
+   "bytes": 821
+  },
+  {
+   "label": "M9.2.a2-a-zero.atmos.audio",
+   "sha256": "09a32c57cd32b1524b06863c6a55d3bfd7a7da16d27901f534aa856102b02ad8"
+  },
+  {
+   "label": "M9.2.a2-a-zero.atmos.metadata",
+   "sha256": "5167bf66ce37a0cbf3377a071f43ed3268cf2d4a42193321794e8c39ebe696e1"
+  },
+  {
+   "label": "M9.2.a2-b-active.atmos",
+   "sha256": "170104418e1d961cad8650fbde08f92ed22cf36570a4bd8e322641b9ff200141",
+   "bytes": 825
+  },
+  {
+   "label": "M9.2.a2-b-active.atmos.audio",
+   "sha256": "c36a740bcc76a63f7596a8facd1833e117d6a9e61e49db53f8306e445c4097cd"
+  },
+  {
+   "label": "M9.2.a2-b-active.atmos.metadata",
+   "sha256": "3da965b25a6252c994bcc977e1a3f26ae2279c8889d3fdfc41538adef8048e9f"
+  },
+  {
+   "label": "M9.2.a2-b-delayed.atmos",
+   "sha256": "1401c4adb70953cf154586e97a11c06f83a0657a38549394747e46080eaf05d4",
+   "bytes": 827
+  },
+  {
+   "label": "M9.2.a2-b-delayed.atmos.audio",
+   "sha256": "9a803a9f552e5fd6415c4916985910bb154fab327ed132ff810e38a6e5b97360"
+  },
+  {
+   "label": "M9.2.a2-b-delayed.atmos.metadata",
+   "sha256": "5b08af5370e54dd4f78db65c0b75a3bee493b5e26306adb4ee21cc6170d25fec"
+  },
+  {
+   "label": "M9.2.a2-b-steep.atmos",
+   "sha256": "6c3988a642ec15b36631085bcc23cf5b6839e70a4f9bfed9c28377d3040fdba2",
+   "bytes": 823
+  },
+  {
+   "label": "M9.2.a2-b-steep.atmos.audio",
+   "sha256": "82c6d7563e9763e97b491c29494fc438894d982cf07c085043edaa2da01ba40f"
+  },
+  {
+   "label": "M9.2.a2-b-steep.atmos.metadata",
+   "sha256": "4cdad5a2d6caece38f60c009eb104e5787d5511d910e2b244fc47dfeca2f553a"
+  },
+  {
+   "label": "M9.2.tools.ec3_splice.py",
+   "sha256": "da65bfb2b95fad4ad48ba367763dbad2c5417d536d6d41b94624faf83e84e38c"
+  },
+  {
+   "label": "M9.3.a3-multi-a.atmos",
+   "sha256": "65ad1de019dc07862625932ce517751447d08901aabed16b30c89c8a8f6a20bd",
+   "bytes": 823
+  },
+  {
+   "label": "M9.3.a3-multi-a.atmos.audio",
+   "sha256": "e55c351643c1b53d140ec300d7ca09fb233d024fe1fafabfb361cddea584f34c"
+  },
+  {
+   "label": "M9.3.a3-multi-a.atmos.metadata",
+   "sha256": "84703fa6061372de6aaf028e0bd2055409f7bc7a02206307ca70e343bfe44d2c"
+  },
+  {
+   "label": "M9.3.a3-multi-b.atmos",
+   "sha256": "2105c9cce0ab2929589c53ef974b8ad41fae9ca5e3ed4ff81ad5417aad5c470f",
+   "bytes": 823
+  },
+  {
+   "label": "M9.3.a3-multi-b.atmos.audio",
+   "sha256": "cd0922dacef7f250dc07bb7fbcadb05df99a28be6dedc2f169ab89adb2c5dfed"
+  },
+  {
+   "label": "M9.3.a3-multi-b.atmos.metadata",
+   "sha256": "410ba355f1f46fd0ca3d1d347744ed3408fc2d5133d89ede5c4997f79f60beae"
+  },
+  {
+   "label": "M9.3.a3-single.atmos",
+   "sha256": "fc186a41b9023c4a551a1c047a70955f8de5a4b0d149f52aed829d6ad338d10e",
+   "bytes": 776
+  },
+  {
+   "label": "M9.3.a3-single.atmos.audio",
+   "sha256": "8095ae585af7c3134fff84a30486741d40b43035cf3b239ea1f19d6d7df9c5a7"
+  },
+  {
+   "label": "M9.3.a3-single.atmos.metadata",
+   "sha256": "b750847ee3e7fc73cf51697d0766885db8d9f74cf4e6d5c2fbaa1c725eeef6c2"
+  },
+  {
+   "label": "M9.5.a6-clipgain-x3.atmos",
+   "sha256": "3b5c346864a0ce7a9a1172713c6d762c23127992a0f3b38ceae577e03b61a8ee",
+   "bytes": 876
+  },
+  {
+   "label": "M9.5.a6-clipgain-x3.atmos.audio",
+   "sha256": "1b5b989c12cf36b3f965abc33acc4b8c4ee2ba98dd7bc1206866b809adfee6ec"
+  },
+  {
+   "label": "M9.5.a6-clipgain-x3.atmos.metadata",
+   "sha256": "bc573a9c6d2d9904809ffc4562ddc9c0f38830eb1842d406b2fa00615502065e"
+  },
+  {
+   "label": "M9.5.tools.ec3_cut.py",
+   "sha256": "8816b224aa12fa179f81da6b81dcba4b37f8833f1e803efd23284dfa7e39649c"
+  },
+  {
+   "label": "M9.6.DEMO-H",
+   "sha256": "9c6f16baf3e6b604c79b99f0e6d025dad20a1b47d897987eb66511dae3b0a467"
+  },
+  {
+   "label": "M9.6.DEMO-K",
+   "sha256": "43b3e94fba5572e30ae7d25c42f36920a2efbeb6bdc9380b0803df7a7a88947d"
+  },
+  {
+   "label": "M9.6.a7.a7-windows.json",
+   "sha256": "9bffa5061a0d02bff706510dca8502b378ce38c5e218cd81ee7fc1c8abeeaadb"
+  },
+  {
+   "label": "M9.6.a7.demo-h-raw.ec3",
+   "sha256": "fb3ca81c05dcf8a5165735b09ba8e3cec541bea155d3ae8888f14548c94f90da",
+   "bytes": 9282560
+  },
+  {
+   "label": "M9.6.a7.demo-k-cut-13400.ec3",
+   "sha256": "7af05af9c354a6dbe9f87855b8069d0a58f14b1a9ad752e3a95d687b7a717bdc",
+   "bytes": 1024000
+  },
+  {
+   "label": "M9.6.a7.demo-k-raw.ec3",
+   "sha256": "d6f75e2914d17c94384b46e2739478d0aaccfd5dd84808ac8e94e6a23b69dfb8"
+  },
+  {
+   "label": "M9.7.matched-counter-join",
+   "sha256": "e1721d2957d36358ad4337f064b3717ea54564c617f136b6acff70c82ad45195"
+  }
+ ],
+ "outputs": [
+  {
+   "label": "M9.1.m71b-w08-r1.obj.f32",
+   "sha256": "4d4389f95f3e803f8d7e86523317820d0f90d3b8dec97961994275aa1c09b2b0",
+   "bytes": 3051456
+  },
+  {
+   "label": "M9.1.m72d-n46592-joined-r1.obj.f32",
+   "sha256": "bb5db55c467442113fff6234934b32feb25d4d51f54de869368647e754c54bdb",
+   "bytes": 6000576
+  },
+  {
+   "label": "M9.2.dec.a2-a-1023__a2-b-active-768.obj.f32",
+   "sha256": "d9386489acfd8c3374c84116b0068fda48f36f3328255372245f506fdf9faf11",
+   "bytes": 164466624
+  },
+  {
+   "label": "M9.2.dec.a2-a-full__a2-b-active-448.obj.f32",
+   "sha256": "3787291563ee467bad3df2fcb50934cb0140393b55a714231e09b42f535d1c52",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-full__a2-b-active-768.obj.f32",
+   "sha256": "90eea49e5ec8fcb6bc87b52a82bdf0c4f79289f3ccb03c6d22f183fc5795bc67",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-full__a2-b-delayed-448.obj.f32",
+   "sha256": "f4ab0785337f7f1462b71344ec160ba938eead2522ed78a0bdbe0d7b354e36b0",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-full__a2-b-delayed-768.obj.f32",
+   "sha256": "b3a230d835d685956b620018a8b893df5f19c8a0cfb30c24749379659dc2ef1d",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-full__a2-b-steep-768.obj.f32",
+   "sha256": "36e3e884238c28b5e221cfd0bf2917d974d10837ef7987a5b9906e78be6d1e07",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-quiet__a2-b-active-448.obj.f32",
+   "sha256": "2af7ce53b85389313b80c7d49664a387a2596cbc917ed264dbf919d252a580cc",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-quiet__a2-b-active-768.obj.f32",
+   "sha256": "b8c70c33a541bda466e1a60abc771e9d824adce47ac9120f265db1eeafa6f11c",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-quiet__a2-b-delayed-448.obj.f32",
+   "sha256": "d720374308fd5b0d99b3c7168239e8c650483f3ec337ed926ab0295d673a2eb2",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-quiet__a2-b-delayed-768.obj.f32",
+   "sha256": "1a795931155389f134ef0ca793042f52d02262a1236c8173de9699fab263401a",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-zero__a2-b-active-448.obj.f32",
+   "sha256": "87eea18ff98e774ce5bbc09752a0179de603fdb21dc29a2edbbd903bab712a93",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-zero__a2-b-active-768.obj.f32",
+   "sha256": "542c2b01e0002dfb7a0570837a35feb113d0ab37f543fc7de1b4725c1894c48a",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-zero__a2-b-delayed-448.obj.f32",
+   "sha256": "ef460cae70875c5459d88b0df715c9cdced87d8bdef1a5ad32e4fd41d8747225",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.dec.a2-a-zero__a2-b-delayed-768.obj.f32",
+   "sha256": "255ce07116439f713490592f8daa4dbbf7e396cb2cf434523ef14ed14883a0f7",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.2.enc.a2-a-1023-768.ec3",
+   "sha256": "1c0b220b631166a45eaaaae567ffda9b5855b31f11a90c03a20bab3218496833",
+   "bytes": 3256320
+  },
+  {
+   "label": "M9.2.enc.a2-a-full-448.ec3",
+   "sha256": "07f6d2525f92f4c889eb480041320872bfcb9e862fe8273e99f399a4e24e1861",
+   "bytes": 1164800
+  },
+  {
+   "label": "M9.2.enc.a2-a-full-768.ec3",
+   "sha256": "935e42892964fba83740d0e2561eaa7e3ea2b6619d18742184261107ceb705ba",
+   "bytes": 1996800
+  },
+  {
+   "label": "M9.2.enc.a2-a-quiet-448.ec3",
+   "sha256": "70c831573784216e6b9c5b4b55634d084d347b5dc644d6a0099c26784e04abad",
+   "bytes": 1164800
+  },
+  {
+   "label": "M9.2.enc.a2-a-quiet-768.ec3",
+   "sha256": "f68767ee605fee95dd7d9a69b379afa4132f5de2e82d336bd594057bd8464b80",
+   "bytes": 1996800
+  },
+  {
+   "label": "M9.2.enc.a2-a-zero-448.ec3",
+   "sha256": "4c012916760be7c5490291ac369f30a01b594345c73677950e3523f54ee0375d",
+   "bytes": 1164800
+  },
+  {
+   "label": "M9.2.enc.a2-a-zero-768.ec3",
+   "sha256": "b36bd52bea8f39dbd548c634e012d84029726fb95389931577598d980595d8ef",
+   "bytes": 1996800
+  },
+  {
+   "label": "M9.2.enc.a2-b-active-448.ec3",
+   "sha256": "22dce6b367552e073fa0511825c3a15bf45dee719160d3d9d89dde0ebda06571",
+   "bytes": 1254400
+  },
+  {
+   "label": "M9.2.enc.a2-b-active-768.ec3",
+   "sha256": "778b228a90c284396a515e0905168ec0f503e8980840c7360d0ea262bb2ef667",
+   "bytes": 2150400
+  },
+  {
+   "label": "M9.2.enc.a2-b-delayed-448.ec3",
+   "sha256": "e1558481d8bfd131437def3be04af4ad9ca547482eded64a016cb964ce13662b",
+   "bytes": 1254400
+  },
+  {
+   "label": "M9.2.enc.a2-b-delayed-768.ec3",
+   "sha256": "37838d76768fda7171f63e26bcfac4a7948a08b94881f5e098cac9e62920a8b0",
+   "bytes": 2150400
+  },
+  {
+   "label": "M9.2.enc.a2-b-steep-768.ec3",
+   "sha256": "b805cb685e9fcda88098ce4c76b120353e7cdc261933ccdd0ce93663be065b43",
+   "bytes": 2150400
+  },
+  {
+   "label": "M9.2.joins.a2-a-1023__a2-b-active-768.ec3",
+   "sha256": "3ccbc1002a3492463bddee98d7711f0b9050d807524992763bf8bda5341e2765",
+   "bytes": 5142528
+  },
+  {
+   "label": "M9.2.joins.a2-a-full__a2-b-active-448.ec3",
+   "sha256": "32aac2f08c7a4e513f7014e0a82f22f8bdd4abab43735d380de24209239ec2a5",
+   "bytes": 2240000
+  },
+  {
+   "label": "M9.2.joins.a2-a-full__a2-b-active-768.ec3",
+   "sha256": "77dd1bbf33db8d7275cd92b950a745a0a767ba94a23779da7eb15838da23a463",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.2.joins.a2-a-full__a2-b-delayed-448.ec3",
+   "sha256": "f962c2d4e9fbbf606a3adc217ca00a6a6769f89d8c43f24e8e4e3d2c91573f36",
+   "bytes": 2240000
+  },
+  {
+   "label": "M9.2.joins.a2-a-full__a2-b-delayed-768.ec3",
+   "sha256": "109d961e308f91dbc3195ae3b8e1bcbeb5fd6aaa058cfaca0d584dbb46081446",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.2.joins.a2-a-full__a2-b-steep-768.ec3",
+   "sha256": "2ecfc59c65fb41e803dabc4616e70620bdedd8ac95e2012e52db8d3ff54e9a28",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.2.joins.a2-a-quiet__a2-b-active-448.ec3",
+   "sha256": "4321c735863535f2fd12f7360b844f829be03cb880467e38d577ebf46929ac3e",
+   "bytes": 2240000
+  },
+  {
+   "label": "M9.2.joins.a2-a-quiet__a2-b-active-768.ec3",
+   "sha256": "6f9c1f68c7abfa25a8299788b4a1fbca1c9dfcc19cc42b7957149803131ab139",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.2.joins.a2-a-quiet__a2-b-delayed-448.ec3",
+   "sha256": "cfe83d83dcfd09f60ca37e93b14cbd6bc28c80ced5a39401df3712deec60ebab",
+   "bytes": 2240000
+  },
+  {
+   "label": "M9.2.joins.a2-a-quiet__a2-b-delayed-768.ec3",
+   "sha256": "75d81215b2a18192cdc43f68a60c8d8312d400ceb8367111546abd8d10f83038",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.2.joins.a2-a-zero__a2-b-active-448.ec3",
+   "sha256": "fcaf847809b1a62d1b2ce962e81d606a35b0eb685a57222f461b7855aba7615e",
+   "bytes": 2240000
+  },
+  {
+   "label": "M9.2.joins.a2-a-zero__a2-b-active-768.ec3",
+   "sha256": "da0bde69c62c8fffb1e5304eec0c6daf46b06dc51cba35333fc7cc1ec75ced1e",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.2.joins.a2-a-zero__a2-b-delayed-448.ec3",
+   "sha256": "955607d97f9f41824e534f8dc1816ed7410447f05cc52fce7cb5ac68da538c08",
+   "bytes": 2240000
+  },
+  {
+   "label": "M9.2.joins.a2-a-zero__a2-b-delayed-768.ec3",
+   "sha256": "19176a578d0b8c801b7d9a2ca0e203c7bacffd50cfa8a6f6db284419e5c772ae",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.dec.a3-multi-a-gap1.obj.f32",
+   "sha256": "600d895e24a38ed2ae751d4700ef33e585e424696bd866468f321b37fbfd7e50",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-multi-a-gap100.obj.f32",
+   "sha256": "140663a072bdb2b9e1ea5f25c4b26c0fb5a8dc4c67bc4bb7e822a33ec9c100bc",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-multi-a-gap2.obj.f32",
+   "sha256": "595ac8af2b46d1be2beaee5878212eafa26d3295bf8b7c1489ead553e8481f0d",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-multi-b-gap1.obj.f32",
+   "sha256": "d6dc5074865f32593dd499baec0427430fce3216ae43b3a5ca3063be6820bade",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-multi-b-gap100.obj.f32",
+   "sha256": "c0eba30c4d1234bd7afd582617b775797d32d42a2eb876ecde33f160cdaec89b",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-multi-b-gap2.obj.f32",
+   "sha256": "9f80fba4cefe76eaa8ef47107042f2712501056b5ff4d9a897e44943aeed222d",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-single-gap1.obj.f32",
+   "sha256": "c192749ecf4ccf39d63a7507f5f3b1d59cb5ff97721f9fee7e9a4ff8f14ef594",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-single-gap100.obj.f32",
+   "sha256": "3b9ec08a11babab9ac82df10bb16a9d45d685af7de0d11666a11042c357157a3",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-single-gap2.obj.f32",
+   "sha256": "5db8b1e1577827838bcc266102b92b801d0d3139fb170bdfbf927db2a1a660ed",
+   "bytes": 122785728
+  },
+  {
+   "label": "M9.3.dec.a3-wrap-1023to1.obj.f32",
+   "sha256": "c7ef2295b96881e79dfed5c5deb9ca24704990ce8f328a66286fb228a84cf7a2",
+   "bytes": 135565248
+  },
+  {
+   "label": "M9.3.enc.a3-multi-a-768.ec3",
+   "sha256": "99a44e9af8a7e1c025537fe1d82b0839588b66b223eaabc501c4dcc0753b3860",
+   "bytes": 4239360
+  },
+  {
+   "label": "M9.3.enc.a3-multi-b-768.ec3",
+   "sha256": "99faecbafb142f97497f1a1e9f1a12210ab308d8483edda245e215a3b7b922c0",
+   "bytes": 4239360
+  },
+  {
+   "label": "M9.3.enc.a3-single-768.ec3",
+   "sha256": "68458529ff3be66acc92efcb7d5653b4bc993a62039608dc81ce4d97eff49ad2",
+   "bytes": 4239360
+  },
+  {
+   "label": "M9.3.joins.a3-multi-a-gap1.ec3",
+   "sha256": "3d4c6a3b7ba9090c57ea8f939fa258524ff77e8ffd4e77a5e464b9e8a41d5c8f",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-multi-a-gap100.ec3",
+   "sha256": "feb9641b768131437677e38cd7740130b1788dee0bfdd193a5663bce457e078c",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-multi-a-gap2.ec3",
+   "sha256": "9b4268be08a7c23f1700305ab29725b14cea2e89612fb9f046c996eaec1dfea2",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-multi-b-gap1.ec3",
+   "sha256": "c39e8433bde4ba47f9c634ca363d89e7494605f965bb527b897b5af3ac490881",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-multi-b-gap100.ec3",
+   "sha256": "90a6a1799199ef61da74fa0f1dbffb969c0d066daa8c2e5270fa99f84869857d",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-multi-b-gap2.ec3",
+   "sha256": "118a257fcfa40ce7e8c33d43e7f2c3f6a77320a3551f0486b69c5a59dbd087e8",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-single-gap1.ec3",
+   "sha256": "3ba543feff90caedb24898ae8ec7fb8c4669e6cee5a6eeb6d40f20abaace17fe",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-single-gap100.ec3",
+   "sha256": "b46df416bed42bf26f36254edda9f6e34231c0629d92a6cbb89e63586073238c",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.3.joins.a3-single-gap2.ec3",
+   "sha256": "2db8778c3e41e7bc8b4d3dd1367e8bf6dc1e19cdf00ca8de0d8470a4f59b407e",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.4.dec.a4-mid-stream.obj.f32",
+   "sha256": "8249ffc760335f829f22de7ed231e21803e92fabbf032898475b7d44eab581ba",
+   "bytes": 118165440
+  },
+  {
+   "label": "M9.4.dec.a4-stream-start.obj.f32",
+   "sha256": "adce7c16882463f1ac85370700fc31cf0f78fd3513f2405554896c19f3725b51",
+   "bytes": 59379648
+  },
+  {
+   "label": "M9.4.joins.a4-mid-stream.ec3",
+   "sha256": "07d5e5f47ce57f6739a90594fe41d3e42d1b663202deb8b74fc5b8029c16dcb0",
+   "bytes": 3695616
+  },
+  {
+   "label": "M9.4.joins.a4-mid-t1.ec3",
+   "sha256": "439ebb18628116a837c99d66258ba62035030366b3e2cae7c27b1d170103cb5f",
+   "bytes": 1846272
+  },
+  {
+   "label": "M9.4.joins.a4-mid-t2.ec3",
+   "sha256": "c5d5dcb0034bdeeddb99765b3507cb3c40f3c6b134ed11d918a728015caa2dc9",
+   "bytes": 1849344
+  },
+  {
+   "label": "M9.4.joins.a4-mid-t3.ec3",
+   "sha256": "2bee11557f47cb2cf3f368752b938faddbce3e7d0f23f773b309435ef610f6c0",
+   "bytes": 1852416
+  },
+  {
+   "label": "M9.4.joins.a4-start-t2.ec3",
+   "sha256": "02ad149af15b63b725d1ec2f6c216634f6e62c1bbee717598ce55780be4e70f6",
+   "bytes": 6144
+  },
+  {
+   "label": "M9.4.joins.a4-start-t3.ec3",
+   "sha256": "79bc2098695902629ca14ab4f1fb86397b10032499fa46b33d99f21389fa3d22",
+   "bytes": 9216
+  },
+  {
+   "label": "M9.4.joins.a4-start-t4.ec3",
+   "sha256": "016bfcddd3f5523f642408cb5b6a1cc793d69305c0c40d601d0008960c528464",
+   "bytes": 12288
+  },
+  {
+   "label": "M9.4.joins.a4-start-t5.ec3",
+   "sha256": "bacb0c4536c5d63dd514ff2afec7cd28e7ec80368ab3dfd5d14f186d332b02fe",
+   "bytes": 15360
+  },
+  {
+   "label": "M9.4.joins.a4-stream-start.ec3",
+   "sha256": "b4791c691944fbe4c223d4cb967166dd9dacd968e3cbea9d1873e5ae052f8694",
+   "bytes": 1858560
+  },
+  {
+   "label": "M9.5.cuts.a6-cut1.ec3",
+   "sha256": "ff950164fdc963851d9327517014239cd6bf454a3f1bc9c868d93cafe2ca6790",
+   "bytes": 614400
+  },
+  {
+   "label": "M9.5.cuts.a6-cut2.ec3",
+   "sha256": "1c10d9da248766bab8d0c0b0b7aabb1de867b0947f70d684ac7169bf7b6ea695",
+   "bytes": 614400
+  },
+  {
+   "label": "M9.5.cuts.a6-cut3.ec3",
+   "sha256": "881af5dbdc8471f3bacc6a5c3f711c9dd49a20eeb7b4b8e289baf4b7a09580e5",
+   "bytes": 614400
+  },
+  {
+   "label": "M9.5.dec.a6-cg1-to-18.obj.f32",
+   "sha256": "e3a96c6a11f9a85acb71f31b2d7e20c586ce5baac818def540c0c3b7f07cb855",
+   "bytes": 39227328
+  },
+  {
+   "label": "M9.5.dec.a6-cut1.obj.f32",
+   "sha256": "68643202e8c56ee0c9957e79ce7224d8637c82055bbb1226f6656dfd4fee1759",
+   "bytes": 19566528
+  },
+  {
+   "label": "M9.5.dec.a6-cut2.obj.f32",
+   "sha256": "0a7d00c04b2199d0d1933fbe2b88075e7c4ae64fd514c2677ec6df556e6634ac",
+   "bytes": 19566528
+  },
+  {
+   "label": "M9.5.dec.a6-cut3.obj.f32",
+   "sha256": "b4869f012aec5e6dc1142b1416f166849e580df2e7e0367693a0a3f7536f5390",
+   "bytes": 19566528
+  },
+  {
+   "label": "M9.5.enc.a6-clipgain-x3-768.ec3",
+   "sha256": "0274b0d3eaeeacc903198e942f7c8aff735e1be81c5a7dc43a03d965d4741ec5",
+   "bytes": 3840000
+  },
+  {
+   "label": "M9.5.joins.a6-cg1-to-18.ec3",
+   "sha256": "d587a708e26b9b818a99c37f80efe90281a123b27267ae5c3415e60229aafd06",
+   "bytes": 1228800
+  },
+  {
+   "label": "M9.6.dec.demo-h.obj.f32",
+   "sha256": "2ba3273c3d63f19637bd4eb2a5da7d0c7727bcd021584bef6b50b1c388a79ded",
+   "bytes": 178130880
+  },
+  {
+   "label": "M9.6.dec.demo-k-cut-13400.obj.f32",
+   "sha256": "24353b92cc565b42f3f1c3e68ddee030809d251c1db1e7ba4e313b7324d17825",
+   "bytes": 19566528
+  }
+ ],
+ "measurements": [
+  {
+   "id": "M9.1",
+   "question": "Is Reference Player 4.3's object decode deterministic: do two decodes of the same stream give the same bytes? (M8-A0)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "bytes of the two object decodes of the same input",
+    "comparison": "==",
+    "value": "identical",
+    "unit": "bytes (SHA-256 of the two F32LE outputs)",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M8-A0: the two decodes byte-identical -> reproduced, otherwise changed. Every later M9 row compares Dolby's output with models at 90 dB; it runs first. If changed, no later threshold is rewritten; the lead decides how to go on and says so in the record.",
+    "conditions": {
+     "described_not_judged": "lead decision LK-1: each new decode against the stored round 7 decode of the same input (bytes; determinism across sessions), recorded only"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 against itself; the stored round 7 decodes of these streams are of the same family"
+   },
+   "value": {
+    "class": "reproduced",
+    "streams": {
+     "m72d-n46592-joined": {
+      "r1": "bb5db55c467442113fff6234934b32feb25d4d51f54de869368647e754c54bdb",
+      "r2": "bb5db55c467442113fff6234934b32feb25d4d51f54de869368647e754c54bdb",
+      "bytes": 6000576,
+      "described_equal_to_the_stored_round_7_decode": true
+     },
+     "m71b-w08": {
+      "r1": "4d4389f95f3e803f8d7e86523317820d0f90d3b8dec97961994275aa1c09b2b0",
+      "r2": "4d4389f95f3e803f8d7e86523317820d0f90d3b8dec97961994275aa1c09b2b0",
+      "bytes": 3051456,
+      "described_equal_to_the_stored_round_7_decode": true
+     }
+    },
+    "record_sha256": "55f9d4b7f059a34a3fd1893216ad7f1c1595d6fe379432c6a91c87e654a8efd8"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "reproduced: both decodes of both streams are byte-identical",
+   "answer": "reproduced",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>  (4 runs)",
+    "python analyze_m9_1.py (sha256 3244a532668ad597aecfbaff61ad36b8b6513ff120d0b1d9e2041a5f3b4b2679)"
+   ],
+   "inputs": [
+    "M9.1.m72d-n46592-joined.ec3",
+    "M9.1.m71b-w08.ec3"
+   ]
+  },
+  {
+   "id": "M9.2",
+   "question": "H-A1: at a zero of joc_seq_count after a join, does Dolby mute the frame, keep its matrix and reset no bank? (M8-A2)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per join and active object, Dolby's joined decode against the candidate (mute-keep-own: tools/joc_discontinuity.py; after WP1 stop 2 also oadec --joc-compat dolby): SNR over A_last and B_first, exact zeros over the zero window, the candidate against --joc-compat standard outside the declared regions, and the SNR of H-B1 (mute-forget) and of today's default, each in the window where it departs from the candidate",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class of H-A1 (J = 1536 k object samples, k the frame of the zero; oadec object o to Dolby channel o+1, drop-delay, object_delay 1473)",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M8-A2 with the section 5 corrections (separate windows, peaks <= -6 dBFS, 1023 -> 0, a steep and a low-rate join); lead decisions LK-2a, LK-2b, LK-2c. Windows from the constants: slot g reaches object samples [64g-1472, 64g-834], so a muted frame k leaves the zero run [J-897, J+64), 961 samples.",
+    "conditions": {
+     "windows": {
+      "A_last": "[J-1536, J-897)",
+      "zero": "[J-897, J+64)",
+      "B_first": "[J+64, J+1536)"
+     },
+     "active_object": "lead decision LK-2a: an object counts in a window only where its power over that window is > -80 dBFS (the M8-A1 floor of plan section 17); an object under the floor is not counted there and is listed in the record",
+     "supported": "every join, every active object: A_last >= 90 dB; [J-897, J+64) exactly 0 on both sides and the samples J-898 and J+64 not 0; B_first >= 90 dB; outside the declared regions the candidate is byte-identical to --joc-compat standard; each rival < 40 dB in the window where it departs from the candidate: mute-forget (H-B1) in B_first, today's default in A_last",
+     "rejected": "a window < 60 dB, or the zero run moves",
+     "unresolved": "anything else; never counted as a success",
+     "declared_regions": "lead decision L15: first frame [0, 575), [0, 639) under a steep slope; a join [J-1472, J+638]; a gap [J-1472, J+574], to J+638 when the gap frame has a steep slope with offset >= 24, to J+1536+574 when the gap frame carries an object absent from the payload (lead decision LK-2c: 'outside the declared regions' means outside these L15 regions, the first frame included)",
+     "clip": "both sides to +-1.0; the clipped sample count of each side recorded",
+     "prediction_not_a_criterion": "mute-keep-own holds; mute-forget about 3 dB in B_first; today's default low in A_last (WP1 design)",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 / DEE 6.5.4 only; no stored result of an older Dolby family exists for these inputs, the measurement sets a 4.3/6.5 baseline"
+   },
+   "value": {
+    "class": "unresolved",
+    "joins": {
+     "a2-a-1023__a2-b-active-768": {
+      "d2_dolby_A_last_min_db": 101.68,
+      "d2_dolby_B_first_min_db": 102.41,
+      "model_hb1_B_first_max_db": 3.33,
+      "model_default_A_last_max_db": 17.4,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-full__a2-b-active-448": {
+      "d2_dolby_A_last_min_db": 95.69,
+      "d2_dolby_B_first_min_db": 96.85,
+      "model_hb1_B_first_max_db": 3.3,
+      "model_default_A_last_max_db": 15.03,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-full__a2-b-active-768": {
+      "d2_dolby_A_last_min_db": 103.3,
+      "d2_dolby_B_first_min_db": 102.41,
+      "model_hb1_B_first_max_db": 3.33,
+      "model_default_A_last_max_db": 15.04,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-full__a2-b-delayed-448": {
+      "d2_dolby_A_last_min_db": 95.69,
+      "d2_dolby_B_first_min_db": null,
+      "model_hb1_B_first_max_db": null,
+      "model_default_A_last_max_db": 101.03,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-full__a2-b-delayed-768": {
+      "d2_dolby_A_last_min_db": 103.3,
+      "d2_dolby_B_first_min_db": null,
+      "model_hb1_B_first_max_db": null,
+      "model_default_A_last_max_db": 108.63,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-full__a2-b-steep-768": {
+      "d2_dolby_A_last_min_db": 103.3,
+      "d2_dolby_B_first_min_db": 103.83,
+      "model_hb1_B_first_max_db": 4.0,
+      "model_default_A_last_max_db": 18.15,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-quiet__a2-b-active-448": {
+      "d2_dolby_A_last_min_db": 125.34,
+      "d2_dolby_B_first_min_db": 96.85,
+      "model_hb1_B_first_max_db": 3.3,
+      "model_default_A_last_max_db": 21.72,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-quiet__a2-b-active-768": {
+      "d2_dolby_A_last_min_db": 130.07,
+      "d2_dolby_B_first_min_db": 102.41,
+      "model_hb1_B_first_max_db": 3.33,
+      "model_default_A_last_max_db": 21.71,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-quiet__a2-b-delayed-448": {
+      "d2_dolby_A_last_min_db": 125.34,
+      "d2_dolby_B_first_min_db": null,
+      "model_hb1_B_first_max_db": null,
+      "model_default_A_last_max_db": 136.63,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-quiet__a2-b-delayed-768": {
+      "d2_dolby_A_last_min_db": 130.07,
+      "d2_dolby_B_first_min_db": null,
+      "model_hb1_B_first_max_db": null,
+      "model_default_A_last_max_db": 142.56,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-zero__a2-b-active-448": {
+      "d2_dolby_A_last_min_db": null,
+      "d2_dolby_B_first_min_db": 96.85,
+      "model_hb1_B_first_max_db": 3.3,
+      "model_default_A_last_max_db": null,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-zero__a2-b-active-768": {
+      "d2_dolby_A_last_min_db": null,
+      "d2_dolby_B_first_min_db": 102.41,
+      "model_hb1_B_first_max_db": 3.33,
+      "model_default_A_last_max_db": null,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-zero__a2-b-delayed-448": {
+      "d2_dolby_A_last_min_db": null,
+      "d2_dolby_B_first_min_db": null,
+      "model_hb1_B_first_max_db": null,
+      "model_default_A_last_max_db": null,
+      "all_zero_exact_dolby": true
+     },
+     "a2-a-zero__a2-b-delayed-768": {
+      "d2_dolby_A_last_min_db": null,
+      "d2_dolby_B_first_min_db": null,
+      "model_hb1_B_first_max_db": null,
+      "model_default_A_last_max_db": null,
+      "all_zero_exact_dolby": true
+     }
+    },
+    "joins_where_the_default_is_not_separated": [
+     "a2-a-full__a2-b-delayed-448",
+     "a2-a-full__a2-b-delayed-768",
+     "a2-a-quiet__a2-b-delayed-448",
+     "a2-a-quiet__a2-b-delayed-768"
+    ],
+    "a_last_min_db": 95.69,
+    "b_first_min_db": 96.85,
+    "mute_forget_b_first_max_db": 4.0,
+    "python_against_oadec_max_abs_difference": 4.3298697960381105e-15,
+    "record_sha256": "90ab812404da7d2503ab00713d8b13ca39336a5a3beccb6f666f9da0fd4e2594"
+   },
+   "verdict": "changed",
+   "verdict_reason": "unresolved: the candidate (mute, keep the own matrix, reset no bank) gives at least 95.69 dB before and 96.85 dB after the zero run on 14 of 14 joins, 961 of 961 samples are exactly zero and everything outside the declared regions is byte-identical; on 4 joins whose second part starts late, today's default is not separated from it in the last frame of A (101 to 143 dB, the threshold asks for less than 40 dB), so the class is not supported",
+   "answer": "unresolved",
+   "differences": 4,
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <input> -o <output> --start 0 --data-rate <rate> --overwrite 1  (12 runs)",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>  (14 runs)",
+    "python tools/ec3_splice.py --a <input> --a-from <n> --a-groups <n> --b <input> --b-from <n> --b-groups <n> -o <output>",
+    "python analyze_m9_2.py (sha256 1b09c3c6277531c7027d976fcb109687e8505241cb9bbf22643f275513dc5e39)"
+   ],
+   "inputs": [
+    "M9.2.a2-a-full.atmos",
+    "M9.2.a2-a-full.atmos.metadata",
+    "M9.2.a2-a-full.atmos.audio",
+    "M9.2.a2-a-quiet.atmos",
+    "M9.2.a2-a-quiet.atmos.metadata",
+    "M9.2.a2-a-quiet.atmos.audio",
+    "M9.2.a2-a-zero.atmos",
+    "M9.2.a2-a-zero.atmos.metadata",
+    "M9.2.a2-a-zero.atmos.audio",
+    "M9.2.a2-b-active.atmos",
+    "M9.2.a2-b-active.atmos.metadata",
+    "M9.2.a2-b-active.atmos.audio",
+    "M9.2.a2-b-delayed.atmos",
+    "M9.2.a2-b-delayed.atmos.metadata",
+    "M9.2.a2-b-delayed.atmos.audio",
+    "M9.2.a2-b-steep.atmos",
+    "M9.2.a2-b-steep.atmos.metadata",
+    "M9.2.a2-b-steep.atmos.audio",
+    "M9.2.a2-a-1023.atmos",
+    "M9.2.a2-a-1023.atmos.metadata",
+    "M9.2.a2-a-1023.atmos.audio",
+    "M9.2.tools.ec3_splice.py"
+   ]
+  },
+  {
+   "id": "M9.3",
+   "question": "H-A2: at a gap of joc_seq_count, does Dolby forget the history and ramp from zero without muting? (M8-A3)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per gap and active object: SNR of Dolby against the reset-ramp candidate over frame k-1 [J-1536, J) and frame k [J, J+1536) separately; SNR of the rivals own-matrix, hold, envelope and mute-forget; the candidate against the default on the 1023 -> 1 wrap",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class of H-A2 (J = 1536 k, k the first frame after the gap)",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M8-A3 (classes as M8-A2) and section 15 (H-A2 is rejected by k-1 or k < 60 dB or by a rival >= 90 dB); lead decisions LK-2a, LK-3a, LK-3b.",
+    "conditions": {
+     "active_object": "lead decision LK-2a: an object counts in a window only where its power over that window is > -80 dBFS (the M8-A1 floor of plan section 17); an object under the floor is not counted there and is listed in the record",
+     "event_separation": "lead decision LK-3a: per gap, max |dq_{k-1} - dq_k| of the matrix is recorded; a gap where it is 0 cannot separate continue, hold and own-matrix and is unmeasurable (never a success); it is left out of supported and rejected",
+     "supported": "every measurable gap, every active object: k-1 and k each >= 90 dB; every rival < 40 dB; on the 1023 -> 1 wrap the candidate is byte-identical to the default",
+     "rejected": "k-1 or k < 60 dB, or a rival >= 90 dB",
+     "unresolved": "anything else; never counted as a success",
+     "declared_regions": "lead decision L15: first frame [0, 575), [0, 639) under a steep slope; a join [J-1472, J+638]; a gap [J-1472, J+574], to J+638 when the gap frame has a steep slope with offset >= 24, to J+1536+574 when the gap frame carries an object absent from the payload",
+     "join_1023_to_0": "the 1023 -> 0 join of M9.2, decoded once, is measured here as an event under both readings (reset-ramp, and M9.2's mute-keep-own); which reading holds is recorded as its own class and does not enter the class of the nine gaps",
+     "prediction_not_a_criterion": "reset-ramp holds; continue (today's default) low in k-1 (WP1 design)",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 / DEE 6.5.4 only; no stored result of an older Dolby family exists for these inputs, the measurement sets a 4.3/6.5 baseline"
+   },
+   "value": {
+    "class": "unresolved",
+    "gaps": {
+     "a3-multi-a-gap1": {
+      "d2_dolby_km1_min_db": 100.25,
+      "d2_dolby_k_min_db": 99.1,
+      "max_dq_diff_event": 4.104004
+     },
+     "a3-multi-a-gap100": {
+      "d2_dolby_km1_min_db": 98.26,
+      "d2_dolby_k_min_db": 97.26,
+      "max_dq_diff_event": 4.604492
+     },
+     "a3-multi-a-gap2": {
+      "d2_dolby_km1_min_db": 101.31,
+      "d2_dolby_k_min_db": 98.57,
+      "max_dq_diff_event": 5.405273
+     },
+     "a3-multi-b-gap1": {
+      "d2_dolby_km1_min_db": 101.65,
+      "d2_dolby_k_min_db": 97.27,
+      "max_dq_diff_event": 3.303223
+     },
+     "a3-multi-b-gap100": {
+      "d2_dolby_km1_min_db": 99.98,
+      "d2_dolby_k_min_db": 96.76,
+      "max_dq_diff_event": 3.00293
+     },
+     "a3-multi-b-gap2": {
+      "d2_dolby_km1_min_db": 101.39,
+      "d2_dolby_k_min_db": 98.81,
+      "max_dq_diff_event": 3.103027
+     },
+     "a3-single-gap1": {
+      "d2_dolby_km1_min_db": 106.6,
+      "d2_dolby_k_min_db": 105.27,
+      "max_dq_diff_event": 3.00293
+     },
+     "a3-single-gap100": {
+      "d2_dolby_km1_min_db": 102.96,
+      "d2_dolby_k_min_db": 105.34,
+      "max_dq_diff_event": 3.103027
+     },
+     "a3-single-gap2": {
+      "d2_dolby_km1_min_db": 107.34,
+      "d2_dolby_k_min_db": 120.07,
+      "max_dq_diff_event": 1.901855
+     }
+    },
+    "k_minus_1_min_db": 98.26,
+    "k_min_db": 96.76,
+    "rivals_max_db_k_minus_1": {
+     "own-matrix": 9.18,
+     "hold": 6.96,
+     "envelope": 27.67,
+     "mute-forget": 7.8
+    },
+    "rivals_max_db_k": {
+     "own-matrix": 25.59,
+     "hold": 22.45,
+     "envelope": 41.02,
+     "mute-forget": 2.93
+    },
+    "counter_1023_to_1_identical_outside_the_first_575_samples": true,
+    "counter_1023_to_0_class_of_its_own": "mute-keep-own",
+    "record_sha256": "12864793efafb3023fa455bffdfd4c4f617044e0922300c25eefccdd44d5750c"
+   },
+   "verdict": "changed",
+   "verdict_reason": "unresolved: the candidate (forget the history, ramp from zero) gives at least 98.26 dB in frame k-1 and 96.76 dB in frame k on 9 of 9 gaps, but at one gap the envelope rival reaches 41.02 dB in frame k, the threshold asks for less than 40 dB",
+   "answer": "unresolved",
+   "differences": 1,
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <input> -o <output> --start 0 --data-rate <rate> --overwrite 1  (3 runs)",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>  (10 runs)",
+    "python tools/ec3_splice.py --a <input> --a-from <n> --a-groups <n> --b <input> --b-from <n> --b-groups <n> -o <output>",
+    "python analyze_m9_3.py (sha256 ac0d684d1c3380b83f6f7df9bd09b33fec514b36893e4234411e688c03d49e31)"
+   ],
+   "inputs": [
+    "M9.3.a3-single.atmos",
+    "M9.3.a3-single.atmos.metadata",
+    "M9.3.a3-single.atmos.audio",
+    "M9.3.a3-multi-a.atmos",
+    "M9.3.a3-multi-a.atmos.metadata",
+    "M9.3.a3-multi-a.atmos.audio",
+    "M9.3.a3-multi-b.atmos",
+    "M9.3.a3-multi-b.atmos.metadata",
+    "M9.3.a3-multi-b.atmos.audio",
+    "M9.2.tools.ec3_splice.py"
+   ]
+  },
+  {
+   "id": "M9.4",
+   "question": "H-A4: with consecutive zeros of joc_seq_count, does Dolby rebuild at every zero (a) or mute every zero after the first (b)? (M8-A4)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "object energy of Dolby's decode over the frames of the run of zeros after its first frame (lead decision LK-4: frames 2-5 at stream start, frames 2-3 mid-stream), at stream start and mid-stream separately",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "a",
+     "b"
+    ],
+    "unit": "class: a (rebuilt at every zero), b (every later zero muted), unresolved",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M8-A4: supported(a) or supported(b), otherwise unresolved; section 15 H-A4; section 5: stream start and mid-stream separately; lead decision LK-4 (mid-stream the run has 3 zeros, so 'frames 2-5' reads as the frames of the run after its first). The class set a / b / unresolved is lead decision L6 and LK-0b (tools/measure, WP5 stop 2).",
+    "conditions": {
+     "b": "every frame of the run after the first: object energy < -120 dBFS",
+     "a": "every frame of the run after the first: object energy >= -60 dBFS",
+     "unresolved": "anything else; never counted as a success",
+     "separately": [
+      "stream start (frames 2-5)",
+      "mid-stream (frames 2-3)"
+     ],
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 / DEE 6.5.4 only; no stored result of an older Dolby family exists for these inputs, the measurement sets a 4.3/6.5 baseline"
+   },
+   "value": {
+    "class": "b",
+    "stream_start": {
+     "class": "b",
+     "zero_frames": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "zero_run_of_object_0": {
+      "start_sample": 639,
+      "length": 5569
+     },
+     "zero_run_of_the_candidate_then": {
+      "start_sample": null,
+      "length": 0
+     }
+    },
+    "mid_stream": {
+     "class": "b",
+     "zero_frames": [
+      600,
+      601,
+      602
+     ],
+     "zero_run_of_object_0": {
+      "start_sample": 920703,
+      "length": 4033
+     },
+     "zero_run_of_the_candidate_then": {
+      "start_sample": 920703,
+      "length": 961
+     }
+    },
+    "note": "the candidate of the measurement (85ced76) did not mute these frames; the rule was added after this result",
+    "record_sha256": "51afb32c3c7f436077847f6e6ac712e078b6b7b8bc9f8031813854e5f5e3f1c6"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "b: Dolby mutes every zero of the counter after the first, at the start of a stream and in the middle of one",
+   "answer": "b",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>  (2 runs)",
+    "python tools/ec3_splice.py --a <input> --a-from <n> --a-groups <n> --b <input> --b-from <n> --b-groups <n> -o <output>",
+    "python analyze_m9_4.py (sha256 e06a1c0e797066f18532550a5002e5d69b077cf7cd843413533582c7f59ddf08)"
+   ],
+   "inputs": [
+    "M9.2.tools.ec3_splice.py"
+   ]
+  },
+  {
+   "id": "M9.5",
+   "question": "ClipGainStart: does Dolby start the first frame's clip gain from 1 (One) or from the frame's own value (Own)? (M8-A6)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "SNR over object samples [0, 1215) of Dolby against the One candidate and against the Own candidate, per cut; over [J, J+1215) at the clip-gain join",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "One",
+     "Own"
+    ],
+    "unit": "class: One, Own, unresolved",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M8-A6: One and Own differ by >= 10 dB and the better is >= 90 dB -> supported(One/Own), otherwise unresolved; it is an input to the default decision only (plan section 9). Join window: lead decision LK-5. Class set: lead decision L6 and LK-0b.",
+    "conditions": {
+     "One": "SNR(One) - SNR(Own) >= 10 dB and SNR(One) >= 90 dB, every cut",
+     "Own": "SNR(Own) - SNR(One) >= 10 dB and SNR(Own) >= 90 dB, every cut",
+     "unresolved": "anything else; never counted as a success",
+     "join": "lead decision LK-5: the clip-gain join over [J, J+1215) under the same rule (difference >= 10 dB and the better >= 90 dB -> One or Own, otherwise unresolved), recorded as a separate class beside the class of the cuts; it does not enter the cuts' class",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 / DEE 6.5.4 only; no stored result of an older Dolby family exists for these inputs, the measurement sets a 4.3/6.5 baseline"
+   },
+   "value": {
+    "class": "unresolved",
+    "cuts": {
+     "a6-cut1": {
+      "snr_one_db": 134.2,
+      "snr_own_db": 136.23
+     },
+     "a6-cut2": {
+      "snr_one_db": 134.15,
+      "snr_own_db": 136.66
+     },
+     "a6-cut3": {
+      "snr_one_db": 133.76,
+      "snr_own_db": 136.09
+     }
+    },
+    "join_recorded_beside_the_class": {
+     "class": "unresolved",
+     "snr_one_db": 136.39,
+     "snr_own_db": 127.01
+    },
+    "clip_gain_written_by_the_encoder": 1.0625,
+    "record_sha256": "bd1816c4428f75683da6d5d8a44fac7cc716ca49eccf9f89f8ac3d48d7e2a2ee"
+   },
+   "verdict": "changed",
+   "verdict_reason": "unresolved: One and Own differ by 2.03 to 2.51 dB on the three cuts and by 9.38 dB at the join, the threshold asks for 10 dB",
+   "answer": "unresolved",
+   "differences": 3,
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <input> -o <output> --start 0 --data-rate <rate> --overwrite 1  (1 run)",
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>  (4 runs)",
+    "python tools/ec3_cut.py <input> <output> --from-group <n> --groups <n>",
+    "python analyze_m9_5.py (sha256 d3505a1915d3e22f8e251e69fad68aacc429d21a577478ea1c991fbe7c4b4d97)"
+   ],
+   "inputs": [
+    "M9.5.a6-clipgain-x3.atmos",
+    "M9.5.a6-clipgain-x3.atmos.metadata",
+    "M9.5.a6-clipgain-x3.atmos.audio",
+    "M9.5.tools.ec3_cut.py",
+    "M9.2.tools.ec3_splice.py"
+   ]
+  },
+  {
+   "id": "M9.6",
+   "question": "Is configuration 1 reproduced, with Lb/Rb where table 47 puts them? (M8-A7)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "SNR of oadec joc_tap objects against Dolby in the active bands of each window; the drop of that SNR when the 5th and 6th inputs of configuration 1 (Lb, Rb in the TS 103 420 table 47 order L R C Ls Rs Lb Rb) are swapped in the downmix plane",
+    "comparison": ">=",
+    "value": {
+     "active_band_snr_db": 90,
+     "lb_rb_swap_worsening_db": 20
+    },
+    "unit": "dB",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M8-A7 (corrected for the Lb/Rb swap): both hold -> reproduced, otherwise changed. Windows: lead decision LK-7."
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; no older Dolby result of these decodes is stored"
+   },
+   "value": {
+    "class": "reproduced",
+    "windows": {
+     "DEMO-H-1": {
+      "min_active_obj_snr_tap_db": 112.97,
+      "combined_active_snr_tap_db": 113.34,
+      "combined_active_swap_drop_db": 111.48,
+      "min_active_obj_swap_drop_db": 110.4
+     },
+     "DEMO-H-4": {
+      "min_active_obj_snr_tap_db": 113.08,
+      "combined_active_snr_tap_db": 113.8,
+      "combined_active_swap_drop_db": 110.09,
+      "min_active_obj_swap_drop_db": -0.0
+     },
+     "DEMO-H-12": {
+      "min_active_obj_snr_tap_db": 113.29,
+      "combined_active_snr_tap_db": 113.98,
+      "combined_active_swap_drop_db": 110.66,
+      "min_active_obj_swap_drop_db": 0.0
+     },
+     "DEMO-K-112": {
+      "min_active_obj_snr_tap_db": 135.81,
+      "combined_active_snr_tap_db": 135.81,
+      "combined_active_swap_drop_db": 137.52,
+      "min_active_obj_swap_drop_db": 135.82
+     }
+    },
+    "record_sha256": "9e16f557ebd0d34c170db25254d44162fee22b694ffb603b2dcc1301cab064bb"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "reproduced: 4 of 4 windows: every active object at 112.97 dB or more, and 110 dB or more are lost when Lb and Rb are swapped",
+   "answer": "reproduced",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE ! identity ! filesink location=<output>  (2 runs)",
+    "python analyze_m9_6.py (sha256 9c7a3490dde3aafc1bec2911c2cff25f9f399688d8dafa0db9f59ba0046c24b9)"
+   ],
+   "inputs": [
+    "M9.6.DEMO-H",
+    "M9.6.a7.demo-h-raw.ec3",
+    "M9.6.a7.a7-windows.json",
+    "M9.6.DEMO-K",
+    "M9.6.a7.demo-k-cut-13400.ec3",
+    "M9.6.a7.demo-k-raw.ec3"
+   ]
+  },
+  {
+   "id": "M9.7",
+   "question": "Negative control inside oadec: on a join whose counter runs on across it, is the candidate (--joc-compat dolby) byte-identical to the default? (M8-A8)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "bytes of oadec's object output on the a8 join outside the first-frame region [0, 575) of every object, candidate (--joc-compat dolby) against the default",
+    "comparison": "==",
+    "value": "identical",
+    "unit": "bytes (SHA-256 of the two F32LE outputs with samples [0, 575) of every object removed)",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "lead decision LK-6: M8-A8 is an oadec-internal negative control, byte-identical -> reproduced, otherwise changed. The '>= 90 dB against Dolby' condition of the draft is dropped: by the owner's cutpoint.json record, in this kind of join the last frame of A differs from the unbroken A in Dolby too, so it does not test the JOC rules. The first-frame region [0, 575) (lead decision L15) is left out before the run: dolby compat's first-frame rule differs from the default there by design, and the counter of this join runs on (0..31), so a difference outside it is a splice or gap rule firing where none should."
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "oadec against oadec; no Dolby tool"
+   },
+   "value": {
+    "class": "reproduced",
+    "differing_object_samples_outside": {
+     "damf": 0,
+     "adm": 0,
+     "joc_tap_f64": 0
+    },
+    "differing_bed_samples": 0,
+    "samples": 48896,
+    "record_sha256": "5384d1418de8466d84fdc4d12d6edc242a57de2fa7ee36713677bf68cf788e5e"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "reproduced: 0 differing samples outside [0, 575) in DAMF, ADM and the f64 objects",
+   "answer": "reproduced",
+   "oracle_version_family": "oadec-0.10",
+   "reference_version_family": "oadec-0.10",
+   "commands": [
+    "oadec decode --joc-compat dolby | --joc-compat standard | (no option), DAMF, ADM and WAVE <input>",
+    "python analyze_m9_7.py (sha256 c18b7be48b0d29f9b35c0b72ca6564099f16fa126a0fd26e05a8e0292f2a1f85)"
+   ],
+   "inputs": [
+    "M9.7.matched-counter-join"
+   ]
+  }
+ ],
+ "notes": [
+  "Classes are the lead's and stand in value.class; `unresolved`, `rejected` and `fail` are written as changed, `unmeasurable` and descriptions (threshold null) as unmeasurable. None of those is a success.",
+  "Thresholds are the rows of tools/measure/scenarios.json, unchanged. Texts of two rationales were edited after the runs to name no person (da159c7); no threshold or condition changed.",
+  "Built from the records of the runs; no tool was run for this file. The lock was not verified again; the runs verified it.",
+  "oadec_b0 is the round 8 base 505a2f1; the lock's label and version field name it after round 7's.",
+  "A size without a missing_reason is the size of the file when this was written; a digest without a size has no file any more or was read from a record only.",
+  "Candidate of M9.2, M9.3, M9.4 and M9.7: oadec at 85ced76 (--joc-compat dolby), sha256 3bb7ef2eb0364307a3c6007df7fbf3b71b1df4675f3cdeb51ce68841473ab749."
+ ]
+}

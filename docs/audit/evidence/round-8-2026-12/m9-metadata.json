@@ -1,0 +1,1738 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "8",
+ "scenario": "M9",
+ "title": "Object metadata written by Dolby Encoding Engine 6.5.4: extended precision, warp, trims, bed order (M9.19-M9.21, M9.23)",
+ "created_utc": "2026-12-03T06:09:44Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-12-01T19:25:37Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "024c03997e7f317072ecff0c1e65dd697622432212784efcb422ede0c0f9feed",
+    "file_count": 2
+   },
+   "joc_tap": {
+    "label": "oadec example joc_tap, built at the round's candidate (QMF tap)",
+    "product_version": "see version_string",
+    "files_sha256": "72927aa46f01c2e18953b3d10f630e86340e812df6f15af2c3396c6a5606a18b",
+    "file_count": 1
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "4925153ecedd3a65133bc1066080f41b5d54cb20e081f650dfc416a881e8b2a1",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   },
+   "truehdd_5923aaf": {
+    "label": "truehdd at 5923aaf (second opinion, not an oracle)",
+    "product_version": "5923aaf",
+    "files_sha256": "9445f4d33c302961ea75861672a32065dd164da1db5137491b31dfd1d23d5c93",
+    "file_count": 1
+   },
+   "truehdd_b7503a0": {
+    "label": "truehdd at b7503a0 (second opinion, not an oracle)",
+    "product_version": "b7503a0",
+    "files_sha256": "b1072bc2927e9cf239d2a2b1e6062c8ef1fba6da5d42babfa87f569f1010ecbb",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "e39a0fa297b9a4ecc1dd68e1b2f57e1df08535c024e35a37002812de8bae31c5",
+   "bytes": 234283008,
+   "tool_files_sha256": "024c03997e7f317072ecff0c1e65dd697622432212784efcb422ede0c0f9feed",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "its SHA-256 differs from the one m5-tool-identity.json names, so that record's version is not used"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "joc_tap",
+   "file": "joc_tap.exe",
+   "product": "oadec example joc_tap, built at the round's candidate (QMF tap)",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "ce1cbf49e846a76954af43a8543b6dbb74c1ab9b9292bd8ea9ba9edca5678e17",
+   "bytes": 738304,
+   "tool_files_sha256": "72927aa46f01c2e18953b3d10f630e86340e812df6f15af2c3396c6a5606a18b",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": "oadec 0.10.0",
+   "version_source": "built from 505a2f1, the round's base",
+   "sha256": "29d9324226743a0f75bd1eb91ba64bedab9ff81fb7c69efb9c39053729fdee62",
+   "bytes": 4886528,
+   "tool_files_sha256": "4925153ecedd3a65133bc1066080f41b5d54cb20e081f650dfc416a881e8b2a1",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd_5923aaf",
+   "file": "truehdd.exe",
+   "product": "truehdd at 5923aaf (second opinion, not an oracle)",
+   "product_version": "5923aaf",
+   "version_string": "truehdd 0.6.2-81-g5923aaf (truehd library 0.7.2)",
+   "version_source": "the build record of the round (--version)",
+   "sha256": "1e797ed196b28c3f3439ce360ad87800f66706e71e5832ae4fec574eaa994b5b",
+   "bytes": 3527680,
+   "tool_files_sha256": "9445f4d33c302961ea75861672a32065dd164da1db5137491b31dfd1d23d5c93",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd_b7503a0",
+   "file": "truehdd.exe",
+   "product": "truehdd at b7503a0 (second opinion, not an oracle)",
+   "product_version": "b7503a0",
+   "version_string": "truehdd 0.6.2-63-gb7503a0 (truehd library 0.7.2)",
+   "version_source": "the build record of the round (--version)",
+   "sha256": "4fdcc7b14066fbc111a4c31bd3b2cc5a9d86bd3c27ac0b4577043d8d2bb6a2a9",
+   "bytes": 3441664,
+   "tool_files_sha256": "b1072bc2927e9cf239d2a2b1e6062c8ef1fba6da5d42babfa87f569f1010ecbb",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "M9.19.p_x_dev.base.atmos.metadata",
+   "sha256": "d532908f15c4282e6c1d525935c16f649b60a53d0bcadfe0faeb533d73b8081a",
+   "bytes": 3740
+  },
+  {
+   "label": "M9.19.p_x_ho.base.atmos.metadata",
+   "sha256": "40a13fa29993905c33f18a4eb1401a3826f374c272953d128ebc4c4bd963963c",
+   "bytes": 3737
+  },
+  {
+   "label": "M9.19.p_xyz_dev.base.atmos.metadata",
+   "sha256": "86a0702e34120143bc1979f7cab1c2260d8db5b26515dc03d22116648b0096e6",
+   "bytes": 3747
+  },
+  {
+   "label": "M9.19.p_xyz_ho.base.atmos.metadata",
+   "sha256": "d6049f9afa26cf027bb9755cab545fd7279f1e46e3b428e6003db18b4b19de60",
+   "bytes": 3749
+  },
+  {
+   "label": "M9.19.p_y_dev.base.atmos.metadata",
+   "sha256": "380784fa50025f753ede1ee18542c1079e5a6f570534d7b95959275e7fa987ad",
+   "bytes": 3758
+  },
+  {
+   "label": "M9.19.p_y_ho.base.atmos.metadata",
+   "sha256": "39cd0ef8ca49c1b6e5fe5f8671356f875bb8bb26786090bfa5fc5dea874b933d",
+   "bytes": 3755
+  },
+  {
+   "label": "M9.19.p_z_dev.base.atmos.metadata",
+   "sha256": "d44e803c7fe801c4003eb40683ba4ea3baf886b93ffd6a64a775b9971dc15002",
+   "bytes": 3747
+  },
+  {
+   "label": "M9.19.p_z_ho.base.atmos.metadata",
+   "sha256": "4b5596ac0b4cb265dd2bef3e22aacb2d50628206f73b179c552aaa0de4bb87e5",
+   "bytes": 3747
+  },
+  {
+   "label": "M9.19b.p_x_dev.base.atmos.audio",
+   "sha256": "238cb09e228cf5d5f8133ff74b7e3c39a255a23ba0e849532982b8a16bd40f1c",
+   "bytes": 10080068
+  },
+  {
+   "label": "M9.19b.p_x_dev.base.atmos.metadata",
+   "sha256": "7688a19c0b33968bdd06cf27e808a26f6c90e19ba20c226ea3416dafcf343f55",
+   "bytes": 3752
+  },
+  {
+   "label": "M9.19b.p_x_ho.base.atmos.metadata",
+   "sha256": "ce12b9a663ba85dfcf1fc5698e9fbcbb5ac9d92fbc86e90ea22a1690d3a138ed",
+   "bytes": 3753
+  },
+  {
+   "label": "M9.19b.p_xyz_dev.base.atmos.metadata",
+   "sha256": "6e19c6a7baed2e0709680a8b5b818335388833ec0f42eb1e3ad0d71904bf8126",
+   "bytes": 3760
+  },
+  {
+   "label": "M9.19b.p_xyz_ho.base.atmos.metadata",
+   "sha256": "441f9d8d91c33983e9ccae689a7bab9794cf18121bc50859f56e556aaa740b5a",
+   "bytes": 3762
+  },
+  {
+   "label": "M9.19b.p_y_dev.base.atmos.metadata",
+   "sha256": "8a25e5631ef723ce6cefef2f1c1b8db1ab36a3c886896d9e2c90bb63c5af4d7b",
+   "bytes": 3773
+  },
+  {
+   "label": "M9.19b.p_y_ho.base.atmos.metadata",
+   "sha256": "38e64423ba18b5b7084d6f73d8e3f20b9561bf3cf414b0a677fdbee89ac493cf",
+   "bytes": 3768
+  },
+  {
+   "label": "M9.19b.p_z_dev.base.atmos.metadata",
+   "sha256": "0100bf8ed7b91c28c9f54b5cae5c98c6a0a6ecfd5bdc8ebb51bc90f6661c3389",
+   "bytes": 3760
+  },
+  {
+   "label": "M9.19b.p_z_ho.base.atmos.metadata",
+   "sha256": "a874d6b37802cf29fa75e7178f4cfab5128288890eff9f8c879a0305d70fba18",
+   "bytes": 3760
+  },
+  {
+   "label": "M9.20.w_ctrl.base.atmos",
+   "sha256": "f6bc302eb58582c967a2ff360524af2aef257aeff8e8d3f21a0be4cba4a48018",
+   "bytes": 422
+  },
+  {
+   "label": "M9.20.w_ctrl.base.atmos.audio",
+   "sha256": "e6be3a7885914e5c7f5bca06418d0c0d4e3fa396cf56fbf86183454624c02e54",
+   "bytes": 2016068
+  },
+  {
+   "label": "M9.20.w_ctrl.base.atmos.metadata",
+   "sha256": "db747581479bca4dc6ba6cd43d9712d5430512ab043f9cd79816a47755f533c9",
+   "bytes": 2428
+  },
+  {
+   "label": "M9.20.w_loro.base.atmos",
+   "sha256": "4ae33929776e499cfa775a3e394fc86dd01aec1452768035c41cf7e0eac19e0a",
+   "bytes": 441
+  },
+  {
+   "label": "M9.20.w_normal.base.atmos",
+   "sha256": "4ffa58994ac283056e01f080e06a88229e992c27e01c2fded4cc586c70ea9958",
+   "bytes": 443
+  },
+  {
+   "label": "M9.20.w_pl2x.base.atmos",
+   "sha256": "3d2116d3c5fc008299ff3a5f79f4a8eef210b35259f11803c4d9f765cf3abc93",
+   "bytes": 448
+  },
+  {
+   "label": "M9.20.w_warping.base.atmos",
+   "sha256": "e78ed8d0e855a27014217697955b5d1ffe735a740266a2fe5b6862acdbe1a86b",
+   "bytes": 444
+  },
+  {
+   "label": "M9.21.JS01.base.atmos",
+   "sha256": "a66b58e4199dea8af92aa08c3c679bcc7a1c05edcde9f3f7f7ffbfa66f0616c8",
+   "bytes": 492
+  },
+  {
+   "label": "M9.21.JS02.base.atmos",
+   "sha256": "b1e5636feff8d8bb708f0b604d7405c0db8ccdb196ed8c04000a2d2e6f0d4971",
+   "bytes": 493
+  },
+  {
+   "label": "M9.21.JS03.base.atmos",
+   "sha256": "a8981cdabe1cf6c853b8f038d034b62d3a98cbf81b39bdfa3b9d9a777d7d6f29",
+   "bytes": 493
+  },
+  {
+   "label": "M9.21.JS04.base.atmos",
+   "sha256": "67f3157d3a5e8ff2b8146933700938bfc580bd7fccc197ec1fe9f93c0b1347a1",
+   "bytes": 493
+  },
+  {
+   "label": "M9.21.JS05.base.atmos",
+   "sha256": "3f314c9b417c13d295ad352dc7a1cc3e96334a1859fc16448ce65274afbe4600",
+   "bytes": 495
+  },
+  {
+   "label": "M9.21.JS06.base.atmos",
+   "sha256": "dbb99ca25b446241ce59287bfcadcc011c02f4dbee90c8720de0ede2fe133e30",
+   "bytes": 495
+  },
+  {
+   "label": "M9.21.JS07.base.atmos",
+   "sha256": "e24e6e98506ea6b34688085a6d7dde792f2c54ac0dd667d7ae6ef43ae9d713c0",
+   "bytes": 493
+  },
+  {
+   "label": "M9.21.JS08.base.atmos",
+   "sha256": "b250b7c1e46892810bbda49ef4b8cad6ee2f7f9be33a9c5442bfe5b62ce8b56d",
+   "bytes": 496
+  },
+  {
+   "label": "M9.21.JS09.base.atmos",
+   "sha256": "551e8dff899b5a4e03bc730a9b4317404687b931be84e6eec8d7bed3e34e075b",
+   "bytes": 496
+  },
+  {
+   "label": "M9.21.U01_height.base.atmos",
+   "sha256": "80a4172d746e29a03fc052ece8af8e465934404135639a28cd6c2f38f605177e",
+   "bytes": 491
+  },
+  {
+   "label": "M9.21.U02_bal_oh_pos.base.atmos",
+   "sha256": "b65f990b051e255cd47126f2c1aa07795166c1523dfcdfb23090b6f3f64eab67",
+   "bytes": 511
+  },
+  {
+   "label": "M9.21.U03_bal_oh_neg.base.atmos",
+   "sha256": "8fea246ecc3f3f8abd14efbfe8bbfb4e95bc55a8285bed605e40d0a899109084",
+   "bytes": 512
+  },
+  {
+   "label": "M9.21.U04_bal_lis_pos.base.atmos",
+   "sha256": "55468617b018046c9b1b4f58814802d9af4866a9d41a249ac26f24d3fb355dc5",
+   "bytes": 507
+  },
+  {
+   "label": "M9.21.U05_bal_lis_neg.base.atmos",
+   "sha256": "25bc6abd62b0f2c01c41209545453438da39ff2cb3abfda76b051bb3af5f23f7",
+   "bytes": 508
+  },
+  {
+   "label": "M9.21.U06a_autotrim_true.base.atmos",
+   "sha256": "8785c455aca4bc330b1209924abb7adbb8534b8f489904748b78639a9972b3d3",
+   "bytes": 516
+  },
+  {
+   "label": "M9.21.U06b_autotrim_false_zeros.base.atmos",
+   "sha256": "195657289ce7e36f028ea5eeafc5cb7524c99d08ca40a01708107ae4cb732853",
+   "bytes": 492
+  },
+  {
+   "label": "M9.21.U07_global_trim_mode_1.base.atmos",
+   "sha256": "989d737010ba8ece4640abbf42fc639a41d71e91cda58b18d5cb41cdba89cde1",
+   "bytes": 928
+  },
+  {
+   "label": "M9.21.U08_per_obj_trim_bypass.base.atmos",
+   "sha256": "9040296348378a361d8f45d68b9a5f669081e7f40ebbed74712a39dcf1e67011",
+   "bytes": 493
+  },
+  {
+   "label": "M9.21.U08_per_obj_trim_bypass.base.atmos.metadata",
+   "sha256": "d0b8c31860eff82148c98084eb60f5652172e33ae343aba4e264f83c8b9e0b7a",
+   "bytes": 2427
+  },
+  {
+   "label": "M9.21.U09_joc_mixed_ctr_sur.base.atmos",
+   "sha256": "348176a289d432fc5e010e0959b6b0edd84bbcc0ecae8312d902a6a078015269",
+   "bytes": 518
+  },
+  {
+   "label": "M9.23.coded.m923.atmos",
+   "sha256": "ce44af0db42199c4b2bc06848290afe5be2eaf217e1649b4a1526c5c4226622f",
+   "bytes": 1039
+  },
+  {
+   "label": "M9.23.coded.m923.atmos.audio",
+   "sha256": "6a93a6111a8da6241447c68a5a14a0103aefc8615b94815aed7041f456473dfa",
+   "bytes": 11046980
+  },
+  {
+   "label": "M9.23.coded.m923.atmos.metadata",
+   "sha256": "22b4f35c6a00b758f4dbc9f022c90d2fc381e00ae285423fa664da3e0609590c",
+   "bytes": 2854
+  },
+  {
+   "label": "M9.23.conform.m923.atmos",
+   "sha256": "9837301e1cca7dce26a1488aab1a75c2f9ed57398ca37ce5301b4e54fc9b3189",
+   "bytes": 1039
+  },
+  {
+   "label": "M9.23.conform.m923.atmos.audio",
+   "sha256": "ce6446828903b8ef5895be94dca9ee8481e0c0f597f83c9a1110c77df97d53bf",
+   "bytes": 11046980
+  },
+  {
+   "label": "M9.23.conform.m923.atmos.metadata",
+   "sha256": "22b4f35c6a00b758f4dbc9f022c90d2fc381e00ae285423fa664da3e0609590c",
+   "bytes": 2854
+  }
+ ],
+ "outputs": [
+  {
+   "label": "M9.19.m919-info-p_x_dev.out.txt",
+   "sha256": "54c5b9e474cfbfefdf829fb7d7d1adaf80f9f2705ec5627b57a6a749a2ff529f",
+   "bytes": 4825
+  },
+  {
+   "label": "M9.19.m919-info-p_x_ho.out.txt",
+   "sha256": "a42ed7fb39453737eaed8da8d954d2c81de886f94565d3a8baa7666165e3ee03",
+   "bytes": 4824
+  },
+  {
+   "label": "M9.19.m919-info-p_xyz_dev.out.txt",
+   "sha256": "2c459319b591ce29a09518b5e9c9d34d2008e4294011d3802f4b5bf46ffd1576",
+   "bytes": 4827
+  },
+  {
+   "label": "M9.19.m919-info-p_xyz_ho.out.txt",
+   "sha256": "26c07249c302393d732a7e12507d6d173f58398426811a0e2dbed872e10275d4",
+   "bytes": 4826
+  },
+  {
+   "label": "M9.19.m919-info-p_y_dev.out.txt",
+   "sha256": "ca52a78eac93d922bf389249ee5592ca33839d97f4df1253a65bd37de3cc3964",
+   "bytes": 4825
+  },
+  {
+   "label": "M9.19.m919-info-p_y_ho.out.txt",
+   "sha256": "e19dd3bb07bbb37ce0fb61c1502614f52320a8761efa6d12f4ebcb5daa66a456",
+   "bytes": 4824
+  },
+  {
+   "label": "M9.19.m919-info-p_z_dev.out.txt",
+   "sha256": "98f209b795badb8f9a784655f038ea3d84a48360dbd659a9a4b58d1381d21b94",
+   "bytes": 4825
+  },
+  {
+   "label": "M9.19.m919-info-p_z_ho.out.txt",
+   "sha256": "eab960bc93fa0c1927d240cf2437270cb59fce206fcdde37cdc64fde58feb351",
+   "bytes": 4824
+  },
+  {
+   "label": "M9.19.p_x_dev.y.mlp",
+   "sha256": "cccbae56825d31357ed87531bd35fdabd2058cc1b2cb5a60c75ed2200366c77e",
+   "bytes": 621236
+  },
+  {
+   "label": "M9.19.p_x_ho.y.mlp",
+   "sha256": "6a56940bf3b8680b3d258a7044d51b71e9c504f74ff15e19260b85423e065955",
+   "bytes": 634032
+  },
+  {
+   "label": "M9.19.p_xyz_dev.y.mlp",
+   "sha256": "5079dc028088aef3617d0f4e86d34df6205582d6992bfae386fe18d5a908b930",
+   "bytes": 691730
+  },
+  {
+   "label": "M9.19.p_xyz_ho.y.mlp",
+   "sha256": "6ccd00b440c91b72d0997106146e8bde343fda01baa4e52776f623bfe6e7dc91",
+   "bytes": 698108
+  },
+  {
+   "label": "M9.19.p_y_dev.y.mlp",
+   "sha256": "c7130ce50d5131070d5e7de1670e3ed1d75311ae8873b4d4722ab5fafe0342f6",
+   "bytes": 725062
+  },
+  {
+   "label": "M9.19.p_y_ho.y.mlp",
+   "sha256": "e75f892b8e5d9aeba9eec01d5a90dadd2cee41489e6f61e57eb35f40c1d48955",
+   "bytes": 683938
+  },
+  {
+   "label": "M9.19.p_z_dev.y.mlp",
+   "sha256": "432aa2667d24db458cdf71c7ae8eef14f98b61dbd49b2343a914b1f312c50b98",
+   "bytes": 575158
+  },
+  {
+   "label": "M9.19.p_z_ho.y.mlp",
+   "sha256": "3d2f6dead50509f449b67734a26717f46d9f51fd58eb4207aea4ead7eba1352e",
+   "bytes": 589298
+  },
+  {
+   "label": "M9.19b.m919b-info-p_x_dev.out.txt",
+   "sha256": "f49a93b51b494c70810023d1cc753ffb1f3ec92cb70d35afac9f134dee9448d4",
+   "bytes": 4827
+  },
+  {
+   "label": "M9.19b.m919b-info-p_x_ho.out.txt",
+   "sha256": "8b3e7c355166669bff738e4fc6fe8d3dfc4630d9706952bee22da773b8ba6bed",
+   "bytes": 4826
+  },
+  {
+   "label": "M9.19b.m919b-info-p_xyz_dev.out.txt",
+   "sha256": "1c56caa435f6d52d6ef8390c3773d0a1e8bbbd8566bc55bc8edc8c5e037a442b",
+   "bytes": 4829
+  },
+  {
+   "label": "M9.19b.m919b-info-p_xyz_ho.out.txt",
+   "sha256": "21a9a4552d8d583b6dd11fa97fbfc9c19473222a4e886745cf5d46ba18fc1146",
+   "bytes": 4827
+  },
+  {
+   "label": "M9.19b.m919b-info-p_y_dev.out.txt",
+   "sha256": "ba1a2204ccdabf3d3915f526f00d6c51c0ffcebd63dd8ab444a651de60bce6ec",
+   "bytes": 4827
+  },
+  {
+   "label": "M9.19b.m919b-info-p_y_ho.out.txt",
+   "sha256": "d4b80056622c578e6d3c12626d09dfae4a7099bb6f91287f40b75cad73e2f8b7",
+   "bytes": 4826
+  },
+  {
+   "label": "M9.19b.m919b-info-p_z_dev.out.txt",
+   "sha256": "e49731df371348c979477a6e39780ec5d7b4ba35d732350ca6e91db64103e915",
+   "bytes": 4827
+  },
+  {
+   "label": "M9.19b.m919b-info-p_z_ho.out.txt",
+   "sha256": "bdde297708d8313ba4e632baaad64c642f2edaae97a4b30affa9ea49d33f1e0e",
+   "bytes": 4826
+  },
+  {
+   "label": "M9.19b.p_x_dev.y.mlp",
+   "sha256": "0a3621e6cea0beb4f3d905ce033cf587c2d7b53aefd47b98f19525cc439f005e",
+   "bytes": 2857990
+  },
+  {
+   "label": "M9.19b.p_x_ho.y.mlp",
+   "sha256": "163a0730ec0a85c6baf63d5920eb3b92cd3f9713f4e3ed96622bb82fde67ed6c",
+   "bytes": 2818870
+  },
+  {
+   "label": "M9.19b.p_xyz_dev.y.mlp",
+   "sha256": "2cbce3370d9f49181ebc45bf43f0bc5981eeb35b76d66f87e7f5dded5bb7ac01",
+   "bytes": 2914206
+  },
+  {
+   "label": "M9.19b.p_xyz_ho.y.mlp",
+   "sha256": "9e1532e4d6cac7746c7fe7e11cad57baa4542b46b0af7ef509e0f751fa7543be",
+   "bytes": 3013726
+  },
+  {
+   "label": "M9.19b.p_y_dev.y.mlp",
+   "sha256": "836362f65040b16c48f1af288748c24ab7dd0e15e15b23f4457f806c4877a298",
+   "bytes": 3030770
+  },
+  {
+   "label": "M9.19b.p_y_ho.y.mlp",
+   "sha256": "6a2c69a04956dc2bc1cfdd53a77ae216dfbafa4e1416a20bfc1f4d0b0efe3af9",
+   "bytes": 3018896
+  },
+  {
+   "label": "M9.19b.p_z_dev.y.mlp",
+   "sha256": "624e7d273cbe18666277abd52d184ac6d21c48f6b61d88555aad815124a7c5a5",
+   "bytes": 2784938
+  },
+  {
+   "label": "M9.19b.p_z_ho.y.mlp",
+   "sha256": "43a7e0a18aa449f8e1972ed1f1e3eabffe1662e92f2102e3f2172a0028b969b1",
+   "bytes": 2774220
+  },
+  {
+   "label": "M9.20.m920-info-w_ctrl.out.txt",
+   "sha256": "c28edfe32356899ae82689fc20cc68660ac209fc7be13c804767f32650633d14",
+   "bytes": 4824
+  },
+  {
+   "label": "M9.20.m920-info-w_loro.out.txt",
+   "sha256": "3a11517aa9f1373f08bee529623f0e2b5688e3e006947310744695166739df57",
+   "bytes": 4821
+  },
+  {
+   "label": "M9.20.m920-info-w_normal.out.txt",
+   "sha256": "a251504a3bdd3ee229cd19648a56689972ada9a65c043dbf206f9d53f72eb3be",
+   "bytes": 4825
+  },
+  {
+   "label": "M9.20.m920-info-w_pl2x.out.txt",
+   "sha256": "b69876522679df9b2b5d5326817ce82d695c1f9316247af37d756ef3422f7c37",
+   "bytes": 4830
+  },
+  {
+   "label": "M9.20.m920-info-w_warping.out.txt",
+   "sha256": "f573f2743616d667a4b641a0bc0a2119f160206f427de656b3d6092b1b22cd88",
+   "bytes": 4827
+  },
+  {
+   "label": "M9.20.w_ctrl.y.mlp",
+   "sha256": "a74f0f4c93705ab9919a899099d6bec348c9a3d15cee5cad5608a1129eea6db9",
+   "bytes": 545918
+  },
+  {
+   "label": "M9.20.w_loro.y.mlp",
+   "sha256": "4b175c604e9046d996fac6d8210b0e7011986634d92ba10f429a52f17748ba00",
+   "bytes": 545918
+  },
+  {
+   "label": "M9.20.w_normal.y.mlp",
+   "sha256": "4ac37c04a2b198a7cd3a04e4119aa41a4198ecbbcacd7f5317d85c715fd65a11",
+   "bytes": 545918
+  },
+  {
+   "label": "M9.20.w_pl2x.y.mlp",
+   "sha256": "073ac07a0209446e216d5aa68ef8108dae9f36bb7131e2b06db76d9b0aa83bf4",
+   "bytes": 545918
+  },
+  {
+   "label": "M9.21.m921-a-info-JS01.out.txt",
+   "sha256": "efbb2aa9849a99e0d9d8ff2e36bccb4ba88cf6b88eae078d0d5ad085cea2d129",
+   "bytes": 4832
+  },
+  {
+   "label": "M9.21.m921-a-info-JS02.out.txt",
+   "sha256": "f7be30a471ae0ebcbbc2df83d66664e06486b75ad626d77d6fc195460b2e7723",
+   "bytes": 4831
+  },
+  {
+   "label": "M9.21.m921-a-info-JS03.out.txt",
+   "sha256": "f9c64f5eb2f474ea5e5e4ca72400515abadfe0411ba97084c2ae33eade687033",
+   "bytes": 4829
+  },
+  {
+   "label": "M9.21.m921-a-info-JS04.out.txt",
+   "sha256": "0302abac41bf184a8ae5032cd1a70668a1009625dc4220cf1df3e025217925e2",
+   "bytes": 4831
+  },
+  {
+   "label": "M9.21.m921-a-info-JS05.out.txt",
+   "sha256": "fbcc71c0c23a42a3be0f7ad8783094c143ccf9b4a1052baa8ceb505b7378c44a",
+   "bytes": 4829
+  },
+  {
+   "label": "M9.21.m921-a-info-JS06.out.txt",
+   "sha256": "3d1af5cf935742746bbfc5d135bec21bd180b1a6fdb7c37d54a07fc15e7ff11b",
+   "bytes": 4831
+  },
+  {
+   "label": "M9.21.m921-a-info-JS07.out.txt",
+   "sha256": "306ec880aa71b2dea703d148eccb8c0e889d0852fb2dced78c986e47fd2ba9fb",
+   "bytes": 4829
+  },
+  {
+   "label": "M9.21.m921-a-info-JS08.out.txt",
+   "sha256": "6833a04fef3c7d144e1ae6165e9e0b5b43ed9ae904bc3116aca4ce079b1f2ba0",
+   "bytes": 4832
+  },
+  {
+   "label": "M9.21.m921-a-info-JS09.out.txt",
+   "sha256": "75e1ef880e44f6765dca7d44adb70ff35015e0cba0b6e4c29d9e78a94d3ea094",
+   "bytes": 4830
+  },
+  {
+   "label": "M9.21.m921-b-info-U01_height.out.txt",
+   "sha256": "f42e75895b0a1f6f9a84411891fa6974cf8d843f82ae078386d68e06b17cccdf",
+   "bytes": 4835
+  },
+  {
+   "label": "M9.21.m921-b-info-U02_bal_oh_pos.out.txt",
+   "sha256": "308c5264a571e2fbc22961f5fa52c911704243abc943fe7a606ba0bef6df0e25",
+   "bytes": 4840
+  },
+  {
+   "label": "M9.21.m921-b-info-U03_bal_oh_neg.out.txt",
+   "sha256": "a99c1a3d778771dc8787b267e60c85cf399c68512e8384978b9d045db0811396",
+   "bytes": 4841
+  },
+  {
+   "label": "M9.21.m921-b-info-U04_bal_lis_pos.out.txt",
+   "sha256": "bff37be9fef0cba4c1b8a28d8d102e56960c43b3ee2a4816f15fb5f5633be432",
+   "bytes": 4842
+  },
+  {
+   "label": "M9.21.m921-b-info-U05_bal_lis_neg.out.txt",
+   "sha256": "3f383ae849c024aa6fb681a6d67381614193345101450c0e8cf24229e0648957",
+   "bytes": 4843
+  },
+  {
+   "label": "M9.21.m921-b-info-U06a_autotrim_true.out.txt",
+   "sha256": "115bcaeaab486e15e65234d208a33fc39321911d3e8c0e08416a9ac5628203bb",
+   "bytes": 4843
+  },
+  {
+   "label": "M9.21.m921-b-info-U06b_autotrim_false_zeros.out.txt",
+   "sha256": "fb823101dc8515edb68f843183fe33f3a2e853f5b48f1b1b7f69c1efead71251",
+   "bytes": 4849
+  },
+  {
+   "label": "M9.21.m921-b-info-U07_global_trim_mode_1.out.txt",
+   "sha256": "b82c2a428f30d0f975b1b67149f3a583f0eeccad32b2cfae74b7df252f780a6e",
+   "bytes": 4838
+  },
+  {
+   "label": "M9.21.m921-b-info-U08_per_obj_trim_bypass.out.txt",
+   "sha256": "2457a6643170227225589ad8ddd1935ce387ecfda69e882d34b68fd121f0fff0",
+   "bytes": 4848
+  },
+  {
+   "label": "M9.21.m921-b-info-U09_joc_mixed_ctr_sur.out.txt",
+   "sha256": "47f6171ad85154532006d82bd6bd67ed44f23378f6df7bafdd942fb1f06823c4",
+   "bytes": 4849
+  },
+  {
+   "label": "M9.21.part_a.JS01.r1.ec3",
+   "sha256": "1bc6e2152b65c0f702d736407551b6520a46c749f78b0f6ab47f4b6b591808b2",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS02.r1.ec3",
+   "sha256": "bb1c8f4bcae3f92b34eeda62e272ae164d87f4230fb9ec9d5a7f5b256eac1a9a",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS03.r1.ec3",
+   "sha256": "655c362e285312d7ae093383b86a9802208af7b2bb0dd0ca8bb937a18292425b",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS04.r1.ec3",
+   "sha256": "b313ab9fb071f4f1d8e287460beb6f7bf0ada7b3927c90ad64a3f16f54a8365f",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS05.r1.ec3",
+   "sha256": "5ecea44e406694eadc13a9457c9e7fe580ec782c2479871b03fc2e656ad7878f",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS06.r1.ec3",
+   "sha256": "df914132a983e09503cd10c174334dec7dc916b484bd912b27882069e1df1479",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS07.r1.ec3",
+   "sha256": "139f1b6a298d1e738e4d24adf07cc572c2ef0e41dddd8863003d6cfa4a0c39a3",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS08.r1.ec3",
+   "sha256": "827538c30f00e1ba00599fd13efcb199405001267281c3fe114d2c5cd0920345",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_a.JS09.r1.ec3",
+   "sha256": "63d626f32721952c9d5b36da1c0d1463e63c63bc79fa4897e2e083671d40b633",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U01_height.r1.ec3",
+   "sha256": "c154c6e8ac51982fe546fa018a293564ee37fd259bd72a303a427bc6d01363e2",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U01_height.r1.mlp",
+   "sha256": "e4b028c74695409e84ba79e26f620c62771cdeeaabc70a206d354482bf130884",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.21.part_b.U02_bal_oh_pos.r1.ec3",
+   "sha256": "3894b566497c42d08ae39b93b74cf08ea619b14928d623a5f9f8bca73eeff835",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U02_bal_oh_pos.r1.mlp",
+   "sha256": "446065f466ef04a8d77d2dc2d8a10e4d1213774395ace9901bf5c13bb2306e17",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.21.part_b.U03_bal_oh_neg.r1.ec3",
+   "sha256": "5d2b0b53781e2e9475e80a7364d025e1d6396bef6bd04d2cb1041ff0ba0095cb",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U03_bal_oh_neg.r1.mlp",
+   "sha256": "1b54f9e5fece8ff2e339ec1c21cd3d7a1af12a8cf1b8b7e010009581c5aed1d3",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.21.part_b.U04_bal_lis_pos.r1.ec3",
+   "sha256": "97c2d82ed2c5d2b2940ff5a04bdf466f9d0872e32a58d40b2fcfdfe53c4e44a7",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U04_bal_lis_pos.r1.mlp",
+   "sha256": "120bc4c4e5aac389fa229dbb50289d3fe295306a278f75264071e75264778327",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.21.part_b.U05_bal_lis_neg.r1.ec3",
+   "sha256": "74dbc06f04e4a4d9ec9aff0a273a9ea101c9e48d6c99ba87bed662aa6433765e",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U05_bal_lis_neg.r1.mlp",
+   "sha256": "4b2f9feeaca0a5b60d1a7479b3a3d21245f1d54f520bd7db8947ecb9e34d7106",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.21.part_b.U06a_autotrim_true.r1.ec3",
+   "sha256": "bdf61ceef365c6211038dfb63aa5d7265f380a807179ea65cedc5ab9ea2c05c8",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U06a_autotrim_true.r1.mlp",
+   "sha256": "2c28ecd4d0d010b32d655e75c4c6d54c4f2765bfd00be8ed2e37262d1ac5284d",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.21.part_b.U06b_autotrim_false_zeros.r1.ec3",
+   "sha256": "874b5bd10ace7cdb0ed94a6fce829593ad88c0dfaa081357b913e01f93a28984",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U06b_autotrim_false_zeros.r1.mlp",
+   "sha256": "b589bbc262ee1c425ec2caf6498873f8ddc47278ed348ac5ef5ac6f0dc688eea",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.21.part_b.U07_global_trim_mode_1.r1.ec3",
+   "sha256": "cba11fe76a70644a2275d91fea71286e32b43d836e0d3ec9db09f364e470ea54",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U07_global_trim_mode_1.r1.mlp",
+   "sha256": "cd0300c9a749f5b50e312c99cbb9c54b635f595b3bd33bff9134010bbbd9a96c",
+   "bytes": 540464
+  },
+  {
+   "label": "M9.21.part_b.U09_joc_mixed_ctr_sur.r1.ec3",
+   "sha256": "e9a8f2cb22070e121f50d19c1a8519b2343cca188335e010232bdcadb9ac81be",
+   "bytes": 112896
+  },
+  {
+   "label": "M9.21.part_b.U09_joc_mixed_ctr_sur.r1.mlp",
+   "sha256": "0d0a0632ab5c4494df41af60756bb1db101cf8456d9eca913fb4760cea97bc6d",
+   "bytes": 546044
+  },
+  {
+   "label": "M9.23.coded.mlp",
+   "sha256": "27f1befe6909b6f3dd7450ac47438f20653d667fc9357813351f6194aabc9d3e",
+   "bytes": 931294
+  }
+ ],
+ "measurements": [
+  {
+   "id": "M9.19",
+   "question": "M-D2: on new asymmetric plateau-hold masters with +-2 extended-precision steps, does oadec read x, y and z within R7's threshold, with no off-grid value on a fixed axis?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per master, at the plateau midpoints 4608 p + 1536, under reading B (element k = bit 2-k): the error on the moving axis; the off-grid count on the fixed axes",
+    "comparison": "<=",
+    "value": "1/310 + 1/620",
+    "unit": "position units, on every axis x, y and z; fixed axes 0 off-grid (R7 M8.1's threshold, unchanged)",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M-D2: R7's threshold 1/310 + 1/620 kept; plateau hold; +-2 steps; reproduced / changed. Lead decision LK-19a: R7's value on every axis, z included (the WP4 draft's 1/75 + 1/150 for z would loosen it). R7 M8.1b stays changed and is not softened (plan section 3); M-D2 is a new pre-registration on new masters (plan section 18). Lead decisions LK-19b-e.",
+    "conditions": {
+     "reproduced": "every holdout master: the moving-axis error <= 1/310 + 1/620; 0 off-grid midpoints on the fixed axes; oadec's DAMF against the independent reader's reading B <= 1e-6 (LK-19c); on the x, z and x y z masters reading A fails the same threshold (LK-19b)",
+     "changed": "any holdout master outside it, including reading A passing on an x, z or x y z master (the readings not separated, LK-19b) or oadec against the independent reader > 1e-6",
+     "unmeasurable": "atmos_info or the encoder refuses; the moving object cannot be identified (R7 M8.1b's rule: the one object with >= 10 distinct positions); or fewer than 8 of the 16 plateaus carry a +-2 step in the encode (DEE dropped ext_prec, LK-19e)",
+     "dev_holdout": "lead decision LK-19d: the 4 development masters check the generator and the gates only; the verdict is on the 4 holdout masters (4/4 reproduced -> reproduced; any changed -> changed; otherwise unmeasurable)",
+     "y_axis": "bit 1 is the same under both readings: y checks value and sign only",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "DEE 6.5.4 only; R7 M8.1/M8.1b used the same family"
+   },
+   "value": {
+    "class": "unmeasurable",
+    "development_masters": {
+     "p_x_dev": {
+      "class": "unmeasurable",
+      "max_abs_err_B": {
+       "x": 0.04193548387096774,
+       "y": 0.0,
+       "z": 0.0
+      },
+      "max_abs_err_A": {
+       "x": 0.04516129032258065,
+       "y": 0.0,
+       "z": 0.026666666666666672
+      },
+      "oadec_damf_vs_indep_B_max_diff": 3.4354838751582406e-08,
+      "encoded_pm2_steps_B": {
+       "x": 7,
+       "y": 0,
+       "z": 0
+      }
+     },
+     "p_y_dev": {
+      "class": "changed",
+      "max_abs_err_B": {
+       "x": 0.0,
+       "y": 0.03870967741935483,
+       "z": 0.0
+      },
+      "max_abs_err_A": {
+       "x": 0.0,
+       "y": 0.03870967741935483,
+       "z": 0.0
+      },
+      "oadec_damf_vs_indep_B_max_diff": 2.500000007010783e-08,
+      "encoded_pm2_steps_B": {
+       "x": 0,
+       "y": 8,
+       "z": 0
+      }
+     },
+     "p_z_dev": {
+      "class": "changed",
+      "max_abs_err_B": {
+       "x": 0.0,
+       "y": 0.0,
+       "z": 0.053333333333333344
+      },
+      "max_abs_err_A": {
+       "x": 0.006451612903225823,
+       "y": 0.0,
+       "z": 0.07999999999999996
+      },
+      "oadec_damf_vs_indep_B_max_diff": 6.666666663157628e-08,
+      "encoded_pm2_steps_B": {
+       "x": 0,
+       "y": 0,
+       "z": 8
+      }
+     },
+     "p_xyz_dev": {
+      "class": "unmeasurable",
+      "max_abs_err_B": {
+       "x": 0.03548387096774197,
+       "y": 0.04516129032258065,
+       "z": 0.053333333333333344
+      },
+      "max_abs_err_A": {
+       "x": 0.03870967741935483,
+       "y": 0.041935483870967794,
+       "z": 0.053333333333333344
+      },
+      "oadec_damf_vs_indep_B_max_diff": 5.000000002919336e-08,
+      "encoded_pm2_steps_B": {
+       "x": 10,
+       "y": 7,
+       "z": 8
+      }
+     }
+    },
+    "holdout_looks": 0,
+    "record_sha256": "fadb20e010f801872110f1a75268dcfb2359095e7de69b00664fe9797e5be24b"
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "unmeasurable: the encoder smooths positions over about 25 ms, so a plateau of 4608 samples does not settle by its midpoint; seen on the development masters, the holdout was not looked at",
+   "answer": "unmeasurable",
+   "oracle_version_family": "dee-6.5",
+   "reference_version_family": "dee-6.5",
+   "commands": [
+    "<DME_DEE>/atmos_info.exe -i <input> --validate 1  (8 runs)",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <input> -o <output> --start 0 --overwrite 1  (8 runs)",
+    "python analyze_m919.py (sha256 27c12a85dfcc16323a1974109fb740bfb31a0f66bbc07507d32f524e85dcd057)"
+   ],
+   "inputs": [
+    "M9.20.w_ctrl.base.atmos",
+    "M9.19.p_x_dev.base.atmos.metadata",
+    "M9.20.w_ctrl.base.atmos.audio",
+    "M9.19.p_y_dev.base.atmos.metadata",
+    "M9.19.p_z_dev.base.atmos.metadata",
+    "M9.19.p_xyz_dev.base.atmos.metadata",
+    "M9.19.p_x_ho.base.atmos.metadata",
+    "M9.19.p_y_ho.base.atmos.metadata",
+    "M9.19.p_z_ho.base.atmos.metadata",
+    "M9.19.p_xyz_ho.base.atmos.metadata"
+   ]
+  },
+  {
+   "id": "M9.19b",
+   "question": "M-D2 again with longer plateaus: on new asymmetric plateau-hold masters of 24576 samples a plateau with +-2 extended-precision steps, does oadec read x, y and z within R7's threshold, with no off-grid value on a fixed axis?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per master, at the plateau midpoints 24576 p + 12288, under reading B (element k = bit 2-k): the error on the moving axis; the off-grid count on the fixed axes",
+    "comparison": "<=",
+    "value": "1/310 + 1/620",
+    "unit": "position units, on every axis x, y and z; fixed axes 0 off-grid (R7 M8.1's threshold, unchanged)",
+    "written_utc": "2026-12-02T07:08:25Z",
+    "rationale": "M9.19 is unmeasurable: on its development masters DEE 6.5.4 smoothed each position with a time constant near 25 ms, so a 4608-sample plateau had not settled at its midpoint; its holdout masters were never looked at. M9.19b keeps M9.19's threshold and conditions unchanged and only lengthens the plateau to 24576 samples (16 frames of 1536), its midpoint about ten time constants in; new development and holdout seeds, disjoint from M9.19's. R8 plan section 17 M-D2: R7's threshold 1/310 + 1/620 kept; plateau hold; +-2 steps; reproduced / changed. Lead decision LK-19a: R7's value on every axis, z included (the WP4 draft's 1/75 + 1/150 for z would loosen it). R7 M8.1b stays changed and is not softened (plan section 3); M-D2 is a new pre-registration on new masters (plan section 18). Lead decisions LK-19b-e.",
+    "conditions": {
+     "reproduced": "every holdout master: the moving-axis error <= 1/310 + 1/620; 0 off-grid midpoints on the fixed axes; oadec's DAMF against the independent reader's reading B <= 1e-6 (LK-19c); on the x, z and x y z masters reading A fails the same threshold (LK-19b)",
+     "changed": "any holdout master outside it, including reading A passing on an x, z or x y z master (the readings not separated, LK-19b) or oadec against the independent reader > 1e-6",
+     "unmeasurable": "atmos_info or the encoder refuses; the moving object cannot be identified (R7 M8.1b's rule: the one object with >= 10 distinct positions); or fewer than 8 of the 16 plateaus carry a +-2 step in the encode (DEE dropped ext_prec, LK-19e)",
+     "dev_holdout": "lead decision LK-19d: the 4 development masters check the generator and the gates only; the verdict is on the 4 holdout masters (4/4 reproduced -> reproduced; any changed -> changed; otherwise unmeasurable)",
+     "y_axis": "bit 1 is the same under both readings: y checks value and sign only",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "DEE 6.5.4 only; R7 M8.1/M8.1b used the same family"
+   },
+   "value": {
+    "class": "unmeasurable",
+    "development_masters": {
+     "p_x_dev": {
+      "class": "reproduced",
+      "max_abs_err_B": {
+       "x": 1.1102230246251565e-16,
+       "y": 0.0,
+       "z": 0.0
+      },
+      "max_abs_err_A": {
+       "x": 0.006451612903225823,
+       "y": 0.0,
+       "z": 0.026666666666666672
+      },
+      "oadec_damf_vs_indep_B_max_diff": 4.0322580718843426e-08,
+      "encoded_pm2_steps_B": {
+       "x": 8,
+       "y": 0,
+       "z": 0
+      }
+     },
+     "p_y_dev": {
+      "class": "reproduced",
+      "max_abs_err_B": {
+       "x": 0.0,
+       "y": 1.1102230246251565e-16,
+       "z": 0.0
+      },
+      "max_abs_err_A": {
+       "x": 0.0,
+       "y": 1.1102230246251565e-16,
+       "z": 0.0
+      },
+      "oadec_damf_vs_indep_B_max_diff": 4.0322580718843426e-08,
+      "encoded_pm2_steps_B": {
+       "x": 0,
+       "y": 8,
+       "z": 0
+      }
+     },
+     "p_z_dev": {
+      "class": "reproduced",
+      "max_abs_err_B": {
+       "x": 0.0,
+       "y": 0.0,
+       "z": 1.1102230246251565e-16
+      },
+      "max_abs_err_A": {
+       "x": 0.006451612903225823,
+       "y": 0.0,
+       "z": 0.026666666666666727
+      },
+      "oadec_damf_vs_indep_B_max_diff": 6.666666652055397e-08,
+      "encoded_pm2_steps_B": {
+       "x": 0,
+       "y": 0,
+       "z": 8
+      }
+     },
+     "p_xyz_dev": {
+      "class": "changed",
+      "max_abs_err_B": {
+       "x": 1.1102230246251565e-16,
+       "y": 1.1102230246251565e-16,
+       "z": 1.1102230246251565e-16
+      },
+      "max_abs_err_A": {
+       "x": 1.1102230246251565e-16,
+       "y": 1.1102230246251565e-16,
+       "z": 1.1102230246251565e-16
+      },
+      "oadec_damf_vs_indep_B_max_diff": 6.666666663157628e-08,
+      "encoded_pm2_steps_B": {
+       "x": 8,
+       "y": 8,
+       "z": 8
+      }
+     }
+    },
+    "holdout_looks": 0,
+    "record_sha256": "e3039e6f08b297763d20499346c947ef3e948bde66554bfee7e9826e0c247c4d"
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "unmeasurable: the longer plateaus settle, but the master that moves all three axes is written with mask 0b111, which reads the same in both bit orders, so the condition that reading A must fail there cannot be met; the holdout was not looked at",
+   "answer": "unmeasurable",
+   "oracle_version_family": "dee-6.5",
+   "reference_version_family": "dee-6.5",
+   "commands": [
+    "<DME_DEE>/atmos_info.exe -i <input> --validate 1  (8 runs)",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <input> -o <output> --start 0 --overwrite 1  (8 runs)",
+    "python analyze_m919b.py (sha256 d092c7068ad7eda2f1b3f1f09fc067b06bcd44fb142bca9fdfd08b5c77019a08)"
+   ],
+   "inputs": [
+    "M9.20.w_ctrl.base.atmos",
+    "M9.19b.p_x_dev.base.atmos.metadata",
+    "M9.19b.p_x_dev.base.atmos.audio",
+    "M9.19b.p_y_dev.base.atmos.metadata",
+    "M9.19b.p_z_dev.base.atmos.metadata",
+    "M9.19b.p_xyz_dev.base.atmos.metadata",
+    "M9.19b.p_x_ho.base.atmos.metadata",
+    "M9.19b.p_y_ho.base.atmos.metadata",
+    "M9.19b.p_z_ho.base.atmos.metadata",
+    "M9.19b.p_xyz_ho.base.atmos.metadata"
+   ]
+  },
+  {
+   "id": "M9.19c",
+   "question": "M-D2 on M9.19b's encodes with the reading-A check only where the two readings can differ: does oadec read x, y and z within R7's threshold, with no off-grid value on a fixed axis, and does reading A fail wherever a mask can separate it?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per master, at the plateau midpoints 24576 p + 12288, under reading B (element k = bit 2-k): the error on every moving axis; the off-grid count on the fixed axes",
+    "comparison": "<=",
+    "value": "1/310 + 1/620",
+    "unit": "position units, on every axis x, y and z; fixed axes 0 off-grid (R7 M8.1's threshold, unchanged)",
+    "written_utc": "2026-12-02T07:28:01Z",
+    "rationale": "M9.19b is unmeasurable: on its x y z development master every settled midpoint carried ext_prec_pos_presence 0b111, which bit reversal leaves unchanged, so reading A equals reading B there by construction (TS 103 420 5.5.14: the reversal acts on the 3-bit mask only; the 2-bit fields that follow keep the order x, y, z) and LK-19b could not be met by any decoder; its holdout outputs were not looked at. M9.19c keeps the threshold, LK-19a, LK-19c, LK-19d and LK-19e unchanged and asks reading A to fail only where it can differ from reading B: at a midpoint whose mask is 0b001, 0b100, 0b011 or 0b110. The palindromic masks 0b000, 0b010, 0b101 and 0b111 check value and sign only, as M9.19b already did for y. It is evaluated once on M9.19b's unseen holdout encodes; no new encode.",
+    "conditions": {
+     "reproduced": "every holdout master: the error on every moving axis <= 1/310 + 1/620; 0 off-grid midpoints on the fixed axes; oadec's DAMF against the independent reader's reading B <= 1e-6 (LK-19c); and on the x and z masters reading A fails the same threshold at every midpoint whose mask is non-palindromic (LK-19b as corrected); the x y z master needs no reading-A failure when all its midpoint masks are palindromic",
+     "changed": "any holdout master outside it, including reading A passing at a non-palindromic midpoint of the x or z master, or oadec against the independent reader > 1e-6",
+     "unmeasurable": "the moving object cannot be identified (R7 M8.1b's rule: the one object with >= 10 distinct positions); fewer than 8 of the 16 plateaus carry a +-2 step on a moving axis (LK-19e); or an x or z holdout master has no non-palindromic midpoint mask",
+     "dev_holdout": "lead decision LK-19d: the verdict is on M9.19b's 4 holdout encodes, read once, after this row is written (4/4 reproduced -> reproduced; any changed -> changed; otherwise unmeasurable); the development result of M9.19b (written 2026-12-02T07:22:14Z) is the only result seen",
+     "y_axis": "bit 1 is the same under both readings: y checks value and sign only",
+     "rules": "no Dolby call; a threshold is not changed after a result is seen; what cannot be measured is not a success; M9.19b stays unmeasurable"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "DEE 6.5.4 only; R7 M8.1/M8.1b used the same family"
+   },
+   "value": {
+    "class": "reproduced",
+    "holdout_masters": {
+     "p_x_ho": {
+      "class": "reproduced",
+      "max_abs_err_B": {
+       "x": 1.1102230246251565e-16,
+       "y": 0.0,
+       "z": 0.0
+      },
+      "max_abs_err_A": {
+       "x": 0.006451612903225823,
+       "y": 0.0,
+       "z": 0.026666666666666672
+      },
+      "oadec_damf_vs_indep_B_max_diff": 3.225806455287028e-08,
+      "encoded_pm2_steps_B": {
+       "x": 8,
+       "y": 0,
+       "z": 0
+      }
+     },
+     "p_y_ho": {
+      "class": "reproduced",
+      "max_abs_err_B": {
+       "x": 0.0,
+       "y": 1.1102230246251565e-16,
+       "z": 0.0
+      },
+      "max_abs_err_A": {
+       "x": 0.0,
+       "y": 1.1102230246251565e-16,
+       "z": 0.0
+      },
+      "oadec_damf_vs_indep_B_max_diff": 2.7903225729986048e-08,
+      "encoded_pm2_steps_B": {
+       "x": 0,
+       "y": 8,
+       "z": 0
+      }
+     },
+     "p_z_ho": {
+      "class": "reproduced",
+      "max_abs_err_B": {
+       "x": 0.0,
+       "y": 0.0,
+       "z": 1.1102230246251565e-16
+      },
+      "max_abs_err_A": {
+       "x": 0.006451612903225823,
+       "y": 0.0,
+       "z": 0.026666666666666727
+      },
+      "oadec_damf_vs_indep_B_max_diff": 3.6666666702878103e-08,
+      "encoded_pm2_steps_B": {
+       "x": 0,
+       "y": 0,
+       "z": 8
+      }
+     },
+     "p_xyz_ho": {
+      "class": "reproduced",
+      "max_abs_err_B": {
+       "x": 1.1102230246251565e-16,
+       "y": 1.1102230246251565e-16,
+       "z": 1.1102230246251565e-16
+      },
+      "max_abs_err_A": {
+       "x": 1.1102230246251565e-16,
+       "y": 1.1102230246251565e-16,
+       "z": 1.1102230246251565e-16
+      },
+      "oadec_damf_vs_indep_B_max_diff": 3.6666666702878103e-08,
+      "encoded_pm2_steps_B": {
+       "x": 8,
+       "y": 8,
+       "z": 8
+      }
+     }
+    },
+    "masks_at_the_64_midpoints": {
+     "0b001": 16,
+     "0b010": 16,
+     "0b100": 16,
+     "0b111": 16
+    },
+    "threshold_written_utc": "2026-12-02T07:28:01Z",
+    "development_check_utc": "2026-12-02T07:33:57Z",
+    "holdout_look_utc": "2026-12-02T07:34:41Z",
+    "record_sha256": "7d92c4566379b7a5b23fdc0e83f6b648176b6d91c38f17cb4a3f99205e8db9a5"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "reproduced: single look at the holdout, 4 of 4 masters: reading B within 1.11e-16, oadec within 3.67e-8 of it, and reading A fails at 16 of 16 midpoints on x and on z",
+   "answer": "reproduced",
+   "oracle_version_family": "dee-6.5",
+   "reference_version_family": "dee-6.5",
+   "commands": [
+    "the encodes of M9.19b",
+    "python analyze_m919c.py (sha256 d6982994d91ad1807ccd71eeaccb25990d73542b0891e695554bbd681a2e89fe)"
+   ],
+   "inputs": [
+    "M9.20.w_ctrl.base.atmos",
+    "M9.19b.p_x_dev.base.atmos.metadata",
+    "M9.19b.p_x_dev.base.atmos.audio",
+    "M9.19b.p_y_dev.base.atmos.metadata",
+    "M9.19b.p_z_dev.base.atmos.metadata",
+    "M9.19b.p_xyz_dev.base.atmos.metadata",
+    "M9.19b.p_x_ho.base.atmos.metadata",
+    "M9.19b.p_y_ho.base.atmos.metadata",
+    "M9.19b.p_z_ho.base.atmos.metadata",
+    "M9.19b.p_xyz_ho.base.atmos.metadata"
+   ]
+  },
+  {
+   "id": "M9.20",
+   "question": "H-D3: does DEE 6.5.4 (dee_dthd_encoder, legacy_authoring=0) write a master's warpMode into the first OAMD payload of the TrueHD stream?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per variant: the atmos_info gate, the warp_mode code of the first OAMD payload and of every later payload, and oadec against the independent reader",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class of H-D3",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "lead decision LK-20 (WP4 H-D3 pre-registration draft); plan section 15 states H-D3 and it gates WP4's D3 code. The meaning of codes 2 and 3 rests on the Dolby measurement (TS 103 420 table 32 marks them reserved, S).",
+    "conditions": {
+     "supported": "the unset control gives 1, and the four explicit warpModes (normal 0, warping 1, ProLogicIIx 2, LoRo 3) each pass the atmos_info gate and are written with the expected code in the first OAMD payload, the same through the stream, with 0 reader differences -> WP4 D3 code + KA-10",
+     "rejected": "all four pass the gate and encode, and every one is written as 1 -> only the comment is corrected",
+     "unresolved": "partial (for example 0 right, 2/3 refused or clamped) -> KA-10 only with a code DEE verified; a non-1 code that differs from the expected one; payload 0 unlike the later payloads; never counted as a success",
+     "unmeasurable": "the gate or the encoder refuses every explicit variant, or oadec and the independent reader disagree on payload 0",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "DEE 6.5.4 only; R6 M4.8 and R7 M8.3 saw warp_mode 1 only"
+   },
+   "value": {
+    "class": "supported",
+    "variants": {
+     "w_ctrl": {
+      "warp_mode": null,
+      "warp_codes_of_the_payloads": {
+       "1": 63
+      },
+      "differences_to_the_independent_reader": 0
+     },
+     "w_normal": {
+      "warp_mode": "normal",
+      "warp_codes_of_the_payloads": {
+       "0": 63
+      },
+      "differences_to_the_independent_reader": 0
+     },
+     "w_warping": {
+      "warp_mode": "warping",
+      "warp_codes_of_the_payloads": {
+       "1": 63
+      },
+      "differences_to_the_independent_reader": 0
+     },
+     "w_pl2x": {
+      "warp_mode": "ProLogicIIx",
+      "warp_codes_of_the_payloads": {
+       "2": 63
+      },
+      "differences_to_the_independent_reader": 0
+     },
+     "w_loro": {
+      "warp_mode": "LoRo",
+      "warp_codes_of_the_payloads": {
+       "3": 63
+      },
+      "differences_to_the_independent_reader": 0
+     }
+    },
+    "record_sha256": "716881478b08315cdc7b38663cddf7b8f9179e806b24690e5206cb0c344d3d91"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "supported: the control gives warp code 1 and the four explicit values give 0, 1, 2 and 3, in 63 of 63 payloads",
+   "answer": "supported",
+   "oracle_version_family": "dee-6.5",
+   "reference_version_family": "dee-6.5",
+   "commands": [
+    "<DME_DEE>/atmos_info.exe -i <input> --validate 1  (5 runs)",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <input> -o <output> --start 0 --overwrite 1  (5 runs)",
+    "python analyze_m920.py (sha256 5bab1b0eeb639fd07c7bd57ad5eb18bfd79b96c8c443ea25e684ecdee6331e3b)"
+   ],
+   "inputs": [
+    "M9.20.w_ctrl.base.atmos",
+    "M9.20.w_ctrl.base.atmos.metadata",
+    "M9.20.w_ctrl.base.atmos.audio",
+    "M9.20.w_normal.base.atmos",
+    "M9.20.w_warping.base.atmos",
+    "M9.20.w_pl2x.base.atmos",
+    "M9.20.w_loro.base.atmos"
+   ]
+  },
+  {
+   "id": "M9.21",
+   "question": "Reduced M-D1: does dee_ddpjoc_encoder put surroundTrim at configuration 3 heights + surrounds (part A), and how are the trim fields R7 did not cover carried, behind the atmos_info gate (part B)?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "part A: per JOC configuration, the surroundTrim configuration index against 3 h + s, reading B and reading A, and oadec against the independent reader; part B: per field, the atmos_info gate and the OAMD bits against reading B",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class of part A; part B one class per field",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "lead decisions LK-0c and LK-21 (plan section 9: reduced M-D1, JOC surround trim and the atmos_info gate). Part C (round trip, holdout TH1-TH4) waits for WP4's --trim-mode stream code and L10, under its own pre-registration.",
+    "conditions": {
+     "supported": "part A: 9/9 configurations at 3 h + s, 0 reader differences, reading B 63/63 and reading A 0/63 on every configuration",
+     "rejected": "part A: any wrong index, or reading B fails",
+     "unmeasurable": "part A: atmos_info or the encoder refuses",
+     "unresolved": "anything else; never counted as a success",
+     "part_b_per_field": "each field its own class, beside the row's class: atmos_info does not show it -> unmeasurable; shown and the OAMD agrees with reading B (0 reader differences) -> supported; shown and it disagrees -> rejected. L10: the writer waits for these classes for heightTrim and frontBackBalance*",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "DEE 6.5.4 only; R7 M8.3 verified the 9 TrueHD configurations with the same family"
+   },
+   "value": {
+    "class": "unresolved",
+    "part_a": {
+     "configs_at_3h_plus_s": "9/9",
+     "exact_input_db_matches": "8/9 (the JOC encoder writes -10.5 dB for -12 dB)",
+     "reading_B_63_of_63_configs": "9/9",
+     "reading_A_0_of_63_configs": "8/9 (configuration 8: 63/63)",
+     "total_reader_diffs": 0,
+     "class": "unresolved"
+    },
+    "part_b": {
+     "heightTrim": "supported",
+     "frontBackBalanceOverheadFloor": "supported",
+     "frontBackBalanceListener": "supported",
+     "autoTrim_false_disable": "supported",
+     "autoTrim_true_override": "unmeasurable",
+     "global_trim_mode_1": "supported",
+     "per_object_trimBypass": "unmeasurable"
+    },
+    "part_b_control_of_two_configurations_at_once_in_joc": "supported",
+    "record_sha256": "7e50d53def5ab4fe49674b20bb09be83513bf629777ebba986999664462d6594"
+   },
+   "verdict": "changed",
+   "verdict_reason": "unresolved: part A: 9 of 9 configurations are at index 3 h + s and reading B holds on all of them, but at configuration 8 reading A holds as well, so the two are not separated there. Part B has one class per field (value.part_b)",
+   "answer": "part A unresolved; part B by field",
+   "differences": 1,
+   "oracle_version_family": "dee-6.5",
+   "reference_version_family": "dee-6.5",
+   "commands": [
+    "<DME_DEE>/atmos_info.exe -i <input> --validate 1  (19 runs)",
+    "<DME_DEE>/dee_ddpjoc_encoder.exe --input-format atmos_mezz -i <input> -o <output> --start 0 --overwrite 1  (19 runs)",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <input> -o <output> --start 0 --overwrite 1  (10 runs)",
+    "python analyze_m921.py (sha256 17578bfbcf64dc6442644637ce9b304def67552ea028b9c8ef91c128e6b70aa0)"
+   ],
+   "inputs": [
+    "M9.21.JS01.base.atmos",
+    "M9.20.w_ctrl.base.atmos.metadata",
+    "M9.20.w_ctrl.base.atmos.audio",
+    "M9.21.JS02.base.atmos",
+    "M9.21.JS03.base.atmos",
+    "M9.21.JS04.base.atmos",
+    "M9.21.JS05.base.atmos",
+    "M9.21.JS06.base.atmos",
+    "M9.21.JS07.base.atmos",
+    "M9.21.JS08.base.atmos",
+    "M9.21.JS09.base.atmos",
+    "M9.21.U01_height.base.atmos",
+    "M9.21.U02_bal_oh_pos.base.atmos",
+    "M9.21.U03_bal_oh_neg.base.atmos",
+    "M9.21.U04_bal_lis_pos.base.atmos",
+    "M9.21.U05_bal_lis_neg.base.atmos",
+    "M9.21.U06a_autotrim_true.base.atmos",
+    "M9.21.U06b_autotrim_false_zeros.base.atmos",
+    "M9.21.U07_global_trim_mode_1.base.atmos",
+    "M9.21.U08_per_obj_trim_bypass.base.atmos",
+    "M9.21.U08_per_obj_trim_bypass.base.atmos.metadata",
+    "M9.21.U09_joc_mixed_ctr_sur.base.atmos"
+   ]
+  },
+  {
+   "id": "M9.23",
+   "question": "DAMF bed order: does DEE 6.5.4 refuse oadec's default DAMF of a bed with front heights (bed conform puts Lts/Rts before Lfh/Rfh), and accept the same bed in the order L R C LFE Lss Rss Lrs Rrs Lfh Rfh Lts Rts Lrh Rrh Lw Rw?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per DAMF set (conform, coded): the exit code of atmos_info --validate and of dee_dthd_encoder, and whether the encoder's log names the bed order ('not in SMPTE/ITU order')",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class of the hypothesis that bed conform breaks DEE 6.5.4 on a bed with front heights",
+    "written_utc": "2026-12-02T09:48:31Z",
+    "rationale": "A research note given to the lead on 2026-12-02 reports an encoder refusing oadec's default DAMF of a 9.1.6 bed with 'Bed channels not in SMPTE/ITU order' and accepting the coded order. That run used an encoder outside round 8's allow-list, so it is not evidence here; this row asks the same of DEE 6.5.4 of Media Encoder 4.0.0. The code reading (K): bed conform writes the ten channels of the 7.1.2 bed (Lts/Rts at ids 8/9) first and other bed channels after them from id 130 up, so Lfh/Rfh follow Lts/Rts.",
+    "conditions": {
+     "supported": "on the conform set atmos_info --validate or dee_dthd_encoder exits non-zero and the encoder or atmos_info names the bed order; on the coded set both exit 0",
+     "rejected": "both sets pass atmos_info and the encoder with exit 0",
+     "unresolved": "anything else (e.g. both refused, or the conform set refused for another reason)",
+     "unmeasurable": "oadec does not write either set",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "DEE 6.5.4 only"
+   },
+   "value": {
+    "class": "supported",
+    "exit_codes": {
+     "m923-enc-coded": 0,
+     "m923-enc-conform": 1,
+     "m923-info-coded": 0,
+     "m923-info-conform": 0
+    },
+    "encoder_message": "Bed channels not in SMPTE/ITU order",
+    "after_the_fix": "the default order was corrected afterwards; the DAMF set it writes is byte-identical to the accepted one"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "supported: the encoder refuses the default bed order of the base and names the order (exit 1); it takes the coded order (exit 0)",
+   "answer": "supported",
+   "oracle_version_family": "dee-6.5",
+   "reference_version_family": "dee-6.5",
+   "commands": [
+    "<DME_DEE>/atmos_info.exe -i <input> --validate 1  (2 runs)",
+    "<DME_DEE>/dee_dthd_encoder.exe --presentation atmos:legacy_authoring=0 --input <input> -o <output> --start 0 --overwrite 1  (2 runs)"
+   ],
+   "inputs": [
+    "M9.23.conform.m923.atmos",
+    "M9.23.conform.m923.atmos.metadata",
+    "M9.23.conform.m923.atmos.audio",
+    "M9.23.coded.m923.atmos",
+    "M9.23.coded.m923.atmos.metadata",
+    "M9.23.coded.m923.atmos.audio"
+   ]
+  }
+ ],
+ "notes": [
+  "Classes are the lead's and stand in value.class; `unresolved`, `rejected` and `fail` are written as changed, `unmeasurable` and descriptions (threshold null) as unmeasurable. None of those is a success.",
+  "Thresholds are the rows of tools/measure/scenarios.json, unchanged. Texts of two rationales were edited after the runs to name no person (da159c7); no threshold or condition changed.",
+  "Built from the records of the runs; no tool was run for this file. The lock was not verified again; the runs verified it.",
+  "oadec_b0 is the round 8 base 505a2f1; the lock's label and version field name it after round 7's.",
+  "A size without a missing_reason is the size of the file when this was written; a digest without a size has no file any more or was read from a record only.",
+  "M9.19c reads the encodes of M9.19b; no new Dolby call."
+ ]
+}

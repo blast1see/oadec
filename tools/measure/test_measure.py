@@ -148,7 +148,7 @@ class RunGuardTests(unittest.TestCase):
         self.assertIsNotNone(measure.run_call_allowed(self.LK, "S1", "dee_dthd_encoder", ["-l", "x"]))
         self.assertIsNone(measure.run_call_allowed(self.LK, "S1", "dee_dthd_encoder", ["--input", "x"]))
         with self.assertRaises(ValueError):
-            measure.scenario_exes(self.LK, "M9.9")
+            measure.scenario_exes(self.LK, "M0.99")
 
 
 class ScrubTests(unittest.TestCase):
@@ -280,7 +280,11 @@ class SchemaTests(unittest.TestCase):
                     continue
                 self.assertEqual(minischema.validate(m["threshold"], threshold, self.schema), [], m["id"])
                 self.assertLessEqual(m["threshold"]["written_utc"], plan.get("amended_utc", plan["written_utc"]))
-        self.assertEqual(sorted({i.split(".")[0] for i in ids}), [f"M{i}" for i in range(1, 9)])
+        # round 8 (M9) may still be the empty skeleton; every earlier group has rows
+        groups = [sc["id"] for sc in plan["scenarios"]]
+        self.assertEqual(groups, [f"M{i}" for i in range(1, 10)])
+        self.assertLessEqual({i.split(".")[0] for i in ids}, set(groups))
+        self.assertLessEqual({f"M{i}" for i in range(1, 9)}, {i.split(".")[0] for i in ids})
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(scrub.find_leaks(plan), [])
         # round 7, as the plan and ONAY 1 name them
@@ -288,7 +292,8 @@ class SchemaTests(unittest.TestCase):
                 + [f"M7.{i}" for i in range(1, 11)] + [f"M8.{i}" for i in (1, 2, 3, 4, 6, 7)])
         self.assertEqual([w for w in want if w not in ids], [])
         descriptive = sorted(m["id"] for sc in plan["scenarios"] for m in sc["measurements"] if m["threshold"] is None)
-        self.assertEqual(descriptive, ["M6.10", "M6.7"])
+        # round 7 (ONAY 1) and round 8 (the lead's decisions LK-10 and LK-16b)
+        self.assertEqual(descriptive, ["M6.10", "M6.7", "M9.10", "M9.16a", "M9.16b"])
 
     def test_committed_manifests_validate(self):
         evidence = HERE.parent.parent / "docs" / "audit" / "evidence" / "round-6-2026-11"
@@ -508,7 +513,7 @@ class R7SignatureGateTests(unittest.TestCase):
     def test_the_lock_template_names_only_the_locked_tools(self):
         tpl = json.loads((HERE / "oracles.lock.example.json").read_text(encoding="utf-8"))
         self.assertEqual(set(tpl["tools"]), {"dme_dee", "drp", "ffmpeg", "truehdd", "oadec_path", "oadec_b0",
-                                             "python_numpy", "truehdd_b7503a0", "joc_tap"})
+                                             "python_numpy", "truehdd_b7503a0", "joc_tap", "truehdd_5923aaf"})
         self.assertEqual({tid: tpl["tools"][tid]["product_version"] for tid in ("dme_dee", "drp")},
                          {"dme_dee": "4.0.0", "drp": "4.3.0"})
         self.assertEqual({e["tool"] for e in tpl["executables"].values()}, set(tpl["tools"]))
@@ -662,8 +667,11 @@ class R7ManifestTests(unittest.TestCase):
         for classes in measure.CATEGORIES.values():
             t = _threshold(kind="categorical", comparison="in", value=[classes[0]])
             self.assertEqual(minischema.validate(t, ref, schema), [], classes)
-        bad = _threshold(kind="categorical", comparison="in", value=["pass"])
+        bad = _threshold(kind="categorical", comparison="in", value=["maybe"])
         self.assertTrue(minischema.validate(bad, ref, schema))
+        # The schema's class lists are the class sets, one for one.
+        lists = schema["$defs"]["threshold"]["then"]["properties"]["value"]["anyOf"]
+        self.assertEqual(sorted(tuple(b["items"]["enum"]) for b in lists), sorted(measure.CATEGORIES.values()))
 
     def test_no_round_7_scenario_runs_dee_5_2_1_and_joc_tap_may_run_anywhere(self):
         tpl = json.loads((HERE / "oracles.lock.example.json").read_text(encoding="utf-8"))
@@ -1063,6 +1071,435 @@ class R7GstDebugTests(unittest.TestCase):
                     ["filesrc", "location=a.mp4", "--GST-DEBUG=*:9", "!", "fakesink"]):
             self.assertIsNotNone(measure.run_call_allowed(lk, "M1.1", "gst_launch", bad), bad)
         self.assertIsNone(measure.run_call_allowed(lk, "M1.1", "gst_launch", GST_PIPE))
+
+
+# ---- Round 8 (P5): truehdd at 5923aaf, the M9 group, the plan check and the
+# predicted direction of a threshold on the size of a difference.
+
+def _template() -> dict:
+    return json.loads((HERE / "oracles.lock.example.json").read_text(encoding="utf-8"))
+
+
+def _plan() -> dict:
+    return json.loads((HERE / "scenarios.json").read_text(encoding="utf-8"))
+
+
+def _r8_manifest(scenario: str = "M9", mid: str = "M9.1", round_: str = "8") -> dict:
+    m = _r7_manifest(scenario, mid)
+    m["round"] = round_
+    return m
+
+
+def _main_rc(argv) -> tuple:
+    import contextlib
+    import io
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = measure.main(argv)
+        except SystemExit as e:
+            rc = e.code
+    return rc, out.getvalue(), err.getvalue()
+
+
+# A plan of round 8 rows, written by hand for these tests (the committed M9 is
+# the lead's): a row with a Dolby call, one that follows it, one with a letter
+# in its id.
+R8_INDEX = {
+    "M1.1": {"id": "M1.1", "dolby_calls": ["<DRP>/gst-launch-1.0.exe filesrc ! dlbac3parse ! dlbac3dec ! filesink"]},
+    "M9.1": {"id": "M9.1", "dolby_calls": ["as M1.1", "<DME_DEE>/dee_ddpjoc_encoder.exe -i <master> -o <out>"]},
+    "M9.2": {"id": "M9.2", "dolby_calls": ["as M9.1"]},
+    "M9.7": {"id": "M9.7", "dolby_calls": []},
+    "M9.7b": {"id": "M9.7b", "dolby_calls": ["<DME_DEE>/dee_dthd_encoder.exe -i <damf> -o <out>"]},
+    "M9.8": {"id": "M9.8", "dolby_calls": ["as M9.7b"]},
+    "M9.9": {"id": "M9.9", "dolby_calls": ["as M9.404"]},
+}
+
+
+class R8TruehddTests(unittest.TestCase):
+    """truehdd at 5923aaf: a second opinion for M8.7b, locked under its own
+    token beside the b7503a0 build, unsigned, allowed in any scenario."""
+
+    def test_the_template_names_truehdd_5923aaf(self):
+        tpl = _template()
+        self.assertEqual(tpl["tools"]["truehdd_5923aaf"], {
+            "label": "truehdd at 5923aaf (second opinion, not an oracle)", "product_version": "5923aaf",
+            "token": "TRUEHDD_R8", "include": ["truehdd.exe"], "recursive": False, "require_signature": None})
+        self.assertEqual(tpl["executables"]["truehdd_5923aaf"], {"tool": "truehdd_5923aaf", "file": "truehdd.exe"})
+
+    def test_its_token_names_no_other_tool(self):
+        """Two truehdd builds under one token would scrub one root for the other."""
+        tpl = _template()
+        self.assertEqual([t for t, spec in tpl["tools"].items() if spec["token"] == "TRUEHDD_R8"], ["truehdd_5923aaf"])
+        self.assertNotEqual(tpl["tools"]["truehdd_5923aaf"]["token"], tpl["tools"]["truehdd_b7503a0"]["token"])
+
+    def test_it_may_run_in_any_scenario(self):
+        tpl = _template()
+        self.assertIn("truehdd_5923aaf", measure.scenario_exes(tpl, "S1"))
+        for mid in [m["id"] for sc in _plan()["scenarios"] for m in sc["measurements"]]:
+            self.assertIn("truehdd_5923aaf", measure.scenario_exes(tpl, mid), mid)
+        self.assertIn("truehdd_5923aaf", measure.scenario_exes(tpl, "M9.2", R8_INDEX))
+
+    def test_a_lock_of_it_holds_and_a_run_records_its_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = tmp / "truehdd-5923aaf"
+            root.mkdir()
+            (root / "truehdd.exe").write_bytes(b"MZ fake truehdd 5923aaf")
+            tpl = _template()
+            sub = {"lock_format": tpl["lock_format"], "tools": {"truehdd_5923aaf": tpl["tools"]["truehdd_5923aaf"]},
+                   "executables": {"truehdd_5923aaf": tpl["executables"]["truehdd_5923aaf"]}}
+            lk = locklib.init_lock(sub, {"truehdd_5923aaf": str(root)},
+                                   signature_reader=locklib.unsupported_signature_reader)
+            self.assertEqual(lk["tools"]["truehdd_5923aaf"]["files"]["truehdd.exe"]["signature"]["rule"], "recorded")
+            locklib.require_readable_signature(lk, "truehdd_5923aaf")  # not a signed maker's tool
+            lock = tmp / "lock.json"
+            locklib.write(lk, lock)
+            states = tmp / "states.json"
+            states.write_text(json.dumps({"truehdd.exe": "unsupported"}))
+            from unittest import mock
+            with mock.patch.object(measure, "run_tool", lambda *a, **k: (0, b"", False, 0.0)):
+                rc, out, err = _main_rc(["run", "--lock", str(lock), "--scenario", "M8.7", "--exe", "truehdd_5923aaf",
+                                         "--tag", "t", "--signature-file", str(states), "--out-dir", str(tmp / "out"),
+                                         "--", "decode", "x.thd"])
+            self.assertEqual(rc, 0, err)
+            rec = json.loads((tmp / "out" / "t.run.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec["command_tokenised"], "<TRUEHDD_R8>/truehdd.exe decode x.thd")
+            m = measure.build_manifest(lk, None, {"scenario": "M9", "title": "t",
+                                                  "measurements": _r8_manifest()["measurements"]})
+            entry = next(t for t in m["tool_versions"] if t["name"] == "truehdd_5923aaf")
+            self.assertEqual(entry["product"], "truehdd at 5923aaf (second opinion, not an oracle)")
+            self.assertEqual(measure.check_manifest(m), [])
+
+
+class R8ScenarioTests(unittest.TestCase):
+    """The M9 group: round 8 under the rules of round 7."""
+
+    def test_m9_is_the_round_8_group_and_comes_last(self):
+        plan = _plan()
+        self.assertEqual((plan["scenarios"][-1]["id"], plan["scenarios"][-1]["title"]), ("M9", "Round 8"))
+        for m in plan["scenarios"][-1]["measurements"]:
+            self.assertTrue(m["id"].startswith("M9."), m["id"])
+        self.assertEqual(measure.ROUND8_SCENARIOS, ("M9",))
+
+    def test_as_references_follow_round_8_rows(self):
+        tpl = _template()
+        allowed = measure.scenario_exes(tpl, "M9.2", R8_INDEX)
+        self.assertLessEqual({"gst_launch", "dee_ddpjoc_encoder"}, allowed)  # through M9.1 to M1.1
+        self.assertNotIn("dee_dthd_encoder", allowed)
+
+    def test_an_as_reference_takes_the_whole_id(self):
+        """'as M9.7b' names M9.7b, not M9.7."""
+        self.assertIn("dee_dthd_encoder", measure.scenario_exes(_template(), "M9.8", R8_INDEX))
+
+    def test_an_as_reference_to_no_row_is_refused(self):
+        with self.assertRaises(ValueError) as cm:
+            measure.scenario_exes(_template(), "M9.9", R8_INDEX)
+        self.assertIn("M9.404", str(cm.exception))
+
+    def test_every_as_reference_of_the_committed_plan_resolves(self):
+        tpl = _template()
+        for mid in [m["id"] for sc in _plan()["scenarios"] for m in sc["measurements"]]:
+            measure.scenario_exes(tpl, mid)  # raises on a reference to no row
+
+    def test_round_7_references_resolve_as_before(self):
+        tpl = _template()
+        self.assertEqual(measure.scenario_exes(tpl, "M8.3"), measure.scenario_exes(tpl, "M4.8"))
+        self.assertIn("dee_dthd_encoder", measure.scenario_exes(tpl, "M8.1"))  # "as M3.4"
+
+    def test_a_round_8_reproduced_names_both_families(self):
+        for m in (_r8_manifest(), _r8_manifest("M8", "M8.7")):  # M8.7 measured again in round 8
+            m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold())
+            found = measure.check_manifest(m)
+            self.assertTrue(any("round 8 reproduced" in p and "version famil" in p for p in found), found)
+            m["measurements"][0].update(oracle_version_family="drp-4.3", reference_version_family="drp-4.3")
+            self.assertEqual(measure.check_manifest(m), [])
+
+    def test_the_round_or_the_scenario_alone_makes_a_manifest_round_8(self):
+        self.assertTrue(measure.is_round8(_r8_manifest("M8", "M8.7", round_="8")))
+        self.assertTrue(measure.is_round8(_r8_manifest("M9", "M9.1", round_="7")))
+        self.assertFalse(measure.is_round8(_r7_manifest()))
+        self.assertFalse(measure.is_round8(_good_manifest()))
+
+    def test_a_round_8_reproduced_across_families_needs_a_cross_version_threshold(self):
+        m = _r8_manifest()
+        m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold(),
+                                    oracle_version_family="truehdd-0.6", reference_version_family="oadec-0.10")
+        self.assertTrue(any("reproduced across" in p for p in measure.check_manifest(m)))
+        m["measurements"][0]["threshold"]["cross_version_threshold"] = {
+            "families": ["oadec-0.10", "truehdd-0.6"], "rationale": "written for it"}
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_a_round_8_manifest_needs_the_state_of_a_dolby_tool(self):
+        m = _r8_manifest()
+        m["tool_versions"][0].pop("signature_status")
+        m["tool_versions"][0].pop("signature_rule")
+        found = measure.check_manifest(m)
+        self.assertTrue(any("not_recorded" in p and "round 8" in p for p in found), found)
+
+    def test_a_round_8_threshold_taking_every_class_gives_no_verdict(self):
+        for classes in measure.CATEGORIES.values():
+            m = _r8_manifest()
+            m["measurements"][0].update(verdict="reproduced", value=classes[0], threshold=_categorical(list(classes)),
+                                        oracle_version_family="drp-4.3", reference_version_family="drp-4.3")
+            self.assertTrue(any("every class" in p for p in measure.check_manifest(m)), classes)
+            m["measurements"][0].update(threshold=_categorical([classes[0]]))
+            self.assertEqual(measure.check_manifest(m), [], classes)
+
+    def test_m9_is_round_8(self):
+        for round_ in ("7", "6", "9"):
+            found = measure.check_manifest(_r8_manifest(round_=round_))
+            self.assertTrue(any("M9 is a scenario of round 8" in p for p in found), (round_, found))
+        self.assertEqual(measure.check_manifest(_r8_manifest()), [])
+
+    def test_a_manifest_of_m9_is_written_as_round_8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "install"
+            _fake_install(root)
+            lk = locklib.init_lock(TEMPLATE, {"fake": str(root)})
+            spec = {"scenario": "M9", "title": "t", "measurements": _r8_manifest()["measurements"]}
+            self.assertEqual(measure.build_manifest(lk, None, spec)["round"], "8")
+            spec7 = {"scenario": "M7", "title": "t", "measurements": _r7_manifest("M7", "M7.1")["measurements"]}
+            self.assertEqual(measure.build_manifest(lk, None, spec7)["round"], "7", "as before")
+
+    def test_the_schema_takes_m9(self):
+        schema = json.loads(measure.SCHEMA.read_text(encoding="utf-8"))
+        self.assertEqual(minischema.validate(_r8_manifest(), schema), [])
+        m = _r8_manifest(mid="M9.A2")
+        self.assertEqual(minischema.validate(m, schema), [])
+        m = _r8_manifest(scenario="M10", mid="M10.1")
+        self.assertTrue(minischema.validate(m, schema))
+
+
+def _row(mid: str = "M9.1", threshold: dict | None = None, **extra) -> dict:
+    row = {"id": mid, "question": "q", "inputs": [], "dolby_calls": [],
+           "threshold": threshold if threshold is not None else _threshold(),
+           "comparable_to_legacy": {"value": "no", "reason": "r"}}
+    row.update(extra)
+    return row
+
+
+def _r8_plan(*rows) -> dict:
+    plan = _plan()
+    plan["scenarios"][-1]["measurements"] = list(rows)
+    return plan
+
+
+class R8PlanCheckTests(unittest.TestCase):
+    """`check-scenarios`: round 8 rows are checked when they are written, before
+    any of them runs (a threshold that takes every class is refused there)."""
+
+    def test_the_committed_plan_passes(self):
+        problems, _ = measure.check_plan(_plan())
+        self.assertEqual(problems, [])
+        rc, out, err = _main_rc(["check-scenarios"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("scenarios.json: ok", out)
+
+    def test_earlier_rounds_are_not_checked_again(self):
+        """M6.9 keeps its threshold text (round 7 fix 1): only M9 rows are checked."""
+        plan = _plan()
+        m69 = next(m for sc in plan["scenarios"] for m in sc["measurements"] if m["id"] == "M6.9")
+        self.assertEqual(sorted(m69["threshold"]["value"]), ["decoded", "refused"])
+        self.assertEqual(measure.check_plan(plan)[0], [])
+
+    def test_a_good_row_passes(self):
+        self.assertEqual(measure.check_plan(_r8_plan(_row(), _row("M9.2", _categorical(["supported"]))))[0], [])
+
+    def test_a_row_taking_every_class_is_refused(self):
+        for classes in measure.CATEGORIES.values():
+            problems, _ = measure.check_plan(_r8_plan(_row(threshold=_categorical(list(classes)))))
+            self.assertTrue(any("every class" in p for p in problems), (classes, problems))
+
+    def test_a_row_with_a_bad_threshold_is_refused(self):
+        bad = _threshold()
+        bad.pop("rationale")
+        problems, _ = measure.check_plan(_r8_plan(_row(threshold=bad)))
+        self.assertTrue(any("rationale" in p for p in problems), problems)
+
+    def test_a_description_says_why(self):
+        row = _row()
+        row["threshold"] = None
+        self.assertTrue(measure.check_plan(_r8_plan(row))[0])
+        row["descriptive_reason"] = "described only"
+        self.assertEqual(measure.check_plan(_r8_plan(row))[0], [])
+
+    def test_a_row_outside_m9_or_twice_is_refused(self):
+        self.assertTrue(measure.check_plan(_r8_plan(_row("M8.99")))[0])
+        self.assertTrue(measure.check_plan(_r8_plan(_row(), _row()))[0])
+        self.assertTrue(measure.check_plan(_r8_plan(_row("M8.7")))[0], "an id of an earlier group")
+
+    def test_a_reference_to_no_row_is_refused(self):
+        problems, _ = measure.check_plan(_r8_plan(_row(dolby_calls=["as M9.404"])))
+        self.assertTrue(any("M9.404" in p for p in problems), problems)
+        self.assertEqual(measure.check_plan(_r8_plan(_row(dolby_calls=["as M1.1"])))[0], [])
+
+    def test_a_threshold_written_after_the_plan_was_dated_is_refused(self):
+        late = _threshold(written_utc="2099-01-01T00:00:00Z")
+        self.assertTrue(any("written_utc" in p for p in measure.check_plan(_r8_plan(_row(threshold=late)))[0]))
+
+    def test_a_refused_plan_exits_4(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "plan.json"
+            f.write_text(json.dumps(_r8_plan(_row(threshold=_categorical(["refused", "decoded"])))))
+            rc, out, err = _main_rc(["check-scenarios", "--plan", str(f)])
+            self.assertEqual(rc, 4)
+            self.assertIn("every class", err)
+
+
+def _difference(comparison: str = ">=", **extra) -> dict:
+    return _threshold(metric="SNR difference between the two copy orders", comparison=comparison, value=3,
+                      unit="dB", **extra)
+
+
+DIRECTION = {"of": "SNR(copy after decorrelation) - SNR(copy before)", "sign": "positive",
+             "rationale": "written before it ran"}
+
+
+class R8DirectionTests(unittest.TestCase):
+    """A lower bound on the size of a difference takes an effect in either
+    direction; without `predicted_direction` it supports whichever comes. Round
+    8 warns (not an error); earlier rounds' output stays as it was."""
+
+    def _warned(self, th: dict | None, manifest=None) -> list[str]:
+        m = manifest or _r8_manifest()
+        m["measurements"][0].update(threshold=th)
+        return measure.direction_warnings(m)
+
+    def test_a_lower_bound_on_a_difference_without_direction_warns(self):
+        for comparison in (">=", ">"):
+            self.assertTrue(self._warned(_difference(comparison)), comparison)
+        for metric in ("|SNR(a) - SNR(b)|", "absolute change of pre_echo_db", "magnitude of the gap", "delta of SNR"):
+            self.assertTrue(self._warned(_threshold(metric=metric, comparison=">=", value=1)), metric)
+
+    def test_a_written_direction_silences_it(self):
+        self.assertEqual(self._warned(_difference(predicted_direction=DIRECTION)), [])
+
+    def test_bounds_that_are_not_an_effect_size_do_not_warn(self):
+        for th in (_difference("<="), _difference("<"), _difference("=="),
+                   _threshold(metric="coupling band SNR improvement", comparison=">=", value=20),
+                   _threshold(metric="object SNR", comparison=">=", value=90),
+                   _categorical(["supported"])):
+            self.assertEqual(self._warned(th), [], th)
+        self.assertEqual(self._warned(None), [])
+
+    def test_only_round_8_is_warned(self):
+        self.assertEqual(self._warned(_difference(), _r7_manifest()), [])
+        self.assertEqual(self._warned(_difference(), _good_manifest()), [])
+        self.assertTrue(self._warned(_difference(), _r8_manifest("M8", "M8.7")))
+
+    def test_the_warning_is_no_error(self):
+        m = _r8_manifest()
+        m["measurements"][0].update(threshold=_difference())
+        self.assertEqual(measure.check_manifest(m), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "m9.json"
+            f.write_text(json.dumps(m))
+            rc, out, err = _main_rc(["validate", str(f)])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("m9.json: ok, 1 warning", out)
+        self.assertIn("predicted_direction", out)
+
+    def test_the_schema_takes_a_direction(self):
+        schema = json.loads(measure.SCHEMA.read_text(encoding="utf-8"))
+        ref = {"$ref": "#/$defs/threshold"}
+        self.assertEqual(minischema.validate(_difference(predicted_direction=DIRECTION), ref, schema), [])
+        for bad in ({**DIRECTION, "sign": "either"}, {"sign": "positive"}, {**DIRECTION, "extra": 1}):
+            self.assertTrue(minischema.validate(_difference(predicted_direction=bad), ref, schema), bad)
+
+    def test_the_plan_check_warns_too(self):
+        problems, warnings = measure.check_plan(_r8_plan(_row(threshold=_difference())))
+        self.assertEqual(problems, [])
+        self.assertTrue(any("predicted_direction" in w for w in warnings), warnings)
+        self.assertEqual(measure.check_plan(_r8_plan(_row(threshold=_difference(predicted_direction=DIRECTION))))[1],
+                         [])
+
+    def test_the_committed_manifests_validate_as_before(self):
+        """Round 6 and 7: every manifest ok, no warning, the same lines as before round 8."""
+        files = sorted((HERE.parent.parent / "docs" / "audit" / "evidence" / "round-6-2026-11").glob("m*.json")) + \
+            sorted(R7_EVIDENCE.glob("m*.json"))
+        self.assertEqual(len(files), 12)
+        rc, out, err = _main_rc(["validate", *map(str, files)])
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out.splitlines(), [f"{f.name}: ok" for f in files])
+
+
+class R8FamilyTests(unittest.TestCase):
+    """A truehdd build is a version family of its own (truehdd-<7 hex>): two
+    builds that both report version 0.6 are two families, so a reproduced
+    between them needs a threshold written for that comparison."""
+
+    GOOD = ("truehdd-5923aaf", "truehdd-b54f209", "truehdd-b7503a0", "truehdd-0.6", "oadec-0.10", "drp-4.3", "none")
+    BAD = ("truehdd-5923AAF", "truehdd-5923aa", "truehdd-5923aaf0", "truehdd-g923aaf", "truehdd-", "dee-5923aaf",
+           "oadec-5923aaf", "truehdd-0.6.2")
+
+    def test_the_schema_and_the_code_name_the_same_families(self):
+        schema = json.loads(measure.SCHEMA.read_text(encoding="utf-8"))
+        self.assertEqual(schema["$defs"]["oracle_family"]["pattern"], measure.ORACLE_FAMILY.pattern)
+
+    def test_a_truehdd_build_by_its_commit_is_a_family(self):
+        schema = json.loads(measure.SCHEMA.read_text(encoding="utf-8"))
+        ref = {"$ref": "#/$defs/oracle_family"}
+        for fam in self.GOOD:
+            self.assertTrue(measure.ORACLE_FAMILY.match(fam), fam)
+            self.assertEqual(minischema.validate(fam, ref, schema), [], fam)
+        for fam in self.BAD:
+            self.assertFalse(measure.ORACLE_FAMILY.match(fam), fam)
+            self.assertTrue(minischema.validate(fam, ref, schema), fam)
+
+    def test_two_truehdd_builds_are_two_families(self):
+        m = _r8_manifest("M8", "M8.7")
+        m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold(),
+                                    oracle_version_family="truehdd-5923aaf", reference_version_family="truehdd-b7503a0")
+        found = measure.check_manifest(m)
+        self.assertTrue(any("reproduced across oracle version families truehdd-b7503a0 -> truehdd-5923aaf" in p
+                            for p in found), found)
+        m["measurements"][0]["threshold"]["cross_version_threshold"] = {
+            "families": ["truehdd-b7503a0", "truehdd-5923aaf"], "rationale": "written for the two builds"}
+        self.assertEqual(measure.check_manifest(m), [])
+        m["measurements"][0]["threshold"].pop("cross_version_threshold")
+        m["measurements"][0]["reference_version_family"] = "truehdd-5923aaf"
+        self.assertEqual(measure.check_manifest(m), [])
+
+    def test_a_manifest_written_with_truehdd_0_6_still_validates(self):
+        for m in (_r7_manifest("M8", "M8.7"), _r8_manifest("M8", "M8.7")):
+            m["measurements"][0].update(verdict="reproduced", value=0, threshold=_threshold(),
+                                        oracle_version_family="truehdd-0.6", reference_version_family="truehdd-0.6")
+            self.assertEqual(measure.check_manifest(m), [], m["round"])
+
+
+class R8ClassSetTests(unittest.TestCase):
+    """The class sets of round 8 (A4 zero run a/b, A6 clip gain start One/Own,
+    M-C5 gate pass/fail): a threshold names some of their classes; one that
+    takes all of a set cannot fail and is refused."""
+
+    ROUND8_SETS = {"zero_run": ("a", "b", "unresolved"), "clip_gain_start": ("One", "Own", "unresolved"),
+                   "gate": ("pass", "fail")}
+
+    def test_the_round_8_sets(self):
+        self.assertEqual({k: measure.CATEGORIES[k] for k in self.ROUND8_SETS}, self.ROUND8_SETS)
+        self.assertEqual(measure.CATEGORIES["decode"], ("refused", "decoded"))
+
+    def test_a_threshold_names_classes_of_one_set(self):
+        schema = json.loads(measure.SCHEMA.read_text(encoding="utf-8"))
+        ref = {"$ref": "#/$defs/threshold"}
+        for value in (["a"], ["b", "unresolved"], ["One"], ["Own", "unresolved"], ["pass"], ["fail"]):
+            self.assertEqual(minischema.validate(_categorical(value), ref, schema), [], value)
+        for value in (["a", "One"], ["pass", "supported"], ["one"], ["PASS"], ["c"]):
+            self.assertTrue(minischema.validate(_categorical(value), ref, schema), value)
+
+    def test_a_round_8_threshold_taking_a_whole_set_is_refused(self):
+        for name, classes in self.ROUND8_SETS.items():
+            problems, _ = measure.check_plan(_r8_plan(_row(threshold=_categorical(list(classes)))))
+            self.assertTrue(any(f"every class of {name}" in p for p in problems), (name, problems))
+            m = _r8_manifest()
+            m["measurements"][0].update(verdict="reproduced", value=classes[0], threshold=_categorical(list(classes)),
+                                        oracle_version_family="drp-4.3", reference_version_family="drp-4.3")
+            self.assertTrue(any(f"every class of {name}" in p for p in measure.check_manifest(m)), name)
+            for part in (list(classes[:-1]), list(classes[1:])):
+                self.assertEqual(measure.check_plan(_r8_plan(_row(threshold=_categorical(part))))[0], [], part)
+                m["measurements"][0].update(value=part[0], threshold=_categorical(part))
+                self.assertEqual(measure.check_manifest(m), [], part)
 
 
 if __name__ == "__main__":

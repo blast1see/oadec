@@ -411,6 +411,17 @@ pub struct Scan {
     pub first_unit_offset: Option<u64>,
     #[serde(skip)]
     pub first_major_sync: Option<MajorSync>,
+    /// The last major sync, which says which channels the channels of each
+    /// presentation are (round 8, K10).
+    #[serde(skip)]
+    last_major_sync: Option<MajorSync>,
+    /// `max_matrix_chan` of the last restart header of each substream.
+    #[serde(skip)]
+    matrix_chans: [Option<u8>; 4],
+    /// The access unit `config.changed` was last filed at: one finding a
+    /// unit, whatever changed in it.
+    #[serde(skip)]
+    changed_at: Option<u64>,
     /// Whether the first major sync of the stream begins with the sync word
     /// of the FBB syntax, whatever follows the word and whether or not it
     /// could be read: the word is what says which of the two syntaxes a
@@ -447,9 +458,6 @@ pub struct Scan {
     /// the damage regions they add up to.
     #[serde(skip)]
     pub diag: Diagnostics,
-    /// Branches of the timing model already turned into findings.
-    #[serde(skip)]
-    branches_judged: usize,
     /// The object programme the first major sync declares, for the metadata
     /// to be held to.
     #[serde(skip)]
@@ -559,6 +567,29 @@ fn excess_text(excess: &oadec_truehd::buffer::Excess, fs: u32) -> String {
     }
 }
 
+/// The first presentation, carried under major sync `new`, whose channels
+/// `new` assigns otherwise than `old` did (round 8, K10): its six, its eight,
+/// the bed and the intermediate spatial format of its sixteen, or a
+/// DVD-Audio assignment, read from the presentation whose substream makes
+/// it, as the decoder reads them.
+fn assignment_change(old: &MajorSync, new: &MajorSync) -> Option<usize> {
+    let config = oadec_truehd::StreamConfig::from_major_sync(new).ok()?;
+    (0..oadec_truehd::MAX_PRESENTATIONS).find(|&p| {
+        let source = match config.presentations.kind(p) {
+            oadec_truehd::PresentationKind::CopyOf(i) => i,
+            _ => p,
+        };
+        config.presentations.is_carried(p)
+            && oadec_truehd::ChannelLabel::presentation(old, source)
+                != oadec_truehd::ChannelLabel::presentation(new, source)
+    })
+}
+
+/// The place of access unit `index`, which begins at the offset of `unit`.
+fn at_unit_of(index: u64, unit: &Unit) -> Location {
+    Location::unit(index, unit.offset)
+}
+
 /// Whether a major sync at access unit `index` is one of the two a bitstream
 /// may open with (Dolby, section 2.5): the first two units of the stream, or
 /// the unit a branch joins a clip at and the one after it.
@@ -642,6 +673,9 @@ impl Scan {
             last_input_timing: None,
             first_unit_offset: None,
             first_major_sync: None,
+            last_major_sync: None,
+            matrix_chans: [None; 4],
+            changed_at: None,
             first_sync_is_fbb: None,
             config: None,
             parser: None,
@@ -658,7 +692,6 @@ impl Scan {
             coverage: Vec::new(),
             census: oadec_truehd::Census::default(),
             diag: Diagnostics::new(max_per_rule),
-            branches_judged: 0,
             program_from_sync: None,
             payloads: oadec_spatial::PayloadCheck::default(),
             layouts: None,
@@ -854,9 +887,35 @@ impl Scan {
                             at_unit,
                             || what,
                         );
+                        self.changed_at = Some(index);
+                        // the channels of another configuration are not
+                        // a change of those of this one; a major sync that
+                        // repeats the configuration of the one before, which
+                        // is named here as a change of the first all the
+                        // same, brings no other, and a restart header it
+                        // does not carry leaves the count to compare with
+                        if self
+                            .last_major_sync
+                            .as_ref()
+                            .is_none_or(|last| config_change(last, ms).is_some())
+                        {
+                            self.matrix_chans = [None; 4];
+                        }
+                    } else if let Some(last) = &self.last_major_sync
+                        && let Some(p) = assignment_change(last, ms)
+                    {
+                        fault(
+                            &mut self.failures,
+                            &mut self.diag,
+                            RuleId::ConfigChanged,
+                            at_unit,
+                            || format!("presentation {p}: the channel assignment changes"),
+                        );
+                        self.changed_at = Some(index);
                     }
                 }
             }
+            self.last_major_sync = Some(ms.clone());
         }
         for (i, entry) in au.directory.iter().enumerate().take(4) {
             if entry.crc_present {
@@ -1148,54 +1207,62 @@ impl Scan {
             stats.valid_branches = model.valid_branches() as u64;
             stats.invalid_branches = model.invalid_branches() as u64;
             self.failures.invalid_branches = stats.invalid_branches;
-            for b in &model.branches[self.branches_judged..] {
-                if !b.is_valid() {
-                    let c = b.conditions;
-                    let failed = [
-                        (!c.advance_step, "advance step"),
-                        (!c.fifo_duration, "FIFO duration"),
-                        (!c.within_75ms, "75 ms"),
-                        (!c.data_rate, "data rate"),
-                    ]
-                    .iter()
-                    .filter(|(f, _)| *f)
-                    .map(|(_, n)| *n)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                    let at = if b.unit == index {
-                        at_unit
-                    } else {
-                        Location {
-                            unit: Some(b.unit),
-                            ..Location::default()
-                        }
-                    };
-                    // counted above from the model, as before rules had names
-                    self.diag.tally.add(RuleId::TimingInvalidBranch, at, 1, || {
+            // At most one jump is judged an access unit, and it is named here,
+            // at its unit: the model keeps the first jumps and counts the
+            // rest, so a jump past those it keeps is named all the same
+            // (round 8, P2).
+            if let Some(b) = model.unit_branch()
+                && !b.is_valid()
+            {
+                let c = b.conditions;
+                let failed = [
+                    (!c.advance_step, "advance step"),
+                    (!c.fifo_duration, "FIFO duration"),
+                    (!c.within_75ms, "75 ms"),
+                    (!c.data_rate, "data rate"),
+                ]
+                .iter()
+                .filter(|(f, _)| *f)
+                .map(|(_, n)| *n)
+                .collect::<Vec<_>>()
+                .join(", ");
+                let at = if b.unit == index {
+                    at_unit
+                } else {
+                    Location {
+                        unit: Some(b.unit),
+                        ..Location::default()
+                    }
+                };
+                // counted above from the model, as before rules had names
+                self.diag.tally.add(RuleId::TimingInvalidBranch, at, 1, || {
+                    format!(
+                        "advance {} -> {}; failed: {}",
+                        b.prev_advance,
+                        b.advance,
+                        if failed.is_empty() { "none" } else { &failed }
+                    )
+                });
+                note_first(&mut self.first_error, || {
+                    format!(
+                        "access unit {}: timing jump that is not a valid seamless branch (advance {} -> {})",
+                        b.unit, b.prev_advance, b.advance
+                    )
+                });
+            }
+            if let Some(interval) = spacing
+                && !opens_a_bitstream(index, model.recent_branch_units())
+            {
+                self.diag
+                    .tally
+                    .add(RuleId::SyncMajorSyncSpacing, at_unit, 1, || {
                         format!(
-                            "advance {} -> {}; failed: {}",
-                            b.prev_advance,
-                            b.advance,
-                            if failed.is_empty() { "none" } else { &failed }
+                            "{interval} access unit{} since the last major sync",
+                            if interval == 1 { "" } else { "s" }
                         )
                     });
-                }
             }
-            self.branches_judged = model.branches.len();
-            if let Some(interval) = spacing {
-                let branch_units = model.branches.iter().rev().take(2).map(|b| b.unit);
-                if !opens_a_bitstream(index, branch_units) {
-                    self.diag
-                        .tally
-                        .add(RuleId::SyncMajorSyncSpacing, at_unit, 1, || {
-                            format!(
-                                "{interval} access unit{} since the last major sync",
-                                if interval == 1 { "" } else { "s" }
-                            )
-                        });
-                }
-            }
-            while stats.branches.len() < model.branches.len() && stats.branches.len() < 64 {
+            while stats.branches.len() < model.branches.len() {
                 let b = model.branches[stats.branches.len()];
                 stats.branches.push(BranchReport {
                     unit: b.unit,
@@ -1210,14 +1277,6 @@ impl Scan {
                     within_75ms: b.conditions.within_75ms,
                     data_rate: b.conditions.data_rate,
                 });
-                if !b.is_valid() {
-                    note_first(&mut self.first_error, || {
-                        format!(
-                            "access unit {}: timing jump that is not a valid seamless branch (advance {} -> {})",
-                            b.unit, b.prev_advance, b.advance
-                        )
-                    });
-                }
             }
         }
         self.config = Some(config);
@@ -1308,6 +1367,25 @@ impl Scan {
             let st = &mut self.substreams[i];
             let f = &mut self.failures;
             let d = &mut self.diag;
+            // A restart header that changes the channels of its substream,
+            // which are those of the presentation it tops, under one
+            // configuration (round 8, K10), in whichever block of the
+            // segment it stands.
+            for rh in seg.blocks.iter().filter_map(|b| b.restart.as_ref()) {
+                let before = self.matrix_chans[i].replace(rh.max_matrix_chan);
+                if let Some(before) = before
+                    && before != rh.max_matrix_chan
+                    && self.changed_at != Some(index)
+                {
+                    let after = rh.max_matrix_chan;
+                    fault(f, d, RuleId::ConfigChanged, at_unit_of(index, unit), || {
+                        format!(
+                            "substream {i}: the channel count changes (max_matrix_chan {before} -> {after})"
+                        )
+                    });
+                    self.changed_at = Some(index);
+                }
+            }
             if let Some(rh) = seg.blocks.first().and_then(|b| b.restart.as_ref()) {
                 layout.output_timing[i] = Some(rh.output_timing);
                 layout.restart_channels[i] = Some(rh.max_chan.saturating_sub(rh.min_chan) + 1);

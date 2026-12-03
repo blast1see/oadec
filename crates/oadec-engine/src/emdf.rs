@@ -1065,7 +1065,11 @@ fn ac3_by(
                                             writeln!(
                                                 out,
                                                 "    obj {i}: {}gain {:?} pos ({:.3}, {:.3}, {:.3}) size {:.2}",
-                                                if u.in_bed_or_isf { "bed " } else { "" },
+                                                crate::oamd::object_class(
+                                                    &oamd.program,
+                                                    i,
+                                                    u.in_bed_or_isf
+                                                ),
                                                 u.basic.gain,
                                                 p[0],
                                                 p[1],
