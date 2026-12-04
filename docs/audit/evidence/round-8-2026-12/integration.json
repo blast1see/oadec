@@ -81,8 +81,13 @@
    "registered": 3,
    "result": "3 of 3 caught"
   },
+  "before_the_round_in_files_it_changed": {
+   "run": 460,
+   "caught": 458,
+   "survived": 2,
+   "what": "one was expected to survive already; the other lists a payload into a sink that drops it, in code the round did not change, and is now among the expected. One record did not build at first (the linker could not write its file) and was caught when run again"
+  },
   "not_run": {
-   "old_records_in_files_the_round_changed": 460,
    "records_in_files_the_round_did_not_change": 363
   }
  },
@@ -300,6 +305,6 @@
   "holdout-17 stays refused by Reference Player 4.3 after the edit of M9.16; why is not known",
   "a bed with LFE2 was not put to Dolby's encoder",
   "trim configurations of a TrueHD stream through a DAMF set and an encoder again (part C of M9.21) were not run",
-  "823 registered mutations were not run in this round"
+  "363 registered mutations, in files the round did not change, were not run"
  ]
 }

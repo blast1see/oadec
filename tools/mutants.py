@@ -4771,6 +4771,9 @@ RETIRED = [
 # there was, the matrix alignment, is held by the tests of the lag since the
 # operator on the lowest subband accounted for it.
 EXPECTED_SURVIVORS: dict[str, str] = {
+    'a call that lists a payload in full as it walks':
+        'the call hands the walk a sink that drops what is written, so a payload '
+        'listed in full changes nothing a caller can see',
     'p4: the in-flight list of a departed substream not cleared':
         'every frame given to a decoder comes out of its decode or its flush, and each '
         'one taken out pops its entry, so the list is empty after a full flush: the '
