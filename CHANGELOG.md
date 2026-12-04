@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-04
+
 ### Added
 
 - **`decode --joc-compat standard|dolby`** for the objects of an E-AC-3
