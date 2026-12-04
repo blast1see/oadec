@@ -45,9 +45,13 @@
 //!   ([`Dither::coupled_hybrid`]). A decode draws it only where it is asked
 //!   to ([`crate::frame::AhtCouplingFill::Dolby`]); annex E gives those
 //!   coefficients no value.
+//! - **The noise of spectral extension.** Not dither, but drawn from the same
+//!   states: the channel's own state of the block goes on from where the
+//!   coefficients without bits left it, one draw a coefficient
+//!   ([`Dither::spx`]).
 //!
 //! The LFE channel is not dithered, and a channel whose `dithflag` is clear
-//! draws nothing.
+//! draws no dither.
 
 use crate::frame::{MAX_BLOCKS, MAX_FBW};
 
@@ -133,6 +137,15 @@ impl Dither {
     /// `blk` of its frame, to be scaled by the exponent.
     pub fn own(&mut self, blk: usize, ch: usize) -> f64 {
         f64::from((self.sum(blk, ch, OWN) * SCALE) >> 15) / 32768.0
+    }
+
+    /// The noise for the next coefficient of spectral extension of channel
+    /// `ch` in block `blk`, with a variance of 1: one draw, where a dither
+    /// value takes two.
+    pub fn spx(&mut self, blk: usize, ch: usize) -> f64 {
+        let state = &mut self.states[blk][ch][OWN];
+        *state = state.wrapping_mul(MULTIPLIER).wrapping_add(DRAW);
+        f64::from(*state as i16) / 32768.0 * 3f64.sqrt()
     }
 
     /// The value for a coefficient without bits of the coupling channel, as
@@ -414,6 +427,27 @@ mod tests {
                 16716, 22256, 37134, -45288, -17716, 2566, 13564, 868, -19782, -16680
             ]
         );
+    }
+
+    /// Four draws from a state, worked out apart from the decoder: the state
+    /// moves first and is then the value.
+    #[test]
+    fn the_noise_of_spectral_extension_is_one_draw_of_the_own_state() {
+        let mut d = Dither::new();
+        d.states[4][2][super::OWN] = 12345;
+        let mut after = d.clone();
+        for (state, want) in [
+            (44304, -1.122_281),
+            (51283, -0.753_385),
+            (12018, 0.635_247),
+            (15005, 0.793_134),
+        ] {
+            let v = d.spx(4, 2);
+            assert!((v - want).abs() < 1e-6, "{v}, not {want}");
+            // no other state moves
+            after.states[4][2][super::OWN] = state;
+            assert_eq!(d, after);
+        }
     }
 
     #[test]

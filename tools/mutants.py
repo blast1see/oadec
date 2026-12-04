@@ -4718,8 +4718,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     ('r9-spx-before-rematrixing',
      'crates/oadec-eac3/src/frame.rs',
      '''        self.rematrix(cplinu, coef);
-        self.extend(coef, noise);''',
-     '''        self.extend(coef, noise);
+        self.extend(blk, coef, noise);''',
+     '''        self.extend(blk, coef, noise);
         self.rematrix(cplinu, coef);'''),
     ('r9-rematrixing-past-a-narrower-left',
      'crates/oadec-eac3/src/frame.rs',
@@ -4735,6 +4735,35 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
             .min(self.endmant[1]);''',
      '''
             .min(self.endmant[0]);'''),
+    ('r9-spx-noise-two-draws',
+     'crates/oadec-eac3/src/dither.rs',
+     '''        *state = state.wrapping_mul(MULTIPLIER).wrapping_add(DRAW);
+        f64::from(*state as i16) / 32768.0 * 3f64.sqrt()''',
+     '''        *state = state.wrapping_mul(MULTIPLIER).wrapping_add(DRAW);
+        *state = state.wrapping_mul(MULTIPLIER).wrapping_add(DRAW);
+        f64::from(*state as i16) / 32768.0 * 3f64.sqrt()'''),
+    ('r9-spx-noise-unscaled',
+     'crates/oadec-eac3/src/dither.rs',
+     'f64::from(*state as i16) / 32768.0 * 3f64.sqrt()',
+     'f64::from(*state as i16) / 32768.0'),
+    ('r9-spx-noise-of-the-coupled-state',
+     'crates/oadec-eac3/src/dither.rs',
+     '''        let state = &mut self.states[blk][ch][OWN];
+        *state =''',
+     '''        let state = &mut self.states[blk][ch][COUPLED];
+        *state ='''),
+    ('r9-spx-noise-of-block-0',
+     'crates/oadec-eac3/src/frame.rs',
+     'noise.dither.spx(blk, ch) * nscale',
+     'noise.dither.spx(0, ch) * nscale'),
+    ('r9-spx-noise-of-channel-0',
+     'crates/oadec-eac3/src/frame.rs',
+     'noise.dither.spx(blk, ch) * nscale',
+     'noise.dither.spx(blk, 0) * nscale'),
+    ('r9-spx-noise-own-generator',
+     'crates/oadec-eac3/src/frame.rs',
+     'noise.dither.spx(blk, ch) * nscale',
+     'noise.unit() * nscale'),
 ]
 
 

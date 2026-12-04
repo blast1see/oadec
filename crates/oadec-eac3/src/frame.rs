@@ -49,10 +49,10 @@ pub fn ecpl_amplitude(code: u8) -> f64 {
 }
 
 /// What a decoder draws for one substream: the dither of the mantissas
-/// without bits, which is the sequence Dolby's decoder draws
-/// ([`crate::dither`]), and the noise of spectral extension and of enhanced
-/// coupling, which is this decoder's own (clause 6.3.4 leaves the sequence
-/// to the implementation).
+/// without bits and the noise of spectral extension, which are the sequences
+/// Dolby's decoder draws ([`crate::dither`]), and the noise of enhanced
+/// coupling, which is this decoder's own (the standard leaves every one of
+/// them to the implementation).
 #[derive(Debug, Clone)]
 pub struct Noise {
     state: u32,
@@ -94,7 +94,8 @@ impl Noise {
         f64::from(self.next_u32() as i32) / 2_147_483_648.0
     }
 
-    /// Zero-mean, unit-variance noise for spectral extension.
+    /// Zero-mean, unit-variance noise. A decode does not draw it: the noise of
+    /// spectral extension comes from [`Dither::spx`].
     #[inline]
     pub fn unit(&mut self) -> f64 {
         self.uniform() * 3f64.sqrt()
@@ -1629,7 +1630,7 @@ impl<'a> Parser<'a> {
         }
 
         // ---- rematrixing, then spectral extension ----
-        self.rematrix_and_extend(cplinu, &mut coef, noise);
+        self.rematrix_and_extend(blk, cplinu, &mut coef, noise);
 
         // ---- collect ----
         let info = self.opts.block_info.then(|| self.block_info(blk));
@@ -1774,9 +1775,15 @@ impl<'a> Parser<'a> {
     /// The last two steps of a block: rematrixing (clause 6.5), then spectral
     /// extension (clause E.2.6), which copies the left and the right channel
     /// and measures their energy, not their sum and their difference.
-    fn rematrix_and_extend(&self, cplinu: bool, coef: &mut [[f64; N]], noise: &mut Noise) {
+    fn rematrix_and_extend(
+        &self,
+        blk: usize,
+        cplinu: bool,
+        coef: &mut [[f64; N]],
+        noise: &mut Noise,
+    ) {
         self.rematrix(cplinu, coef);
-        self.extend(coef, noise);
+        self.extend(blk, coef, noise);
     }
 
     /// Takes the sum and the difference a 2/0 block is coded as back to left
@@ -1814,11 +1821,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Spectral extension of the channels that ask for it.
-    fn extend(&self, coef: &mut [[f64; N]], noise: &mut Noise) {
+    fn extend(&self, blk: usize, coef: &mut [[f64; N]], noise: &mut Noise) {
         if self.eac3 && self.spxinu {
             for (ch, tc) in coef.iter_mut().enumerate().take(self.nf) {
                 if self.chinspx[ch] {
-                    self.apply_spx(ch, tc, noise);
+                    self.apply_spx(blk, ch, tc, noise);
                 }
             }
         }
@@ -2253,7 +2260,7 @@ impl<'a> Parser<'a> {
         clippy::needless_range_loop,
         reason = "band indices address several parallel arrays"
     )]
-    fn apply_spx(&self, ch: usize, tc: &mut [f64; N], noise: &mut Noise) {
+    fn apply_spx(&self, blk: usize, ch: usize, tc: &mut [f64; N], noise: &mut Noise) {
         let copystart = usize::from(SPX_BAND_TABLE[self.spxstrtf]);
         let copyend = usize::from(SPX_BAND_TABLE[self.spx_begin]);
         let mut copyindex = copystart;
@@ -2309,7 +2316,9 @@ impl<'a> Parser<'a> {
                 filtbin += self.spxbndsz[bnd];
             }
         }
-        // noise blending and scaling
+        // Noise blending and scaling. Every coefficient takes a draw, in a band
+        // with no noise in it and with the dither off as well: `--no-dither`
+        // is about mantissas, and the state is where they left it.
         let mut spxmant = copyend;
         for bnd in 0..self.nspxbnds {
             let bandsize = self.spxbndsz[bnd];
@@ -2317,7 +2326,7 @@ impl<'a> Parser<'a> {
             let sscale = self.sblend[ch][bnd];
             let co = self.spxco[ch][bnd] * 32.0;
             for _ in 0..bandsize {
-                let blended = tc[spxmant] * sscale + noise.unit() * nscale;
+                let blended = tc[spxmant] * sscale + noise.dither.spx(blk, ch) * nscale;
                 tc[spxmant] = blended * co;
                 spxmant += 1;
             }
@@ -3426,7 +3435,7 @@ mod tests {
         for (blk, &dolby) in DOLBY.iter().enumerate() {
             let mut coef = all[blk][CENTRE];
             let filled = coef[BIN];
-            p.apply_spx(CENTRE, &mut coef, &mut noise);
+            p.apply_spx(blk, CENTRE, &mut coef, &mut noise);
             assert_eq!(coef[BIN].to_bits(), (filled * tap).to_bits(), "block {blk}");
             let notched = coef[BIN] / scale;
             let not_notched = filled / scale;
@@ -3478,7 +3487,7 @@ mod tests {
         let mut coef = vec![[0.0f64; N]; 2];
         coef[0][25..37].fill(0.5);
         coef[1][25..37].fill(0.125);
-        p.rematrix_and_extend(false, &mut coef, &mut Noise::default());
+        p.rematrix_and_extend(0, false, &mut coef, &mut Noise::default());
         for i in 0..12 {
             assert_eq!([coef[0][25 + i], coef[1][25 + i]], [0.625, 0.375]);
             assert_eq!([coef[0][109 + i], coef[1][109 + i]], [0.625, 0.375]);
@@ -3493,7 +3502,7 @@ mod tests {
         let frame = [0u8; 768];
         let every = |p: &Parser| {
             let mut coef = vec![[0.5f64; N], [0.25f64; N]];
-            p.rematrix_and_extend(false, &mut coef, &mut Noise::default());
+            p.rematrix_and_extend(0, false, &mut coef, &mut Noise::default());
             coef
         };
         // two bandwidths, no extension
@@ -3515,6 +3524,45 @@ mod tests {
         assert_eq!([coef[0][72], coef[1][72]], [0.75, 0.25]);
         assert_eq!([coef[0][73], coef[1][73]], [0.5, 0.25]);
         assert_eq!([coef[0][108], coef[1][108]], [0.5, 0.25]);
+    }
+
+    /// The noise of spectral extension goes on in the channel's own dither
+    /// state of the block, from where its coefficients without bits left it:
+    /// a draw for every coefficient in rising order, those of a band with no
+    /// noise in it too, whether the decode dithers or not.
+    #[test]
+    fn spectral_extension_draws_on_from_the_dither_of_the_channel() {
+        let h = stereo_header();
+        let frame = [0u8; 768];
+        for dither in [true, false] {
+            let mut p = stereo_extension(&frame, &h);
+            p.opts.dither = dither;
+            p.dithflag = [dither; MAX_FBW];
+            p.nspxbnds = 2;
+            p.spxbndsz[1] = 12;
+            // the second band is noise alone
+            p.nblend[1][1] = 1.0;
+            p.spxco[1][1] = 1.0 / 32.0;
+            let mut noise = Noise::default();
+            let state = noise.state;
+            for _ in 0..5 {
+                noise.dither.own(3, 1);
+            }
+            let mut want = noise.dither.clone();
+            let mut coef = vec![[0.0f64; N], [1.0f64; N]];
+            p.chinspx[0] = false;
+            p.rematflg = [false; 4];
+            p.rematrix_and_extend(3, false, &mut coef, &mut noise);
+            for &v in &coef[1][109..121] {
+                want.spx(3, 1);
+                assert_eq!(v, 1.0);
+            }
+            for &v in &coef[1][121..133] {
+                assert_eq!(v, want.spx(3, 1));
+            }
+            assert_eq!(noise.dither, want);
+            assert_eq!(noise.state, state);
+        }
     }
 
     /// Finding B4 of the round 8 review: enhanced coupling takes no fill.

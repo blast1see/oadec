@@ -12,6 +12,12 @@ Semantic Versioning.
   to the narrower of the two channels. The extended band of a stereo stream
   with both tools was up to 6 dB too quiet (`docs/eac3.md`).
 
+### Changed
+
+- **E-AC-3: the noise of spectral extension is the one Dolby's decoder was
+  measured to draw**, from the dither state of the channel. `--no-dither` does
+  not turn it off, as before (`docs/eac3.md`).
+
 ## [0.11.0] - 2026-12-04
 
 ### Added

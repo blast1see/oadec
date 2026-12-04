@@ -126,12 +126,6 @@ four are the same specification, and for enhanced coupling they disagree.
     coupling in E-AC-3, most of them with spectral extension or the hybrid
     transform as well, gain in the channels' own region and stand where
     they stood above it.
-  - **The noise of spectral extension** is still this decoder's own. It is
-    another run of it than it was: the dither drew from the same generator
-    and no longer does. Where a few transients carry a band, a figure
-    against Dolby's decode is the luck of that run. The band above 18 kHz of
-    the left channel of `pi-head-spx192.ec3` stands at 21 to 32 dB over
-    eight decodes that start at different frames, and stood at 19 to 35.
   - **A coupling channel coded with the hybrid transform** gets no dither
     for its coefficients without bits (`hebap` 0) by default: annex E gives
     them no value, and the transform across the blocks has nothing to give
@@ -562,17 +556,22 @@ four are the same specification, and for enhanced coupling they disagree.
   channels", which this decoder passed where one channel was narrower. It says
   so of blocks without coupling, and is held to here in every block. That part
   is the clause's; it was not measured against Dolby's decoder.
-- **Spectral extension noise** is drawn by the decoder, and is not the one
-  Dolby's decoder draws (the dither of clause 6.3.4 is, since it was read
-  off that decoder), so decoders differ audibly less than the raw ratio
-  suggests: on a stream with SPX in every frame two conforming decoders sit
-  15-19 dB apart on the surround channels. The *level* is right, though, and
-  that is checkable: against both Dolby decoders on `pi-head-spx192.ec3` the
-  17-22 kHz band is 0,0 dB energy-weighted over the whole file and 0,0 dB
-  median per frame, with the two envelopes correlated at 0,997 in log energy.
-  Measure it over long windows sampled sparsely and it appears to be 25 dB
-  out, because most of what that adds up is two decoders' noise floors; a
-  ratio of two silences is not a measurement.
+- **Spectral extension noise** is left to the decoder (clause E.2.6.4.2.4),
+  and oadec draws what Dolby's Reference Player 4.3 was measured to draw. The
+  channel's own dither state of the block goes on from where the coefficients
+  without bits left it, `x -> x * 47989 + 3`, once for every coefficient from
+  the start of the extension to its end, a band with no noise blended in
+  included; the noise is the new `x`, read as a signed number, over 32768 and
+  times `sqrt(3)`. The centre of six 5.1 streams with spectral extension, the
+  ones the rule was read off among them, stood 3,0 to 17,1 dB above its
+  difference from Dolby's decode and stands 63,8 to 81,6 dB above it; that of
+  `pi-head-spx192.ec3`, opened after the rule was written down, stood at 47,4
+  and stands at 71,9.
+  `--no-dither` does not turn this noise off. It is drawn from the same state,
+  which has then not been moved by the mantissas. Not measured: frames of fewer
+  than six blocks, a long block whose `dithflag` is clear, and a dependent
+  substream, whose states run on from frame to frame, so that this noise moves
+  the dither of the frames after it.
 - **EMDF placement.** JOC streams carry one EMDF container per frame in the
   skip field of an audio block (clause H.1); parsing the skip fields is exact,
   scanning the frame bytes for `0x5838` is not (false syncs in audio data).
