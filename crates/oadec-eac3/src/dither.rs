@@ -139,13 +139,17 @@ impl Dither {
         f64::from((self.sum(blk, ch, OWN) * SCALE) >> 15) / 32768.0
     }
 
-    /// The noise for the next coefficient of spectral extension of channel
-    /// `ch` in block `blk`, with a variance of 1: one draw, where a dither
-    /// value takes two.
-    pub fn spx(&mut self, blk: usize, ch: usize) -> f64 {
+    /// The noise for the next coefficients of spectral extension of channel
+    /// `ch` in block `blk`, with a variance of 1: one draw each, where a
+    /// dither value takes two.
+    pub fn spx(&mut self, blk: usize, ch: usize, out: &mut [f64]) {
         let state = &mut self.states[blk][ch][OWN];
-        *state = state.wrapping_mul(MULTIPLIER).wrapping_add(DRAW);
-        f64::from(*state as i16) / 32768.0 * 3f64.sqrt()
+        let mut x = *state;
+        for v in out {
+            x = x.wrapping_mul(MULTIPLIER).wrapping_add(DRAW);
+            *v = f64::from(x as i16) / 32768.0 * 3f64.sqrt();
+        }
+        *state = x;
     }
 
     /// The value for a coefficient without bits of the coupling channel, as
@@ -442,7 +446,9 @@ mod tests {
             (12018, 0.635_247),
             (15005, 0.793_134),
         ] {
-            let v = d.spx(4, 2);
+            let mut v = [0.0];
+            d.spx(4, 2, &mut v);
+            let [v] = v;
             assert!((v - want).abs() < 1e-6, "{v}, not {want}");
             // no other state moves
             after.states[4][2][super::OWN] = state;

@@ -623,6 +623,8 @@ struct Parser<'a> {
     /// AHT: the six blocks of pre-IDCT mantissas per channel slot, in units
     /// of `2^-15` and without their exponent.
     pre_mant: Vec<Vec<[i32; N]>>,
+    /// The coefficients `pre_mant` was read for, first and end.
+    aht_span: [(usize, usize); NCH],
     /// The coefficients of each hybrid-transform channel that got no bits,
     /// in order: they take their dither block by block.
     aht_bare: Vec<Vec<usize>>,
@@ -746,6 +748,7 @@ impl<'a> Parser<'a> {
             bap: [[0; N]; NCH],
             allocated: std::array::from_fn(|_| bitalloc::Allocation::new()),
             pre_mant: Vec::new(),
+            aht_span: [(0, 0); NCH],
             aht_bare: Vec::new(),
             fill: AhtCouplingFill::None,
             out_blocks: Vec::with_capacity(usize::from(h.blocks)),
@@ -1781,16 +1784,19 @@ impl<'a> Parser<'a> {
             .min(self.endmant[0])
             .min(self.endmant[1]);
         let held = [0, 1].map(|ch| self.held_exponents(ch, end, &coef[ch]));
+        let [left, right, ..] = coef else {
+            return;
+        };
         let bounds = [13usize, 25, 37, 61, 253];
         for bnd in 0..self.nrematbd {
-            if !self.rematflg[bnd] {
+            let band = bounds[bnd]..bounds[bnd + 1].min(end);
+            if !self.rematflg[bnd] || band.is_empty() {
                 continue;
             }
-            let lo = bounds[bnd];
-            let hi = bounds[bnd + 1].min(end);
-            for bin in lo..hi {
-                (coef[0][bin], coef[1][bin]) =
-                    fixed::rematrix((coef[0][bin], held[0][bin]), (coef[1][bin], held[1][bin]));
+            let values = left[band.clone()].iter_mut().zip(&mut right[band.clone()]);
+            let exponents = held[0][band.clone()].iter().zip(&held[1][band]);
+            for ((l, r), (&el, &er)) in values.zip(exponents) {
+                (*l, *r) = fixed::rematrix((*l, el), (*r, er));
             }
         }
     }
@@ -1801,12 +1807,12 @@ impl<'a> Parser<'a> {
     /// none where it left nought, and one less than that of the stream for a
     /// coefficient that drew its dither, whatever it drew. A coefficient
     /// without bits that draws none takes no part; that was not measured.
-    fn held_exponents(&self, ch: usize, end: usize, coef: &[f64; N]) -> [Option<i32>; N] {
-        let mut held = [None; N];
+    fn held_exponents(&self, ch: usize, end: usize, coef: &[f64; N]) -> [i32; N] {
+        let mut held = [fixed::NOUGHT; N];
         let sent = &self.exps[ch];
         if self.ahtinu[ch] == 0 {
             for (held, &exp) in held.iter_mut().zip(sent).take(end) {
-                *held = Some(i32::from(exp));
+                *held = i32::from(exp);
             }
             return held;
         }
@@ -1815,7 +1821,7 @@ impl<'a> Parser<'a> {
         }
         if self.dithflag[ch] && self.opts.dither {
             for &bin in &self.aht_bare[ch] {
-                held[bin] = Some(i32::from(sent[bin]) - 1);
+                held[bin] = i32::from(sent[bin]) - 1;
             }
         }
         held
@@ -1966,7 +1972,7 @@ impl<'a> Parser<'a> {
             _ => {
                 let bits = u32::from(QUANT_BITS[usize::from(bap)]);
                 let code = self.r.read_signed(bits)?;
-                f64::from(code) / f64::from(1u32 << (bits - 1))
+                f64::from(code) * fixed::pow2(1 - bits as i32)
             }
         }))
     }
@@ -2033,9 +2039,11 @@ impl<'a> Parser<'a> {
                     } else {
                         1.0
                     };
-                    for i in 0..12 {
-                        let bin = self.cplstrt + sbnd * 12 + i;
-                        let v = match cpl_vals[bin - self.cplstrt] {
+                    let first = self.cplstrt + sbnd * 12;
+                    let vals = &cpl_vals[sbnd * 12..][..12];
+                    for (i, (out, &v)) in coef[ch][first..][..12].iter_mut().zip(vals).enumerate() {
+                        let bin = first + i;
+                        let v = match v {
                             Some(v) => v,
                             None => {
                                 if dith {
@@ -2054,7 +2062,7 @@ impl<'a> Parser<'a> {
                         };
                         // The product is rounded before its sign is turned:
                         // no stream at hand has a phase flag to measure that.
-                        coef[ch][bin] = floor15(v * co) * sign;
+                        *out = floor15(v * co) * sign;
                     }
                 }
             }
@@ -2176,6 +2184,7 @@ impl<'a> Parser<'a> {
             }
         }
         let mut gain_index = 0usize;
+        self.aht_span[slot] = (start, end);
         self.aht_bare[slot].clear();
         for bin in start..end {
             let hb = self.bap[slot][bin];
@@ -2223,8 +2232,9 @@ impl<'a> Parser<'a> {
         match gain {
             1 => {
                 let code = self.r.read_signed(m)?;
+                let v = code * (32768 + i32::from(GAQ_REMAP_A_G1[row]));
                 // cut towards nought
-                Ok(code * (32768 + i32::from(GAQ_REMAP_A_G1[row])) / (1 << (m - 1)))
+                Ok((v + ((v >> 31) & ((1 << (m - 1)) - 1))) >> (m - 1))
             }
             2 | 4 => {
                 let small_bits = if gain == 2 { m - 1 } else { m - 2 };
@@ -2254,11 +2264,9 @@ impl<'a> Parser<'a> {
     /// Block `blk` of an AHT-coded channel: the inverse DCT across the six
     /// blocks (clause E.2.4.5).
     fn aht_block(&self, slot: usize, blk: usize, out: &mut [f64; N]) {
+        let (start, end) = self.aht_span[slot];
         let pre = &self.pre_mant[slot];
-        for (bin, (out, &exp)) in out.iter_mut().zip(&self.exps[slot]).enumerate() {
-            let mantissas = std::array::from_fn(|n| pre[n][bin]);
-            *out = fixed::hybrid_block(mantissas, blk, exp);
-        }
+        fixed::hybrid_block(pre, start..end, blk, &self.exps[slot], out);
     }
 
     /// The dither of a hybrid-transform channel in one block, where the
@@ -2347,17 +2355,18 @@ impl<'a> Parser<'a> {
         // Noise blending and scaling. Every coefficient takes a draw, in a band
         // with no noise in it and with the dither off as well: `--no-dither`
         // is about mantissas, and the state is where they left it.
+        let mut draws = [0.0f64; N];
+        noise.dither.spx(blk, ch, &mut draws[copyend..insertindex]);
         let mut spxmant = copyend;
         for bnd in 0..self.nspxbnds {
-            let bandsize = self.spxbndsz[bnd];
+            let band = spxmant..spxmant + self.spxbndsz[bnd];
             let nscale = rms[bnd] * self.nblend[ch][bnd];
             let sscale = self.sblend[ch][bnd];
             let co = self.spxco[ch][bnd] * 32.0;
-            for _ in 0..bandsize {
-                let blended = tc[spxmant] * sscale + noise.dither.spx(blk, ch) * nscale;
-                tc[spxmant] = blended * co;
-                spxmant += 1;
+            for (v, draw) in tc[band.clone()].iter_mut().zip(&draws[band.clone()]) {
+                *v = (*v * sscale + draw * nscale) * co;
             }
+            spxmant = band.end;
         }
     }
 }
@@ -3011,17 +3020,35 @@ mod tests {
         coef[20] = 20000.0 * fixed::pow2(-15 - 9);
         coef[22] = 0.25;
         let found = |p: &Parser| p.held_exponents(0, 24, &coef)[20..25].to_vec();
-        assert_eq!(found(&p), [Some(6), Some(6), Some(6), Some(6), None]);
+        assert_eq!(found(&p), [6, 6, 6, 6, fixed::NOUGHT]);
         p.ahtinu[0] = -1;
-        assert_eq!(found(&p), [Some(9), None, Some(5), Some(5), None]);
+        assert_eq!(found(&p), [9, fixed::NOUGHT, 5, 5, fixed::NOUGHT]);
         // without dither those without bits are nought and take no part
         coef[22] = 0.0;
         let found = |p: &Parser| p.held_exponents(0, 24, &coef)[20..25].to_vec();
         p.dithflag[0] = false;
-        assert_eq!(found(&p), [Some(9), None, None, None, None]);
+        assert_eq!(
+            found(&p),
+            [
+                9,
+                fixed::NOUGHT,
+                fixed::NOUGHT,
+                fixed::NOUGHT,
+                fixed::NOUGHT
+            ]
+        );
         p.dithflag[0] = true;
         p.opts.dither = false;
-        assert_eq!(found(&p), [Some(9), None, None, None, None]);
+        assert_eq!(
+            found(&p),
+            [
+                9,
+                fixed::NOUGHT,
+                fixed::NOUGHT,
+                fixed::NOUGHT,
+                fixed::NOUGHT
+            ]
+        );
     }
 
     /// Enhanced coupling by the band amplitude: 27/32 of a level of 2/3 is
@@ -3678,13 +3705,10 @@ mod tests {
             p.chinspx[0] = false;
             p.rematflg = [false; 4];
             p.rematrix_and_extend(3, false, &mut coef, &mut noise);
-            for &v in &coef[1][109..121] {
-                want.spx(3, 1);
-                assert_eq!(v, 1.0);
-            }
-            for &v in &coef[1][121..133] {
-                assert_eq!(v, want.spx(3, 1));
-            }
+            let mut draws = [0.0; 24];
+            want.spx(3, 1, &mut draws);
+            assert_eq!(coef[1][109..121], [1.0; 12]);
+            assert_eq!(coef[1][121..133], draws[12..]);
             assert_eq!(noise.dither, want);
             assert_eq!(noise.state, state);
         }

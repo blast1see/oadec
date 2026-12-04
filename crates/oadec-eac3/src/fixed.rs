@@ -8,6 +8,8 @@
 //! them is exact in an `f64`, so that they give the same numbers as whole
 //! number arithmetic does.
 
+use std::ops::Range;
+
 /// `2^n`, for any `n` a coefficient comes near.
 pub(crate) const fn pow2(n: i32) -> f64 {
     f64::from_bits(((1023 + n) as u64) << 52)
@@ -19,7 +21,7 @@ pub(crate) fn floor15(x: f64) -> f64 {
     const BELOW: u64 = (1 << 38) - 1;
     let bits = x.to_bits();
     // down is away from nought for a negative number
-    let up = if x < 0.0 { BELOW } else { 0 };
+    let up = ((bits as i64 >> 63) as u64) & BELOW;
     f64::from_bits((bits + up) & !BELOW)
 }
 
@@ -34,48 +36,77 @@ const HYBRID: [[i32; 6]; 6] = [
     [2998, -8192, 11190, -11190, 8192, -2998],
 ];
 
-/// Block `blk` of the inverse transform across the blocks, for six mantissas
-/// in units of `2^-15` and their exponent. The sum is exact: it fits 32 bits
-/// for any code a stream can have.
-pub(crate) fn hybrid_block(mantissas: [i32; 6], blk: usize, exp: u8) -> f64 {
-    let sum: i32 = mantissas.iter().zip(&HYBRID).map(|(v, c)| v * c[blk]).sum();
-    floor15(f64::from(sum)) * pow2(-28 - i32::from(exp))
+/// Block `blk` of the inverse transform across the blocks, for the six
+/// mantissas of every coefficient in `span` in units of `2^-15`
+/// (`[block][bin]`) and its exponent. A sum is exact: it fits 32 bits for any
+/// code a stream can have.
+pub(crate) fn hybrid_block<const N: usize>(
+    mantissas: &[[i32; N]],
+    span: Range<usize>,
+    blk: usize,
+    exps: &[u8; N],
+    out: &mut [f64; N],
+) {
+    let mut sums = [0i32; N];
+    let sums = &mut sums[span.clone()];
+    for (mantissas, c) in mantissas.iter().zip(&HYBRID) {
+        for (sum, v) in sums.iter_mut().zip(&mantissas[span.clone()]) {
+            *sum += v * c[blk];
+        }
+    }
+    let exps = &exps[span.clone()];
+    for ((out, &sum), &exp) in out[span].iter_mut().zip(&*sums).zip(exps) {
+        *out = floor15(f64::from(sum)) * pow2(-28 - i32::from(exp));
+    }
 }
 
+/// In the place of an exponent: the coefficient is nought and has none.
+pub(crate) const NOUGHT: i32 = 100;
+
 /// The exponent a coefficient is held with whose mantissa uses all its 15
-/// bits, as one that comes out of [`hybrid_block`] does; none for nought.
-pub(crate) fn exponent_of(v: f64) -> Option<i32> {
+/// bits, as one that comes out of [`hybrid_block`] does; [`NOUGHT`] for nought.
+pub(crate) fn exponent_of(v: f64) -> i32 {
     if v == 0.0 {
-        return None;
+        return NOUGHT;
     }
     let bits = v.abs().to_bits();
     let e = 1022 - (bits >> 52) as i32;
     // the mantissa of minus a power of two is -32768, not -16384
     let power = bits << 12 == 0;
-    Some(if v < 0.0 && power { e + 1 } else { e })
+    if v < 0.0 && power { e + 1 } else { e }
 }
 
 /// Left and right of a rematrixed coefficient (clause 6.5.4), from what is
 /// coded for each channel and the exponent that is held with. The two are
 /// taken to the smaller exponent first, rounding down; one 16 bits or more
-/// under the other is nought there. A coefficient without an exponent is
-/// nought and leaves the other as it is.
-pub(crate) fn rematrix(first: (f64, Option<i32>), second: (f64, Option<i32>)) -> (f64, f64) {
-    let Some(e) = [first.1, second.1].into_iter().flatten().min() else {
-        return (0.0, 0.0);
-    };
-    let at = |(v, own): (f64, Option<i32>)| match own {
-        Some(own) if own - e < 16 => ((v * pow2(15 + own)) as i32) >> (own - e),
-        _ => 0,
+/// under the other is nought there. A coefficient without an exponent
+/// ([`NOUGHT`]) leaves the other as it is.
+#[inline]
+pub(crate) fn rematrix(first: (f64, i32), second: (f64, i32)) -> (f64, f64) {
+    /// Added to a number of at most 15 bits behind the point and taken away
+    /// again, rounds it to a whole number; less nearly a half before, down.
+    const WHOLE: f64 = 6_755_399_441_055_744.0;
+    const HALF: f64 = 0.5 - 1.0 / 131_072.0;
+    let e = first.1.min(second.1);
+    let at = |(v, own): (f64, i32)| {
+        let down = v * pow2(15 + e) - HALF + WHOLE - WHOLE;
+        if own - e < 16 { down } else { 0.0 }
     };
     let (a, b) = (at(first), at(second));
-    let held = |sum: i32| floor15(f64::from(sum)) * pow2(-15 - e);
+    let held = |sum: f64| floor15(sum) * pow2(-15 - e);
     (held(a + b), held(a - b))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`hybrid_block`] of one coefficient.
+    fn one(mantissas: [i32; 6], blk: usize, exp: u8) -> f64 {
+        let mut out = [0.0];
+        hybrid_block(&mantissas.map(|m| [m]), 0..1, blk, &[exp], &mut out);
+        out[0]
+    }
 
     /// Products of a coefficient and a coupling coordinate in sixteenths.
     #[test]
@@ -106,24 +137,24 @@ mod tests {
         for (blk, m, e) in [(0, 18346, 3), (1, -27202, 4), (5, 31049, 2)] {
             for exp in [0u8, 7, 24] {
                 let want = f64::from(m) * pow2(-15 - e - i32::from(exp));
-                assert_eq!(hybrid_block(v, blk, exp), want, "block {blk}");
+                assert_eq!(one(v, blk, exp), want, "block {blk}");
                 assert_eq!(
                     exponent_of(want),
-                    Some(e + i32::from(exp)),
+                    e + i32::from(exp),
                     "block {blk}, exponent {exp}"
                 );
             }
         }
-        assert_eq!(hybrid_block([0; 6], 3, 5), 0.0);
-        assert_eq!(exponent_of(0.0), None);
+        assert_eq!(one([0; 6], 3, 5), 0.0);
+        assert_eq!(exponent_of(0.0), NOUGHT);
         // a sum of -131072 is a mantissa of -32768, two bits down
-        let v = hybrid_block([-16, 0, 0, 0, 0, 0], 2, 4);
+        let v = one([-16, 0, 0, 0, 0, 0], 2, 4);
         assert_eq!(v, -32768.0 * pow2(-15 - 4 - 11));
-        assert_eq!(exponent_of(v), Some(4 + 11));
+        assert_eq!(exponent_of(v), 4 + 11);
         // the largest mantissa a code can give, in every place: no overflow
         let v = [-1, 1, 1, -1, 1, -1].map(|sign| 37449 * sign);
         for blk in 0..6 {
-            assert!(hybrid_block(v, blk, 0).abs() < 8.0);
+            assert!(one(v, blk, 0).abs() < 8.0);
         }
     }
 
@@ -159,16 +190,13 @@ mod tests {
         ];
         let value = |(m, e): Held| f64::from(m) * pow2(-15 - e);
         for (first, second, left, right) in cases {
-            let got = rematrix(
-                (value(first), Some(first.1)),
-                (value(second), Some(second.1)),
-            );
+            let got = rematrix((value(first), first.1), (value(second), second.1));
             assert_eq!(got, (value(left), value(right)), "{first:?} {second:?}");
         }
         // a coefficient without an exponent leaves the other alone
         let v = value((-21845, 9));
-        assert_eq!(rematrix((v, Some(9)), (0.0, None)), (v, v));
-        assert_eq!(rematrix((0.0, None), (v, Some(9))), (v, -v));
-        assert_eq!(rematrix((0.0, None), (0.0, None)), (0.0, 0.0));
+        assert_eq!(rematrix((v, 9), (0.0, NOUGHT)), (v, v));
+        assert_eq!(rematrix((0.0, NOUGHT), (v, 9)), (v, -v));
+        assert_eq!(rematrix((0.0, NOUGHT), (0.0, NOUGHT)), (0.0, 0.0));
     }
 }
