@@ -2452,3 +2452,374 @@ fn every_json_report_says_the_protection_was_not_checked() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Round 8, WP1: `--joc-compat standard|dolby`.
+
+/// The files a decode made: (name, bytes), in name order.
+type Made = Vec<(String, Vec<u8>)>;
+
+/// What one `decode` wrote: its exit code, its stderr, and every file it made
+/// in `dir` (name, bytes), in name order -- the output at `dir/out`, and the
+/// loss report beside it for an object output. The output goes to the same
+/// path every time, so that two runs say the same paths on stderr.
+fn compat_decode(
+    dir: &Path,
+    file: &Path,
+    format: &str,
+    flags: &[&str],
+) -> (Option<i32>, String, Made) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oadec"));
+    cmd.args(["decode", file.to_str().unwrap(), "--format", format])
+        .args(flags);
+    if matches!(format, "damf" | "adm") {
+        cmd.arg("--loss-report").arg(dir.join("out.loss.json"));
+    }
+    let out = cmd
+        .arg("-o")
+        .arg(dir.join("out"))
+        .output()
+        .expect("run oadec");
+    let mut files: Made = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let path = e.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read(&path).unwrap())
+        })
+        .collect();
+    files.sort();
+    (out.status.code(), steady(&stderr(&out)), files)
+}
+
+/// Stderr without what changes from run to run: the time a decode took,
+/// after `decode errors` on the `core:` line of an E-AC-3 object decode and
+/// on the `speed:` line of a TrueHD decode.
+fn steady(err: &str) -> String {
+    err.lines()
+        .filter(|l| !l.starts_with("speed: "))
+        .map(|l| match l.find("decode errors") {
+            Some(at) if l.starts_with("core: ") => &l[..at + "decode errors".len()],
+            _ => l,
+        })
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// The JOC fixture twice over: a splice of the sequence counter where the
+/// second copy starts, so that the splice rule has something to act on.
+fn joc_spliced(dir: &Path) -> PathBuf {
+    let once = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let path = dir.join("twice.ec3");
+    std::fs::write(&path, [once.as_slice(), once.as_slice()].concat()).unwrap();
+    path
+}
+
+/// `--joc-compat standard` is the decode without the flag to the byte: the
+/// DAMF set and the ADM BWF file, the loss report, stderr and the exit code,
+/// on the JOC fixture and on it spliced to itself.
+#[test]
+fn joc_compat_standard_is_the_decode_byte_for_byte() {
+    let work = temp("compat-standard");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let spliced = joc_spliced(&work);
+    for file in [fixture("authored-scene.ec3"), spliced] {
+        for format in ["damf", "adm"] {
+            let plain = compat_decode(&out, &file, format, &[]);
+            let standard = compat_decode(&out, &file, format, &["--joc-compat", "standard"]);
+            assert_eq!(plain.0, Some(0), "{format}: {}", plain.1);
+            assert!(!plain.2.is_empty(), "{format}: nothing written");
+            assert_eq!(plain.0, standard.0, "{format}: the exit code");
+            assert_eq!(plain.1, standard.1, "{format}: stderr");
+            assert!(!standard.1.contains("joc compat"), "{}", standard.1);
+            assert_eq!(
+                plain.2.iter().map(|f| &f.0).collect::<Vec<_>>(),
+                standard.2.iter().map(|f| &f.0).collect::<Vec<_>>(),
+                "{format}: the files"
+            );
+            for (a, b) in plain.2.iter().zip(&standard.2) {
+                assert!(a.1 == b.1, "{format}: {} differs", a.0);
+            }
+        }
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// `--joc-compat dolby` says so on stderr, once, and changes the object
+/// audio and the loss report's `policy` and nothing else: the exit code, the
+/// rest of stderr, the metadata and the header of the DAMF set are those of
+/// the decode without it, and the loss report is too but for `policy`, which
+/// names the three rules and is written only under `dolby` (decision D20 of
+/// round 8). On the spliced fixture the audio differs.
+#[test]
+fn joc_compat_dolby_is_said_and_changes_only_the_object_audio() {
+    let work = temp("compat-dolby");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let spliced = joc_spliced(&work);
+    let line = "joc compat: dolby (the first frame, a splice and a gap decoded as Dolby \
+                Reference Player 4.3 was measured to behave)\n";
+    let plain = compat_decode(&out, &spliced, "damf", &[]);
+    let dolby = compat_decode(&out, &spliced, "damf", &["--joc-compat", "dolby"]);
+    assert_eq!(plain.0, Some(0), "{}", plain.1);
+    assert_eq!(dolby.0, plain.0, "the exit code: {}", dolby.1);
+    assert_eq!(dolby.1.matches(line).count(), 1, "{}", dolby.1);
+    assert_eq!(dolby.1.replacen(line, "", 1), plain.1, "the rest of stderr");
+    let names = |f: &[(String, Vec<u8>)]| f.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&plain.2), names(&dolby.2));
+    assert!(names(&plain.2).iter().any(|n| n == "out.loss.json"));
+    let mut audio_differs = false;
+    for (a, b) in plain.2.iter().zip(&dolby.2) {
+        if a.0.ends_with(".atmos.audio") {
+            audio_differs = a.1 != b.1;
+        } else if a.0 == "out.loss.json" {
+            let plain: Value = serde_json::from_slice(&a.1).unwrap();
+            let mut dolby: Value = serde_json::from_slice(&b.1).unwrap();
+            assert!(plain.get("policy").is_none(), "{plain}");
+            let policy = dolby
+                .as_object_mut()
+                .unwrap()
+                .remove("policy")
+                .expect("a policy under dolby");
+            assert_eq!(
+                policy,
+                serde_json::json!({
+                    "joc_compat": "dolby",
+                    "first_frame": "own-matrix",
+                    "splice": "mute-keep-own",
+                    "gap": "reset-ramp",
+                })
+            );
+            assert_eq!(dolby, plain, "the rest of the loss report");
+        } else {
+            assert!(a.1 == b.1, "{} differs", a.0);
+        }
+    }
+    assert!(
+        audio_differs,
+        "--joc-compat dolby did not reach the objects"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// `--joc-compat dolby` and `--aht-coupling-fill dolby` together: each says
+/// its line once, and on a stream without a coupling channel coded with the
+/// hybrid transform the files are those of `--joc-compat dolby` alone.
+#[test]
+fn joc_compat_and_the_aht_coupling_fill_are_taken_together() {
+    let work = temp("compat-fill");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let spliced = joc_spliced(&work);
+    for format in ["damf", "adm", "wav"] {
+        let compat = ["--joc-compat", "dolby"];
+        let both = ["--joc-compat", "dolby", "--aht-coupling-fill", "dolby"];
+        let alone = compat_decode(&out, &spliced, format, &compat);
+        let both = compat_decode(&out, &spliced, format, &both);
+        assert_eq!(alone.0, Some(0), "{format}: {}", alone.1);
+        assert_eq!(both.0, alone.0, "{format}: {}", both.1);
+        for says in ["joc compat: dolby", "aht coupling fill: dolby"] {
+            assert_eq!(both.1.matches(says).count(), 1, "{format}: {}", both.1);
+        }
+        assert!(both.2 == alone.2, "{format}: the files differ");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// Decision L14 of round 8: `--joc-compat dolby` is not refused where it has
+/// nothing to act on -- a TrueHD stream, a decode to samples -- so that one
+/// command line serves a batch of streams. It says so in one line on stderr
+/// and changes nothing else: the exit code, the rest of stderr and every
+/// file are those of the decode without it.
+#[test]
+fn joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing() {
+    let work = temp("compat-nothing");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let line = "joc compat: dolby changes nothing here: it applies to the JOC objects of an \
+                E-AC-3 stream with --format damf or adm\n";
+    // `--json`: a decode to samples read as the stream arrives
+    for (name, format, flags) in [
+        ("authored-scene.mlp", "damf", &[][..]),
+        ("authored-scene.mlp", "wav", &[]),
+        ("authored-scene.ec3", "wav", &[]),
+        ("authored-scene.ec3", "pcm", &[]),
+        ("authored-scene.ec3", "wav", &["--json"]),
+    ] {
+        let file = fixture(name);
+        let plain = compat_decode(&out, &file, format, flags);
+        let dolby = compat_decode(
+            &out,
+            &file,
+            format,
+            &[flags, &["--joc-compat", "dolby"][..]].concat(),
+        );
+        let what = format!("{name} --format {format} {flags:?}");
+        assert_eq!(dolby.0, plain.0, "{what}: the exit code: {}", dolby.1);
+        assert_eq!(dolby.1.matches(line).count(), 1, "{what}: {}", dolby.1);
+        assert_eq!(dolby.1.replacen(line, "", 1), plain.1, "{what}: the rest");
+        assert!(!dolby.1.contains("was measured to behave"));
+        assert_eq!(dolby.2, plain.2, "{what}: the files");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// Finding B3 of the round 8 review: what `--joc-compat dolby` says is said
+/// only once every refusal of the command line and the check of the first
+/// frame's JOC payload have passed, so that a run that is refused says
+/// nothing of a mode it never ran. A decode to samples given an object
+/// option, and an AC-3 stream without JOC to an object output: each ends on
+/// its error alone.
+#[test]
+fn joc_compat_dolby_says_nothing_before_a_refusal() {
+    let work = temp("compat-refused");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let no_joc = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oadec-eac3/tests/fixtures")
+        .join("ac3-20-coupled.ac3");
+    for (file, format, flags, error) in [
+        (
+            fixture("authored-scene.ec3"),
+            "wav",
+            &["--fps", "24"][..],
+            "apply to --format damf or adm",
+        ),
+        (
+            fixture("authored-scene.mlp"),
+            "pcm",
+            &["--fps", "24"][..],
+            "apply to --format damf or adm",
+        ),
+        (
+            no_joc,
+            "damf",
+            &[][..],
+            "the first frame carries no JOC payload",
+        ),
+    ] {
+        let what = format!("{} --format {format} {flags:?}", file.display());
+        let flags = [flags, &["--joc-compat", "dolby"][..]].concat();
+        let (code, err, _) = compat_decode(&out, &file, format, &flags);
+        assert_eq!(code, Some(2), "{what}: {err}");
+        assert!(err.contains(error), "{what}: {err}");
+        assert!(!err.contains("joc compat"), "{what}: {err}");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// Finding F3 of the round 8 review: nor is anything said of the mode where
+/// the decode refuses once it has read what the stream is -- an option the
+/// codec has no use for on a decode read as it arrives, every programme of a
+/// TrueHD stream, every presentation of an E-AC-3 one, a TrueHD stream
+/// without an object presentation, a file that holds no stream -- or where
+/// the object output cannot be made. Each ends as the run without the flag
+/// does, on its error alone and with the same exit code.
+#[test]
+fn joc_compat_dolby_says_nothing_before_the_decode_refuses() {
+    let work = temp("compat-decode-refused");
+    let empty = work.join("empty.mlp");
+    std::fs::write(&empty, b"").unwrap();
+    let out = work.join("out");
+    // the ADM file of `taken` would be `taken.wav`, a directory
+    let taken = work.join("taken");
+    std::fs::create_dir_all(work.join("taken.wav")).unwrap();
+    let (ec3, mlp) = (fixture("authored-scene.ec3"), fixture("authored-scene.mlp"));
+    let no_objects = fixture("mlp-51-96k.mlp");
+    let cases: [(&Path, &[&str], &Path, &str); 7] = [
+        (
+            &ec3,
+            &["--format", "wav", "--json", "--keep-duplicates"],
+            &out,
+            "--keep-duplicates keeps",
+        ),
+        (
+            &mlp,
+            &["--format", "wav", "--json", "--core-only"],
+            &out,
+            "do not apply to a TrueHD stream",
+        ),
+        (
+            &mlp,
+            &["--format", "wav", "--programme", "all"],
+            &out,
+            "--programme all decodes every programme",
+        ),
+        (
+            &ec3,
+            &["--format", "wav", "-p", "all", "--json"],
+            &out,
+            "--presentation names one of the presentations",
+        ),
+        (
+            &no_objects,
+            &["--format", "damf"],
+            &out,
+            "no 16-channel presentation",
+        ),
+        (
+            &empty,
+            &["--format", "wav"],
+            &out,
+            "no TrueHD access unit or E-AC-3 syncframe",
+        ),
+        (&ec3, &["--format", "adm"], &taken, "error: "),
+    ];
+    for (file, flags, base, error) in cases {
+        let what = format!("{} {flags:?}", file.display());
+        let run = |compat: &[&str]| {
+            let ran = Command::new(env!("CARGO_BIN_EXE_oadec"))
+                .args(["decode", file.to_str().unwrap()])
+                .args(flags)
+                .args(compat)
+                .arg("-o")
+                .arg(base)
+                .output()
+                .expect("run oadec");
+            (ran.status.code(), stderr(&ran))
+        };
+        let plain = run(&[]);
+        let dolby = run(&["--joc-compat", "dolby"]);
+        assert_eq!(dolby.0, Some(2), "{what}: {}", dolby.1);
+        assert!(dolby.1.contains(error), "{what}: {}", dolby.1);
+        assert!(!dolby.1.contains("joc compat"), "{what}: {}", dolby.1);
+        assert_eq!(dolby, plain, "{what}: as without the flag");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// Finding B5 of the round 8 review: `--joc-tap` beside `--joc-compat`
+/// dumps the decode of the mode asked for, and the dump names its rules.
+#[test]
+fn joc_compat_reaches_the_tap() {
+    let work = temp("compat-tap");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let spliced = joc_spliced(&work);
+    for (mode, rules) in [
+        ("standard", ["printed", "reset-ramp", "ignore"]),
+        ("dolby", ["own-matrix", "mute-keep-own", "reset-ramp"]),
+    ] {
+        let dump = work.join(format!("dump-{mode}"));
+        let (code, err, _) = compat_decode(
+            &out,
+            &spliced,
+            "damf",
+            &["--joc-compat", mode, "--joc-tap", dump.to_str().unwrap()],
+        );
+        assert_eq!(code, Some(0), "{mode}: {err}");
+        let index: Value =
+            serde_json::from_slice(&std::fs::read(dump.join("index.json")).unwrap()).unwrap();
+        assert_eq!(
+            ["first_frame", "splice", "gap"].map(|key| index[key].clone()),
+            rules.map(Value::from),
+            "{mode}"
+        );
+        assert_eq!(index["splices"], 1, "{mode}");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}

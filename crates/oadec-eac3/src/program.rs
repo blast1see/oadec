@@ -19,7 +19,7 @@ use crate::decoder::{Decoded, Decoder};
 use crate::decorr::{Decorrelation, ProgrammeScope, Status as DecorrelationStatus};
 use crate::ecpl;
 use crate::error::{Eac3Error, Result};
-use crate::frame::Options;
+use crate::frame::{AhtCouplingFill, Options};
 use crate::header::{FrameHeader, StreamType};
 use crate::tables::CHANNEL_ORDER;
 
@@ -727,6 +727,11 @@ pub struct ProgramConfig {
     /// with the mode off, one push later, and so is every sample the
     /// decorrelation leaves alone. With the mode off nothing waits.
     pub decorrelation: Decorrelation,
+    /// What the coefficients without bits of a coupling channel coded with
+    /// the hybrid transform give, in every substream of the programme
+    /// ([`Decoder::set_aht_coupling_fill`]); [`AhtCouplingFill::None`], the
+    /// default, leaves them at zero as the standard has them.
+    pub aht_coupling_fill: AhtCouplingFill,
 }
 
 /// Decodes one programme of an Enhanced AC-3 stream: an independent substream
@@ -855,6 +860,7 @@ impl ProgramDecoder {
         if self.config.decorrelation != Decorrelation::Off {
             dec.set_decorrelation(self.config.decorrelation, ProgrammeScope::Unknown);
         }
+        dec.set_aht_coupling_fill(self.config.aht_coupling_fill);
         dec
     }
 
@@ -1998,5 +2004,27 @@ mod tests {
             "{stats:?}"
         );
         assert!(dec.pending.is_empty());
+    }
+
+    /// The fill of a hybrid-transform coupling channel reaches the decoder
+    /// of every substream of the programme: as the programme is told it,
+    /// and [`AhtCouplingFill::None`] where it is told nothing.
+    #[test]
+    fn every_substream_decoder_takes_the_fill_of_the_programme() {
+        assert_eq!(
+            ProgramDecoder::new(Options::default())
+                .new_decoder()
+                .aht_coupling_fill(),
+            AhtCouplingFill::None
+        );
+        for fill in [AhtCouplingFill::None, AhtCouplingFill::Dolby] {
+            let config = ProgramConfig {
+                aht_coupling_fill: fill,
+                ..ProgramConfig::default()
+            };
+            let dec = ProgramDecoder::with_config(Options::default(), config);
+            assert_eq!(dec.config().aht_coupling_fill, fill);
+            assert_eq!(dec.new_decoder().aht_coupling_fill(), fill, "{fill:?}");
+        }
     }
 }

@@ -1,0 +1,310 @@
+{
+ "id": "round-8-integration",
+ "title": "Round 8, integration: the gates run on the integration branch, what was compared against the round's base, the class of every measurement row, and what stays open",
+ "evidence_class": "MEASURED",
+ "date": "2026-12-02 and 2026-12-03",
+ "base": {
+  "commit": "505a2f1",
+  "what": "main after round 7; the binary every comparison is against",
+  "binary_sha256": "29d9324226743a0f75bd1eb91ba64bedab9ff81fb7c69efb9c39053729fdee62"
+ },
+ "head": {
+  "commit": "f075bb6",
+  "what": "the integration branch the gates below ran on, unless an entry names the tip",
+  "binary_sha256": "314d733495683be830ed3bf418bd74a775ff642b6aa30b352c1359e53960d114",
+  "tip": "8108441, the fixes after the review of f075bb6"
+ },
+ "packages": {
+  "joc": "decode --joc-compat standard|dolby, standard the default: what Reference Player 4.3 was measured to do at the first frame and at discontinuities of the sequence counter",
+  "coupling": "decode --aht-coupling-fill none|dolby, none the default; the signs of the surround pair of --decorrelate",
+  "robustness": "TrueHD and EMDF: bounded records, one decision on a repeated unit, a change of the channels of one presentation",
+  "object_metadata": "the order of a conformed DAMF bed; --trim-mode stream; the warp mode of the first whole TrueHD payload; ISF objects named in the dumps",
+  "measurement": "the M9 rows and their checks in tools/measure; a truehdd build as a version family"
+ },
+ "gates": {
+  "fmt": "clean",
+  "clippy": "clean, warnings denied",
+  "tests": {
+   "passed": 1406,
+   "failed": 0,
+   "ignored": 39
+  },
+  "deny": "advisories ok, bans ok, licenses ok, sources ok",
+  "mutants_check": "967 mutations, the text of every one in its file; 7 records of round 7 retired",
+  "media_regression": "every stage passed",
+  "measurement_package": "129 tests pass; the manifests of rounds 6 and 7 meet the schema (12 of 12)",
+  "at_the_tip": "8108441: fmt and clippy clean, 1410 tests pass, 0 fail, 39 ignored; cargo deny ok; 970 mutations, the text of every one in its file; the media regression passed, every stage"
+ },
+ "against_the_base": {
+  "at_f075bb6": {
+   "streams": 127,
+   "stream_bytes": 6400004056,
+   "old_new_decode_all": {
+    "streams_changed": 0,
+    "fields_added": 0,
+    "what": "PCM of every presentation, WAVE, DAMF, ADM, the reports and the exit codes"
+   },
+   "verify_decode": {
+    "runs": 127,
+    "same": 127
+   },
+   "damf_loss_report": {
+    "runs": 127,
+    "same": 127
+   },
+   "allowed_difference": "the order of a conformed DAMF bed with Lfh and Rfh; no stream of the 127 has one"
+  },
+  "at_8108441": {
+   "binary_sha256": "957535747c3d4dce33f41f330f4bbcc87a9ed574f4cff10455347dc47b53aea6",
+   "streams": 127,
+   "streams_changed": 0,
+   "fields_added": 0,
+   "verify_decode": "127 of 127 the same",
+   "damf_loss_report": "127 of 127 the same"
+  }
+ },
+ "bench": {
+  "what": "wall time against the base, 44 rows of 9 workloads; a description, no threshold",
+  "median_3_runs": 1.009,
+  "median_9_runs_base_first": 1.01,
+  "median_9_runs_base_second": 1.008,
+  "read_as": "about 1 % slower; TrueHD PCM 2 to 3.5 %"
+ },
+ "mutations": {
+  "round_8": {
+   "run": 144,
+   "caught": 144,
+   "survived": 0,
+   "what": "136 new records and 8 old ones whose text the round changed"
+  },
+  "added_after_the_review": {
+   "registered": 3,
+   "result": "3 of 3 caught"
+  },
+  "before_the_round_in_files_it_changed": {
+   "run": 460,
+   "caught": 458,
+   "survived": 2,
+   "what": "one was expected to survive already; the other lists a payload into a sink that drops it, in code the round did not change, and is now among the expected. One record did not build at first (the linker could not write its file) and was caught when run again"
+  },
+  "not_run": {
+   "records_in_files_the_round_did_not_change": 363
+  }
+ },
+ "fuzz": {
+  "seeded": {
+   "iterations_per_target": 200000,
+   "targets": 16,
+   "failed": 0
+  },
+  "file_level_checks": {
+   "run": 6,
+   "failed": 0
+  }
+ },
+ "review": {
+  "sessions": 2,
+  "important": 0,
+  "small": 9,
+  "from_before_the_round": 1,
+  "fixed_at_the_tip": 7,
+  "left_for_round_9": 3
+ },
+ "dolby_measurements": {
+  "files": [
+   "m9-joc.json",
+   "m9-coupling.json",
+   "m9-truehd.json",
+   "m9-metadata.json"
+  ],
+  "tools": "Dolby Reference Player 4.3.0.19359 and Dolby Media Encoder 4.0.0 (Dolby Encoding Engine 6.5.4); each by version and SHA-256 in every file",
+  "dolby_calls": {
+   "of_the_rows": 220,
+   "trial_encode_before_the_rows": 1,
+   "total": 221
+  },
+  "entries": 28,
+  "verdicts": {
+   "reproduced": 13,
+   "changed": 8,
+   "unmeasurable": 7
+  },
+  "rows": {
+   "M9.1": {
+    "class": "reproduced",
+    "manifest_verdict": "reproduced",
+    "file": "m9-joc.json"
+   },
+   "M9.2": {
+    "class": "unresolved",
+    "manifest_verdict": "changed",
+    "file": "m9-joc.json"
+   },
+   "M9.3": {
+    "class": "unresolved",
+    "manifest_verdict": "changed",
+    "file": "m9-joc.json"
+   },
+   "M9.4": {
+    "class": "b",
+    "manifest_verdict": "reproduced",
+    "file": "m9-joc.json"
+   },
+   "M9.5": {
+    "class": "unresolved",
+    "manifest_verdict": "changed",
+    "file": "m9-joc.json"
+   },
+   "M9.6": {
+    "class": "reproduced",
+    "manifest_verdict": "reproduced",
+    "file": "m9-joc.json"
+   },
+   "M9.7": {
+    "class": "reproduced",
+    "manifest_verdict": "reproduced",
+    "file": "m9-joc.json"
+   },
+   "M9.8": {
+    "class": "rejected",
+    "manifest_verdict": "changed",
+    "file": "m9-coupling.json"
+   },
+   "M9.8b": {
+    "class": "unmeasurable",
+    "manifest_verdict": "unmeasurable",
+    "file": "m9-coupling.json"
+   },
+   "M9.9": {
+    "class": "pass",
+    "manifest_verdict": "reproduced",
+    "file": "m9-coupling.json"
+   },
+   "M9.10": {
+    "class": "descriptive",
+    "manifest_verdict": "unmeasurable",
+    "file": "m9-coupling.json"
+   },
+   "M9.11": {
+    "class": "rejected",
+    "manifest_verdict": "changed",
+    "file": "m9-coupling.json"
+   },
+   "M9.12": {
+    "class": "not run",
+    "manifest_verdict": null,
+    "why": "its condition was not met: no decorrelation model reaches 7.1",
+    "file": "m9-coupling.json (notes)"
+   },
+   "M9.13": {
+    "class": "unresolved",
+    "manifest_verdict": "changed",
+    "file": "m9-coupling.json"
+   },
+   "M9.14": {
+    "class": "unmeasurable",
+    "manifest_verdict": "unmeasurable",
+    "file": "m9-coupling.json"
+   },
+   "M9.15": {
+    "class": "supported",
+    "manifest_verdict": "reproduced",
+    "file": "m9-truehd.json"
+   },
+   "M9.16": {
+    "class": "supported",
+    "manifest_verdict": "reproduced",
+    "file": "m9-truehd.json"
+   },
+   "M9.16a": {
+    "class": "descriptive",
+    "manifest_verdict": "unmeasurable",
+    "file": "m9-truehd.json"
+   },
+   "M9.16b": {
+    "class": "descriptive",
+    "manifest_verdict": "unmeasurable",
+    "file": "m9-truehd.json"
+   },
+   "M9.17": {
+    "class": "supported",
+    "manifest_verdict": "reproduced",
+    "file": "m9-truehd.json"
+   },
+   "M9.18": {
+    "class": "fail",
+    "manifest_verdict": "changed",
+    "file": "m9-truehd.json",
+    "scenarios": {
+     "A1": "unmeasurable",
+     "A2": "unmeasurable",
+     "B": "fail"
+    }
+   },
+   "M9.19": {
+    "class": "unmeasurable",
+    "manifest_verdict": "unmeasurable",
+    "file": "m9-metadata.json"
+   },
+   "M9.19b": {
+    "class": "unmeasurable",
+    "manifest_verdict": "unmeasurable",
+    "file": "m9-metadata.json"
+   },
+   "M9.19c": {
+    "class": "reproduced",
+    "manifest_verdict": "reproduced",
+    "file": "m9-metadata.json"
+   },
+   "M9.20": {
+    "class": "supported",
+    "manifest_verdict": "reproduced",
+    "file": "m9-metadata.json"
+   },
+   "M9.21": {
+    "class": "unresolved (part A)",
+    "manifest_verdict": "changed",
+    "file": "m9-metadata.json",
+    "part_b": {
+     "heightTrim": "supported",
+     "frontBackBalanceOverheadFloor": "supported",
+     "frontBackBalanceListener": "supported",
+     "autoTrim_false_disable": "supported",
+     "autoTrim_true_override": "unmeasurable",
+     "global_trim_mode_1": "supported",
+     "per_object_trimBypass": "unmeasurable"
+    }
+   },
+   "M9.22-5923aaf": {
+    "class": "reproduced",
+    "manifest_verdict": "reproduced",
+    "file": "m9-truehd.json"
+   },
+   "M9.22-b54f209": {
+    "class": "reproduced",
+    "manifest_verdict": "reproduced",
+    "file": "m9-truehd.json"
+   },
+   "M9.23": {
+    "class": "supported",
+    "manifest_verdict": "reproduced",
+    "file": "m9-metadata.json"
+   }
+  },
+  "unmeasurable_is_not_a_pass": "nor is unresolved, rejected, fail or not run; no row of the conformance matrix was raised by one of them"
+ },
+ "decisions": {
+  "aht_coupling_fill": "stays an option, off by default (M9.8 rejected as written)",
+  "damf_bed_order": "the default was corrected (M9.23)"
+ },
+ "open": [
+  "M8.7 has no result row of its own; its inputs were compared in M9.15",
+  "M9.18: a definition of the measurement that a bounded memory can meet, with the cores fixed",
+  "M9.12, M9.13 and M9.14: a 7.1 model, a metric the noise of spectral extension does not fill, and 100 coupled short blocks",
+  "the frame after a run of zeros of the JOC counter, and an object a splice frame does not carry, are not measured",
+  "holdout-17 stays refused by Reference Player 4.3 after the edit of M9.16; why is not known",
+  "a bed with LFE2 was not put to Dolby's encoder",
+  "trim configurations of a TrueHD stream through a DAMF set and an encoder again (part C of M9.21) were not run",
+  "363 registered mutations, in files the round did not change, were not run"
+ ]
+}

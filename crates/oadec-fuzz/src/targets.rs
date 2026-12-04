@@ -538,7 +538,9 @@ fn units_from_sync(stream: &[u8]) -> Option<(Vec<Unit>, oadec_truehd::MajorSync)
 /// pass, against a decoder of each presentation alone: unit for unit the same
 /// samples, flags, faults, presentations gone and errors, and at the end the
 /// same counters; concealing, and strict, where a decode of its own stops at
-/// its first fault and the one pass goes on with the others. The first byte
+/// its first fault and the one pass goes on with the others. A change of one
+/// presentation's channels that a decoder of it alone stops at stops that one
+/// alone in the pass too, concealing or strict. The first byte
 /// of the input says whether a change of configuration is followed.
 pub fn truehd_multi(data: &[u8]) {
     use oadec_truehd::{MultiDecoder, OnConfigChange, PresentationOut, Strict};
@@ -594,7 +596,14 @@ pub fn truehd_multi(data: &[u8]) {
                                     Came::samples(&decoded, fault.map(ToString::to_string))
                                 }
                                 Some(PresentationOut::Gone) => Came::Gone,
-                                None => panic!("a selected presentation came to nothing"),
+                                // a change of its channels stopped this one
+                                // alone, as it stops a decoder of it alone
+                                None => match d.stopped(p) {
+                                    Some(e) => Came::Failed(e.to_string()),
+                                    None => {
+                                        panic!("a selected presentation came to nothing")
+                                    }
+                                },
                             };
                             (p, came)
                         })

@@ -973,6 +973,53 @@ at every unit until a change brings it back, and decodes it from the unit
 of that change on; while it is gone it gives no samples, never empty ones
 and never another presentation's, and counts no unit and no sample.
 
+The channels of a presentation may change under one configuration, too: a
+restart header of its top substream that declares another `max_matrix_chan`
+changes how many channels it has, and a major sync that assigns them
+otherwise changes which they are -- its six, its eight (with the flag that
+restricts the eight), the bed and intermediate spatial format of its
+sixteen, or the assignment of a DVD-Audio stream: whatever field
+`ChannelLabel::presentation` reads its labels from. Neither is part of a
+configuration, and a decode used to write the units after either under the
+header and the channel mask of the first: twelve channels of samples under a
+header of ten is a file no reader can take apart. Since round 8 each is met
+as a change of configuration is (K10). A decoder reads the restart header
+opening the segment of the presentation's top substream before it decodes
+the unit, without touching any state (`RestartHeader::peek`), and holds its
+count to the count the presentation is decoded with; stopping, it stops
+there with `ConfigChanged` ("the channel count", "the channel assignment").
+A change the look before cannot see -- a restart header in a later block of
+the segment, or one in a segment the directory says carries none -- is met
+once the unit is decoded: the count the presentation came to is held to the
+count before it, and a decoder that stops returns the change and lends none
+of the unit's samples. A decoder that follows decodes the unit and reports
+beside it what the unit did change (`Decoder::config_change`): the count
+when its channels are not as many as before, their assignment otherwise, so
+a restart header whose block fails, the unit concealed with the channels it
+had, is reported where a later one sets the new count up. Nothing is set up
+again, since the restart header sets the substream up for the channels it
+declares. `Decoder::channel_change` says what the look before the unit
+sees. A change carried by a duplicate that is dropped begins the next unit
+written.
+
+A change of the channels is one presentation's. `MultiDecoder` stops the
+presentation it changes and goes on with the others, each coming to what a
+decoder of its own comes to: `decode -p all` writes each presentation's file
+as `decode -p N` does, the one changed ending where its own decode ends
+(`MultiDecoded::stopped`, and the presentation's `Strict::Fault` in a strict
+pass). A change followed is named for the unit
+(`MultiDecoded::config_change`), whichever presentation it changed.
+
+`verify` names either `config.changed` at the unit: a restart header, in
+any block of a segment of any substream, whose `max_matrix_chan` is not the
+one before it, and a major sync whose labels for a carried presentation are
+not those of the major sync before it. It files one finding a unit, and
+what it names is the first it meets: what a major sync changes, then what a
+restart header does. A major sync that differs from the stream's first in
+what `verify` counts as a configuration is a finding at every major sync
+that differs, as it always was; the count of channels a restart header of
+such a unit changes is that unit's finding already.
+
 The written streams `change-channels`, `change-rate` and
 `change-presentation` (`crates/oadec-synth/src/change.rs`) carry one change
 of each kind, recipes laid end to end, and the tests hold every sample of
@@ -1016,6 +1063,23 @@ every presentation. The substream is parsed again as soon as one
 presentation reads it, so a presentation still waiting does not hold
 another back. What a restart header does not set again, the check word of
 the unit before (duplicate detection) among it, is kept per presentation.
+
+Whether a unit is a duplicate, though, is decided for the access unit and
+not for each presentation (round 8, K8). A unit whose restart header
+restates the output time of the restart header before it and whose output
+repeats the unit before is dropped; the samples that confirm it were each
+presentation's own, so where the two channels of a stream repeated and its
+six did not, the two-channel presentation dropped the unit and the
+six-channel one kept it, and the presentations of one stream came out of
+different lengths. A presentation now drops the unit only where, besides
+its timing and its own samples, every substream segment of the unit repeats
+the bytes of the unit before: what a presentation that does not read the
+substreams above it knows of them without decoding them. A unit written
+again whole is dropped by every presentation, as before; one whose upper
+substreams carry other samples is kept by every one. A timing that repeats
+alone drops nothing, and the one Dolby decode of a unit that repeats the
+time of a unit without a major sync before it kept it (round 7, holdout-08);
+so does this decoder, whose timing is that of the restart header before.
 
 Every presentation is what a `Decoder` of it alone gives, sample for
 sample, with the same faults and the same counters; the tests hold the two

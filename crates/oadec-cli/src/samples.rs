@@ -142,6 +142,10 @@ struct Sink<'a> {
     events: Vec<StreamEvent>,
     /// Bytes written to standard output.
     written: u64,
+    /// The fill of a hybrid-transform coupling channel asked for, and the
+    /// dither, until the stream has told what it is and the fill is said
+    /// ([`crate::args::aht_coupling_fill_said`]).
+    aht_coupling_fill: Option<(oadec_eac3::frame::AhtCouplingFill, bool)>,
 }
 
 impl Sink<'_> {
@@ -172,7 +176,19 @@ impl StreamSink for Sink<'_> {
                 writeln!(self.err, "{line}")?;
                 return Ok(());
             }
-            StreamEvent::Opened { layout, rate, .. } => {
+            StreamEvent::Opened {
+                format,
+                layout,
+                rate,
+            } => {
+                if let Some((fill, dither)) = self.aht_coupling_fill.take() {
+                    crate::args::say_aht_coupling_fill(
+                        self.err,
+                        fill,
+                        format.is_ac3_family(),
+                        dither,
+                    )?;
+                }
                 let spec = layout.spec(*rate);
                 match &mut self.target {
                     Target::File(parts) => parts.file()?.begin(spec)?,
@@ -265,6 +281,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         err,
         events: Vec::new(),
         written: 0,
+        aht_coupling_fill: Some((asked.pcm.aht_coupling_fill, asked.pcm.dither)),
     };
     let decoded = decode_reader(reader, options, &mut sink).and_then(|end| {
         sink.finish()?;

@@ -133,11 +133,83 @@ four are the same specification, and for enhanced coupling they disagree.
     the left channel of `pi-head-spx192.ec3` stands at 21 to 32 dB over
     eight decodes that start at different frames, and stood at 19 to 35.
   - **A coupling channel coded with the hybrid transform** gets no dither
-    for its coefficients without bits, as before; what Dolby's decoder gives
-    them was not read.
+    for its coefficients without bits (`hebap` 0) by default: annex E gives
+    them no value, and the transform across the blocks has nothing to give
+    them. What Dolby's decoder gives them has since been read, and is drawn
+    when it is asked for (below).
   - **Frames of fewer than six blocks** and **a substream converted from
     AC-3** are in no stream at hand. The first take the states of the blocks
     they have; the second is taken as the independent substream it is.
+
+  **The fill of a hybrid-transform coupling channel.** Dolby's Reference
+  Player 4.3 gives a coefficient without bits of a coupling channel coded
+  with the hybrid transform a value in every channel coupled to it that
+  asks for dither. Read off its decodes of five streams of round 8 (three
+  encodes of test signals and two streams of a library; 316 548 such
+  coefficients of the centre), the value is the coupled dither of
+  ordinary coupling at the size of the hybrid transform's own:
+
+  - drawn where the coupled dither of ordinary coupling is drawn, after the
+    coupling channel is taken to each coupled channel and before spectral
+    extension, whose notch at the border of its region then takes it too;
+  - in block `blk`, for channel `ch`, the next draw of the channel's
+    coupled state of that block, one draw for each coefficient without bits
+    in rising order and none for the others;
+  - `2 * ((s * 28378) >> 15)` in units of `2^-15`, the ordinary value times
+    `sqrt(6)`, times the coupling channel's exponent and the channel's
+    coordinate.
+
+  What is left of Dolby's decode in those coefficients of the centre once
+  that is taken out stands at -93,9 to -78,6 dB of what is there, -89,8 dB
+  over the five streams; every other candidate (another state, the ordinary
+  size, a draw before the transform across the blocks, one sequence shared
+  by the channels) leaves as much as there is or more. The centre is the
+  channel this could be read on: Dolby's decoders decorrelate the other
+  coupled channels (the next point), so of those only a correlation with the
+  same draws was seen, not the values. Enhanced coupling with a coupling
+  channel coded with the hybrid transform was not measured.
+
+  What was measured is the independent substream of a 5.1 programme, and
+  the fill goes further than that unmeasured. In a dependent substream the
+  dither states are not seeded from the frame but run on from frame to
+  frame, as in AC-3 (above); where such a substream has a coupling channel
+  coded with the hybrid transform, the fill takes the next draws of those
+  states as it takes them in an independent one. In 2/0 the right channel
+  takes the sign of the phase flags (A/52 clause 7.4.1) on the fill as on
+  every coupled coefficient. Neither was put to Dolby's decoder.
+
+  `Decoder::set_aht_coupling_fill(AhtCouplingFill::Dolby)` (and
+  `ProgramConfig::aht_coupling_fill`) draws it, in standard coupling only;
+  on the command line, `decode --aht-coupling-fill dolby`, which says so on
+  stderr once the command line is accepted and the stream has opened. It is
+  off by default: the default decode leaves the coefficients at zero, as the
+  standard has them, and with the dither off (`--no-dither`) a decode is the
+  same to the bit whatever is chosen. It is not refused where it has nothing
+  to act on, a TrueHD stream or a decode without dither: it says there, in
+  one line on stderr, that it changes nothing.
+  `tools/aht_cpl_fill.py` states the rule again in Python, checks it against
+  values read off Dolby's decodes, and sets a decode with the fill and one
+  without against a reference decode.
+
+  What the fill gains, and why it is not the default (round 8, rows M9.8
+  and M9.8b, whose thresholds were written down before they were run). On
+  the five primary streams of the first row, each with a coupling channel
+  coded with the hybrid transform, the fill brought the centre's coupled band
+  28,72 to 58,94 dB closer to Dolby's decode; with the dither off, and on
+  the 149 streams without such a channel, the decode stayed the same to the
+  byte, and in the two streams checked for it the coupled band of the other
+  four channels lost nothing. The row still fell, as written: on a stream
+  of noise at 384 kbit/s the whole band came 3,99 dB short of the bound,
+  where 3,0 dB were allowed, what is left there being the floor of the
+  hybrid transform in the coefficients that do have bits; on a sixth,
+  supplementary stream, a tone with dither at 384 kbit/s, the gain was
+  18,72 dB, short of the 20,0 dB asked, at the floor of a 32-bit float. Of the two streams of the second row one met every condition
+  (42,82 dB); the other has the hybrid transform in 741 of its 750 frames
+  and no coefficient without bits in a coupled band, so the fill never drew
+  there and the row could not be measured, which is not a pass. The
+  thresholds were not loosened: the fill stays an option, and the default
+  decode leaves those coefficients at zero
+  (`docs/audit/evidence/round-8-2026-12/m9-coupling.json`).
 
   Before this the decoder drew an even spread within 0,5 from a generator of
   its own. The scale had been measured, as a power ratio of 2,00 to a spread
@@ -206,15 +278,22 @@ four are the same specification, and for enhanced coupling they disagree.
   channels that are decorrelated.
 
   More than two channels. On a 5.1 stream of Dolby's encoder the left and
-  the right take the filter with opposite signs, the centre takes none, and
-  the surround pair takes it with opposite signs again. On a 7.1 stream of a
-  library the left and the right take it the same way and the four surround
-  channels take another all-pass of the same kind,
+  the right take the filter with opposite signs, the left the plus, the
+  centre takes none, and the surround pair takes it with opposite signs
+  again, the other way round: the left surround the minus and the right
+  surround the plus (with one mix for all blocks, the filtered weights are
+  +0,50 left, -0,46 right, -0,59 left surround, +0,45 right surround). The
+  5.1 streams measured since give the surrounds the same signs in all but a
+  few hundredths of a percent of their blocks. On a 7.1 stream of a library
+  the left and the right take it with opposite signs too, the left the plus
+  (+0,88 and -0,84), and the four surround channels take another all-pass of
+  the same kind,
   `c = (0,3628, 0,2547, 0,4212)`: a real pole at -0,7588 and a pair at
   radius 0,7451 and 74,59 degrees. Both streams code the coupling channel
-  with the hybrid transform, whose coefficients without bits are open
-  (above), so the pairs of single blocks could not be read on them, and
-  which channel takes which filter was not worked out.
+  with the hybrid transform, whose coefficients without bits this decoder
+  then left without the value Dolby's gives them (above), so the pairs of
+  single blocks could not be read on them, and which channel takes which
+  filter was not worked out.
 
   The objects are not touched by it. A JOC stream whose core uses coupling
   (`pi-head-joc384.ec3`), decoded by Dolby's decoder to channels, stands at
@@ -262,8 +341,16 @@ four are the same specification, and for enhanced coupling they disagree.
   the whole programme (`ProgrammeScope::CoreOnly`), in 2/0 without the LFE
   or 3/2 with or without it, in a block with standard coupling whose
   coupling channel is not coded with the hybrid transform. The left and the
-  right take `b` with opposite signs, the surround pair too, and the centre
-  and the LFE are left alone. AC-3, a dependent substream, a programme that
+  right take `b` with opposite signs, the left the plus; the surround pair
+  too, the left surround the minus and the right surround the plus; and the
+  centre and the LFE are left alone. Before round 8 the surround pair took
+  the two signs the other way round. With them as they are, on the four
+  5.1 streams named before the check was run (row M9.9, passed;
+  `docs/audit/evidence/round-8-2026-12/m9-coupling.json`), each of
+  the eight surround channels came 7,14 to 21,25 dB closer to Dolby's
+  decode; on the corpus the option changes nothing but Ls and Rs of a 5.1
+  stream, and a decode without it is the same to the byte on all 127
+  streams. AC-3, a dependent substream, a programme that
   has one (which channel of a 7.1 programme takes which filter was not
   worked out), a substream converted from AC-3, 2/0 with the LFE, enhanced
   coupling, a coupling channel coded with the hybrid transform and a

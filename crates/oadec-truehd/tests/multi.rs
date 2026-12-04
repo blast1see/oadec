@@ -10,12 +10,15 @@ use common::{
     first_sync, fixture_units, presentations, scramble_segment, single, splice,
 };
 use oadec_truehd::{
-    AccessUnit, MultiDecoder, OnConfigChange, PresentationKind, PresentationOut, StreamConfig,
+    AccessUnit, ChannelLabel, ConfigChange, MultiDecoder, OnConfigChange, PresentationKind,
+    PresentationOut, StreamConfig,
 };
 
 /// What a one-pass decode gave: per unit, what each presentation came to
-/// (`None` where it was not selected), the counters of each selected
-/// presentation as they print, and the substream counters.
+/// (`None` where it was not selected, and after the unit a change of its
+/// channels stopped it at, which is the error a decoder of it alone ends
+/// with), the counters of each selected presentation as they print, and the
+/// substream counters.
 struct Pass {
     outs: Vec<[Option<Out>; 4]>,
     stats: [Option<String>; 4],
@@ -29,9 +32,18 @@ fn pass(units: &[Vec<u8>], selected: &[usize], policy: OnConfigChange) -> Pass {
         .unwrap_or_else(|e| panic!("MultiDecoder::new({selected:?}): {e}"));
     decoder.on_config_change(policy);
     let mut outs = Vec::with_capacity(units.len());
+    let mut stopped = [false; 4];
     for unit in units {
         match decoder.decode_concealing(unit) {
             Ok(decoded) => outs.push(core::array::from_fn(|p| {
+                if let Some(e) = decoded.stopped(p) {
+                    assert!(
+                        decoded.presentation(p).is_none(),
+                        "presentation {p}: samples beside its stop"
+                    );
+                    let first = !core::mem::replace(&mut stopped[p], true);
+                    return first.then(|| Out::Failed(e.to_string()));
+                }
                 decoded.presentation(p).map(|out| match out {
                     PresentationOut::Available { decoded: d, fault } => Out::samples(
                         d.pcm,
@@ -75,14 +87,15 @@ fn holds_to_single(what: &str, units: &[Vec<u8>], selected: &[usize], policy: On
             continue;
         }
         let (alone, stats) = single(units, p, policy);
-        assert_eq!(
-            got.outs.len(),
-            alone.len(),
-            "{what}, {selected:?}: units out"
+        let outs: Vec<&Out> = got.outs.iter().map_while(|unit| unit[p].as_ref()).collect();
+        assert_eq!(outs.len(), alone.len(), "{what}, {selected:?}: units out");
+        assert!(
+            got.outs[outs.len()..].iter().all(|unit| unit[p].is_none()),
+            "{what}, {selected:?}: presentation {p} out after its end"
         );
-        for (k, (unit, expected)) in got.outs.iter().zip(&alone).enumerate() {
+        for (k, (out, expected)) in outs.iter().zip(&alone).enumerate() {
             assert!(
-                unit[p].as_ref() == Some(expected),
+                *out == expected,
                 "{what}, {selected:?}: presentation {p} differs at unit {k}"
             );
         }
@@ -144,6 +157,78 @@ fn over_a_change_every_presentation_is_its_own_decoder() {
             holds_to_single(name, &units, &all, policy);
             holds_to_single(name, &units, &[all[0]], policy);
         }
+    }
+}
+
+/// The bit of an access unit at which `6ch_decoder_channel_assignment` of
+/// its major sync begins: behind the unit's 32-bit header, the 32-bit
+/// format sync, and the sampling frequency (4 bits), the two multichannel
+/// types (1 each), two reserved bits and the two- and six-channel modifiers
+/// (2 each) of `format_info` (TrueHD description section 4.2).
+const SIX_ASSIGNMENT_BIT: usize = 32 + 32 + 4 + 1 + 1 + 2 + 2 + 2;
+
+/// The format sync a TrueHD major sync opens with.
+const TRUEHD_SYNC: [u8; 4] = [0xF8, 0x72, 0x6F, 0xBA];
+
+/// Item 3 over a change of one presentation's channels under one
+/// configuration (round 8, K10): the six channels of a 5.1 stream assigned
+/// otherwise from its second major sync on, as many of them, the side pair
+/// read as the top front pair. With `Stop` the six-channel presentation
+/// stops there, with the error a decoder of it alone ends with, and the
+/// two-channel one goes on to the end; with `Continue` each is its own
+/// decoder's.
+#[test]
+fn a_change_of_one_presentation_s_assignment_stops_it_alone() {
+    let mut units = fixture_units("truehd-51-88k.thd", true);
+    let syncs: Vec<usize> = (0..units.len())
+        .filter(|&k| units[k].get(4..8) == Some(&TRUEHD_SYNC[..]))
+        .collect();
+    assert!(syncs.len() > 1, "{syncs:?}");
+    let six = first_sync(&units).format_info.sixch_channel_assignment;
+    let other = six ^ 0b1_1000;
+    assert_eq!(
+        ChannelLabel::six_channel(six).len(),
+        ChannelLabel::six_channel(other).len(),
+        "as many channels: {six:#07b}, {other:#07b}"
+    );
+    assert_ne!(
+        ChannelLabel::six_channel(six),
+        ChannelLabel::six_channel(other)
+    );
+    for &k in &syncs[1..] {
+        for i in 0..5 {
+            let bit = SIX_ASSIGNMENT_BIT + i;
+            let mask = 0x80 >> (bit % 8);
+            if (other >> (4 - i)) & 1 == 1 {
+                units[k][bit / 8] |= mask;
+            } else {
+                units[k][bit / 8] &= !mask;
+            }
+        }
+    }
+    let mut bytes = units.concat();
+    let (_, repaired) = oadec_truehd::repair_stream(&mut bytes);
+    assert_eq!(repaired, units.len(), "every unit repaired");
+    let mut at = 0;
+    for unit in &mut units {
+        let len = unit.len();
+        unit.copy_from_slice(&bytes[at..at + len]);
+        at += len;
+    }
+    let all = presentations(&units);
+    assert_eq!(all[..2], [0, 1]);
+    let (two, _) = single(&units, 0, OnConfigChange::Stop);
+    assert_eq!(two.len(), units.len(), "the two go on to the end");
+    let (alone, _) = single(&units, 1, OnConfigChange::Stop);
+    assert_eq!(alone.len(), syncs[1] + 1, "the six stop at the change");
+    assert!(
+        matches!(alone.last(), Some(Out::Failed(e)) if e.contains(ConfigChange::CHANNEL_ASSIGNMENT)),
+        "{:?}",
+        alone.last()
+    );
+    for policy in [OnConfigChange::Stop, OnConfigChange::Continue] {
+        holds_to_single("assignment", &units, &all, policy);
+        holds_to_single("assignment", &units, &[1], policy);
     }
 }
 

@@ -39,15 +39,17 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use crate::args::TrimModeArg;
 use crate::args::{
-    FormatArg, InterpolationArg, IsfArg, JocLowBandArg, LayoutChangeArg, OnErrorArg, OrderArg,
-    PresentationArg, WarpArg,
+    FormatArg, InterpolationArg, IsfArg, JocCompatArg, JocLowBandArg, LayoutChangeArg, OnErrorArg,
+    OrderArg, PresentationArg, WarpArg,
 };
 use crate::compare::RefFormat;
 use crate::every::ProgrammeArg;
 use oadec_engine::damf::Warp;
+use oadec_engine::damf::{TRIM_MODE_IS_DAMF, TrimMode};
 use oadec_engine::decode::{Format, OnError, Order};
-use oadec_engine::eac3_objects::{JocLowBand, JocLowFir, JocOverrides, JocPhase};
+use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
 use oadec_engine::source::{STDIN_NAME, Source};
 use oadec_engine::stream::LayoutChange;
@@ -270,11 +272,19 @@ enum Command {
         #[arg(long, value_enum)]
         adm_interpolation: Option<InterpolationArg>,
         /// DAMF/ADM: name a warp mode in the output: the one the stream declares
-        /// (`stream`; a TrueHD stream declares none) or a given one. Without this
-        /// the output names none and Dolby's encoders write warping, which is not
-        /// what most E-AC-3 streams declare. See docs/dolby-tools.md.
+        /// (`stream`; of a TrueHD stream, that of its first whole payload) or a
+        /// given one. Without this the output names none and Dolby's encoders
+        /// write warping, which is not what most E-AC-3 streams declare. See
+        /// docs/dolby-tools.md.
         #[arg(long, value_enum, value_name = "MODE")]
         warp_mode: Option<WarpArg>,
+        /// DAMF: write the trim configurations of the stream in the header
+        /// (`stream`: those the first payload declares, every trim and
+        /// balance it gives a value for; a TrueHD stream's output keeps none).
+        /// Without this the set writes none and they are counted as dropped.
+        /// See docs/oamd.md.
+        #[arg(long, value_enum, value_name = "MODE")]
+        trim_mode: Option<TrimModeArg>,
         /// E-AC-3: write only the 5.1-compatible channels of the independent
         /// substream instead of the whole programme, which is what a decoder
         /// limited to 5.1 produces (clause E.2.8.2).
@@ -312,6 +322,16 @@ enum Command {
         /// where Dolby's decoder puts it; for measuring the difference.
         #[arg(long)]
         steep_as_printed: bool,
+        /// JOC: which decoder the objects follow where the standard prints no
+        /// rule or one Dolby's decoder does not keep: the first frame, a
+        /// restart of the JOC sequence counter (a splice) and a gap in it.
+        /// standard (the default) is clause 6.6.5 as printed; dolby follows
+        /// Dolby Reference Player 4.3 where it was measured (docs/joc.md says
+        /// which rules were), and is said on stderr. It acts on an E-AC-3
+        /// stream with --format damf or adm; elsewhere it says so on stderr
+        /// and changes nothing.
+        #[arg(long, value_enum, value_name = "DECODER")]
+        joc_compat: Option<JocCompatArg>,
         /// JOC measurement: hold the matrices back by this many time slots
         /// instead of the measured alignment; announced on stderr and recorded
         /// in the loss report.
@@ -389,6 +409,15 @@ enum Command {
         /// TrueHD stream refuse it.
         #[arg(long)]
         decorrelate: bool,
+        /// E-AC-3, EXPERIMENTAL: what the coefficients without bits of a
+        /// coupling channel coded with the hybrid transform give the coupled
+        /// channels. none (the default) leaves them at zero, as the standard
+        /// has them; dolby draws the dither Dolby Reference Player 4.3 was
+        /// measured to draw there, and is said on stderr. Enhanced coupling
+        /// takes none. With --no-dither and in a TrueHD stream it is not
+        /// refused: it says on stderr that it changes nothing there.
+        #[arg(long, value_enum, value_name = "FILL")]
+        aht_coupling_fill: Option<crate::args::AhtCouplingFillArg>,
     },
     /// Decode and compare sample by sample with a reference PCM file (TrueHD: integer
     /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither).
@@ -605,6 +634,21 @@ fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
     Ok(progress::watched(Source::named(file)?))
 }
 
+/// Says what `--aht-coupling-fill` says of a decode of `source`, a stream
+/// that is not of the AC-3 family, once it has opened: that it changes
+/// nothing there (`args::aht_coupling_fill_said`). A stream that cannot be
+/// opened ends on that error alone.
+fn say_aht_coupling_fill_of_truehd(
+    err: &mut dyn std::io::Write,
+    fill: oadec_eac3::frame::AhtCouplingFill,
+    source: &Source,
+) -> std::io::Result<()> {
+    if fill != oadec_eac3::frame::AhtCouplingFill::None && eac3::is_eac3(source).is_ok() {
+        crate::args::say_aht_coupling_fill(err, fill, false, true)?;
+    }
+    Ok(())
+}
+
 /// Standard input, where the command line names it (`-`), to be read once as
 /// it comes: the report commands read it so and hold nothing of it whole.
 /// Refused where it is a terminal, in the words it always was.
@@ -614,6 +658,25 @@ fn piped(file: &std::path::Path) -> Option<anyhow::Result<std::io::StdinLock<'st
             .map(|stdin| stdin.lock())
             .map_err(anyhow::Error::from)
     })
+}
+
+/// `--joc-compat dolby` where it has nothing to act on -- a TrueHD stream,
+/// a decode to samples -- is not refused (round 8, L14) and says so in one
+/// line on stderr. The caller hands the decode, `run`, over once every
+/// refusal of the command line has passed, and the line is said ahead of
+/// the first thing the decode says, or after it if it says nothing
+/// (`eac3_objects::JocCompatRemarks`): a run refused by the command line, or
+/// by the decode once it has read what the stream is, says nothing of a mode
+/// it never ran.
+fn joc_compat_does_nothing<T>(
+    compat: JocCompat,
+    err: &mut dyn std::io::Write,
+    run: impl FnOnce(&mut dyn std::io::Write) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let mut remarks = eac3_objects::JocCompatRemarks::new(compat, err);
+    let done = run(&mut remarks)?;
+    remarks.finish()?;
+    Ok(done)
 }
 
 /// Runs the command line `args` spells, the program's own name first, and
@@ -733,6 +796,7 @@ where
             fps,
             adm_interpolation,
             warp_mode,
+            trim_mode,
             core_only,
             no_dither,
             no_tpnp,
@@ -741,6 +805,7 @@ where
             flat_quadrature,
             sparse_as_printed,
             steep_as_printed,
+            joc_compat,
             joc_lag,
             joc_low_band,
             joc_phase,
@@ -752,7 +817,15 @@ where
             pipeline_stats,
             programme,
             decorrelate,
+            aht_coupling_fill,
         } => 'decode: {
+            // The fill reaches every decode of an AC-3 family core and is
+            // refused nowhere. What it says (`args::aht_coupling_fill_said`)
+            // is said once the command line is accepted and the stream has
+            // told what it is: below, where a decode of a file begins, and by
+            // the decode itself where the stream is read as it arrives.
+            let aht_coupling_fill =
+                aht_coupling_fill.map_or(oadec_eac3::frame::AhtCouplingFill::None, Into::into);
             // An option that is absent is told from one given at its default,
             // which is what lets one that does not apply be refused.
             let given_for_objects = no_bed_conform
@@ -784,6 +857,7 @@ where
             // takes
             let given_beyond_samples = given_for_objects
                 || warp_mode.is_some()
+                || trim_mode.is_some()
                 || joc_lag.is_some()
                 || joc_low_band.is_some()
                 || joc_phase.is_some()
@@ -793,6 +867,11 @@ where
                 || flat_quadrature
                 || sparse_as_printed
                 || steep_as_printed;
+            // --joc-compat is not refused where it has nothing to act on, so
+            // that one command line serves a batch of every kind of stream:
+            // a decode to samples makes no objects, and says so once every
+            // refusal below has passed (`joc_compat_does_nothing`)
+            let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);
             if every_programme {
                 // Every programme is a file of its own, written in one pass
                 // over a stream read once, from a file or a pipe.
@@ -812,27 +891,28 @@ where
                 if let Some(words) = refused {
                     break 'decode Err(anyhow::anyhow!(words));
                 }
-                break 'decode every::decode(
-                    &every::Asked {
-                        file,
-                        output,
-                        wave: format == FormatArg::Wav,
-                        pcm: api::PcmOptions {
-                            order: order.map_or(Order::Interchange, Order::from),
-                            core_only,
-                            dither: !no_dither,
-                            tpnp: !no_tpnp,
-                            ecpl_full: ecpl_spec,
-                            decorrelate,
-                            ..api::PcmOptions::default()
-                        },
-                        every: oadec_engine::stream::Every::Programmes,
-                        json,
-                        report,
-                        pipeline_stats,
+                let asked = every::Asked {
+                    file,
+                    output,
+                    wave: format == FormatArg::Wav,
+                    pcm: api::PcmOptions {
+                        order: order.map_or(Order::Interchange, Order::from),
+                        core_only,
+                        dither: !no_dither,
+                        tpnp: !no_tpnp,
+                        ecpl_full: ecpl_spec,
+                        decorrelate,
+                        aht_coupling_fill,
+                        ..api::PcmOptions::default()
                     },
-                    err,
-                );
+                    every: oadec_engine::stream::Every::Programmes,
+                    json,
+                    report,
+                    pipeline_stats,
+                };
+                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                    every::decode(&asked, err)
+                });
             }
             if every {
                 // Every presentation is a file of its own, written in one pass
@@ -869,23 +949,25 @@ where
                     {
                         break 'decode Err(anyhow::anyhow!(EVERY_TAKES_LITTLE));
                     }
-                    break 'decode every::decode(
-                        &every::Asked {
-                            file,
-                            output,
-                            wave: format == FormatArg::Wav,
-                            pcm: api::PcmOptions {
-                                order,
-                                keep_duplicates,
-                                ..api::PcmOptions::default()
-                            },
-                            every: oadec_engine::stream::Every::Presentations,
-                            json,
-                            report,
-                            pipeline_stats,
+                    let asked = every::Asked {
+                        file,
+                        output,
+                        wave: format == FormatArg::Wav,
+                        pcm: api::PcmOptions {
+                            order,
+                            keep_duplicates,
+                            // a TrueHD stream: said to change nothing
+                            aht_coupling_fill,
+                            ..api::PcmOptions::default()
                         },
-                        err,
-                    );
+                        every: oadec_engine::stream::Every::Presentations,
+                        json,
+                        report,
+                        pipeline_stats,
+                    };
+                    break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                        every::decode(&asked, err)
+                    });
                 }
                 break 'decode stream_named(&file)
                     .and_then(|source| {
@@ -900,6 +982,7 @@ where
                             || adm_allow_non_profile_rate
                             || adm_interpolation.is_some()
                             || warp_mode.is_some()
+                            || trim_mode.is_some()
                             || core_only
                             || no_dither
                             || no_tpnp
@@ -909,14 +992,17 @@ where
                         {
                             Err(anyhow::anyhow!(EVERY_TAKES_LITTLE))
                         } else {
-                            decode::run_every(
-                                &source,
-                                &output,
-                                Format::from(format),
-                                order,
-                                keep_duplicates,
-                                err,
-                            )
+                            say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                            joc_compat_does_nothing(joc_compat, err, |err| {
+                                decode::run_every(
+                                    &source,
+                                    &output,
+                                    Format::from(format),
+                                    order,
+                                    keep_duplicates,
+                                    err,
+                                )
+                            })
                         }
                     })
                     .map(|verdict| {
@@ -946,6 +1032,7 @@ where
             let order = order.map_or(Order::Interchange, Order::from);
             let on_error = on_error.map(OnError::from);
             let warp_mode = warp_mode.map(Warp::from);
+            let trim_mode = trim_mode.map(TrimMode::from);
             let joc_low_band = joc_low_band.map(JocLowBand::from);
             let isf = isf.unwrap_or(IsfArg::Error);
             let fps = fps.unwrap_or_else(|| "24".to_string());
@@ -984,6 +1071,7 @@ where
                             (given_for_adm, api::ADM_OPTIONS_ARE_ADM),
                             (given_for_damf, api::FPS_IS_DAMF),
                             (warp_mode.is_some(), WARP_IS_OBJECTS),
+                            (trim_mode.is_some(), TRIM_MODE_IS_DAMF),
                             (joc_measured, api::JOC_MEASURES_EAC3_OBJECTS),
                             (joc_tap.is_some(), JOC_TAP_IS_EAC3_OBJECTS),
                             (joc_read, api::JOC_READINGS_ARE_EAC3_OBJECTS),
@@ -995,31 +1083,32 @@ where
                 if let Some(e) = refused {
                     break 'decode Err(e);
                 }
-                break 'decode samples::decode(
-                    samples::Asked {
-                        file,
-                        output,
-                        wave: format == Format::Wav,
-                        pcm: api::PcmOptions {
-                            presentation,
-                            order,
-                            keep_duplicates,
-                            start,
-                            on_error,
-                            core_only,
-                            dither: !no_dither,
-                            tpnp: !no_tpnp,
-                            ecpl_full: ecpl_spec,
-                            programme,
-                            decorrelate,
-                        },
-                        on_layout_change,
-                        json,
-                        report,
-                        pipeline_stats,
+                let asked = samples::Asked {
+                    file,
+                    output,
+                    wave: format == Format::Wav,
+                    pcm: api::PcmOptions {
+                        presentation,
+                        order,
+                        keep_duplicates,
+                        start,
+                        on_error,
+                        core_only,
+                        dither: !no_dither,
+                        tpnp: !no_tpnp,
+                        ecpl_full: ecpl_spec,
+                        programme,
+                        decorrelate,
+                        aht_coupling_fill,
                     },
-                    err,
-                );
+                    on_layout_change,
+                    json,
+                    report,
+                    pipeline_stats,
+                };
+                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                    samples::decode(asked, err)
+                });
             }
             let verdict = stream_named(&file).and_then(|source| {
                 if let Err(e) = damf::check_presentation(format, presentation).and_then(|()| {
@@ -1048,6 +1137,10 @@ where
                     // Samples have nowhere to say it, and an option that reads as
                     // applied while changing nothing is the defect named below.
                     Err(anyhow::anyhow!(WARP_IS_OBJECTS))
+                } else if trim_mode.is_some() && format != Format::Damf {
+                    // Neither samples nor the ADM profile have a place for
+                    // trim configurations.
+                    Err(anyhow::anyhow!(TRIM_MODE_IS_DAMF))
                 } else if (joc_lag.is_some()
                     || joc_low_band.is_some()
                     || joc_phase.is_some()
@@ -1136,6 +1229,7 @@ where
                             fps: fps.clone(),
                             interpolation: adm_interpolation.into(),
                             warp: warp_mode,
+                            trim_mode,
                             clip_gain: !no_clip_gain,
                             flat_quadrature,
                             sparse_as_printed,
@@ -1153,6 +1247,7 @@ where
                                 block_info: false,
                                 samples: true,
                             },
+                            aht_coupling_fill,
                             // refused above for E-AC-3
                             on_error: None,
                         };
@@ -1161,88 +1256,108 @@ where
                         let free = joc_tap
                             .as_deref()
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
+                        // said once the dump is allowed
+                        let free = free.and_then(|()| {
+                            crate::args::say_aht_coupling_fill(
+                                err,
+                                aht_coupling_fill,
+                                true,
+                                !no_dither,
+                            )
+                            .map_err(Into::into)
+                        });
                         match free {
                             Err(e) => Err(e),
-                            Ok(()) => eac3_objects::run(&source, &output, &options, err).and_then(
-                                |verdict| {
-                                    // The tap is a decode of its own, after
-                                    // the one that wrote the objects: that
-                                    // one is the decode it always was.
-                                    if let Some(dir) = &joc_tap {
-                                        use std::io::Write as _;
-                                        eac3_objects::tap_to_dir(
-                                            &source,
-                                            dir,
-                                            &options,
-                                            eac3_objects::TapOptions::default(),
-                                        )?;
-                                        writeln!(err, "joc tap: {}", dir.display())?;
-                                    }
-                                    Ok(verdict)
-                                },
-                            ),
+                            Ok(()) => {
+                                eac3_objects::run_with(&source, &output, &options, joc_compat, err)
+                                    .and_then(|verdict| {
+                                        // The tap is a decode of its own, after
+                                        // the one that wrote the objects: that
+                                        // one is the decode it always was.
+                                        if let Some(dir) = &joc_tap {
+                                            use std::io::Write as _;
+                                            eac3_objects::tap_to_dir(
+                                                &source,
+                                                dir,
+                                                &options,
+                                                eac3_objects::TapOptions::compat(joc_compat),
+                                            )?;
+                                            writeln!(err, "joc tap: {}", dir.display())?;
+                                        }
+                                        Ok(verdict)
+                                    })
+                            }
                         }
                     }
                 } else if eac3::is_eac3(&source).unwrap_or(false) {
-                    eac3::decode(
-                        &source,
-                        &output,
-                        &eac3::DecodeOptions {
-                            format,
-                            order,
-                            core_only,
-                            dither: !no_dither,
-                            tpnp: !no_tpnp,
-                            ecpl_full: ecpl_spec,
-                            programme,
-                            decorrelate,
-                        },
-                        out,
-                        err,
-                    )
+                    crate::args::say_aht_coupling_fill(err, aht_coupling_fill, true, !no_dither)?;
+                    joc_compat_does_nothing(joc_compat, err, |err| {
+                        eac3::decode(
+                            &source,
+                            &output,
+                            &eac3::DecodeOptions {
+                                format,
+                                order,
+                                core_only,
+                                dither: !no_dither,
+                                tpnp: !no_tpnp,
+                                ecpl_full: ecpl_spec,
+                                programme,
+                                decorrelate,
+                                aht_coupling_fill,
+                            },
+                            out,
+                            err,
+                        )
+                    })
                     .map(Verdict::from_clean)
                 } else if matches!(format, Format::Damf | Format::Adm) {
-                    damf::run(
-                        &source,
-                        &output,
-                        &damf::Options {
-                            keep_duplicates,
-                            bed_conform: !no_bed_conform,
-                            all_events,
-                            adm: format == Format::Adm,
-                            dolby_origin_tag,
-                            loss_report: loss_report.clone(),
-                            isf: isf.into(),
-                            allow_non_profile_rate: adm_allow_non_profile_rate,
-                            fps: fps.clone(),
-                            interpolation: adm_interpolation.into(),
-                            warp: warp_mode,
-                            // TrueHD carries no JOC, so neither of these apply.
-                            clip_gain: false,
-                            flat_quadrature: false,
-                            sparse_as_printed: false,
-                            steep_as_printed: false,
-                            // TrueHD carries no E-AC-3 core.
-                            core: oadec_eac3::Options::default(),
-                            joc: JocOverrides::default(),
-                            on_error,
-                        },
-                        err,
-                    )
+                    say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                    // a TrueHD stream carries no JOC
+                    let options = damf::Options {
+                        keep_duplicates,
+                        bed_conform: !no_bed_conform,
+                        all_events,
+                        adm: format == Format::Adm,
+                        dolby_origin_tag,
+                        loss_report: loss_report.clone(),
+                        isf: isf.into(),
+                        allow_non_profile_rate: adm_allow_non_profile_rate,
+                        fps: fps.clone(),
+                        interpolation: adm_interpolation.into(),
+                        warp: warp_mode,
+                        trim_mode,
+                        // TrueHD carries no JOC, so neither of these apply.
+                        clip_gain: false,
+                        flat_quadrature: false,
+                        sparse_as_printed: false,
+                        steep_as_printed: false,
+                        // TrueHD carries no E-AC-3 core.
+                        core: oadec_eac3::Options::default(),
+                        aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                        joc: JocOverrides::default(),
+                        on_error,
+                    };
+                    joc_compat_does_nothing(joc_compat, err, |err| {
+                        damf::run(&source, &output, &options, err)
+                    })
                 } else {
-                    decode::run(
-                        &source,
-                        &output,
-                        &decode::Options {
-                            presentation,
-                            format,
-                            order,
-                            keep_duplicates,
-                            start,
-                            on_error: on_error.unwrap_or(OnError::Conceal),
-                        },
-                        err,
-                    )
+                    say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                    joc_compat_does_nothing(joc_compat, err, |err| {
+                        decode::run(
+                            &source,
+                            &output,
+                            &decode::Options {
+                                presentation,
+                                format,
+                                order,
+                                keep_duplicates,
+                                start,
+                                on_error: on_error.unwrap_or(OnError::Conceal),
+                            },
+                            err,
+                        )
+                    })
                     .map(Verdict::from_clean)
                 }
             });

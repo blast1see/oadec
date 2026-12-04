@@ -52,9 +52,12 @@ Anything that makes the delivered output untrustworthy:
   length is wrong, or whose Evolution container will not open;
 - a sample the decoder produced beyond 24 bits, which the writer can only
   clamp;
-- a configuration that changed at a major sync after the output began: the
-  output ends at that access unit, its files are finished, and the run says
-  where it stopped;
+- a configuration that changed at a major sync after the output began, or
+  the channels of the presentation under it, their count at a restart header
+  or their assignment at a major sync (round 8): the output ends at that
+  access unit, its files are finished, and the run says where it stopped; a
+  decode that splits at a change writes a part of its own from there
+  instead;
 - a TrueHD access unit concealed with silence, or a gap filled with the
   silence it took, or a gap whose length could not be told and was left as it
   was (see [`truehd.md`](truehd.md), *Damaged access units*);

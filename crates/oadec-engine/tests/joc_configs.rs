@@ -15,11 +15,15 @@
 
 mod support;
 
-use oadec_eac3::ChannelLoc;
+use oadec_eac3::{ChannelLoc, FrameHeader, StreamType};
 use oadec_emdf::joc::{Joc, JocObject, MAX_BANDS, MAX_CHANNELS, Slope as JocSlope, SparseReading};
 use oadec_engine::damf::Options;
-use oadec_engine::eac3_objects::{DECODER_DELAY, JocPcm, MissingDownmix, joc_pcm};
+use oadec_engine::eac3_objects::{
+    DECODER_DELAY, JocCompat, JocPcm, JocTap, MissingDownmix, TapOptions, TapSlot, joc_pcm,
+    joc_pcm_tapped,
+};
 use oadec_engine::source::Source;
+use oadec_joc::qmf::LENGTH;
 use oadec_joc::{
     Analysis, BANDS, Carry, Complex, DELAY, JocDecoder, LOW_DELAY, MATRIX_ALIGN, Quadrature,
     SteepReading, Synthesis,
@@ -909,4 +913,401 @@ fn the_carrier_splice_leaves_the_core_and_the_objects_alone() {
     assert_eq!(a.core, b.core);
     assert_eq!(a.objects, b.objects);
     assert_eq!(a.lfe, b.lfe);
+}
+
+// ---------------------------------------------------------------------------
+// round 8, WP1: a splice under `JocCompat::Dolby`
+
+/// A tap that keeps nothing: the decode with the measurement switches of
+/// `TapOptions`, and the samples of [`JocPcm`] alone read.
+struct Nothing;
+
+impl JocTap for Nothing {
+    fn slot(&mut self, _: &TapSlot<'_>) {}
+}
+
+fn decode_as(stream: Vec<u8>, compat: JocCompat, opts: &Options) -> JocPcm {
+    joc_pcm_tapped(
+        &Source::memory("carrier", stream),
+        opts,
+        TapOptions::compat(compat),
+        &mut Nothing,
+    )
+    .expect("the objects decode")
+}
+
+/// The object delay, from the constants.
+const OBJECT_DELAY: usize = DECODER_DELAY + DELAY + LOW_DELAY * BANDS;
+
+/// The first object sample the matrix of decoder time slot `g` reaches: the
+/// synthesis window of slot `g` covers `LENGTH` output samples from `64 g`,
+/// the first with weight `QWIN[0] = 0`, and the matrices are held back by
+/// nothing (`MATRIX_ALIGN == LOW_DELAY`).
+fn reach_start(g: usize) -> usize {
+    (g * BANDS + 1).saturating_sub(OBJECT_DELAY)
+}
+
+/// The last object sample the matrix of decoder time slot `g` reaches.
+fn reach_end(g: usize) -> usize {
+    g * BANDS + LENGTH - 1 - OBJECT_DELAY
+}
+
+/// Round 8, WP1, hypothesis H-A1 (`SpliceRule::MuteKeepOwn`) on the 7.1
+/// carrier: a selection payload in every frame, the counter restarting at
+/// frame 10. The muted frame's 24 slots are the only ones at zero, so the
+/// object samples from what the slot before them last reaches to what the
+/// slot after them first reaches are exactly zero -- `[J - 897, J + 64)`,
+/// 961 samples, worked out from the constants -- and the samples either side
+/// of the run are not, in every object.
+///
+/// Around the run, the objects are the known answer: each source channel
+/// through the QMF unit path with, on every slot, the gain the rule gives it
+/// -- the coded gain in frame 0 (its own matrix), nothing in frame 10, the
+/// coded gain in every other frame, frame 11 included, because the history
+/// after the mute is the muted frame's own matrix -- held to 90 dB in the two
+/// windows the plan writes down beforehand (section 17, M8-A2): the last
+/// frame before the splice, `[J - 1536, J - 897)`, and the first after it,
+/// `[J + 64, J + 1536)`. Outside the first frame's reach and the muted
+/// frame's, `[J - 1472, J + 639)`, the decode to the bit.
+///
+/// Three counter patterns: `[0 .. 9, 0, ...]`, `[1014 .. 1023, 0, ...]` (a
+/// zero where the wrap would put a 1 is a splice, clause 6.3.3.3) and the
+/// first with object 0 absent from the frame that restarts the counter,
+/// which keeps the history it had and so is the known answer of the others.
+/// There the decode differs further: it forgets object 0's history at the
+/// splice, holds it at zero through the frame and ramps it from zero in the
+/// frame after, so the two part up to the last sample slot 22 of that frame
+/// reaches, `J + 1536 + 574`, and from there on agree.
+#[test]
+fn dolby_compat_splice_zero_run_is_exact() {
+    const K: usize = 10;
+    let j = K * FRAME;
+    let zero = reach_end(SLOTS * K - 1) + 1..reach_start(SLOTS * (K + 1));
+    assert_eq!(zero, j - 897..j + 64);
+    assert_eq!(zero.len(), 961);
+    let muted = reach_start(SLOTS * K)..reach_end(SLOTS * K + SLOTS - 1) + 1;
+    assert_eq!(muted, j - 1472..j + 639);
+    let first = 0..reach_end(SLOTS - 2) + 1;
+    assert_eq!(first, 0..575);
+    // the frame after the muted one, its last slot left out: where an object
+    // absent from the muted frame ramps from zero in the decode
+    let ramped = muted.start..reach_end(SLOTS * (K + 1) + SLOTS - 2) + 1;
+    assert_eq!(ramped.end, j + FRAME + 575);
+    let (a_last, b_first) = (j - FRAME..zero.start, zero.end..j + FRAME);
+    let base = carrier::fixture(FIXTURE_71);
+    let restart = |seq: u16| {
+        if usize::from(seq) >= K {
+            seq - K as u16
+        } else {
+            seq
+        }
+    };
+    // a pattern and the object absent from the muted frame, if any
+    let streams = [
+        (
+            "[0 .. 9, 0, ...]",
+            None,
+            every_frame(&base, |seq| {
+                PayloadSpec::selection(1, Quant::Fine, 7, restart(seq))
+            }),
+        ),
+        (
+            "[1014 .. 1023, 0, ...]",
+            None,
+            every_frame(&base, |seq| {
+                let count = if usize::from(seq) < K {
+                    1014 + seq
+                } else {
+                    restart(seq)
+                };
+                PayloadSpec::selection(1, Quant::Fine, 7, count)
+            }),
+        ),
+        (
+            "[0 .. 9, 0, ...], object 0 absent at the splice",
+            Some(0),
+            every_frame(&base, |seq| {
+                let mut spec = PayloadSpec::selection(1, Quant::Fine, 7, restart(seq));
+                if usize::from(seq) == K {
+                    spec.objects[0] = None;
+                }
+                spec
+            }),
+        ),
+    ];
+    let g = Quant::Fine.dequantized(Quant::Fine.nearest(1.0));
+    let gain = |slot: usize| if slot / SLOTS == K { 0.0 } else { g };
+    for (what, absent, stream) in streams {
+        let standard = decode_as(stream.clone(), JocCompat::Standard, &Options::default());
+        let dolby = decode_as(stream, JocCompat::Dolby, &Options::default());
+        assert_eq!((dolby.splices, dolby.seq_gaps), (1, 0), "{what}");
+        for (obj, x) in dolby.objects.iter().enumerate() {
+            if let Some(i) = zero.clone().find(|&i| x[i] != 0.0) {
+                panic!(
+                    "{what}: object {obj}: sample {i} of {zero:?} is {}, not zero",
+                    x[i]
+                );
+            }
+            assert!(
+                x[zero.start - 1] != 0.0 && x[zero.end] != 0.0,
+                "{what}: object {obj}: the run is longer than the muted frame"
+            );
+            let want = through_the_banks_gained(&dolby.core[dolby.inputs[obj]], gain);
+            for (window, name) in [(&a_last, "A_last"), (&b_first, "B_first")] {
+                let snr = snr_db(&want[window.clone()], &x[window.clone()]);
+                assert!(
+                    snr >= PCM_SNR_DB,
+                    "{what}: object {obj}, {name} {window:?}: {snr:.2} dB"
+                );
+            }
+            let other = &standard.objects[obj];
+            let apart = if absent == Some(obj) {
+                let last = ramped.end - 1;
+                assert!(
+                    x[last] != other[last],
+                    "{what}: object {obj}: the decode's ramp from zero ends before {last}"
+                );
+                &ramped
+            } else {
+                &muted
+            };
+            if let Some(i) = (0..x.len()).find(|&i| {
+                !first.contains(&i) && !apart.contains(&i) && x[i].to_bits() != other[i].to_bits()
+            }) {
+                panic!("{what}: object {obj} differs from the decode at {i}");
+            }
+        }
+        assert_eq!(standard.core, dolby.core, "{what}: the core");
+        assert_eq!(standard.lfe, dolby.lfe, "{what}: the LFE");
+    }
+}
+
+/// Where each frame group of a stream starts: an independent syncframe and
+/// the dependent ones after it.
+fn group_starts(stream: &[u8]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at < stream.len() {
+        let h = FrameHeader::parse(&stream[at..]).expect("a syncframe");
+        if h.stream_type != StreamType::Dependent {
+            starts.push(at);
+        }
+        at += h.frame_bytes;
+    }
+    starts
+}
+
+/// Round 8, WP1, the banks under `SpliceRule::MuteKeepOwn`: nothing is
+/// reset at a splice, so what the stream carried before it reaches into the
+/// frame after the muted one, by one path only -- the operator on the lowest
+/// subband of the two channels configuration 4 hands over with a phase shift
+/// (table 47: Ls and Rs, objects 3 and 4 of a selection payload).
+///
+/// Two byte splices of the 5.1.2 carrier with a configuration 4 selection
+/// payload in every frame: eight frame groups, then nine, then the whole
+/// stream again from its first group, whose counter is 0. What follows the
+/// splice is the same bytes in both, what precedes it is not. The reach of
+/// what precedes it is worked out from the constants: the core's overlap
+/// carries it `DECODER_DELAY` samples past the splice point `J`, which the
+/// analysis window takes `LENGTH - BANDS` samples further, to analysis slot
+/// `K + 12`; the hold puts that in slot `K + 22` of a plain channel, inside
+/// the muted frame, and the operator `LOW_DELAY` slots later in a shifted
+/// one, slot `K + 32`, whose synthesis reaches `J + 1214`. So, with the
+/// core's dither off (it draws from a state the stream before the splice
+/// moved):
+///
+/// - the core is the same from `J` on, and every object from `J + 1215` on
+///   (the banks forget, they are not told to);
+/// - objects 3 and 4 differ somewhere in `[J + 64, J + 1215)` (the low band
+///   carries);
+/// - the plain objects 0, 1, 2, 5 and 6 are the same from `J + 64`, where
+///   the muted frame's zeros end: the muted frame takes all they carried.
+#[test]
+fn dolby_compat_low_band_carries_across_a_splice() {
+    let base = carrier::fixture(FIXTURE_512);
+    let stream = every_frame(&base, |seq| PayloadSpec::selection(4, Quant::Fine, 7, seq));
+    let starts = group_starts(&stream);
+    assert!(starts.len() > 12, "{} frame groups", starts.len());
+    let opts = Options {
+        core: oadec_eac3::Options {
+            dither: false,
+            ..oadec_eac3::Options::default()
+        },
+        ..Options::default()
+    };
+    // where the reach of what precedes the splice ends, in slots and
+    // samples after the splice point
+    let analysed = (DECODER_DELAY - 1 + LENGTH - BANDS) / BANDS;
+    assert_eq!(analysed, 12);
+    assert!(
+        analysed + LOW_DELAY < SLOTS,
+        "a plain channel's last slot is in the muted frame"
+    );
+    let carry_end = reach_end(analysed + 2 * LOW_DELAY) + 1;
+    assert_eq!(carry_end, 1215);
+    let after_zero = reach_start(SLOTS);
+    assert_eq!(after_zero, 64);
+    let decodes: Vec<(usize, JocPcm)> = [8usize, 9]
+        .into_iter()
+        .map(|n| {
+            let spliced = [&stream[..starts[n]], &stream[..]].concat();
+            (n * FRAME, decode_as(spliced, JocCompat::Dolby, &opts))
+        })
+        .collect();
+    let [(j1, one), (j2, two)] = decodes.as_slice() else {
+        unreachable!("two decodes")
+    };
+    for (what, pcm) in [("eight", one), ("nine", two)] {
+        assert_eq!((pcm.splices, pcm.seq_gaps), (1, 0), "{what} groups first");
+    }
+    let common = (one.objects[0].len() - j1).min(two.objects[0].len() - j2);
+    for (ch, (a, b)) in one.core.iter().zip(&two.core).enumerate() {
+        let n = (a.len() - j1).min(b.len() - j2);
+        assert!(
+            (0..n).all(|t| a[j1 + t] == b[j2 + t]),
+            "core channel {ch}: the core differs after the splice point; the test needs it not to"
+        );
+    }
+    for (obj, (a, b)) in one.objects.iter().zip(&two.objects).enumerate() {
+        if let Some(t) = (carry_end..common).find(|&t| a[j1 + t] != b[j2 + t]) {
+            panic!("object {obj}: J + {t} still depends on what preceded the splice");
+        }
+    }
+    for obj in [3, 4] {
+        let (a, b) = (&one.objects[obj], &two.objects[obj]);
+        assert!(
+            (after_zero..carry_end).any(|t| a[j1 + t] != b[j2 + t]),
+            "object {obj}: nothing before the splice reaches past it"
+        );
+    }
+    for obj in [0, 1, 2, 5, 6] {
+        let (a, b) = (&one.objects[obj], &two.objects[obj]);
+        if let Some(t) = (after_zero..carry_end).find(|&t| a[j1 + t] != b[j2 + t]) {
+            panic!(
+                "object {obj}, a plain channel: J + {t} depends on what preceded the splice, \
+                 so the frame that restarts the counter was not muted"
+            );
+        }
+    }
+    // and the banks were left alone: told to forget at the splice, they
+    // carry less of it into the low band
+    let spliced = [&stream[..starts[8]], &stream[..]].concat();
+    let forgot = joc_pcm_tapped(
+        &Source::memory("carrier", spliced),
+        &opts,
+        TapOptions {
+            reset_banks: true,
+            ..TapOptions::compat(JocCompat::Dolby)
+        },
+        &mut Nothing,
+    )
+    .expect("the objects decode");
+    assert!(
+        [3, 4].into_iter().any(|obj| {
+            let (a, b) = (&one.objects[obj], &forgot.objects[obj]);
+            (after_zero..carry_end).any(|t| a[j1 + t] != b[j1 + t])
+        }),
+        "the banks were reset at the muted splice without being told to"
+    );
+}
+
+/// Finding B7 of the round 8 review: the library chooses the mode as the
+/// command line does. `api::decode_objects_with` under
+/// `JocCompat::Standard` is `api::decode_objects` to the byte; under
+/// `JocCompat::Dolby` it is `eac3_objects::write_with` under the same mode,
+/// says so in its remarks, and changes the object audio of a spliced stream
+/// and not its metadata. A TrueHD stream has no JOC: it says so in one line
+/// and changes nothing.
+#[test]
+fn the_library_decodes_the_objects_under_either_compat() {
+    use oadec_engine::api::{self, JocCompat as ApiCompat, ObjectOptions};
+    use oadec_engine::eac3_objects::{JOC_COMPAT_DOLBY, JOC_COMPAT_NOTHING_TO_DO, write_with};
+    let root = std::env::temp_dir().join(format!("oadec-joc-api-compat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let files = |base: &std::path::Path| -> Vec<Vec<u8>> {
+        ["atmos", "atmos.metadata", "atmos.audio"]
+            .iter()
+            .map(|ext| std::fs::read(base.with_extension(ext)).unwrap())
+            .collect()
+    };
+    // the command line's JOC fixture, which carries Object Audio Metadata,
+    // twice over: its counter restarts where the second copy starts
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-cli/tests/fixtures");
+    let once = std::fs::read(fixtures.join("authored-scene.ec3")).unwrap();
+    let source = Source::memory("twice", [once.as_slice(), once.as_slice()].concat());
+    let opts = ObjectOptions::default();
+    // the same base name in a directory of each run: a DAMF header names
+    // the files beside it
+    let run = |name: &str, compat: Option<ApiCompat>| {
+        let out = root.join(name).join("out");
+        let mut remarks = Vec::new();
+        match compat {
+            None => api::decode_objects(&source, &out, &opts, &mut remarks),
+            Some(c) => api::decode_objects_with(&source, &out, &opts, c, &mut remarks),
+        }
+        .expect("the objects decode");
+        (files(&out), String::from_utf8(remarks).unwrap())
+    };
+    let (plain, plain_said) = run("plain", None);
+    let (standard, standard_said) = run("standard", Some(ApiCompat::Standard));
+    assert!(plain == standard, "Standard is decode_objects to the byte");
+    assert_eq!(plain_said, standard_said);
+    let (dolby, dolby_said) = run("dolby", Some(ApiCompat::Dolby));
+    assert_eq!(
+        dolby_said.matches(JOC_COMPAT_DOLBY).count(),
+        1,
+        "{dolby_said}"
+    );
+    assert!(
+        dolby[0] == plain[0] && dolby[1] == plain[1],
+        "the header and the metadata"
+    );
+    assert!(dolby[2] != plain[2], "the object audio");
+    let engine = root.join("engine").join("out");
+    write_with(
+        &source,
+        &engine,
+        &opts,
+        ApiCompat::Dolby,
+        &mut std::io::sink(),
+    )
+    .expect("the objects decode");
+    assert!(files(&engine)[2] == dolby[2], "the engine's dolby decode");
+    // a TrueHD stream
+    let thd = Source::file(&fixtures.join("authored-scene.mlp"));
+    let decode = |name: &str, compat: ApiCompat| {
+        let out = root.join(name).join("out");
+        let mut remarks = Vec::new();
+        api::decode_objects_with(&thd, &out, &opts, compat, &mut remarks)
+            .expect("the objects decode");
+        (files(&out), String::from_utf8(remarks).unwrap())
+    };
+    let (a, said_a) = decode("thd-standard", ApiCompat::Standard);
+    let (b, said_b) = decode("thd-dolby", ApiCompat::Dolby);
+    assert!(a == b, "TrueHD: the files");
+    assert_eq!(said_b, format!("{JOC_COMPAT_NOTHING_TO_DO}\n{said_a}"));
+    // finding F3 of the round 8 review: a TrueHD decode refused once the
+    // stream is read -- no object presentation, no stream at all -- says
+    // nothing of the mode
+    for (what, refused) in [
+        (
+            "no 16-channel presentation",
+            Source::file(&fixtures.join("mlp-51-96k.mlp")),
+        ),
+        ("no stream", Source::memory("empty", Vec::new())),
+    ] {
+        let out = root.join("refused").join("out");
+        let mut remarks = Vec::new();
+        let decoded =
+            api::decode_objects_with(&refused, &out, &opts, ApiCompat::Dolby, &mut remarks);
+        assert!(decoded.is_err(), "{what}");
+        assert!(
+            remarks.is_empty(),
+            "{what}: {}",
+            String::from_utf8_lossy(&remarks)
+        );
+    }
+    std::fs::remove_dir_all(&root).unwrap();
 }

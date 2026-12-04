@@ -11,8 +11,10 @@
 //! ```
 //!
 //! where `D` is a filter along the blocks on the same coefficient: a delay
-//! of one block and the all-pass of three poles [`ALLPASS`]. Of a pair of
-//! channels the second takes `b` with the other sign ([`Role`]).
+//! of one block and the all-pass of three poles [`ALLPASS`]. The two
+//! channels of a pair take `b` with opposite signs: the left the plus and the
+//! right the minus, and of the surround pair of 3/2 the left the minus and
+//! the right the plus ([`Role`]).
 //!
 //! The filter and the signs were measured on Dolby's output and are taken
 //! here as measured. How Dolby's decoders choose the weight `a` is not
@@ -318,7 +320,7 @@ pub fn bands(start: usize) -> Vec<std::ops::Range<usize>> {
 pub enum Role {
     /// `a X + b D(X)`.
     Plus,
-    /// `a X - b D(X)`: the second channel of a pair.
+    /// `a X - b D(X)`: the other channel of a pair.
     Minus,
     /// Left as it is: the centre and the LFE.
     Untouched,
@@ -332,8 +334,8 @@ pub fn roles(acmod: u8, lfeon: bool) -> Option<&'static [Role]> {
     use Role::{Minus, Plus, Untouched};
     match (acmod, lfeon) {
         (2, false) => Some(&[Plus, Minus]),
-        (7, false) => Some(&[Plus, Untouched, Minus, Plus, Minus]),
-        (7, true) => Some(&[Plus, Untouched, Minus, Plus, Minus, Untouched]),
+        (7, false) => Some(&[Plus, Untouched, Minus, Minus, Plus]),
+        (7, true) => Some(&[Plus, Untouched, Minus, Minus, Plus, Untouched]),
         _ => None,
     }
 }
@@ -398,20 +400,22 @@ impl Delayed {
 }
 
 /// The pairs of channels that take `b` with opposite signs, as indices of
-/// coded channels: each [`Role::Plus`] with the [`Role::Minus`] after it.
+/// coded channels: each channel that takes part with the next one that takes
+/// the other sign, whichever of the two comes first.
 #[must_use]
 pub fn pairs(roles: &[Role]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
-    let mut open = None;
-    for (ch, role) in roles.iter().enumerate() {
-        match role {
-            Role::Plus => open = Some(ch),
-            Role::Minus => {
-                if let Some(first) = open.take() {
-                    out.push((first, ch));
-                }
+    let mut open: Option<(usize, Role)> = None;
+    for (ch, &role) in roles.iter().enumerate() {
+        if role == Role::Untouched {
+            continue;
+        }
+        match open {
+            Some((first, sign)) if sign != role => {
+                out.push((first, ch));
+                open = None;
             }
-            Role::Untouched => {}
+            _ => open = Some((ch, role)),
         }
     }
     out

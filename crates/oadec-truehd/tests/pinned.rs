@@ -100,11 +100,18 @@ const BROKEN_PINS: &[(&str, usize, u64)] = &[
 /// Fixture, presentation, the digest of a copy whose first unit comes
 /// twice, decoded strictly: the duplicate the timing and the samples flag.
 /// Taken from the decoder of commit `681ab65`, as the tables above were.
+///
+/// The second unit 0 of `authored-scene.mlp` is a timing jump that is not a
+/// valid seamless branch, and since round 8 the lossless check word at its
+/// restart header is excused, not failed (P3-a, K9): its four digests were
+/// taken again then, with the decoder's samples and every other counter as
+/// they were (the digests of that decoder with the check word compared, as
+/// before, are the ones of `681ab65`).
 const DUPLICATE_PINS: &[(&str, usize, u64)] = &[
-    ("authored-scene.mlp", 0, 0x5bc969d171360105),
-    ("authored-scene.mlp", 1, 0x528e6db8c6546979),
-    ("authored-scene.mlp", 2, 0x32725a86ffe1fd29),
-    ("authored-scene.mlp", 3, 0xdafea43e10411e2e),
+    ("authored-scene.mlp", 0, 0xfa0a0076f3fc955e),
+    ("authored-scene.mlp", 1, 0xd20bb0ccb7313254),
+    ("authored-scene.mlp", 2, 0x6562e5431c0278d5),
+    ("authored-scene.mlp", 3, 0x32d375f2488f8e83),
     ("mlp-41-48k.mlp", 0, 0x7d1a948a2a25c8ac),
     ("mlp-41-48k.mlp", 1, 0x7d1a948a2a25c8ac),
     ("mlp-51-96k.mlp", 0, 0x40de07993dd953a3),

@@ -26,14 +26,16 @@ use oadec_joc::{
 use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
-use crate::damf::{Options, Sink, Warp, note_no_warp_mode, open_sink};
+use crate::damf::{Options, Sink, Warp, note_no_warp_mode, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
 
 mod tap;
-pub use oadec_joc::FirstFrame;
-pub use tap::{ClipGainStart, JocTap, TapOptions, TapSlot, TapStart, check_tap_dir, tap_to_dir};
+pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
+pub use tap::{
+    ClipGainStart, JocTap, TapOptions, TapSlot, TapStart, check_tap_dir, tap_args, tap_to_dir,
+};
 
 /// Samples the core decoder emits before the first frame's audio proper (the
 /// first block's half window). The Dolby decoder drops them; the metadata
@@ -42,6 +44,86 @@ pub use tap::{ClipGainStart, JocTap, TapOptions, TapSlot, TapStart, check_tap_di
 /// Public so that a test can work out from the constants, before it looks at
 /// any sample, where an object and the core channel it was made of meet.
 pub const DECODER_DELAY: usize = 256;
+
+/// What `--joc-compat dolby` says on stderr when the decode follows it: the
+/// rules of the mode are what one build of Dolby's object decoder was
+/// measured to do (`docs/joc.md` says which were measured and which matched),
+/// not a promise about Dolby's decoders (round 8, decision D32(5)).
+pub const JOC_COMPAT_DOLBY: &str = "joc compat: dolby (the first frame, a splice and a gap \
+     decoded as Dolby Reference Player 4.3 was measured to behave)";
+
+/// What `--joc-compat dolby` says on stderr where it has nothing to act on:
+/// a decode that makes no JOC objects. It is not refused, so that one command
+/// line serves a batch of streams of every kind.
+pub const JOC_COMPAT_NOTHING_TO_DO: &str = "joc compat: dolby changes nothing here: it applies \
+     to the JOC objects of an E-AC-3 stream with --format damf or adm";
+
+/// The remarks of a decode that makes no JOC objects, with
+/// [`JOC_COMPAT_NOTHING_TO_DO`] said under [`JocCompat::Dolby`] ahead of the
+/// first thing the decode says, or by [`finish`](Self::finish) when it ends
+/// having said nothing. A decode refused before it says anything -- a stream
+/// that cannot be read, a codec an option does not fit, a presentation the
+/// stream does not have -- says nothing of a mode it never ran. Under
+/// [`JocCompat::Standard`] it is `remarks` to the byte.
+pub struct JocCompatRemarks<'a> {
+    pending: bool,
+    remarks: &'a mut dyn Write,
+}
+
+impl<'a> JocCompatRemarks<'a> {
+    /// `remarks`, with the line pending under [`JocCompat::Dolby`].
+    pub fn new(compat: JocCompat, remarks: &'a mut dyn Write) -> Self {
+        Self {
+            pending: compat == JocCompat::Dolby,
+            remarks,
+        }
+    }
+
+    fn say(&mut self) -> io::Result<()> {
+        if std::mem::take(&mut self.pending) {
+            writeln!(self.remarks, "{JOC_COMPAT_NOTHING_TO_DO}")?;
+        }
+        Ok(())
+    }
+
+    /// The decode has ended without a refusal: the line is said if the
+    /// decode said nothing.
+    ///
+    /// # Errors
+    /// When `remarks` cannot be written.
+    pub fn finish(mut self) -> io::Result<()> {
+        self.say()
+    }
+}
+
+impl fmt::Debug for JocCompatRemarks<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JocCompatRemarks")
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Write for JocCompatRemarks<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.say()?;
+        self.remarks.write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.say()?;
+        self.remarks.write_all(buf)
+    }
+
+    fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> io::Result<()> {
+        self.say()?;
+        self.remarks.write_fmt(args)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.remarks.flush()
+    }
+}
 
 /// Samples a change of the clip gain takes: the first block of a frame.
 const CLIP_GAIN_RAMP: usize = 256;
@@ -142,8 +224,9 @@ struct Pipeline {
     /// matrix history before them was forgotten (clause 6.3.3.3).
     splices: u64,
     /// Frames whose sequence counter did not follow the previous one and did
-    /// not say so with a zero. Reported, not acted on: the counter wraps at
-    /// 1 023 and a stream that simply miscounts is not a splice.
+    /// not say so with a zero. Reported, and acted on only under
+    /// [`GapRule::ResetRamp`]: the counter wraps at 1 023 and a stream that
+    /// simply miscounts is not a splice.
     seq_gaps: u64,
     last_seq: Option<u16>,
     /// One per JOC input channel: holds the subband samples back so that
@@ -169,10 +252,14 @@ struct Pipeline {
     /// well as the matrix history ([`TapOptions::reset_banks`]). Off but for
     /// a measurement that asks for it.
     reset_banks: bool,
-    /// At a splice, give the frame that restarts the counter no objects and
-    /// ramp the next one from zero ([`TapOptions::splice_mute`]). Off but for
-    /// a measurement that asks for it.
-    splice_mute: bool,
+    /// What a zero of the sequence counter after the first frame does
+    /// ([`SpliceRule`]): [`SpliceRule::ResetRamp`] but under
+    /// `--joc-compat dolby` or a measurement that asks for the other.
+    splice: SpliceRule,
+    /// What a sequence counter that skips without a zero does
+    /// ([`GapRule`]): [`GapRule::Ignore`] but under `--joc-compat dolby` or a
+    /// measurement that asks for the other.
+    gap: GapRule,
     /// Where the clip gain of the first frame starts from
     /// ([`TapOptions::clip_gain_start`]).
     clip_gain_start: ClipGainStart,
@@ -619,9 +706,18 @@ impl Pipeline {
             carry,
             lag,
             reset_banks: false,
-            splice_mute: false,
+            splice: SpliceRule::default(),
+            gap: GapRule::default(),
             clip_gain_start: ClipGainStart::One,
         })
+    }
+
+    /// Follows the three rules of `compat`: where the first frame starts
+    /// from, what a splice does and what a gap does.
+    fn set_compat(&mut self, compat: JocCompat) {
+        self.joc.set_first_frame(compat.first_frame());
+        self.splice = compat.splice();
+        self.gap = compat.gap();
     }
 
     /// Feeds one frame of core PCM (per coded channel) and its JOC payload.
@@ -652,7 +748,7 @@ impl Pipeline {
             _ => before,
         };
         let mut reset = false;
-        let mut cut = false;
+        let mut mute = false;
         match joc {
             Some(j) => {
                 // Clause 6.3.3.3: the sequence counter increments every frame
@@ -662,23 +758,33 @@ impl Pipeline {
                 // clause 6.6.5 requires the history to be zero before the
                 // first frame, so it is forgotten here.
                 if j.seq_count == 0 && self.frames > 0 {
-                    self.joc.reset();
+                    // Dolby's decoder mutes the frame that restarts the
+                    // counter instead (round 8, H-A1), and every zero of a
+                    // run of zeros as well (round 8, M9.4)
+                    mute = self.splice == SpliceRule::MuteKeepOwn;
+                    if !mute {
+                        self.joc.reset();
+                    }
                     if self.reset_banks {
                         self.reset_the_banks();
                     }
                     reset = true;
-                    cut = self.splice_mute;
                     self.splices += 1;
                 } else if let Some(prev) = self.last_seq
                     && j.seq_count != Joc::seq_count_after(prev)
                 {
                     self.seq_gaps += 1;
+                    // and ramps the frame after a gap from zero (round 8,
+                    // H-A2), with nothing muted and the banks left alone
+                    if self.gap == GapRule::ResetRamp {
+                        self.joc.reset();
+                    }
                 }
                 self.last_seq = Some(j.seq_count);
-                if cut {
-                    // a measurement of what the Dolby decoder does at a
-                    // splice: no object for this frame, the next from zero
-                    self.joc.cut(num_ts);
+                if mute {
+                    // the frame's matrices become the history, the frame
+                    // itself gives no object out
+                    self.joc.mute(j, num_ts);
                 } else {
                     self.joc.update(j, num_ts);
                 }
@@ -726,6 +832,7 @@ impl Pipeline {
                     seq_count: joc.map(|j| j.seq_count),
                     reset,
                     flush: false,
+                    payload: joc,
                     downmix: &self.slots_rot,
                     objects: &self.slots_out,
                     decoder: &self.joc,
@@ -804,6 +911,7 @@ impl Pipeline {
                     seq_count: None,
                     reset: false,
                     flush: true,
+                    payload: None,
                     downmix: &self.slots_rot,
                     objects: &self.slots_out,
                     decoder: &self.joc,
@@ -1064,6 +1172,16 @@ pub fn joc_pcm(source: &crate::source::Source, opts: &Options) -> Result<JocPcm>
     joc_pcm_with(source, opts, TapOptions::default(), None)
 }
 
+/// The programme the object paths decode: programme 0, its channels as its
+/// first group has them, and the fill of a hybrid-transform coupling channel
+/// `opts` asks for.
+fn core_config(opts: &Options) -> oadec_eac3::ProgramConfig {
+    oadec_eac3::ProgramConfig {
+        aht_coupling_fill: opts.aht_coupling_fill,
+        ..oadec_eac3::ProgramConfig::default()
+    }
+}
+
 /// The body of [`joc_pcm`] and [`joc_pcm_tapped`].
 fn joc_pcm_with(
     source: &crate::source::Source,
@@ -1071,7 +1189,7 @@ fn joc_pcm_with(
     measure: TapOptions,
     mut tap: Option<&mut dyn JocTap>,
 ) -> Result<JocPcm> {
-    let mut decoder = ProgramDecoder::new(opts.core);
+    let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts));
     let mut pipeline: Option<Pipeline> = None;
     let mut channels: Vec<ChannelLoc> = Vec::new();
     let mut core: Vec<Vec<f64>> = Vec::new();
@@ -1132,7 +1250,8 @@ fn joc_pcm_with(
             let pl = pipeline.as_mut().expect("created above");
             pl.reset_banks = measure.reset_banks;
             pl.joc.set_first_frame(measure.first_frame);
-            pl.splice_mute = measure.splice_mute;
+            pl.splice = measure.splice;
+            pl.gap = measure.gap;
             pl.clip_gain_start = measure.clip_gain_start;
             if let Some(tap) = tap.as_mut() {
                 tap.start(&TapStart {
@@ -1241,6 +1360,8 @@ pub struct Written {
     rows_written: u64,
     losses: LossLedger,
     stats: oadec_eac3::ProgramStats,
+    /// `--joc-compat`, for the loss report's `policy`.
+    compat: JocCompat,
 }
 
 impl Written {
@@ -1317,6 +1438,7 @@ impl Written {
             &self.losses,
             self.opts.loss_report.as_deref(),
             &self.opts.joc.json(),
+            compat_policy(self.compat).as_ref(),
         )
     }
 
@@ -1335,7 +1457,19 @@ pub fn run(
     opts: &Options,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
-    let written = write(source, base, opts, err)?;
+    run_with(source, base, opts, JocCompat::Standard, err)
+}
+
+/// [`run`], the JOC objects following `compat` (`--joc-compat`).
+/// [`JocCompat::Standard`] is [`run`] to the byte.
+pub fn run_with(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
+    err: &mut dyn Write,
+) -> Result<Verdict> {
+    let written = write_with(source, base, opts, compat, err)?;
     written.print_summary(err)?;
     written.write_loss_report()?;
     Ok(written.findings().report(err)?)
@@ -1349,6 +1483,21 @@ pub fn write(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
+    remarks: &mut dyn Write,
+) -> Result<Written> {
+    write_with(source, base, opts, JocCompat::Standard, remarks)
+}
+
+/// [`write`], the JOC objects following `compat` (`--joc-compat`): where the
+/// first frame starts from, what a splice of the sequence counter does and
+/// what a gap in it does. [`JocCompat::Standard`] is [`write`] to the byte;
+/// [`JocCompat::Dolby`] says so on `remarks` once the first frame has passed
+/// its checks and the objects have a pipeline, before the `program:` line.
+pub fn write_with(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
     let started = Instant::now();
@@ -1366,7 +1515,7 @@ pub fn write(
         writeln!(remarks, "{line}")?;
     }
 
-    let mut decoder = ProgramDecoder::new(opts.core);
+    let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts));
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Sink> = None;
     let mut pipeline: Option<Pipeline> = None;
@@ -1472,21 +1621,29 @@ pub fn write(
                 &opts.joc,
                 remarks,
             )?);
+            if let Some(pl) = pipeline.as_mut() {
+                pl.set_compat(compat);
+            }
             if opts.warp == Some(Warp::Stream) && declared_warp(o).is_none() {
                 note_no_warp_mode(
                     "the first payload of this stream declares no warp mode",
                     remarks,
                 )?;
             }
-            sink = Some(open_sink(
+            sink = Some(open_sink_for(
                 dir,
                 &name,
                 &p,
                 rate,
                 opts,
-                declared_warp(o),
+                Some(o),
                 &mut timeline,
             )?);
+            // said once the first frame has given the objects a pipeline and
+            // the output is open: a run refused before that never ran the mode
+            if compat == JocCompat::Dolby {
+                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;
+            }
             let clip = match &joc {
                 Some(j) => format!(
                     "clip gain {:.3}{}",
@@ -1614,6 +1771,21 @@ pub fn write(
         rows_written,
         losses,
         stats,
+        compat,
+    })
+}
+
+/// The loss report's `policy` under `--joc-compat dolby`: the mode and the
+/// three rules it ran, by the names the tap gives them (decision D20 of
+/// round 8). `None` under `standard`, whose report is the one it always was.
+fn compat_policy(compat: JocCompat) -> Option<Value> {
+    (compat == JocCompat::Dolby).then(|| {
+        json!({
+            "joc_compat": "dolby",
+            "first_frame": tap::first_frame_name(compat.first_frame()),
+            "splice": tap::splice_name(compat.splice()),
+            "gap": tap::gap_name(compat.gap()),
+        })
     })
 }
 
@@ -1622,6 +1794,45 @@ mod tests {
     use super::*;
 
     use oadec_bits::BitWriter;
+
+    /// Finding F3 of the round 8 review: what `--joc-compat dolby` says
+    /// where it has nothing to act on comes ahead of the first thing the
+    /// decode says, once, or at the end of a decode that says nothing; a
+    /// decode refused before it says anything never says it; and under
+    /// `Standard` the remarks are the decode's alone.
+    #[test]
+    fn nothing_to_do_is_said_ahead_of_the_decodes_first_word() {
+        let line = format!("{JOC_COMPAT_NOTHING_TO_DO}\n");
+        let said = |compat: JocCompat, words: &[&str], ends: bool| {
+            let mut out = Vec::new();
+            let mut remarks = JocCompatRemarks::new(compat, &mut out);
+            for w in words {
+                writeln!(remarks, "{w}").unwrap();
+            }
+            remarks.flush().unwrap();
+            if ends {
+                remarks.finish().unwrap();
+            }
+            String::from_utf8(out).unwrap()
+        };
+        let words = ["program: one", "summary: two"];
+        assert_eq!(
+            said(JocCompat::Dolby, &words, true),
+            format!("{line}program: one\nsummary: two\n")
+        );
+        assert_eq!(said(JocCompat::Dolby, &[], true), line);
+        assert_eq!(
+            said(JocCompat::Dolby, &[], false),
+            "",
+            "refused before a word"
+        );
+        for ends in [false, true] {
+            assert_eq!(
+                said(JocCompat::Standard, &words, ends),
+                "program: one\nsummary: two\n"
+            );
+        }
+    }
 
     /// The smallest JOC payload there is: a 5.X downmix and one object, absent.
     fn joc_payload(ext_config: u32) -> Vec<u8> {
@@ -1918,6 +2129,107 @@ mod tests {
         }
         assert_eq!(loud, [true, true]);
         assert_eq!(switched_off.queues, plain.queues);
+    }
+
+    /// Round 8, WP1: `--joc-compat` reaches the pipeline as the three rules
+    /// of its mode and nothing else. On the fixture with a splice (frame 3)
+    /// and a gap (frame 6) written into its counter, a pipeline told
+    /// `JocCompat::Dolby` decodes as one given the three rules of that mode
+    /// by hand, and one told `JocCompat::Standard` as one told nothing; and
+    /// each of the three rules changes the objects there, so a mode that
+    /// dropped one would show. The nine frames are taken from the middle of
+    /// the fixture, where its first frame carries a signal.
+    #[test]
+    fn set_compat_gives_the_pipeline_the_three_rules_of_the_mode() {
+        let groups = fixture_groups(39).split_off(30);
+        let payloads = |group: &ProgramFrame| {
+            frame_payloads(
+                &group.metadata_part().decoded.skip_fields,
+                SparseReading::Measured,
+                true,
+            )
+        };
+        let first = payloads(&groups[0]);
+        let header = first.joc.as_ref().expect("a JOC payload").header();
+        let program = Program::from_oamd(&first.oamd[0].0);
+        let counts = [0u16, 1, 2, 0, 1, 2, 9, 10, 11];
+        let decode = |set: &dyn Fn(&mut Pipeline)| {
+            let mut pl = Pipeline::new(
+                &header,
+                &program,
+                &groups[0].layout.channels,
+                true,
+                false,
+                SteepReading::Measured,
+                &JocOverrides::default(),
+                &mut std::io::sink(),
+            )
+            .expect("a pipeline");
+            set(&mut pl);
+            for (group, &seq_count) in groups.iter().zip(&counts) {
+                let joc = Joc {
+                    seq_count,
+                    ..payloads(group).joc.expect("a JOC payload")
+                };
+                let channels: Vec<&[f32]> =
+                    (0..group.channels()).map(|i| group.channel(i)).collect();
+                pl.frame(&channels, Some(&joc));
+            }
+            assert_eq!((pl.splices, pl.seq_gaps), (1, 1));
+            pl.queues
+        };
+        let by_hand = |first_frame, splice, gap| {
+            decode(&move |pl: &mut Pipeline| {
+                pl.joc.set_first_frame(first_frame);
+                pl.splice = splice;
+                pl.gap = gap;
+            })
+        };
+        let told = |compat| decode(&move |pl: &mut Pipeline| pl.set_compat(compat));
+        let dolby = told(JocCompat::Dolby);
+        assert!(
+            dolby
+                == by_hand(
+                    FirstFrame::OwnMatrix,
+                    SpliceRule::MuteKeepOwn,
+                    GapRule::ResetRamp
+                ),
+            "dolby"
+        );
+        let standard = told(JocCompat::Standard);
+        assert!(standard == decode(&|_: &mut Pipeline| {}), "standard");
+        assert!(
+            standard == by_hand(FirstFrame::Printed, SpliceRule::ResetRamp, GapRule::Ignore),
+            "standard by hand"
+        );
+        for (rule, other) in [
+            (
+                "the first frame",
+                by_hand(
+                    FirstFrame::Printed,
+                    SpliceRule::MuteKeepOwn,
+                    GapRule::ResetRamp,
+                ),
+            ),
+            (
+                "the splice",
+                by_hand(
+                    FirstFrame::OwnMatrix,
+                    SpliceRule::ResetRamp,
+                    GapRule::ResetRamp,
+                ),
+            ),
+            (
+                "the gap",
+                by_hand(
+                    FirstFrame::OwnMatrix,
+                    SpliceRule::MuteKeepOwn,
+                    GapRule::Ignore,
+                ),
+            ),
+        ] {
+            assert!(dolby != other, "{rule} rule changes nothing here");
+        }
     }
 
     /// A frame that comes without a JOC payload is given the gain of the frame
@@ -2374,5 +2686,38 @@ mod tests {
             !crc.findings(&stats, &losses).is_clean(),
             "a real fault beside it still fails"
         );
+    }
+}
+
+/// Round 8: the fill of a hybrid-transform coupling channel, from the
+/// options of an object decode to the programme decoder of its core.
+#[cfg(test)]
+mod r8_aht_coupling_fill {
+    use super::*;
+
+    /// The programme the object paths decode is programme 0 as it always
+    /// was, with the fill asked for.
+    #[test]
+    fn the_core_of_an_object_decode_takes_the_fill_asked_for() {
+        for fill in [
+            oadec_eac3::frame::AhtCouplingFill::None,
+            oadec_eac3::frame::AhtCouplingFill::Dolby,
+        ] {
+            let opts = Options {
+                aht_coupling_fill: fill,
+                ..Options::default()
+            };
+            let config = core_config(&opts);
+            assert_eq!(config.aht_coupling_fill, fill);
+            assert_eq!(
+                oadec_eac3::ProgramConfig {
+                    aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                    ..config
+                },
+                oadec_eac3::ProgramConfig::default()
+            );
+            let decoder = ProgramDecoder::with_config(opts.core, config);
+            assert_eq!(decoder.config().aht_coupling_fill, fill);
+        }
     }
 }

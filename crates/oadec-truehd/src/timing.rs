@@ -162,8 +162,17 @@ pub struct TimingModel {
     /// from the rate in force only in an access unit whose major sync changed
     /// it, which is the one place the condition is asked about a branch.
     prev_peak_data_rate: u32,
-    /// Every jump seen, in order.
+    /// The first [`TimingModel::KEPT_BRANCHES`] jumps seen, in order. Every
+    /// jump is counted ([`TimingModel::valid_branches`],
+    /// [`TimingModel::invalid_branches`]) and the last two are known
+    /// ([`TimingModel::recent_branch_units`]); the jumps past these are not
+    /// kept (round 8, P2).
     pub branches: Vec<Branch>,
+    /// Jumps judged valid seamless branches, and the others.
+    valid: u64,
+    invalid: u64,
+    /// The access units of the last two jumps, the latest first.
+    recent: [Option<u64>; 2],
     /// Access units whose input timing jumped.
     pub input_jumps: u64,
     /// Restart headers whose output timing jumped.
@@ -173,6 +182,10 @@ pub struct TimingModel {
 }
 
 impl TimingModel {
+    /// Branches the model keeps in full: as many as `verify` reports. Every
+    /// branch is counted whatever is kept (round 8, P2).
+    pub const KEPT_BRANCHES: usize = 64;
+
     /// Creates the model for a stream.
     #[must_use]
     pub fn new(config: StreamTiming) -> Self {
@@ -198,6 +211,9 @@ impl TimingModel {
             rate_changed: false,
             rate_changed_this_unit: false,
             branches: Vec::new(),
+            valid: 0,
+            invalid: 0,
+            recent: [None; 2],
             input_jumps: 0,
             output_jumps: 0,
             peak_rate_changes: 0,
@@ -239,6 +255,7 @@ impl TimingModel {
         let counted = (
             self.units,
             std::mem::take(&mut self.branches),
+            (self.valid, self.invalid, self.recent),
             self.input_jumps,
             self.output_jumps,
             self.peak_rate_changes,
@@ -247,6 +264,7 @@ impl TimingModel {
         (
             self.units,
             self.branches,
+            (self.valid, self.invalid, self.recent),
             self.input_jumps,
             self.output_jumps,
             self.peak_rate_changes,
@@ -362,7 +380,15 @@ impl TimingModel {
                     conditions,
                 };
                 self.valid_branch_this_unit = branch.is_valid();
-                self.branches.push(branch);
+                if branch.is_valid() {
+                    self.valid += 1;
+                } else {
+                    self.invalid += 1;
+                }
+                if self.branches.len() < Self::KEPT_BRANCHES {
+                    self.branches.push(branch);
+                }
+                self.recent = [Some(branch.unit), self.recent[0]];
                 self.unit_branch = Some(branch);
             }
             self.judged_this_unit = true;
@@ -400,13 +426,28 @@ impl TimingModel {
     /// Valid seamless branches seen.
     #[must_use]
     pub fn valid_branches(&self) -> usize {
-        self.branches.iter().filter(|b| b.is_valid()).count()
+        self.valid as usize
     }
 
     /// Jumps that were not valid branches.
     #[must_use]
     pub fn invalid_branches(&self) -> usize {
-        self.branches.iter().filter(|b| !b.is_valid()).count()
+        self.invalid as usize
+    }
+
+    /// The jump judged in the access unit being read, or in the one just
+    /// ended until the next begins: the one a pass that names each jump at
+    /// its unit reads, whatever the model keeps of the jumps before it.
+    #[must_use]
+    pub fn unit_branch(&self) -> Option<Branch> {
+        self.unit_branch
+    }
+
+    /// The access units of the last two jumps seen, the latest first: where a
+    /// bitstream that a branch opens may begin with its major syncs one unit
+    /// apart.
+    pub fn recent_branch_units(&self) -> impl Iterator<Item = u64> {
+        self.recent.into_iter().flatten()
     }
 }
 
@@ -642,5 +683,83 @@ mod tests {
         assert!(r.duplicate_timing);
         assert!(r.output_jump);
         m.end_unit();
+    }
+
+    /// What a pass reads of a jump at its unit, and of the two last, holds
+    /// past the jumps the model keeps, and across a change it follows
+    /// (round 8, P2): the jump of the unit just ended, the units of the last
+    /// two jumps, and the counts.
+    #[test]
+    fn the_last_jumps_are_known_past_those_kept() {
+        let c = cfg();
+        let spa = c.samples_per_au as u16;
+        let mut m = TimingModel::new(c);
+        run_continuous(&mut m, 1000, 4000, 8);
+        let advance = 4000u16.wrapping_sub(spa).wrapping_sub(1000);
+        let mut input = 1000u16.wrapping_add(7 * spa);
+        let jumps = TimingModel::KEPT_BRANCHES as u64 + 6;
+        let mut units = Vec::new();
+        for _ in 0..jumps {
+            input = input.wrapping_add(20_000);
+            assert!(m.begin_unit(input, 300));
+            assert_eq!(m.unit_branch(), None, "nothing judged yet in the unit");
+            m.restart_header(0, input.wrapping_add(spa).wrapping_add(advance));
+            m.end_unit();
+            let b = m.unit_branch().expect("the jump of the unit just ended");
+            assert_eq!(b.unit, m.units() - 1);
+            units.push(b.unit);
+        }
+        let last_two: Vec<u64> = units.iter().rev().take(2).copied().collect();
+        assert_eq!(m.recent_branch_units().collect::<Vec<_>>(), last_two);
+        assert_eq!(m.branches.len(), TimingModel::KEPT_BRANCHES);
+        m.begin_again(c);
+        assert_eq!(m.valid_branches() as u64, jumps, "counted across a change");
+        assert_eq!(m.recent_branch_units().collect::<Vec<_>>(), last_two);
+        assert_eq!(m.branches.len(), TimingModel::KEPT_BRANCHES);
+    }
+
+    /// Ten thousand timing jumps, every other one a valid seamless branch,
+    /// are counted exactly, and the model keeps the first
+    /// [`TimingModel::KEPT_BRANCHES`] of them in order: the counts are what
+    /// `verify` reports and the first branches what it lists. The model kept
+    /// every branch, and the counts were made by walking the list at every
+    /// access unit of every presentation decoded (round 8, P2).
+    ///
+    /// Each jump moves the input clock far ahead. An even one grows the
+    /// advance by a whole access unit, which fails all four conditions as
+    /// the one branch of THD-T1 does; an odd one falls back to the advance
+    /// before it, which meets them.
+    #[test]
+    fn the_timing_model_keeps_counts_not_every_branch() {
+        let jumps = 10_000u64;
+        let c = cfg();
+        let spa = c.samples_per_au as u16;
+        let mut m = TimingModel::new(c);
+        run_continuous(&mut m, 1000, 4000, 8);
+        let advance = 4000u16.wrapping_sub(spa).wrapping_sub(1000);
+        let mut input = 1000u16.wrapping_add(7 * spa);
+        for k in 0..jumps {
+            input = input.wrapping_add(20_000);
+            let grown = k % 2 == 0;
+            let output = input
+                .wrapping_add(spa)
+                .wrapping_add(advance)
+                .wrapping_add(if grown { spa } else { 0 });
+            assert!(m.begin_unit(input, 300), "jump {k}: the input timing jumps");
+            let b = m.restart_header(0, output).branch.expect("judged");
+            assert_eq!(b.is_valid(), !grown, "jump {k}: {:?}", b.conditions);
+            m.end_unit();
+        }
+        assert_eq!(m.valid_branches() as u64, jumps / 2);
+        assert_eq!(m.invalid_branches() as u64, jumps / 2);
+        assert!(
+            m.branches.len() <= TimingModel::KEPT_BRANCHES,
+            "{jumps} jumps kept {} branches; the bound is {}",
+            m.branches.len(),
+            TimingModel::KEPT_BRANCHES
+        );
+        let units: Vec<u64> = m.branches.iter().map(|b| b.unit).collect();
+        let first: Vec<u64> = (8..8 + TimingModel::KEPT_BRANCHES as u64).collect();
+        assert_eq!(units, first, "the first branches, in order");
     }
 }

@@ -6,6 +6,7 @@
     python tools/measure/measure.py capture --lock L --exe dee_dthd_encoder --out-dir D -- --help
     python tools/measure/measure.py manifest --lock L --records D --spec S --out M.json
     python tools/measure/measure.py validate M.json
+    python tools/measure/measure.py check-scenarios
     python tools/measure/measure.py selftest
 
 The runner imports nothing from oadec: oadec is one more locked binary. Every
@@ -198,7 +199,11 @@ def cmd_capture(a) -> int:
 SCENARIOS = HERE / "scenarios.json"
 # Tools that are not Dolby's and may run in any scenario (oadec under test, the
 # second opinion, the analysis interpreter, FFmpeg for containers).
-_ANY_SCENARIO = {"oadec_path", "oadec_b0", "truehdd", "truehdd_b7503a0", "joc_tap", "ffmpeg", "python_numpy"}
+_ANY_SCENARIO = {"oadec_path", "oadec_b0", "truehdd", "truehdd_b7503a0", "truehdd_5923aaf", "joc_tap", "ffmpeg",
+                 "python_numpy"}
+# A call recipe that runs another measurement's calls says "as <id>": the whole
+# id, letters and digits after the dot ("as M9.7b" is M9.7b, not M9.7).
+_SCENARIO_REF = re.compile(r"\bas (M\d\.[A-Za-z0-9]+)")
 # The trial encodes of stop 2 (S1) are not a measurement of scenarios.json.
 _S1_EXES = {"dee_ddpjoc_encoder", "dee_dthd_encoder", "dee_ddp_encoder"}
 # gst-launch elements a measurement may build a pipeline from.
@@ -246,7 +251,9 @@ def scenario_exes(lk: dict, sid: str, index: dict | None = None) -> set[str]:
             continue
         seen.add(cur)
         for call in index[cur].get("dolby_calls", []):
-            for ref in re.findall(r"\bas (M\d\.\d+)", call):
+            for ref in _SCENARIO_REF.findall(call):
+                if ref not in index:
+                    raise ValueError(f"{cur} runs 'as {ref}', which is no measurement of scenarios.json")
                 todo.append(ref)
             for tok, name in re.findall(r"<([A-Z0-9_]+)>/([A-Za-z0-9_.-]+\.exe)", call):
                 eid = by_file.get((tok, name.lower()))
@@ -437,7 +444,7 @@ def build_manifest(lk: dict, records_dir: Path | None, spec: dict, identity: dic
     manifest = {
         "schema": "oadec-measurement-manifest",
         "schema_version": 1,
-        "round": spec.get("round", "7"),
+        "round": spec.get("round", "8" if spec["scenario"] in ROUND8_SCENARIOS else "7"),
         "scenario": spec["scenario"],
         "title": spec["title"],
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -479,7 +486,8 @@ def check_manifest(manifest: dict, identity: dict | None = None) -> list[str]:
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     minischema.check_schema(schema)
     return (minischema.validate(manifest, schema) + scrub.find_leaks(manifest) + check_versions(manifest, identity)
-            + check_signatures(manifest) + check_oracle_families(manifest) + check_falsifiable(manifest))
+            + check_signatures(manifest) + check_oracle_families(manifest) + check_falsifiable(manifest)
+            + check_round8(manifest))
 
 
 # ---- Round 7 --------------------------------------------------------------------
@@ -496,12 +504,19 @@ CATEGORIES = {
     "decode": ("refused", "decoded"),
     "hypothesis": ("supported", "rejected", "unresolved"),
     "splice": ("mute", "reset_without_mute", "no_action"),
+    # Round 8: which of two zero runs (a, b), whether a clip's gain starts at
+    # One or at its own value, and a gate (pass, fail).
+    "zero_run": ("a", "b", "unresolved"),
+    "clip_gain_start": ("One", "Own", "unresolved"),
+    "gate": ("pass", "fail"),
 }
 # A measurement names the family of the oracle that answered and the family of
 # the stored result it is compared with; `reproduced` across two families is
 # refused unless the scenario's threshold carries `cross_version_threshold`
 # (a threshold written for that comparison before it ran).
-ORACLE_FAMILY = re.compile(r"^((dee|drp|dme|truehdd|oadec)-\d+\.\d+|none)$")
+ORACLE_FAMILY = re.compile(r"^((dee|drp|dme|truehdd|oadec)-\d+\.\d+|truehdd-[0-9a-f]{7}|none)$")
+# `truehdd-<7 hex>` (round 8): a truehdd build by its commit, as truehdd-5923aaf;
+# two builds that both report the same version are two families.
 # `none`: no oracle answered (oadec against itself, an independent reader of a
 # stream); refused where a command calls a Dolby tool.
 DOLBY_TOKENS = ("<DRP>", "<DME_DEE>")
@@ -510,6 +525,126 @@ DOLBY_TOKENS = ("<DRP>", "<DME_DEE>")
 def is_round7(manifest: dict) -> bool:
     """A manifest of round 7: its round, or one of the round 7 scenarios (M5-M8)."""
     return manifest.get("round") == "7" or manifest.get("scenario") in ROUND7_SCENARIOS
+
+
+# ---- Round 8 --------------------------------------------------------------------
+#
+# M9 holds the measurements of round 8. A round 8 manifest (round "8", or
+# scenario M9; a round 7 measurement such as M8.7 taken again in round 8 is
+# filed with round "8") is held to every rule of round 7: version families on a
+# reproduced, the signature state of each Dolby tool, no threshold that takes
+# every class. Round 6 and 7 manifests validate as they did.
+ROUND8_SCENARIOS = ("M9",)
+
+
+def is_round8(manifest: dict) -> bool:
+    """A manifest of round 8: its round, or the round 8 scenario (M9)."""
+    return manifest.get("round") == "8" or manifest.get("scenario") in ROUND8_SCENARIOS
+
+
+def _rules_of(manifest: dict) -> str | None:
+    """The round whose rules (those of round 7) a manifest is held to, or None for round 6."""
+    return "8" if is_round8(manifest) else "7" if is_round7(manifest) else None
+
+
+def check_round8(manifest: dict) -> list[str]:
+    """A manifest of a round 8 scenario says round 8."""
+    sc = manifest.get("scenario")
+    if sc in ROUND8_SCENARIOS and manifest.get("round") != "8":
+        return [f"$.round: {manifest.get('round')!r}, but {sc} is a scenario of round 8"]
+    return []
+
+
+# A threshold on the size of a difference: a word for a difference or a size in
+# its metric or unit. With a lower bound (>=, >) it takes an effect in either
+# direction, so the direction is written before the run (`predicted_direction`).
+# Signed words (improvement, gain, drop) already name a direction.
+_DIFFERENCE_SIZE = re.compile(r"\b(differ\w*|delta|abs|absolute|magnitude)\b|\|[^|]+\|", re.I)
+
+
+def needs_direction(th) -> bool:
+    """A lower bound on the size of a difference with no predicted direction (a
+    categorical threshold compares with 'in', so it is never one)."""
+    return (isinstance(th, dict) and th.get("comparison") in (">=", ">")
+            and "predicted_direction" not in th
+            and bool(_DIFFERENCE_SIZE.search(f"{th.get('metric', '')} {th.get('unit', '')}")))
+
+
+def _direction_warning(where: str, th: dict) -> str:
+    return (f"{where}: the threshold is a lower bound on the size of a difference ({th.get('metric')!r}) and names "
+            "no predicted_direction, so an effect in either direction passes it; write the predicted sign before "
+            "the run, or keep this warning where either direction is the outcome")
+
+
+def direction_warnings(manifest: dict) -> list[str]:
+    """Warnings (no error) of a round 8 manifest: thresholds on the size of a
+    difference without `predicted_direction` (M8-B7/B8). Earlier rounds: none."""
+    if not is_round8(manifest):
+        return []
+    return [_direction_warning(f"$.measurements[{i}]", m["threshold"])
+            for i, m in enumerate(manifest.get("measurements", [])) if needs_direction(m.get("threshold"))]
+
+
+def _takes_every_class(th) -> list[tuple[str, tuple[str, ...]]]:
+    """The class sets a categorical threshold takes whole: any outcome is inside it."""
+    if not isinstance(th, dict) or th.get("comparison") != "in" or not isinstance(th.get("value"), list):
+        return []
+    taken = set(th["value"])
+    return [(name, classes) for name, classes in CATEGORIES.items() if set(classes) <= taken]
+
+
+def check_plan(plan: dict, groups: tuple[str, ...] = ROUND8_SCENARIOS) -> tuple[list[str], list[str]]:
+    """Problems and warnings of the pre-registered rows of `groups` (round 8:
+    M9), before any of them runs: id in its group and once in the plan, a
+    threshold in the manifest's shape written no later than the plan's date
+    (or a description that says why), no threshold that takes every class, every
+    'as <id>' naming a row; a warning for a lower bound on the size of a
+    difference with no predicted direction. Rows of earlier rounds stay as
+    they were written (M6.9 keeps its threshold text)."""
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    threshold_ref = {"$ref": "#/$defs/threshold"}
+    legacy_ref = {"$ref": "#/$defs/measurement/properties/comparable_to_legacy"}
+    id_ref = {"$ref": "#/$defs/measurement/properties/id"}
+    dated = plan.get("amended_utc", plan.get("written_utc"))
+    rows = [m for sc in plan["scenarios"] for m in sc["measurements"]]
+    ids = [m.get("id") for m in rows]
+    index = {m.get("id"): m for m in rows}
+    problems, warnings = [], []
+    for sc in plan["scenarios"]:
+        if sc["id"] not in groups:
+            continue
+        for i, m in enumerate(sc["measurements"]):
+            mid = m.get("id")
+            where = f"{sc['id']}[{i}] {mid}"
+            if not isinstance(mid, str) or not mid.startswith(sc["id"] + "."):
+                problems.append(f"{where}: the id is not of group {sc['id']}")
+            elif minischema.validate(mid, id_ref, schema):
+                problems.append(f"{where}: the id is not of the manifest's shape")
+            if ids.count(mid) > 1:
+                problems.append(f"{where}: the id is in the plan {ids.count(mid)} times")
+            missing = [k for k in ("question", "dolby_calls", "threshold", "comparable_to_legacy") if k not in m]
+            if missing:
+                problems.append(f"{where}: missing {', '.join(missing)}")
+            if "comparable_to_legacy" in m:
+                problems += [f"{where}: comparable_to_legacy {e}"
+                             for e in minischema.validate(m["comparable_to_legacy"], legacy_ref, schema)]
+            for call in m.get("dolby_calls", []):
+                problems += [f"{where}: 'as {ref}' names no measurement of the plan"
+                             for ref in _SCENARIO_REF.findall(call) if ref not in index]
+            th = m.get("threshold")
+            if th is None:
+                if "threshold" in m and not m.get("descriptive_reason"):
+                    problems.append(f"{where}: threshold null (a description) without descriptive_reason")
+                continue
+            problems += [f"{where}: threshold {e}" for e in minischema.validate(th, threshold_ref, schema)]
+            if dated and isinstance(th, dict) and isinstance(th.get("written_utc"), str) and th["written_utc"] > dated:
+                problems.append(f"{where}: threshold written_utc {th['written_utc']} is after the plan's date {dated}")
+            for name, classes in _takes_every_class(th):
+                problems.append(f"{where}: the threshold takes every class of {name} ({', '.join(classes)}), so "
+                                "it cannot fail: write the classes that count as the predicted outcome")
+            if needs_direction(th):
+                warnings.append(_direction_warning(where, th))
+    return problems, warnings
 # Tools whose maker signs them: a manifest naming one of these with a
 # signature state other than `Valid` is refused (exit 4), as `lock-init`
 # refuses to lock it (exit 3). `not_recorded` (round 6) is accepted as it was.
@@ -523,15 +658,12 @@ def check_falsifiable(manifest: dict) -> list[str]:
     M6.9)."""
     problems = []
     for i, m in enumerate(manifest.get("measurements", [])):
-        th = m.get("threshold") or {}
-        if m.get("verdict") == "unmeasurable" or th.get("comparison") != "in" or not isinstance(th.get("value"), list):
+        if m.get("verdict") == "unmeasurable":
             continue
-        taken = set(th["value"])
-        for name, classes in CATEGORIES.items():
-            if set(classes) <= taken:
-                problems.append(f"$.measurements[{i}]: the threshold takes every class of {name} "
-                                f"({', '.join(classes)}), so it cannot fail: {m.get('verdict')} is no result of it; "
-                                "a measurement with no prediction is unmeasurable")
+        for name, classes in _takes_every_class(m.get("threshold")):
+            problems.append(f"$.measurements[{i}]: the threshold takes every class of {name} "
+                            f"({', '.join(classes)}), so it cannot fail: {m.get('verdict')} is no result of it; "
+                            "a measurement with no prediction is unmeasurable")
     return problems
 
 
@@ -541,13 +673,13 @@ def check_oracle_families(manifest: dict) -> list[str]:
     round 7 manifest a `reproduced` must name both families (round 7 fix 2);
     round 6 manifests, which have none, pass as they were."""
     problems = []
-    r7 = is_round7(manifest)
+    rules = _rules_of(manifest)  # round 7 and round 8
     for i, m in enumerate(manifest.get("measurements", [])):
         fam, ref = m.get("oracle_version_family"), m.get("reference_version_family")
         if m.get("verdict") != "reproduced":
             continue
-        if r7 and (fam is None or ref is None):
-            problems.append(f"$.measurements[{i}]: a round 7 reproduced names no oracle_version_family or "
+        if rules and (fam is None or ref is None):
+            problems.append(f"$.measurements[{i}]: a round {rules} reproduced names no oracle_version_family or "
                             "reference_version_family, so the version family gate cannot run")
             continue
         if "none" in (fam, ref) and any(tok in c for c in m.get("commands", []) for tok in DOLBY_TOKENS):
@@ -570,7 +702,7 @@ def check_signatures(manifest: dict) -> list[str]:
     `--signature-file` is no reading of a Dolby tool, and a round 7 manifest
     must carry the state of every Dolby tool it names."""
     problems = []
-    r7 = is_round7(manifest)
+    rules = _rules_of(manifest)  # round 7 and round 8
     for t in manifest.get("tool_versions", []):
         status = locklib.signature_status_of(t)
         if not SIGNED_PRODUCTS.match(t.get("product", "")):
@@ -580,8 +712,8 @@ def check_signatures(manifest: dict) -> list[str]:
                             "(--signature-file), not from the tool: no oracle reading")
             continue
         if status == "not_recorded":
-            if r7:
-                problems.append(f"$.tool_versions[{t.get('name')}]: signature not_recorded: a round 7 manifest "
+            if rules:
+                problems.append(f"$.tool_versions[{t.get('name')}]: signature not_recorded: a round {rules} manifest "
                                 f"names the state of every {t.get('product')} file")
             continue
         if t.get("signature_rule") == "sha256_continuity" and status in ("NotSigned", "Valid"):
@@ -617,13 +749,30 @@ def cmd_validate(a) -> int:
     rc = 0
     for f in a.files:
         identity = load_identity(Path(a.identity)) if a.identity else load_identity(Path(f).parent / IDENTITY.name)
-        problems = check_manifest(json.loads(Path(f).read_text(encoding="utf-8")), identity)
+        manifest = json.loads(Path(f).read_text(encoding="utf-8"))
+        problems = check_manifest(manifest, identity)
+        # warnings (round 8 only) leave the exit code and an earlier round's lines as they were
+        warned = [f"warning: {w}" for w in direction_warnings(manifest)]
         if problems:
             rc = EXIT_MANIFEST
-            print(f"{scrub.basename_only(f)}: REFUSED", *problems, sep="\n  ", file=sys.stderr)
+            print(f"{scrub.basename_only(f)}: REFUSED", *problems, *warned, sep="\n  ", file=sys.stderr)
         else:
-            print(f"{scrub.basename_only(f)}: ok")
+            print(f"{scrub.basename_only(f)}: ok" + (f", {len(warned)} warning(s)" if warned else ""), *warned,
+                  sep="\n  ")
     return rc
+
+
+def cmd_check_scenarios(a) -> int:
+    """The pre-registered round 8 rows of scenarios.json, checked before any runs."""
+    path = Path(a.plan) if a.plan else SCENARIOS
+    problems, warnings = check_plan(json.loads(path.read_text(encoding="utf-8")))
+    warned = [f"warning: {w}" for w in warnings]
+    if problems:
+        print(f"{scrub.basename_only(str(path))}: REFUSED", *problems, *warned, sep="\n  ", file=sys.stderr)
+        return EXIT_MANIFEST
+    print(f"{scrub.basename_only(str(path))}: ok" + (f", {len(warned)} warning(s)" if warned else ""), *warned,
+          sep="\n  ")
+    return 0
 
 
 def cmd_selftest(a) -> int:
@@ -682,6 +831,9 @@ def main(argv: list[str] | None = None) -> int:
                                        "(default: m0-tool-identity.json beside each file)")
     p.add_argument("files", nargs="+")
     p.set_defaults(fn=cmd_validate)
+    p = sub.add_parser("check-scenarios", help="check the round 8 (M9) rows of scenarios.json before they run")
+    p.add_argument("--plan", help="the plan to check (default: tools/measure/scenarios.json)")
+    p.set_defaults(fn=cmd_check_scenarios)
     p = sub.add_parser("selftest")
     p.set_defaults(fn=cmd_selftest)
     a = ap.parse_args(argv)

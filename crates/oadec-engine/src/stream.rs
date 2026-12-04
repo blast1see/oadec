@@ -1607,6 +1607,7 @@ impl Ac3Lane {
                         oadec_eac3::LayoutPolicy::Fixed
                     },
                     decorrelation: eac3::decorrelation(pcm.decorrelate),
+                    aht_coupling_fill: pcm.aht_coupling_fill,
                 },
                 Tally::<oadec_eac3::RuleId>::DEFAULT_MAX_PER_RULE,
             ),
@@ -2747,6 +2748,7 @@ mod tests {
                     ecpl_full: false,
                     programme: None,
                     decorrelate: false,
+                    aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                 },
                 &mut programme,
                 &mut io::sink(),
@@ -2774,6 +2776,37 @@ mod tests {
                 delivered.0 == programme.bytes,
                 "{name}: the core alone is not the programme"
             );
+        }
+    }
+}
+
+/// Round 8: the fill of a hybrid-transform coupling channel, from the
+/// options of a decode of a stream as it arrives to its programme decoder.
+#[cfg(test)]
+mod r8_aht_coupling_fill {
+    use super::*;
+
+    #[test]
+    fn the_fill_asked_for_reaches_the_programme_decoder_of_a_lane() {
+        for fill in [
+            oadec_eac3::frame::AhtCouplingFill::None,
+            oadec_eac3::frame::AhtCouplingFill::Dolby,
+        ] {
+            let options = StreamOptions {
+                pcm: PcmOptions {
+                    aht_coupling_fill: fill,
+                    ..PcmOptions::default()
+                },
+                ..StreamOptions::new("a lane")
+            };
+            for programme in [None, Some(1)] {
+                let lane = Ac3Lane::new(&options, 0, programme, false);
+                assert_eq!(
+                    lane.walk.config().aht_coupling_fill,
+                    fill,
+                    "{fill:?} {programme:?}"
+                );
+            }
         }
     }
 }

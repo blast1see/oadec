@@ -52,7 +52,8 @@ impl MultiDecoder {
                 "presentation {p} is not available"
             )));
         }
-        let engine = Engine::new(major_sync, &asked)?;
+        let mut engine = Engine::new(major_sync, &asked)?;
+        engine.stop_lanes_apart();
         let mut lane = [None; MAX_PRESENTATIONS];
         for k in 0..engine.lanes() {
             lane[engine.presentation_of(k)] = Some(k);
@@ -80,23 +81,33 @@ impl MultiDecoder {
     /// [`Decoder::decode_concealing`](crate::Decoder::decode_concealing)
     /// does for each.
     ///
+    /// A change of one presentation's channels under
+    /// [`OnConfigChange::Stop`] stops that presentation alone, where a
+    /// decoder of its own returns the change: from that unit on it has no
+    /// output ([`MultiDecoded::presentation`] is `None`) and
+    /// [`MultiDecoded::stopped`] names the change, and the others go on
+    /// (round 8, K10).
+    ///
     /// # Errors
     /// A change of configuration under [`OnConfigChange::Stop`].
     pub fn decode_concealing(&mut self, unit: &[u8]) -> Result<MultiDecoded<'_>> {
         self.engine.decode_concealing(unit)?;
         let mut outputs = [None; MAX_PRESENTATIONS];
+        let mut stopped = [None; MAX_PRESENTATIONS];
         for (p, lane) in self.lane.iter().enumerate() {
             let Some(k) = *lane else { continue };
-            outputs[p] = Some(match self.engine.lent(k) {
+            match self.engine.lent(k) {
                 Some(Lent::Samples(decoded, fault)) => {
-                    PresentationOut::Available { decoded, fault }
+                    outputs[p] = Some(PresentationOut::Available { decoded, fault });
                 }
-                Some(Lent::Gone) => PresentationOut::Gone,
+                Some(Lent::Gone) => outputs[p] = Some(PresentationOut::Gone),
+                Some(Lent::Stopped(e)) => stopped[p] = Some(e),
                 None => return Err(no_outcome(p)),
-            });
+            }
         }
         Ok(MultiDecoded {
             outputs,
+            stopped,
             change: self.engine.config_change(),
         })
     }
@@ -104,8 +115,11 @@ impl MultiDecoder {
     /// Decodes one access unit for every presentation asked for, without
     /// concealment: each presentation comes to what [`Decoder::decode`] of a
     /// decoder of its own gives for the unit, its samples or the fault that
-    /// kept it from them, and the others go on. An error of the unit itself,
-    /// which no presentation can read, is the error of the call.
+    /// kept it from them, and the others go on. A change of one
+    /// presentation's channels under [`OnConfigChange::Stop`] is that
+    /// presentation's [`Strict::Fault`], from the unit that carries it on.
+    /// An error of the unit itself, which no presentation can read, is the
+    /// error of the call.
     ///
     /// [`Decoder::decode`]: crate::Decoder::decode
     ///
@@ -163,22 +177,36 @@ impl MultiDecoder {
 /// One access unit decoded by [`MultiDecoder::decode_concealing`], lent out.
 #[derive(Debug, Clone, Copy)]
 pub struct MultiDecoded<'a> {
-    /// What each presentation came to; `None` for one not selected.
+    /// What each presentation came to; `None` for one not selected or
+    /// stopped.
     outputs: [Option<PresentationOut<'a>>; MAX_PRESENTATIONS],
+    /// The change of its channels that stopped a presentation.
+    stopped: [Option<&'a Error>; MAX_PRESENTATIONS],
     /// The change of configuration the unit carries.
     change: Option<&'a ConfigChange>,
 }
 
 impl<'a> MultiDecoded<'a> {
     /// What presentation `p` came to in this access unit; `None` when `p`
-    /// was not selected or is not a presentation at all.
+    /// was not selected or is not a presentation at all, and when a change
+    /// of its channels stopped it ([`MultiDecoded::stopped`]).
     #[must_use]
     pub fn presentation(&self, p: usize) -> Option<PresentationOut<'a>> {
         self.outputs.get(p).copied().flatten()
     }
 
+    /// The change of its channels that stopped presentation `p`, at this
+    /// access unit or before it ([`Error::ConfigChanged`]): what a decoder
+    /// of `p` alone returned there. `None` for one that goes on.
+    #[must_use]
+    pub fn stopped(&self, p: usize) -> Option<&'a Error> {
+        self.stopped.get(p).copied().flatten()
+    }
+
     /// The change of configuration this access unit carries, if it carries
-    /// one and the decoder followed it.
+    /// one and the decoder followed it. A change of one presentation's
+    /// channels that is followed is named here for the unit, whichever of
+    /// the presentations it changed.
     #[must_use]
     pub fn config_change(&self) -> Option<&'a ConfigChange> {
         self.change

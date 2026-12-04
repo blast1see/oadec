@@ -120,12 +120,13 @@ oadec_diag::catalog! {
         summary: "the DVD-Audio (FBB) sync pattern met inside a TrueHD stream and passed over",
         provenance: [spec(DOLBY_HL, "3.1"), measured(FOREIGN)],
     },
-    /// The configuration changed at a major sync.
+    /// The configuration changed at a major sync, or the channels of a
+    /// presentation under it (round 8, K10).
     ConfigChanged {
         id: "config.changed",
         severity: Error,
         legacy: Some("config_changes"),
-        summary: "a major sync changes the format, the substreams or the rate the first one declared",
+        summary: "a major sync changes the format, the substreams or the rate the first one declared, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync",
         provenance: [measured(RATES)],
     },
     /// Extra-data length parity.

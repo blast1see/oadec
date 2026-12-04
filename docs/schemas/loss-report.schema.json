@@ -35,6 +35,18 @@
       "description": "The measurement overrides of the JOC reconstruction the run was given (E-AC-3 JOC only); always present, empty when there were none.",
       "type": "array",
       "items": { "$ref": "#/$defs/override" }
+    },
+    "policy": {
+      "description": "The discontinuity policy of the JOC reconstruction under `--joc-compat dolby` (E-AC-3 JOC only): the mode and its three rules (docs/joc.md). Present only then; the default decode, `--joc-compat standard`, writes no `policy`.",
+      "type": "object",
+      "required": ["joc_compat", "first_frame", "splice", "gap"],
+      "additionalProperties": false,
+      "properties": {
+        "joc_compat": { "enum": ["dolby"] },
+        "first_frame": { "enum": ["own-matrix"] },
+        "splice": { "enum": ["mute-keep-own"] },
+        "gap": { "enum": ["reset-ramp"] }
+      }
     }
   },
   "$defs": {

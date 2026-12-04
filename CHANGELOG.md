@@ -8,6 +8,45 @@ Semantic Versioning.
 
 ### Added
 
+- **`decode --joc-compat standard|dolby`** for the objects of an E-AC-3
+  stream with JOC (`--format damf|adm`). `standard`, the default, is the
+  decode as it was. `dolby` follows Dolby Reference Player 4.3 where it was
+  measured to differ from the standard: the first frame, a splice and a gap
+  of the JOC sequence counter, and every frame of a run of zeros of the
+  counter muted (`docs/joc.md`, which says which rule was measured, matched
+  or not measured). It says so in one line on stderr, the loss report of
+  such a decode names the policy (`policy`, optional in
+  `docs/schemas/loss-report.schema.json`), and where it has nothing to act
+  on it says that and changes nothing. The library takes the mode through
+  `api::decode_objects_with`; `decode_objects` is unchanged.
+  `tools/joc_discontinuity.py` rebuilds the objects around a discontinuity
+  under each candidate rule, from a `joc_tap` dump, and refuses a case it
+  does not model.
+- **`decode --aht-coupling-fill none|dolby`, off by default.** `dolby` gives
+  the coefficients without bits of a coupling channel coded with the hybrid
+  transform the dither Dolby's decoder was measured to give them
+  (`docs/eac3.md`). It stays an option: on the streams it was measured on it
+  brought the centre's coupled band 28,72 to 58,94 dB closer to Dolby's
+  decode, but the row was rejected under the thresholds written down before
+  it was run (one stream short of the whole-band bound, one tone short of
+  the gain asked), and the second row could not be measured. Where it has
+  nothing to act on (TrueHD, a decode without dither) it says so on stderr
+  and changes nothing. `tools/aht_cpl_fill.py` states the rule again and
+  compares decodes with it and without it.
+- **`decode --format damf --trim-mode stream`, an option.** The `.atmos`
+  header takes the trim configurations a stream declares (`trimMode`): every
+  field Dolby's encoders were measured to read back (centre, surround and
+  height trims, the two balances), a disabled configuration as
+  `autoTrim: false`, and `global_trim_mode` 1 as nine of those; the loss
+  ledger then counts as dropped only what the header does not carry. It is
+  refused with `--format adm` before anything is made, and with a sample
+  output. A TrueHD object output keeps no trim configurations and says so.
+- **`oamd --dump` and `emdf --dump` label an object of an intermediate
+  spatial format `isf`**, where they said `bed`.
+- **Round 8 measurement rows** in `tools/measure/` (the M9 preregistration
+  and the rows after it), and truehdd 5923aaf as a version family. The
+  results, the rows that did not hold among them, are in
+  `docs/audit/evidence/round-8-2026-12/`.
 - **`verify` names what an EMDF container carries that the clause does not
   allow.** Six rules for the AC-3 family and one for TrueHD:
   `emdf.duration_groups` (warning), `emdf.reserved_bit`,
@@ -34,6 +73,45 @@ Semantic Versioning.
 
 ### Changed
 
+- **A DAMF bed with front heights is written in the order Dolby's encoder
+  takes.** The default (conformed) DAMF set writes its bed in the order
+  L R C LFE Lss Rss Lrs Rrs Lfh Rfh Lts Rts Lrh Rrh Lw Rw, LFE2 last; before,
+  the ten of 7.1.2 came first and Lfh/Rfh after Lts/Rts, an order Dolby
+  Encoding Engine 6.5.4 refused ("Bed channels not in SMPTE/ITU order").
+  Only a conformed bed with Lfh and Rfh changes, in the header's bed lists
+  and the order of the audio's columns; channel ids, metadata, the loss
+  report and the exit code are unchanged, and a bed of 7.1.2 or less is
+  written as it was. Where LFE2 goes was not measured (`docs/oamd.md`).
+- **`decode --decorrelate`: the left surround takes the minus and the right
+  the plus**, the other way round from before, as Dolby's 5.1 decodes were
+  measured to have them. A decode without the option is unchanged.
+- **TrueHD: a change of a presentation's channels under one configuration is
+  met.** A restart header whose channel count differs from the one before,
+  or a major sync whose channel assignment of the six- or eight-channel
+  presentation (or of the sixteen channels of the object presentation)
+  differs, is a change of configuration: by default the decode stops there
+  with exit 7, `--on-layout-change split` begins a new part, and `verify`
+  names it (`config.changed`). Before, such units were written under the old
+  header and labels. `decode -p all` stops only the presentation that
+  changed.
+- **TrueHD: a repeated access unit is judged for the whole unit**, so every
+  presentation drops or keeps the same unit, and a unit whose timing and
+  samples repeat but whose bytes differ is kept.
+- **TrueHD: the lossless check is not held against a section a branch
+  covers**, valid or not; it is counted as skipped.
+- **What a pass keeps is bounded.** The timing model of a TrueHD stream keeps
+  the first 64 branches and counts the rest; an E-AC-3 pass keeps the first
+  frames without a container and held cuts up to the listing limit and
+  counts the rest. The counts and the findings listed are what they were; an
+  invalid branch past the 64th is now named in `first_error`.
+- **TrueHD `--warp-mode stream` reads the warp mode of the first whole
+  payload** (`warpMode` in a DAMF header, `dbmd` in ADM), where it wrote
+  the default and said the stream declares none.
+- **A field added to public option structs**: `ProgramConfig`,
+  `eac3::DecodeOptions`, `damf::Options` and `api::PcmOptions` take
+  `aht_coupling_fill`, `damf::Options` takes `trim_mode` and
+  `oadec_spatial::DamfOptions` takes `trim`. Code outside the workspace that
+  builds them with every field named must name the new ones.
 - **Reserved trim codes give no value.** `trim_surround` and `trim_height`
   0 to 3 (ETSI TS 103 420 tables 36 and 37) were read as the decibels of the
   centre table; the code is now kept, `oamd --json` shows it as reserved,

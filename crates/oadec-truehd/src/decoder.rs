@@ -96,6 +96,35 @@ impl DecodeStats {
         }
     }
 
+    /// The counters before an access unit, to be put back
+    /// ([`DecodeStats::put_back`]) if the unit is refused once decoded, and
+    /// whether a problem had been noted: the note itself is not copied, as
+    /// a unit can only add one where there is none.
+    fn before_unit(&self) -> (Self, bool) {
+        (
+            Self {
+                first_problem: None,
+                ..*self
+            },
+            self.first_problem.is_some(),
+        )
+    }
+
+    /// Puts back the counters [`DecodeStats::before_unit`] took: a unit
+    /// refused is not counted, as one refused before it is decoded is not
+    /// (round 8, K10).
+    fn put_back(&mut self, (before, noted): (Self, bool)) {
+        let first_problem = if noted {
+            self.first_problem.take()
+        } else {
+            None
+        };
+        *self = Self {
+            first_problem,
+            ..before
+        };
+    }
+
     /// Counts what is wrong with the extra-data block of access unit `unit`,
     /// with the checks `verify` makes.
     ///
@@ -153,12 +182,23 @@ pub struct Decoded<'a> {
 
 /// What a decoder does at a major sync that changes the configuration it was
 /// set up for: the substream count, `substream_info`, the samples per access
-/// unit or the sampling frequency ([`StreamConfig::incompatible_with`]).
+/// unit or the sampling frequency ([`StreamConfig::incompatible_with`]). A
+/// change of the channels of a presentation under one configuration is met
+/// the same way: a restart header that changes how many channels the
+/// presentation has ([`ConfigChange::CHANNEL_COUNT`]), or a major sync that
+/// changes which channels its channels are
+/// ([`ConfigChange::CHANNEL_ASSIGNMENT`]); followed, it needs nothing set up
+/// again, and the configuration stays the one in force (round 8, K10). A
+/// change of the channels is one presentation's: in a
+/// [`MultiDecoder`](crate::MultiDecoder) it stops that presentation alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OnConfigChange {
     /// The access unit is not decoded and [`Error::ConfigChanged`] comes back
     /// for it; everything before it was decoded and is sound. What a decoder
-    /// has always done.
+    /// has always done. A change of the channels that only the unit's
+    /// decoding shows -- a restart header after the first block of a
+    /// segment, or one the directory does not announce -- comes back the
+    /// same way once the unit is decoded, and none of its samples are given.
     #[default]
     Stop,
     /// The decoder sets itself up again for the new configuration and goes
@@ -183,6 +223,16 @@ pub struct ConfigChange {
 }
 
 impl ConfigChange {
+    /// What a restart header that changes the channel count of a
+    /// presentation under one configuration changes (round 8, K10).
+    pub const CHANNEL_COUNT: &'static str = "the channel count";
+
+    /// What a major sync that changes which channels the channels of a
+    /// presentation are -- its six, its eight, the bed and the intermediate
+    /// spatial format of its sixteen, or a DVD-Audio assignment -- under one
+    /// configuration and as many of them, changes (round 8, K10).
+    pub const CHANNEL_ASSIGNMENT: &'static str = "the channel assignment";
+
     /// The presentations the change takes away: decodable before it and not
     /// after ([`StreamConfig::has_presentation`]).
     #[must_use]
@@ -466,6 +516,10 @@ enum Outcome {
     Failed(usize),
     /// The configuration in force does not carry the presentation.
     Gone,
+    /// A change of its channels stopped the presentation in a pass of
+    /// several ([`Lane::stopped`]): the [`Error::ConfigChanged`] that names
+    /// it.
+    Stopped(usize),
 }
 
 /// The faults of the access unit being decoded, each made once and lent to
@@ -505,6 +559,11 @@ struct Lane {
     presentation: usize,
     /// The configuration in force does not carry the presentation.
     gone: bool,
+    /// What changed of the presentation's channels, in a pass of several
+    /// under [`OnConfigChange::Stop`]: from that unit on it is not decoded,
+    /// as a decoder of its own stops there, and the others go on (round 8,
+    /// K10).
+    stopped: Option<&'static str>,
     /// Substream whose matrices produce the output.
     top: usize,
     substream_mask: u8,
@@ -583,6 +642,7 @@ impl Lane {
         Ok(Self {
             presentation,
             gone: false,
+            stopped: None,
             top,
             substream_mask,
             keep_duplicates: false,
@@ -637,9 +697,27 @@ impl Lane {
         self.damaged = [false; 4];
     }
 
+    /// Decoded in this unit: carried by the configuration in force, and not
+    /// stopped by a change of its channels.
+    fn live(&self) -> bool {
+        !self.gone && self.stopped.is_none()
+    }
+
+    /// A change of its channels stops the presentation, in a pass of several
+    /// under [`OnConfigChange::Stop`]: from this unit on it comes to the
+    /// [`Error::ConfigChanged`] a decoder of its own returns, and nothing of
+    /// it is decoded, counted or held to a duplicate.
+    fn stop(&mut self, what: &'static str, faults: &mut Faults) {
+        self.stopped = Some(what);
+        self.outcome = Outcome::Stopped(faults.push(Error::ConfigChanged { what }));
+        self.unit_open = false;
+        self.duplicate_timing = false;
+        self.duplicate_samples = false;
+    }
+
     /// Reads substream `i` in this unit: not stopped, and `i` one of its.
     fn reads(&self, i: usize) -> bool {
-        !self.gone
+        self.live()
             && !matches!(self.outcome, Outcome::Failed(_))
             && i <= self.top
             && (self.substream_mask >> i) & 1 == 1
@@ -655,9 +733,14 @@ impl Lane {
         }
         self.output_delta = rt.output_delta;
         if self.top_active {
-            if rt.branch.is_some_and(|b| b.is_valid()) || self.spoiled {
+            if rt.branch.is_some() || self.spoiled {
                 // The check word spans the splice, or silence that stood in
-                // for damage; the header belongs to the new section.
+                // for damage; the header belongs to the new section. A jump
+                // that is not a valid seamless branch is a splice all the
+                // same: the stream restarts there, which `timing.invalid_branch`
+                // says, and the samples after it are sound; the check word is
+                // excused there as at a valid one, not failed a second time
+                // (round 8, P3-a, K9).
                 self.stats.lossless_checks_skipped += 1;
             } else {
                 self.stats.lossless_checks += 1;
@@ -992,6 +1075,10 @@ pub(crate) struct Engine {
     /// One for each presentation asked for, in increasing order.
     lanes: Vec<Lane>,
     on_config_change: OnConfigChange,
+    /// A change of one presentation's channels stops that presentation
+    /// alone ([`Lane::stopped`]), not the call: what a pass of several
+    /// presentations does, each coming to what a decoder of its own would.
+    stops_apart: bool,
     /// The change of configuration the last access unit carried.
     change: Option<ConfigChange>,
     /// Access units given.
@@ -999,6 +1086,26 @@ pub(crate) struct Engine {
     faults: Faults,
     substream_decodes: [u64; 4],
     substream_faults: [u64; 4],
+    /// The major sync in force, which says which channels a presentation's
+    /// six or eight are.
+    sync: MajorSync,
+    /// The access unit before this one, and where each of its substream
+    /// segments lies in it (none before the first and after a unit that
+    /// would not parse): what a duplicate is held to (round 8, K8).
+    prev_unit: Vec<u8>,
+    prev_segments: Vec<core::ops::Range<usize>>,
+}
+
+/// Whether the labels of presentation `top` under major sync `old` are not
+/// those under `new`: its channels assigned otherwise, whichever major sync
+/// field says what they are -- the six, the eight (and the flag that
+/// restricts it), the bed and the intermediate spatial format of the
+/// sixteen, or a DVD-Audio assignment ([`ChannelLabel::presentation`]).
+///
+/// [`ChannelLabel::presentation`]: crate::channel::ChannelLabel::presentation
+fn assignment_changes(old: &MajorSync, new: &MajorSync, top: usize) -> bool {
+    crate::channel::ChannelLabel::presentation(old, top)
+        != crate::channel::ChannelLabel::presentation(new, top)
 }
 
 impl Engine {
@@ -1017,12 +1124,84 @@ impl Engine {
             config,
             lanes,
             on_config_change: OnConfigChange::default(),
+            stops_apart: false,
             change: None,
             given: 0,
             faults: Faults::default(),
             substream_decodes: [0; 4],
             substream_faults: [0; 4],
+            sync: major_sync.clone(),
+            prev_unit: Vec::new(),
+            prev_segments: Vec::new(),
         })
+    }
+
+    /// What access unit `au` (`unit`, of configuration `config`) changes of
+    /// the channels of the presentation of `lane`, under the configuration in
+    /// force, read before anything is decoded: the channel count a restart
+    /// header opening the segment of its top substream declares against the
+    /// count it is decoded with, or which channels a major sync says they
+    /// are (round 8, K10). The count is asked first: a change of it changes
+    /// the labels too. A segment the presentation will not read -- one
+    /// waiting for its restart header that the directory says it does not
+    /// carry -- is not asked. A change only the decoding shows, a restart
+    /// header in a later block, is met after it ([`Engine::decode_unit`]).
+    fn channel_change(
+        &self,
+        lane: &Lane,
+        au: &AccessUnit,
+        unit: &[u8],
+        config: &StreamConfig,
+    ) -> Option<&'static str> {
+        if !lane.live() {
+            return None;
+        }
+        let top = lane.top;
+        let sd = &self.sub[top];
+        let count = sd.active
+            && au
+                .directory
+                .get(top)
+                .is_some_and(|e| !(lane.damaged[top] && e.restart_nonexistent))
+            && unit
+                .get(au.segment_range(top))
+                .and_then(|bytes| RestartHeader::peek(bytes, config, top))
+                .is_some_and(|rh| usize::from(rh.max_matrix_chan) != sd.max_matrix_chan);
+        if count {
+            return Some(ConfigChange::CHANNEL_COUNT);
+        }
+        let ms = au.major_sync.as_ref()?;
+        assignment_changes(&self.sync, ms, top).then_some(ConfigChange::CHANNEL_ASSIGNMENT)
+    }
+
+    /// A pass of several presentations: a change of one presentation's
+    /// channels stops it alone ([`Engine::stops_apart`]).
+    pub(crate) fn stop_lanes_apart(&mut self) {
+        self.stops_apart = true;
+    }
+
+    /// Whether every substream segment of `unit` repeats, byte for byte, the
+    /// one of the access unit before it: the unit is that unit again, in
+    /// every presentation, whichever is decoded (round 8, K8, P4-b).
+    fn repeats_the_unit_before(&self, au: &AccessUnit, unit: &[u8]) -> bool {
+        let count = au.directory.len();
+        count == self.prev_segments.len()
+            && (0..count).all(|i| {
+                let now = unit.get(au.segment_range(i));
+                let before = self.prev_unit.get(self.prev_segments[i].clone());
+                now.is_some() && now == before
+            })
+    }
+
+    /// Keeps `unit` as the access unit before the next one, up to the end of
+    /// its segments: the slice a caller hands over may be longer.
+    fn keep_as_the_unit_before(&mut self, au: &AccessUnit, unit: &[u8]) {
+        self.prev_unit.clear();
+        let end = au.segments_end().min(unit.len());
+        self.prev_unit.extend_from_slice(&unit[..end]);
+        self.prev_segments.clear();
+        self.prev_segments
+            .extend((0..au.directory.len()).map(|i| au.segment_range(i)));
     }
 
     pub(crate) fn on_config_change(&mut self, policy: OnConfigChange) {
@@ -1072,7 +1251,7 @@ impl Engine {
     fn needed(&self) -> u8 {
         let mut needed = 0;
         for lane in &self.lanes {
-            if !lane.gone {
+            if lane.live() {
                 needed |= lane.substream_mask & ((2u8 << lane.top) - 1);
             }
         }
@@ -1131,17 +1310,24 @@ impl Engine {
             lane.output_delta = None;
             lane.silent = false;
             lane.fault = None;
-            lane.outcome = Outcome::Pending;
+            lane.outcome = match lane.stopped {
+                Some(what) => Outcome::Stopped(self.faults.push(Error::ConfigChanged { what })),
+                None => Outcome::Pending,
+            };
         }
         let (au, config) = match AccessUnit::parse(unit, Some(&self.config)) {
             Ok(parsed) => parsed,
             Err(e) => {
+                self.prev_segments.clear();
                 let needed = self.needed();
                 for (s, faults) in self.substream_faults.iter_mut().enumerate() {
                     *faults += u64::from((needed >> s) & 1);
                 }
                 let k = self.faults.push(e);
                 for lane in &mut self.lanes {
+                    if lane.stopped.is_some() {
+                        continue;
+                    }
                     lane.outcome = if lane.gone {
                         Outcome::Gone
                     } else {
@@ -1152,12 +1338,49 @@ impl Engine {
                 return Ok(());
             }
         };
-        if let Some(ms) = &au.major_sync {
-            if let Some(what) = self.config.incompatible_with(&config) {
-                match self.on_config_change {
-                    OnConfigChange::Stop => return Err(Error::ConfigChanged { what }),
-                    OnConfigChange::Continue => self.follow(ms, config, what, index),
+        let incompatible = au
+            .major_sync
+            .as_ref()
+            .and_then(|_| self.config.incompatible_with(&config));
+        // a change of the channels of each presentation under the
+        // configuration in force, which one that changes the configuration
+        // makes moot; and whether a major sync assigns them otherwise
+        let mut changes = [None; MAX_PRESENTATIONS];
+        let mut assigned = [false; MAX_PRESENTATIONS];
+        if incompatible.is_none() {
+            for (k, lane) in self.lanes.iter().enumerate() {
+                changes[k] = self.channel_change(lane, &au, unit, &config);
+                assigned[k] = match changes[k] {
+                    Some(ConfigChange::CHANNEL_COUNT) => au
+                        .major_sync
+                        .as_ref()
+                        .is_some_and(|ms| assignment_changes(&self.sync, ms, lane.top)),
+                    other => other.is_some(),
+                };
+            }
+        }
+        let stop = self.on_config_change == OnConfigChange::Stop;
+        if stop && let Some(what) = incompatible {
+            return Err(Error::ConfigChanged { what });
+        }
+        if stop && let Some(what) = changes.iter().flatten().next().copied() {
+            if !self.stops_apart {
+                return Err(Error::ConfigChanged { what });
+            }
+            for (k, lane) in self.lanes.iter_mut().enumerate() {
+                if let Some(what) = changes[k] {
+                    lane.stop(what, &mut self.faults);
                 }
+            }
+        }
+        // the configuration a change of channels that is followed was
+        // decoded with before it (a major sync may move what it does not
+        // compare)
+        let mut old = (!stop && incompatible.is_none() && au.major_sync.is_some())
+            .then(|| self.config.clone());
+        if let Some(ms) = &au.major_sync {
+            if let Some(what) = incompatible {
+                self.follow(ms, config, what, index);
             } else {
                 self.parser.update(&config);
                 for lane in &mut self.lanes {
@@ -1167,8 +1390,29 @@ impl Engine {
                 }
                 self.config = config;
             }
+            self.sync = ms.clone();
+        }
+        // what each presentation is decoded with before the unit, to be held
+        // to what it is decoded with after it
+        let mut before = [None; MAX_PRESENTATIONS];
+        for (k, lane) in self.lanes.iter().enumerate() {
+            if lane.live() && self.sub[lane.top].active {
+                before[k] = Some(self.channels(k));
+            }
+        }
+        // and what each has counted before it, put back where a change the
+        // decoding meets refuses the unit
+        let mut counted_before: [Option<(DecodeStats, bool)>; MAX_PRESENTATIONS] =
+            Default::default();
+        if stop {
+            for (k, lane) in self.lanes.iter().enumerate() {
+                counted_before[k] = Some(lane.stats.before_unit());
+            }
         }
         for lane in &mut self.lanes {
+            if lane.stopped.is_some() {
+                continue;
+            }
             if lane.gone {
                 lane.outcome = Outcome::Gone;
                 continue;
@@ -1315,6 +1559,71 @@ impl Engine {
                 }
             }
         }
+        // A change of a presentation's channels is held to what the unit's
+        // decoding did, which the look before it cannot always see: a
+        // restart header after the first block, or one whose block fails.
+        // Stopping, the new count is never lent under the old one, and the
+        // unit refused is not counted; followed, what is named is what came
+        // of the unit, its count or, as many channels, their assignment. An
+        // assignment is the major sync's, already in force: it is named
+        // whatever became of the unit's decoding, also where nothing of the
+        // presentation had been decoded before it (round 8, K10).
+        let mut followed = None;
+        for k in 0..self.lanes.len() {
+            if !self.lanes[k].live() {
+                continue;
+            }
+            let counted = before[k].is_some_and(|was| {
+                matches!(self.lanes[k].outcome, Outcome::Pending) && self.channels(k) != was
+            });
+            if stop && counted {
+                if !self.stops_apart {
+                    for (lane, counted) in self.lanes.iter_mut().zip(&mut counted_before) {
+                        if let Some(counted) = counted.take() {
+                            lane.stats.put_back(counted);
+                        }
+                    }
+                    self.close_units();
+                    return Err(Error::ConfigChanged {
+                        what: ConfigChange::CHANNEL_COUNT,
+                    });
+                }
+                if let Some(counted) = counted_before[k].take() {
+                    self.lanes[k].stats.put_back(counted);
+                }
+                self.lanes[k].stop(ConfigChange::CHANNEL_COUNT, &mut self.faults);
+            } else if counted {
+                followed = Some(ConfigChange::CHANNEL_COUNT);
+            } else if assigned[k] && followed.is_none() {
+                followed = Some(ConfigChange::CHANNEL_ASSIGNMENT);
+            }
+        }
+        if let Some(what) = followed
+            && !stop
+            && self.change.is_none()
+        {
+            // followed: the restart headers of the unit set the substreams
+            // up for the channels they declare, and nothing else starts again
+            self.change = Some(ConfigChange {
+                unit: index,
+                what,
+                old: old.take().unwrap_or_else(|| self.config.clone()),
+                new: self.config.clone(),
+            });
+        }
+        // A duplicate is one decision for the access unit (round 8, K8,
+        // P4-b): a presentation drops the unit where its timing and its own
+        // samples repeat the unit before, as it always did, and where every
+        // substream segment repeats that unit's too, so that a presentation
+        // that does not read the substreams above it drops what the widest
+        // one drops and keeps what it keeps. Asked only where a presentation
+        // has a candidate, which is rare.
+        let repeats = self
+            .lanes
+            .iter()
+            .any(|lane| lane.duplicate_timing && lane.duplicate_samples)
+            && self.repeats_the_unit_before(&au, unit);
+        self.keep_as_the_unit_before(&au, unit);
         for k in 0..self.lanes.len() {
             let channels = self.channels(k);
             let lane = &mut self.lanes[k];
@@ -1336,7 +1645,7 @@ impl Engine {
             }
             let len = spa.saturating_sub(self.sub[lane.top].zero_samples);
             let duplicate =
-                lane.duplicate_timing && lane.duplicate_samples && !lane.keep_duplicates;
+                lane.duplicate_timing && lane.duplicate_samples && repeats && !lane.keep_duplicates;
             lane.stats.units += 1;
             if duplicate {
                 lane.stats.duplicates += 1;
@@ -1414,6 +1723,7 @@ impl Engine {
                 fault.and_then(|k| self.faults.get(k)),
             )),
             Outcome::Gone => Some(Lent::Gone),
+            Outcome::Stopped(k) => self.faults.get(k).map(Lent::Stopped),
             Outcome::Pending | Outcome::Failed(_) => None,
         }
     }
@@ -1425,7 +1735,9 @@ impl Engine {
     pub(crate) fn strict(&self, lane: usize) -> Option<Strict<'_>> {
         match self.lanes[lane].outcome {
             Outcome::Out(out, None) => Some(Strict::Samples(self.lend(lane, out))),
-            Outcome::Out(_, Some(k)) | Outcome::Failed(k) => self.faults.get(k).map(Strict::Fault),
+            Outcome::Out(_, Some(k)) | Outcome::Failed(k) | Outcome::Stopped(k) => {
+                self.faults.get(k).map(Strict::Fault)
+            }
             Outcome::Gone => Some(Strict::Gone),
             Outcome::Pending => None,
         }
@@ -1453,6 +1765,10 @@ pub(crate) enum Lent<'a> {
     Samples(Decoded<'a>, Option<&'a Error>),
     /// The configuration in force does not carry it.
     Gone,
+    /// A change of its channels stopped it: the error a decoder of its own
+    /// returned for the unit that carried the change, and returns for every
+    /// unit after it.
+    Stopped(&'a Error),
 }
 
 /// The error for a unit that left a presentation without an outcome, which
@@ -1502,6 +1818,26 @@ impl Decoder {
         self.engine.config_change()
     }
 
+    /// What access unit `unit` changes of the channels of the presentation
+    /// under the configuration in force, if it changes them
+    /// ([`ConfigChange::CHANNEL_COUNT`], [`ConfigChange::CHANNEL_ASSIGNMENT`]),
+    /// read without decoding it: a restart header opening the segment of
+    /// its top substream, and its major sync. A change only the decoding
+    /// shows -- a restart header after the first block -- is not seen here;
+    /// a decoder that follows names what the unit did change once it is
+    /// decoded ([`Decoder::config_change`]). `None` for a unit that changes
+    /// the configuration itself, and for one that does not parse (round 8,
+    /// K10).
+    #[must_use]
+    pub fn channel_change(&self, unit: &[u8]) -> Option<&'static str> {
+        let engine = &self.engine;
+        let (au, config) = AccessUnit::parse(unit, Some(&engine.config)).ok()?;
+        if au.major_sync.is_some() && engine.config.incompatible_with(&config).is_some() {
+            return None;
+        }
+        engine.channel_change(self.lane(), &au, unit, &config)
+    }
+
     /// The requested presentation.
     #[must_use]
     pub fn presentation(&self) -> usize {
@@ -1542,10 +1878,30 @@ impl Decoder {
 
     /// Decodes one access unit.
     pub fn decode(&mut self, unit: &[u8]) -> Result<Decoded<'_>> {
+        let out = self.strict_unit(unit)?;
+        Ok(self.engine.lend(0, out))
+    }
+
+    /// Decodes one access unit as [`Decoder::decode`] does, and lends the
+    /// change of configuration it carries together with its samples, as
+    /// [`Decoder::decode_following`] does for a decode that conceals.
+    pub fn decode_strictly_following(&mut self, unit: &[u8]) -> Result<Following<'_>> {
+        let out = self.strict_unit(unit)?;
+        Ok(Following {
+            decoded: self.engine.lend(0, out),
+            fault: None,
+            change: self.engine.config_change(),
+        })
+    }
+
+    /// The body of [`Decoder::decode`], before the samples are lent.
+    fn strict_unit(&mut self, unit: &[u8]) -> Result<UnitOut> {
         self.engine.decode_unit(unit, false)?;
         match self.engine.lanes[0].outcome {
-            Outcome::Out(out, None) => Ok(self.engine.lend(0, out)),
-            Outcome::Out(_, Some(k)) | Outcome::Failed(k) => Err(self.take(k)),
+            Outcome::Out(out, None) => Ok(out),
+            Outcome::Out(_, Some(k)) | Outcome::Failed(k) | Outcome::Stopped(k) => {
+                Err(self.take(k))
+            }
             Outcome::Gone => Err(self.gone()),
             Outcome::Pending => Err(no_outcome(self.lane().presentation)),
         }
@@ -1589,7 +1945,7 @@ impl Decoder {
         match self.engine.lanes[0].outcome {
             Outcome::Out(out, fault) => Ok((out, fault.map(|k| self.take(k)))),
             Outcome::Gone => Err(self.gone()),
-            Outcome::Failed(k) => Err(self.take(k)),
+            Outcome::Failed(k) | Outcome::Stopped(k) => Err(self.take(k)),
             Outcome::Pending => Err(no_outcome(self.lane().presentation)),
         }
     }
@@ -1797,6 +2153,18 @@ mod tests {
             assert!(sd.recorrelated == fresh.recorrelated, "substream {i}");
             assert_eq!((sd.decoded, sd.zero_samples), (0, 0), "substream {i}");
         }
+    }
+
+    /// A caller may hand over more than the access unit: what is kept of it
+    /// for the repeat check is the unit, not the rest of the slice.
+    #[test]
+    fn no_more_than_the_access_unit_is_kept_of_a_longer_slice() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, _) = AccessUnit::parse(&units[0], None).unwrap();
+        let mut decoder = Decoder::new(first.major_sync.as_ref().unwrap(), 0).unwrap();
+        decoder.decode(&units.concat()).unwrap();
+        assert!(decoder.engine.prev_unit.len() <= units[0].len());
+        assert!(decoder.engine.repeats_the_unit_before(&first, &units[0]));
     }
 
     #[test]

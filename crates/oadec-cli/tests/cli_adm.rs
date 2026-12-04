@@ -225,7 +225,8 @@ fn dbmd_chunk(path: &Path) -> Vec<u8> {
 
 /// `--warp-mode` reaches the two outputs where Dolby's converter puts it:
 /// `warpMode` in the `.atmos` header and byte 152 of `dbmd` segment 9. `stream`
-/// takes what the stream declares, and a TrueHD stream declares none.
+/// takes what the stream declares; the first payload of the TrueHD fixture
+/// declares none (it has no trim element).
 #[test]
 fn warp_mode_reaches_the_damf_header_and_the_adm_dbmd() {
     let dir = temp("warp");
@@ -262,7 +263,7 @@ fn warp_mode_reaches_the_damf_header_and_the_adm_dbmd() {
 
     let (thd_kept, err) = header(&thd, "thd", Some("stream"));
     assert!(!thd_kept.contains("warpMode"), "{thd_kept}");
-    assert!(err.contains("has declared a warp mode"), "{err}");
+    assert!(err.contains("declares no warp mode"), "{err}");
     let (thd_set, _) = header(&thd, "thdset", Some("normal"));
     assert!(thd_set.contains("    warpMode: normal\n"), "{thd_set}");
 

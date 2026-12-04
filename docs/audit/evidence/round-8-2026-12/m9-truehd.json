@@ -1,0 +1,1380 @@
+{
+ "schema": "oadec-measurement-manifest",
+ "schema_version": 1,
+ "round": "8",
+ "scenario": "M9",
+ "title": "TrueHD against Reference Player 4.3 and truehdd, and the resource gate (M9.15-M9.18, M9.22)",
+ "created_utc": "2026-12-03T06:09:44Z",
+ "lock": {
+  "lock_format": "oadec-oracles-lock/1",
+  "lock_created_utc": "2026-12-01T19:25:37Z",
+  "tools": {
+   "dme_dee": {
+    "label": "Dolby Media Encoder (resources/dee-dir)",
+    "product_version": "4.0.0",
+    "files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+    "file_count": 12
+   },
+   "drp": {
+    "label": "Dolby Reference Player (with gst-plugins)",
+    "product_version": "4.3.0",
+    "files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+    "file_count": 244
+   },
+   "ffmpeg": {
+    "label": "FFmpeg",
+    "product_version": "see version_string",
+    "files_sha256": "024c03997e7f317072ecff0c1e65dd697622432212784efcb422ede0c0f9feed",
+    "file_count": 2
+   },
+   "joc_tap": {
+    "label": "oadec example joc_tap, built at the round's candidate (QMF tap)",
+    "product_version": "see version_string",
+    "files_sha256": "72927aa46f01c2e18953b3d10f630e86340e812df6f15af2c3396c6a5606a18b",
+    "file_count": 1
+   },
+   "oadec_b0": {
+    "label": "oadec built at round 7 base B0",
+    "product_version": "0.10.0+B0",
+    "files_sha256": "4925153ecedd3a65133bc1066080f41b5d54cb20e081f650dfc416a881e8b2a1",
+    "file_count": 1
+   },
+   "oadec_path": {
+    "label": "oadec on PATH (release 0.10.0)",
+    "product_version": "0.10.0",
+    "files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+    "file_count": 1
+   },
+   "python_numpy": {
+    "label": "Python with numpy (analysis interpreter)",
+    "product_version": "see version_string",
+    "files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+    "file_count": 1
+   },
+   "truehdd": {
+    "label": "truehdd (second opinion, not an oracle)",
+    "product_version": "see version_string",
+    "files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+    "file_count": 1
+   },
+   "truehdd_5923aaf": {
+    "label": "truehdd at 5923aaf (second opinion, not an oracle)",
+    "product_version": "5923aaf",
+    "files_sha256": "9445f4d33c302961ea75861672a32065dd164da1db5137491b31dfd1d23d5c93",
+    "file_count": 1
+   },
+   "truehdd_b7503a0": {
+    "label": "truehdd at b7503a0 (second opinion, not an oracle)",
+    "product_version": "b7503a0",
+    "files_sha256": "b1072bc2927e9cf239d2a2b1e6062c8ef1fba6da5d42babfa87f569f1010ecbb",
+    "file_count": 1
+   }
+  }
+ },
+ "tool_versions": [
+  {
+   "name": "atmos_info",
+   "file": "atmos_info.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "AtmosInfo Tool 2.0.0, library 3.2.0+devel_builder.d8a9b000; belongs to Dolby Encoding Engine 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version 1 and of --help",
+   "sha256": "ea13c3b9a7975d6314e37c262bac800248284cd23a6dfd5a29f1c087301b447b",
+   "bytes": 9431504,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4_encoder",
+   "file": "dee_ac4_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cca55ed1eaa9b1e4cf9377a53f506e167bc2be58dee58a84a5f72f0237476cdb",
+   "bytes": 33612752,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4ajoc_encoder",
+   "file": "dee_ac4ajoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "304c5aa61198dc52b1edff8def0cf53ca904409664cf077f1342a05116f56287",
+   "bytes": 38576080,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ac4ims_encoder",
+   "file": "dee_ac4ims_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "cc3ecc8c1583e6338b9106bea01da7fc9b0983ad78b6c8adec72f88a297ba429",
+   "bytes": 41179600,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_convert_sample_rate",
+   "file": "dee_convert_sample_rate.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "362275a6c818698500449cd55964bcb843566e5727e99d44095dce2505d0bf26",
+   "bytes": 15097296,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ddp_encoder",
+   "file": "dee_ddp_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "87e8f379b7d961e55ae9a5a0a77260c4d3b144d2ab26f6d149708bf189bd92ea",
+   "bytes": 27125712,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_ddpjoc_encoder",
+   "file": "dee_ddpjoc_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "accd10b6a2a95d6305b8029a06d8886f74900293aabeab8debe7f34a4612f898",
+   "bytes": 31098320,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_dthd_encoder",
+   "file": "dee_dthd_encoder.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "52dbd277e07e17545c6fddc2d7b1eef34922db4d3cd83ace00822058a47a7b94",
+   "bytes": 44058576,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_mp4demuxer",
+   "file": "dee_mp4demuxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "56238c6d778896a0ceb593777c6c9cfb378cd53bd25cf585504d14e7e487453c",
+   "bytes": 15017424,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "dee_mp4muxer",
+   "file": "dee_mp4muxer.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "This tool belongs to the Dolby Encoding Engine version 6.5.4-dme+b56bc97e",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "58a1af97ab68c54d39b127a96f3b0c9cc6d901eb8385cf32e93703435c73c57e",
+   "bytes": 15448016,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "drp",
+   "file": "drp.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "Dolby Reference Player 4.3.0.19359",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of drp.exe --version",
+   "sha256": "a96461e2cae51a895954a63b2e615138223e15f5fa048d9fb91b7657a346111e",
+   "bytes": 23340544,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "ffmpeg",
+   "file": "ffmpeg.exe",
+   "product": "FFmpeg",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "e39a0fa297b9a4ecc1dd68e1b2f57e1df08535c024e35a37002812de8bae31c5",
+   "bytes": 234283008,
+   "tool_files_sha256": "024c03997e7f317072ecff0c1e65dd697622432212784efcb422ede0c0f9feed",
+   "tool_file_count": 2,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "its SHA-256 differs from the one m5-tool-identity.json names, so that record's version is not used"
+  },
+  {
+   "name": "gst_inspect",
+   "file": "gst-inspect-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-inspect-1.0 version 1.22.10 (GStreamer 1.22.10); Dolby plugins report Version 0.0.1",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version and of gst-inspect-1.0 <element>",
+   "sha256": "8e21b1e5a3d24882737e5b06eed7617032b95600e8f1cf15f8be5b30aa0350b3",
+   "bytes": 59904,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "gst_launch",
+   "file": "gst-launch-1.0.exe",
+   "product": "Dolby Reference Player (with gst-plugins)",
+   "product_version": "4.3.0",
+   "version_string": "gst-launch-1.0 version 1.22.10 (GStreamer 1.22.10)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version",
+   "sha256": "4d0fbe0b01110a2a8bc8dccf8b704734d027a9bd2e46c24ce00dd501dbba56c4",
+   "bytes": 35840,
+   "tool_files_sha256": "b2d503215f511283aa9d5dd806b0eb30bfe0790a43922f19460a2b01dc40ebfd",
+   "tool_file_count": 244,
+   "signature_status": "NotSigned",
+   "signature_rule": "sha256_continuity",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "joc_tap",
+   "file": "joc_tap.exe",
+   "product": "oadec example joc_tap, built at the round's candidate (QMF tap)",
+   "product_version": "see version_string",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "ce1cbf49e846a76954af43a8543b6dbb74c1ab9b9292bd8ea9ba9edca5678e17",
+   "bytes": 738304,
+   "tool_files_sha256": "72927aa46f01c2e18953b3d10f630e86340e812df6f15af2c3396c6a5606a18b",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "mediainfo",
+   "file": "MediaInfo.exe",
+   "product": "Dolby Media Encoder (resources/dee-dir)",
+   "product_version": "4.0.0",
+   "version_string": "MediaInfoLib - v26.05",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --help",
+   "sha256": "5ad657d839307fd101fa44dd6f034f0619ca61efebcacae614baea4a9b9eaf83",
+   "bytes": 384976,
+   "tool_files_sha256": "a24e67e7a10cdd1c5c8c6ef4926905642368115dd2c345b703f45ede6bf00210",
+   "tool_file_count": 12,
+   "signature_status": "Valid",
+   "signature_rule": "required",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "oadec_b0",
+   "file": "oadec-b0.exe",
+   "product": "oadec built at round 7 base B0",
+   "product_version": "0.10.0+B0",
+   "version_string": "oadec 0.10.0",
+   "version_source": "built from 505a2f1, the round's base",
+   "sha256": "29d9324226743a0f75bd1eb91ba64bedab9ff81fb7c69efb9c39053729fdee62",
+   "bytes": 4886528,
+   "tool_files_sha256": "4925153ecedd3a65133bc1066080f41b5d54cb20e081f650dfc416a881e8b2a1",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "oadec_path",
+   "file": "oadec.exe",
+   "product": "oadec on PATH (release 0.10.0)",
+   "product_version": "0.10.0",
+   "version_string": null,
+   "version_source": "not obtained",
+   "sha256": "95f55686ca6df9004c9a5e58ad2c9e431db7b01cd648d57558611ed080ed4df5",
+   "bytes": 4716544,
+   "tool_files_sha256": "6837fcdeba4e5b31b29aae7aa7cade37d55a235f2043c84b35dc75e2d703cfaf",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode",
+   "version_unavailable_reason": "m5-tool-identity.json names no version for it"
+  },
+  {
+   "name": "python_numpy",
+   "file": "python.exe",
+   "product": "Python with numpy (analysis interpreter)",
+   "product_version": "see version_string",
+   "version_string": "Python 3.12.10, numpy 1.26.4",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version; numpy.__version__ from the same interpreter",
+   "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+   "bytes": 274424,
+   "tool_files_sha256": "6615a8465f4f039b906dbfa7322555b3b08dda8c62cbd20c274d028cc4fcc6f4",
+   "tool_file_count": 1,
+   "signature_status": "Valid",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd",
+   "file": "truehdd.exe",
+   "product": "truehdd (second opinion, not an oracle)",
+   "product_version": "see version_string",
+   "version_string": "truehdd b54f209 (truehd library 0.7.1)",
+   "version_source": "m5-tool-identity.json (same SHA-256): m0-tool-identity.json (same SHA-256): output of --version (build time left out)",
+   "sha256": "5e928fb361a289ea942f09e03bbf1f0858580fd38b15c9f04fd811c0de840d48",
+   "bytes": 3413504,
+   "tool_files_sha256": "6d88293b5eae36e6295b45b62629feb66ab93c59a9775c4381266a7831adb149",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd_5923aaf",
+   "file": "truehdd.exe",
+   "product": "truehdd at 5923aaf (second opinion, not an oracle)",
+   "product_version": "5923aaf",
+   "version_string": "truehdd 0.6.2-81-g5923aaf (truehd library 0.7.2)",
+   "version_source": "the build record of the round (--version)",
+   "sha256": "1e797ed196b28c3f3439ce360ad87800f66706e71e5832ae4fec574eaa994b5b",
+   "bytes": 3527680,
+   "tool_files_sha256": "9445f4d33c302961ea75861672a32065dd164da1db5137491b31dfd1d23d5c93",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  },
+  {
+   "name": "truehdd_b7503a0",
+   "file": "truehdd.exe",
+   "product": "truehdd at b7503a0 (second opinion, not an oracle)",
+   "product_version": "b7503a0",
+   "version_string": "truehdd 0.6.2-63-gb7503a0 (truehd library 0.7.2)",
+   "version_source": "the build record of the round (--version)",
+   "sha256": "4fdcc7b14066fbc111a4c31bd3b2cc5a9d86bd3c27ac0b4577043d8d2bb6a2a9",
+   "bytes": 3441664,
+   "tool_files_sha256": "b1072bc2927e9cf239d2a2b1e6062c8ef1fba6da5d42babfa87f569f1010ecbb",
+   "tool_file_count": 1,
+   "signature_status": "NotSigned",
+   "signature_rule": "recorded",
+   "signature_source": "authenticode"
+  }
+ ],
+ "inputs": [
+  {
+   "label": "M9.15.THD-T1-t1cut",
+   "sha256": "6184c89e418cbbd6e4dfe82ec5ed772e8526151b88e52b5795f5d53da33c031f",
+   "bytes": 13914572
+  },
+  {
+   "label": "M9.15.authored-scene",
+   "sha256": "d782d604093578e8c73a190e37ef7a6f7a4b5b7421cfaa274f9bfd406b026061",
+   "bytes": 546456
+  },
+  {
+   "label": "M9.15.holdout-02",
+   "sha256": "8e2df23c206f9836fb9b22db44f6525a4f94ce5beae3c9a1d0a099bce2c05953",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-04",
+   "sha256": "12490cea880d92e89f339b3e5a28aef57afa77bda371c7acfc67e9aded0cbac2",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-05",
+   "sha256": "2ad7a3f404810b6368c8c0be19bf115d6fc3e410df58975180b4d543693b2fa0",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-06",
+   "sha256": "56db3504d1bd4fe17691baf523255dc3fa888280d5ef878b6e0a4272c4e91a62",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-07",
+   "sha256": "e7f77dbd81a8169046cd386bdd230c3c69d943419dee444c3335598edfdf2e63",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-08",
+   "sha256": "78a6d86345e1bde04e01d8de72bee9e1522a3fdf21b5df786b4f5a0e3349c0e1",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-10",
+   "sha256": "f2c1bb846f26be41090211751094998636b437e1a5d3b00d41d18009072bd351",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-11",
+   "sha256": "e94859481772a0c29b6b102d6aaae826dac0c2265947f4ad8c89840cec682391",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-21",
+   "sha256": "60947c1d9ef86df5caad9941a4691f407d08a4dba9e6f9e09ceea1a55d0018a0",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.holdout-23",
+   "sha256": "dbe1689cd212dcc13d1f7f41255fe072fadc2f9c4f64a9a670e845b2eee9e441",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.15.r6-timing-01",
+   "sha256": "8da9b45445b13541d624600d9497a830f005a11cd16a3faccdbb8be67f94d620",
+   "bytes": 25000000
+  },
+  {
+   "label": "M9.15.r6-timing-02",
+   "sha256": "ca327831fbbd9e8bf8a63f753ab02412f90bbcf021920bca7d382a625ecd4ed1",
+   "bytes": 25000000
+  },
+  {
+   "label": "M9.15.r6-timing-03",
+   "sha256": "52d14d75e4cf7aa8c8b51fd53431b86835dc34c47980ba624161bdba11577766",
+   "bytes": 25000000
+  },
+  {
+   "label": "M9.15.r6-timing-04",
+   "sha256": "cd770879da480c95944d42d2ebabc478f0b8f76a05e443afcc6de2338df97df4",
+   "bytes": 25000000
+  },
+  {
+   "label": "M9.15.r6-timing-05",
+   "sha256": "10a791f8e68ed29f6972278841401068f82fe60320d364ad3bb34180ab86a038",
+   "bytes": 25000000
+  },
+  {
+   "label": "M9.15.r6-timing-06",
+   "sha256": "1b35e1fb701b467915cbfae0fd1570df0a3ca772d959d3ccf4e1729d76945c73",
+   "bytes": 25000000
+  },
+  {
+   "label": "M9.16.THD-T1 first 2400 AU (unedited)",
+   "sha256": "9ee21f2e47cf6b135121860974f048be69e20250b79ee7870a4aec0658ff23eb"
+  },
+  {
+   "label": "M9.16.THD-T3 disc cut (unedited)",
+   "sha256": "0b434d212c026178f17830d00cf9cb37e10e9e174563863391524d4a48485d86"
+  },
+  {
+   "label": "M9.16.THD-T3 remux cut (unedited)",
+   "sha256": "4d6e0fdb434b6e96535e451b78e80ae7fb2209be3f338d8790ce2fe9c7c8026b"
+  },
+  {
+   "label": "M9.16.holdout-01 (unedited)",
+   "sha256": "1e7ae4cd90ef735e79c5aaad056de7b6c8ef3877e914c42609abaf7b030703e3"
+  },
+  {
+   "label": "M9.16.holdout-01-restored.thd",
+   "sha256": "d1ba321c21ee212c88bb4d6af39ce58dceb82cde06341ddf0251eecc90cf1fb5",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-12-restored.thd",
+   "sha256": "493fd345050a9872d65766cd448987ce7e45c540750e180225ad00504094a341",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-15-restored.thd",
+   "sha256": "4a77cfcee5b5e7dd6529f27837944b26559b02c3d82bea6acc8725ec466ebe28",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-17-restored.thd",
+   "sha256": "7f88ed01426eae4dc62d90fe3fa99705fccbb24a700e4717a5a32c7b921806c2",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-19-restored.thd",
+   "sha256": "1db7fe5323b145d051d83c0a536a381a3182c9d16140b20b4b8f12d8d3fa9b4f",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-20-restored.thd",
+   "sha256": "9a40bd9e17aef97811d6797e280c8011d9d1a64e6a4a74457a3c56f64d92c804",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-23-restored.thd",
+   "sha256": "63fda21991405f73990cc901563cacbbca29248c1d2b3d90cc6a86834cde755d",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-26-restored.thd",
+   "sha256": "70f85b8b48d941c97af21b9743f64c609283435ffb989195fd9332bb06f3d0d8",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.holdout-28-restored.thd",
+   "sha256": "427659b1ede38f0cc33f1a904dda068e25b52b36bd13bedb097b7c540fee51b1",
+   "bytes": 50000000
+  },
+  {
+   "label": "M9.16.m-c3 holdout-27 twoch 63",
+   "sha256": "e1db7ddc3e45cc43f5a48b2078ad39eac239727eff608b9cc932c55c977e847d"
+  },
+  {
+   "label": "M9.17.mc4-01.thd",
+   "sha256": "c95d96e75d060b891902507b773eaf2ff5e8decc2a5245461983b72d67905df5",
+   "bytes": 78556138
+  },
+  {
+   "label": "M9.17.mc4-02.thd",
+   "sha256": "b5afa18f0815e638813cd7be76c7c98dde52e022f63f262ae45f91baebad9556",
+   "bytes": 116733508
+  },
+  {
+   "label": "M9.22.THD-T1",
+   "sha256": "39f10c18d2c1f2e713fac2b013b84bab5ff4b0124ebfbd9e5f761fe77d0db7e1",
+   "bytes": 5126270622
+  }
+ ],
+ "outputs": [
+  {
+   "label": "M9.16.m916-ctrl1-holdout-01-unedited.mp4",
+   "sha256": "db4a6a240a7331f4771eb856c8b5d2357d362fb9b02d23680a8a1ca587bce685",
+   "bytes": 50559483
+  },
+  {
+   "label": "M9.16.m916-ctrl1-holdout-01-unedited.out.txt",
+   "sha256": "d515165c2a26feefa6d91d7e5c50e9b078b7d42b79ace64cb15e338325ebd67b",
+   "bytes": 5755
+  },
+  {
+   "label": "M9.16.m916-ctrl2-holdout-27-twoch63.mp4",
+   "sha256": "945f7a32c37cd2a15b04b9705c1f7d4477fcb65eb6e3f291cc741d8e4d54dd80",
+   "bytes": 50728135
+  },
+  {
+   "label": "M9.16.m916-ctrl2-holdout-27-twoch63.out.txt",
+   "sha256": "2c93c7936c434d655b8fcaf5549150fc507cc2457075a4cabf1437bfb50749b3",
+   "bytes": 5755
+  },
+  {
+   "label": "M9.16.m916-ctrl2-thd-t3-disc-twoch63.out.txt",
+   "sha256": "7ad38a5747b2fe2eabd9ce36b6eca1a2f78c364bdf1ae6654888f0319fdc0c53",
+   "bytes": 5755
+  },
+  {
+   "label": "M9.16.m916-ctrl3-thd-t3-disc-unedited.mp4",
+   "sha256": "2a4b32a023fb6a9750768b5709d4356483cfe46222844bbdf6a043a7172ab63b",
+   "bytes": 435405
+  },
+  {
+   "label": "M9.16.m916-ctrl3-thd-t3-disc-unedited.out.txt",
+   "sha256": "5713efc5988d1d9ab8533b41379899ca86c8b70c8a4588a4a8a56102ba7af285",
+   "bytes": 854200
+  },
+  {
+   "label": "M9.16.m916-ctrl3-thd-t3-remux-unedited.mp4",
+   "sha256": "e6bf83cb9d9f3d6ee2526fd997fe37f15be0796934c1292c4a354e55803fd77d",
+   "bytes": 435405
+  },
+  {
+   "label": "M9.16.m916-ctrl3-thd-t3-remux-unedited.out.txt",
+   "sha256": "d557c9fe564a9cebdc976ea300ed39d8e8c89a8446f2c52f50e643d1b521a383",
+   "bytes": 5755
+  },
+  {
+   "label": "M9.16.m916-desc-thd-t1-2400au.mp4",
+   "sha256": "38bd5537cbf784c3be1621c16394d5dcc2f2aa9033ec3fd68fd005b6ce600f74",
+   "bytes": 140647
+  },
+  {
+   "label": "M9.16.m916-desc-thd-t1-2400au.out.txt",
+   "sha256": "3980c8596a3fcbdcad5db5b9b4da91677d9ebd087da3bf844eb84319cd2c9c31",
+   "bytes": 853880
+  },
+  {
+   "label": "M9.16.m916-holdout-01-restored.mp4",
+   "sha256": "6f53ec287a1c29d899d677539b05fddfc35a00fd0a7d000d063df898f0fae37a",
+   "bytes": 50559483
+  },
+  {
+   "label": "M9.16.m916-holdout-01-restored.out.txt",
+   "sha256": "d217e53db4a7ba0140703f72e93493557c8b39ad4f94ff483013ca91db6c9a98",
+   "bytes": 49033056
+  },
+  {
+   "label": "M9.16.m916-holdout-12-restored.mp4",
+   "sha256": "a49770faf375587624a246e3d43f91cb5b99b47639c17ae967f46e0e7dfb1547",
+   "bytes": 50526027
+  },
+  {
+   "label": "M9.16.m916-holdout-12-restored.out.txt",
+   "sha256": "73d5cf364122141b8ea4b8d150f8738056ad0369d9b705e23a71af7cb9517248",
+   "bytes": 46083674
+  },
+  {
+   "label": "M9.16.m916-holdout-15-restored.mp4",
+   "sha256": "868ffa5d052b4f329e545bb17a2f0d83875b7c39f693a57c45533ef345151446",
+   "bytes": 50517589
+  },
+  {
+   "label": "M9.16.m916-holdout-15-restored.out.txt",
+   "sha256": "76af816d9dc2d4d477f5df658950a9fbf3627ab37c984127b277e172c382a074",
+   "bytes": 45341006
+  },
+  {
+   "label": "M9.16.m916-holdout-17-restored.mp4",
+   "sha256": "d6cba73b2a25416463bc1e7f29cb97ca38587d39490a6d4129a9fdff8ea73a23",
+   "bytes": 50434341
+  },
+  {
+   "label": "M9.16.m916-holdout-17-restored.out.txt",
+   "sha256": "069584da661bec4e10990490b22d82ca28adb806c041d7d04b83d7b7005b4c8a",
+   "bytes": 5755
+  },
+  {
+   "label": "M9.16.m916-holdout-19-restored.mp4",
+   "sha256": "3bced12630fe2c244f4d8fab8d957495585d4603e8f3360988da3c1c9e54f4ed",
+   "bytes": 50655175
+  },
+  {
+   "label": "M9.16.m916-holdout-19-restored.out.txt",
+   "sha256": "817988bef7b65589744a68b5a1fc134fe3192cb64b687ab54b16e9ddf2d878cc",
+   "bytes": 57422910
+  },
+  {
+   "label": "M9.16.m916-holdout-20-restored.mp4",
+   "sha256": "96a60f771241ac431f5a2dc42c8304b8fad803ed1d6e0ac456efbbd38e074d8f",
+   "bytes": 50451785
+  },
+  {
+   "label": "M9.16.m916-holdout-20-restored.out.txt",
+   "sha256": "d3f7faff89c105922cf4d4d4493e3ca2e828ee1dc58b8cd6c8473d6c77c86584",
+   "bytes": 39583914
+  },
+  {
+   "label": "M9.16.m916-holdout-23-restored.mp4",
+   "sha256": "c9a4f8bd28051154626dde59ea5a76e07587b63d4e310deae0e778ea5a785e41",
+   "bytes": 50506067
+  },
+  {
+   "label": "M9.16.m916-holdout-23-restored.out.txt",
+   "sha256": "e682f083678ee841bab159a13e4357a02489356009bbbe457ab637fea75e6d76",
+   "bytes": 44321546
+  },
+  {
+   "label": "M9.16.m916-holdout-26-restored.mp4",
+   "sha256": "fa87683ac7056ddf8c8ab8c6e930c50aca3cc46c7a4290219708d6a3ba96c0a0",
+   "bytes": 50697621
+  },
+  {
+   "label": "M9.16.m916-holdout-26-restored.out.txt",
+   "sha256": "8335c64e9beba958fa020844c94b2a9c01d9e9b720e19cc7595afbc0b339065b",
+   "bytes": 61150326
+  },
+  {
+   "label": "M9.16.m916-holdout-28-restored.mp4",
+   "sha256": "52e8b04aac706001da6459742023dcd32263b1d26d304ace39738029f21ad103",
+   "bytes": 50653573
+  },
+  {
+   "label": "M9.16.m916-holdout-28-restored.out.txt",
+   "sha256": "449ac4f88358d9463d610603ee3c17817d1a53fe567666e3de6bd7c66c87fda2",
+   "bytes": 57274642
+  },
+  {
+   "label": "M9.17.mc4-01.mp4",
+   "sha256": "867457572b4e078e54776cf42663111f619de536c7292b0dc6ea799254040d47",
+   "bytes": 79279171
+  },
+  {
+   "label": "M9.17.mc4-01.obj.s32",
+   "sha256": "580369a5d390e15695aa07aa9ae3e1e1b13e65ed2b00fd6cdef45d7a863de416",
+   "bytes": 457925120
+  },
+  {
+   "label": "M9.17.mc4-02.mp4",
+   "sha256": "c5644d361d61f2f5ddd6f0ec76f94ade53dce4cd32a7d80e4835ee4db73f0dc8",
+   "bytes": 117341129
+  },
+  {
+   "label": "M9.17.mc4-02.obj.s32",
+   "sha256": "a8b5c0be48d356036405317799ed423d0f701b20d32fbd0429543ffe7b29e233",
+   "bytes": 384253440
+  }
+ ],
+ "measurements": [
+  {
+   "id": "M9.15",
+   "question": "M-C2: against truehdd 5923aaf, after the listed -40-sample shift, are PCM and samplePos the same as oadec's? (M8.7b)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "oadec against truehdd 5923aaf after the listed shift: (a) differing PCM samples; (b) events whose samplePos differs",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class: the differences come only from the repeated-unit semantics",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M8.7b (M-C2): (a) = 0 and (b) = 0 after the listed shift -> supported; num_obj_info_blocks != 1 counted separately; plan section 5; lead decisions LK-15a, LK-15b.",
+    "conditions": {
+     "listed_differences": "holdout-08 and holdout-23 only: from truehdd's branch sample (1 115 160 = 27 879 x 40 on holdout-08; 1 053 080 on holdout-23) truehdd is 40 samples behind, that unit's OAMD events are absent in truehdd and the later samplePos are 40 lower; no difference in any other input",
+     "supported": "(a) = 0 and (b) = 0 after the listed shift",
+     "rejected": "any difference not on the list, a listed shift that does not occur included",
+     "unmeasurable": "the 5923aaf build is missing",
+     "t1cut": "lead decision LK-15b: the THD-T1 cut is re-extracted by the recorded extraction script; if its SHA-256 differs from the recorded one, that input is unmeasurable (never a success)",
+     "separate_count": "payloads with num_obj_info_blocks != 1 (truehdd stops on them) counted apart",
+     "full_track": "THD-T1 full is compared once, in M9.22 (M-C6), by 1 s window summaries; this row reads M9.22's 5923aaf windows and does not run it again",
+     "family": "lead decision L5: truehdd-<7 hex> names each truehdd build's family"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "truehdd is not a Dolby tool; second opinion, not an oracle"
+   },
+   "value": {
+    "class": "supported",
+    "inputs": {
+     "r6-timing-01": {
+      "frames": 3014240,
+      "payloads": 1964,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "r6-timing-02": {
+      "frames": 3362040,
+      "payloads": 2189,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "r6-timing-03": {
+      "frames": 2159360,
+      "payloads": 1406,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "r6-timing-04": {
+      "frames": 2396960,
+      "payloads": 1561,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "r6-timing-05": {
+      "frames": 4461720,
+      "payloads": 2906,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "r6-timing-06": {
+      "frames": 1024800,
+      "payloads": 669,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "authored-scene": {
+      "frames": 96000,
+      "payloads": 63,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-02": {
+      "frames": 5177360,
+      "payloads": 3371,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-04": {
+      "frames": 4579000,
+      "payloads": 2983,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-05": {
+      "frames": 6611360,
+      "payloads": 4305,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-06": {
+      "frames": 3432960,
+      "payloads": 2235,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-07": {
+      "frames": 4794720,
+      "payloads": 3122,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-08": {
+      "frames": 4240640,
+      "payloads": 2742,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": {
+       "branch_au": 27879,
+       "branch_sample": 1115160,
+       "shift_samples": -40
+      }
+     },
+     "holdout-10": {
+      "frames": 4721680,
+      "payloads": 3076,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-11": {
+      "frames": 4124760,
+      "payloads": 2687,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-21": {
+      "frames": 3034800,
+      "payloads": 1978,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     },
+     "holdout-23": {
+      "frames": 5007240,
+      "payloads": 3264,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": {
+       "branch_au": 26327,
+       "branch_sample": 1053080,
+       "shift_samples": -40
+      }
+     },
+     "THD-T1-t1cut": {
+      "frames": 1932880,
+      "payloads": 1259,
+      "differing_pcm_samples": 0,
+      "differing_sample_positions": 0,
+      "shift": null
+     }
+    },
+    "payloads_with_more_or_less_than_one_block": 0,
+    "thd_t1_windows_and_differing": {
+     "p2": [
+      13692,
+      0
+     ],
+     "p3": [
+      13692,
+      0
+     ]
+    },
+    "record_sha256": "b81a4a607daf357d519944564b2497f654029663c6aa0bcadd968c646147fb07"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "supported: 18 of 18 inputs: the listed shift of -40 samples is on holdout-08 and holdout-23 only, and after it no PCM sample and no samplePos differs; THD-T1 at full length has 0 differing windows (from M9.22)",
+   "answer": "supported",
+   "oracle_version_family": "truehdd-5923aaf",
+   "reference_version_family": "truehdd-5923aaf",
+   "commands": [
+    "truehdd decode --presentation 3 <input> (5923aaf)",
+    "oadec decode --format damf --no-bed-conform -o <output> <input>",
+    "python analyze_m915.py (sha256 67801c1b3b4890f03619155b82f1ed5a7ac86ba87e705ba655a392d57e975135)"
+   ],
+   "inputs": [
+    "M9.15.r6-timing-01",
+    "M9.15.r6-timing-02",
+    "M9.15.r6-timing-03",
+    "M9.15.r6-timing-04",
+    "M9.15.r6-timing-05",
+    "M9.15.r6-timing-06",
+    "M9.15.authored-scene",
+    "M9.15.holdout-02",
+    "M9.15.holdout-04",
+    "M9.15.holdout-05",
+    "M9.15.holdout-06",
+    "M9.15.holdout-07",
+    "M9.15.holdout-08",
+    "M9.15.holdout-10",
+    "M9.15.holdout-11",
+    "M9.15.holdout-21",
+    "M9.15.holdout-23",
+    "M9.15.THD-T1-t1cut",
+    "M9.22.THD-T1"
+   ]
+  },
+  {
+   "id": "M9.16",
+   "question": "H-C1: with only the dialogue-norm fields of each major sync written back to the S signature and the CRC recomputed, does Reference Player 4.3 open the nine titles it refused with 0xf9? (M-C3)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per title: the 0xf9 / 0xfe line and 'presentation not available' in the decoder log, and the exit code",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class of H-C1",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M-C3: at least 8 of the 9 titles open and the controls in their expected class -> supported; at most 4 -> rejected; if control (i) opens the group is invalid. Plan section 30 K12: dialnorm and CRC only, low priority; plan section 5: an original disc track in the control (lead decision LK-16a); control (i): lead decision LK-16d.",
+    "conditions": {
+     "edit": "only channel_meaning dialogue norms: twoch = 16ch + 6, sixch = eightch = 16ch; major sync CRC recomputed; the protection word is not computed and no key is searched; oadec verify 0 errors",
+     "supported": ">= 8 of the 9 open and every control in its expected class",
+     "rejected": "<= 4 of the 9 open",
+     "unresolved": "anything else",
+     "invalid": "control (i) opens: the group is invalid",
+     "controls": "(i) the unedited cuts, refusal expected: M8.6's stored refusals of the same cuts are reused, and one unedited cut, named before the session, is decoded again in the same session (lead decision LK-16d); (ii) two opened tracks with twoch written to 63, refusal expected: holdout-27 and the THD-T3 disc cut, the original disc track (lead decision LK-16a; holdout-04 and holdout-05 are not used, they cannot be told apart); (iii) THD-T3 disc and remux cuts, unedited (reproduction of the owner's record: disc opens, remux refused)",
+     "record": "of the nine, twoch is 63 in 8 titles and 31 in 1 (lead decision LK-16c; the R8-C report's count is corrected by the lead)",
+     "described_not_judged": "lead decision LK-16b: the twoch-only group and the three-field group are described in M9.16a and M9.16b; the verdict is on the nine together. THD-T1, first 2 400 units, unedited: decoded once and recorded here, not judged",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only; the round 7 refusals were 4.3 runs"
+   },
+   "value": {
+    "class": "supported",
+    "titles": {
+     "holdout-01": "opened",
+     "holdout-12": "opened",
+     "holdout-15": "opened",
+     "holdout-17": "refused",
+     "holdout-19": "opened",
+     "holdout-20": "opened",
+     "holdout-23": "opened",
+     "holdout-26": "opened",
+     "holdout-28": "opened"
+    },
+    "controls": {
+     "ctrl1-holdout-01-unedited": "refused",
+     "ctrl2-holdout-27-twoch63": "refused",
+     "ctrl2-thd-t3-disc-twoch63": "refused",
+     "ctrl3-thd-t3-disc-unedited": "opened",
+     "ctrl3-thd-t3-remux-unedited": "refused"
+    },
+    "described": "the disc cut with its two-channel dialogue norm set to 63 is byte-identical to the refused remux cut of the same title"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "supported: 8 of the 9 refused titles open after the edit and every control is in its expected class; holdout-17 is refused (0xf9)",
+   "answer": "supported",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe --gst-debug=dlbtruehddec:5,dlbtruehdparse:5 --gst-debug-no-color filesrc location=<input> ! qtdemux ! capssetter caps=audio/x-true-hd replace=true join=false ! dlbtruehdparse enable-metadata=true ! dlbtruehddec out-ch-config=21 presentation=16 ! fakesink  (15 runs)",
+    "<FFMPEG>/ffmpeg.exe -v error -y -i <input> -c:a copy -strict -2 -movflags faststart -f mp4 <output>  (15 runs)",
+    "edit of the dialogue norm fields and the major sync CRC only; no protection word is computed"
+   ],
+   "inputs": [
+    "M9.16.holdout-01 (unedited)",
+    "M9.16.THD-T3 disc cut (unedited)",
+    "M9.16.THD-T3 remux cut (unedited)",
+    "M9.16.m-c3 holdout-27 twoch 63",
+    "M9.16.holdout-01-restored.thd",
+    "M9.16.holdout-12-restored.thd",
+    "M9.16.holdout-15-restored.thd",
+    "M9.16.holdout-17-restored.thd",
+    "M9.16.holdout-19-restored.thd",
+    "M9.16.holdout-20-restored.thd",
+    "M9.16.holdout-23-restored.thd",
+    "M9.16.holdout-26-restored.thd",
+    "M9.16.holdout-28-restored.thd",
+    "M9.16.THD-T1 first 2400 AU (unedited)"
+   ]
+  },
+  {
+   "id": "M9.16a",
+   "question": "M-C3 by edit group, twoch only (one field edited): which of these titles open after the edit? (M-C3, description)",
+   "evidence_class": "K",
+   "threshold": null,
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only (M9.16's runs)"
+   },
+   "value": {
+    "class": "descriptive",
+    "titles": {
+     "holdout-01": "opened",
+     "holdout-12": "opened",
+     "holdout-15": "opened",
+     "holdout-19": "opened",
+     "holdout-20": "opened",
+     "holdout-26": "opened",
+     "holdout-28": "opened"
+    }
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "descriptive: a description (threshold null), one field edited: 7 of 7 titles open",
+   "answer": "descriptive",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "the runs of M9.16 (7 of them)"
+   ]
+  },
+  {
+   "id": "M9.16b",
+   "question": "M-C3 by edit group, three fields (twoch, sixch, eightch): which of these titles open after the edit? (M-C3, description)",
+   "evidence_class": "K",
+   "threshold": null,
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 only (M9.16's runs)"
+   },
+   "value": {
+    "class": "descriptive",
+    "titles": {
+     "holdout-17": "refused",
+     "holdout-23": "opened"
+    }
+   },
+   "verdict": "unmeasurable",
+   "verdict_reason": "descriptive: a description (threshold null), three fields edited: 1 of 2 titles open",
+   "answer": "descriptive",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "the runs of M9.16 (2 of them)"
+   ]
+  },
+  {
+   "id": "M9.17",
+   "question": "H-C2: on a second Dolby title with a repeated output slot, does Dolby keep the repeated unit as oadec does? (M-C4)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per chosen title: length and differing samples of Dolby's object decode against oadec's and against truehdd 5923aaf's, at the repeated unit and after it",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "supported"
+    ],
+    "unit": "class of H-C2",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "lead decision LK-17 (R8-C report section 6, X-C audit section 5, plan section 5: an unresolved branch; plan section 9: the Dolby-free scan first).",
+    "conditions": {
+     "supported": "every chosen title: Dolby's length equals oadec's and 0 differing samples at dialogue norm -31; at -27, within M8.6's gain and residual thresholds (M8.6 conditions.others)",
+     "rejected": "any chosen title where Dolby equals truehdd 5923aaf (the repeated unit dropped)",
+     "unresolved": "a title that matches neither oadec nor truehdd 5923aaf; never counted as a success",
+     "unmeasurable": "no title passes the selection rule",
+     "rules": "every Dolby call through measure.py run after lock-verify, under r8-heavy.sh dolby, one at a time; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "Reference Player 4.3 / DEE 6.5.4 only; no stored result of an older Dolby family exists for these inputs, the measurement sets a 4.3/6.5 baseline"
+   },
+   "value": {
+    "class": "supported",
+    "titles": {
+     "mc4-01": {
+      "dialogue_norm": -27,
+      "dolby_frames": 7155080,
+      "oadec_frames": 7155080,
+      "truehdd_5923aaf_frames": 7155040,
+      "dolby_minus_oadec_frames": 0,
+      "dolby_minus_truehdd_frames": 40,
+      "oadec_minus_truehdd_frames": 40
+     },
+     "mc4-02": {
+      "dialogue_norm": -27,
+      "dolby_frames": 6003960,
+      "oadec_frames": 6003960,
+      "truehdd_5923aaf_frames": 6003920,
+      "dolby_minus_oadec_frames": 0,
+      "dolby_minus_truehdd_frames": 40,
+      "oadec_minus_truehdd_frames": 40
+     }
+    },
+    "record_sha256": "8f57edb1775f83d42547a3a446fd4f8cc3ce44379155530788c36ba085e2f517"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "supported: 2 of 2 titles: Dolby's decode has the length of oadec's, 40 samples more than truehdd 5923aaf gives, and the residual is within the bounds of M8.6",
+   "answer": "supported",
+   "oracle_version_family": "drp-4.3",
+   "reference_version_family": "drp-4.3",
+   "commands": [
+    "<DRP>/gst-launch-1.0.exe filesrc location=<input> ! qtdemux ! capssetter caps=audio/x-true-hd replace=true join=false ! dlbtruehdparse enable-metadata=true ! dlbtruehddec out-ch-config=21 presentation=16 ! audio/x-raw(meta:DlbObjectAudioMeta),format=S32LE ! identity ! filesink location=<output>  (2 runs)",
+    "<FFMPEG>/ffmpeg.exe -v error -y -i <input> -c:a copy -strict -2 -movflags faststart -f mp4 <output>  (2 runs)",
+    "oadec decode -p 3 --format pcm --order stream -o <output> <input>",
+    "truehdd decode --presentation 3 <input> (5923aaf)",
+    "python analyze_m917.py (sha256 0a63467243608654cd47a08e00758fd417c033869f0cced678ed238bfa9a9f43)"
+   ],
+   "inputs": [
+    "M9.17.mc4-01.thd",
+    "M9.17.mc4-02.thd"
+   ]
+  },
+  {
+   "id": "M9.18",
+   "question": "Resource stress, no Dolby tool: with WP3's bounds, does RSS(2N) - RSS(N) stay < 8 MiB and time(2N)/time(N) < 2.3, and the corpus within 5 % of B0? (M-C5)",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per scenario A1, A2 and B: RSS(2N) - RSS(N) and time(2N)/time(N) of oadec verify --json on synthetic streams of N and 2N frames or units; on the corpus: peak RSS and time of the candidate against B0",
+    "comparison": "in",
+    "kind": "categorical",
+    "value": [
+     "pass"
+    ],
+    "unit": "class: pass, fail (gate)",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "R8 plan section 17 M-C5 (RSS(2N) - RSS(N) < 8 MiB, time ratio < 2.3, corpus <= 5 %), section 9 (WP3: minimum N, a scenario without EMDF), lead decision L4 (scenario B: the RSS minimum does not apply) and L6 (class set pass / fail); lead decisions LK-18a (time is CPU time) and LK-18b (the corpus condition is counted here only). The thresholds are not changed.",
+    "conditions": {
+     "pass": "every scenario: RSS(2N) - RSS(N) < 8 MiB and time(2N)/time(N) < 2.3; corpus: peak RSS and time each within 5 % of B0",
+     "fail": "otherwise; also when the 2N run passes the run limit",
+     "measures": "lead decision LK-18a: RSS = the process's peak working set (GetProcessMemoryInfo PeakWorkingSetSize); time = the process's CPU time, user + kernel (GetProcessTimes); wall time recorded, not judged",
+     "minimum_N": {
+      "A1, A2": "the first N with time(N) >= 1.5 s and RSS(N) >= 32 MiB",
+      "B": "the first N with time(N) >= 1.5 s; the RSS(N) >= 32 MiB condition does not apply; B's RSS difference is described (L4)",
+      "search": "N0 = 4096 frames or units, doubled each step; at the first N meeting the minimum, 2N is measured"
+     },
+     "run_limit": "a run over 300 s of CPU, or not finished in 360 s of wall time, stops the search; a scenario whose minimum is never met is unmeasurable (never a success)",
+     "scenarios": {
+      "A1": "E-AC-3, a cut protection candidate in the skip field of every frame, JOC signalling removed: no EMDF at all",
+      "A2": "A1 with the template's own frame last: EMDF at the end",
+      "B": "TrueHD, major sync and restart header in every unit, input timing +20011 samples per unit: a branch judged in every unit"
+     },
+     "b0_record_kept": "the B0 sweep of WP3 stop 1 (A1 fail, A2 fail, B unmeasurable under the old minimum) stays in the record (L4)",
+     "corpus": "lead decision LK-18b: tools/bench.py on the 12 representative streams, bench lock (plan section 20); counted in this row only, the bench gate of plan section 20 refers here"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "oadec against oadec B0; no Dolby tool"
+   },
+   "value": {
+    "class": "fail",
+    "A1": {
+     "class": "unmeasurable",
+     "peak_mib": "9.25 to 9.77, 4096 to 1048576 frames"
+    },
+    "A2": {
+     "class": "unmeasurable",
+     "peak_mib": "9.25 to 9.33, 4096 to 1048576 frames"
+    },
+    "B": {
+     "class": "fail",
+     "units": [
+      2097152,
+      4194304
+     ],
+     "cpu_s": [
+      2.45,
+      6.27
+     ],
+     "peak_mib": [
+      17.2,
+      17.1
+     ],
+     "peak_difference_mib": -0.03,
+     "cpu_ratio": 2.554
+    },
+    "base_at_stop_1": {
+     "A1": {
+      "peak_difference_mib": 23.95,
+      "cpu_ratio": 5.83
+     },
+     "A2": {
+      "peak_difference_mib": 24.0,
+      "cpu_ratio": 3.64
+     }
+    },
+    "described_not_judged_ratio_on_performance_cores_only": {
+     "A1": 1.99,
+     "A2": 2.0,
+     "B": 2.01
+    },
+    "corpus_peak_memory_and_time_within_5_percent": "not recorded in this row",
+    "candidate": "3a94f79, sha256 90cc8fb96f81368f9c295aab508fafeedff1bd87308b2240117575b7038d1300",
+    "record_sha256": "0436df1cf8beb680a2b426a954dc2c14dad48c4daec6e90a00aff85bd038001c"
+   },
+   "verdict": "changed",
+   "verdict_reason": "fail: scenario B: the CPU time ratio is 2.554, the threshold asks for less than 2.3. Scenarios A1 and A2 are unmeasurable: the bounded memory never reaches the 32 MiB that the minimum N asks for. Not a success",
+   "answer": "fail",
+   "differences": 1,
+   "commands": [
+    "oadec verify --json <synthetic stream of N and of 2N frames or units>",
+    "python sweep_l4.py (sha256 8bbf299c917282840abb6c36909da2df21087cec552b3198781c49bff68cd8f7)"
+   ]
+  },
+  {
+   "id": "M9.22-b54f209",
+   "question": "M-C6: on THD-T1 full length, are oadec's presentation 2 and 3 PCM the same as truehdd b54f209's and 5923aaf's, window by window, and what is oadec's peak RSS?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per truehdd build (b54f209, 5923aaf) and presentation (2, 3): 1 s windows whose summary differs between oadec and truehdd",
+    "comparison": "==",
+    "value": 0,
+    "unit": "1 s windows, the differences on M9.15's list of expected differences excepted",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "the lead's M-C6 decision (2026-12-01): plan section 9 (WP3: M-C6 THD-T1 full length oadec <-> truehdd + peak RSS) and section 20; no threshold in section 17, written here before the run. 0 differing windows -> reproduced, otherwise changed.",
+    "conditions": {
+     "per_build": "truehdd b54f209 (the locked 'truehdd' tool) and truehdd 5923aaf, each judged separately; families truehdd-b54f209 and truehdd-5923aaf (lead decision L5)",
+     "expected_differences": "only those on M9.15's list of expected differences, written before the run",
+     "described_not_judged": "peak RSS (PeakWorkingSetSize) of oadec verify and decode -o - on THD-T1, against the 17 MiB of the documentation (plan section 20); wall and CPU time",
+     "rules": "no Dolby tool; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "truehdd is not a Dolby tool; second opinion, not an oracle"
+   },
+   "value": {
+    "class": "reproduced",
+    "windows_and_differing": {
+     "p2": [
+      13692,
+      0
+     ],
+     "p3": [
+      13692,
+      0
+     ]
+    },
+    "samples_per_channel": 657182680,
+    "stream_digests_equal": true,
+    "scenarios_json": "as of commit d530c1c (sha256 653233dfde3ab31765497fc5c4a4bc2c73d498645f86b6deeefc9c84fb98ab9c); the threshold has not changed since",
+    "described_peak_memory_mib": {
+     "cand_verify_mib": 17.297,
+     "cand_decode_p2_mib": 10.527,
+     "cand_decode_p3_mib": 10.867
+    },
+    "candidate_against_base_differing_windows": [
+     0,
+     0
+    ],
+    "record_sha256": "d5d7f142aa0a0b36a50df032e2bb3fe3b92b500a293fc01cc7e2f6894fd59549"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "reproduced: 0 of 13692 one-second windows differ in presentation 2 and in presentation 3 against truehdd b54f209",
+   "answer": "reproduced",
+   "oracle_version_family": "truehdd-b54f209",
+   "reference_version_family": "truehdd-b54f209",
+   "commands": [
+    "truehdd decode --presentation 2 | 3 <input> (b54f209)",
+    "oadec decode -p 2 | 3 --format pcm --order stream -o - <input>",
+    "python analyze_m922.py (sha256 2d27d4812b8865cb9f450657b9f122511afbf13d2979c28e9401d71851c695b5)"
+   ],
+   "inputs": [
+    "M9.22.THD-T1"
+   ]
+  },
+  {
+   "id": "M9.22-5923aaf",
+   "question": "M-C6: on THD-T1 full length, are oadec's presentation 2 and 3 PCM the same as truehdd b54f209's and 5923aaf's, window by window, and what is oadec's peak RSS?",
+   "evidence_class": "K",
+   "threshold": {
+    "metric": "per truehdd build (b54f209, 5923aaf) and presentation (2, 3): 1 s windows whose summary differs between oadec and truehdd",
+    "comparison": "==",
+    "value": 0,
+    "unit": "1 s windows, the differences on M9.15's list of expected differences excepted",
+    "written_utc": "2026-12-02T06:22:59Z",
+    "rationale": "the lead's M-C6 decision (2026-12-01): plan section 9 (WP3: M-C6 THD-T1 full length oadec <-> truehdd + peak RSS) and section 20; no threshold in section 17, written here before the run. 0 differing windows -> reproduced, otherwise changed.",
+    "conditions": {
+     "per_build": "truehdd b54f209 (the locked 'truehdd' tool) and truehdd 5923aaf, each judged separately; families truehdd-b54f209 and truehdd-5923aaf (lead decision L5)",
+     "expected_differences": "only those on M9.15's list of expected differences, written before the run",
+     "described_not_judged": "peak RSS (PeakWorkingSetSize) of oadec verify and decode -o - on THD-T1, against the 17 MiB of the documentation (plan section 20); wall and CPU time",
+     "rules": "no Dolby tool; a threshold is not changed after a result is seen; what cannot be measured is not a success"
+    }
+   },
+   "comparable_to_legacy": {
+    "value": "no",
+    "reason": "truehdd is not a Dolby tool; second opinion, not an oracle"
+   },
+   "value": {
+    "class": "reproduced",
+    "windows_and_differing": {
+     "p2": [
+      13692,
+      0
+     ],
+     "p3": [
+      13692,
+      0
+     ]
+    },
+    "samples_per_channel": 657182680,
+    "stream_digests_equal": true,
+    "scenarios_json": "as of commit d530c1c (sha256 653233dfde3ab31765497fc5c4a4bc2c73d498645f86b6deeefc9c84fb98ab9c); the threshold has not changed since",
+    "record_sha256": "d5d7f142aa0a0b36a50df032e2bb3fe3b92b500a293fc01cc7e2f6894fd59549"
+   },
+   "verdict": "reproduced",
+   "verdict_reason": "reproduced: 0 of 13692 one-second windows differ in presentation 2 and in presentation 3 against truehdd 5923aaf",
+   "answer": "reproduced",
+   "oracle_version_family": "truehdd-5923aaf",
+   "reference_version_family": "truehdd-5923aaf",
+   "commands": [
+    "truehdd decode --presentation 2 | 3 <input> (5923aaf)",
+    "oadec decode -p 2 | 3 --format pcm --order stream -o - <input>",
+    "python analyze_m922.py (sha256 2d27d4812b8865cb9f450657b9f122511afbf13d2979c28e9401d71851c695b5)"
+   ],
+   "inputs": [
+    "M9.22.THD-T1"
+   ]
+  }
+ ],
+ "notes": [
+  "Classes are the lead's and stand in value.class; `unresolved`, `rejected` and `fail` are written as changed, `unmeasurable` and descriptions (threshold null) as unmeasurable. None of those is a success.",
+  "Thresholds are the rows of tools/measure/scenarios.json, unchanged. Texts of two rationales were edited after the runs to name no person (da159c7); no threshold or condition changed.",
+  "Built from the records of the runs; no tool was run for this file. The lock was not verified again; the runs verified it.",
+  "oadec_b0 is the round 8 base 505a2f1; the lock's label and version field name it after round 7's.",
+  "A size without a missing_reason is the size of the file when this was written; a digest without a size has no file any more or was read from a record only.",
+  "M9.22 is judged for each truehdd build; its two entries are one row of the plan.",
+  "Candidate of M9.15 and M9.22: oadec at 7ad2548, sha256 23b57b15d5f6b79013828f2bff6db2d236f0a3adcc6790fe94843f14badc0f2d.",
+  "M9.17 ran two of its three chosen titles (the lead's decision before the run)."
+ ]
+}

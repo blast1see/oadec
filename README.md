@@ -110,8 +110,9 @@ and the report say where it was applied and why not elsewhere
 ([`docs/eac3.md`](docs/eac3.md)).
 
 An output that names no warp mode is encoded as warping, which most E-AC-3 Atmos
-streams do not declare. `--warp-mode stream` keeps what the stream declares; a TrueHD
-stream needs a mode given, such as the one an E-AC-3 track of the same title reports in
+streams do not declare. `--warp-mode stream` keeps what the stream declares, for a
+TrueHD stream what its first whole payload declares; where a stream declares none, a
+mode can be given, such as the one an E-AC-3 track of the same title reports in
 `oadec oamd --json`. The stream's DRC profile, which `oadec emdf` reports, goes on the
 encoder's own command line. See [`docs/dolby-tools.md`](docs/dolby-tools.md).
 

@@ -38,6 +38,13 @@
 //!   where `sum` is `(a >> 1) + (b >> 1)`: the ordinary value times
 //!   `sqrt(6)`, which is the size the transform would have given six of
 //!   them.
+//! - **A coupling channel coded with the hybrid transform.** Dolby's
+//!   Reference Player 4.3 gives its coefficients without bits, in each
+//!   coupled channel that asks for dither, block by block, the next draw of
+//!   the channel's coupled state at the size of the hybrid transform
+//!   ([`Dither::coupled_hybrid`]). A decode draws it only where it is asked
+//!   to ([`crate::frame::AhtCouplingFill::Dolby`]); annex E gives those
+//!   coefficients no value.
 //!
 //! The LFE channel is not dithered, and a channel whose `dithflag` is clear
 //! draws nothing.
@@ -138,6 +145,14 @@ impl Dither {
     /// adaptive hybrid transform, in block `blk`.
     pub fn hybrid(&mut self, blk: usize, ch: usize) -> f64 {
         f64::from(2 * ((self.sum(blk, ch, OWN) * HYBRID_SCALE) >> 15)) / 32768.0
+    }
+
+    /// The value for a coefficient without bits of a coupling channel coded
+    /// with the adaptive hybrid transform, as channel `ch` takes it in block
+    /// `blk`: the draw of the channel's coupled state, at the size of
+    /// [`Self::hybrid`].
+    pub fn coupled_hybrid(&mut self, blk: usize, ch: usize) -> f64 {
+        f64::from(2 * ((self.sum(blk, ch, COUPLED) * HYBRID_SCALE) >> 15)) / 32768.0
     }
 }
 
@@ -436,5 +451,34 @@ mod tests {
             (near - 0.5).abs() < 0.02,
             "{near} of the values near nought"
         );
+    }
+
+    /// Finding B4 of the round 8 review: the fill of a hybrid-transform
+    /// coupling channel draws a channel's coupled state at the size of the
+    /// hybrid transform, and leaves its own state alone. The numbers are
+    /// what `tools/aht_cpl_fill.py draws --tail 0x150A --channel 4 --count 4`
+    /// prints, the rule stated again apart from the decoder.
+    #[test]
+    fn the_coupled_hybrid_draw_is_the_coupled_state_at_the_hybrid_size() {
+        let want: [[i32; 4]; 6] = [
+            [-21796, -33840, 13670, -4526],
+            [-43122, 5704, -34122, 3896],
+            [3940, 180, 35802, 5052],
+            [-15656, -9646, 26766, 17090],
+            [-34870, 35504, 23986, 28790],
+            [-8502, -35332, -20896, 13298],
+        ];
+        let mut d = Dither::new();
+        d.seed_from_frame(0x150A);
+        let mut own = d.clone();
+        for (blk, want) in want.iter().enumerate() {
+            let got: Vec<i32> = (0..4).map(|_| whole(d.coupled_hybrid(blk, 4))).collect();
+            assert_eq!(got, want, "block {blk}");
+            assert_eq!(
+                hybrid(&mut d, blk, 4, 3),
+                hybrid(&mut own, blk, 4, 3),
+                "block {blk}: the own state moved"
+            );
+        }
     }
 }

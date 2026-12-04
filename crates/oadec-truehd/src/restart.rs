@@ -2,6 +2,7 @@
 
 use oadec_bits::{BitReader, CRC8_RESTART};
 
+use crate::au::StreamConfig;
 use crate::error::{Error, Result};
 use crate::state::{MAX_CHANNELS, ParserState, SYNC_A, SYNC_B, SYNC_C};
 use crate::sync::FLAG_HEAVY_DRC;
@@ -67,6 +68,79 @@ impl RestartHeader {
         state: &mut ParserState,
         substream: usize,
     ) -> Result<Self> {
+        let (rh, crc_bit, computed) = Self::read(
+            reader,
+            state.fbb,
+            state.substream_info,
+            state.flags,
+            substream,
+        )?;
+        if let Some(sites) = state.crc_sites.as_mut() {
+            // a repair is under way: it wants the place and the value, and
+            // the header read on as it will be once the CRC is written
+            sites.push(crate::repair::CrcSite {
+                bit: crc_bit,
+                value: computed,
+            });
+        } else if !rh.crc_ok {
+            return Err(Error::malformed(format!(
+                "restart header CRC mismatch in substream {substream}"
+            )));
+        }
+
+        let ss = &mut state.substream[substream];
+        ss.reset_for_restart();
+        ss.restart_seen = true;
+        ss.sync_word = rh.sync_word;
+        ss.min_chan = usize::from(rh.min_chan);
+        ss.max_chan = usize::from(rh.max_chan);
+        ss.max_matrix_chan = usize::from(rh.max_matrix_chan);
+        ss.dither_shift = rh.dither_shift;
+        ss.dither_seed = rh.dither_seed;
+        ss.max_shift = rh.max_shift;
+        ss.max_lsbs = u32::from(rh.max_lsbs);
+        ss.max_bits = rh.max_bits;
+        ss.error_protect = rh.error_protect;
+        ss.lossless_check = rh.lossless_check;
+        ss.ch_assign = rh.ch_assign;
+        Ok(rh)
+    }
+
+    /// The restart header a segment of `substream` opens with, read without
+    /// touching any state: `None` unless its first block begins with one
+    /// that reads whole and whose CRC holds. What a decoder asks of the
+    /// header of an access unit before it decodes the unit: whether it
+    /// changes the channels of a presentation under the configuration in
+    /// force (round 8, K10).
+    #[must_use]
+    pub fn peek(segment: &[u8], config: &StreamConfig, substream: usize) -> Option<Self> {
+        let mut reader = BitReader::new(segment);
+        // `block_header_exists` and `restart_header_exists` (Block::parse)
+        if !(reader.read_bool().ok()? && reader.read_bool().ok()?) {
+            return None;
+        }
+        let fbb = config.format_sync == crate::sync::SYNC_FBB;
+        let (rh, _, _) = Self::read(
+            &mut reader,
+            fbb,
+            config.substream_info,
+            config.flags,
+            substream,
+        )
+        .ok()?;
+        rh.crc_ok.then_some(rh)
+    }
+
+    /// Reads the fields of a restart header at the reader position for a
+    /// stream of these `fbb`, `substream_info` and `flags`, and its CRC: the
+    /// header, the bit its CRC stands at and the CRC it should have.
+    fn read(
+        reader: &mut BitReader<'_>,
+        fbb: bool,
+        substream_info: u8,
+        flags: u16,
+        substream: usize,
+    ) -> Result<(Self, usize, u8)> {
         let start = reader.position();
         let sync_word = reader.read(14)? as u16;
         match sync_word {
@@ -77,7 +151,7 @@ impl RestartHeader {
                 )));
             }
         }
-        if state.fbb && sync_word != SYNC_A {
+        if fbb && sync_word != SYNC_A {
             // FFmpeg's MLP decoder: "MLP must have 0x31ea sync word"
             return Err(Error::malformed(format!(
                 "restart sync {sync_word:#06X} in an FBB stream, which restarts on 0x31EA only"
@@ -91,7 +165,7 @@ impl RestartHeader {
         if sync_word == SYNC_B && substream == 0 {
             return Err(Error::malformed("restart sync 0x31EB in substream 0"));
         }
-        if sync_word == SYNC_A && substream == 1 && state.substream_info & 8 == 0 && !state.fbb {
+        if sync_word == SYNC_A && substream == 1 && substream_info & 8 == 0 && !fbb {
             return Err(Error::malformed(
                 "restart sync 0x31EA in substream 1 of a stream that requires 0x31EB",
             ));
@@ -136,7 +210,7 @@ impl RestartHeader {
         }
         rh.hires_output_timing = reader.read_bool()?;
         rh.reserved_bits = reader.read(2)? as u8;
-        if state.flags & FLAG_HEAVY_DRC != 0 {
+        if flags & FLAG_HEAVY_DRC != 0 {
             rh.heavy_drc_present = reader.read_bool()?;
         } else {
             rh.unannounced_heavy_drc_bit = reader.read_bool()?;
@@ -168,35 +242,7 @@ impl RestartHeader {
         rh.crc = reader.read(8)? as u8;
         let computed = CRC8_RESTART.update_bits(0, reader.data(), start, len);
         rh.crc_ok = computed == rh.crc;
-        if let Some(sites) = state.crc_sites.as_mut() {
-            // a repair is under way: it wants the place and the value, and
-            // the header read on as it will be once the CRC is written
-            sites.push(crate::repair::CrcSite {
-                bit: start + len,
-                value: computed,
-            });
-        } else if !rh.crc_ok {
-            return Err(Error::malformed(format!(
-                "restart header CRC mismatch in substream {substream}"
-            )));
-        }
-
-        let ss = &mut state.substream[substream];
-        ss.reset_for_restart();
-        ss.restart_seen = true;
-        ss.sync_word = sync_word;
-        ss.min_chan = usize::from(rh.min_chan);
-        ss.max_chan = usize::from(rh.max_chan);
-        ss.max_matrix_chan = usize::from(rh.max_matrix_chan);
-        ss.dither_shift = rh.dither_shift;
-        ss.dither_seed = rh.dither_seed;
-        ss.max_shift = rh.max_shift;
-        ss.max_lsbs = u32::from(rh.max_lsbs);
-        ss.max_bits = rh.max_bits;
-        ss.error_protect = rh.error_protect;
-        ss.lossless_check = rh.lossless_check;
-        ss.ch_assign = rh.ch_assign;
-        Ok(rh)
+        Ok((rh, start + len, computed))
     }
 }
 
@@ -269,6 +315,41 @@ pub(crate) mod tests {
         assert!(ss.error_protect);
         assert_eq!(ss.lossless_check, 0x5A);
         assert_eq!(r.position(), w.len);
+    }
+
+    /// What a decoder asks of a segment before it decodes the unit (round 8,
+    /// K10): the header a parse reads there, read with no state; nothing
+    /// where the segment does not open with a block that carries a header,
+    /// where the header's CRC does not hold, or where its sync word is not
+    /// one of the substream's.
+    #[test]
+    fn a_peek_reads_what_a_parse_reads_and_nothing_else() {
+        let ms = crate::sync::MajorSync::parse(&atmos_major_sync()).unwrap();
+        let config = StreamConfig::from_major_sync(&ms).unwrap();
+        let mut w = BitWriter::default();
+        w.push(2, 0b11); // block_header_exists, restart_header_exists
+        push_restart_header(&mut w, SYNC_C, 8, 11, 11, false);
+        let peeked = RestartHeader::peek(&w.bytes, &config, 3).expect("a header");
+        let mut state = ParserState::new(&config);
+        let mut r = BitReader::new(&w.bytes);
+        r.skip(2).unwrap();
+        assert_eq!(peeked, RestartHeader::parse(&mut r, &mut state, 3).unwrap());
+        assert_eq!(peeked.max_matrix_chan, 11);
+
+        for (byte, bit) in [(0, 0x80), (0, 0x40), (3, 0x04)] {
+            let mut other = w.bytes.clone();
+            other[byte] ^= bit;
+            assert_eq!(
+                RestartHeader::peek(&other, &config, 3),
+                None,
+                "byte {byte}, bit {bit:#04X}"
+            );
+        }
+        assert_eq!(
+            RestartHeader::peek(&w.bytes, &config, 2),
+            None,
+            "0x31EC in substream 2"
+        );
     }
 
     #[test]

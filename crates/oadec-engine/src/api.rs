@@ -40,7 +40,7 @@ pub use crate::decode::{
 };
 pub use crate::eac3::Report as Ac3Report;
 pub use crate::eac3_objects::{
-    JocLowBand, JocLowFir, JocLowFirError, JocOverrides, JocPhase, JocPhaseError,
+    JocCompat, JocLowBand, JocLowFir, JocLowFirError, JocOverrides, JocPhase, JocPhaseError,
     Written as Ac3Objects,
 };
 pub use crate::emdf::Report as EmdfReport;
@@ -535,6 +535,12 @@ pub struct PcmOptions {
     /// on measurements, and a decode with it is not claimed to equal
     /// Dolby's. A TrueHD stream refuses it.
     pub decorrelate: bool,
+    /// AC-3 family: what the coefficients without bits of a coupling channel
+    /// coded with the hybrid transform give
+    /// ([`oadec_eac3::frame::AhtCouplingFill`]); zero, as the standard has
+    /// them, by default. A TrueHD stream has none, and it changes nothing
+    /// there.
+    pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
 }
 
 impl Default for PcmOptions {
@@ -552,6 +558,7 @@ impl Default for PcmOptions {
             ecpl_full: false,
             programme: None,
             decorrelate: false,
+            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
         }
     }
 }
@@ -593,6 +600,22 @@ impl Pcm {
     }
 }
 
+/// What [`decode_pcm`] asks of the decode of an AC-3 family stream.
+fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
+    eac3::DecodeOptions {
+        // the sink is what decides the container
+        format: crate::decode::Format::Pcm,
+        order: options.order,
+        core_only: options.core_only,
+        dither: options.dither,
+        tpnp: options.tpnp,
+        ecpl_full: options.ecpl_full,
+        programme: options.programme,
+        decorrelate: options.decorrelate,
+        aht_coupling_fill: options.aht_coupling_fill,
+    }
+}
+
 /// `oadec decode --format pcm|wav`: the samples of a stream, into `sink`.
 /// What the decode has to say while it runs goes to `remarks`.
 ///
@@ -621,17 +644,7 @@ pub fn decode_pcm(
         }
         return Ok(Pcm::Ac3(eac3::decode_into(
             source,
-            &eac3::DecodeOptions {
-                // the sink is what decides the container
-                format: crate::decode::Format::Pcm,
-                order: options.order,
-                core_only: options.core_only,
-                dither: options.dither,
-                tpnp: options.tpnp,
-                ecpl_full: options.ecpl_full,
-                programme: options.programme,
-                decorrelate: options.decorrelate,
-            },
+            &ac3_options(options),
             sink,
             remarks,
         )?));
@@ -721,6 +734,25 @@ pub fn decode_objects(
     options: &ObjectOptions,
     remarks: &mut dyn Write,
 ) -> Result<Objects> {
+    decode_objects_with(source, base, options, JocCompat::Standard, remarks)
+}
+
+/// [`decode_objects`], the JOC objects of an E-AC-3 stream following
+/// `compat` (`--joc-compat`). [`JocCompat::Standard`] is [`decode_objects`]
+/// to the byte. A TrueHD stream has no JOC: [`JocCompat::Dolby`] is not
+/// refused there, says so in one line of `remarks` once the decode has
+/// begun (none where it is refused) and changes nothing, as on the command
+/// line.
+///
+/// # Errors
+/// Those of [`decode_objects`].
+pub fn decode_objects_with(
+    source: &Source,
+    base: &Path,
+    options: &ObjectOptions,
+    compat: JocCompat,
+    remarks: &mut dyn Write,
+) -> Result<Objects> {
     damf::check_interpolation(options.interpolation, options.dolby_origin_tag)?;
     // What a call can tell of an option is its value, so one left at its
     // default is one that was not given.
@@ -732,6 +764,9 @@ pub fn decode_objects(
     }
     if options.adm && options.fps != "24" {
         return Err(refusal(FPS_IS_DAMF));
+    }
+    if options.adm && options.trim_mode.is_some() {
+        return Err(refusal(damf::TRIM_MODE_IS_DAMF));
     }
     let ac3 = eac3::is_eac3(source).unwrap_or(false);
     if !ac3 && options.joc != JocOverrides::default() {
@@ -755,10 +790,40 @@ pub fn decode_objects(
         return Err(refusal(JOC_READINGS_ARE_EAC3_OBJECTS));
     }
     Ok(if ac3 {
-        Objects::Ac3(Box::new(eac3_objects::write(
-            source, base, options, remarks,
+        Objects::Ac3(Box::new(eac3_objects::write_with(
+            source, base, options, compat, remarks,
         )?))
     } else {
-        Objects::TrueHd(Box::new(damf::write(source, base, options, remarks)?))
+        // said once the decode has begun: a stream that cannot be read, or
+        // has no object presentation, is refused without it
+        let mut remarks = eac3_objects::JocCompatRemarks::new(compat, remarks);
+        let written = damf::write(source, base, options, &mut remarks)?;
+        remarks.finish()?;
+        Objects::TrueHd(Box::new(written))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fill of a hybrid-transform coupling channel a decode to samples
+    /// is asked for is the one its AC-3 family decode is asked for.
+    #[test]
+    fn the_fill_asked_of_samples_reaches_the_ac3_decode() {
+        for fill in [
+            oadec_eac3::frame::AhtCouplingFill::None,
+            oadec_eac3::frame::AhtCouplingFill::Dolby,
+        ] {
+            let options = PcmOptions {
+                aht_coupling_fill: fill,
+                ..PcmOptions::default()
+            };
+            assert_eq!(ac3_options(&options).aht_coupling_fill, fill);
+        }
+        assert_eq!(
+            PcmOptions::default().aht_coupling_fill,
+            oadec_eac3::frame::AhtCouplingFill::None
+        );
+    }
 }

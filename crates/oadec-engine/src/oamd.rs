@@ -13,7 +13,8 @@ use std::time::Instant;
 use anyhow::Result;
 use oadec_emdf::container::{self, Container, PAYLOAD_ID_OAMD};
 use oadec_emdf::oamd::{
-    Distance, Element, Gain, ISF_RINGS, Oamd, Status, TrimConfig, isf_object_names,
+    Distance, Element, Gain, ISF_RINGS, Oamd, ProgramAssignment, Status, TrimConfig,
+    isf_object_names,
 };
 use oadec_truehd::{AccessUnit, ExtraKind, StreamConfig};
 use serde::Serialize;
@@ -188,6 +189,25 @@ fn trim_config_text(index: usize, c: &TrimConfig) -> Option<String> {
         }
     }
     Some(text)
+}
+
+/// The label of object `index` in a dump, with its space: "bed " for an
+/// object of a bed, "isf " for one of the intermediate spatial format, and
+/// nothing for a dynamic object. `b_object_in_bed_or_ISF` says the first two
+/// apart from the third and the programme the two apart: beds come first,
+/// then the ISF objects (clause 5.6.4.8).
+pub(crate) fn object_class(
+    program: &ProgramAssignment,
+    index: usize,
+    in_bed_or_isf: bool,
+) -> &'static str {
+    if !in_bed_or_isf {
+        ""
+    } else if index < program.bed_objects() {
+        "bed "
+    } else {
+        "isf "
+    }
 }
 
 fn status_name(s: Status) -> &'static str {
@@ -440,7 +460,7 @@ fn dump_payload(
                             out,
                             "    obj {i:2} blk {blk}: {}{} gain {} prio {:.3} [{}/{}] pos ({:.4}, {:.4}, {:.4}){} size ({:.3}, {:.3}, {:.3}) zone {}{} {}{}{}",
                             if u.not_active { "inactive " } else { "" },
-                            if u.in_bed_or_isf { "bed " } else { "" },
+                            object_class(&oamd.program, i, u.in_bed_or_isf),
                             gain_text(u.basic.gain),
                             u.basic.priority,
                             status_name(u.basic_status),
@@ -1317,6 +1337,18 @@ pub(crate) mod vectors {
                 b.push(1, 1); // b_default_trim
             }
         }
+        b.push(1, 0); // b_disable_trim_per_obj
+        b
+    }
+
+    /// `trim_element()` (clause 5.5.12) of `warp_mode` `warp`, the two
+    /// `reserved` bits 0, `global_trim_mode` 0 (no configuration) and
+    /// `b_disable_trim_per_obj` 0.
+    pub fn warp(warp: u64) -> Bits {
+        let mut b = Bits::default();
+        b.push(2, warp); // warp_mode
+        b.push(2, 0); // reserved
+        b.push(2, 0); // global_trim_mode: default trims
         b.push(1, 0); // b_disable_trim_per_obj
         b
     }
