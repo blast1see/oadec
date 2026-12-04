@@ -15,6 +15,7 @@ pub mod decorr;
 pub mod dither;
 pub mod ecpl;
 pub mod error;
+mod fixed;
 pub mod frame;
 pub mod header;
 pub mod imdct;

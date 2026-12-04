@@ -20,11 +20,12 @@ use oadec_eac3::{Decoder, FrameHeader, Options, ProgramDecoder};
 const ECPL_FIXTURE: &str = "ecpl-20-amp-sweep.ec3";
 
 /// FNV-1a (64 bits) of the fixture's bytes as written by the injector of
-/// the round-5 base, and of its default decode there (each coded channel
-/// whole, one after the other, little-endian `f32`: [`bytes`]). A
-/// hand-written hash, so the test needs no crate.
+/// the round-5 base, and of its default decode since coefficients are rounded
+/// as Dolby's decoder rounds them (each coded channel whole, one after the
+/// other, little-endian `f32`: [`bytes`]). A hand-written hash, so the test
+/// needs no crate.
 const ECPL_FIXTURE_FNV: u64 = 0x777c_055d_311d_b85c;
-const ECPL_DEFAULT_DECODE_FNV: u64 = 0x697b_7fda_2252_4d29;
+const ECPL_DEFAULT_DECODE_FNV: u64 = 0xe9ac_9fa9_8ad5_c784;
 
 fn fixture(name: &str) -> Option<Vec<u8>> {
     std::fs::read(

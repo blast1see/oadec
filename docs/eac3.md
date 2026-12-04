@@ -541,6 +541,31 @@ four are the same specification, and for enhanced coupling they disagree.
   `gaqmod == 0` transmits no gain words and uses the plain quantizer
   throughout. Reading a gain word for those bins reads the wrong bits (and
   crashed the decoder before the low-rate material was made).
+- **The precision of a coefficient.** The standard gives values and leaves open
+  how exactly they are worked out. Dolby's Reference Player 4.3 was measured,
+  from its output alone, to work in whole numbers, and oadec takes the same
+  steps (`crates/oadec-eac3/src/fixed.rs`). A coefficient is a mantissa of 15
+  bits and a sign, and an exponent of its own:
+  - the levels of the symmetric quantizers (clause 6.3) are taken to the
+    nearest `2^-15`;
+  - a gain-adaptive mantissa is cut to `2^-15` towards nought, and a large
+    negative one mirrors the positive one, without the constant the table has
+    for it;
+  - the transform across the six blocks has its cosines to the nearest `2^-13`,
+    adds up exactly, and its result is rounded down to 15 bits;
+  - so is the product of a coupled coefficient and its coordinate, or its
+    amplitude in enhanced coupling;
+  - rematrixing takes the two channels to the smaller of their exponents,
+    rounding down, and adds and subtracts there. A hybrid-transform coefficient
+    of nought leaves the other channel as it is.
+
+  A channel that nothing else sets apart from Dolby's decode stood 85 to 106 dB
+  above the difference and stands 139 dB above it, the floor of a 32-bit float
+  output. Not measured: `hebap` 18 and 19, the large codes of gain 2 at `hebap`
+  13 to 16, the phase flags of a coupled 2/0 stream, a coefficient at or above
+  full scale, and rematrixing of a hybrid-transform coefficient that has no
+  bits and draws no dither, which is taken to leave the other channel as it is.
+  The full enhanced coupling process (`Options::ecpl_full`) rounds no products.
 - **Getting AHT and spectral extension to appear.** No film in the corpus
   used either. Encoding 5.1 material with DEE `pcm_to_ddp` at 384 kbit/s
   gives AHT in almost every frame, and at 192 kbit/s spectral extension in

@@ -14,6 +14,7 @@ use crate::bitalloc::{self, AllocParams, DeltaBa};
 use crate::bsi::Bsi;
 use crate::dither::Dither;
 use crate::error::{Eac3Error, Result};
+use crate::fixed::{self, floor15};
 use crate::header::{FrameHeader, StreamType, Syntax};
 use crate::tables::{
     DEFAULT_CPL_BAND_STRUCT, DEFAULT_ECPL_BAND_STRUCT, DEFAULT_SPX_BAND_STRUCT, ECPL_AMP_EXP,
@@ -619,8 +620,9 @@ struct Parser<'a> {
     /// The allocation each slot was last given, with what it was computed
     /// from: a block that allocates from the same is given it again.
     allocated: [bitalloc::Allocation; NCH],
-    /// AHT: the six blocks of pre-IDCT mantissas per channel slot.
-    pre_mant: Vec<Vec<[f64; N]>>,
+    /// AHT: the six blocks of pre-IDCT mantissas per channel slot, in units
+    /// of `2^-15` and without their exponent.
+    pre_mant: Vec<Vec<[i32; N]>>,
     /// The coefficients of each hybrid-transform channel that got no bits,
     /// in order: they take their dither block by block.
     aht_bare: Vec<Vec<usize>>,
@@ -868,7 +870,7 @@ impl<'a> Parser<'a> {
                 };
             }
             if self.ahtinu.contains(&1) {
-                self.pre_mant = vec![vec![[0.0; N]; MAX_BLOCKS]; NCH];
+                self.pre_mant = vec![vec![[0; N]; MAX_BLOCKS]; NCH];
                 self.aht_bare = vec![Vec::new(); NCH];
             }
         }
@@ -1576,33 +1578,7 @@ impl<'a> Parser<'a> {
         // ---- decoupling ----
         let mut ecpl_block = None;
         if cplinu && self.ecplinu && !self.opts.ecpl_full {
-            // ETSI TS 102 366 V1.4.1 clause E.2.5.5.2, which is what both
-            // Dolby decoders on hand implement: the coupled channel is the
-            // coupling channel scaled by the band amplitude, with no phase.
-            let bands = self.ecpl_bands();
-            for ch in 0..nf {
-                if !self.chincpl[ch] {
-                    continue;
-                }
-                let dith = self.dithflag[ch] && self.opts.dither;
-                for (bnd, &(lo, hi)) in bands.iter().enumerate() {
-                    let amp = ecpl_amplitude(self.ecplamp[ch][bnd]);
-                    for bin in lo..hi.min(self.cplend) {
-                        let v = match cpl_vals[bin - self.cplstrt] {
-                            Some(v) => v,
-                            None => {
-                                if dith {
-                                    noise.dither.coupled(blk, ch)
-                                        * EXP_SCALE[usize::from(self.exps[CPL][bin])]
-                                } else {
-                                    0.0
-                                }
-                            }
-                        };
-                        coef[ch][bin] = v * amp;
-                    }
-                }
-            }
+            self.decouple_by_amplitude(blk, &cpl_vals, noise, &mut coef);
         } else if cplinu && self.ecplinu {
             // Enhanced coupling cannot finish here: the carrier needs the
             // following block too (clause E.3.5.5.1). The coupled channels
@@ -1793,7 +1769,7 @@ impl<'a> Parser<'a> {
         reason = "the bin index addresses both channels"
     )]
     fn rematrix(&self, cplinu: bool, coef: &mut [[f64; N]]) {
-        if self.h.acmod != 2 {
+        if self.h.acmod != 2 || !self.rematflg[..self.nrematbd].contains(&true) {
             return;
         }
         // Clause 6.5.4: "only applied up to the lower bandwidth of the two
@@ -1804,6 +1780,7 @@ impl<'a> Parser<'a> {
             .rematrix_end(cplinu)
             .min(self.endmant[0])
             .min(self.endmant[1]);
+        let held = [0, 1].map(|ch| self.held_exponents(ch, end, &coef[ch]));
         let bounds = [13usize, 25, 37, 61, 253];
         for bnd in 0..self.nrematbd {
             if !self.rematflg[bnd] {
@@ -1812,12 +1789,36 @@ impl<'a> Parser<'a> {
             let lo = bounds[bnd];
             let hi = bounds[bnd + 1].min(end);
             for bin in lo..hi {
-                let l = coef[0][bin];
-                let r = coef[1][bin];
-                coef[0][bin] = l + r;
-                coef[1][bin] = l - r;
+                (coef[0][bin], coef[1][bin]) =
+                    fixed::rematrix((coef[0][bin], held[0][bin]), (coef[1][bin], held[1][bin]));
             }
         }
+    }
+
+    /// The exponents the coefficients of a channel are held with below `end`,
+    /// as rematrixing finds them: the exponent of the stream, and in a
+    /// hybrid-transform channel the one the transform across the blocks left,
+    /// none where it left nought, and one less than that of the stream for a
+    /// coefficient that drew its dither, whatever it drew. A coefficient
+    /// without bits that draws none takes no part; that was not measured.
+    fn held_exponents(&self, ch: usize, end: usize, coef: &[f64; N]) -> [Option<i32>; N] {
+        let mut held = [None; N];
+        let sent = &self.exps[ch];
+        if self.ahtinu[ch] == 0 {
+            for (held, &exp) in held.iter_mut().zip(sent).take(end) {
+                *held = Some(i32::from(exp));
+            }
+            return held;
+        }
+        for (held, &v) in held.iter_mut().zip(coef).take(end) {
+            *held = fixed::exponent_of(v);
+        }
+        if self.dithflag[ch] && self.opts.dither {
+            for &bin in &self.aht_bare[ch] {
+                held[bin] = Some(i32::from(sent[bin]) - 1);
+            }
+        }
+        held
     }
 
     /// Spectral extension of the channels that ask for it.
@@ -2051,8 +2052,44 @@ impl<'a> Parser<'a> {
                         } else {
                             v
                         };
-                        coef[ch][bin] = v * co * sign;
+                        // The product is rounded before its sign is turned:
+                        // no stream at hand has a phase flag to measure that.
+                        coef[ch][bin] = floor15(v * co) * sign;
                     }
+                }
+            }
+        }
+    }
+
+    /// The coupled channels of one block with enhanced coupling, by clause
+    /// E.2.5.5.2 of ETSI TS 102 366 V1.4.1, which is what both Dolby decoders
+    /// on hand implement: a coupled channel is the coupling channel scaled by
+    /// the band amplitude, with no phase.
+    fn decouple_by_amplitude(
+        &self,
+        blk: usize,
+        cpl_vals: &[Option<f64>],
+        noise: &mut Noise,
+        coef: &mut [[f64; N]],
+    ) {
+        let bands = self.ecpl_bands();
+        for (ch, coef) in coef.iter_mut().enumerate().take(self.nf) {
+            if !self.chincpl[ch] {
+                continue;
+            }
+            let dith = self.dithflag[ch] && self.opts.dither;
+            for (bnd, &(lo, hi)) in bands.iter().enumerate() {
+                let amp = ecpl_amplitude(self.ecplamp[ch][bnd]);
+                for bin in lo..hi.min(self.cplend) {
+                    let v = match cpl_vals[bin - self.cplstrt] {
+                        Some(v) => v,
+                        None if dith => {
+                            noise.dither.coupled(blk, ch)
+                                * EXP_SCALE[usize::from(self.exps[CPL][bin])]
+                        }
+                        None => 0.0,
+                    };
+                    coef[bin] = floor15(v * amp);
                 }
             }
         }
@@ -2142,19 +2179,18 @@ impl<'a> Parser<'a> {
         self.aht_bare[slot].clear();
         for bin in start..end {
             let hb = self.bap[slot][bin];
-            let scale = EXP_SCALE[usize::from(self.exps[slot][bin])];
             if hb == 0 {
                 // nothing goes through the transform across the blocks: a
                 // channel takes its dither block by block (`aht_dither`)
                 self.aht_bare[slot].push(bin);
                 for n in 0..MAX_BLOCKS {
-                    self.pre_mant[slot][n][bin] = 0.0;
+                    self.pre_mant[slot][n][bin] = 0;
                 }
             } else if hb <= 7 {
                 let idx = self.bits(u32::from(HEBAP_BITS[usize::from(hb)]))? as usize;
                 let vector = vq::table(hb)[idx];
                 for n in 0..MAX_BLOCKS {
-                    self.pre_mant[slot][n][bin] = f64::from(vector[n]) / 32768.0 * scale;
+                    self.pre_mant[slot][n][bin] = i32::from(vector[n]);
                 }
             } else {
                 let m = u32::from(HEBAP_BITS[usize::from(hb)]);
@@ -2171,8 +2207,7 @@ impl<'a> Parser<'a> {
                     1
                 };
                 for n in 0..MAX_BLOCKS {
-                    let v = self.read_gaq_mantissa(hb, m, gain)?;
-                    self.pre_mant[slot][n][bin] = v * scale;
+                    self.pre_mant[slot][n][bin] = self.read_gaq_mantissa(hb, m, gain)?;
                 }
             }
         }
@@ -2180,33 +2215,37 @@ impl<'a> Parser<'a> {
     }
 
     /// One gain-adaptive quantized mantissa (clause E.2.4.4.2, tables E.2.5
-    /// and E.2.6) as a fraction.
-    fn read_gaq_mantissa(&mut self, hebap: u8, m: u32, gain: u8) -> Result<f64> {
+    /// and E.2.6) in units of `2^-15`, as Dolby's decoder was measured to work
+    /// it out (`docs/eac3.md`). The lowest code of gain 1 gives a value past
+    /// 16 bits, which no encoder has a use for; it is kept as it is.
+    fn read_gaq_mantissa(&mut self, hebap: u8, m: u32, gain: u8) -> Result<i32> {
         let row = usize::from(hebap) - 8;
-        let frac = |code: i32, bits: u32| f64::from(code) / f64::from(1u32 << (bits - 1));
         match gain {
             1 => {
-                let x = frac(self.r.read_signed(m)?, m);
-                let a = f64::from(GAQ_REMAP_A_G1[row]) / 32768.0;
-                Ok(x + a * x)
+                let code = self.r.read_signed(m)?;
+                // cut towards nought
+                Ok(code * (32768 + i32::from(GAQ_REMAP_A_G1[row])) / (1 << (m - 1)))
             }
             2 | 4 => {
                 let small_bits = if gain == 2 { m - 1 } else { m - 2 };
                 let code = self.r.read_signed(small_bits)?;
                 let tag = -(1i32 << (small_bits - 1));
                 if code != tag {
-                    return Ok(frac(code, small_bits) / f64::from(gain));
+                    // the code over the range of its bits and over the gain
+                    return Ok(code << (16 - m));
                 }
-                let large_bits = if gain == 2 { m - 1 } else { m };
-                let x = frac(self.r.read_signed(large_bits)?, large_bits);
-                let (a, b_pos, b_neg) = if gain == 2 {
-                    GAQ_REMAP_G2[row]
+                let (large_bits, (a, b, _)) = if gain == 2 {
+                    (m - 1, GAQ_REMAP_G2[row])
                 } else {
-                    GAQ_REMAP_G4[row]
+                    (m, GAQ_REMAP_G4[row])
                 };
-                let a = f64::from(a) / 32768.0;
-                let b = f64::from(if x >= 0.0 { b_pos } else { b_neg }) / 32768.0;
-                Ok(x + a * x + b)
+                let code = self.r.read_signed(large_bits)?;
+                // The negative codes mirror the others: -1 is 0 turned over, -2
+                // is 1. The table has a constant of its own for them, which is
+                // the same thing but for the rounding.
+                let k = if code < 0 { !code } else { code };
+                let v = ((k * (32768 + i32::from(a))) >> (large_bits - 1)) + i32::from(b);
+                Ok(if code < 0 { -v } else { v })
             }
             _ => Err(Eac3Error::Syntax("GAQ gain")),
         }
@@ -2214,22 +2253,11 @@ impl<'a> Parser<'a> {
 
     /// Block `blk` of an AHT-coded channel: the inverse DCT across the six
     /// blocks (clause E.2.4.5).
-    #[allow(
-        clippy::needless_range_loop,
-        reason = "the block index is also the transform argument"
-    )]
     fn aht_block(&self, slot: usize, blk: usize, out: &mut [f64; N]) {
         let pre = &self.pre_mant[slot];
-        let m = blk as f64;
-        // C(k, m) = sqrt(2) * sum_j R_j X(k, j) cos(j (2m + 1) pi / 12), R_0 = 1/sqrt(2)
-        let sqrt2 = std::f64::consts::SQRT_2;
-        for bin in 0..N {
-            let mut acc = pre[0][bin];
-            for j in 1..MAX_BLOCKS {
-                let phase = std::f64::consts::PI * (2.0 * m + 1.0) * j as f64 / 12.0;
-                acc += sqrt2 * pre[j][bin] * phase.cos();
-            }
-            out[bin] = acc;
+        for (bin, (out, &exp)) in out.iter_mut().zip(&self.exps[slot]).enumerate() {
+            let mantissas = std::array::from_fn(|n| pre[n][bin]);
+            *out = fixed::hybrid_block(mantissas, blk, exp);
         }
     }
 
@@ -2764,12 +2792,12 @@ mod tests {
         let h = header_of(Syntax::Ac3, StreamType::Independent);
         // the bap, the bits of a code, the codes above the range, the
         // mantissas of a code, the top level
-        let quantisers: [(u8, u32, std::ops::RangeInclusive<u32>, usize, f64); 5] = [
-            (1, 5, 27..=31, 3, 2.0 / 3.0),
-            (2, 7, 125..=127, 3, 4.0 / 5.0),
-            (3, 3, 7..=7, 1, 6.0 / 7.0),
-            (4, 7, 121..=127, 2, 10.0 / 11.0),
-            (5, 4, 15..=15, 1, 14.0 / 15.0),
+        let quantisers: [(u8, u32, std::ops::RangeInclusive<u32>, usize, i32); 5] = [
+            (1, 5, 27..=31, 3, 21845),
+            (2, 7, 125..=127, 3, 26214),
+            (3, 3, 7..=7, 1, 28087),
+            (4, 7, 121..=127, 2, 29789),
+            (5, 4, 15..=15, 1, 30583),
         ];
         let mut codes = 0;
         for (bap, width, above, count, top) in quantisers {
@@ -2781,7 +2809,7 @@ mod tests {
                     assert_eq!(
                         p.read_mantissa(bap, &mut m)
                             .expect("a code is read, whatever it is"),
-                        Some(top),
+                        Some(f64::from(top) / 32768.0),
                         "bap {bap}, code {code}, mantissa {n}"
                     );
                 }
@@ -2801,21 +2829,23 @@ mod tests {
     }
 
     /// The highest code of each range, and the lowest, read as what they
-    /// are, and a frame of them does not say it had a code above its range.
+    /// are, to the nearest `2^-15`, and a frame of them does not say it had a
+    /// code above its range.
     #[test]
     fn a_mantissa_code_within_its_range_is_what_it_was() {
         let h = header_of(Syntax::Ac3, StreamType::Independent);
-        let cases: [(u8, u32, u32, &[f64]); 10] = [
-            (1, 5, 26, &[2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0]),
-            (1, 5, 0, &[-2.0 / 3.0, -2.0 / 3.0, -2.0 / 3.0]),
-            (2, 7, 124, &[4.0 / 5.0, 4.0 / 5.0, 4.0 / 5.0]),
-            (2, 7, 0, &[-4.0 / 5.0, -4.0 / 5.0, -4.0 / 5.0]),
-            (3, 3, 6, &[6.0 / 7.0]),
-            (3, 3, 0, &[-6.0 / 7.0]),
-            (4, 7, 120, &[10.0 / 11.0, 10.0 / 11.0]),
-            (4, 7, 1, &[-10.0 / 11.0, -8.0 / 11.0]),
-            (5, 4, 14, &[14.0 / 15.0]),
-            (5, 4, 0, &[-14.0 / 15.0]),
+        let cases: [(u8, u32, u32, &[i32]); 11] = [
+            (1, 5, 26, &[21845, 21845, 21845]),
+            (1, 5, 0, &[-21845, -21845, -21845]),
+            (2, 7, 124, &[26214, 26214, 26214]),
+            (2, 7, 0, &[-26214, -26214, -26214]),
+            (3, 3, 6, &[28087]),
+            (3, 3, 4, &[9362]),
+            (3, 3, 0, &[-28087]),
+            (4, 7, 120, &[29789, 29789]),
+            (4, 7, 1, &[-29789, -23831]),
+            (5, 4, 14, &[30583]),
+            (5, 4, 0, &[-30583]),
         ];
         for (bap, width, code, want) in cases {
             let frame = frame_that_begins_with(code, width);
@@ -2824,7 +2854,7 @@ mod tests {
             for (n, &v) in want.iter().enumerate() {
                 assert_eq!(
                     p.read_mantissa(bap, &mut m).expect("a code of the range"),
-                    Some(v),
+                    Some(f64::from(v) / 32768.0),
                     "bap {bap}, code {code}, mantissa {n}"
                 );
             }
@@ -2923,6 +2953,101 @@ mod tests {
         assert_eq!(noise.dither, before, "a channel without dither drew");
     }
 
+    /// Gain-adaptive mantissas, in units of `2^-15`: each case is `hebap`, the
+    /// gain, whether the code is one behind a tag, the code and the value.
+    #[test]
+    fn a_gain_adaptive_mantissa_is_worked_out_in_whole_numbers() {
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        for (hebap, gain, large, code, want) in [
+            (8u8, 1u8, false, 1i32, 9362),
+            (8, 1, false, -3, -28086),
+            (9, 1, false, 5, 21845),
+            (19, 1, false, -32768, -32768),
+            // the lowest code of gain 1, past 16 bits
+            (8, 1, false, -4, -37449),
+            (8, 2, false, 1, 8192),
+            (9, 4, false, -1, -4096),
+            (8, 2, true, 1, 27306),
+            (8, 2, true, -1, -16384),
+            (8, 2, true, -2, -27306),
+            (8, 4, true, 2, 22235),
+            (8, 4, true, -3, -22235),
+        ] {
+            let m = u32::from(HEBAP_BITS[usize::from(hebap)]);
+            let small = if gain == 4 {
+                m - 2
+            } else {
+                m - u32::from(gain == 2)
+            };
+            let cut = |code: i32, bits: u32| code as u32 & ((1 << bits) - 1);
+            let (word, width) = if large {
+                let bits = if gain == 2 { m - 1 } else { m };
+                (1 << (small - 1 + bits) | cut(code, bits), small + bits)
+            } else {
+                (cut(code, small), small)
+            };
+            let frame = frame_that_begins_with(word, width);
+            let mut p = Parser::new(&frame, &h, Options::default());
+            assert_eq!(
+                p.read_gaq_mantissa(hebap, m, gain).unwrap(),
+                want,
+                "hebap {hebap}, gain {gain}, code {code}"
+            );
+            assert_eq!(p.r.position(), width as usize);
+        }
+    }
+
+    /// The exponents rematrixing finds: the stream's, and in a
+    /// hybrid-transform channel those of the values, of the dither, and none.
+    #[test]
+    fn rematrixing_finds_the_exponent_each_coefficient_is_held_with() {
+        let h = stereo_header();
+        let frame = [0u8; 768];
+        let mut p = stereo_extension(&frame, &h);
+        p.exps[0] = [6; N];
+        // 20: coded, 21: coded and nought, 22 and 23: without bits
+        p.aht_bare = vec![vec![22, 23]; NCH];
+        let mut coef = [0.0f64; N];
+        coef[20] = 20000.0 * fixed::pow2(-15 - 9);
+        coef[22] = 0.25;
+        let found = |p: &Parser| p.held_exponents(0, 24, &coef)[20..25].to_vec();
+        assert_eq!(found(&p), [Some(6), Some(6), Some(6), Some(6), None]);
+        p.ahtinu[0] = -1;
+        assert_eq!(found(&p), [Some(9), None, Some(5), Some(5), None]);
+        // without dither those without bits are nought and take no part
+        coef[22] = 0.0;
+        let found = |p: &Parser| p.held_exponents(0, 24, &coef)[20..25].to_vec();
+        p.dithflag[0] = false;
+        assert_eq!(found(&p), [Some(9), None, None, None, None]);
+        p.dithflag[0] = true;
+        p.opts.dither = false;
+        assert_eq!(found(&p), [Some(9), None, None, None, None]);
+    }
+
+    /// Enhanced coupling by the band amplitude: 27/32 of a level of 2/3 is
+    /// rounded down to 15 bits.
+    #[test]
+    fn enhanced_coupling_rounds_the_product_down() {
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        let frame = [0u8; 768];
+        let mut p = Parser::new(&frame, &h, Options::default());
+        (p.cplstrt, p.cplend, p.necplbnd) = (13, 19, 1);
+        p.ecplbnd_start[..2].copy_from_slice(&[13, 19]);
+        p.chincpl[1] = true;
+        p.ecplamp[1][0] = 1;
+        p.exps[CPL] = [3; N];
+        let mut cpl = vec![Some(-21845.0 / 32768.0); 6];
+        cpl[5] = None;
+        let mut noise = Noise::default();
+        let mut want = noise.dither.clone();
+        let mut coef = vec![[0.5f64; N]; p.nf];
+        p.decouple_by_amplitude(2, &cpl, &mut noise, &mut coef);
+        // -21845 * 27 / 32 = -18431.71875
+        assert_eq!(coef[1][13..18], [-18432.0 / 32768.0; 5]);
+        assert_eq!(coef[1][18], floor15(want.coupled(2, 1) / 8.0 * 27.0 / 32.0));
+        assert_eq!([coef[1][12], coef[1][19], coef[0][13]], [0.5; 3]);
+    }
+
     /// The coefficients of a hybrid-transform channel that got no bits are
     /// put down when its mantissas are read, in order and for this frame
     /// only, and nothing is left for the transform across the blocks.
@@ -2932,15 +3057,15 @@ mod tests {
         // two bits of `gaqmod`, and no mantissa has any
         let frame = [0u8; 768];
         let mut p = Parser::new(&frame, &h, Options::default());
-        p.pre_mant = vec![vec![[0.5; N]; MAX_BLOCKS]; NCH];
+        p.pre_mant = vec![vec![[5; N]; MAX_BLOCKS]; NCH];
         p.aht_bare = vec![Vec::new(); NCH];
         p.aht_bare[2] = vec![1, 2, 3];
         p.read_aht_mantissas(2, 70, 76).unwrap();
         assert_eq!(p.aht_bare[2], [70, 71, 72, 73, 74, 75]);
         assert!(p.aht_bare[1].is_empty());
         for n in 0..MAX_BLOCKS {
-            assert!(p.pre_mant[2][n][70..76].iter().all(|&v| v == 0.0));
-            assert!(p.pre_mant[2][n][76] == 0.5 && p.pre_mant[2][n][69] == 0.5);
+            assert!(p.pre_mant[2][n][70..76].iter().all(|&v| v == 0));
+            assert!(p.pre_mant[2][n][76] == 5 && p.pre_mant[2][n][69] == 5);
         }
     }
 
@@ -2988,7 +3113,7 @@ mod tests {
                 }
             }
             // every third coefficient a vector of `hebap` 1, the rest none
-            p.pre_mant = vec![vec![[0.0; N]; MAX_BLOCKS]; NCH];
+            p.pre_mant = vec![vec![[0; N]; MAX_BLOCKS]; NCH];
             p.aht_bare = vec![Vec::new(); NCH];
             for bin in p.cplstrt..p.cplend {
                 p.exps[CPL][bin] = 6 + (bin % 5) as u8;
@@ -3017,7 +3142,7 @@ mod tests {
                             let want = if bare.contains(&bin) {
                                 0.0
                             } else {
-                                plain[bin] * co
+                                floor15(plain[bin] * co)
                             };
                             assert_eq!(
                                 coef[ch][bin].to_bits(),
@@ -3091,7 +3216,7 @@ mod tests {
                 p.cplco[ch][s] = co8 / 8.0;
             }
         }
-        p.pre_mant = vec![vec![[0.0; N]; MAX_BLOCKS]; NCH];
+        p.pre_mant = vec![vec![[0; N]; MAX_BLOCKS]; NCH];
         p.aht_bare = vec![Vec::new(); NCH];
         for b in p.cplstrt..p.cplend {
             p.exps[CPL][b] = exp;
@@ -3351,7 +3476,7 @@ mod tests {
                 let co = p.cplco[ch][0] * 8.0;
                 for (k, &bin) in bare.iter().enumerate() {
                     let drawn = draws.dither.coupled_hybrid(blk, ch);
-                    let want = drawn * unit * co;
+                    let want = floor15(drawn * unit * co);
                     assert_eq!(
                         all[blk][ch][bin].to_bits(),
                         want.to_bits(),
@@ -3368,7 +3493,7 @@ mod tests {
                 for bin in (p.cplstrt..p.cplend).filter(|b| !bare.contains(b)) {
                     assert_eq!(
                         all[blk][ch][bin].to_bits(),
-                        (plain[bin] * co).to_bits(),
+                        floor15(plain[bin] * co).to_bits(),
                         "block {blk} channel {ch} bin {bin}: a coefficient with bits"
                     );
                 }

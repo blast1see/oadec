@@ -17,6 +17,9 @@ Semantic Versioning.
 - **E-AC-3: the noise of spectral extension is the one Dolby's decoder was
   measured to draw**, from the dither state of the channel. `--no-dither` does
   not turn it off, as before (`docs/eac3.md`).
+- **AC-3 and E-AC-3: coefficients are rounded as Dolby's decoder was measured to
+  round them**, which takes a channel without other differences from 85 to 106
+  dB against its decode to 139 dB (`docs/eac3.md`).
 
 ## [0.11.0] - 2026-12-04
 

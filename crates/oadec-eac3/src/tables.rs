@@ -279,47 +279,55 @@ pub const HEBAP_BITS: [u8; 20] = [
     0, 2, 3, 4, 5, 7, 8, 9, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16,
 ];
 
-/// Symmetric quantizer values (tables 6.19 to 6.23) as `code -> value`.
-pub const QUANT3: [f64; 3] = [-2.0 / 3.0, 0.0, 2.0 / 3.0];
-pub const QUANT5: [f64; 5] = [-4.0 / 5.0, -2.0 / 5.0, 0.0, 2.0 / 5.0, 4.0 / 5.0];
+/// The fraction `num / den` to the nearest `2^-15`, which is how Dolby's decoder
+/// was measured to hold the levels of the symmetric quantizers (`docs/eac3.md`).
+const fn level(num: i32, den: i32) -> f64 {
+    let whole = (2 * 32768 * num.abs() + den) / (2 * den);
+    (whole * num.signum()) as f64 / 32768.0
+}
+
+/// Symmetric quantizer values (tables 6.19 to 6.23) as `code -> value`, each to
+/// the nearest `2^-15`.
+pub const QUANT3: [f64; 3] = [level(-2, 3), 0.0, level(2, 3)];
+pub const QUANT5: [f64; 5] = [level(-4, 5), level(-2, 5), 0.0, level(2, 5), level(4, 5)];
 pub const QUANT7: [f64; 7] = [
-    -6.0 / 7.0,
-    -4.0 / 7.0,
-    -2.0 / 7.0,
+    level(-6, 7),
+    level(-4, 7),
+    level(-2, 7),
     0.0,
-    2.0 / 7.0,
-    4.0 / 7.0,
-    6.0 / 7.0,
+    level(2, 7),
+    level(4, 7),
+    level(6, 7),
 ];
 pub const QUANT11: [f64; 11] = [
-    -10.0 / 11.0,
-    -8.0 / 11.0,
-    -6.0 / 11.0,
-    -4.0 / 11.0,
-    -2.0 / 11.0,
+    level(-10, 11),
+    level(-8, 11),
+    level(-6, 11),
+    level(-4, 11),
+    level(-2, 11),
     0.0,
-    2.0 / 11.0,
-    4.0 / 11.0,
-    6.0 / 11.0,
-    8.0 / 11.0,
-    10.0 / 11.0,
+    level(2, 11),
+    level(4, 11),
+    level(6, 11),
+    level(8, 11),
+    level(10, 11),
 ];
 pub const QUANT15: [f64; 15] = [
-    -14.0 / 15.0,
-    -12.0 / 15.0,
-    -10.0 / 15.0,
-    -8.0 / 15.0,
-    -6.0 / 15.0,
-    -4.0 / 15.0,
-    -2.0 / 15.0,
+    level(-14, 15),
+    level(-12, 15),
+    level(-10, 15),
+    level(-8, 15),
+    level(-6, 15),
+    level(-4, 15),
+    level(-2, 15),
     0.0,
-    2.0 / 15.0,
-    4.0 / 15.0,
-    6.0 / 15.0,
-    8.0 / 15.0,
-    10.0 / 15.0,
-    12.0 / 15.0,
-    14.0 / 15.0,
+    level(2, 15),
+    level(4, 15),
+    level(6, 15),
+    level(8, 15),
+    level(10, 15),
+    level(12, 15),
+    level(14, 15),
 ];
 
 // ---------------------------------------------------------------------------
