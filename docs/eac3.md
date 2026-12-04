@@ -552,6 +552,16 @@ four are the same specification, and for enhanced coupling they disagree.
   gives AHT in almost every frame, and at 192 kbit/s spectral extension in
   every frame as well; below 192 the encoder refuses 5.1. Measured in
   `docs/evidence/2026-09-09.md`.
+- **Rematrixing comes before spectral extension, and ends with the narrower
+  channel.** Clause E.2.6 extends a left and a right channel, so the sum and
+  the difference of a 2/0 block are taken back to them first. This decoder
+  copied the sum and the difference, and the extended band came out quieter
+  than Dolby's Reference Player 4.3 has it: by 0,7 to 1,7 dB on the left and
+  1,3 to 6,1 dB on the right, by the stream, and by 0,00 dB in this order.
+  Clause 6.5.4 applies rematrixing "up to the lower bandwidth of the two
+  channels", which this decoder passed where one channel was narrower. It says
+  so of blocks without coupling, and is held to here in every block. That part
+  is the clause's; it was not measured against Dolby's decoder.
 - **Spectral extension noise** is drawn by the decoder, and is not the one
   Dolby's decoder draws (the dither of clause 6.3.4 is, since it was read
   off that decoder), so decoders differ audibly less than the raw ratio

@@ -1628,33 +1628,8 @@ impl<'a> Parser<'a> {
             self.decouple(blk, &cpl_vals, noise, &mut coef);
         }
 
-        // ---- spectral extension ----
-        if eac3 && self.spxinu {
-            for ch in 0..nf {
-                if self.chinspx[ch] {
-                    self.apply_spx(ch, &mut coef[ch], noise);
-                }
-            }
-        }
-
-        // ---- rematrixing ----
-        if acmod == 2 {
-            let end = self.rematrix_end(cplinu);
-            let bounds = [13usize, 25, 37, 61, 253];
-            for bnd in 0..self.nrematbd {
-                if !self.rematflg[bnd] {
-                    continue;
-                }
-                let lo = bounds[bnd];
-                let hi = bounds[bnd + 1].min(end);
-                for bin in lo..hi {
-                    let l = coef[0][bin];
-                    let r = coef[1][bin];
-                    coef[0][bin] = l + r;
-                    coef[1][bin] = l - r;
-                }
-            }
-        }
+        // ---- rematrixing, then spectral extension ----
+        self.rematrix_and_extend(cplinu, &mut coef, noise);
 
         // ---- collect ----
         let info = self.opts.block_info.then(|| self.block_info(blk));
@@ -1793,6 +1768,59 @@ impl<'a> Parser<'a> {
             if self.spx_begin < 4 { 3 } else { 4 }
         } else {
             4
+        }
+    }
+
+    /// The last two steps of a block: rematrixing (clause 6.5), then spectral
+    /// extension (clause E.2.6), which copies the left and the right channel
+    /// and measures their energy, not their sum and their difference.
+    fn rematrix_and_extend(&self, cplinu: bool, coef: &mut [[f64; N]], noise: &mut Noise) {
+        self.rematrix(cplinu, coef);
+        self.extend(coef, noise);
+    }
+
+    /// Takes the sum and the difference a 2/0 block is coded as back to left
+    /// and right, in the bands that say so.
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "the bin index addresses both channels"
+    )]
+    fn rematrix(&self, cplinu: bool, coef: &mut [[f64; N]]) {
+        if self.h.acmod != 2 {
+            return;
+        }
+        // Clause 6.5.4: "only applied up to the lower bandwidth of the two
+        // channels". The clause says it of two channels without coupling; it
+        // is held to here in every block, also where one channel alone is in
+        // spectral extension or in coupling.
+        let end = self
+            .rematrix_end(cplinu)
+            .min(self.endmant[0])
+            .min(self.endmant[1]);
+        let bounds = [13usize, 25, 37, 61, 253];
+        for bnd in 0..self.nrematbd {
+            if !self.rematflg[bnd] {
+                continue;
+            }
+            let lo = bounds[bnd];
+            let hi = bounds[bnd + 1].min(end);
+            for bin in lo..hi {
+                let l = coef[0][bin];
+                let r = coef[1][bin];
+                coef[0][bin] = l + r;
+                coef[1][bin] = l - r;
+            }
+        }
+    }
+
+    /// Spectral extension of the channels that ask for it.
+    fn extend(&self, coef: &mut [[f64; N]], noise: &mut Noise) {
+        if self.eac3 && self.spxinu {
+            for (ch, tc) in coef.iter_mut().enumerate().take(self.nf) {
+                if self.chinspx[ch] {
+                    self.apply_spx(ch, tc, noise);
+                }
+            }
         }
     }
 
@@ -3408,6 +3436,85 @@ mod tests {
                 "block {blk}: {notched} notched, {not_notched} not, Dolby's {dolby}"
             );
         }
+    }
+
+    /// A 2/0 E-AC-3 block without coupling, every rematrixing band flagged,
+    /// spectral extension from coefficient 109 in one band of twelve copied
+    /// from 25 on, with no noise in it and the level it is copied at.
+    fn stereo_extension<'a>(frame: &'a [u8], h: &'a FrameHeader) -> Parser<'a> {
+        let mut p = Parser::new(frame, h, Options::default());
+        p.nrematbd = 4;
+        p.rematflg = [true; 4];
+        p.spxinu = true;
+        p.spxstrtf = 0;
+        p.spx_begin = 7;
+        p.nspxbnds = 1;
+        p.spxbndsz[0] = 12;
+        p.chinspx = [true, true, false, false, false];
+        p.endmant[..2].copy_from_slice(&[109, 109]);
+        for ch in 0..2 {
+            p.sblend[ch][0] = 1.0;
+            p.spxco[ch][0] = 1.0 / 32.0;
+        }
+        p
+    }
+
+    fn stereo_header() -> FrameHeader {
+        FrameHeader {
+            acmod: 2,
+            lfeon: false,
+            ..header_of(Syntax::Eac3, StreamType::Independent)
+        }
+    }
+
+    /// Spectral extension copies the left and the right channel, not the sum
+    /// and the difference they are coded as: Dolby's decode has the copies of
+    /// left and right, and their level.
+    #[test]
+    fn spectral_extension_copies_what_rematrixing_gives() {
+        let h = stereo_header();
+        let frame = [0u8; 768];
+        let p = stereo_extension(&frame, &h);
+        let mut coef = vec![[0.0f64; N]; 2];
+        coef[0][25..37].fill(0.5);
+        coef[1][25..37].fill(0.125);
+        p.rematrix_and_extend(false, &mut coef, &mut Noise::default());
+        for i in 0..12 {
+            assert_eq!([coef[0][25 + i], coef[1][25 + i]], [0.625, 0.375]);
+            assert_eq!([coef[0][109 + i], coef[1][109 + i]], [0.625, 0.375]);
+        }
+    }
+
+    /// Clause 6.5.4: rematrixing ends with the narrower of the two channels,
+    /// whichever it is and whatever narrows it.
+    #[test]
+    fn rematrixing_ends_with_the_narrower_channel() {
+        let h = stereo_header();
+        let frame = [0u8; 768];
+        let every = |p: &Parser| {
+            let mut coef = vec![[0.5f64; N], [0.25f64; N]];
+            p.rematrix_and_extend(false, &mut coef, &mut Noise::default());
+            coef
+        };
+        // two bandwidths, no extension
+        for (ends, end) in [([253, 133], 133), ([133, 253], 133), ([253, 253], 253)] {
+            let mut p = stereo_extension(&frame, &h);
+            p.spxinu = false;
+            p.endmant[..2].copy_from_slice(&ends);
+            let coef = every(&p);
+            for (bin, (&l, &r)) in coef[0].iter().zip(&coef[1]).enumerate() {
+                let l_want = if (13..end).contains(&bin) { 0.75 } else { 0.5 };
+                assert_eq!([l, r], [l_want, 0.25], "{ends:?} bin {bin}");
+            }
+        }
+        // one channel in spectral extension, the other ending below it
+        let mut p = stereo_extension(&frame, &h);
+        p.chinspx[1] = false;
+        p.endmant[1] = 73;
+        let coef = every(&p);
+        assert_eq!([coef[0][72], coef[1][72]], [0.75, 0.25]);
+        assert_eq!([coef[0][73], coef[1][73]], [0.5, 0.25]);
+        assert_eq!([coef[0][108], coef[1][108]], [0.5, 0.25]);
     }
 
     /// Finding B4 of the round 8 review: enhanced coupling takes no fill.

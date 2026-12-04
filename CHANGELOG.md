@@ -6,6 +6,12 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **E-AC-3 2/0: rematrixing is undone before spectral extension**, and only up
+  to the narrower of the two channels. The extended band of a stereo stream
+  with both tools was up to 6 dB too quiet (`docs/eac3.md`).
+
 ## [0.11.0] - 2026-12-04
 
 ### Added

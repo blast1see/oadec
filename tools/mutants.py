@@ -4714,6 +4714,27 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/damf.rs',
      '        layout.sort_by_key(|ch| DAMF_BED_ORDER.iter().position(|c| c == ch));\n',
      ''),
+    # --- round 9: rematrixing, spectral extension and the arithmetic of E-AC-3 --
+    ('r9-spx-before-rematrixing',
+     'crates/oadec-eac3/src/frame.rs',
+     '''        self.rematrix(cplinu, coef);
+        self.extend(coef, noise);''',
+     '''        self.extend(coef, noise);
+        self.rematrix(cplinu, coef);'''),
+    ('r9-rematrixing-past-a-narrower-left',
+     'crates/oadec-eac3/src/frame.rs',
+     '''
+            .min(self.endmant[0])
+            .min(self.endmant[1]);''',
+     '''
+            .min(self.endmant[1]);'''),
+    ('r9-rematrixing-past-a-narrower-right',
+     'crates/oadec-eac3/src/frame.rs',
+     '''
+            .min(self.endmant[0])
+            .min(self.endmant[1]);''',
+     '''
+            .min(self.endmant[0]);'''),
 ]
 
 
