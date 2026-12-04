@@ -1783,7 +1783,9 @@ impl<'a> Parser<'a> {
             .rematrix_end(cplinu)
             .min(self.endmant[0])
             .min(self.endmant[1]);
-        let held = [0, 1].map(|ch| self.held_exponents(ch, end, &coef[ch]));
+        // without the hybrid transform they are the exponents of the stream
+        let held = (self.ahtinu[0] != 0 || self.ahtinu[1] != 0)
+            .then(|| [0, 1].map(|ch| self.held_exponents(ch, end, &coef[ch])));
         let [left, right, ..] = coef else {
             return;
         };
@@ -1794,9 +1796,16 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let values = left[band.clone()].iter_mut().zip(&mut right[band.clone()]);
-            let exponents = held[0][band.clone()].iter().zip(&held[1][band]);
-            for ((l, r), (&el, &er)) in values.zip(exponents) {
-                (*l, *r) = fixed::rematrix((*l, el), (*r, er));
+            if let Some(held) = &held {
+                let exponents = held[0][band.clone()].iter().zip(&held[1][band]);
+                for ((l, r), (&el, &er)) in values.zip(exponents) {
+                    (*l, *r) = fixed::rematrix((*l, el), (*r, er));
+                }
+            } else {
+                let exponents = self.exps[0][band.clone()].iter().zip(&self.exps[1][band]);
+                for ((l, r), (&el, &er)) in values.zip(exponents) {
+                    (*l, *r) = fixed::rematrix((*l, el.into()), (*r, er.into()));
+                }
             }
         }
     }
@@ -2041,7 +2050,8 @@ impl<'a> Parser<'a> {
                     };
                     let first = self.cplstrt + sbnd * 12;
                     let vals = &cpl_vals[sbnd * 12..][..12];
-                    for (i, (out, &v)) in coef[ch][first..][..12].iter_mut().zip(vals).enumerate() {
+                    let out = &mut coef[ch][first..][..12];
+                    for (i, (out, &v)) in out.iter_mut().zip(vals).enumerate() {
                         let bin = first + i;
                         let v = match v {
                             Some(v) => v,
@@ -2054,15 +2064,17 @@ impl<'a> Parser<'a> {
                                 }
                             }
                         };
-                        let v = if dith && bare.next_if_eq(&&bin).is_some() {
+                        *out = if dith && bare.next_if_eq(&&bin).is_some() {
                             noise.dither.coupled_hybrid(blk, ch)
                                 * EXP_SCALE[usize::from(self.exps[CPL][bin])]
                         } else {
                             v
                         };
-                        // The product is rounded before its sign is turned:
-                        // no stream at hand has a phase flag to measure that.
-                        *out = floor15(v * co) * sign;
+                    }
+                    // The product is rounded before its sign is turned: no
+                    // stream at hand has a phase flag to measure that.
+                    for v in out {
+                        *v = floor15(*v * co) * sign;
                     }
                 }
             }
@@ -3158,6 +3170,7 @@ mod tests {
             for blk in 0..MAX_BLOCKS {
                 let mut plain = [0.0f64; N];
                 p.aht_block(CPL, blk, &mut plain);
+                assert_ne!(plain[p.cplend - 1], 0.0, "the last one has bits");
                 let cpl_vals = p.aht_coupling_block(blk);
                 let mut coef = vec![[0.25f64; N]; p.nf + 1];
                 p.decouple(blk, &cpl_vals, &mut noise, &mut coef);

@@ -83,18 +83,21 @@ pub(crate) fn exponent_of(v: f64) -> i32 {
 /// ([`NOUGHT`]) leaves the other as it is.
 #[inline]
 pub(crate) fn rematrix(first: (f64, i32), second: (f64, i32)) -> (f64, f64) {
-    /// Added to a number of at most 15 bits behind the point and taken away
-    /// again, rounds it to a whole number; less nearly a half before, down.
+    /// In units of the last bit of a mantissa: added to a number with at most
+    /// 15 bits behind the point and taken away again, the first rounds it to a
+    /// whole number, and with the second, nearly a half, taken from it before,
+    /// down.
     const WHOLE: f64 = 6_755_399_441_055_744.0;
     const HALF: f64 = 0.5 - 1.0 / 131_072.0;
     let e = first.1.min(second.1);
+    let unit = |x: f64| f64::from_bits(x.to_bits() - (((15 + e) as u64) << 52));
+    let (whole, half) = (unit(WHOLE), unit(HALF));
     let at = |(v, own): (f64, i32)| {
-        let down = v * pow2(15 + e) - HALF + WHOLE - WHOLE;
+        let down = v - half + whole - whole;
         if own - e < 16 { down } else { 0.0 }
     };
     let (a, b) = (at(first), at(second));
-    let held = |sum: f64| floor15(sum) * pow2(-15 - e);
-    (held(a + b), held(a - b))
+    (floor15(a + b), floor15(a - b))
 }
 
 #[cfg(test)]
