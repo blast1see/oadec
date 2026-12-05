@@ -747,6 +747,9 @@ struct EmdfStats {
     /// and of one oadec does not read, and containers whose length ends
     /// inside their protection block.
     duration_groups_over: u64,
+    /// Frames that carry an OAMD or a JOC payload more than once, counted
+    /// once for each of the two.
+    payload_repeats: u64,
     reserved_bits: u64,
     fill_nonzero: u64,
     payloads_unknown: u64,
@@ -1340,6 +1343,7 @@ impl EmdfStats {
         }
         for (n, name) in carried.into_iter().zip(["Object Audio Metadata", "JOC"]) {
             if n > 1 {
+                self.payload_repeats += 1;
                 diag.add(RuleId::EmdfPayloadFrequency, at, 1, || {
                     format!("{n} {name} payloads in one syncframe")
                 });
@@ -1424,6 +1428,8 @@ fn merge(into: &mut Coverage, c: &Coverage) {
 #[derive(Debug, Default)]
 struct SubStats {
     frames: u64,
+    /// What the frames of the substream broke, by rule.
+    breaches: BTreeMap<RuleId, u64>,
     decode_errors: u64,
     crc_failures: u64,
     tail_overruns: u64,
@@ -1511,6 +1517,11 @@ pub fn emdf_scan_frames(frames: &[(Vec<Vec<u8>>, bool)], max_per_rule: usize) ->
 #[derive(Debug, Default)]
 pub(crate) struct Pass {
     frames: u64,
+    /// What the frames of the independent substream broke of the
+    /// constraints of TS 102 366, by rule (`oadec_eac3::Breach`).
+    breaches: BTreeMap<RuleId, u64>,
+    /// The order of the substreams, followed frame by frame.
+    order: SubstreamOrder,
     independent: u64,
     dependent: u64,
     substreams: BTreeMap<(u8, u8), u64>,
@@ -1684,7 +1695,7 @@ fn account_sub(sub: &mut SubStats, index: u64, part: &oadec_eac3::Part, diag: &m
             ));
         }
     }
-    file_breaches(&d.breaches, at, diag);
+    file_breaches(&d.breaches, at, &mut sub.breaches, diag);
     if let Some(m) = d.bsi.chanmap {
         *sub.chanmaps.entry(m).or_default() += 1;
     }
@@ -1699,9 +1710,16 @@ fn account_sub(sub: &mut SubStats, index: u64, part: &oadec_eac3::Part, diag: &m
 /// Files what the syntax of a frame breaks of the constraints the standard
 /// puts on an encoder ([`oadec_eac3::Breach`]), each under its rule, where
 /// the frame is.
-fn file_breaches(breaches: &[oadec_eac3::Breach], at: Location, diag: &mut Diag) {
+fn file_breaches(
+    breaches: &[oadec_eac3::Breach],
+    at: Location,
+    counted: &mut BTreeMap<RuleId, u64>,
+    diag: &mut Diag,
+) {
     for b in breaches {
-        diag.add(RuleId::of_breach(b.kind), at, 1, || b.message());
+        let rule = RuleId::of_breach(b.kind);
+        *counted.entry(rule).or_default() += 1;
+        diag.add(rule, at, 1, || b.message());
     }
 }
 
@@ -1725,6 +1743,9 @@ struct SubstreamOrder {
     next_dependent: u8,
     /// Block count and sample rate of independent substream 0.
     first: Option<(u8, u32)>,
+    /// Syncframes filed under `substream.order` and `substream.alignment`.
+    out_of_order: u64,
+    misaligned: u64,
 }
 
 impl SubstreamOrder {
@@ -1737,10 +1758,12 @@ impl SubstreamOrder {
             };
             let at = at.in_substream(usize::from(id));
             if kind == StreamType::Converted {
+                self.out_of_order += 1;
                 diag.add(RuleId::SubstreamOrder, at, 1, || {
                     format!("dependent substream {id} after independent substream {ind}, which was converted from AC-3 and has none")
                 });
             } else if id != self.next_dependent {
+                self.out_of_order += 1;
                 let want = self.next_dependent;
                 diag.add(RuleId::SubstreamOrder, at, 1, || {
                     format!("dependent substream {id} where dependent substream {want} comes next")
@@ -1751,10 +1774,14 @@ impl SubstreamOrder {
         }
         let before = self.independent.map(|(_, ind)| ind);
         match before {
-            None if id != 0 => diag.add(RuleId::SubstreamOrder, at, 1, || {
-                format!("the stream begins with independent substream {id}, not 0")
-            }),
+            None if id != 0 => {
+                self.out_of_order += 1;
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("the stream begins with independent substream {id}, not 0")
+                });
+            }
             Some(b) if id != 0 && id != b.saturating_add(1) => {
+                self.out_of_order += 1;
                 diag.add(RuleId::SubstreamOrder, at, 1, || {
                     format!("independent substream {id} after independent substream {b}")
                 });
@@ -1767,6 +1794,7 @@ impl SubstreamOrder {
         } else if let Some(first) = self.first
             && first != shape
         {
+            self.misaligned += 1;
             diag.add(RuleId::SubstreamAlignment, at, 1, || {
                 format!(
                     "independent substream {id} has {} blocks at {} Hz, substream 0 {} at {} Hz",
@@ -1847,8 +1875,6 @@ pub(crate) struct Walk {
     p: Pass,
     diag: Diag,
     seen: ProgramSeen,
-    /// The order of the substreams, followed frame by frame.
-    order: SubstreamOrder,
     /// Where the independent frame begins that waits in the programme
     /// decoder for the frame after it ([`ProgramConfig::decorrelation`]),
     /// so that what taking it counts is filed where it is.
@@ -1873,7 +1899,6 @@ impl Walk {
             },
             diag: Diag::new(listed),
             seen: ProgramSeen::default(),
-            order: SubstreamOrder::default(),
             held_at: None,
         }
     }
@@ -1920,7 +1945,8 @@ impl Walk {
     ) -> Result<()> {
         // the independent frame before this one, if it waited for this one
         self.settle(Some((bytes, header)), on_pcm)?;
-        self.order
+        self.p
+            .order
             .frame(header, Location::byte(offset), &mut self.diag);
         let p = &mut self.p;
         let key = (header.stream_type as u8, header.substream_id);
@@ -2119,9 +2145,14 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 42] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 55] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
+    // a breach of the independent substream and of the dependent ones
+    let broke = |rule: RuleId| {
+        let count = |m: &BTreeMap<RuleId, u64>| m.get(&rule).copied().unwrap_or(0);
+        count(&p.breaches) + p.subs.values().map(|s| count(&s.breaches)).sum::<u64>()
+    };
     [
         (RuleId::FrameSync, sync_errors),
         (RuleId::FrameSkipped, skipped),
@@ -2177,6 +2208,37 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 42] {
         (RuleId::EmdfProtectionTruncated, e.protection_truncated),
         (RuleId::JocSequenceRestart, e.joc_seq_restarts),
         (RuleId::JocSequenceGap, e.joc_seq_gaps),
+        (
+            RuleId::AudblkExponentReuse,
+            broke(RuleId::AudblkExponentReuse),
+        ),
+        (
+            RuleId::AudblkParameterReuse,
+            broke(RuleId::AudblkParameterReuse),
+        ),
+        (
+            RuleId::AudblkReuseAfterChange,
+            broke(RuleId::AudblkReuseAfterChange),
+        ),
+        (
+            RuleId::AudblkCouplingChannels,
+            broke(RuleId::AudblkCouplingChannels),
+        ),
+        (RuleId::AudblkSpxRegion, broke(RuleId::AudblkSpxRegion)),
+        (
+            RuleId::AudblkDeltaReserved,
+            broke(RuleId::AudblkDeltaReserved),
+        ),
+        (RuleId::AudblkDeltaRange, broke(RuleId::AudblkDeltaRange)),
+        (
+            RuleId::BsiDialnormReserved,
+            broke(RuleId::BsiDialnormReserved),
+        ),
+        (RuleId::AudfrmUnusedFlag, broke(RuleId::AudfrmUnusedFlag)),
+        (RuleId::FrameFiveEighths, broke(RuleId::FrameFiveEighths)),
+        (RuleId::SubstreamOrder, p.order.out_of_order),
+        (RuleId::SubstreamAlignment, p.order.misaligned),
+        (RuleId::EmdfPayloadFrequency, e.payload_repeats),
     ]
 }
 
@@ -2228,7 +2290,7 @@ fn account(
     if p.first.is_none() {
         p.first = Some((d.header.clone(), d.bsi.clone()));
     }
-    file_breaches(&d.breaches, frame_at(index), diag);
+    file_breaches(&d.breaches, frame_at(index), &mut p.breaches, diag);
     *p.dialnorm.entry(d.bsi.dialnorm).or_default() += 1;
     if let Some(said) = d.bsi.downmix {
         *p.downmix.entry(said).or_default() += 1;
@@ -5070,7 +5132,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 40] = [
+        let table: [(RuleId, Raise); 53] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -5156,6 +5218,45 @@ mod tests {
             }),
             (RuleId::JocSequenceRestart, |p| p.emdf.joc_seq_restarts += 1),
             (RuleId::JocSequenceGap, |p| p.emdf.joc_seq_gaps += 1),
+            (RuleId::AudblkExponentReuse, |p| {
+                *p.breaches.entry(RuleId::AudblkExponentReuse).or_default() += 1
+            }),
+            (RuleId::AudblkParameterReuse, |p| {
+                *p.breaches.entry(RuleId::AudblkParameterReuse).or_default() += 1
+            }),
+            (RuleId::AudblkReuseAfterChange, |p| {
+                *p.breaches
+                    .entry(RuleId::AudblkReuseAfterChange)
+                    .or_default() += 1
+            }),
+            (RuleId::AudblkCouplingChannels, |p| {
+                *p.breaches
+                    .entry(RuleId::AudblkCouplingChannels)
+                    .or_default() += 1
+            }),
+            (RuleId::AudblkSpxRegion, |p| {
+                *p.breaches.entry(RuleId::AudblkSpxRegion).or_default() += 1
+            }),
+            (RuleId::AudblkDeltaReserved, |p| {
+                *p.breaches.entry(RuleId::AudblkDeltaReserved).or_default() += 1
+            }),
+            (RuleId::AudblkDeltaRange, |p| {
+                *p.breaches.entry(RuleId::AudblkDeltaRange).or_default() += 1
+            }),
+            (RuleId::BsiDialnormReserved, |p| {
+                *p.breaches.entry(RuleId::BsiDialnormReserved).or_default() += 1
+            }),
+            (RuleId::AudfrmUnusedFlag, |p| {
+                *p.breaches.entry(RuleId::AudfrmUnusedFlag).or_default() += 1
+            }),
+            (RuleId::FrameFiveEighths, |p| {
+                *p.breaches.entry(RuleId::FrameFiveEighths).or_default() += 1
+            }),
+            (RuleId::SubstreamOrder, |p| p.order.out_of_order += 1),
+            (RuleId::SubstreamAlignment, |p| p.order.misaligned += 1),
+            (RuleId::EmdfPayloadFrequency, |p| {
+                p.emdf.payload_repeats += 1
+            }),
         ];
         assert_eq!(disagreement(&Pass::default(), 0, 0), None);
         let mut held = vec![RuleId::FrameSync, RuleId::FrameSkipped];
