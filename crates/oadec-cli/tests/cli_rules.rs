@@ -325,9 +325,10 @@ fn the_catalog_names_every_rule_and_refuses_an_unknown_one() {
 }
 
 /// The options that move a verdict by rule are the AC-3 family's as they are
-/// a TrueHD stream's. The two that are about the decoder buffer and the disc
-/// formats of a TrueHD stream are refused there, rather than read as applied
-/// while changing nothing.
+/// a TrueHD stream's, and so is `--require-disc bd`, which judges the bounds
+/// of a primary audio stream of a Blu-ray Disc. What is about the decoder
+/// buffer, and the disc formats that are TrueHD's alone, are refused there,
+/// rather than read as applied while changing nothing.
 #[test]
 fn the_buffer_and_disc_options_are_refused_on_eac3_and_the_rule_options_taken() {
     let ec3 = fixture("authored-scene.ec3");
@@ -339,24 +340,32 @@ fn the_buffer_and_disc_options_are_refused_on_eac3_and_the_rule_options_taken() 
         ["--fail-on", "error"],
         ["--fail-on", "info"],
         ["--max-per-rule", "3"],
+        // the bounds Blu-ray Disc puts on a primary audio stream of the
+        // family, which this one is within
+        ["--require-disc", "bd"],
     ] {
         let out = oadec(&["verify", flag[0], flag[1], ec3]);
         assert_eq!(out.status.code(), Some(0), "{flag:?}");
     }
     let fifo = std::env::temp_dir().join(format!("oadec-rules-fifo-{}.csv", std::process::id()));
-    for flag in [
-        ["--require-disc", "bd"],
-        ["--trace-fifo", fifo.to_str().unwrap()],
+    for (flag, words) in [
+        (
+            ["--require-disc", "bd,dvda"],
+            "--require-disc takes bd alone for an AC-3 or E-AC-3 stream",
+        ),
+        (
+            ["--require-disc", "hddvd"],
+            "--require-disc takes bd alone for an AC-3 or E-AC-3 stream",
+        ),
+        (
+            ["--trace-fifo", fifo.to_str().unwrap()],
+            "--trace-fifo is about the decoder buffer of a TrueHD stream",
+        ),
     ] {
         let out = oadec(&["verify", flag[0], flag[1], ec3]);
         assert_eq!(out.status.code(), Some(2), "{flag:?}");
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(
-            said.contains(
-                "--trace-fifo and --require-disc are about the decoder buffer and the disc formats"
-            ),
-            "{said}"
-        );
+        assert!(said.contains(words), "{said}");
     }
     assert!(!fifo.exists());
 }

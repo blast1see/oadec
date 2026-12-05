@@ -24,6 +24,11 @@ pub const TS_102_366: &str = "ETSI TS 102 366 V1.4.1";
 /// E-AC-3).
 pub const TS_103_420: &str = "ETSI TS 103 420 V1.2.1";
 
+/// The Blu-ray Disc Association's white paper on the BD-ROM audio visual
+/// application format, whose Figure 3-4 bounds a primary audio stream.
+pub const BDA: &str =
+    "BDA, White Paper BD-ROM Audio Visual Application Format Specifications, version 2.5 (2011)";
+
 const MATRIX: &str = "docs/audit/conformance-matrix.md";
 const PARITY: &str = "docs/audit/evidence/engine-round-2026-11/22-verdict-parity.json";
 const CENSUS: &str = "docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json";
@@ -475,6 +480,15 @@ oadec_diag::catalog! {
         summary: "a syncframe whose EMDF containers carry the Object Audio Metadata payload, or the JOC payload, more than once, where the table allows one a frame; the first is read",
         provenance: [spec(TS_103_420, "8.2, Table 55"), measured(R10_CENSUS)],
     },
+    /// `verify --require-disc bd`: a stream Blu-ray Disc does not take as
+    /// primary audio (round 10).
+    DiscBdPrimary {
+        id: "disc.bd_primary",
+        severity: Error,
+        legacy: None,
+        summary: "verify --require-disc bd: the stream is no primary audio stream of a Blu-ray Disc, which takes Dolby Digital to 640 kbit/s and 5.1 and Dolby Digital Plus to 4.736 Mbit/s and 7.1, at 48 kHz",
+        provenance: [spec(BDA, "3.4.1, Figure 3-4"), measured(R10_CENSUS)],
+    },
 }
 
 impl RuleId {
@@ -505,7 +519,8 @@ impl RuleId {
     /// index that disagrees with the object total change neither the audio
     /// nor the metadata. `verify` counts them and exits 7, and a decode of
     /// the same stream keeps its verdict (`docs/exit-codes.md`). A rule that
-    /// fails no stream by default is no fault of a delivery either.
+    /// fails no stream by default is no fault of a delivery either, and nor
+    /// is a disc format the run asked the stream to fit.
     #[must_use]
     pub fn faults_a_delivery(self) -> bool {
         !matches!(
@@ -514,6 +529,7 @@ impl RuleId {
                 | Self::SubstreamTailOverrun
                 | Self::EmdfPayloadConfig
                 | Self::BsiComplexityIndex
+                | Self::DiscBdPrimary
         ) && self.info().severity >= oadec_diag::Severity::Error
     }
 }
@@ -611,6 +627,7 @@ mod tests {
                 "substream.order",
                 "substream.alignment",
                 "emdf.payload_frequency",
+                "disc.bd_primary",
             ]
         );
     }
@@ -648,9 +665,12 @@ mod tests {
     /// (`segment.block_count`, `au.sync_emulation`), and fail no stream by
     /// default. One is information: an enable flag set for a tool the frame
     /// does not use (`audfrm.unused_flag`), which changes nothing decoded.
+    /// And one is an error that only a run asks for, as the TrueHD rule of
+    /// a disc is: a stream no Blu-ray Disc takes as primary audio, under
+    /// `--require-disc bd` (`disc.bd_primary`).
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const EXCEPTIONS: [(&str, Severity); 19] = [
+        const EXCEPTIONS: [(&str, Severity); 20] = [
             ("oamd.version", Severity::Warning),
             ("oamd.reserved_value", Severity::Warning),
             ("oamd.unknown_element", Severity::Warning),
@@ -670,6 +690,7 @@ mod tests {
             ("substream.order", Severity::Warning),
             ("substream.alignment", Severity::Warning),
             ("emdf.payload_frequency", Severity::Warning),
+            ("disc.bd_primary", Severity::Error),
         ];
         let mut excepted = Vec::new();
         for rule in RuleId::ALL {
@@ -705,9 +726,10 @@ mod tests {
                 "frame.five_eighths",
                 "substream.order",
                 "substream.alignment",
-                "emdf.payload_frequency"
+                "emdf.payload_frequency",
+                "disc.bd_primary",
             ],
-            "the exceptions are these nineteen, and all are in the catalog"
+            "the exceptions are these twenty, and all are in the catalog"
         );
     }
 
@@ -772,6 +794,7 @@ mod tests {
                 "substream.order",
                 "substream.alignment",
                 "emdf.payload_frequency",
+                "disc.bd_primary",
             ]
         );
         for rule in RuleId::ALL {

@@ -140,6 +140,9 @@ struct Ac3 {
     /// A block whose channel bandwidth codes are 61, which the syntax does
     /// not have: the parse fails there.
     broken: Option<usize>,
+    /// The auxiliary data the frame declares: `auxdatae` set, and
+    /// `auxdatal` this many bits of zeros before it.
+    aux: Option<usize>,
 }
 
 impl Ac3 {
@@ -155,6 +158,7 @@ impl Ac3 {
             blocks,
             pad: true,
             broken: None,
+            aux: None,
         }
     }
 
@@ -342,6 +346,16 @@ impl Ac3 {
         }
         let mut out = w.finish();
         out.resize(self.words() * 2, 0);
+        if let Some(len) = self.aux {
+            let bits = out.len() * 8;
+            let mut set = |i: usize| out[i >> 3] |= 0x80 >> (i & 7);
+            set(bits - 18); // auxdatae
+            for i in 0..14 {
+                if len >> (13 - i) & 1 == 1 {
+                    set(bits - 32 + i); // auxdatal
+                }
+            }
+        }
         (out, block5)
     }
 }
@@ -548,17 +562,33 @@ fn delta_segments_stay_within_the_fifty_bands() {
     );
 }
 
-/// Clause 4.5, items 1 and 2.
+/// Clause 4.5, items 1 and 2. Item 2 is broken where it is broken read
+/// both ways: with every bit after block 5 the auxiliary data, and with the
+/// data `auxdatal` declares.
 #[test]
 fn the_first_five_eighths_hold_blocks_0_and_1_and_block_5_follows_them() {
+    // block 5 at the start of the frame and nothing declared: the first
+    // reading is broken and the second is not
     let mut f = Ac3::stereo();
     f.pad = false;
+    clean(&f.bytes());
+    // 32 kbit/s: 1024 bits, of which three eighths are 384. Block 5 has no
+    // mantissas, so what takes them is the declared data, auxdatal (14
+    // bits), auxdatae and the error check (18): 352 bits of data fill them.
+    f.aux = Some(352);
+    clean(&f.bytes());
+    f.aux = Some(353);
     let got = said(&f.bytes());
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(
         got[0].2,
-        "the mantissas of block 5 begin inside the first five eighths of the frame"
+        "the mantissas of block 5, the auxiliary data and the error check take more than the last three eighths of the frame"
     );
+    // declared data that reaches back into the blocks (`auxdata_overrun`'s)
+    // counts as far as the blocks end: with block 5 at five eighths, 352
+    // bits of it fill the rest
+    f.pad = true;
+    clean(&f.bytes());
     let mut f = Ac3::stereo();
     f.blocks[1].new_exponents = vec![true, true];
     let got = said(&f.bytes());

@@ -120,6 +120,8 @@ enum Command {
         /// TrueHD: fail the run (exit 7) unless the stream fits these disc
         /// formats as it is -- bd, hddvd, dvda, comma-separated. Every run
         /// reports the fit (Disc:); this makes it part of the verdict.
+        /// AC-3/E-AC-3: bd alone, the bounds of a primary audio stream of a
+        /// Blu-ray Disc (disc.bd_primary).
         #[arg(long, value_name = "DISC", value_delimiter = ',', value_parser = ["bd", "hddvd", "dvda"])]
         require_disc: Vec<String>,
         /// TrueHD: also report the census the Coding tools line is drawn

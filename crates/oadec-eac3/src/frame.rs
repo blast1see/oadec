@@ -832,11 +832,21 @@ impl<'a> Parser<'a> {
 
     /// What the frame as a whole breaks, once its blocks are read: an
     /// `frmfgaincode` that no block used (clause E.1.3.2.8), and, in AC-3,
-    /// the five eighths of clause 4.5, items 1 and 2: the frame's first
+    /// the five eighths of clause 4.5, items 1 and 2. The frame's first
     /// `5/8_framesize` words (Table 6.34: half the frame's words and an
     /// eighth of them, each rounded down) hold the syncinfo, the bsi and
-    /// blocks 0 and 1, and the mantissas of block 5 begin after them.
-    fn check_frame(&mut self) {
+    /// blocks 0 and 1; and the mantissas of block 5, the auxiliary data and
+    /// the error check take no more than the rest.
+    ///
+    /// The auxiliary data of item 2 can be read as every bit after block 5
+    /// (`auxbits`, whose length is what the blocks left) or as the data
+    /// `auxdatal` declares. Both readings are taken as valid, and the frame
+    /// breaks the item only where it breaks both, which is where it breaks
+    /// the second: block 5's mantissas to the end of the blocks
+    /// (`end_bit`), the declared data with `auxdatal` and `auxdatae`, and the
+    /// error check, over three eighths. `aux_declared` is the bits of the
+    /// declared data and of `auxdatal`, 0 with `auxdatae` clear.
+    fn check_frame(&mut self, end_bit: usize, aux_declared: usize) {
         if self.eac3 && self.frmfgaincode && !self.fgaincode_sent {
             let at = self.skipflde_bit.map_or(0, |b| b - 2);
             self.breach(BreachKind::UnusedFrameFlag, None, "frmfgaincode", None, at);
@@ -850,11 +860,14 @@ impl<'a> Parser<'a> {
                 let what = "blocks 0 and 1 end past the first five eighths of the frame";
                 self.breach(BreachKind::FiveEighths, None, what, None, end);
             }
+            // auxdatae, the reserved bit of the CRC and crc2
+            const TAIL: usize = 1 + 17;
+            let three_eighths = (words * 16).saturating_sub(five_eighths);
             if let (_, Some(start)) = self.crc1_marks
-                && start < five_eighths
+                && end_bit.saturating_sub(start) + aux_declared + TAIL > three_eighths
             {
-                let what =
-                    "the mantissas of block 5 begin inside the first five eighths of the frame";
+                let what = "the mantissas of block 5, the auxiliary data and the error check \
+                     take more than the last three eighths of the frame";
                 self.breach(BreachKind::FiveEighths, None, what, None, start);
             }
         }
@@ -2839,7 +2852,7 @@ impl Frame {
             }
         }
         let end_bit = p.r.position();
-        p.check_frame();
+        p.check_frame(end_bit, declared_aux_bits(frame, end_bit));
         let Parser {
             out_blocks,
             skip_fields,
@@ -2889,6 +2902,26 @@ impl Frame {
             breaches,
         })
     }
+}
+
+/// The bits of the auxiliary data a syncframe declares (clause 4.4.4): the
+/// `auxdatal` user bits and `auxdatal` itself, as far as they lie between
+/// the audio blocks, which end at `end_bit`, and the tail; 0 when `auxdatae`
+/// is clear.
+fn declared_aux_bits(frame: &[u8], end_bit: usize) -> usize {
+    let bits = frame.len() * 8;
+    if bits < 32 || end_bit + 32 > bits {
+        return 0;
+    }
+    let bit = |i: usize| (frame[i >> 3] >> (7 - (i & 7))) & 1;
+    if bit(bits - 18) == 0 {
+        return 0;
+    }
+    let mut len = 0usize;
+    for i in 0..14 {
+        len = (len << 1) | usize::from(bit(bits - 32 + i));
+    }
+    len.min(bits - 32 - end_bit) + 14
 }
 
 /// The auxiliary data user bits of a syncframe (clause 4.4.4).

@@ -288,7 +288,8 @@ for a measurement that is a wrong number under a right name.
 | `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--keep-duplicates`), and a TrueHD stream |
 | `--reference-format` (`compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, whose reference is 32-bit float |
 | `--worst` (`compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream, whose comparison is exact and lists its mismatches (`--report`) |
-| `--require-disc`, `--trace-fifo`, `--census` (`verify`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
+| `--require-disc bd` (`verify`) | either family | -- |
+| `--require-disc hddvd`, `dvda`, `--trace-fifo`, `--census` (`verify`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 
 With an object output a presentation names the object programme of either
 family, and is held to that as it was. An option given at its default is
@@ -332,9 +333,12 @@ since none of its rules is fatal. `--max-per-rule` changes what is listed and
 never a count or a verdict. `--require-disc` adds a finding under
 `disc.required`, an error, for each disc format it names that the stream does
 not fit, so such a stream exits 7; without it the fit is reported and judges
-nothing. It and `--trace-fifo` are about a TrueHD stream and are refused on
-any other. The other commands keep the default: a decode is given no
-threshold.
+nothing. Of an AC-3 or E-AC-3 stream it takes `bd` alone, the bounds Figure
+3-4 of the BDA white paper puts on a primary audio stream, and files what
+breaks them under `disc.bd_primary`, an error; nothing is said of the fit
+unless it is asked ([`eac3.md`](eac3.md#what-a-frame-breaks-of-the-constraints-on-an-encoder)).
+`--trace-fifo` is about a TrueHD stream and is refused on any other. The
+other commands keep the default: a decode is given no threshold.
 
 `compare` folds the two questions together on purpose: a comparison against a
 reference is only worth reporting if the decode under it was sound, and the
