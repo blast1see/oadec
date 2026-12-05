@@ -11,6 +11,9 @@ Semantic Versioning.
 - **E-AC-3 2/0: rematrixing is undone before spectral extension**, and only up
   to the narrower of the two channels. The extended band of a stereo stream
   with both tools was up to 6 dB too quiet (`docs/eac3.md`).
+- **`decode -p all` without a report refuses the options of a JOC object decode**
+  (`--joc-lag`, `--no-clip-gain` and the like), as it does with one. It took
+  them and did nothing with them.
 
 ### Changed
 

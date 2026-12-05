@@ -973,16 +973,7 @@ where
                     .and_then(|source| {
                         if eac3::is_eac3(&source).unwrap_or(false) {
                             Err(anyhow::anyhow!(api::PRESENTATION_IS_TRUEHD))
-                        } else if no_bed_conform
-                            || all_events
-                            || loss_report.is_some()
-                            || isf.is_some()
-                            || fps.is_some()
-                            || dolby_origin_tag
-                            || adm_allow_non_profile_rate
-                            || adm_interpolation.is_some()
-                            || warp_mode.is_some()
-                            || trim_mode.is_some()
+                        } else if given_beyond_samples
                             || core_only
                             || no_dither
                             || no_tpnp

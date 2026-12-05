@@ -281,6 +281,9 @@ fn every_presentation_is_refused_where_it_cannot_be_files_of_samples() {
         vec!["decode", thd, "-p", "all", "--programme", "all", "-o", out],
         vec!["decode", ec3, "-p", "all", "-o", out],
         vec!["decode", ec3, "-p", "all", "--json", "-o", out],
+        vec!["decode", thd, "-p", "all", "--joc-lag", "5", "-o", out],
+        vec!["decode", thd, "-p", "all", "--no-clip-gain", "-o", out],
+        vec!["decode", thd, "-p", "all", "--flat-quadrature", "-o", out],
         vec!["decode", thd, "-p", "every", "-o", out],
     ] {
         let ran = oadec(&args);
