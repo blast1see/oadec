@@ -638,6 +638,17 @@ fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
     Ok(progress::watched(Source::named(file)?))
 }
 
+/// The stream a command line names, where the command reads it in one
+/// pass: a file, or standard input for `-`, read as it arrives
+/// ([`Source::once`]).
+fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
+    if file.as_os_str() == oadec_engine::source::STDIN {
+        Ok(Source::stdin_once()?.watched(progress::unmeasured()))
+    } else {
+        stream_named(file)
+    }
+}
+
 /// Says what `--aht-coupling-fill` says of a decode of `source`, a stream
 /// that is not of the AC-3 family, once it has opened: that it changes
 /// nothing there (`args::aht_coupling_fill_said`). A stream that cannot be
@@ -1105,7 +1116,17 @@ where
                     samples::decode(asked, err)
                 });
             }
-            let verdict = stream_named(&file).and_then(|source| {
+            // An object output reads its stream once (a TrueHD stream's checks
+            // of `verify` in the same pass), so standard input is read as it
+            // arrives and not taken into memory whole; the tap of the JOC
+            // decode is a second decode of the stream, which still needs it
+            // whole (docs/streaming.md).
+            let named = if matches!(format, Format::Damf | Format::Adm) && joc_tap.is_none() {
+                stream_once(&file)
+            } else {
+                stream_named(&file)
+            };
+            let verdict = named.and_then(|source| {
                 if let Err(e) = damf::check_presentation(format, presentation).and_then(|()| {
                     damf::check_interpolation(adm_interpolation.into(), dolby_origin_tag)
                 }) {

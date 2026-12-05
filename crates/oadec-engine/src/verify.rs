@@ -504,6 +504,102 @@ pub(crate) fn truehd_check_of(scan: scan::Scan, followed: bool) -> StreamCheck {
     }
 }
 
+/// The checks of `verify` of a TrueHD stream read once, on a thread of their
+/// own: a stage of the pass that sends each access unit it is lent to the
+/// thread, which runs [`Checking`] over them, so that the decode the same pass
+/// lends the units to next is not held to the checks. A file is read twice,
+/// the checks in a pass of their own ([`spawn_stream_check`]); a pipe can be
+/// read once, and is read once.
+pub(crate) struct CheckingThread {
+    to: Option<std::sync::mpsc::SyncSender<Lent>>,
+    thread: Option<std::thread::JoinHandle<Result<StreamCheck>>>,
+}
+
+/// What [`CheckingThread`] sends its thread.
+enum Lent {
+    Unit(u64, oadec_truehd::Unit),
+    End(crate::pipeline::PassEnd),
+}
+
+/// Units in flight between a pass and the thread of its checks.
+const CHECKS_QUEUE: usize = 1024;
+
+impl CheckingThread {
+    /// The checks of a TrueHD stream that reports call `name`, started.
+    pub(crate) fn spawn(name: &str) -> Self {
+        let (to, from) = std::sync::mpsc::sync_channel::<Lent>(CHECKS_QUEUE);
+        let mut checking = Checking::new(name, crate::pipeline::Codec::TrueHd);
+        let thread = std::thread::spawn(move || {
+            use crate::pipeline::Stage as _;
+            let mut failed = None;
+            for lent in from {
+                match lent {
+                    Lent::Unit(index, unit) => {
+                        if failed.is_none() {
+                            let lent = crate::pipeline::UnitRef {
+                                index,
+                                offset: unit.offset,
+                                bytes: &unit.bytes,
+                                head: crate::pipeline::Head::TrueHd(&unit),
+                            };
+                            failed = checking.unit(&lent).err();
+                        }
+                    }
+                    Lent::End(end) => {
+                        if let Some(e) = failed {
+                            return Err(e);
+                        }
+                        checking.finish(&end)?;
+                        return checking.verdict();
+                    }
+                }
+            }
+            Err(failed.unwrap_or_else(|| anyhow::anyhow!("the pass ended before the stream did")))
+        });
+        Self {
+            to: Some(to),
+            thread: Some(thread),
+        }
+    }
+
+    /// The verdict, once the pass has told the stage its end.
+    pub(crate) fn verdict(mut self) -> Result<StreamCheck> {
+        self.to.take();
+        self.thread
+            .take()
+            .expect("the thread is there until it is joined")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+}
+
+impl Drop for CheckingThread {
+    fn drop(&mut self) {
+        // the pass failed: the channel closing ends the thread
+        self.to.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl crate::pipeline::Stage for CheckingThread {
+    fn unit(&mut self, unit: &crate::pipeline::UnitRef<'_>) -> Result<()> {
+        if let (Some(to), Some(truehd)) = (&self.to, unit.truehd()) {
+            // a thread that has stopped has its error to give at the verdict
+            let _ = to.send(Lent::Unit(unit.index, truehd.clone()));
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, end: &crate::pipeline::PassEnd) -> Result<()> {
+        if let Some(to) = &self.to {
+            let _ = to.send(Lent::End(*end));
+        }
+        Ok(())
+    }
+}
+
 /// The checks of `verify` going over a stream on a thread of their own, for a
 /// command that reads the same stream in a pass of its own meanwhile.
 ///

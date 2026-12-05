@@ -492,6 +492,65 @@ fn a_long_stream_piped_into_a_report_is_not_held_whole() {
     held_within_the_bound(&runs, 96 << 20, true);
 }
 
+/// Round 10: an object output reads standard input as it arrives, and
+/// holds no more of it than a report does. The stream is a scene followed
+/// by 80 MiB of bytes that form no unit: cheap to decode, and more than the
+/// bound, which a stream taken into memory whole (every object output until
+/// round 10) cannot stay within. The output is that of the file of the same
+/// bytes.
+#[test]
+fn a_long_stream_piped_into_an_object_output_is_not_held_whole() {
+    if !peak_measurable("a_long_stream_piped_into_an_object_output_is_not_held_whole") {
+        return;
+    }
+    let dir = temp("objects-long");
+    let scene = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let mut long = scene.clone();
+    long.resize(scene.len() + (80 << 20), 0);
+    let file = dir.join("long.mlp");
+    std::fs::write(&file, &long).unwrap();
+    for format in ["damf", "adm"] {
+        let target = |side: &str| dir.join(side).join("out").to_str().unwrap().to_string();
+        let (pipe, peak) = piped_with_peak(
+            &["decode", "-", "--format", format, "-o", &target("pipe")],
+            |to| {
+                let _ = to.write_all(&long);
+            },
+        );
+        let by_file = oadec(&[
+            "decode",
+            file.to_str().unwrap(),
+            "--format",
+            format,
+            "-o",
+            &target("file"),
+        ]);
+        let at = format!("{format} of a scene and 80 MiB after it");
+        assert_eq!(pipe.status.code(), by_file.status.code(), "{at}");
+        assert_eq!(pipe.status.code(), Some(7), "{at}: {}", text(&pipe.stderr));
+        let mut written: Vec<String> = std::fs::read_dir(dir.join("file"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        written.sort();
+        assert!(!written.is_empty(), "{at}");
+        for name in &written {
+            assert!(
+                std::fs::read(dir.join("file").join(name)).unwrap()
+                    == std::fs::read(dir.join("pipe").join(name)).unwrap(),
+                "{at}: {name} differs"
+            );
+        }
+        let peak = peak.expect("the memory of the process");
+        eprintln!("{at}: {:.1} MiB at most", peak as f64 / f64::from(1 << 20));
+        assert!(peak <= PEAK, "{at}: {} MiB at most", peak >> 20);
+        for side in ["file", "pipe"] {
+            std::fs::remove_dir_all(dir.join(side)).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// [`a_long_stream_piped_into_a_report_is_not_held_whole`], every command
 /// over both streams, each two and a half times the bound: some ten minutes
 /// in a build without optimisation, so it is run by hand.

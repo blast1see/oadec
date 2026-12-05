@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{self, Cursor, IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// What a command line writes for standard input where it would name a file.
 pub const STDIN: &str = "-";
@@ -13,6 +13,10 @@ pub const STDIN_NAME: &str = "<stdin>";
 
 /// How much of a stream that is read to its end is asked for at a time.
 const PIECE: usize = 16 << 20;
+
+/// How much of the head of a [`Source::once`] stream is held: what a look
+/// at the head of a file reads to tell the codecs apart.
+const HEAD: usize = crate::eac3::SNIFF_BYTES;
 
 /// A stream a command reads: a file, or bytes that are already in memory.
 ///
@@ -88,7 +92,29 @@ enum From {
     Memory(Arc<[u8]>),
     /// A stream that was read to its end, in the pieces it was read in.
     Pieces(Arc<[Box<[u8]>]>),
+    /// A stream that can be read past its head once (see [`Source::once`]).
+    Once(Arc<OnceStream>),
 }
+
+/// The stream of [`Source::once`]: its head, held to be read as often as
+/// it is asked for, and the rest, which the first reader to read past the
+/// head takes.
+struct OnceStream {
+    head: Arc<[u8]>,
+    rest: Mutex<Option<Box<dyn Read + Send>>>,
+}
+
+impl std::fmt::Debug for OnceStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnceStream")
+            .field("head", &self.head.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a second reader of a [`Source::once`] stream is told when it reads
+/// past the head.
+pub const READ_ONCE: &str = "the stream can be read once, as it arrives, and it already was";
 
 impl Source {
     /// The file at `path`. Nothing is opened until the source is read, so a
@@ -137,6 +163,64 @@ impl Source {
     pub fn stdin() -> io::Result<Self> {
         Self::read_whole(STDIN_NAME, piped_stdin()?.lock())
             .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))
+    }
+
+    /// Standard input, to be read once as it arrives: the head that tells
+    /// the codecs apart is held, and the rest is read by the one pass that
+    /// reads past it (see [`Source::once`]).
+    ///
+    /// # Errors
+    /// When standard input is a terminal, and when reading its head fails.
+    pub fn stdin_once() -> io::Result<Self> {
+        Self::once(STDIN_NAME, piped_stdin()?)
+            .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))
+    }
+
+    /// A stream that is read once, as it arrives, under the name a report
+    /// is to give it. Its first [`HEAD`] bytes are read here and held: every
+    /// reader of the source starts with them, so the codecs are told apart
+    /// as often as a command asks. The first reader that reads past them
+    /// takes the rest of the stream; a reader after it that reads past them
+    /// is given an error ([`READ_ONCE`]). A command that walks its stream
+    /// once (the object outputs, `decode --format damf|adm`) holds no more of
+    /// it than the head and what it is decoding.
+    ///
+    /// # Errors
+    /// What reading the head gives.
+    pub fn once(name: impl Into<String>, mut from: impl Read + Send + 'static) -> io::Result<Self> {
+        let mut head = vec![0u8; HEAD];
+        let mut held = 0;
+        while held < HEAD {
+            match from.read(&mut head[held..]) {
+                Ok(0) => break,
+                Ok(n) => held += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        head.truncate(held);
+        Ok(Self {
+            name: name.into(),
+            from: From::Once(Arc::new(OnceStream {
+                head: head.into(),
+                rest: Mutex::new(Some(Box::new(from))),
+            })),
+            watcher: None,
+        })
+    }
+
+    /// Whether the source is a stream that can be read past its head once
+    /// ([`Source::once`]): a command that would read it twice reads it in
+    /// one pass instead.
+    #[must_use]
+    pub fn is_once(&self) -> bool {
+        matches!(self.from, From::Once(_))
+    }
+
+    /// Who is told how far a walk over the source has got, if anybody.
+    #[must_use]
+    pub fn watcher(&self) -> Option<&Arc<dyn Watcher>> {
+        self.watcher.as_ref()
     }
 
     /// Whatever `from` gives until it ends, under the name a report is to
@@ -188,6 +272,11 @@ impl Source {
                 piece: 0,
                 at: 0,
             }),
+            From::Once(stream) => Reader::Once(OnceReader {
+                stream: Arc::clone(stream),
+                at: 0,
+                rest: None,
+            }),
         })
     }
 
@@ -200,6 +289,13 @@ impl Source {
             From::File(path) => std::fs::metadata(path)?.len(),
             From::Memory(bytes) => bytes.len() as u64,
             From::Pieces(pieces) => pieces.iter().map(|p| p.len() as u64).sum(),
+            // not known until the stream has ended; a walk is told 0
+            From::Once(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the size of a stream read as it arrives is not known",
+                ));
+            }
         })
     }
 }
@@ -269,6 +365,50 @@ impl Read for Pieces {
     }
 }
 
+/// A [`Source::once`] stream opened for reading: its head, then the rest,
+/// taken from the stream by the first reader to get there.
+pub struct OnceReader {
+    stream: Arc<OnceStream>,
+    /// How much of the head has been given.
+    at: usize,
+    /// The rest of the stream, once this reader has taken it.
+    rest: Option<Box<dyn Read + Send>>,
+}
+
+impl std::fmt::Debug for OnceReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnceReader")
+            .field("at", &self.at)
+            .field("past_the_head", &self.rest.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Read for OnceReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let head = &self.stream.head[self.at..];
+        if !head.is_empty() {
+            let n = head.len().min(buf.len());
+            buf[..n].copy_from_slice(&head[..n]);
+            self.at += n;
+            return Ok(n);
+        }
+        if self.rest.is_none() {
+            let taken = self
+                .stream
+                .rest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            match taken {
+                Some(rest) => self.rest = Some(rest),
+                None => return Err(io::Error::other(READ_ONCE)),
+            }
+        }
+        self.rest.as_mut().map_or(Ok(0), |rest| rest.read(buf))
+    }
+}
+
 /// A [`Source`] opened for reading.
 #[derive(Debug)]
 pub enum Reader {
@@ -278,6 +418,8 @@ pub enum Reader {
     Memory(Cursor<Arc<[u8]>>),
     /// A stream that was read to its end.
     Pieces(Pieces),
+    /// A stream read once, as it arrives.
+    Once(OnceReader),
 }
 
 impl Read for Reader {
@@ -286,6 +428,7 @@ impl Read for Reader {
             Self::File(file) => file.read(buf),
             Self::Memory(bytes) => bytes.read(buf),
             Self::Pieces(pieces) => pieces.read(buf),
+            Self::Once(once) => once.read(buf),
         }
     }
 }
@@ -445,5 +588,61 @@ mod tests {
         assert_eq!(all(&source), [9, 8, 7]);
         assert_eq!(all(&source), [9, 8, 7]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Round 10: a stream read once gives its head to every reader, and the
+    /// rest to the first that reads past the head; a reader after it that
+    /// reads past the head is told so.
+    #[test]
+    fn a_stream_read_once_is_read_past_its_head_once() {
+        let bytes: Vec<u8> = (0..(HEAD as u32 + 5000))
+            .map(|i| (i ^ (i >> 7)) as u8)
+            .collect();
+        let source = Source::once(
+            "piped",
+            Dribble {
+                bytes: Box::leak(bytes.clone().into_boxed_slice()),
+                at: 0,
+                most: 777,
+            },
+        )
+        .expect("read");
+        assert!(source.is_once());
+        assert!(!Source::memory("m", vec![1u8]).is_once());
+        assert_eq!(source.name(), "piped");
+        assert!(source.size().is_err(), "not known until it has ended");
+        // the head, as often as it is asked for, and on a clone as well
+        for s in [&source, &source.clone()] {
+            let mut head = vec![0u8; HEAD];
+            let n = s.open().unwrap().read(&mut head).unwrap();
+            assert_eq!(&head[..n], &bytes[..n]);
+            assert_eq!(n, HEAD);
+        }
+        assert_eq!(
+            all(&source),
+            bytes,
+            "the first to read past the head has it all"
+        );
+        let mut again = source.open().unwrap();
+        let mut buf = vec![0u8; HEAD];
+        assert_eq!(again.read(&mut buf).unwrap(), HEAD);
+        let e = again.read(&mut buf).unwrap_err();
+        assert_eq!(e.to_string(), READ_ONCE);
+    }
+
+    /// A stream shorter than the head is all head, and can be read whole
+    /// as often as it is asked for; an empty one is a source of no bytes.
+    #[test]
+    fn a_stream_read_once_that_is_all_head_reads_whole_every_time() {
+        let bytes: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
+        let source = Source::once(STDIN_NAME, std::io::Cursor::new(bytes.clone())).expect("read");
+        // the first reader takes what is left after the head, which is nothing
+        assert_eq!(all(&source), bytes);
+        let mut second = source.open().unwrap();
+        let mut buf = vec![0u8; 2000];
+        assert_eq!(second.read(&mut buf).unwrap(), 1000);
+        assert!(second.read(&mut buf).is_err(), "the rest was taken");
+        let empty = Source::once("nothing", io::empty()).expect("read");
+        assert!(all(&empty).is_empty());
     }
 }

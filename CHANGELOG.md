@@ -6,6 +6,18 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **`decode --format damf|adm` reads standard input once, as it arrives.** It
+  took the whole stream into memory first: a TrueHD film of 2.6 GB to DAMF
+  peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of
+  `verify` run on a thread of their own over the units of the same pass; the
+  files, the loss report, what is said and the exit code are those of the
+  decode of the file. Under `--warp-mode stream` a TrueHD stream holds at
+  most its first 64 MiB while it looks for its first whole payload. A file is decoded as before. An ADM BWF file still cannot go
+  to standard output: Dolby's tools refuse the only form a one-pass writer can
+  make (`docs/streaming.md`).
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed

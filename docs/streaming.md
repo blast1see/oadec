@@ -40,7 +40,8 @@ damaged.
 |---|---|
 | `decode --format pcm`, `decode --format wav` | read as a stream, once |
 | `info`, `verify` (with and without `--decode`), `emdf`, `oamd`, `au` | read once, as it comes (below) |
-| `decode --format damf`, `decode --format adm`, `compare`, `eac3-blocks` | taken into memory whole, then read as often as the command reads a file |
+| `decode --format damf`, `decode --format adm` | read once, as a stream, since round 10 (*Object outputs from standard input*, below) |
+| `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
 
 The commands of the last row read their stream more than once, and a pipe can
 be read once; they hold standard input in memory for as long as they run, as
@@ -195,10 +196,73 @@ container: a receiver that has to know the length is to be given a file.
 `--format damf` and `--format adm` cannot go to standard output. A DAMF set
 is three files and an ADM BWF file has its chunks written when it is closed,
 both by going back over what was written; `-o -` with either is refused (exit
-2) in a sentence that names the format. Both take `-` as their input.
+2) in a sentence that names the format. Both take `-` as their input, and
+read it once (below).
+
+An ADM BWF file has no form a writer can send down a pipe in one pass. The
+`axml` chunk describes every block of every object, so it is known at the end
+of the stream; written before the samples it needs the whole stream first,
+and written after them it needs the size of the `data` chunk, which is the
+length of the stream. Measured with Dolby's tools (round 10, DEE 6.5.4
+`atmos_info` and the Conversion Tool 2.1.2, on oadec's file of the authored
+scene): a `data` chunk of size `0xFFFFFFFF` with `axml`, `chna` and `dbmd`
+after it, which is what such a writer would make, is refused by both
+("missing 'chna' chunk"). They read a file whose RIFF size alone is
+`0xFFFFFFFF`, and one with the three chunks before a `data` chunk of size
+`0xFFFFFFFF`, as they read the file oadec writes; neither can be written
+without holding the stream or its samples whole. So the ADM output stays a
+file.
 
 A terminal is not a receiver of samples: `-o -` with standard output on a
 terminal is refused (exit 2), as `-` is with standard input on a terminal.
+
+## Object outputs from standard input
+
+*Round 10.* `decode --format damf -` and `decode --format adm -` read standard
+input once, as it arrives, and write their files as a decode of the file
+would:
+
+```text
+mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --format damf -o film
+```
+
+Before, standard input was taken into memory whole and then read as a file,
+so a film held its whole stream in memory. The files written, the loss
+report, what is said on standard error and the exit code are those of the
+decode of the file; a test holds it on every object fixture, with and without
+`--warp-mode`, and a stream longer than the memory a decode is allowed
+(`cli_stdin.rs`).
+
+An E-AC-3 stream was decoded to objects in one pass already; its programme
+is that of the first Object Audio Metadata payload, and nothing else changes.
+A TrueHD stream takes its programme (the bed and the number of objects) from
+the major sync, as from a file. The checks of `verify`, which a decode of a
+file runs over a second read of the file on a thread of their own, are given
+the access units of the one pass instead, on a thread of their own, through a
+queue of 1024 units; the decode waits only when the queue is full.
+
+Memory of a whole film, the peak of the private bytes of the process (round
+10): a TrueHD film of 2.6 GB decoded to DAMF took 12.8 MiB from a pipe, where
+it took 2 527 MiB before, and 33.7 MiB from the file, whose checks read it a
+second time; an E-AC-3 JOC film of 0.6 GB took 20.1 MiB from a pipe, where it
+took 600 MiB before, and 20.0 MiB from the file. The files written from the
+pipe were the bytes of those written from the file, and so was the loss
+report.
+
+**What is held.** Nothing of the stream is held but the units being decoded,
+with one exception. With `--warp-mode stream` a TrueHD stream's header is
+written from its first whole payload, the first whose elements all fit their
+declared sizes (`docs/oamd.md`), and the header is written when the files
+open. A file is read ahead for that payload; a
+stream read once holds its units until the payload has come, and at most the
+first 64 MiB of the stream. When no whole payload is in them, the files are
+opened with the default mode, after the note
+`no whole Object Audio Metadata payload in the first 64 MiB of a stream read
+as it arrives`; the decode of the file would have looked further, and only
+then can the two differ.
+
+`--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
+the stream, so with it standard input is still taken whole.
 
 ## A layout that changes
 
