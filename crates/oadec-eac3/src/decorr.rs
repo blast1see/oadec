@@ -28,6 +28,10 @@
 //! programme ([`ProgrammeScope::SevenOne`]): its 3/2 core and its one
 //! dependent substream that carries the side and the rear pairs. Everywhere
 //! else the coefficients are left as they are and [`NotApplied`] says why.
+//! The programme is read off the frame after the core alone: where a further
+//! dependent substream follows the one of 7.1, the core and the 7.1
+//! substream are decorrelated and the further one is left as it is, which
+//! was not measured.
 //!
 //! # The rule
 //!
@@ -360,11 +364,12 @@ pub fn band_gain(k: i32) -> f64 {
     (1.0 + (1.0 - 0.8f64.powi(k.max(0))) / 2.0).sqrt()
 }
 
-/// `V_M` of a weight `p`: `sqrt(H/0,055)`, `H` of `u = floor(128 min(p,
-/// 127,5/128))/128` in three pieces.
+/// `V_M` of a weight `p`: `sqrt(H/0,055)`, `H` of `u = floor(128 p)/128`
+/// in three pieces, `p` held to `-1 ..= 127,5/128`. A weight of the rule is
+/// never under -0,98; the floor keeps `H` positive for any other.
 #[must_use]
 pub fn level_gain(p: f64) -> f64 {
-    let k = (128.0 * p.min(127.5 / 128.0)).floor();
+    let k = (128.0 * p.clamp(-1.0, 127.5 / 128.0)).floor();
     let u = k / 128.0;
     let h = if k < -76.0 {
         1.5 * u + 1.58
@@ -480,12 +485,18 @@ impl Channel {
 }
 
 /// The standard coupling of a block a channel is in: `(cplstrt, cplend)`.
+/// A range no stream can have, under bin 25 (where no band of the
+/// correlation is left under it), empty, or past bin 253, counts as no
+/// coupling; a decoded frame always has `37 <= cplstrt < cplend <= 253`.
 fn coupled(block: &Block, ch: usize) -> Option<(usize, usize)> {
     block
         .coupling
         .as_ref()
         .filter(|c| !c.enhanced && c.is_coupled(ch))
-        .map(|c| (c.start.min(N), c.end.min(N)))
+        .filter(|c| {
+            c.start >= CORRELATION_FIRST + BAND && c.start < c.end && c.end <= FIRST + BANDS * BAND
+        })
+        .map(|c| (c.start, c.end))
 }
 
 /// The limiter's gain `G` of a band whose tail is `tail` and whose level
@@ -786,6 +797,24 @@ mod tests {
         assert_eq!(level_gain(2.0), level_gain(127.0 / 128.0));
     }
 
+    /// A weight under -1, which the rule never gives, takes the gain of -1
+    /// and not a NaN; the weights of the rule keep theirs.
+    #[test]
+    fn the_level_gain_holds_a_weight_under_minus_one() {
+        for p in [
+            -129.0 / 128.0,
+            -135.0 / 128.0,
+            -2.0,
+            -1e300,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(level_gain(p), level_gain(-1.0), "{p}");
+        }
+        assert!(close(level_gain(-1.0), (0.08f64 / 0.055).sqrt(), 1e-12));
+        let u: f64 = -126.0 / 128.0;
+        assert_eq!(level_gain(-0.98), ((1.5 * u + 1.58) / 0.055).sqrt());
+    }
+
     #[test]
     fn the_band_gain_starts_at_bin_49() {
         assert_eq!(band_gain(-1), 1.0);
@@ -924,6 +953,53 @@ mod tests {
         );
         // the transient control reads a block without coupling as fully on
         assert_eq!(dec.channels[0].transient, 1.0);
+    }
+
+    /// A coupled range no stream can have (under bin 25, empty, backwards,
+    /// past bin 253) is run as a block without coupling: no panic, no NaN,
+    /// and the coefficients and the state of the same frame with no coupling
+    /// in those blocks.
+    #[test]
+    fn a_coupled_range_no_stream_has_is_no_coupling() {
+        let good = Some(stereo(49, 145, 0b11));
+        for bad in [
+            stereo(13, 37, 0b11),
+            stereo(24, 145, 0b11),
+            stereo(49, 49, 0b11),
+            stereo(61, 49, 0b11),
+            stereo(49, 265, 0b11),
+        ] {
+            let mut seed = 21;
+            let frames = [
+                frame(&mut seed, &[good, Some(bad), good, good, Some(bad), good]),
+                frame(&mut seed, &[good; 6]),
+                frame(&mut seed, &[Some(bad); 6]),
+            ];
+            let (mut with, mut without) = (Decorrelator::new(), Decorrelator::new());
+            for (f, plain) in frames.iter().enumerate() {
+                let mut a = plain.clone();
+                let mut b: Vec<Block> = plain
+                    .iter()
+                    .map(|blk| Block {
+                        coupling: blk.coupling.filter(|c| *c != bad),
+                        ..blk.clone()
+                    })
+                    .collect();
+                let status = with.frame(&STEREO, &mut a);
+                assert_eq!(status, without.frame(&STEREO, &mut b), "{bad:?}");
+                for (x, y) in a.iter().zip(&b) {
+                    for (x, y) in x.coeffs.iter().zip(&y.coeffs) {
+                        assert!(x.iter().all(|v| v.is_finite()), "{bad:?} frame {f}");
+                        assert!(x.iter().zip(y).all(|(x, y)| x.to_bits() == y.to_bits()));
+                    }
+                }
+                if f == 2 {
+                    assert_eq!(status, Status::NotApplied(NotApplied::NoCoupling));
+                    assert!(a.iter().zip(plain).all(|(x, p)| x.coeffs == p.coeffs));
+                }
+            }
+            assert_eq!(with.draws, without.draws);
+        }
     }
 
     /// A block whose coupled range is `coupled` in every bin of both
@@ -1293,3 +1369,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "decorr_golden.rs"]
+mod golden;

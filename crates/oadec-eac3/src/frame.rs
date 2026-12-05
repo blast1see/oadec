@@ -3109,6 +3109,40 @@ mod tests {
         assert_eq!([coef[1][12], coef[1][19], coef[0][13]], [0.5; 3]);
     }
 
+    /// A phase flag turns the sign of the right channel's band after the
+    /// product is rounded down, as the decoder supposes (no stream at hand
+    /// has a phase flag): 2/3 times a coordinate of 27/32 is 18431,71875
+    /// units of 2^-15, rounded down 18431, turned -18431; turned first and
+    /// then rounded it would be -18432.
+    #[test]
+    fn a_phase_flag_turns_the_rounded_product() {
+        let mut h = header_of(Syntax::Eac3, StreamType::Independent);
+        (h.acmod, h.lfeon) = (2, false);
+        let frame = [0u8; 768];
+        let mut p = Parser::new(&frame, &h, Options::default());
+        (p.cplstrt, p.ncplsubnd, p.cplend) = (37, 2, 61);
+        p.chincpl = [true; MAX_FBW];
+        p.dithflag = [false; MAX_FBW];
+        p.phsflginu = true;
+        p.phsflg[1] = true;
+        for co in &mut p.cplco[..2] {
+            co[..2].fill(27.0 / 32.0 / 8.0);
+        }
+        let cpl = vec![Some(21845.0 / 32768.0); 24];
+        let mut noise = Noise::default();
+        let mut coef = vec![[0.5f64; N]; p.nf];
+        p.decouple(0, &cpl, &mut noise, &mut coef);
+        let down = 18431.0 / 32768.0;
+        assert_eq!(coef[0][37..61], [down; 24], "the left channel has no flag");
+        assert_eq!(
+            coef[1][37..49],
+            [down; 12],
+            "the flag of sub-band 0 is clear"
+        );
+        assert_eq!(coef[1][49..61], [-down; 12]);
+        assert_eq!([coef[0][36], coef[1][61]], [0.5; 2]);
+    }
+
     /// The coefficients of a hybrid-transform channel that got no bits are
     /// put down when its mantissas are read, in order and for this frame
     /// only, and nothing is left for the transform across the blocks.
