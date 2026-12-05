@@ -6,6 +6,17 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **`decode --joc-compat dolby-unmuted`, an option.** The first frame and a
+  gap of the JOC sequence counter as `dolby` decodes them, a splice as
+  `standard` does: the history forgotten and the frame ramped from zero, with
+  none of the 20 ms of silence `dolby` leaves there as Dolby's decoder does.
+  Where nothing is spliced its objects are those of `dolby` to the byte. It
+  says so on stderr, names its rules in the loss report's `policy`, and says
+  that it changes nothing where it has nothing to act on. The default stays
+  `standard` (`docs/joc.md`).
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed

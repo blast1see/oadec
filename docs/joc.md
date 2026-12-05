@@ -547,6 +547,18 @@ that the decoder relies on. Clause numbers refer to that document.
   of the decode, and refuses what that dump cannot give: a frame that never
   reaches its steep switch, an object absent from the frames it rebuilds, a
   run of zeros.
+
+  `--joc-compat dolby-unmuted` (round 10) is the way between the two: the
+  first frame and a gap as `dolby` has them, a zero of the counter after the
+  first frame as `standard` has it -- the history forgotten and the frame
+  ramped from zero, nothing muted. A splice in `dolby` leaves every object
+  silent for some 20 ms, as Dolby's decoder does; this mode keeps Dolby's
+  first frame without that silence. Where nothing is spliced its objects are
+  those of `dolby` to the byte; at a splice they are those of `standard`
+  over the window of the table above. It says `joc compat: dolby-unmuted
+  (...)` on stderr, writes `policy` with its own name and rules into the loss
+  report, and says that it changes nothing where it has nothing to act on, as
+  `dolby` does. It is an option, not the default.
 - **The LFE** is not part of JOC (table 47, note); it comes from the core
   decode and is aligned with the objects by delaying the objects' start by
   the filter bank delay.

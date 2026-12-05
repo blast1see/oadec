@@ -174,7 +174,12 @@ pub enum GapRule {
 /// round 8, M9.4; one zero matched, M9.2, class unresolved), and a gap ramps
 /// from zero (matched, round 8, M9.3, class unresolved). What each rule rests
 /// on, and what was not measured, is on [`SpliceRule::MuteKeepOwn`] and
-/// [`GapRule::ResetRamp`] and in `docs/joc.md`.
+/// [`GapRule::ResetRamp`] and in `docs/joc.md`. [`JocCompat::DolbyUnmuted`]
+/// is [`JocCompat::Dolby`] but for the splice, which it treats as the
+/// standard's reading does: the history forgotten, the frame ramped from
+/// zero, nothing muted. It is the way between the two for a listener who
+/// wants Dolby's first frame and gaps without the silence Dolby's decoder
+/// leaves at a splice (round 10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JocCompat {
     /// Clause 6.6.5 as printed. The decode.
@@ -182,6 +187,8 @@ pub enum JocCompat {
     Standard,
     /// Dolby's decoder, as far as it was measured.
     Dolby,
+    /// Dolby's first frame and gap, the standard's splice: nothing muted.
+    DolbyUnmuted,
 }
 
 impl JocCompat {
@@ -190,7 +197,7 @@ impl JocCompat {
     pub const fn first_frame(self) -> FirstFrame {
         match self {
             Self::Standard => FirstFrame::Printed,
-            Self::Dolby => FirstFrame::OwnMatrix,
+            Self::Dolby | Self::DolbyUnmuted => FirstFrame::OwnMatrix,
         }
     }
 
@@ -198,7 +205,7 @@ impl JocCompat {
     #[must_use]
     pub const fn splice(self) -> SpliceRule {
         match self {
-            Self::Standard => SpliceRule::ResetRamp,
+            Self::Standard | Self::DolbyUnmuted => SpliceRule::ResetRamp,
             Self::Dolby => SpliceRule::MuteKeepOwn,
         }
     }
@@ -208,7 +215,17 @@ impl JocCompat {
     pub const fn gap(self) -> GapRule {
         match self {
             Self::Standard => GapRule::Ignore,
-            Self::Dolby => GapRule::ResetRamp,
+            Self::Dolby | Self::DolbyUnmuted => GapRule::ResetRamp,
+        }
+    }
+
+    /// The mode's name on the command line and in the loss report.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Dolby => "dolby",
+            Self::DolbyUnmuted => "dolby-unmuted",
         }
     }
 }
@@ -1100,6 +1117,30 @@ mod tests {
                 SpliceRule::MuteKeepOwn,
                 GapRule::ResetRamp
             )
+        );
+    }
+
+    /// Round 10: `JocCompat::DolbyUnmuted` is Dolby's first frame and gap
+    /// with the standard's splice, and each mode has its own name.
+    #[test]
+    fn dolby_unmuted_is_dolby_but_for_the_splice() {
+        let unmuted = JocCompat::DolbyUnmuted;
+        assert_eq!(
+            (unmuted.first_frame(), unmuted.splice(), unmuted.gap()),
+            (
+                FirstFrame::OwnMatrix,
+                SpliceRule::ResetRamp,
+                GapRule::ResetRamp
+            )
+        );
+        assert_eq!(unmuted.splice(), JocCompat::Standard.splice());
+        assert_eq!(
+            [
+                JocCompat::Standard.name(),
+                JocCompat::Dolby.name(),
+                unmuted.name()
+            ],
+            ["standard", "dolby", "dolby-unmuted"]
         );
     }
 

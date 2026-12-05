@@ -2607,6 +2607,82 @@ fn joc_compat_dolby_is_said_and_changes_only_the_object_audio() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
+/// Round 10: `--joc-compat dolby-unmuted` says its own line once and names
+/// its rules in the loss report's `policy`; its objects are those of `dolby`
+/// where nothing is spliced (the fixture once), and where something is (the
+/// fixture spliced to itself) they are not `dolby`'s, whose splice is muted,
+/// but `standard`'s: the fixture's first frame is silent, so the first-frame
+/// rule has nothing to act on there (the engine's unit test sets the three
+/// rules apart on frames that carry a signal).
+#[test]
+fn joc_compat_dolby_unmuted_is_dolby_but_for_the_splice() {
+    let work = temp("compat-unmuted");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let spliced = joc_spliced(&work);
+    let line = "joc compat: dolby-unmuted (the first frame and a gap decoded as Dolby \
+                Reference Player 4.3 was measured to behave; a splice as the standard \
+                reads it, not muted)\n";
+    let audio = |made: &Made| {
+        made.iter()
+            .find(|f| f.0.ends_with(".atmos.audio"))
+            .expect("the DAMF audio")
+            .1
+            .clone()
+    };
+    let once = fixture("authored-scene.ec3");
+    let unmuted = compat_decode(&out, &once, "damf", &["--joc-compat", "dolby-unmuted"]);
+    let dolby = compat_decode(&out, &once, "damf", &["--joc-compat", "dolby"]);
+    assert_eq!(unmuted.0, Some(0), "{}", unmuted.1);
+    assert_eq!(unmuted.1.matches(line).count(), 1, "{}", unmuted.1);
+    assert!(audio(&unmuted.2) == audio(&dolby.2), "no splice: as dolby");
+    let plain = compat_decode(&out, &spliced, "damf", &[]);
+    let dolby = compat_decode(&out, &spliced, "damf", &["--joc-compat", "dolby"]);
+    let unmuted = compat_decode(&out, &spliced, "damf", &["--joc-compat", "dolby-unmuted"]);
+    assert_eq!(unmuted.0, plain.0, "the exit code: {}", unmuted.1);
+    assert_eq!(
+        unmuted.1.replacen(line, "", 1),
+        plain.1,
+        "the rest of stderr"
+    );
+    assert!(
+        audio(&unmuted.2) != audio(&dolby.2),
+        "the splice is not muted"
+    );
+    assert!(
+        audio(&unmuted.2) == audio(&plain.2),
+        "the splice is the standard's"
+    );
+    let report = unmuted
+        .2
+        .iter()
+        .find(|f| f.0 == "out.loss.json")
+        .expect("a loss report");
+    let report: Value = serde_json::from_slice(&report.1).unwrap();
+    assert_eq!(
+        report["policy"],
+        serde_json::json!({
+            "joc_compat": "dolby-unmuted",
+            "first_frame": "own-matrix",
+            "splice": "reset-ramp",
+            "gap": "reset-ramp",
+        })
+    );
+    let nothing = "joc compat: dolby-unmuted changes nothing here: it applies to the JOC \
+                   objects of an E-AC-3 stream with --format damf or adm\n";
+    let wav = compat_decode(&out, &once, "wav", &[]);
+    let wav_unmuted = compat_decode(&out, &once, "wav", &["--joc-compat", "dolby-unmuted"]);
+    assert_eq!(
+        wav_unmuted.1.matches(nothing).count(),
+        1,
+        "{}",
+        wav_unmuted.1
+    );
+    assert_eq!(wav_unmuted.1.replacen(nothing, "", 1), wav.1);
+    assert_eq!(wav_unmuted.2, wav.2, "a decode to channels is unchanged");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
 /// `--joc-compat dolby` and `--aht-coupling-fill dolby` together: each says
 /// its line once, and on a stream without a coupling channel coded with the
 /// hybrid transform the files are those of `--joc-compat dolby` alone.
@@ -2804,6 +2880,7 @@ fn joc_compat_reaches_the_tap() {
     for (mode, rules) in [
         ("standard", ["printed", "reset-ramp", "ignore"]),
         ("dolby", ["own-matrix", "mute-keep-own", "reset-ramp"]),
+        ("dolby-unmuted", ["own-matrix", "reset-ramp", "reset-ramp"]),
     ] {
         let dump = work.join(format!("dump-{mode}"));
         let (code, err, _) = compat_decode(

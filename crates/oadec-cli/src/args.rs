@@ -214,6 +214,9 @@ pub(crate) enum JocCompatArg {
     /// that restarts the sequence counter muted, a gap in the counter ramped
     /// from zero.
     Dolby,
+    /// As `dolby` for the first frame and a gap; a splice as `standard` has
+    /// it, so the objects are not muted there.
+    DolbyUnmuted,
 }
 
 impl From<JocCompatArg> for JocCompat {
@@ -221,6 +224,7 @@ impl From<JocCompatArg> for JocCompat {
         match arg {
             JocCompatArg::Standard => Self::Standard,
             JocCompatArg::Dolby => Self::Dolby,
+            JocCompatArg::DolbyUnmuted => Self::DolbyUnmuted,
         }
     }
 }
