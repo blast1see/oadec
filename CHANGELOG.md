@@ -16,6 +16,16 @@ Semantic Versioning.
   says so on stderr, names its rules in the loss report's `policy`, and says
   that it changes nothing where it has nothing to act on. The default stays
   `standard` (`docs/joc.md`).
+- **`tools/joc_bands.py --format-floor`** gives, beside every ratio, the one
+  Dolby's own object decode has against itself rounded to 24 bits. With it
+  the distance of the JOC objects from Dolby's at 12 and 18 kHz (74,1 and
+  61,4 dB at the median over a library) is read for what it is: the 24-bit
+  rounding of the DAMF output against Dolby's 32-bit float, not a difference
+  of the decoders. Over 27 cuts the objects stand at that ceiling to 0,23 dB,
+  and before the rounding 124 to 136 dB from Dolby's, with a white remainder
+  at the floor of 32-bit float arithmetic in every band. Nothing of the
+  decode changes (`docs/joc.md`,
+  `docs/audit/evidence/round-10-2026-12/i6-high-bands.json`).
 
 ## [0.12.0] - 2026-12-05
 

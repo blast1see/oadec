@@ -271,6 +271,24 @@ that the decoder relies on. Clause numbers refer to that document.
   127 tracks is nearer to Dolby's over the whole band than it was.
   `docs/audit/evidence/engine-round-2026-11/51-the-dither-dolbys-decoder-draws.json`.
 
+  **What the figures at 12 and 18 kHz measure (round 10).** They are the
+  rounding of the output, not a difference of the decoders. A DAMF set holds
+  24-bit samples and Dolby's object decode is 32-bit float; rounding to 24
+  bits leaves a white error of -167,3 dBFS in every band of 375 Hz, and the
+  signal of a film is 55 to 110 dB lower at 12 and 18 kHz than at the bottom
+  of the band. Over 27 cuts of broadcast streams, Dolby's own output rounded
+  to 24 bits stands as far from itself, band by band, as our DAMF objects
+  stand from it: 57,8 against 57,8 dB at 12 kHz and 42,8 against 42,8 at 18
+  kHz at the median, 0,23 dB apart at most. Taken before the rounding
+  (`--joc-tap`), the objects are 124 to 136 dB from Dolby's over the whole
+  band, 97,2 dB at 12 kHz and 78,7 at 18 kHz at the median, and what is left
+  is white as well: about 17 dB above one rounding of the object to a 32-bit
+  float, in the low bands as in the high, the floor of arithmetic in 32-bit
+  floats. Nothing of the decode differs at the top of the band, so nothing
+  is corrected there. `tools/joc_bands.py --format-floor` gives the 24-bit
+  ceiling beside every ratio it measures.
+  `docs/audit/evidence/round-10-2026-12/i6-high-bands.json`.
+
   **On tracks that were in no corpus.** The operator, the place of the clip
   gain and the dither were each read off what Dolby's decoder writes for
   streams of one library, and measured on that library. Four whole tracks of
