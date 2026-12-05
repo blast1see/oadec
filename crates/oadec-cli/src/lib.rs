@@ -19,6 +19,7 @@
 
 mod args;
 mod au_dump;
+mod au_eac3;
 mod author;
 mod catalog;
 mod compare;
@@ -134,13 +135,15 @@ enum Command {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=7))]
         programme: Option<u8>,
     },
-    /// Print one access unit of a TrueHD stream field by field, with where each
-    /// part sits in the file: the place a finding of verify points to, opened up.
+    /// Print one access unit of a TrueHD stream, or one frame of an AC-3 or
+    /// E-AC-3 stream, field by field, with where each part sits in the file:
+    /// the place a finding of verify points to, opened up.
     Au {
-        /// Raw TrueHD (.thd/.mlp) elementary stream, or `-` to read one from
-        /// standard input.
+        /// Raw TrueHD (.thd/.mlp), AC-3 or E-AC-3 (.ac3/.ec3/.eac3)
+        /// elementary stream, or `-` to read a TrueHD one from standard input.
         file: PathBuf,
-        /// Index of the access unit, counted from 0 as verify counts them.
+        /// Index of the access unit or frame, counted from 0 as verify counts
+        /// them.
         #[arg(long)]
         index: u64,
         /// Machine-readable JSON instead of text.
@@ -1447,7 +1450,13 @@ where
             Some(stdin) => stdin.and_then(|stdin| {
                 au_dump::run_from(STDIN_NAME, stdin, Some(progress::unmeasured()), index, json)
             }),
-            None => stream_named(&file).and_then(|source| au_dump::run(&source, index, json)),
+            None => stream_named(&file).and_then(|source| {
+                if eac3::is_eac3(&source)? {
+                    au_eac3::run(&source, index, json)
+                } else {
+                    au_dump::run(&source, index, json)
+                }
+            }),
         }
         .map(|()| ExitCode::SUCCESS),
         Command::Rules { id, json, markdown } => {
