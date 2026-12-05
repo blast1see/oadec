@@ -1055,6 +1055,57 @@ mod tests {
         assert!(!dec.channels[0].corr.iter().all(|c| c.abs() <= 0.2));
     }
 
+    /// The correlation of a band keeps four fifths of itself: the left
+    /// channel alike to the sum in the first block (`r = 1`) and at 45
+    /// degrees from it in the second (`r = 1/sqrt 2`), bins 37 to 48.
+    #[test]
+    fn the_correlation_keeps_four_fifths() {
+        let c = stereo(49, 145, 0b11);
+        let with = |right: [f64; 12]| {
+            let mut b = uncoupled();
+            b.coupling = Some(c);
+            b.coeffs[0][37..49].fill(1.0);
+            b.coeffs[1][37..49].copy_from_slice(&right);
+            b
+        };
+        let mut dec = Decorrelator::new();
+        dec.frame(&STEREO, &mut [with([1.0; 12])]);
+        assert!(close(dec.channels[0].corr[2], 1.0, 1e-12));
+        let apart = std::array::from_fn(|k| if k % 2 == 0 { 1.0 } else { -1.0 });
+        dec.frame(&STEREO, &mut [with(apart)]);
+        let want = 1.0 + 0.2 * (0.5f64.sqrt() - 1.0);
+        let got = dec.channels[0].corr[2];
+        assert!(close(got, want, 1e-12), "{got} {want}");
+    }
+
+    /// `h` starts at 0,5 and moves half way to 1 once in every frame in
+    /// which the channel is coupled, and not in one in which it is not.
+    #[test]
+    fn the_ramp_moves_once_a_coupled_frame() {
+        let c = Some(stereo(49, 145, 0b11));
+        let mut seed = 19;
+        let mut dec = Decorrelator::new();
+        for want in [0.75, 0.875] {
+            dec.frame(&STEREO, &mut frame(&mut seed, &[c; 6]));
+            assert_eq!(dec.channels[0].ramp, want);
+        }
+        dec.frame(&STEREO, &mut frame(&mut seed, &[None; 6]));
+        assert_eq!(dec.channels[0].ramp, 0.875);
+    }
+
+    /// The transient control averages the log power of the coupled range
+    /// under bin 73 and from it: a unit in bin 60 and one in bin 80 give a
+    /// log of 0 either side.
+    #[test]
+    fn the_transient_control_splits_at_bin_73() {
+        let mut ch = Channel::new();
+        let mut x = [0.0; N];
+        x[60] = 1.0;
+        x[80] = 1.0;
+        ch.transient(&x, 49, 145);
+        assert_eq!(ch.logs[0], Some(0.0));
+    }
+
     /// The gate opens above 21 and then draws nothing and writes `a = 1`.
     #[test]
     fn an_open_gate_draws_nothing() {
@@ -1178,6 +1229,16 @@ mod tests {
         assert_eq!(Mapping::of(&ind(7, true), &bsi, core), Ok(FIVE));
         assert_eq!(Mapping::of(&ind(7, false), &bsi, seven), Ok(FIVE));
         assert_eq!(Mapping::of(&dep, &map, seven), Ok(SURROUNDS));
+        // as measured, not as the constants say
+        let surrounds = Mapping::of(&dep, &map, seven).unwrap();
+        assert_eq!(surrounds.allpass, [0.3628, 0.254_673_7, 0.421_255_1]);
+        assert_eq!(surrounds.signs, [1.0, -1.0, -1.0, 1.0]);
+        let five = Mapping::of(&ind(7, false), &bsi, seven).unwrap();
+        assert_eq!(five.allpass, [-0.094_362_4, 0.024_164, -0.395_680_7]);
+        assert_eq!(five.signs, [1.0, 0.0, -1.0, -1.0, 1.0]);
+        let stereo = Mapping::of(&ind(2, false), &bsi, core).unwrap();
+        assert_eq!(stereo.allpass, five.allpass);
+        assert_eq!(stereo.signs, [1.0, -1.0]);
         for (acmod, lfeon) in [
             (0, false),
             (1, false),
