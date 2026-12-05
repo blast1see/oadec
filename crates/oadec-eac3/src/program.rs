@@ -1897,6 +1897,7 @@ mod tests {
             transproc: Vec::new(),
             tail_overrun: false,
             concealed: false,
+            breaches: Vec::new(),
         }
     }
 

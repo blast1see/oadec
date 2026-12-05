@@ -39,6 +39,10 @@ pub struct Decoded {
     /// ([`Decoder::conceal`]): its header, its `bsi` where that could be
     /// read, whether its checksum holds, and nothing else of it.
     pub concealed: bool,
+    /// What the syntax of the frame breaks of the constraints the standard
+    /// puts on an encoder ([`crate::breach`]); empty for a frame that breaks
+    /// none, and for one concealed.
+    pub breaches: Vec<crate::Breach>,
 }
 
 /// Decodes a sequence of syncframes of one substream.
@@ -318,6 +322,7 @@ impl Decoder {
             tail_overrun: false,
             auxdata: Vec::new(),
             auxdata_overrun: false,
+            breaches: Vec::new(),
         };
         self.take(frame, true)
     }
@@ -429,6 +434,7 @@ impl Decoder {
             transproc: frame.transproc.clone(),
             tail_overrun: frame.tail_overrun,
             concealed,
+            breaches: std::mem::take(&mut frame.breaches),
         };
         let transproc: &[Option<crate::frame::Transient>] = if self.opts.tpnp {
             &frame.transproc

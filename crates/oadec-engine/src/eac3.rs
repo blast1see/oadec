@@ -995,11 +995,21 @@ impl EmdfStats {
         // a cut held in this frame: the frame held nothing else if no
         // container opens in it either
         let mut held_here = false;
+        // how many Object Audio Metadata and JOC payloads the frame's
+        // containers carry: one each at most (TS 103 420, Table 55)
+        let mut carried = [0usize; 2];
         for (_, candidate) in container::candidates(&data) {
             match candidate {
                 Ok((c, _)) => {
                     self.containers += 1;
                     found = true;
+                    for p in &c.payloads {
+                        match p.id {
+                            PAYLOAD_ID_OAMD => carried[0] += 1,
+                            PAYLOAD_ID_JOC => carried[1] += 1,
+                            _ => {}
+                        }
+                    }
                     self.name_held_cuts(diag);
                     // What the container declares of itself. None of it is a
                     // fault of the stream; each says something of where the
@@ -1326,6 +1336,13 @@ impl EmdfStats {
                 Err(_) => {
                     self.false_syncs += 1;
                 }
+            }
+        }
+        for (n, name) in carried.into_iter().zip(["Object Audio Metadata", "JOC"]) {
+            if n > 1 {
+                diag.add(RuleId::EmdfPayloadFrequency, at, 1, || {
+                    format!("{n} {name} payloads in one syncframe")
+                });
             }
         }
         if !found {
@@ -1667,6 +1684,7 @@ fn account_sub(sub: &mut SubStats, index: u64, part: &oadec_eac3::Part, diag: &m
             ));
         }
     }
+    file_breaches(&d.breaches, at, diag);
     if let Some(m) = d.bsi.chanmap {
         *sub.chanmaps.entry(m).or_default() += 1;
     }
@@ -1675,6 +1693,89 @@ fn account_sub(sub: &mut SubStats, index: u64, part: &oadec_eac3::Part, diag: &m
     }
     if sub.locations.is_empty() {
         sub.locations = part.locations.clone();
+    }
+}
+
+/// Files what the syntax of a frame breaks of the constraints the standard
+/// puts on an encoder ([`oadec_eac3::Breach`]), each under its rule, where
+/// the frame is.
+fn file_breaches(breaches: &[oadec_eac3::Breach], at: Location, diag: &mut Diag) {
+    for b in breaches {
+        diag.add(RuleId::of_breach(b.kind), at, 1, || b.message());
+    }
+}
+
+/// The order clause E.1.3.1.2 of TS 102 366 gives the substreams of a
+/// stream, followed one syncframe at a time from the headers alone: the
+/// independent substreams take the ids 0 to 7 in the order they come, each
+/// followed by its dependent substreams with the ids 0 to 7 in theirs; an
+/// independent substream converted from AC-3 has none (clause E.1.3.1.1);
+/// and the independent substreams after 0 have its block count and sample
+/// rate. What breaks it is filed as `substream.order` and
+/// `substream.alignment`.
+///
+/// A dependent substream before the first independent one belongs to no
+/// group and is `program.orphan_dependent`'s; it is not looked at here.
+#[derive(Debug, Default)]
+struct SubstreamOrder {
+    /// The independent substream the frames are in the group of: its type
+    /// and id.
+    independent: Option<(oadec_eac3::StreamType, u8)>,
+    /// The id the next dependent substream of the group takes.
+    next_dependent: u8,
+    /// Block count and sample rate of independent substream 0.
+    first: Option<(u8, u32)>,
+}
+
+impl SubstreamOrder {
+    fn frame(&mut self, header: &FrameHeader, at: Location, diag: &mut Diag) {
+        use oadec_eac3::StreamType;
+        let id = header.substream_id;
+        if header.stream_type == StreamType::Dependent {
+            let Some((kind, ind)) = self.independent else {
+                return;
+            };
+            let at = at.in_substream(usize::from(id));
+            if kind == StreamType::Converted {
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("dependent substream {id} after independent substream {ind}, which was converted from AC-3 and has none")
+                });
+            } else if id != self.next_dependent {
+                let want = self.next_dependent;
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("dependent substream {id} where dependent substream {want} comes next")
+                });
+            }
+            self.next_dependent = id.saturating_add(1);
+            return;
+        }
+        let before = self.independent.map(|(_, ind)| ind);
+        match before {
+            None if id != 0 => diag.add(RuleId::SubstreamOrder, at, 1, || {
+                format!("the stream begins with independent substream {id}, not 0")
+            }),
+            Some(b) if id != 0 && id != b.saturating_add(1) => {
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("independent substream {id} after independent substream {b}")
+                });
+            }
+            _ => {}
+        }
+        let shape = (header.blocks, header.sample_rate);
+        if id == 0 {
+            self.first.get_or_insert(shape);
+        } else if let Some(first) = self.first
+            && first != shape
+        {
+            diag.add(RuleId::SubstreamAlignment, at, 1, || {
+                format!(
+                    "independent substream {id} has {} blocks at {} Hz, substream 0 {} at {} Hz",
+                    shape.0, shape.1, first.0, first.1
+                )
+            });
+        }
+        self.independent = Some((header.stream_type, id));
+        self.next_dependent = 0;
     }
 }
 
@@ -1746,6 +1847,8 @@ pub(crate) struct Walk {
     p: Pass,
     diag: Diag,
     seen: ProgramSeen,
+    /// The order of the substreams, followed frame by frame.
+    order: SubstreamOrder,
     /// Where the independent frame begins that waits in the programme
     /// decoder for the frame after it ([`ProgramConfig::decorrelation`]),
     /// so that what taking it counts is filed where it is.
@@ -1770,6 +1873,7 @@ impl Walk {
             },
             diag: Diag::new(listed),
             seen: ProgramSeen::default(),
+            order: SubstreamOrder::default(),
             held_at: None,
         }
     }
@@ -1816,6 +1920,8 @@ impl Walk {
     ) -> Result<()> {
         // the independent frame before this one, if it waited for this one
         self.settle(Some((bytes, header)), on_pcm)?;
+        self.order
+            .frame(header, Location::byte(offset), &mut self.diag);
         let p = &mut self.p;
         let key = (header.stream_type as u8, header.substream_id);
         *p.substreams.entry(key).or_default() += 1;
@@ -2122,6 +2228,7 @@ fn account(
     if p.first.is_none() {
         p.first = Some((d.header.clone(), d.bsi.clone()));
     }
+    file_breaches(&d.breaches, frame_at(index), diag);
     *p.dialnorm.entry(d.bsi.dialnorm).or_default() += 1;
     if let Some(said) = d.bsi.downmix {
         *p.downmix.entry(said).or_default() += 1;
@@ -6257,6 +6364,39 @@ mod r7_emdf {
             frame_at(1)
         );
     }
+
+    /// TS 103 420, Table 55: a frame carries one Object Audio Metadata
+    /// payload (id 11) and one JOC payload (id 14) at most. Frame 0 carries
+    /// one of each, frame 1 two of id 11: frame 1 is filed under
+    /// `emdf.payload_frequency`, a warning (round 10).
+    ///
+    /// ```text
+    /// 00 000                   version 0, key_id 0
+    /// 01011|01110 0 0 0 0 1    payload id 11 or 14, no smploffst, duration,
+    ///                          group id or codec data; discard
+    /// 00000000 0               payload size 0
+    /// 00000 01 00 01011010     the end, an 8-bit primary word
+    /// ```
+    #[test]
+    fn a_payload_carried_twice_in_a_frame_is_named() {
+        let payload = |id: &str| format!("{id} 0 0 0 0 1 00000000 0 ");
+        let body = |ids: [&str; 2]| {
+            bits(&format!(
+                "00 000 {}{}00000 01 00 01011010",
+                payload(ids[0]),
+                payload(ids[1])
+            ))
+        };
+        let (stats, found) = scan(&[body(["01011", "01110"]), body(["01011", "01011"])]);
+        assert_eq!(stats.containers, 2, "{found:?}");
+        assert_eq!(
+            filed(&found, "emdf.payload_frequency"),
+            Some((1, frame_at(1), frame_at(1))),
+            "{found:?}"
+        );
+        let rule = RuleId::from_id("emdf.payload_frequency").expect("in the catalog");
+        assert_eq!(rule.info().severity, Severity::Warning);
+    }
 }
 
 /// Round 8, P1: what a pass over the skip fields keeps of the cuts it holds
@@ -7093,6 +7233,181 @@ mod r8_aht_coupling_fill {
                 decorrelation: decorrelation(false),
                 ..programme(None)
             }
+        );
+    }
+}
+
+/// Round 10 (I4): the order of the substreams of a stream (ETSI TS 102 366,
+/// clauses E.1.3.1.1 and E.1.3.1.2), checked from the headers alone.
+#[cfg(test)]
+mod r10_substream_order {
+    use super::*;
+    use oadec_eac3::StreamType;
+
+    /// The header of a 2/0 frame of six blocks at 48 kHz, of independent
+    /// substream 0.
+    fn independent_0() -> FrameHeader {
+        let mut bytes = [0u8; 16];
+        // strmtyp 0, substreamid 0, frmsiz 99; fscod 0, numblkscod 3,
+        // acmod 2, lfeon 0; bsid 16
+        bytes[..6].copy_from_slice(&[0x0B, 0x77, 0x00, 0x63, 0x34, 0x80]);
+        FrameHeader::parse(&bytes).expect("the header")
+    }
+
+    /// A frame of the given substream: its type, id, blocks and rate.
+    fn frame(stream_type: StreamType, id: u8, blocks: u8, rate: u32) -> FrameHeader {
+        FrameHeader {
+            stream_type,
+            substream_id: id,
+            blocks,
+            sample_rate: rate,
+            ..independent_0()
+        }
+    }
+
+    fn ind(id: u8) -> FrameHeader {
+        frame(StreamType::Independent, id, 6, 48_000)
+    }
+
+    fn dep(id: u8) -> FrameHeader {
+        frame(StreamType::Dependent, id, 6, 48_000)
+    }
+
+    /// The rules the frames fire, with their counts.
+    fn fired(frames: &[FrameHeader]) -> Vec<(&'static str, u64)> {
+        let mut order = SubstreamOrder::default();
+        let mut diag = Diag::default();
+        for (i, h) in frames.iter().enumerate() {
+            order.frame(h, Location::byte(i as u64), &mut diag);
+        }
+        diag.iter()
+            .map(|(rule, t)| (rule.info().id, t.count))
+            .collect()
+    }
+
+    #[test]
+    fn substreams_in_their_order_say_nothing() {
+        assert_eq!(independent_0(), ind(0));
+        let group = [ind(0), dep(0), dep(1), ind(1), dep(0)];
+        let two: Vec<_> = group.iter().chain(&group).cloned().collect();
+        assert_eq!(fired(&two), []);
+    }
+
+    #[test]
+    fn a_substream_out_of_its_order_is_named() {
+        let order = |frames: &[FrameHeader]| assert_eq!(fired(frames), [("substream.order", 1)]);
+        // a dependent substream that skips an id
+        order(&[ind(0), dep(1)]);
+        // an independent substream that skips an id
+        order(&[ind(0), ind(2)]);
+        // a stream that begins with independent substream 1
+        order(&[ind(1), ind(0)]);
+        // a dependent substream after a substream converted from AC-3
+        order(&[frame(StreamType::Converted, 0, 6, 48_000), dep(0)]);
+    }
+
+    /// What the parser records of a frame (`oadec_eac3::Breach`) reaches
+    /// `verify` under its rule, at the frame it is in. Every frame of the
+    /// AC-3 fixture is given a `dialnorm` of 0, which clause 4.4.2.8
+    /// reserves, and its check words again: each is filed once, as a
+    /// warning, and the verdict stays clean.
+    #[test]
+    fn a_breach_the_parser_records_is_filed_under_its_rule() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3"
+        );
+        let mut stream = std::fs::read(path).expect("the fixture");
+        let mut at = 0;
+        let mut frames = 0u64;
+        while at < stream.len() {
+            let len = FrameHeader::parse(&stream[at..])
+                .expect("a frame")
+                .frame_bytes;
+            // bsid, bsmod, acmod 2/0, dsurmod and lfeon come before it
+            let bit = 8 * at + 40 + 5 + 3 + 3 + 2 + 1;
+            for b in bit..bit + 5 {
+                stream[b / 8] &= !(0x80 >> (b % 8));
+            }
+            oadec_eac3::repair::fix_crcs(&mut stream[at..at + len]).expect("a whole frame");
+            at += len;
+            frames += 1;
+        }
+        let source = Source::memory("a stream", stream);
+        let verified =
+            crate::api::verify(&source, &crate::api::VerifyOptions::default()).expect("a report");
+        let json = verified.json().expect("the JSON").expect("a frame decoded");
+        let rules = json["diagnostics"]["rules"].as_array().expect("rules");
+        let found: Vec<_> = rules
+            .iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap_or(""),
+                    r["count"].as_u64(),
+                    r["severity"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [("bsi.dialnorm_reserved", Some(frames), Some("warning"))],
+            "{json}"
+        );
+        assert!(verified.clean());
+    }
+
+    /// The same for a dependent substream: every dependent syncframe of the
+    /// 7.1 fixture is given a `dialnorm` of 0, and each is filed at its
+    /// frame, in substream 0.
+    #[test]
+    fn a_breach_of_a_dependent_substream_is_filed_under_its_rule() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        );
+        let mut stream = std::fs::read(path).expect("the fixture");
+        let mut at = 0;
+        let mut dependent = 0u64;
+        while at < stream.len() {
+            let header = FrameHeader::parse(&stream[at..]).expect("a frame");
+            let len = header.frame_bytes;
+            if header.stream_type == oadec_eac3::StreamType::Dependent {
+                // dialnorm follows the 45 bits of the E-AC-3 header
+                let bit = 8 * at + 45;
+                for b in bit..bit + 5 {
+                    stream[b / 8] &= !(0x80 >> (b % 8));
+                }
+                oadec_eac3::repair::fix_crcs(&mut stream[at..at + len]).expect("a whole frame");
+                dependent += 1;
+            }
+            at += len;
+        }
+        assert!(dependent > 0, "the fixture has dependent substreams");
+        let source = Source::memory("a stream", stream);
+        let verified =
+            crate::api::verify(&source, &crate::api::VerifyOptions::default()).expect("a report");
+        let json = verified.json().expect("the JSON").expect("a frame decoded");
+        let rules = json["diagnostics"]["rules"].as_array().expect("rules");
+        let found: Vec<_> = rules
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap_or(""), r["count"].as_u64()))
+            .collect();
+        assert_eq!(
+            found,
+            [("bsi.dialnorm_reserved", Some(dependent))],
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn independent_substreams_of_another_shape_are_named() {
+        assert_eq!(
+            fired(&[ind(0), frame(StreamType::Independent, 1, 3, 48_000)]),
+            [("substream.alignment", 1)]
+        );
+        assert_eq!(
+            fired(&[ind(0), frame(StreamType::Independent, 1, 6, 44_100)]),
+            [("substream.alignment", 1)]
         );
     }
 }
