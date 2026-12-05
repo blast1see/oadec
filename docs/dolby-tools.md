@@ -1109,8 +1109,9 @@ keep. Dolby's TrueHD encoder with `legacy_authoring=0` writes the master's mode 
 every payload (round 8, M9.20: each of the four modes, 63 payloads of 63;
 `docs/audit/evidence/round-8-2026-12/m9-metadata.json`), and
 `--warp-mode stream` keeps that of the stream's first whole payload, the first whose
-elements all fit their declared sizes. A TrueHD stream's trim configurations are not
-kept (`docs/oamd.md`, *Trim configurations on request*). The mode shapes what the
+elements all fit their declared sizes. Since round 10 `--trim-mode stream` keeps a
+TrueHD stream's trim configurations from the same payload, measured through the
+TrueHD encoder and back (`docs/oamd.md`, *Trim configurations on request*). The mode shapes what the
 TrueHD encoder derives: `warpMode: normal` changes the 8-, 6- and 2-channel
 presentations and the measured dialogue normalisation. For a title that also has an
 E-AC-3 Atmos track, that track says which mode the mix was delivered with:
@@ -1267,6 +1268,44 @@ the encoders' doing and not the master's: the Conversion Tool carries the same
 that ADM as of the master. `oadec` reads what a stream says, so none of the four
 comes back from a decode, and a master made from a stream has none to lose in a
 second encode. Evidence: `docs/audit/evidence/engine-round-2026-11/54-scenes-through-the-encoders-and-back.json`.
+
+## What the tools read of a bed past 7.1.2, a divergence and a distance
+
+*Round 10, DEE 6.5.4 and the Conversion Tool 2.1.2.*
+
+**Bed channels past 7.1.2 are not read.** A DAMF set with a 7.1.2 bed and
+Lfh, Rfh, Lrh, Rrh, Lw and Rw beside it, each at -29.5 dBFS and the rest
+silent, written in the layout oadec writes such a bed (`docs/oamd.md`), came
+out of both encoders with every element silent, decoded losslessly from the
+TrueHD stream. The ids oadec gives those channels (130 and up) are not the
+cause: the same set with the six renumbered 10 to 15, in the header,
+`scBedConfiguration` and the events, came out silent too. The same six
+signals as six static objects at those loudspeakers' places beside a 7.1.2
+bed came through both: the TrueHD stream carries them in four elements with
+the power of the six to 0.1 dB, the E-AC-3 JOC one 1.0 dB under it. Dolby's
+Renderer guide lists bed widths up to 7.1.2 ("Bed audio is multichannel
+audio (stereo to 7.1.2)"), which agrees. No stream of the library has a bed
+channel past 7.1.2 (every programme of the census is the LFE and objects), so
+no decode of theirs writes one.
+
+**A divergence and a distance are not read.** BS.2076 has
+`objectDivergence` and `absoluteDistance`; the profile says neither shall be
+used. oadec's ADM BWF file of the authored scene with
+`<objectDivergence positionRange="0.25">0.5</objectDivergence>` in the blocks
+of one object, or with `absoluteDistance="3"` on its pack, passes
+`atmos_info --validate 1` (with `--dolby-origin-tag`, as every oadec file
+must for that tool); the Conversion Tool's DAMF of either is the same bytes
+as of the file without it, and the TrueHD encodes of the two files are the
+same bytes as each other. So neither has a carrier through these tools, and
+`divergence-dropped` and `distance-dropped` stay what they are.
+
+**An ADM BWF file of unknown length.** The Conversion Tool and
+`atmos_info` read a file whose RIFF size is `0xFFFFFFFF` with an exact
+`data` size, and one with `axml`, `chna` and `dbmd` before a `data` chunk of
+size `0xFFFFFFFF`, exactly as the file they were made from. A file with the
+chunks after a `data` chunk of unknown size, the only one a writer can make
+in one pass without knowing the length, is refused by both: "missing 'chna'
+chunk". `docs/streaming.md` says what follows for standard output.
 
 ## A matrix of round trips
 

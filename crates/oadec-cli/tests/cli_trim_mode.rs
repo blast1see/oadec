@@ -6,7 +6,10 @@
 //! byte for byte. An E-AC-3 stream that declares a set is made here: the
 //! JOC fixture of `oadec-eac3` with the trim element of its payloads made
 //! one of `global_trim_mode` 2 (the carrier of `oadec-engine`'s test support
-//! puts the payloads back). What is written of a set is held field by field
+//! puts the payloads back). A TrueHD stream that declares a set is the
+//! committed `trims/authored-scene-trims.thd`, which Dolby's TrueHD encoder made
+//! from a master with a `trimMode` block (round 10, fixtures README). What is
+//! written of a set is held field by field
 //! by the known answers of `oadec-spatial` (`r8_metadata.rs`).
 
 use std::io::Write;
@@ -326,12 +329,101 @@ fn trim_mode_stream_writes_the_set_an_eac3_stream_declares() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A TrueHD stream whose payloads declare a set (round 10): Dolby's TrueHD
+/// encoder wrote it from a master with this `trimMode` block (fixtures
+/// README), and `--trim-mode stream` writes the same block back, from the
+/// file and from a pipe alike, and counts nothing of it; without the option
+/// the set has no block and the configurations are counted as dropped, once.
+/// The rest of the header, the metadata and the audio are the same.
+#[test]
+fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
+    let dir = temp("truehd");
+    let input = fixture("trims/authored-scene-trims.thd");
+    let report = |tag: &str| dir.join(format!("{tag}.loss.json"));
+    let plain_report = report("plain");
+    let kept_report = report("kept");
+    let (atmos, metadata, audio, _) = damf(
+        &dir,
+        &input,
+        "plain",
+        &["--loss-report", plain_report.to_str().unwrap()],
+    );
+    let (kept, kept_metadata, kept_audio, err) = damf(
+        &dir,
+        &input,
+        "kept",
+        &[
+            "--trim-mode",
+            "stream",
+            "--loss-report",
+            kept_report.to_str().unwrap(),
+        ],
+    );
+    let block: String = [
+        "    trimMode:",
+        "      NoSurroundsNoHeights:",
+        "        centerTrim: -3",
+        "        surroundTrim: -4.5",
+        "        heightTrim: -6",
+        "        frontBackBalanceOverheadFloor: 0.5",
+        "        frontBackBalanceListener: -0.25",
+        "      SomeSurroundsNoHeights:",
+        "        autoTrim: false",
+        "      ManySurroundsSomeHeights:",
+        "        surroundTrim: -3",
+        "        heightTrim: -6",
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    assert!(!atmos.contains("trimMode"), "{atmos}");
+    assert!(kept.contains(&block), "{kept}");
+    assert_eq!(kept.replace(&block, ""), atmos);
+    assert_eq!(kept_metadata, metadata);
+    assert_eq!(kept_audio, audio);
+    assert!(!err.contains("trim configurations"), "{err}");
+    assert_eq!(lost(&plain_report, "trim-config-dropped"), 1);
+    assert_eq!(lost(&kept_report, "trim-config-dropped"), 0);
+
+    let base = dir.join("piped");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args([
+            "decode",
+            "-",
+            "--format",
+            "damf",
+            "--trim-mode",
+            "stream",
+            "-o",
+            base.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run oadec");
+    let bytes = std::fs::read(&input).unwrap();
+    let mut stdin = child.stdin.take().expect("a pipe");
+    stdin.write_all(&bytes).unwrap();
+    drop(stdin);
+    let piped = child.wait_with_output().expect("oadec ends");
+    assert!(piped.status.success(), "{}", stderr(&piped));
+    let read = |ext: &str| std::fs::read(dir.join(format!("piped.{ext}"))).unwrap();
+    let piped_atmos = String::from_utf8(read("atmos"))
+        .unwrap()
+        .replace("piped.atmos", "NAME.atmos");
+    assert_eq!(piped_atmos, kept);
+    assert_eq!(read("atmos.metadata"), kept_metadata);
+    assert_eq!(read("atmos.audio"), kept_audio);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// On a stream that declares no configurations the option changes nothing
-/// in the set; the TrueHD output says that it keeps none.
+/// in the set, and says nothing: of an E-AC-3 stream, and since round 10 of
+/// a TrueHD one, whose first whole payload is read for them.
 #[test]
 fn trim_mode_stream_leaves_a_set_without_declared_configurations_as_it_was() {
     let dir = temp("same");
-    for (name, says) in [("authored-scene.ec3", false), ("authored-scene.mlp", true)] {
+    for name in ["authored-scene.ec3", "authored-scene.mlp"] {
         let input = fixture(name);
         let (atmos, metadata, audio, _) = damf(&dir, &input, "plain", &[]);
         let (kept, kept_metadata, kept_audio, err) =
@@ -340,11 +432,7 @@ fn trim_mode_stream_leaves_a_set_without_declared_configurations_as_it_was() {
         assert_eq!(kept, atmos, "{name}");
         assert_eq!(kept_metadata, metadata, "{name}");
         assert_eq!(kept_audio, audio, "{name}");
-        assert_eq!(
-            err.contains("the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream"),
-            says,
-            "{name}: {err}"
-        );
+        assert!(!err.contains("trim configurations"), "{name}: {err}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -280,7 +280,8 @@ enum Command {
         warp_mode: Option<WarpArg>,
         /// DAMF: write the trim configurations of the stream in the header
         /// (`stream`: those the first payload declares, every trim and
-        /// balance it gives a value for; a TrueHD stream's output keeps none).
+        /// balance it gives a value for; of a TrueHD stream, those of its
+        /// first whole payload).
         /// Without this the set writes none and they are counted as dropped.
         /// See docs/oamd.md.
         #[arg(long, value_enum, value_name = "MODE")]

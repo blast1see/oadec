@@ -250,13 +250,13 @@ pipe were the bytes of those written from the file, and so was the loss
 report.
 
 **What is held.** Nothing of the stream is held but the units being decoded,
-with one exception. With `--warp-mode stream` a TrueHD stream's header is
-written from its first whole payload, the first whose elements all fit their
-declared sizes (`docs/oamd.md`), and the header is written when the files
-open. A file is read ahead for that payload; a
+with one exception. With `--warp-mode stream` or `--trim-mode stream` a
+TrueHD stream's header is written from its first whole payload, the first
+whose elements all fit their declared sizes (`docs/oamd.md`), and the header
+is written when the files open. A file is read ahead for that payload; a
 stream read once holds its units until the payload has come, and at most the
 first 64 MiB of the stream. When no whole payload is in them, the files are
-opened with the default mode, after the note
+opened with the default mode and no trim configurations, after the note
 `no whole Object Audio Metadata payload in the first 64 MiB of a stream read
 as it arrives`; the decode of the file would have looked further, and only
 then can the two differ.

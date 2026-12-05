@@ -5010,6 +5010,15 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/lib.rs',
      '                stream_once(&file)',
      '                stream_named(&file)'),
+    # round 10, P4: a TrueHD stream's trim configurations kept under --trim-mode stream
+    ('r10-p4-truehd-trims-not-looked-for',
+     'crates/oadec-engine/src/damf.rs',
+     '            let looked = opts.warp == Some(Warp::Stream)\n                || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);\n            let first = if looked {',
+     '            let looked = opts.warp == Some(Warp::Stream);\n            let first = if looked {'),
+    ('r10-p4-truehd-without-trims-said-to-have-lost-them',
+     'crates/oadec-engine/src/damf.rs',
+     'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {',
+     'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {'),
 ]
 
 

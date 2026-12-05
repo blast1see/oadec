@@ -108,8 +108,8 @@ pub(crate) fn note_no_warp_mode(why: &str, remarks: &mut dyn Write) -> io::Resul
 pub enum TrimMode {
     /// The ones the first payload declares, when its trim element is of
     /// `global_trim_mode` 1 or 2, as a `trimMode` block of a DAMF set
-    /// (`oadec_spatial::program::written_trim`). A TrueHD stream's object
-    /// output keeps none.
+    /// (`oadec_spatial::program::written_trim`); of a TrueHD stream, the
+    /// first whole payload (round 10).
     Stream,
 }
 
@@ -169,10 +169,12 @@ pub(crate) fn open_sink_for(
 
 /// Opens the output of a TrueHD stream whose first whole payload is
 /// `first` (see [`first_truehd_payload`]; `None` when it has none or the
-/// options do not ask for it): its warp mode, and no trim configurations,
-/// which the TrueHD output does not keep (Dolby's TrueHD encoder writes
-/// both, M8.3 and M9.20; no measurement has taken a TrueHD stream's trims
-/// through a DAMF set and an encoder again).
+/// options do not ask for it): its warp mode and its trim configurations,
+/// as the E-AC-3 output takes them from its first payload. Dolby's TrueHD
+/// encoder writes both into every payload (M8.3 and M9.20); round 10 took a
+/// TrueHD stream's configurations through a DAMF set and the encoder again
+/// (`docs/oamd.md`, *Trim configurations on request*). A stream without a
+/// whole payload opens as one whose first payload declares nothing.
 fn open_truehd_sink(
     dir: &Path,
     name: &str,
@@ -182,16 +184,7 @@ fn open_truehd_sink(
     first: Option<&Oamd>,
     timeline: &mut Timeline,
 ) -> Result<Sink> {
-    open(
-        dir,
-        name,
-        program,
-        rate,
-        opts,
-        first.and_then(declared_warp),
-        None,
-        timeline,
-    )
+    open_sink_for(dir, name, program, rate, opts, first, timeline)
 }
 
 /// Whether every element of `oamd` fits the size it declares. An encoder
@@ -756,9 +749,10 @@ impl Checked {
 }
 
 /// How much of a stream read once, as it arrives, the object output of a
-/// TrueHD stream holds back under `--warp-mode stream` while it looks for
-/// the first whole payload, which a decode of a file reads in a pass of its
-/// own (`first_truehd_payload`) before the output opens.
+/// TrueHD stream holds back under `--warp-mode stream` or `--trim-mode
+/// stream` while it looks for the first whole payload, which a decode of a
+/// file reads in a pass of its own (`first_truehd_payload`) before the output
+/// opens.
 const HOLD_BYTES: usize = 64 << 20;
 
 /// What [`Hold::take`] says of the unit it was given.
@@ -1002,11 +996,12 @@ pub fn write(
             // warp mode in every payload (round 8, M9.20: all four modes, 63
             // payloads of 63) and the trim configurations too (round 7, M8.3).
             // Under `--warp-mode stream` the mode is that of the first whole
-            // payload, read in a pass of its own (or held back for, of a stream
-            // read once); the payloads before it, if any, are counted against
-            // it as every later one is. The trim configurations are not kept:
-            // the note says so and the timeline counts them.
-            let first = if opts.warp == Some(Warp::Stream) {
+            // payload, read in a pass of its own, and under `--trim-mode
+            // stream` its trim configurations (round 10); the payloads before
+            // it, if any, are counted against them as every later one is.
+            let looked = opts.warp == Some(Warp::Stream)
+                || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
+            let first = if looked {
                 let first = match given {
                     Some((first, capped)) => {
                         if capped {
@@ -1020,19 +1015,21 @@ pub fn write(
                     }
                     None => first_truehd_payload(source),
                 };
-                if let Some(why) = truehd_warp_note(first.as_ref()) {
+                if opts.warp == Some(Warp::Stream)
+                    && let Some(why) = truehd_warp_note(first.as_ref())
+                {
                     note_no_warp_mode(why, remarks)?;
+                }
+                if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {
+                    note_no_trim(
+                        "no Object Audio Metadata payload of this stream fits its declared size",
+                        remarks,
+                    )?;
                 }
                 first
             } else {
                 None
             };
-            if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {
-                note_no_trim(
-                    "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
-                    remarks,
-                )?;
-            }
             sink = Some(open_truehd_sink(
                 dir,
                 &name,
@@ -1141,7 +1138,8 @@ pub fn write(
     };
 
     let (pass, check) = if streamed {
-        let looked = opts.warp == Some(Warp::Stream);
+        let looked = opts.warp == Some(Warp::Stream)
+            || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
         let mut hold = looked.then(|| Hold::new(HOLD_BYTES));
         let mut walk = |unit: &oadec_truehd::Unit| -> Result<()> {
             let Some(h) = hold.as_mut() else {
@@ -1851,13 +1849,13 @@ mod tests {
         }
     }
 
-    /// The TrueHD object output under `--trim-mode stream` keeps no trim
-    /// configurations: it says so in a note and the set is the one written
-    /// without the option, byte for byte (round 8 reads the warp mode alone
-    /// of a TrueHD stream's first whole payload; its trims, which Dolby's
-    /// TrueHD encoder writes too, M8.3, are not kept).
+    /// The TrueHD object output under `--trim-mode stream` writes what the
+    /// first whole payload declares (round 10; round 8 read the warp mode
+    /// alone of it). The fixture's payloads carry no trim element: the set
+    /// is the one written without the option, byte for byte, and nothing is
+    /// said, as of an E-AC-3 stream whose first payload declares none.
     #[test]
-    fn truehd_trim_mode_stream_keeps_none_and_says_so() {
+    fn truehd_trim_mode_stream_of_a_stream_without_trims_writes_none() {
         let dir = std::env::temp_dir().join(format!("oadec-thd-trim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1878,16 +1876,8 @@ mod tests {
             (String::from_utf8(remarks).unwrap(), atmos, metadata)
         };
         let (remarks, atmos, metadata) = run("stream", Some(TrimMode::Stream));
-        let mut note = Vec::new();
-        note_no_trim(
-            "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
-            &mut note,
-        )
-        .unwrap();
-        assert!(
-            remarks.contains(std::str::from_utf8(&note).unwrap()),
-            "{remarks}"
-        );
+        assert!(!remarks.contains("trim configurations"), "{remarks}");
+        assert!(!atmos.contains("trimMode"), "{atmos}");
         let (remarks, default, default_metadata) = run("default", None);
         assert!(!remarks.contains("trim configurations"), "{remarks}");
         assert_eq!(atmos.replace("stream.", "default."), default);
