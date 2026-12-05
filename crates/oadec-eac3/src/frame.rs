@@ -3063,6 +3063,28 @@ mod tests {
         );
     }
 
+    /// With the hybrid transform and without it, each channel is taken from
+    /// the exponent of its own.
+    #[test]
+    fn rematrixing_takes_each_channel_from_its_own_exponent() {
+        let h = stereo_header();
+        let frame = [0u8; 768];
+        for aht in [0, -1] {
+            let mut p = stereo_extension(&frame, &h);
+            p.aht_bare = vec![Vec::new(); NCH];
+            p.ahtinu[0] = aht;
+            p.ahtinu[1] = aht;
+            (p.exps[0][20], p.exps[1][20]) = (14, 12);
+            let mut coef = vec![[0.0f64; N]; 2];
+            // the second is at full 15 bits, as the transform leaves it
+            coef[0][20] = -17873.0 * fixed::pow2(-15 - 14);
+            coef[1][20] = 16388.0 * fixed::pow2(-15 - 12);
+            p.rematrix(false, &mut coef);
+            assert_eq!(coef[0][20], 11919.0 * fixed::pow2(-15 - 12), "{aht}");
+            assert_eq!(coef[1][20], -20857.0 * fixed::pow2(-15 - 12), "{aht}");
+        }
+    }
+
     /// Enhanced coupling by the band amplitude: 27/32 of a level of 2/3 is
     /// rounded down to 15 bits.
     #[test]

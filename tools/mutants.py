@@ -4850,6 +4850,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/frame.rs',
      'zip(&held[1][band])',
      'zip(&held[0][band])'),
+    ('r9-rematrixing-sent-by-one-channel',
+     'crates/oadec-eac3/src/frame.rs',
+     'zip(&self.exps[1][band])',
+     'zip(&self.exps[0][band])'),
 ]
 
 
