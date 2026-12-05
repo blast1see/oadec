@@ -6,6 +6,16 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **`oadec-render`, an experimental object renderer crate** (not yet wired to
+  the command line; output of every command unchanged): beds and point objects
+  to 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 with the Cartesian
+  point source panner of ITU-R BS.2127-1, bed channels by its DirectSpeakers
+  rules with the positions of ETSI TS 103 420 annex B, object gain, and ramps
+  as linear gain interpolation. Size, zones, snap, divergence, screen, trims
+  and warp are not rendered yet.
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed
