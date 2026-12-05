@@ -488,6 +488,18 @@ fn coupled(block: &Block, ch: usize) -> Option<(usize, usize)> {
         .map(|c| (c.start.min(N), c.end.min(N)))
 }
 
+/// The limiter's gain `G` of a band whose tail is `tail` and whose level
+/// is `level`: `(E / 1,5 K)^2` where `1,5 K` is above `E`, else 1.
+fn ducker_gain(tail: f64, level: f64) -> f64 {
+    let duck = 1.5 * tail;
+    if duck > level {
+        let g = level / duck.max(TINY);
+        g * g
+    } else {
+        1.0
+    }
+}
+
 /// The mean power per bin of `x[range]`.
 fn mean_power(x: &[f64; N], range: std::ops::Range<usize>) -> f64 {
     let len = range.len();
@@ -719,13 +731,7 @@ impl Decorrelator {
                 } else {
                     w
                 };
-                let duck = 1.5 * s.tail[band];
-                let gain = if duck > s.level[band] {
-                    let g = s.level[band] / duck.max(TINY);
-                    g * g
-                } else {
-                    1.0
-                };
+                let gain = ducker_gain(s.tail[band], s.level[band]);
                 let sg = if a >= 0.0 { 1.0 } else { -1.0 };
                 let a2 = sg + (a - sg) * control.min(gain);
                 let b2 = sign * ((1.0 - a2 * a2).max(0.0) * gain).sqrt();
@@ -973,6 +979,32 @@ mod tests {
         across.frame(&STEREO, &mut [back]);
         let kept = across.channels[0].weight[band].unwrap();
         assert!(close(kept, 1.0 + 0.5 * (SLOPE - 1.0), 1e-12), "{kept}");
+    }
+
+    /// A gate that opens writes `a = 1`, not a step towards it: a frame that
+    /// ends out of coupling after a shut block keeps its weights (0,98 in the
+    /// first band), and the next frame comes back with nothing under the
+    /// coupling, the gate open in its first block.
+    #[test]
+    fn an_opening_gate_writes_one() {
+        let c = stereo(49, 145, 0b11);
+        let mut dec = Decorrelator::new();
+        dec.frame(&STEREO, &mut [flat(c, 0.01, 0.1, 0.0), uncoupled()]);
+        let shut = dec.channels[0].weight[1].unwrap();
+        assert!(close(shut, SLOPE, 1e-12), "{shut}");
+        dec.frame(&STEREO, &mut [flat(c, 0.1, 0.0, 0.0)]);
+        assert_eq!(dec.channels[0].weight[1], Some(1.0));
+    }
+
+    /// The limiter takes a band down where one and a half times its tail is
+    /// above its level, by the square of their ratio.
+    #[test]
+    fn the_limiter_ducks_under_one_and_a_half_tails() {
+        assert!(close(ducker_gain(1.0, 1.2), 0.64, 1e-12));
+        assert!(close(ducker_gain(2.0, 1.5), 0.25, 1e-12));
+        assert_eq!(ducker_gain(1.0, 1.5), 1.0);
+        assert_eq!(ducker_gain(1.0, 1.6), 1.0);
+        assert_eq!(ducker_gain(0.0, 0.0), 1.0);
     }
 
     /// The gate is shut at a power ratio of 21 and under, and draws; above
