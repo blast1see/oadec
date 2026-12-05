@@ -4,13 +4,12 @@
 //! `docs/eac3.md`), with the scope given by hand. The command line has the
 //! mode as `oadec decode --decorrelate`, which takes the scope from the
 //! programme; of a stream whose programme is its independent substream
-//! alone it writes what this writes with `experimental core-only`. The
-//! decorrelation is this decoder's estimate and a decode with it is not
-//! claimed to equal Dolby's.
+//! alone it writes what this writes with `experimental core-only`. A
+//! decode with it is not claimed to equal Dolby's.
 //!
 //! ```text
 //! cargo run --release -p oadec-eac3 --example decorrelate -- \
-//!     <stream> <out.wav> [off|experimental] [unknown|core-only|with-dependents]
+//!     <stream> <out.wav> [off|experimental] [unknown|core-only|seven-one|with-dependents]
 //! ```
 //!
 //! The mode is `off` and the scope `unknown` when they are not given. The
@@ -35,7 +34,7 @@ fn wave_rank(name: &str) -> usize {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: decorrelate <stream> <out.wav> [off|experimental] [unknown|core-only|with-dependents]"
+        "usage: decorrelate <stream> <out.wav> [off|experimental] [unknown|core-only|seven-one|with-dependents]"
     );
     ExitCode::from(2)
 }
@@ -53,6 +52,7 @@ fn main() -> ExitCode {
     let scope = match args.get(3).map(String::as_str) {
         None | Some("unknown") => ProgrammeScope::Unknown,
         Some("core-only") => ProgrammeScope::CoreOnly,
+        Some("seven-one") => ProgrammeScope::SevenOne,
         Some("with-dependents") => ProgrammeScope::WithDependents,
         Some(_) => return usage(),
     };

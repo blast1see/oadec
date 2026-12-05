@@ -9,8 +9,8 @@
 use std::path::Path;
 
 use oadec_eac3::{
-    Decorrelation, DecorrelationStatus, FrameHeader, LayoutPolicy, NotApplied, Options,
-    ProgramConfig, ProgramDecoder, StreamType,
+    Bsi, Decoder, Decorrelation, DecorrelationStatus, FrameHeader, LayoutPolicy, NotApplied,
+    Options, ProgramConfig, ProgramDecoder, ProgrammeScope, StreamType,
 };
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -203,39 +203,151 @@ fn with_the_mode_off_nothing_waits() {
     assert_eq!(errors(&on), 1, "the end of the stream lets the frame go");
 }
 
-/// A programme with a dependent substream: its independent frames are told
-/// so, and are left as the plain decode has them; the dependent frames are
-/// told the same. The count is of every frame of both substreams.
-#[test]
-fn the_core_of_a_programme_with_dependents_is_left_alone() {
-    let stream = frames(&fixture("eac3-71-tones.ec3"));
-    let opts = Options::default();
-    let on = ProgramDecoder::with_config(
-        opts,
-        config(LayoutPolicy::Fixed, Decorrelation::Experimental),
-    );
+/// The 7.1 fixture with the custom channel map of every dependent frame
+/// written as `chanmap`, the checksums made good again: a programme with a
+/// dependent substream in another arrangement.
+fn seven_one_mapped(chanmap: u16) -> Frames {
+    let bit = |b: &[u8], n: usize| (b[n / 8] >> (7 - n % 8)) & 1 == 1;
+    frames(&fixture("eac3-71-tones.ec3"))
+        .into_iter()
+        .map(|(mut bytes, header)| {
+            if header.stream_type == StreamType::Dependent {
+                // syncinfo and bsi up to dialnorm take 50 bits; then compre
+                // and compr, and chanmape, which this fixture sets
+                let mut at = 51 + if bit(&bytes, 50) { 8 } else { 0 };
+                assert!(bit(&bytes, at), "chanmape");
+                at += 1;
+                for k in 0..16 {
+                    let (byte, mask) = ((at + k) / 8, 0x80u8 >> ((at + k) % 8));
+                    if chanmap & (0x8000 >> k) != 0 {
+                        bytes[byte] |= mask;
+                    } else {
+                        bytes[byte] &= !mask;
+                    }
+                }
+                oadec_eac3::repair::fix_crcs(&mut bytes).expect("a whole frame");
+                let bsi = Bsi::parse(&bytes, &header).expect("the bsi");
+                assert_eq!(bsi.chanmap, Some(chanmap));
+            }
+            (bytes, header)
+        })
+        .collect()
+}
+
+/// What the decorrelation of a programme decoder did to `stream`, frame by
+/// frame of both substreams.
+fn counted(stream: &[(Vec<u8>, FrameHeader)]) -> Vec<(DecorrelationStatus, u64)> {
     let mut dec = ProgramDecoder::with_config(
-        opts,
+        Options::default(),
         config(LayoutPolicy::Fixed, Decorrelation::Experimental),
     );
-    for (bytes, header) in &stream {
+    for (bytes, header) in stream {
         dec.push(bytes, header).expect("pushed");
         while dec.pop().is_some() {}
     }
     dec.finish().expect("finished");
+    dec.decorrelation().to_vec()
+}
+
+/// A 7.1 programme, a 3/2 core and a dependent substream of the side and
+/// rear pairs: both substreams are told so. The fixture has no coupling, so
+/// every frame of both is said to have none, where a programme in another
+/// arrangement is said to be unmapped; and each substream comes out as a
+/// decoder of its own told [`ProgrammeScope::SevenOne`] has it.
+#[test]
+fn a_seven_one_programme_is_told_so() {
+    let stream = frames(&fixture("eac3-71-tones.ec3"));
     assert_eq!(
-        dec.decorrelation(),
+        counted(&stream),
+        [(
+            DecorrelationStatus::NotApplied(NotApplied::NoCoupling),
+            stream.len() as u64
+        )]
+    );
+    let opts = Options::default();
+    let alone = |kind: StreamType| -> Vec<u32> {
+        let mut dec = Decoder::new(opts);
+        dec.set_decorrelation(Decorrelation::Experimental, ProgrammeScope::SevenOne);
+        let mut out = Vec::new();
+        for (bytes, header) in &stream {
+            if header.stream_type != kind {
+                continue;
+            }
+            if let Some(d) = dec.decode(bytes).expect("decoded") {
+                out.extend(d.pcm.iter().flatten().map(|v| v.to_bits()));
+            }
+        }
+        while let Some(d) = dec.flush().expect("flushed") {
+            out.extend(d.pcm.iter().flatten().map(|v| v.to_bits()));
+        }
+        out
+    };
+    let mut dec = ProgramDecoder::with_config(
+        opts,
+        config(LayoutPolicy::Fixed, Decorrelation::Experimental),
+    );
+    let (mut core, mut dependent) = (Vec::new(), Vec::new());
+    let mut take = |dec: &mut ProgramDecoder| {
+        while let Some(group) = dec.pop() {
+            core.extend(
+                group.parts[0]
+                    .decoded
+                    .pcm
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits()),
+            );
+            dependent.extend(
+                group.parts[1]
+                    .decoded
+                    .pcm
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits()),
+            );
+        }
+    };
+    for (bytes, header) in &stream {
+        dec.push(bytes, header).expect("pushed");
+        take(&mut dec);
+    }
+    dec.finish().expect("finished");
+    take(&mut dec);
+    assert!(core == alone(StreamType::Independent), "the core");
+    assert!(
+        dependent == alone(StreamType::Dependent),
+        "the dependent substream"
+    );
+}
+
+/// A programme whose dependent substream carries other channels than the
+/// side and rear pairs of 7.1 (here the side pair and the pair of surround
+/// directs) is left as the plain decode has it, its core included, and
+/// every frame of both substreams is said to be of a programme with
+/// dependent substreams.
+#[test]
+fn another_programme_with_dependents_is_left_alone() {
+    let stream = seven_one_mapped(0x1840);
+    assert_eq!(
+        counted(&stream),
         [(
             DecorrelationStatus::NotApplied(NotApplied::WithDependents),
             stream.len() as u64
         )]
     );
-    let (with, _) = decoded(on, &stream);
-    let (without, _) = decoded(ProgramDecoder::new(opts), &stream);
-    assert_eq!(
-        with, without,
-        "the core of a 7.1 programme was decorrelated"
+    let opts = Options::default();
+    let on = ProgramDecoder::with_config(
+        opts,
+        config(LayoutPolicy::Fixed, Decorrelation::Experimental),
     );
+    assert_eq!(
+        decoded(on, &stream),
+        decoded(ProgramDecoder::new(opts), &stream),
+        "a programme with other dependents was decorrelated"
+    );
+    // and the map of 7.1 written back is 7.1 again
+    let back = seven_one_mapped(0x1a00);
+    assert_eq!(back, frames(&fixture("eac3-71-tones.ec3")));
 }
 
 /// A stereo programme that is its independent substream alone is told so,
@@ -270,9 +382,10 @@ fn a_programme_that_is_its_core_is_decorrelated() {
 
 /// A dependent substream that leaves the programme gets a new decoder, and
 /// the new one is told the mode as the first was: no frame of the pass is
-/// counted as decoded with the mode off or with no scope. Where the
-/// dependent is missing, the independent frames are told that they are the
-/// whole programme.
+/// counted as decoded with the mode off, with no scope, or as part of a
+/// programme other than 7.1. Where the dependent is missing, the independent
+/// frames are told that they are the whole programme, and they are
+/// decorrelated as 3/2 is.
 #[test]
 fn a_replaced_decoder_is_told_the_mode() {
     let stream = seven_one_without(12..24);
@@ -295,17 +408,13 @@ fn a_replaced_decoder_is_told_the_mode() {
         assert!(
             !matches!(
                 status,
-                DecorrelationStatus::NotApplied(NotApplied::Off | NotApplied::ScopeUnknown)
+                DecorrelationStatus::NotApplied(
+                    NotApplied::Off | NotApplied::ScopeUnknown | NotApplied::WithDependents
+                )
             ),
             "{n} frames: {status}"
         );
     }
-    // the 28 groups with the dependent, both substreams of each
-    let with_dependents = done
-        .iter()
-        .find(|(s, _)| *s == DecorrelationStatus::NotApplied(NotApplied::WithDependents))
-        .map(|(_, n)| *n);
-    assert_eq!(with_dependents, Some(56), "{done:?}");
 }
 
 /// A change of scope sets the decorrelation to rest, what its weight reads

@@ -2217,7 +2217,8 @@ fn the_coupled_part_of_a_channel_draws_the_run_of_its_second_state() {
             match ratio_of_band {
                 Some((of, known)) if of == band => {
                     assert!(
-                        (ratio / known - 1.0).abs() < 1e-9,
+                        // each of the four values is rounded to 15 bits
+                        (ratio / known - 1.0).abs() < 4.0 / 16384.0,
                         "block {blk}, coefficient {bin}: {ratio} where the sub-band had {known}"
                     );
                     judged += 1;

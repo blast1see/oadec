@@ -389,10 +389,9 @@ refuse the option (exit 2).
 
 `--decorrelate` on a decode to samples, to a file or to standard output,
 turns on the experimental decorrelation of the coupled channels of an E-AC-3
-programme that is its independent substream alone ([`eac3.md`](eac3.md),
-"Decorrelation of the coupled channels"). It is off by default. Its weight
-is this decoder's estimate fitted on measurements, and a decode with it is
-not claimed to equal Dolby's. With it, each independent frame waits for the
+programme in 2/0, 3/2 or 7.1 ([`eac3.md`](eac3.md), "Decorrelation of the
+coupled channels"). It is off by default, and a decode with it is not claimed
+to equal Dolby's. With it, each independent frame waits for the
 frame after it before it is decoded, so a decode to standard output writes
 each frame group one frame later; what is written, the findings and where
 they are, and the verdict are otherwise those of a decode without it. The

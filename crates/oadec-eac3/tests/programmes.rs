@@ -444,48 +444,49 @@ fn regression_streams() -> Vec<(&'static str, Vec<Vec<u8>>)> {
 /// What the programme layer made of each regression stream before
 /// `ProgramConfig` existed: groups, the digest of the groups, and the digest
 /// of the stats' `Debug` text. Recorded from the code at `r3/base`, whose
-/// behaviour `new` keeps.
+/// behaviour `new` keeps; the digests of the groups were recorded again when
+/// coefficients came to be rounded as Dolby's decoder rounds them.
 const PINNED: [(&str, usize, u64, u64); 9] = [
     (
         "authored-scene.ec3",
         63,
-        0x237d_1bc3_613c_36f3,
+        0xa814_ab2f_bc2b_e623,
         0x4498_54b6_1fe3_a240,
     ),
     (
         "eac3-71-tones.ec3",
         40,
-        0x5c7d_bda8_e512_f089,
+        0x6d81_5c74_ddf8_c7c0,
         0x6dba_1e3f_aa54_dfad,
     ),
     (
         "eac3-20-coupled.ec3",
         63,
-        0x9476_edd6_6b5a_68a9,
+        0x2894_da5d_0564_7d0e,
         0x4498_54b6_1fe3_a240,
     ),
     (
         "ac3-20-coupled.ac3",
         63,
-        0x1a6e_3f51_0f3c_8d97,
+        0x51ce_f9ab_22e2_d9ca,
         0x4498_54b6_1fe3_a240,
     ),
     (
         "5.1 then 7.1 then 5.1",
         40,
-        0x0bcf_1f20_9a47_1ef9,
+        0xcb37_de84_b1a5_ca98,
         0x96ef_52ee_7673_5780,
     ),
     (
         "scene as 0, tones as 1, interleaved",
         63,
-        0x237d_1bc3_613c_36f3,
+        0xa814_ab2f_bc2b_e623,
         0xca4e_96db_f191_b4a4,
     ),
     (
         "tones as 0, scene as 1, interleaved",
         40,
-        0x5c7d_bda8_e512_f089,
+        0x6d81_5c74_ddf8_c7c0,
         0x3590_0264_b3e9_1cdc,
     ),
     (

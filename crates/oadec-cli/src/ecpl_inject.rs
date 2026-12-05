@@ -1475,12 +1475,13 @@ interp 1
     }
 
     /// The amplitude sweep of the stereo fixture, as the injector of the
-    /// round-5 base wrote it, decodes as it did there with the enhanced
-    /// coupling model off (`oadec_eac3::ecpl::Model`), and as without the
-    /// call. The stream is made here rather than kept as a fixture; its
-    /// bytes, and the decode's (each coded channel whole, one after the
-    /// other, little-endian `f32`), are held to their hashes at the base,
-    /// which `crates/oadec-eac3/tests/ecpl_model.rs` holds too.
+    /// round-5 base wrote it, decodes to the samples it is held to with the
+    /// enhanced coupling model off (`oadec_eac3::ecpl::Model`), and as without
+    /// the call. The stream is made here rather than kept as a fixture; its
+    /// bytes are held to their hash at the base, and the decode's (each coded
+    /// channel whole, one after the other, little-endian `f32`) to the one
+    /// since coefficients are rounded as Dolby's decoder rounds them, which
+    /// `crates/oadec-eac3/tests/ecpl_model.rs` holds too.
     #[test]
     fn with_the_model_off_the_sweep_decodes_as_at_the_base() {
         let frames = inject(
@@ -1518,7 +1519,7 @@ interp 1
         let plain = decode(None);
         assert_eq!(
             fnv1a(&plain),
-            0x697b_7fda_2252_4d29,
+            0xe9ac_9fa9_8ad5_c784,
             "the default decode moved"
         );
         assert_eq!(plain, decode(Some(oadec_eac3::ecpl::Model::Off)));

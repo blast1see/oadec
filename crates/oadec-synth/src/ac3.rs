@@ -512,7 +512,9 @@ fn quantise(pointer: u8, target: i16) -> (Mantissa, f64) {
     } else if let Some(count) = levels(pointer) {
         // the levels stand in the middle of `count` equal steps from -1 to 1
         let level = ((target + 32768) * count) >> 16;
+        // to the nearest 2^-15, as Dolby's decoder was measured to hold them
         let value = f64::from(2 * level - (count - 1)) / f64::from(count);
+        let value = (value * 32768.0).round() / 32768.0;
         (Mantissa::Level(pointer, level as u32), value)
     } else {
         let bits = width(pointer);
@@ -970,18 +972,18 @@ mod tests {
     fn a_mantissa_is_quantised_to_the_level_its_pointer_names() {
         // no bits: nought
         assert!(matches!(quantise(0, 12345), (Mantissa::Nothing, v) if v == 0.0));
-        // three levels: -2/3, 0, 2/3
+        // three levels: -2/3, 0, 2/3, to the nearest 2^-15
         for (target, level, value) in [
-            (-32768i16, 0u32, -2.0 / 3.0),
+            (-32768i16, 0u32, -21845.0 / 32768.0),
             (0, 1, 0.0),
-            (32767, 2, 2.0 / 3.0),
+            (32767, 2, 21845.0 / 32768.0),
         ] {
             let (sent, got) = quantise(1, target);
             assert!(matches!(sent, Mantissa::Level(1, l) if l == level));
             assert_eq!(got, value);
         }
         // fifteen levels: the lowest is -14/15 and the middle one nought
-        assert_eq!(quantise(5, -32768).1, -14.0 / 15.0);
+        assert_eq!(quantise(5, -32768).1, -30583.0 / 32768.0);
         assert_eq!(quantise(5, 0).1, 0.0);
         // two's complement: pointer 6 is five bits, pointer 15 sixteen
         let (sent, value) = quantise(6, 0x4000);

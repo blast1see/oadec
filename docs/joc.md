@@ -288,7 +288,8 @@ that the decoder relies on. Clause numbers refer to that document.
 
   **The core the objects are made of is the plain one.** Decoding an E-AC-3
   stream to channels, Dolby's decoders decorrelate the channels above the
-  coupling begin frequency (`docs/eac3.md`), which this decoder does not do.
+  coupling begin frequency (`docs/eac3.md`), which this decoder does only with
+  the experimental `--decorrelate`.
   Decoding it to objects, they do not. A JOC stream whose core uses coupling
   stands at -0,9 to 4,5 dB from this decoder's in two bands of the coupled
   region of four of its five channels, and at 43 and 23 dB in the fifth,

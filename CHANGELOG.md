@@ -6,6 +6,37 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **E-AC-3 2/0: rematrixing is undone before spectral extension**, and only up
+  to the narrower of the two channels. The extended band of a stereo stream
+  with both tools was too quiet, on the right channel by 1,3 to 6,1 dB on the
+  streams the order was found on and by 6,5 to 24,3 dB on three streams
+  encoded afterwards (`docs/eac3.md`).
+- **`decode -p all` without a report refuses the options of a JOC object decode**
+  (`--joc-lag`, `--no-clip-gain` and the like), as it does with one. It took
+  them and did nothing with them.
+
+### Changed
+
+- **E-AC-3: the noise of spectral extension is the one Dolby's decoder was
+  measured to draw**, from the dither state of the channel. `--no-dither` does
+  not turn it off, as before (`docs/eac3.md`).
+- **AC-3 and E-AC-3: coefficients are rounded as Dolby's decoder was measured to
+  round them**, which takes a channel without other differences from 85 to 106
+  dB against its decode to 139 dB (`docs/eac3.md`).
+- **`decode --decorrelate` (experimental, off by default) follows a rule
+  measured on Dolby's decoder** in place of the weight fitted here before: a
+  correlation under the coupling, a gate, a drawn term, a limiter and a
+  transient control. The coupling channel coded with the hybrid transform is
+  decorrelated too (`NotApplied::Aht` is gone; give `--aht-coupling-fill dolby`
+  with it), and so is a 7.1 programme, its core and its dependent substream of
+  the side and rear pairs (`ProgrammeScope::SevenOne`). On eleven held-out
+  streams the coupled range stands at 33 to 102 dB against Dolby's decode, where
+  a decode without it stands at -0,2 to 7,0. `ProgramDecoder::settle` takes the
+  bytes of the next frame with its header. With the option off nothing changes
+  (`docs/eac3.md`).
+
 ## [0.11.0] - 2026-12-04
 
 ### Added
