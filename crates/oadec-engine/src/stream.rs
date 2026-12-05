@@ -1649,7 +1649,7 @@ impl Ac3Lane {
         let groups = &mut self.groups;
         if let Some(at) = self
             .walk
-            .settle(Some(header), &mut |frame| groups.group(frame))?
+            .settle(Some((bytes, header)), &mut |frame| groups.group(frame))?
         {
             let found = self.listed.new_in(self.walk.diag(), self.groups.groups, at);
             self.tell(found, sink)?;

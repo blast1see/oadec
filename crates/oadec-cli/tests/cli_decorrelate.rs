@@ -1,11 +1,10 @@
 //! `decode --decorrelate`: the experimental decorrelation of the coupled
 //! channels of an E-AC-3 programme, from the command line.
 //!
-//! Its weight is this decoder's estimate fitted on measurements, and a decode
-//! with it is not claimed to equal Dolby's; what is held here is the wiring.
-//! An AC-3 stream and a programme with a dependent substream come out as
-//! without it, and the report says why; a programme that is its independent
-//! substream alone comes out decorrelated, as the library's example
+//! A decode with it is not claimed to equal Dolby's; what is held here is the
+//! wiring. An AC-3 stream comes out as without it, and the report says why;
+//! a programme that is its independent substream alone comes out
+//! decorrelated, as the library's example
 //! (`oadec-eac3/examples/decorrelate.rs`) decodes it; a stream read from a
 //! pipe comes out as the file does; an object output and a TrueHD stream
 //! refuse the option, and the objects are not touched by it.
@@ -20,8 +19,7 @@ use oadec_engine::api::{self, ObjectOptions, PcmBytes, PcmOptions, Source};
 use serde_json::Value;
 
 const AC3: &str = "decorrelation not applied: AC-3 stream";
-const WITH_DEPENDENTS: &str =
-    "decorrelation not applied: unproven mapping (programme has dependent substreams)";
+const NO_COUPLING: &str = "decorrelation not applied: no coupling";
 
 fn oadec(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oadec"))
@@ -195,13 +193,12 @@ fn an_ac3_stream_is_decoded_as_without_it() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// The independent substream of a 7.1 programme is its 5.1 core, which is
-/// not decorrelated: the programme comes out as without the option, and so
-/// does its core alone (`--core-only`), whose scope is still the
-/// programme's. Every frame of both substreams is said to be of a programme
-/// with dependent substreams.
+/// Both substreams of a 7.1 programme are taken, the core alone
+/// (`--core-only`) too, whose scope is still the programme's. The fixture
+/// has no coupling: it comes out as without the option, and every frame of
+/// both substreams is said to have no coupling, not to be unmapped.
 #[test]
-fn the_core_of_a_programme_with_dependents_is_left_alone() {
+fn a_seven_one_programme_is_taken() {
     let dir = temp("seven-one");
     let path = fixture("eac3-71-tones.ec3");
     for args in [&[][..], &["--core-only"][..]] {
@@ -210,18 +207,18 @@ fn the_core_of_a_programme_with_dependents_is_left_alone() {
         asked.push("--decorrelate");
         let (run, report, with) = reported(&path, &asked, &dir, "with");
         assert_eq!(run.status.code(), plain.status.code(), "{args:?}");
-        assert_eq!(with, without, "{args:?}: the core was decorrelated");
+        assert_eq!(with, without, "{args:?}: a frame without coupling changed");
         // a frame group of the 7.1 programme is a frame of each substream
         let frames = 2 * report["units"].as_u64().unwrap();
         assert_eq!(
             decorrelation(&report),
-            [(false, Some(WITH_DEPENDENTS.to_string()), frames)],
+            [(false, Some(NO_COUPLING.to_string()), frames)],
             "{args:?}"
         );
         let (run, _) = decode(&path, &asked, &dir, "summary");
         assert!(
             text(&run.stdout).contains(&format!(
-                "Decorrelation:     experimental, programme 0: {frames} substream frames, {WITH_DEPENDENTS}"
+                "Decorrelation:     experimental, programme 0: {frames} substream frames, {NO_COUPLING}"
             )),
             "{}",
             text(&run.stdout)

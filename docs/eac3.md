@@ -211,317 +211,160 @@ four are the same specification, and for enhanced coupling they disagree.
   the reading was not: a triangle within 0,707 has the power of an even
   spread within 0,5.
 - **Decorrelation of the coupled channels, which Dolby's decoders do to an
-  E-AC-3 stream and this decoder does not.** Above the coupling begin
-  frequency the channels of a stream are the coupling channel times a
-  coordinate for each (clause 7.4), and that is all this decoder makes of
-  them, as FFmpeg's does. Dolby's decoders make more of them when the stream
-  is E-AC-3, and nothing more when it is AC-3. For a coupled coefficient `X`
-  of the plain decode they write
+  E-AC-3 stream; an experimental mode here, off by default.** Above the
+  coupling begin frequency the channels of a stream are the coupling
+  channel times a coordinate for each (clause 7.4), and the default decode
+  makes nothing more of them, as FFmpeg's does. Dolby's decoders make more
+  of them when the stream is E-AC-3, and nothing more when it is AC-3: for a
+  coupled coefficient `X` they write
 
-      a X + b D(X),    a^2 + b^2 = 1
+      a' X + sign b' D(X)
 
-  where `D` is a filter along the blocks, on the same coefficient in the
-  blocks before: a delay of one block and an all-pass of three poles,
-  `z^-1 (c3 + c2 z^-1 + c1 z^-2 + z^-3) / (1 + c1 z^-1 + c2 z^-2 + c3 z^-3)`
-  with `c = (-0,0944, 0,0242, -0,3957)`, which is a real pole at 0,7555 and
-  a pair at radius 0,7237 and 117,18 degrees either way. `X` is the
-  coefficient as the plain decode has it, with its coordinate on it and its
-  dither in it. The pair `(a, b)` is another for every block and for every
-  coupling sub-band of twelve coefficients, and of the two channels of a
-  stereo stream the second takes `b` with the other sign. It is a
-  decorrelation: the level and the spectrum of a channel stay, and the two
-  channels are no longer one waveform.
+  where `D` is an all-pass of three poles along the blocks, on the same
+  coefficient, fed with the coefficient of the block before:
+  `(c3 + c2 z^-1 + c1 z^-2 + z^-3) / (1 + c1 z^-1 + c2 z^-2 + c3 z^-3)`.
+  Both decoders of Dolby's at hand do it, and do the same.
 
-  How it was found. With the dither of both decoders the same, one source
-  encoded by FFmpeg as AC-3 and as E-AC-3 stood at 79 to 92 dB against
-  Dolby's decode in the coupled region as AC-3 and at 7 to 9 as E-AC-3.
-  Fifteen test signals, one thing apart from the next
-  (`tools/coupling_mix.py signals`), encoded both ways at 128 kbit/s, say
-  what sets it off. A band of noise the two channels share above 5 kHz over
-  a tone of 440 Hz, at levels that stay, move slowly or fast, come in bursts
-  or with other noise in each channel, or twelve sines in its place: 92 to
-  114 dB in the coupled region, as E-AC-3 and as AC-3. The same with noise
-  of each channel's own between 1 and 4,5 kHz, under the coupling begin
-  frequency: 0,1 to 6,3 dB as E-AC-3 and 89 to 106 as AC-3. With that noise
-  30 dB lower: 90 dB again. With it in the left channel only: 5,7 dB in the
-  left and 90,5 in the right. What a channel has of its own under the
-  coupled region decides what is done to it in the coupled region. One of
-  the first kind, whose levels jump every 100 ms, stands at 54 dB in one
-  channel: one block of 2 063 holds all of the difference, a block a jump
-  falls in.
+  The mode (`oadec_eac3::decorr`, `Decoder::set_decorrelation`,
+  `decode --decorrelate`) writes that form by the rule below. Its source:
+  Dolby's published patents (among them US 9,489,956 and US 9,830,916)
+  describe a decorrelator of this shape (an
+  all-pass along the blocks, a weight from how alike a channel is to the
+  sum of the channels under the coupling, a drawn term, a transient
+  control, a ducker of the filter's tail) and give the signs of 5.1; every
+  figure of the rule, the gate, the curve of its pay, the generator of the
+  drawn term and what holds across blocks and frames was measured on the
+  input and output of Dolby's Reference Player 4.3, and nothing of Dolby's
+  code was taken. A decode with it is not claimed to equal Dolby's.
 
-  What it is. `tools/coupling_mix.py mix` fits the filter on the
-  coefficients of the two decodes, and then the pair of every block and
-  sub-band. On four of the test streams the fitted taps are the all-pass
-  above to 0,00002, the same in every sub-band and in both channels, and
-  with the pairs the model gives Dolby's coefficients to 89 to 95 dB. On
-  music, whose coordinates move from block to block, it gives them to 81 dB
-  with the all-pass fitted on the music and to 89,5 with the one above; with
-  the filter put before the coordinate, to 32. `a^2 + b^2` is 1,0000 at the
-  median. `a` falls with the sub-band (0,93 in the first to 0,81 in the
-  eighth where only the left channel has noise of its own), spreads by 0,02
-  to 0,10 from block to block, and is 1 in every block for a channel that
-  has none. The same left channel stands at 0,72 to 0,61 when the right
-  channel has other noise of its own: the pair of a channel depends on the
-  other channel too.
+  The rule, for one channel in one frame, the centre and the LFE left out.
+  Every value read is a coefficient as the plain decode has it, after
+  spectral extension and the synthesis of enhanced coupling; what the
+  decorrelation writes is never read back. Channel after channel in coded
+  order, and in each block after block:
 
-  Both of Dolby's decoders here do it, and do the same: the decode filter of
-  the Dolby Encoding Engine and the element of the Reference Player stand at
-  110 to 129 dB from each other in the coupled region of four streams, which
-  is the 24 bits of the first, and at 0,8 to 8,4 dB from this decoder in the
-  channels that are decorrelated.
+  1. Correlation, in each block in which the channel is in standard
+     coupling: `r = <X,S>/sqrt(<X,X><S,S>)` in up to three bands of twelve
+     bins under the first coupled bin, not under bin 13, `S` the sum of the
+     channels in coupling in the block (the centre too, the LFE not);
+     `r = 1` where either power is at most 1e-20. Each band keeps
+     `c += 0,2 (r - c)`, and `c = r` in the first block after the channel
+     was out of coupling.
+  2. Gate: the mean power per bin of the coupled range over that of the 36
+     bins under it, both smoothed by 0,2; open while the ratio is above 21.
+  3. Spread: the mean `m` and the deviation `s` of `c` over every band of
+     the unbroken run of coupled blocks the block lies in, and
+     `h = (h + 1)/2` once in a frame in which the channel is coupled.
+  4. In a coupled block the weight of coupling band `j` is
+     `m 0,98^(j+1)`, plus, while the gate is shut, a draw
+     `0,5 s h g V_B V_M`: a sum of twelve values of the generator
+     `x = 2447824549 x + 1` (seed 1, read as signed 32-bit numbers, over
+     2^32), times a gain by band and a gain by level; the weight is pulled
+     towards 1 by the pay of the gate ratio. `a` follows the weight by half
+     (an open gate sets it to 1; a return to coupling inside a frame
+     clears it); `a'` is `a` taken towards its sign by `min(1 - T, G)` and
+     `b' = sqrt((1 - a'^2) G)`. `T` is a transient control on the log
+     power of the coupled range, split at bin 73 (1 in a block without
+     coupling); `G = (E / 1,5 K)^2` comes from a limiter that keeps a peak,
+     a tail and a level in 18 bands of twelve bins from bin 37.
 
-  More than two channels. On a 5.1 stream of Dolby's encoder the left and
-  the right take the filter with opposite signs, the left the plus, the
-  centre takes none, and the surround pair takes it with opposite signs
-  again, the other way round: the left surround the minus and the right
-  surround the plus (with one mix for all blocks, the filtered weights are
-  +0,50 left, -0,46 right, -0,59 left surround, +0,45 right surround). The
-  5.1 streams measured since give the surrounds the same signs in all but a
-  few hundredths of a percent of their blocks. On a 7.1 stream of a library
-  the left and the right take it with opposite signs too, the left the plus
-  (+0,88 and -0,84), and the four surround channels take another all-pass of
-  the same kind,
-  `c = (0,3628, 0,2547, 0,4212)`: a real pole at -0,7588 and a pair at
-  radius 0,7451 and 74,59 degrees. Both streams code the coupling channel
-  with the hybrid transform, whose coefficients without bits this decoder
-  then left without the value Dolby's gives them (above), so the pairs of
-  single blocks could not be read on them, and which channel takes which
-  filter was not worked out.
+  The all-passes and the signs, as measured: an E-AC-3 independent
+  substream that is the whole programme in 2/0 without the LFE or in 3/2
+  takes `c = (-0,0943624, 0,024164, -0,3956807)`, the left `+`, the right
+  `-`, the left surround `-`, the right surround `+`. A 7.1 programme, a 3/2
+  core and one dependent substream whose channel map is the side and the
+  rear pairs (`0x1a00`), takes the same in its core, and in the dependent
+  substream `c = (0,3628, 0,2546737, 0,4212551)`, the side pair `+ -` and
+  the rear pair `- +`. The coupling channel coded with the hybrid
+  transform is decorrelated as any other; the mode does not set
+  `--aht-coupling-fill`, and is best given with `--aht-coupling-fill dolby`,
+  without which those coefficients are not the ones Dolby's decoder
+  decorrelates.
 
-  The objects are not touched by it. A JOC stream whose core uses coupling
-  (`pi-head-joc384.ec3`), decoded by Dolby's decoder to channels, stands at
-  -0,9 to 4,5 dB from this decoder's in the coupled region of the left, the
-  right and the surrounds, and at 43 and 23 dB in two bands of the centre,
-  which is not decorrelated. Decoded to objects, its eleven objects stand at
-  42 to 48 and at 17 to 25 dB in the same two bands, where the centre
-  stands: the objects are made of the plain core.
+  How it stands against Dolby's decode, the SNR in dB of the coupled range
+  of every coupled block from block 300 on, with `--aht-coupling-fill
+  dolby`, by channel (L R, or L R Ls Rs; for 7.1 the two substreams apart):
 
-  What is not known is the rule for `a`. Dolby's patents US 9,489,956 and
-  US 9,830,916 describe a decoder that does this to the coupled channels of
-  an AC-3 or E-AC-3 stream: an all-pass along the blocks after a fixed
-  delay, the second channel with the other sign, and a weight estimated,
-  block by block, from how alike each channel is to the sum of the channels
-  in the bands under the coupling begin frequency, lowered with frequency,
-  with noise added to it. What was measured here has that shape, and the
-  weight moves from block to block as a weight with noise in it would. It
-  was not read, and nothing of Dolby's decoders was opened; so this decoder
-  leaves the coupled region as the standard has it. A decode here and
-  Dolby's then differ, in the coupled region of an E-AC-3 stream whose
-  channels have wideband content of their own, by as much as two
-  decorrelated copies of one signal do: 0 to 9 dB.
-  `docs/audit/evidence/engine-round-2026-11/52-what-dolbys-decoders-do-to-coupled-channels.json` is the record.
+  | stream (encoder, layout, kbit/s, material) | without the mode | with the mode |
+  |---|---|---|
+  | DEE 2/0 192 bursts | 6,0 6,1 | 44,8 53,9 |
+  | DEE 2/0 192 music | 3,5 3,6 | 62,8 61,7 |
+  | DEE 2/0 96 speech | 5,0 5,1 | 88,6 88,5 |
+  | DEE 3/2 256 speech | 1,2 1,2 -0,1 -0,2 | 88,8 90,3 86,0 84,8 |
+  | DEE 3/2 448 music | 2,6 2,7 1,6 1,6 | 61,3 55,7 52,5 75,7 |
+  | enhanced coupling twin 2/0 | 3,0 3,3 | 77,9 84,4 |
+  | enhanced coupling twin 3/2 | 2,9 2,8 3,9 4,9 | 75,1 77,3 76,6 79,4 |
+  | FFmpeg 2/0 128 wide | 7,0 6,1 | 101,9 98,5 |
+  | FFmpeg 2/0 224 ambience | 4,9 5,1 | 73,7 63,8 |
+  | FFmpeg 3/2 320 ambience | 1,1 0,8 2,3 2,4 | 54,6 76,3 74,6 78,2 |
+  | FFmpeg 3/2 384 bursts | 3,8 3,7 2,9 2,7 | 33,6 32,7 35,0 34,3 |
+  | 7.1 library stream 384, core | -1,0 -1,0 | 81,5 81,4 |
+  | the same, side and rear | -0,4 -0,4 -0,3 -0,3 | 72,3 71,6 87,8 89,4 |
+  | 7.1 library stream, core | -1,0 -0,3 | 40,2 42,4 |
+  | the same, side and rear | 1,8 2,1 2,0 2,2 | 50,2 49,4 47,3 49,3 |
 
-  An experimental mode does it (`oadec_eac3::decorr`,
-  `Decoder::set_decorrelation`), off by default. It is not Dolby's
-  decorrelation, and a decode with it is not claimed to equal Dolby's: the
-  filter and the signs are taken as measured above, and the weight `a` is
-  this decoder's own estimate, fitted on Dolby's decodes of test signals,
-  with no randomness in it.
+  The eleven streams of the first rows were held out of every measurement
+  the rule was read from, and the rule was frozen before its one look at
+  them; three more of that set have no block in standard coupling in the
+  range measured. A reference model of the rule, run on the coefficients of
+  this decoder, and the mode agree to 137 to 152 dB on the eleven, to 134
+  to 153 dB on seven of nine streams the rule was read from (95 to 101 dB
+  on one, 41 to 47 dB on the one with transient pre-noise processing
+  below), and to 129 to 154 dB on both 7.1 streams. The 7.1 rows are two
+  streams of libraries; no 7.1 stream was made for the check, and the 7.1
+  fixture of the tests has no coupling.
 
-  On the command line `decode --decorrelate` turns it on, for a decode to
+  What the mode does not claim, and where it was not measured:
+
+  - That it equals Dolby's decode. Some channels stand at 33 dB; what is
+    left is not known.
+  - A frame of fewer than six blocks runs with its own blocks; a concealed
+    frame, a reset, a change of layout, mode or scope bring every state
+    back to its start, the generator included. Neither was measured.
+  - Transient pre-noise processing runs on the decorrelated samples. On one
+    quiet 3/2 stream with it (a stream the rule was read from), decoded with
+    `--no-tpnp`, the decode and the reference model agree to 148 dB; with
+    it, to 41 to 47 dB. Which comes first in Dolby's decoder was not
+    measured.
+  - 2/0 with the LFE, a substream converted from AC-3, a dependent
+    substream of any other programme and the core of a programme with other
+    dependents are left as the standard has them. Whether a dependent
+    substream follows the core is known one frame later, so with the mode
+    on each independent frame waits for the frame after it, and only that
+    frame is looked at: where a further dependent substream follows the one
+    of 7.1, the core and the 7.1 substream are decorrelated and the further
+    one is left as it is.
+  - `--core-only` takes its scope from the programme, not from what it
+    writes: the core of a 7.1 programme is decorrelated as in the whole
+    programme.
+  - The objects of a JOC stream are made of the plain core, with the option
+    or without, as Dolby's decoder makes them; an object output and a
+    TrueHD stream refuse it.
+
+  On the command line `decode --decorrelate` turns it on for a decode to
   samples (`--format wav` or `pcm`, to a file or to standard output). The
-  option is experimental and off by default. Its weight is this decoder's
-  estimate fitted on measurements, and a decode with it is not claimed to
-  equal Dolby's. An object output and a TrueHD stream refuse it (exit 2):
-  the objects of a JOC stream are made of the core as the standard has it,
-  with the option or without. The example
+  summary (`Decorrelation:`) and the JSON report (`decorrelation`) say, for
+  the programme, the outcome of every frame of its substreams: applied, or
+  not and why (`decorrelation not applied: AC-3 stream`, `... no coupling`,
+  `... unproven mapping (programme has dependent substreams)`, `... concealed
+  frame` and the others of `NotApplied`), and how many frames each. With
+  the mode off nothing waits and the decode is the same to the byte. The
+  example
   `cargo run --release -p oadec-eac3 --example decorrelate -- in.ec3 out.wav experimental core-only`
-  decodes the independent substream with the scope given by hand; of the
-  two fixtures whose programme is that substream alone it writes, bit for
-  bit, what `decode --decorrelate` writes.
+  decodes the independent substream with the scope given by hand.
 
-  Where it runs: an E-AC-3 independent substream that the caller says is
-  the whole programme (`ProgrammeScope::CoreOnly`), in 2/0 without the LFE
-  or 3/2 with or without it, in a block with standard coupling whose
-  coupling channel is not coded with the hybrid transform. The left and the
-  right take `b` with opposite signs, the left the plus; the surround pair
-  too, the left surround the minus and the right surround the plus; and the
-  centre and the LFE are left alone. Before round 8 the surround pair took
-  the two signs the other way round. With them as they are, on the four
-  5.1 streams named before the check was run (row M9.9, passed;
-  `docs/audit/evidence/round-8-2026-12/m9-coupling.json`), each of
-  the eight surround channels came 7,14 to 21,25 dB closer to Dolby's
-  decode; on the corpus the option changes nothing but Ls and Rs of a 5.1
-  stream, and a decode without it is the same to the byte on all 127
-  streams. AC-3, a dependent substream, a programme that
-  has one (which channel of a 7.1 programme takes which filter was not
-  worked out), a substream converted from AC-3, 2/0 with the LFE, enhanced
-  coupling, a coupling channel coded with the hybrid transform and a
-  concealed frame are left as the standard has them, and
-  `Decoder::decorrelation_status` says why.
-
-  The scope comes from the programme (`ProgramConfig::decorrelation`). A
-  decoder sees only its own substream, and a dependent substream comes
-  after the independent frame of its group, so with the mode on each
-  independent frame of the programme waits for the frame after it, or for
-  the end of the stream, before it is decoded: a dependent frame there says
-  the programme has dependent substreams (`WithDependents`), anything else
-  says it is the independent substream alone (`CoreOnly`). A change of
-  scope in mid-stream, a dependent substream that comes or goes, sets the
-  filters to rest, and a decoder made anew for a substream that comes back
-  is told the mode as the first was. `--core-only` takes its scope from the
-  programme too, not from what it writes: the 5.1 core of a 7.1 programme
-  is left as it is. Every group, sample and count is what it is with the
-  mode off, but for the samples the decorrelation changes; each group comes
-  one frame later, and what a waiting frame counts is filed where the frame
-  is. With the mode off nothing waits. The summary of a decode and its
-  JSON report (`decorrelation`) say, for the programme, the outcome of
-  every frame of its substreams: applied, or not and why
-  (`decorrelation not applied: AC-3 stream`, `... unproven mapping
-  (programme has dependent substreams)`, `... concealed frame`, and the
-  others above), and how many frames each.
-
-  What Dolby's decoder was measured to do with the weight. Thirty-four
-  stereo test signals (`tools/coupling_mix.py signals`), each encoded by
-  FFmpeg to E-AC-3 at 128 kbit/s, and the stereo fixture
-  `eac3-20-coupled.ec3`, all coupling from bin 49 in eight sub-bands, were
-  decoded by the Reference Player's decoder and by this one, and `a` was
-  read for every block, sub-band and channel with the all-pass above
-  (`a^2 + b^2` is 1,0000 at the median on every signal):
-
-  - `a^2` falls with the sub-band by the same factor on every signal, to
-    0,754 of the first in the eighth, wherever a channel is decorrelated;
-    and `a` is 1 in every sub-band where it is not.
-  - What decides whether a channel is decorrelated is whether it has
-    content between about 1 kHz and the coupling begin frequency, and how
-    much. A tone of 440 Hz there does nothing; a tone of 2 kHz does as
-    much as noise. With that content 20 dB or less under the channel's
-    power the channel is turned, and as far at 20 dB down as at 0; at
-    27 dB or more down it is not.
-  - How far it is turned depends on the other channel of the pair, and only
-    on how unlike the two are there: the left channel takes the same
-    `a` (0,87 in `a^2`) whether the right channel has the same noise or
-    nothing at all, 0,80 with noise at 30 degrees from its own, 0,68 at 60
-    degrees, 0,52 with other noise. Neither the level of the coupled region
-    (the coordinates; three signals 12 dB apart agree to 0,01) nor the level
-    of the content counts.
-  - `a` moves smoothly from block to block, its correlation from one block
-    to the next 0,6 to 0,9, gone after 12 to 24 blocks: it is made from the
-    signal, not drawn.
-  - The second channel of the pair is turned some 0,1 radian more than the
-    first on most of the signals, two channels with the same input
-    included, and the other way round on two.
-
-  The share `rho` of the rule before (the part of a channel's own region
-  that the other channels have too, from bin 2) predicts none of this: it
-  is 1 for the left channel where the right has the same noise and 0 where
-  the right has none, and Dolby turns the channel alike in the two; and on
-  the stereo fixture the shared 440 Hz tone holds it near 1, so that the
-  mode moved the coherence of the pair by 0,008 to 0,023 where Dolby's
-  decode stands 0,75 to 0,95 below the plain one.
-
-  The weight, per block, per channel and per coupling sub-band, every
-  constant fitted on 24 of the test signals and none of it Dolby's rule:
-
-  1. Powers smoothed along the blocks by 1/8: of the whole channel, of each
-     band of twelve bins counted down from the first coupled bin to bin 13,
-     and, of a pair, the product of the two channels in each such band.
-  2. The activity `w` of a channel: the power of those bands over the whole,
-     0 at -27 dB and under, 1 at -17 dB and over, a line in dB between.
-  3. The coherence of a pair: in the highest band in which each channel
-     has more than -27 dB of its power, the magnitude of the product over
-     the root of the powers; 0 where both channels have content there but
-     in no band in common.
-  4. The angle `t = w 0,42 (1 + w' (1 - coherence)^0,68)`, `w'` the
-     activity of the other channel of the pair.
-  5. `a = cos t h^(w/2)` and `b = sqrt(1 - a^2)`, with
-     `h = exp(-0,00336 (f - 54,5))` for the centre bin `f` of the sub-band,
-     and 1 under bin 54,5.
-
-  Fitted per block, the angle misses Dolby's by 0,056 radian (root mean
-  square). The bin 13 is only known to lie between bin 5 and bin 13; the
-  ramp of the activity and the smoothing are fitted loosely (with smoothing
-  by 1/4 or 1/16 the miss is 0,0569 and 0,0560); `h` was measured on one
-  coupling range only. The rule turns the two channels of a pair alike,
-  which leaves their coherence, a function of the sum of the two angles, as
-  measured, and not the split.
-
-  The filter state is zero at the start, after a reset, a change of layout,
-  mode or scope, and across a concealed frame. A bin that is not coupled in
-  a block starts again from zero; when the coupling range changes, the bins
-  that stay keep their past, and the smoothed powers start again. The first
-  block of a run of coupled blocks of a bin comes out as the plain decode
-  and only fills the filter, which is this decoder's choice: `a X` alone
-  would take the level of that block down by `a^2`. A state value under
-  1e-30 is taken as zero, so that silence does not run the recursion
-  through subnormal numbers.
-
-  How it stands against Dolby's decode, by `tools/coupling_mix.py measure`
-  with the coherence of the pair in each sub-band, whose target is to stand
-  within 0,10 of Dolby's:
-
-  - On the 24 signals the constants were fitted on, within 0,032 in every
-    sub-band, where the plain decode stands up to 0,94 away.
-  - On the signals held out of the fit: the stereo fixture 0,034 (the plain
-    decode 0,97), `both-phi60` 0,046, `wide-both` 0,072, `tone2k` 0,076,
-    `tone2k-left` 0,004, `chord-both` 0,100. Over the target: `mid-both`
-    0,106 and `noise-tone` 0,184. There Dolby turns two channels that have
-    nothing in common by 1,72 and 1,82 radian between the two, where the
-    rule stops at 1,68; over the signals of that kind Dolby's sum runs from
-    1,61 to 1,92, and nothing the rule reads was found to tell them apart.
-  - `tone2k3k` showed that the coherence fell back to 1 for two channels
-    with content in no band in common; it is not held out since, and stands
-    at 0,248 for the same reason as `noise-tone`.
-  - Not followed: `low-only` (nothing in the coupled region but what the
-    encoder leaves there), 0,479, and `same-eqcpl` (the two channels the
-    same), 0,159.
-  - The power of a sub-band stands within 0,21 dB of Dolby's on every
-    signal but `low-only` (3,3 dB), the spectral figure within 0,26 dB but
-    on the signals of tones (0,34 to 4,1 dB), the step at the block
-    boundaries within 0,13 dB of Dolby's, and the phase of the pair within 3
-    degrees of Dolby's wherever Dolby's coherence is 0,15 or more.
-  - The authored scene says little: its coupled region is close to silence
-    but for one transient in its second to last block, which Dolby's decode
-    has 2,9 to 4,7 dB lower than this decoder's in every channel, whether
-    decorrelated or not. The coherence of its two pairs stands within 0,057
-    of Dolby's.
-
-  What the mode does not claim:
-
-  - That it equals Dolby's decode, or that its weight is Dolby's rule.
-  - That it follows Dolby where the measurements above did not reach:
-    other coupling ranges, 5.1 (the surround pair is treated as the left
-    and the right are, which was not measured), music.
-  - That a channel keeps its power after a coupled transient where the
-    stream ends: what `D` still holds then is lost. On the authored scene,
-    whose coupled region is silence but for one transient in its second to
-    last block, the surrounds lose 2,0 to 2,6 dB there by sub-band; its left
-    and right have nothing from bin 13 up and are left as they are.
-  - That the first block of a run of coupled blocks is decorrelated: it is
-    the plain decode, by this decoder's choice.
-
-  Measured afterwards on streams that were not made for the fit, the mode
-  does not hold, and on one of them it is further from Dolby's decode than
-  the plain decode is:
-
-  - Of 56 E-AC-3 streams of commercial releases, five use coupling. The mode
-    runs on every frame of one of them: stereo, 224 kbit/s, coupled from
-    coefficient 169 in four sub-bands, no AHT. Dolby's decode of it is
-    close to the plain decode: the coherence of the pair in the plain decode
-    stands 0,25, 0,01, 0,00 and 0,00 above Dolby's by sub-band. With the
-    mode on it stands 0,41, 0,79, 0,03 and 0,00 under Dolby's: the mode
-    decorrelates where Dolby's decoder all but does not. The pre-echo
-    figure of `measure` goes from 0,1 and 0,8 dB over Dolby's in the two
-    channels to 5,0 and 5,2 dB.
-  - On a 3/2 stream with the LFE, coupled from coefficient 73 in three
-    sub-bands, three frames in four have a coupling channel coded with AHT
-    and are left as they are. The coherence of the two pairs stands 0,43 to
-    0,74 above Dolby's in the plain decode and 0,36 to 0,48 above with the
-    mode on. Dolby's decoder decorrelates the frames with AHT too, then;
-    this mode does not.
-  - Two of the five have AHT in nearly every frame, and one is a programme
-    with a dependent substream: the mode leaves them as the plain decode.
-
-  So the fit stands for the streams it was made on (FFmpeg's, 128 kbit/s,
-  coupled from coefficient 49 in eight sub-bands) and not beyond them. Until
-  it is fitted again on other coupling ranges and on programme material, a
-  decode without the option is the closer one to Dolby's on a stream like
-  the first above.
-
-  `tools/coupling_mix.py measure` sets a decode with the mode on against
-  another decode of the same stream, a reference decoder's among them, by
-  channel and sub-band.
+  Before round 9 the mode used a weight of this decoder's own, fitted on
+  FFmpeg's stereo test signals coupled from bin 49
+  (`docs/audit/evidence/engine-round-2026-11/52-what-dolbys-decoders-do-to-coupled-channels.json`,
+  `tools/coupling_mix.py`): it held the coherence of a pair within 0,10 of
+  Dolby's on most of the signals it was fitted near, left a coupling channel
+  coded with the hybrid transform and every programme with dependents
+  alone, and on a stereo stream of a release was further from Dolby's
+  decode than a decode without it. Round 8 corrected the signs of the 5.1
+  surround pair and rejected a second fit on its holdout
+  (`docs/audit/evidence/round-8-2026-12/m9-coupling.json`). The filter of
+  the first family and both signs of the front pair were read in that
+  record; the rule above replaces the fitted weight.
 - **Decoder delay.** The first 256 output samples are the first block's
   half window over silence. The Dolby decoder drops them; FFmpeg and oadec
   keep them. Object metadata counts time from the first frame's first

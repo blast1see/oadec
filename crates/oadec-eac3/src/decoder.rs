@@ -1,11 +1,11 @@
 //! Stream-level decoder: syncframes in, PCM out.
 
 use crate::bsi::Bsi;
-use crate::decorr::{Decorrelation, Decorrelator, NotApplied, ProgrammeScope, Status};
+use crate::decorr::{Decorrelation, Decorrelator, Mapping, NotApplied, ProgrammeScope, Status};
 use crate::ecpl;
 use crate::error::{Eac3Error, Result};
 use crate::frame::{AhtCouplingFill, Block, Coverage, Frame, N, Noise, Options, crc_ok};
-use crate::header::{FrameHeader, StreamType, Syntax};
+use crate::header::FrameHeader;
 use crate::imdct::Imdct;
 use crate::tables::CHANNEL_ORDER;
 use crate::tpnp;
@@ -143,12 +143,13 @@ impl Decoder {
     /// substream is part of, which the decoder cannot see for itself.
     ///
     /// The coupled channels are decorrelated only when `mode` is
-    /// [`Decorrelation::Experimental`], `scope` is
-    /// [`ProgrammeScope::CoreOnly`], the stream is an E-AC-3 independent
-    /// substream and its layout is 2/0 or 3/2 with or without the LFE. The
-    /// weight it uses is an estimate of this decoder's, not Dolby's rule, and
-    /// a decode with it is not claimed to equal Dolby's. Any change of mode
-    /// or scope sets the filters to rest.
+    /// [`Decorrelation::Experimental`] and the substream is one whose
+    /// mapping was measured in a programme of `scope` ([`Mapping::of`]):
+    /// an E-AC-3 independent substream that is the whole programme
+    /// ([`ProgrammeScope::CoreOnly`]) in 2/0 or 3/2, or the 3/2 core or the
+    /// dependent substream of a 7.1 programme ([`ProgrammeScope::SevenOne`]).
+    /// A decode with it is not claimed to equal Dolby's. Any change of mode
+    /// or scope brings every state of the decorrelation back to its start.
     pub fn set_decorrelation(&mut self, mode: Decorrelation, scope: ProgrammeScope) {
         if (mode, scope) != (self.decorrelation, self.scope) {
             self.decorrelator.reset();
@@ -194,60 +195,41 @@ impl Decoder {
             (Decorrelation::Off, _) => Err(NotApplied::Off),
             (_, ProgrammeScope::Unknown) => Err(NotApplied::ScopeUnknown),
             (_, ProgrammeScope::WithDependents) => Err(NotApplied::WithDependents),
-            (Decorrelation::Experimental, ProgrammeScope::CoreOnly) => Ok(()),
+            (Decorrelation::Experimental, ProgrammeScope::CoreOnly | ProgrammeScope::SevenOne) => {
+                Ok(())
+            }
         }
     }
 
     /// Whether a frame may be decorrelated at all, before its blocks are
-    /// looked at.
-    fn gate(&self, header: &FrameHeader, concealed: bool) -> std::result::Result<(), NotApplied> {
+    /// looked at, and how.
+    fn gate(&self, frame: &Frame, concealed: bool) -> std::result::Result<Mapping, NotApplied> {
         self.gate_of_mode()?;
-        if header.syntax == Syntax::Ac3 {
-            return Err(NotApplied::Ac3);
-        }
-        match header.stream_type {
-            StreamType::Independent => {}
-            StreamType::Dependent => return Err(NotApplied::DependentSubstream),
-            StreamType::Converted => return Err(NotApplied::Converted),
-        }
-        if crate::decorr::roles(header.acmod, header.lfeon).is_none() {
-            return Err(NotApplied::Layout);
-        }
+        let mapping = Mapping::of(&frame.header, &frame.bsi, self.scope)?;
         if concealed {
             return Err(NotApplied::Concealed);
         }
         if !self.opts.samples {
             return Err(NotApplied::NoSamples);
         }
-        Ok(())
+        Ok(mapping)
     }
 
     /// Decorrelates the coupled channels of one frame where the gate lets
-    /// it, and records what was done. Where it does not, the filters are set
-    /// to rest, so that a stream that leaves the gate and comes back starts
-    /// as a fresh decoder would.
+    /// it, and records what was done. Where it does not, every state is
+    /// brought back to its start, the generator included, so that a stream
+    /// that leaves the gate and comes back starts as a fresh decoder would.
     fn decorrelate(&mut self, frame: &mut Frame, concealed: bool) {
         if self.decorrelation == Decorrelation::Off {
             return;
         }
-        if let Err(why) = self.gate(&frame.header, concealed) {
-            self.decorrelator.reset();
-            self.decorrelation_status = Status::NotApplied(why);
-            return;
-        }
-        let (acmod, lfeon) = (frame.header.acmod, frame.header.lfeon);
-        let mut status = None;
-        for block in &mut frame.blocks {
-            let done =
-                self.decorrelator
-                    .block(acmod, lfeon, block.coupling.as_ref(), &mut block.coeffs);
-            status = match (status, done) {
-                (_, Ok(())) | (Some(Status::Applied), _) => Some(Status::Applied),
-                (None, Err(why)) => Some(Status::NotApplied(why)),
-                (keep, Err(_)) => keep,
-            };
-        }
-        self.decorrelation_status = status.unwrap_or(Status::NotApplied(NotApplied::NoCoupling));
+        self.decorrelation_status = match self.gate(frame, concealed) {
+            Ok(mapping) => self.decorrelator.frame(&mapping, &mut frame.blocks),
+            Err(why) => {
+                self.decorrelator.reset();
+                Status::NotApplied(why)
+            }
+        };
     }
 
     /// Feeds the enhanced coupling synthesis of the full ATSC reading
@@ -393,7 +375,6 @@ impl Decoder {
             self.post.reset();
             self.decorrelator.reset();
         }
-        self.decorrelate(&mut frame, concealed);
         // What the transform makes of the blocks of a frame, and what a
         // frame nobody listens to is counted as.
         let samples = frame.blocks.len() * N;
@@ -406,6 +387,8 @@ impl Decoder {
                 // block that has it (clause E.3.5.5.1).
                 self.ecpl.skip_block();
             }
+            // after the enhanced coupling, whose coefficients it reads
+            self.decorrelate(&mut frame, concealed);
             let mut pcm: Vec<Vec<f32>> = (0..nch).map(|_| Vec::with_capacity(samples)).collect();
             let mut out = [0.0f64; N];
             let nf = frame.header.nfchans();
@@ -422,12 +405,15 @@ impl Decoder {
             }
             debug_assert!(pcm.iter().all(|channel| channel.len() == samples));
             Some(pcm)
-        } else if frame.blocks.iter().any(|block| block.coeffs.len() != nch) {
-            // Nobody listens, and the transform, which is half of a decode,
-            // is not run. The frame is refused for what it would have been
-            // refused for.
-            return Err(Eac3Error::Syntax("channel count changed inside a frame"));
         } else {
+            // the decorrelation says it is not applied, and why
+            self.decorrelate(&mut frame, concealed);
+            if frame.blocks.iter().any(|block| block.coeffs.len() != nch) {
+                // Nobody listens, and the transform, which is half of a
+                // decode, is not run. The frame is refused for what it
+                // would have been refused for.
+                return Err(Eac3Error::Syntax("channel count changed inside a frame"));
+            }
             None
         };
         let meta = Decoded {

@@ -103,11 +103,14 @@ is (`encode_to_atmos_ddp` takes it as `damf`, `encode_to_dthd` as
 flag is off by default and the DAMF output needs no such marker.
 
 `decode --decorrelate` is experimental and off by default: it decorrelates the
-coupled channels of an E-AC-3 programme that is its independent substream alone,
-as Dolby's decoders were measured to do. Its weight is this decoder's estimate fitted on measurements, and a decode with it is not claimed to equal Dolby's: on a stereo stream of a commercial release it was measured further from Dolby's decode than a decode without it ([`docs/eac3.md`](docs/eac3.md)). An AC-3 stream and a
-programme with dependent substreams are decoded as without it, and the summary
-and the report say where it was applied and why not elsewhere
-([`docs/eac3.md`](docs/eac3.md)).
+coupled channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 by a rule whose
+structure published patents describe and whose figures were measured on Dolby's
+decoder; it is best given with `--aht-coupling-fill dolby`. A decode with it is
+not claimed to equal Dolby's: on eleven held-out streams the coupled range stands
+at 33 to 102 dB against Dolby's decode, where a decode without it stands at -0,2
+to 7,0 ([`docs/eac3.md`](docs/eac3.md)). An AC-3 stream and a programme with
+other dependent substreams are decoded as without it, and the summary and the
+report say where it was applied and why not elsewhere.
 
 An output that names no warp mode is encoded as warping, which most E-AC-3 Atmos
 streams do not declare. `--warp-mode stream` keeps what the stream declares, for a

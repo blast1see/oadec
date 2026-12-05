@@ -1780,8 +1780,8 @@ impl Walk {
     }
 
     /// With the decorrelation on, the independent frame that waits for the
-    /// one after it ([`ProgramConfig::decorrelation`]), taken as `next` says
-    /// (`None`: the stream has ended): the frame groups it completes go to
+    /// one after it ([`ProgramConfig::decorrelation`]), taken as `next`, that
+    /// frame's bytes and header, says (`None`: the stream has ended): the frame groups it completes go to
     /// `on_pcm`, and what it counts is filed where the frame is, as it is
     /// with the decorrelation off. Where it is, if a frame waited.
     ///
@@ -1790,7 +1790,7 @@ impl Walk {
     /// waiting frame let go where that frame is.
     pub(crate) fn settle(
         &mut self,
-        next: Option<&FrameHeader>,
+        next: Option<(&[u8], &FrameHeader)>,
         mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
     ) -> Result<Option<u64>> {
         let Some(held_at) = self.held_at.take() else {
@@ -1815,7 +1815,7 @@ impl Walk {
         mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
     ) -> Result<()> {
         // the independent frame before this one, if it waited for this one
-        self.settle(Some(header), on_pcm)?;
+        self.settle(Some((bytes, header)), on_pcm)?;
         let p = &mut self.p;
         let key = (header.stream_type as u8, header.substream_id);
         *p.substreams.entry(key).or_default() += 1;

@@ -399,14 +399,15 @@ enum Command {
         #[arg(long, value_name = "N|all")]
         programme: Option<ProgrammeArg>,
         /// AC-3/E-AC-3 to wav or pcm, EXPERIMENTAL: decorrelate the coupled
-        /// channels of an E-AC-3 programme that is its independent substream
-        /// alone, in 2/0 or 3/2, as Dolby's decoders were measured to do. Its
-        /// weight is this decoder's estimate fitted on measurements, and a
-        /// decode with it is not claimed to equal Dolby's. Off when absent;
-        /// the report says where it was applied and why not elsewhere. An
-        /// AC-3 stream and a programme with dependent substreams are decoded
-        /// as without it, --core-only included; an object output and a
-        /// TrueHD stream refuse it.
+        /// channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 (a 3/2 core and
+        /// a dependent substream of the side and rear pairs), by a rule
+        /// fitted on measurements of Dolby's decoders; a decode with it is
+        /// not claimed to equal Dolby's. Best given with --aht-coupling-fill
+        /// dolby, which it does not set. Off when absent; the report says
+        /// where it was applied and why not elsewhere. An AC-3 stream and a
+        /// programme with other dependent substreams are decoded as without
+        /// it; with --core-only the core of 7.1 is decorrelated as in the
+        /// whole programme. An object output and a TrueHD stream refuse it.
         #[arg(long)]
         decorrelate: bool,
         /// E-AC-3, EXPERIMENTAL: what the coefficients without bits of a

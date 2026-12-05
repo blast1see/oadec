@@ -531,9 +531,8 @@ pub struct PcmOptions {
     /// when absent. A TrueHD stream refuses it.
     pub programme: Option<u8>,
     /// AC-3 family: the experimental decorrelation of the coupled channels
-    /// (`oadec_eac3::decorr`). Its weight is this decoder's estimate fitted
-    /// on measurements, and a decode with it is not claimed to equal
-    /// Dolby's. A TrueHD stream refuses it.
+    /// (`oadec_eac3::decorr`), by a rule fitted on measurements; a decode
+    /// with it is not claimed to equal Dolby's. A TrueHD stream refuses it.
     pub decorrelate: bool,
     /// AC-3 family: what the coefficients without bits of a coupling channel
     /// coded with the hybrid transform give

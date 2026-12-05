@@ -23,6 +23,17 @@ Semantic Versioning.
 - **AC-3 and E-AC-3: coefficients are rounded as Dolby's decoder was measured to
   round them**, which takes a channel without other differences from 85 to 106
   dB against its decode to 139 dB (`docs/eac3.md`).
+- **`decode --decorrelate` (experimental, off by default) follows a rule
+  measured on Dolby's decoder** in place of the weight fitted here before: a
+  correlation under the coupling, a gate, a drawn term, a limiter and a
+  transient control. The coupling channel coded with the hybrid transform is
+  decorrelated too (`NotApplied::Aht` is gone; give `--aht-coupling-fill dolby`
+  with it), and so is a 7.1 programme, its core and its dependent substream of
+  the side and rear pairs (`ProgrammeScope::SevenOne`). On eleven held-out
+  streams the coupled range stands at 33 to 102 dB against Dolby's decode, where
+  a decode without it stands at -0,2 to 7,0. `ProgramDecoder::settle` takes the
+  bytes of the next frame with its header. With the option off nothing changes
+  (`docs/eac3.md`).
 
 ## [0.11.0] - 2026-12-04
 

@@ -712,20 +712,25 @@ pub struct ProgramConfig {
     pub layout: LayoutPolicy,
     /// The experimental decorrelation of the coupled channels
     /// (`crate::decorr`); [`Decorrelation::Off`], the default, leaves the
-    /// decode as the standard has it. Its weight is this decoder's estimate
-    /// fitted on measurements, and a decode with it is not claimed to equal
-    /// Dolby's.
+    /// decode as the standard has it. A decode with it is not claimed to
+    /// equal Dolby's.
     ///
-    /// A decoder cannot tell whether its independent substream is the whole
-    /// programme, and the decorrelation runs only where it is
-    /// ([`ProgrammeScope::CoreOnly`]). With the mode on, each independent
+    /// A decoder cannot tell what programme its substream is part of, and
+    /// the decorrelation runs only where the mapping was measured: an
+    /// independent substream that is the whole programme
+    /// ([`ProgrammeScope::CoreOnly`]) and a 7.1 programme
+    /// ([`ProgrammeScope::SevenOne`]). With the mode on, each independent
     /// frame of the programme waits until the next frame of the stream, or
     /// its end, shows whether a dependent substream follows it in its group
     /// ([`ProgramDecoder::settle`]), and its decoder is told the scope that
-    /// shows ([`ProgrammeScope::WithDependents`] where one does). A change of
-    /// scope sets the filters to rest. Every group and count is what it is
-    /// with the mode off, one push later, and so is every sample the
-    /// decorrelation leaves alone. With the mode off nothing waits.
+    /// shows: [`ProgrammeScope::SevenOne`] where that dependent frame makes
+    /// the programme 7.1 ([`crate::decorr::is_seven_one`]), and then the
+    /// dependent substream's decoder too, and
+    /// [`ProgrammeScope::WithDependents`] where any other follows. Only that
+    /// one frame is looked at. A change of scope brings the decorrelation
+    /// back to its start. Every group and count is what it is with the mode
+    /// off, one push later, and so is every sample the decorrelation leaves
+    /// alone. With the mode off nothing waits.
     pub decorrelation: Decorrelation,
     /// What the coefficients without bits of a coupling channel coded with
     /// the hybrid transform give, in every substream of the programme
@@ -777,6 +782,10 @@ pub struct ProgramDecoder {
     defer: bool,
     /// The independent frame waiting so.
     held: Option<Held>,
+    /// The scope the independent frame of the open group was told, which
+    /// its first dependent frame is told too where it is
+    /// [`ProgrammeScope::SevenOne`].
+    core_scope: ProgrammeScope,
     /// What the decorrelation did, as [`Self::decorrelation`] says it.
     decorrelated: Vec<(DecorrelationStatus, u64)>,
     /// The enhanced coupling model every decoder of the programme is told
@@ -816,6 +825,7 @@ impl ProgramDecoder {
             finished: false,
             defer: config.decorrelation != Decorrelation::Off,
             held: None,
+            core_scope: ProgrammeScope::Unknown,
             decorrelated: Vec::new(),
             ecpl_model: ecpl::Model::Off,
         }
@@ -930,7 +940,7 @@ impl ProgramDecoder {
     /// Only from flushing a decoder: after a failed frame, or one holding a
     /// group back.
     pub fn push(&mut self, bytes: &[u8], header: &FrameHeader) -> Result<()> {
-        let settled = self.settle(Some(header));
+        let settled = self.settle(Some((bytes, header)));
         let dependent = header.stream_type == StreamType::Dependent;
         let pushed = if self.defer
             && !dependent
@@ -952,9 +962,10 @@ impl ProgramDecoder {
 
     /// Takes the independent frame that waits for the frame after it, if one
     /// does, as [`Self::push`] would have taken it when it came, with the
-    /// scope `next` shows: a dependent frame right after it is of its group
-    /// (clause E.1.3.1.2), and any other frame, or the end of the stream
-    /// (`None`), says the group has none. [`Self::push`] and
+    /// scope `next`, that frame's bytes and header, shows: a dependent frame
+    /// right after it is of its group (clause E.1.3.1.2) and makes the
+    /// programme 7.1 or one with other dependents, and any other frame, or
+    /// the end of the stream (`None`), says the group has none. [`Self::push`] and
     /// [`Self::finish`] call it; a caller that files what the pass counts by
     /// the frame it was counted at calls it before [`Self::push`], to tell
     /// what the waiting frame counted from what the next one does.
@@ -967,14 +978,21 @@ impl ProgramDecoder {
     /// # Errors
     ///
     /// As [`Self::push`].
-    pub fn settle(&mut self, next: Option<&FrameHeader>) -> Result<()> {
+    pub fn settle(&mut self, next: Option<(&[u8], &FrameHeader)>) -> Result<()> {
         let Some(held) = self.held.take() else {
             return Ok(());
         };
-        let scope = if next.is_some_and(|h| h.stream_type == StreamType::Dependent) {
-            ProgrammeScope::WithDependents
-        } else {
-            ProgrammeScope::CoreOnly
+        let scope = match next {
+            Some((bytes, h)) if h.stream_type == StreamType::Dependent => {
+                let seven_one = Bsi::parse(bytes, h)
+                    .is_ok_and(|bsi| crate::decorr::is_seven_one(&held.header, h, &bsi));
+                if seven_one {
+                    ProgrammeScope::SevenOne
+                } else {
+                    ProgrammeScope::WithDependents
+                }
+            }
+            _ => ProgrammeScope::CoreOnly,
         };
         self.take(&held.bytes, &held.header, scope)
     }
@@ -1041,10 +1059,17 @@ impl ProgramDecoder {
         }
         open.members.push(slot);
         let scope = if dependent {
-            ProgrammeScope::WithDependents
+            // the first dependent frame of a 7.1 group is the one its core
+            // waited for
+            if self.core_scope == ProgrammeScope::SevenOne && open.members.len() == 2 {
+                ProgrammeScope::SevenOne
+            } else {
+                ProgrammeScope::WithDependents
+            }
         } else {
             // what the frame waited to learn; a frame that did not wait
             // cannot know it, and with the decorrelation off needs none
+            self.core_scope = scope;
             scope
         };
         self.feed(slot, group, bytes, header, scope)
