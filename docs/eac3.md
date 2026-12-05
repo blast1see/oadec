@@ -227,11 +227,13 @@ four are the same specification, and for enhanced coupling they disagree.
 
   The mode (`oadec_eac3::decorr`, `Decoder::set_decorrelation`,
   `decode --decorrelate`) writes that form by the rule below. Its source:
-  Dolby's published patents (among them US 9,489,956 and US 9,830,916)
-  describe a decorrelator of this shape (an
+  Dolby's published patents (US 9,489,956, US 9,830,916, US 9,830,917 and
+  US 9,754,596) describe a decorrelator of this shape (an
   all-pass along the blocks, a weight from how alike a channel is to the
   sum of the channels under the coupling, a drawn term, a transient
-  control, a ducker of the filter's tail) and give the signs of 5.1; every
+  control, a ducker of the filter's tail) and give the signs of 5.1; the
+  limiter's structure, a peak, a tail and a level and the factor 1,5, is
+  that of the ducker of ETSI TS 103 190-1; every
   figure of the rule, the gate, the curve of its pay, the generator of the
   drawn term and what holds across blocks and frames was measured on the
   input and output of Dolby's Reference Player 4.3, and nothing of Dolby's
@@ -267,6 +269,17 @@ four are the same specification, and for enhanced coupling they disagree.
      power of the coupled range, split at bin 73 (1 in a block without
      coupling); `G = (E / 1,5 K)^2` comes from a limiter that keeps a peak,
      a tail and a level in 18 bands of twelve bins from bin 37.
+
+  Where the measured behaviour parts from the text of the patents and of
+  the standard, the code follows the measurement, in four places: the
+  patents start the weight `a` afresh after a block without coupling,
+  where Dolby's decoder does so only on a return to coupling inside a
+  frame and keeps `a` at the start of a frame; the patents take a short
+  block for an attack, where a block switch is no trigger here; the
+  patents take `a` towards its sign by the limiter's gain `g`, where the
+  measurement has `G = g^2`; and ETSI TS 103 190-1 moves the limiter's
+  peak before its tail, where the tail here follows the peak of the block
+  before.
 
   The all-passes and the signs, as measured: an E-AC-3 independent
   substream that is the whole programme in 2/0 without the LFE or in 3/2
@@ -333,7 +346,7 @@ four are the same specification, and for enhanced coupling they disagree.
     on each independent frame waits for the frame after it, and only that
     frame is looked at: where a further dependent substream follows the one
     of 7.1, the core and the 7.1 substream are decorrelated and the further
-    one is left as it is.
+    one is left as it is. No such programme was measured.
   - `--core-only` takes its scope from the programme, not from what it
     writes: the core of a 7.1 programme is decorrelated as in the whole
     programme.

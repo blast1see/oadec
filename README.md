@@ -109,8 +109,10 @@ decoder; it is best given with `--aht-coupling-fill dolby`. A decode with it is
 not claimed to equal Dolby's: on eleven held-out streams the coupled range stands
 at 33 to 102 dB against Dolby's decode, where a decode without it stands at -0,2
 to 7,0 ([`docs/eac3.md`](docs/eac3.md)). An AC-3 stream and a programme with
-other dependent substreams are decoded as without it, and the summary and the
-report say where it was applied and why not elsewhere.
+dependent substreams in any other arrangement are decoded as without it; where a
+further dependent substream follows the one of 7.1, the core and the 7.1
+substream are decorrelated and the further one is not, which was not measured.
+The summary and the report say where it was applied and why not elsewhere.
 
 An output that names no warp mode is encoded as warping, which most E-AC-3 Atmos
 streams do not declare. `--warp-mode stream` keeps what the stream declares, for a
