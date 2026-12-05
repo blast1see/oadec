@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-05
+
 ### Fixed
 
 - **E-AC-3 2/0: rematrixing is undone before spectral extension**, and only up
