@@ -595,6 +595,22 @@ that the decoder relies on. Clause numbers refer to that document.
   (...)` on stderr, writes `policy` with its own name and rules into the loss
   report, and says that it changes nothing where it has nothing to act on, as
   `dolby` does. It is an option, not the default.
+
+  **The first frame held out (round 10).** The first-frame rule of `dolby`
+  was examined a second time, on broadcast titles in no corpus, no earlier
+  holdout and no earlier exam, against thresholds sealed before any of their
+  objects was decoded: an object passes where its first-frame window is
+  within six decibels of its own steady state (capped at 90 dB) or within
+  one 24-bit LSB of Dolby's object sample for sample. Of 22 groups drawn with
+  a fixed seed, 19 could be scored (two carry a clip gain in the cut, and
+  Dolby's decoder stopped on one), with 153 objects: every one passes under
+  `dolby`, at 101,5 dB at the median and 70,4 dB at the least, the largest
+  difference 0,81 LSB; nine of them, quiet in the first frame, pass on the
+  LSB and not on the ratio. Under `standard` all 153 fall short, by 42 to 74
+  dB. `dolby-unmuted` scores the same, and is `dolby` to the byte in every
+  cut: no cut holds a splice, so the exam does not tell the two apart. The
+  default stays `standard`; changing it is a decision of its own.
+  `docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`.
 - **The LFE** is not part of JOC (table 47, note); it comes from the core
   decode and is aligned with the objects by delaying the objects' start by
   the filter bank delay.

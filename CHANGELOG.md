@@ -15,7 +15,12 @@ Semantic Versioning.
   Where nothing is spliced its objects are those of `dolby` to the byte. It
   says so on stderr, names its rules in the loss report's `policy`, and says
   that it changes nothing where it has nothing to act on. The default stays
-  `standard` (`docs/joc.md`).
+  `standard` (`docs/joc.md`). A second sealed exam of the first-frame rule
+  on 22 held-out broadcast titles found it supported: all 153 scorable
+  objects of 19 groups within the sealed limit under `dolby` and
+  `dolby-unmuted` alike, none under `standard`; no cut held a splice, so the
+  exam does not tell the two Dolby modes apart
+  (`docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`).
 - **`tools/joc_bands.py --format-floor`** gives, beside every ratio, the one
   Dolby's own object decode has against itself rounded to 24 bits. With it
   the distance of the JOC objects from Dolby's at 12 and 18 kHz (74,1 and
