@@ -5021,10 +5021,16 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '                let name = if right { mirror(l) } else { (*l).to_string() };',
      '                let name = (*l).to_string();'),
     # Killers: renderer::tests (first event, ramp ends, an event inside a ramp, gain).
+    # The first event ramps up from silence. Only lengthening the ramp is no
+    # bug: it ramps from the new gains to themselves.
     ('r10-p8-first-event-ramps',
      'crates/oadec-render/src/renderer.rs',
-     '            self.len = 0;\n            self.started = true;',
-     '            self.len = change.ramp;\n            self.started = true;'),
+     '            self.from.clone_from(&change.gains);\n'
+     '            self.from_target = change.target;\n'
+     '            self.len = 0;',
+     '            self.from.fill(0.0);\n'
+     '            self.from_target = change.target;\n'
+     '            self.len = change.ramp;'),
     ('r10-p8-ramp-one-sample-late',
      'crates/oadec-render/src/renderer.rs',
      'let p = (pos + i as u64 - slot.start) as f32 * inv;',
