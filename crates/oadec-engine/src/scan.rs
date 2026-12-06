@@ -602,6 +602,12 @@ fn opens_a_bitstream(index: u64, mut branch_units: impl Iterator<Item = u64>) ->
 /// no part of a configuration: the two low ones of `substream_info`, the two
 /// before `extended_substream_info`, and the two of `format_info`.
 fn config_change(first: &MajorSync, ms: &MajorSync) -> Option<String> {
+    substream_change(first, ms).or_else(|| format_change(first, ms))
+}
+
+/// What a later major sync changes of the substreams of an earlier one: their
+/// count, which presentation reads which, and the extended substream info.
+fn substream_change(first: &MajorSync, ms: &MajorSync) -> Option<String> {
     if first.substreams != ms.substreams {
         Some(format!(
             "substreams {} -> {}",
@@ -619,11 +625,37 @@ fn config_change(first: &MajorSync, ms: &MajorSync) -> Option<String> {
             "extended_substream_info {} -> {}",
             first.extended_substream_info, ms.extended_substream_info
         ))
-    } else if read_of(&first.format_info) != read_of(&ms.format_info) {
-        Some(format!(
+    } else {
+        None
+    }
+}
+
+/// What a later major sync changes of the `format_info` of an earlier one.
+fn format_change(first: &MajorSync, ms: &MajorSync) -> Option<String> {
+    (read_of(&first.format_info) != read_of(&ms.format_info)).then(|| {
+        format!(
             "format_info changed (rate code {} -> {})",
             first.format_info.sampling_frequency_code, ms.format_info.sampling_frequency_code
-        ))
+        )
+    })
+}
+
+/// What a major sync that configures the stream as its first one did
+/// changes of the major sync before it (round 10, I1). The configuration it
+/// comes back from is named the way the change away from the first was: the
+/// substreams first, then the channels of a presentation, then the format.
+/// Either major sync failing its CRC, the substreams and the format name
+/// nothing: what a broken major sync says is not a configuration to come
+/// back from.
+fn change_back(last: &MajorSync, ms: &MajorSync) -> Option<String> {
+    let sound = last.crc_ok && ms.crc_ok;
+    let back = |what: String| format!("{what}, back to the first major sync's");
+    if sound && let Some(what) = substream_change(last, ms) {
+        Some(back(what))
+    } else if let Some(p) = assignment_change(last, ms) {
+        Some(format!("presentation {p}: the channel assignment changes"))
+    } else if sound {
+        format_change(last, ms).map(back)
     } else {
         None
     }
@@ -646,6 +678,31 @@ fn note_first(slot: &mut Option<String>, message: impl FnOnce() -> String) {
 }
 
 impl Scan {
+    /// Follows the object programme the major sync `ms` declares, the one the
+    /// payloads are held to (round 10, I1). The first major sync that
+    /// declares one sets it, as it always did. A later one whose CRC holds
+    /// and that declares another changes it: the payloads from there on are
+    /// judged against that programme and against the first of them, and not
+    /// against the payloads before it. A programme the payloads change while
+    /// the major syncs declare the same one is still one an object output
+    /// cannot take.
+    fn follow_programme(&mut self, ms: &MajorSync) {
+        if !ms.has_16ch_presentation() {
+            return;
+        }
+        let Ok(declared) = crate::damf::program_from_major_sync(ms) else {
+            return;
+        };
+        match &self.program_from_sync {
+            None => self.program_from_sync = Some(declared),
+            Some(program) if ms.crc_ok && *program != declared => {
+                self.program_from_sync = Some(declared);
+                self.payloads = oadec_spatial::PayloadCheck::default();
+            }
+            Some(_) => {}
+        }
+    }
+
     /// Whether the stream is of the FBB syntax, Meridian Lossless Packing as
     /// DVD-Audio carries it, and not Dolby TrueHD: what the sync word of its
     /// first major sync says, read or not.
@@ -870,12 +927,7 @@ impl Scan {
                 self.diag
                     .add(RuleId::SyncChannelMeaningReserved, at_unit, 1, || said);
             }
-            if ms.has_16ch_presentation()
-                && self.program_from_sync.is_none()
-                && let Ok(program) = crate::damf::program_from_major_sync(ms)
-            {
-                self.program_from_sync = Some(program);
-            }
+            self.follow_programme(ms);
             match &self.first_major_sync {
                 None => self.first_major_sync = Some(ms.clone()),
                 Some(first) => {
@@ -902,14 +954,14 @@ impl Scan {
                             self.matrix_chans = [None; 4];
                         }
                     } else if let Some(last) = &self.last_major_sync
-                        && let Some(p) = assignment_change(last, ms)
+                        && let Some(what) = change_back(last, ms)
                     {
                         fault(
                             &mut self.failures,
                             &mut self.diag,
                             RuleId::ConfigChanged,
                             at_unit,
-                            || format!("presentation {p}: the channel assignment changes"),
+                            || what,
                         );
                         self.changed_at = Some(index);
                     }
@@ -2349,5 +2401,84 @@ mod r7_oamd {
             assert_eq!(rule.info().severity, Severity::Warning, "{suffix}");
             assert_eq!(rule.info().legacy_counter, None, "{suffix}");
         }
+    }
+}
+
+/// Round 10, I1: a major sync that fails its CRC. The extractor passes over
+/// the unit that carries one, so a scan of a stream never meets it; the scan
+/// holds to the same for whatever hands it units: what such a major sync
+/// says is no programme and no configuration to come back from or to.
+#[cfg(test)]
+mod r10_broken_major_sync {
+    use super::*;
+    use oadec_synth::recipe::{Made, find};
+    use oadec_synth::signal::noise;
+    use oadec_synth::{Above, Coding, Family, Layout, Sixteen, UnitPlan};
+
+    fn first_sync(made: &Made) -> MajorSync {
+        let stream = made.stream().expect("the stream writes");
+        AccessUnit::parse(&stream.bytes, None)
+            .expect("the first unit parses")
+            .0
+            .major_sync
+            .expect("a major sync")
+    }
+
+    fn broken(ms: &MajorSync) -> MajorSync {
+        MajorSync {
+            crc_ok: false,
+            ..ms.clone()
+        }
+    }
+
+    /// The major sync of a stream of four substreams, 2 + 4 + 2 + `objects`
+    /// channels, whose object presentation is of dynamic objects.
+    fn with_objects(objects: usize) -> MajorSync {
+        let mut layout = Layout::new(Family::TrueHd, 48_000, 2);
+        layout.above = vec![Above::new(4), Above::new(2), Above::objects(objects)];
+        layout.sixteen = Some(Sixteen {
+            channel_count: None,
+            content_description: 0b100,
+            lfe_only: false,
+            assignment: 0,
+            isf: 0,
+            dynamic_object_count: (7 + objects) as u8,
+        });
+        let plain = |n: usize| vec![Coding::default(); n];
+        let plan = UnitPlan::uniform(&[40], &plain(2))
+            .over(UnitPlan::uniform(&[40], &plain(4)))
+            .over(UnitPlan::uniform(&[40], &plain(2)))
+            .over(UnitPlan::uniform(&[40], &plain(objects)));
+        first_sync(&Made {
+            layout,
+            plans: vec![plan; 2],
+            pcm: (0..8 + objects as u64)
+                .map(|ch| noise(80, 16, ch))
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn a_major_sync_that_fails_its_crc_changes_no_programme() {
+        let (twelve, ten) = (with_objects(4), with_objects(2));
+        let mut scan = Scan::named("broken", 0);
+        scan.follow_programme(&twelve);
+        let first = scan.program_from_sync.clone();
+        assert!(first.is_some());
+        scan.follow_programme(&broken(&ten));
+        assert_eq!(scan.program_from_sync, first);
+        scan.follow_programme(&ten);
+        assert!(scan.program_from_sync.is_some());
+        assert_ne!(scan.program_from_sync, first);
+    }
+
+    #[test]
+    fn a_major_sync_that_fails_its_crc_is_no_configuration_to_come_back_from_or_to() {
+        let recipe = |name: &str| first_sync(&find(name).expect("a recipe").make());
+        let (a, b) = (recipe("plain"), recipe("rate-44100"));
+        let back = change_back(&b, &a).expect("the rate comes back");
+        assert!(back.contains("back to the first major sync's"), "{back}");
+        assert_eq!(change_back(&broken(&b), &a), None);
+        assert_eq!(change_back(&b, &broken(&a)), None);
     }
 }
