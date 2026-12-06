@@ -1091,7 +1091,8 @@ position multiplied by two, and reserves 2 and 3; the encoder writes them anyway
 24 tracks carry 3. An output that says nothing is encoded as warping, while the
 library's E-AC-3 streams declare normal 78 times, warping 28 and Lo/Ro 24, so the
 default trip changes the mode of 102 of 130. `oadec decode --warp-mode stream` keeps it, through
-either output: on five titles the mode survives with the flag, becomes warping
+either output, and since round 10 an E-AC-3 stream's outputs keep it without the option
+(`--warp-mode none` names none, as before): on five titles the mode survives with the flag, becomes warping
 without it, and the DAMF and ADM routes encode to the same bytes.
 
 It matters unevenly. Rendered by the player's own renderer, on the same objects

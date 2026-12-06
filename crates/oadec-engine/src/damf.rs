@@ -79,6 +79,10 @@ pub enum Warp {
     ProLogicIix,
     /// Standard Lo/Ro.
     LoRo,
+    /// None named: an encoder assumes warping. What an object output wrote
+    /// without `--warp-mode` before round 10, and still what a TrueHD
+    /// stream's output writes without it.
+    None,
 }
 
 impl Warp {
@@ -90,6 +94,7 @@ impl Warp {
             Self::Warping => Some(WarpMode::Warping),
             Self::ProLogicIix => Some(WarpMode::ProLogicIIx),
             Self::LoRo => Some(WarpMode::LoRo),
+            Self::None => None,
         }
     }
 }
@@ -111,6 +116,11 @@ pub enum TrimMode {
     /// (`oadec_spatial::program::written_trim`); of a TrueHD stream, the
     /// first whole payload (round 10).
     Stream,
+    /// None: the set has no `trimMode`, and a stream's configurations are
+    /// counted as dropped. What a DAMF set wrote without `--trim-mode`
+    /// before round 10, and still what a TrueHD stream's set writes without
+    /// it.
+    None,
 }
 
 /// What `--trim-mode` with an ADM BWF file is told.
@@ -298,7 +308,7 @@ fn open(
     timeline.signalled_warp = warp;
     let trim = match opts.trim_mode {
         Some(TrimMode::Stream) => declared_trim,
-        None => None,
+        Some(TrimMode::None) | None => None,
     };
     timeline.signalled_trim.clone_from(&trim);
     Sink::create(dir, name, program, rate, opts, warp, trim)
@@ -350,15 +360,34 @@ pub struct Options {
     pub fps: String,
     /// ADM: how interpolation lengths are written.
     pub interpolation: Interpolation,
-    /// The warp mode the output names, if it is asked to name one.
+    /// The warp mode the output names. `None`, the default, is
+    /// [`Warp::Stream`] for an E-AC-3 stream (round 10) and [`Warp::None`]
+    /// for a TrueHD stream.
     pub warp: Option<Warp>,
-    /// DAMF: the trim configurations the set writes, if it is asked to
-    /// write any; `None`, the default, writes none (opt-in, round 8).
+    /// DAMF: the trim configurations the set writes. `None`, the default,
+    /// is [`TrimMode::Stream`] for an E-AC-3 stream (round 10; opt-in since
+    /// round 8 before) and [`TrimMode::None`] for a TrueHD stream.
     pub trim_mode: Option<TrimMode>,
     /// TrueHD: what to do with an access unit that cannot be read; `None`
     /// for the default, which is to conceal it. An E-AC-3 decode has its own
     /// way with a bad frame, and is not to be handed one.
     pub on_error: Option<crate::decode::OnError>,
+}
+
+impl Options {
+    /// The options an E-AC-3 stream's output is written with: the warp mode
+    /// and, in a DAMF set, the trim configurations the stream declares
+    /// where none were asked for (round 10). An ADM BWF file has no place
+    /// for the configurations, and a TrueHD stream's output reads `None` as
+    /// it did before.
+    pub(crate) fn of_eac3(&self) -> Self {
+        let mut o = self.clone();
+        o.warp.get_or_insert(Warp::Stream);
+        if !o.adm {
+            o.trim_mode.get_or_insert(TrimMode::Stream);
+        }
+        o
+    }
 }
 
 impl Default for Options {

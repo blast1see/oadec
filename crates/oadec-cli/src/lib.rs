@@ -271,19 +271,21 @@ enum Command {
         /// the profile; marked in the file, refuses --dolby-origin-tag).
         #[arg(long, value_enum)]
         adm_interpolation: Option<InterpolationArg>,
-        /// DAMF/ADM: name a warp mode in the output: the one the stream declares
-        /// (`stream`; of a TrueHD stream, that of its first whole payload) or a
-        /// given one. Without this the output names none and Dolby's encoders
-        /// write warping, which is not what most E-AC-3 streams declare. See
-        /// docs/dolby-tools.md.
+        /// DAMF/ADM: the warp mode the output names: the one the stream
+        /// declares (`stream`; of a TrueHD stream, that of its first whole
+        /// payload), a given one, or `none`, which Dolby's encoders read as
+        /// warping. Without this an E-AC-3 stream's output names the
+        /// stream's (since round 10; `none` is the output of 0.12.0) and a
+        /// TrueHD stream's names none. See docs/dolby-tools.md.
         #[arg(long, value_enum, value_name = "MODE")]
         warp_mode: Option<WarpArg>,
-        /// DAMF: write the trim configurations of the stream in the header
+        /// DAMF: the trim configurations the header writes: the stream's
         /// (`stream`: those the first payload declares, every trim and
         /// balance it gives a value for; of a TrueHD stream, those of its
-        /// first whole payload).
-        /// Without this the set writes none and they are counted as dropped.
-        /// See docs/oamd.md.
+        /// first whole payload) or `none`, which counts them as dropped.
+        /// Without this an E-AC-3 stream's set writes the stream's (since
+        /// round 10; `none` is the output of 0.12.0) and a TrueHD stream's
+        /// writes none. See docs/oamd.md.
         #[arg(long, value_enum, value_name = "MODE")]
         trim_mode: Option<TrimModeArg>,
         /// E-AC-3: write only the 5.1-compatible channels of the independent

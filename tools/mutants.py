@@ -5019,6 +5019,23 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {',
      'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {'),
+    # round 10, P4 (V4/V5): an E-AC-3 stream's warp mode and trims by default
+    ('r10-p4-eac3-default-names-no-warp-mode',
+     'crates/oadec-engine/src/damf.rs',
+     '        o.warp.get_or_insert(Warp::Stream);\n',
+     ''),
+    ('r10-p4-eac3-default-writes-no-trims',
+     'crates/oadec-engine/src/damf.rs',
+     '            o.trim_mode.get_or_insert(TrimMode::Stream);\n',
+     ''),
+    ('r10-p4-warp-mode-none-resolved-as-the-stream',
+     'crates/oadec-engine/src/damf.rs',
+     '            Self::None => None,',
+     '            Self::None => declared,'),
+    ('r10-p4-eac3-default-says-the-stream-named-no-warp-mode',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'if asked_warp == Some(Warp::Stream) && declared_warp(o).is_none() {',
+     'if declared_warp(o).is_none() {'),
 ]
 
 

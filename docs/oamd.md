@@ -394,7 +394,7 @@ can, and never part of the decision whether an update is an event.
 | Snap | `b_object_snap` | yes, `oamd.rs:685` | `snap` | `snap` | `channelLock` 1 (`adm.rs:869`) | the encoder renders the lock into a place (`dolby-tools.md`, *What the encoders do*) | nothing lost | nothing to report |
 | Zones 0 to 5, elevation | `zone_constraints_idx` 3 bits (table 20), `b_enable_elevation` | yes, `oamd.rs:651-654` | `zones`, `elevation` | `zones` by name, `elevation` | zone rectangles of profile tables 12 and 13 (`adm.rs:875-888`) | the encoder renders a zone into places; the Conversion Tool's zones agree (harness C17) | nothing lost | nothing to report |
 | Zones 6 and 7 | reserved values of table 20 | read as given | kept as 6 or 7 | written `zones: all` (`program.rs:288`) | an empty `<zoneExclusion>`, or only the elevation zones (`adm.rs:875`) | not measured | a reading of a reserved value | `reserved-zone-read-as-all` (approximation), per event, `program.rs:839` |
-| Warp mode | trim element `warp_mode`, 2 bits | yes, `oamd.rs:845` | per payload, `program.rs:709-715` | `warpMode` with `--warp-mode stream`, none by default; a TrueHD stream's that of its first whole payload (below) | `dbmd` segment 9 byte 152 with `--warp-mode stream` | measured: `02-damf-key-probe.json`, `03-warp-roundtrip.json`, `04-warp-render.json` (`dolby-tools.md`, *The warp mode*) | avoidable on request; the default keeps its bytes | `warp-mode-dropped` (approximation), once per change, `program.rs:713` |
+| Warp mode | trim element `warp_mode`, 2 bits | yes, `oamd.rs:845` | per payload, `program.rs:709-715` | `warpMode` of the stream by default for an E-AC-3 stream since round 10 (`--warp-mode stream`; `none` names none, as before); for a TrueHD stream none by default, that of its first whole payload with `--warp-mode stream` (below) | `dbmd` segment 9 byte 152, the stream's by default for an E-AC-3 stream, as in the DAMF header | measured: `02-damf-key-probe.json`, `03-warp-roundtrip.json`, `04-warp-render.json` (`dolby-tools.md`, *The warp mode*) | avoidable on request; the default keeps its bytes | `warp-mode-dropped` (approximation), once per change, `program.rs:713` |
 | ISF | `content_description` bit 1, `intermediate_spatial_format_idx` (table 11b) | yes, `oamd.rs:323-329` | counted (`Program.isf_objects`), no position: `program.rs:757-767` | none: refused, or left out with `--isf drop` | none: likewise | none | not avoidable: no public source places an ISF channel (above) | `isf-dropped` (declared loss, exit 4), `damf.rs:254`, `adm.rs:398` |
 | `dbmd` chunk | not in OAMD; ADM only | n/a | n/a | n/a | segment 7 constant; segment 9 tool names, bed mask and warp mode; segment 10 channel flags; the rest copied from a Dolby conversion (`dbmd.rs`) | learned from two Conversion Tool outputs; the meaning of the copied bytes is not public | unknown (UNK) | not a ledger matter; no byte is made up |
 | `additional_table_data` | per object info block, `b_additional_table_data_exists`, 4-bit size and bytes | yes, `oamd.rs:775-780` | no | no place | no place | not measured; census 0 | format limit | `additional-table-data-dropped` (unrepresentable), as the distance is: on an event and when the bytes appear or change, not when a payload restates them; beds and objects by element id (`program.rs:803`), ISF objects by their index in the ISF, as `isf-dropped` names them (`program.rs:764`) |
@@ -441,9 +441,11 @@ with one is refused (*The ADM profile guard*).
 configurations the first payload of an E-AC-3 stream declares as a
 `trimMode` block of the presentation: those of a trim element of
 `global_trim_mode` 2 (table 33), and for mode 1 (trims disabled) the nine
-configurations disabled. Without the option nothing changes: the set has no
-`trimMode` and every configuration set of mode 2 is counted as dropped, once
-per change. Line numbers in this section are of
+configurations disabled. Since round 10 this is what an E-AC-3 stream's set
+does without the option. `--trim-mode none` writes what the option's absence
+wrote before: the set has no `trimMode` and every configuration set of mode 2
+is counted as dropped, once per change. A TrueHD stream's set still writes
+none without the option. Line numbers in this section are of
 `crates/oadec-spatial/src/` (`program.rs`, `damf.rs`).
 
 The form is the one Dolby's encoder was measured to read (round 7, M8.3,

@@ -152,6 +152,9 @@ pub(crate) enum WarpArg {
     ProLogicIix,
     /// Standard Lo/Ro.
     LoRo,
+    /// None: the output names no warp mode and an encoder assumes warping;
+    /// the output of 0.12.0, and of a TrueHD stream without the option.
+    None,
 }
 
 impl From<WarpArg> for Warp {
@@ -162,6 +165,7 @@ impl From<WarpArg> for Warp {
             WarpArg::Warping => Self::Warping,
             WarpArg::ProLogicIix => Self::ProLogicIix,
             WarpArg::LoRo => Self::LoRo,
+            WarpArg::None => Self::None,
         }
     }
 }
@@ -169,15 +173,20 @@ impl From<WarpArg> for Warp {
 /// `--trim-mode`: the trim configurations a DAMF set writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TrimModeArg {
-    /// The ones the first payload declares (E-AC-3; a TrueHD output keeps
-    /// none).
+    /// The ones the first payload declares; of a TrueHD stream, the first
+    /// whole payload.
     Stream,
+    /// None: the set writes no trim configurations and a stream's are counted
+    /// as dropped; the output of 0.12.0, and of a TrueHD stream without the
+    /// option.
+    None,
 }
 
 impl From<TrimModeArg> for TrimMode {
     fn from(arg: TrimModeArg) -> Self {
         match arg {
             TrimModeArg::Stream => Self::Stream,
+            TrimModeArg::None => Self::None,
         }
     }
 }

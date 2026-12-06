@@ -18,6 +18,23 @@ Semantic Versioning.
 
 ### Changed
 
+- **Default output change: an E-AC-3 stream's object outputs keep the warp
+  mode and the trim configurations it declares.** Without `--warp-mode`, the
+  DAMF header's `warpMode` and the ADM BWF file's `dbmd` warp byte are the
+  mode of the stream's first payload; without `--trim-mode`, the DAMF header
+  writes the configurations that payload declares as a `trimMode` block. Both
+  were opt-in (`stream`) since round 8: an output that named no mode was
+  encoded as warping, which most E-AC-3 streams do not declare (the library
+  census of round 10: 38 of 52 tracks lost their mode, 5 their
+  configurations), and the loss ledger counted `warp-mode-dropped` and
+  `trim-config-dropped`. The new value `none` of either option writes what
+  0.12.0 wrote: `--warp-mode none --trim-mode none` gives its outputs byte for
+  byte. Only the header and, in `dbmd` segment 9, the warp byte and the
+  segment's checksum change; the metadata and the audio do not. A stream that
+  declares warping now names it, which encoders assumed before; one that
+  declares no mode and no configurations is written as before. A TrueHD
+  stream's outputs are unchanged: without the options they
+  still name no mode and write no configurations (`docs/oamd.md`).
 - **`decode --format damf|adm` reads standard input once, as it arrives.** It
   took the whole stream into memory first: a TrueHD film of 2.6 GB to DAMF
   peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of

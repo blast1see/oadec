@@ -1514,6 +1514,11 @@ pub fn write_with(
     if let Some(line) = opts.joc.line() {
         writeln!(remarks, "{line}")?;
     }
+    // the stream's warp mode and trim configurations unless others were
+    // asked for (round 10); only `--warp-mode stream` asked says when the
+    // stream declares no mode, the output then being what it was before
+    let asked_warp = opts.warp;
+    let opts = &opts.of_eac3();
 
     let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts));
     let mut timeline = Timeline::new(opts.all_events);
@@ -1624,7 +1629,7 @@ pub fn write_with(
             if let Some(pl) = pipeline.as_mut() {
                 pl.set_compat(compat);
             }
-            if opts.warp == Some(Warp::Stream) && declared_warp(o).is_none() {
+            if asked_warp == Some(Warp::Stream) && declared_warp(o).is_none() {
                 note_no_warp_mode(
                     "the first payload of this stream declares no warp mode",
                     remarks,
