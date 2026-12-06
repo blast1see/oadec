@@ -469,7 +469,9 @@ fn a_duplicate_is_judged_for_the_access_unit() {
 ///
 /// The stream: units 0 to 7 of one stream of two channels, then units 8 on
 /// of another of other samples, arriving a unit early: the advance grows by
-/// a whole unit at unit 8, which fails all four conditions. The restart
+/// a whole unit at unit 8, so the unit before it is delivered in no time,
+/// which no data rate allows, and the advance steps by more than three
+/// quarters of a unit. The restart
 /// header of unit 16 closes a section of the second stream alone.
 #[test]
 fn the_lossless_check_is_excused_at_an_invalid_branch() {

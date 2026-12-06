@@ -17,6 +17,12 @@ Semantic Versioning.
   is named for what it changes.** One that changed the rate alone was not
   named; one that brought substreams back was named for a presentation's
   channels. The count of every other stream is unchanged.
+- **TrueHD `verify`: a timing jump whose input interval comes to 0 says
+  which branch conditions hold.** Each of the four conditions was reported
+  failed there, the advance within 75 ms among them; each is now judged on
+  its own (the `timing.invalid_branch` message and the four fields of a
+  branch in `--json`). An interval of 0 fails the data rate, so the branch
+  is invalid as before and no verdict changes.
 
 ### Documentation
 
