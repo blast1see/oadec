@@ -26,7 +26,8 @@ use oadec_joc::{
 use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
-use crate::damf::{Options, Sink, Warp, note_no_warp_mode, open_sink_for};
+use crate::behind::Behind;
+use crate::damf::{Options, Warp, note_no_warp_mode, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
@@ -128,6 +129,9 @@ impl Write for JocCompatRemarks<'_> {
 /// Samples a change of the clip gain takes: the first block of a frame.
 const CLIP_GAIN_RAMP: usize = 256;
 
+/// Frames the writer of the object output is handed at a time.
+const FRAMES_PER_BATCH: usize = 8;
+
 /// The clip gain at sample `at` of what a frame decodes to, `before` being
 /// the gain of the frame before it.
 ///
@@ -146,8 +150,25 @@ fn clip_gain_at(before: f64, of_the_frame: f64, at: usize) -> f64 {
     }
 }
 
+/// A sample in 24 bits: `v` of full scale, rounded half away from zero and
+/// held to the 24-bit range; 0 for NaN.
+///
+/// It is `(v * 2^23).round().clamp(-2^23, 2^23 - 1) as i32` without the call
+/// of the C runtime's `round` that SSE2 has no instruction for. The value is
+/// held to the range first, which moves nothing the rounding would not have
+/// put at the same end, then cut to an `i32` toward zero, a cut that is exact
+/// in the range, and moved a step away from zero when it lost half a step or
+/// more. The step is taken without a branch: which way a sample rounds is as
+/// good as random, and a branch on it is mispredicted half the time.
 fn to_i24(v: f64) -> i32 {
-    (v * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32
+    let x = v * 8_388_608.0;
+    if x.is_nan() {
+        return 0;
+    }
+    let x = x.clamp(-8_388_608.0, 8_388_607.0);
+    let cut = x as i32;
+    let lost = x - f64::from(cut);
+    cut + i32::from(lost >= 0.5) - i32::from(lost <= -0.5)
 }
 
 /// Puts the samples of an element on its queue, but for the first `to_drop`
@@ -203,10 +224,114 @@ enum Source {
     Object(usize),
 }
 
+/// Objects from which a frame's synthesis is shared with [`Beside`].
+const OBJECTS_TO_SHARE: usize = 4;
+
+/// A synthesis job: the banks of some objects and their subband samples of
+/// one frame, object after object, `num_ts` time slots each; back from the
+/// thread with the samples they made, in the same order.
+struct SynthesisJob {
+    banks: Vec<Box<Synthesis>>,
+    slots: Vec<[Complex; BANDS]>,
+    num_ts: usize,
+    out: Vec<f64>,
+}
+
+/// A thread that runs the synthesis of half of a frame's objects while the
+/// pipeline runs the other half.
+///
+/// Every object has a synthesis bank of its own and a queue of its own, and
+/// a bank is run over a frame's time slots in their order on whichever
+/// thread has it; nothing one object's bank does is read by another's. So
+/// the samples are the ones the pipeline made running every bank itself.
+/// The banks go to the thread for the frame and come back with it: between
+/// frames they are all the pipeline's, for a reset or the flush.
+struct Beside {
+    to: Option<std::sync::mpsc::Sender<SynthesisJob>>,
+    from: std::sync::mpsc::Receiver<SynthesisJob>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Beside {
+    fn start() -> Self {
+        let (to, jobs) = std::sync::mpsc::channel::<SynthesisJob>();
+        let (done, from) = std::sync::mpsc::channel::<SynthesisJob>();
+        let thread = std::thread::spawn(move || {
+            for mut job in jobs {
+                let n = job.num_ts;
+                job.out.clear();
+                job.out.resize(job.banks.len() * n * BANDS, 0.0);
+                if n > 0 {
+                    for ((bank, slots), out) in job
+                        .banks
+                        .iter_mut()
+                        .zip(job.slots.chunks(n))
+                        .zip(job.out.chunks_mut(n * BANDS))
+                    {
+                        for (slot, pcm) in slots.iter().zip(out.as_chunks_mut::<BANDS>().0) {
+                            bank.step(slot, pcm);
+                        }
+                    }
+                }
+                if done.send(job).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            to: Some(to),
+            from,
+            thread: Some(thread),
+        }
+    }
+
+    fn send(&mut self, job: SynthesisJob) {
+        let sent = self.to.as_ref().expect("open until dropped").send(job);
+        if sent.is_err() {
+            self.join();
+        }
+    }
+
+    fn recv(&mut self) -> SynthesisJob {
+        match self.from.recv() {
+            Ok(job) => job,
+            Err(_) => {
+                self.join();
+                unreachable!("the synthesis thread hangs up only by a panic")
+            }
+        }
+    }
+
+    /// Joins the thread; its panic, if it had one, goes on from here.
+    fn join(&mut self) {
+        drop(self.to.take());
+        if let Some(thread) = self.thread.take()
+            && let Err(panic) = thread.join()
+        {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        drop(self.to.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 struct Pipeline {
     joc: JocDecoder,
     analysis: Vec<Analysis>,
-    synthesis: Vec<Synthesis>,
+    synthesis: Vec<Box<Synthesis>>,
+    /// The thread half of the synthesis runs on, once a frame has objects
+    /// enough to share; with a buffer of every object's subband samples of
+    /// the frame for the pipeline's half, and the job that goes to it.
+    beside: Option<Beside>,
+    frame_slots: Vec<[Complex; BANDS]>,
+    job: Option<SynthesisJob>,
     /// Coded channel index of every JOC input channel.
     joc_inputs: Vec<usize>,
     sources: Vec<Source>,
@@ -680,7 +805,12 @@ impl Pipeline {
         Ok(Self {
             joc: joc_decoder,
             analysis: (0..joc.num_channels).map(|_| Analysis::new()).collect(),
-            synthesis: (0..joc.num_objects).map(|_| Synthesis::new()).collect(),
+            synthesis: (0..joc.num_objects)
+                .map(|_| Box::new(Synthesis::new()))
+                .collect(),
+            beside: None,
+            frame_slots: Vec::new(),
+            job: None,
             joc_inputs,
             sources,
             object_element,
@@ -726,12 +856,7 @@ impl Pipeline {
     }
 
     /// [`Self::frame`], telling `tap` what every time slot held.
-    fn frame_tapped(
-        &mut self,
-        pcm: &[&[f32]],
-        joc: Option<&Joc>,
-        mut tap: Option<&mut dyn JocTap>,
-    ) {
+    fn frame_tapped(&mut self, pcm: &[&[f32]], joc: Option<&Joc>, tap: Option<&mut dyn JocTap>) {
         let samples = pcm[0].len();
         let num_ts = samples / BANDS;
         // what this frame starts from: a frame without a payload keeps it, and
@@ -808,8 +933,44 @@ impl Pipeline {
         // See `docs/joc.md`.
         let of_the_frame = self.clip_gain;
         let gain = |at: usize| clip_gain_at(before, of_the_frame, at);
-        // objects: analysis -> matrix -> synthesis, per time slot, and from
-        // there onto the queue of the element the object is written as
+        if tap.is_none() && self.synthesis.len() >= OBJECTS_TO_SHARE {
+            self.objects_shared(pcm, num_ts, &gain);
+        } else {
+            self.objects(pcm, num_ts, &gain, joc, tap, reset, before, of_the_frame);
+        }
+        for (e, source) in self.sources.iter().enumerate() {
+            if let Source::Core(ch) = *source {
+                queue_up(
+                    &mut self.queues[e],
+                    &mut self.to_drop[e],
+                    pcm[ch]
+                        .iter()
+                        .enumerate()
+                        .map(|(at, &v)| f64::from(v) * gain(at)),
+                );
+            }
+        }
+        self.frames += 1;
+    }
+
+    /// The objects of a frame, a time slot at a time: analysis, matrix and
+    /// synthesis, and from there onto the queue of the element the object is
+    /// written as.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "what a tap is told of the frame, as the frame had it"
+    )]
+    fn objects(
+        &mut self,
+        pcm: &[&[f32]],
+        num_ts: usize,
+        gain: &dyn Fn(usize) -> f64,
+        joc: Option<&Joc>,
+        mut tap: Option<&mut dyn JocTap>,
+        reset: bool,
+        before: f64,
+        of_the_frame: f64,
+    ) {
         let mut chunk = [0.0f64; BANDS];
         let mut out = [0.0f64; BANDS];
         for ts in 0..num_ts {
@@ -851,19 +1012,83 @@ impl Pipeline {
                 }
             }
         }
-        for (e, source) in self.sources.iter().enumerate() {
-            if let Source::Core(ch) = *source {
-                queue_up(
-                    &mut self.queues[e],
-                    &mut self.to_drop[e],
-                    pcm[ch]
-                        .iter()
-                        .enumerate()
-                        .map(|(at, &v)| f64::from(v) * gain(at)),
-                );
+    }
+
+    /// [`Self::objects`] with the synthesis of the second half of the
+    /// objects on [`Beside`]: the analysis and the matrix of every time slot
+    /// first, then the synthesis of each half of the objects over all of
+    /// them, the two halves at once. Every bank runs over the same subband
+    /// samples in the same order, and each object's samples go onto its own
+    /// queue in their order, so the queues hold what they held.
+    fn objects_shared(&mut self, pcm: &[&[f32]], num_ts: usize, gain: &dyn Fn(usize) -> f64) {
+        let objects = self.synthesis.len();
+        let mid = objects / 2;
+        let mut job = self.job.take().unwrap_or(SynthesisJob {
+            banks: Vec::new(),
+            slots: Vec::new(),
+            num_ts: 0,
+            out: Vec::new(),
+        });
+        job.num_ts = num_ts;
+        job.slots.clear();
+        job.slots
+            .resize((objects - mid) * num_ts, [Complex::default(); BANDS]);
+        self.frame_slots.clear();
+        self.frame_slots
+            .resize(mid * num_ts, [Complex::default(); BANDS]);
+        let mut chunk = [0.0f64; BANDS];
+        for ts in 0..num_ts {
+            for (k, &coded) in self.joc_inputs.iter().enumerate() {
+                for (i, c) in chunk.iter_mut().enumerate() {
+                    let at = ts * BANDS + i;
+                    *c = f64::from(pcm[coded][at]) * gain(at);
+                }
+                self.analysis[k].step(&chunk, &mut self.slots_in[k]);
+            }
+            for (k, q) in self.quad.iter_mut().enumerate() {
+                q.step(&self.slots_in[k], &mut self.slots_rot[k]);
+            }
+            self.joc
+                .reconstruct(ts, &self.slots_rot, &mut self.slots_out);
+            for (obj, slot) in self.slots_out.iter().enumerate() {
+                if obj < mid {
+                    self.frame_slots[obj * num_ts + ts] = *slot;
+                } else {
+                    job.slots[(obj - mid) * num_ts + ts] = *slot;
+                }
             }
         }
-        self.frames += 1;
+        job.banks.clear();
+        job.banks.extend(self.synthesis.drain(mid..));
+        let beside = self.beside.get_or_insert_with(Beside::start);
+        beside.send(job);
+        let mut out = [0.0f64; BANDS];
+        for (obj, syn) in self.synthesis.iter_mut().enumerate() {
+            for ts in 0..num_ts {
+                syn.step(&self.frame_slots[obj * num_ts + ts], &mut out);
+                if let Some(e) = self.object_element[obj] {
+                    queue_up(
+                        &mut self.queues[e],
+                        &mut self.to_drop[e],
+                        out.iter().copied(),
+                    );
+                }
+            }
+        }
+        let mut job = beside.recv();
+        self.synthesis.append(&mut job.banks);
+        if num_ts > 0 {
+            for (k, samples) in job.out.chunks(num_ts * BANDS).enumerate() {
+                if let Some(e) = self.object_element[mid + k] {
+                    queue_up(
+                        &mut self.queues[e],
+                        &mut self.to_drop[e],
+                        samples.iter().copied(),
+                    );
+                }
+            }
+        }
+        self.job = Some(job);
     }
 
     /// Clears every bank: the analysis and quadrature of every downmix
@@ -871,7 +1096,7 @@ impl Pipeline {
     fn reset_the_banks(&mut self) {
         self.analysis.iter_mut().for_each(Analysis::reset);
         self.quad.iter_mut().for_each(Quadrature::reset);
-        self.synthesis.iter_mut().for_each(Synthesis::reset);
+        self.synthesis.iter_mut().for_each(|s| s.reset());
     }
 
     /// Runs zeros through the banks so the objects catch up with the core.
@@ -1517,7 +1742,7 @@ pub fn write_with(
 
     let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts));
     let mut timeline = Timeline::new(opts.all_events);
-    let mut sink: Option<Sink> = None;
+    let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
     let mut program: Option<Program> = None;
     let mut core_samples: u64 = 0;
@@ -1630,15 +1855,11 @@ pub fn write_with(
                     remarks,
                 )?;
             }
-            sink = Some(open_sink_for(
-                dir,
-                &name,
-                &p,
-                rate,
-                opts,
-                Some(o),
-                &mut timeline,
-            )?);
+            // written on a thread of its own, a batch of frames at a time
+            sink = Some(Behind::start(
+                open_sink_for(dir, &name, &p, rate, opts, Some(o), &mut timeline)?,
+                FRAMES_PER_BATCH,
+            ));
             // said once the first frame has given the objects a pipeline and
             // the output is open: a run refused before that never ran the mode
             if compat == JocCompat::Dolby {
@@ -1676,7 +1897,7 @@ pub fn write_with(
                 && Program::from_oamd(o) != *p
             {
                 writeln!(
-                    remarks,
+                    w.remarks(),
                     "warning: frame {frame_index}: the program changed; keeping the first"
                 )?;
             }
@@ -1686,17 +1907,7 @@ pub fn write_with(
                 let short = DECODER_DELAY as u64 - frame_start;
                 (0, u64::from(*smploffst).saturating_sub(short))
             };
-            let mut io_error = None;
-            let result = timeline.push(o, base, offset, |event| {
-                if io_error.is_none()
-                    && let Err(e) = w.push_event(event)
-                {
-                    io_error = Some(e);
-                }
-            });
-            if let Some(e) = io_error {
-                return Err(e.into());
-            }
+            let result = timeline.push(o, base, offset, |event| w.push_event(event));
             if result.is_err() {
                 tally.payload_errors += 1;
             }
@@ -1707,26 +1918,37 @@ pub fn write_with(
         let n = pl.ready_rows();
         if n > 0 {
             let elements = pl.take_rows(n, &mut rows);
-            w.write_frames(rows.chunks_exact(elements), elements)?;
+            w.write_frames(rows.chunks_exact(elements), elements);
             rows_written += n as u64;
         }
-        Ok(())
+        w.end_unit(remarks)
     };
 
-    let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
-        decoder.push(bytes, header)?;
+    let pass = (|| -> Result<(u64, u64)> {
+        let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
+            decoder.push(bytes, header)?;
+            while let Some(frame) = decoder.pop() {
+                handle(&frame)?;
+            }
+            Ok(())
+        })?;
+        decoder.finish()?;
         while let Some(frame) = decoder.pop() {
             handle(&frame)?;
         }
-        Ok(())
-    })?;
-    decoder.finish()?;
-    while let Some(frame) = decoder.pop() {
-        handle(&frame)?;
-    }
-    let stats = decoder.stats().clone();
+        Ok((sync_errors, skipped))
+    })();
     // `handle` borrows the pipeline, the sink and the tally; end that borrow.
     let _ = &mut handle;
+    // the writes the writer still holds come before whatever the pass
+    // failed on after them
+    let sink = match sink.map(|w| w.join(remarks)) {
+        Some(Err(e)) => return Err(e),
+        Some(Ok(sink)) => Some(sink),
+        None => None,
+    };
+    let (sync_errors, skipped) = pass?;
+    let stats = decoder.stats().clone();
     tally.decode_errors = stats.decode_errors.values().sum();
     tally.sync_errors = sync_errors;
     tally.skipped = skipped;
@@ -1794,6 +2016,69 @@ mod tests {
     use super::*;
 
     use oadec_bits::BitWriter;
+
+    /// The rounding without the C runtime gives what `round` and `clamp`
+    /// gave: at the ends of the range and past them, at infinity and NaN,
+    /// at every half step and the doubles either side of it, and at random
+    /// values of every size.
+    #[test]
+    fn samples_round_to_24_bits_as_round_rounded_them() {
+        let old = |v: f64| (v * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+        let mut values = vec![
+            0.0,
+            -0.0,
+            f64::NAN,
+            -f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            1e300,
+            -1e300,
+            9.3e18,
+            -9.3e18,
+        ];
+        // every half step from below the range to above it, by samples
+        for k in [
+            -8_388_610i64,
+            -8_388_609,
+            -8_388_608,
+            -8_388_607,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+        ]
+        .into_iter()
+        .chain([8_388_605, 8_388_606, 8_388_607, 8_388_608, 8_388_609])
+        .chain((-2000..2000).map(|k| k * 4177))
+        {
+            for half in [0.0, 0.5] {
+                let at = (k as f64 + half) / 8_388_608.0;
+                values.extend([at, f64::from_bits(at.to_bits() + 1)]);
+                if at != 0.0 {
+                    values.push(f64::from_bits(at.to_bits() - 1));
+                }
+            }
+        }
+        let mut seed = 0x853C_49E6_748F_EA9Bu64;
+        for _ in 0..200_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            values.push(match seed % 3 {
+                0 => f64::from_bits(seed),
+                1 => (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.5 - 1.25,
+                _ => ((seed >> 40) as f64 - 8_388_608.0) / 8_388_608.0,
+            });
+        }
+        for v in values {
+            assert_eq!(to_i24(v), old(v), "{v:e} ({:#x})", v.to_bits());
+        }
+    }
 
     /// Finding F3 of the round 8 review: what `--joc-compat dolby` says
     /// where it has nothing to act on comes ahead of the first thing the
@@ -2368,6 +2653,66 @@ mod tests {
             }
         }
         assert!(objects >= 2, "only {objects} objects had a tail to show");
+    }
+
+    /// With four objects or more and no tap, a frame hands half of the
+    /// synthesis to a second thread. Every object has its own bank and its
+    /// own queue, so the split changes nothing: the samples are those of the
+    /// one-thread path a tap takes, bit for bit, frames without a payload and
+    /// the tail included.
+    #[test]
+    fn the_objects_shared_with_a_second_thread_come_out_as_made_on_one() {
+        struct Deaf;
+        impl JocTap for Deaf {
+            fn slot(&mut self, _: &TapSlot<'_>) {}
+        }
+        let groups = fixture_groups(6);
+        let payloads = |group: &ProgramFrame| {
+            frame_payloads(
+                &group.metadata_part().decoded.skip_fields,
+                SparseReading::Measured,
+                true,
+            )
+        };
+        let first = payloads(&groups[0]);
+        let header = first.joc.as_ref().expect("a JOC payload").header();
+        let program = Program::from_oamd(&first.oamd[0].0);
+        let pipeline = || {
+            Pipeline::new(
+                &header,
+                &program,
+                &groups[0].layout.channels,
+                true,
+                false,
+                SteepReading::Measured,
+                &JocOverrides::default(),
+                &mut std::io::sink(),
+            )
+            .expect("a pipeline")
+        };
+        let (mut shared, mut alone) = (pipeline(), pipeline());
+        assert!(shared.synthesis.len() >= OBJECTS_TO_SHARE);
+        for (i, group) in groups.iter().enumerate() {
+            // every third frame has lost its payload
+            let joc = payloads(group).joc.filter(|_| i % 3 != 2);
+            let channels: Vec<&[f32]> = (0..group.channels()).map(|i| group.channel(i)).collect();
+            shared.frame(&channels, joc.as_ref());
+            alone.frame_tapped(&channels, joc.as_ref(), Some(&mut Deaf));
+        }
+        shared.flush();
+        alone.flush_tapped(Some(&mut Deaf));
+        let mut loud = 0;
+        for (e, (a, b)) in shared.queues.iter().zip(&alone.queues).enumerate() {
+            assert_eq!(a.len(), b.len(), "element {e}");
+            for (n, (x, y)) in a.iter().zip(b).enumerate() {
+                assert_eq!(x.to_bits(), y.to_bits(), "element {e}, sample {n}");
+            }
+            loud += usize::from(a.iter().any(|v| *v != 0.0));
+        }
+        assert!(
+            loud >= OBJECTS_TO_SHARE,
+            "only {loud} elements carry signal"
+        );
     }
 
     /// The object path loses a frame's metadata when the substream declares the

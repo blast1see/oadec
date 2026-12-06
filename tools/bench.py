@@ -40,7 +40,10 @@ stream beside the decode, and FFmpeg stops at eight channels).
 
 `--compare OLD NEW` runs two binaries turn and turn about and reports the
 ratio of their medians with the spread of each, which is what a change that
-claims to be faster has to show.
+claims to be faster has to show. Each command is run once by each binary
+before it is measured, and the binary that goes first in one round goes
+second in the next: a first run that pays for what the system had not yet
+cached, or a processor that slows as it warms, falls on both alike.
 
 `--verify-floor X` fails the run when `verify` of a TrueHD stream reads less
 than X times faster than real time. The conformance suite used to assert that
@@ -385,8 +388,10 @@ def main():
             row: dict = {'command': label}
             if args.compare:
                 turns = {exe: [] for exe in exes}
-                for _ in range(args.runs):
-                    for exe in exes:
+                for exe in exes:
+                    timed([exe, *cmd], 1, clear, stream['seconds'])
+                for turn in range(args.runs):
+                    for exe in (exes if turn % 2 == 0 else exes[::-1]):
                         turns[exe] += timed([exe, *cmd], 1, clear, stream['seconds'])[1]
                 old, new = (summarise(turns[e], stream['seconds']) for e in exes)
                 row.update({'old': old, 'new': new})
