@@ -522,18 +522,13 @@ impl Convolver {
         }
     }
 
-    /// Appends the frames of the block still filling, as if silence
-    /// followed the input.
+    /// Appends the frames of the block still filling. Each output frame
+    /// is of the input frames up to its own, so what the block holds after
+    /// the input (frames of the block before) reaches none of them.
     pub fn finish(&mut self, out: &mut Vec<f32>) {
-        if self.fill == 0 {
-            return;
+        if self.fill > 0 {
+            self.block(out, self.fill);
         }
-        let emit = self.fill;
-        for c in 0..self.channels {
-            let at = c * self.n;
-            self.history[at + self.n - self.b + emit..at + self.n].fill(0.0);
-        }
-        self.block(out, emit);
     }
 
     /// Convolves the block filling and appends its first `emit` frames.
