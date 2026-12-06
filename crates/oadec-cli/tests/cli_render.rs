@@ -195,7 +195,8 @@ fn pcm_is_the_samples_of_the_wave_file() {
     let o = render(input, "5.1.2", &pcm, &["--format", "pcm"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let w = Wave::read(&wav);
-    assert_eq!((w.channels, w.mask), (8, 0x560F));
+    // the top middle pair of 5.1.2 has no speaker bit
+    assert_eq!((w.channels, w.mask), (8, 0));
     assert_eq!(std::fs::read(&pcm).unwrap(), w.data);
 }
 

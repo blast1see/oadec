@@ -1736,6 +1736,7 @@ pub fn write_with(
                 let short = DECODER_DELAY as u64 - frame_start;
                 (0, u64::from(*smploffst).saturating_sub(short))
             };
+            w.note_payload(o);
             let mut io_error = None;
             let result = timeline.push(o, base, offset, |event| {
                 if io_error.is_none()

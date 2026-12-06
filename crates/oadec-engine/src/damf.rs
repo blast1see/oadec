@@ -582,7 +582,7 @@ pub(crate) struct Sink(Option<Writer>);
 enum Writer {
     Damf(DamfWriter),
     Adm(AdmWriter),
-    Render(crate::render::RenderWriter),
+    Render(Box<crate::render::RenderWriter>),
 }
 
 impl Drop for Sink {
@@ -623,7 +623,7 @@ impl Sink {
     ) -> Result<Self> {
         if let Some(to) = &opts.render {
             let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
-            return Ok(Self(Some(Writer::Render(w))));
+            return Ok(Self(Some(Writer::Render(Box::new(w)))));
         }
         if opts.adm {
             let mut options = AdmOptions {
@@ -671,6 +671,15 @@ impl Sink {
         self.0
             .as_mut()
             .expect("a sink is open until it is finished")
+    }
+
+    /// Tells a render the trims of a payload, before its events: they are
+    /// the trims of those events. The object outputs carry the trim element
+    /// through the timeline and take nothing here.
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd) {
+        if let Writer::Render(w) = self.writer() {
+            w.note_payload(oamd);
+        }
     }
 
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
@@ -738,7 +747,7 @@ impl Sink {
             }
             Writer::Render(w) => {
                 let path = w.path().to_path_buf();
-                let s = w.finish()?;
+                let s = (*w).finish()?;
                 Ok(SinkSummary {
                     frames: s.frames,
                     channels: s.channels,
@@ -1083,6 +1092,7 @@ pub fn write(
                             crate::render::same_columns(ps, &Program::from_oamd(&oamd))?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
+                        w.note_payload(&oamd);
                         let mut io_error = None;
                         let result = timeline.push(&oamd, emitted, offset, |event| {
                             if io_error.is_none()

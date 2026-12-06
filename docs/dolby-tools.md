@@ -982,6 +982,13 @@ only meaningful at −31 dB, and a title that fails it elsewhere has to be
 judged against `truehdd`. See
 `docs/audit/evidence/verification-2026-09-14/06-truehd-dolby-dialnorm.json`.
 
+**The E-AC-3 objects carry no dialogue normalisation** in the chain above
+(`dlbac3dec out-ch-config=21` with `drc-suppress=true drc-mode=custom-0`),
+unlike the TrueHD object mode. Measured on four JOC streams of dialogue norm
+−26 and −27 dB, rendered to 7.1.4: oadec's own objects, with no gain, match
+Dolby's to the floor of the comparison, and the gain that fits best is
+0.00 dB; the nominal dialnorm gain would have been 5 and 4 dB.
+
 This is the only Dolby decoder here that works in the object domain, and it
 is what settled the JOC matrix alignment and the low-band quadrature filter;
 see `docs/evidence/2026-09-09-c.md`.

@@ -17,6 +17,11 @@
 //! [`RampMode::Position`] is the other reading of a ramp, kept for
 //! measurement: the position (and the gain factor) move linearly and the
 //! panner runs at every sample of the ramp.
+//!
+//! Every element is trimmed by where it is ([`crate::trim`]): an object by
+//! its position, a bed channel by the position of its channel; the LFE is
+//! not. The trims a programme carries are given with [`Renderer::set_trims`]
+//! and are those of the events pushed after it.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -25,9 +30,10 @@ use oadec_spatial::program::{
     ElementState, Event, FIRST_OBJECT_ID, Program, WarpMode, bed_channel_id,
 };
 
-use crate::direct::{BedMode, bed_gains_with};
+use crate::direct::{BedMode, bed_gains_with, bed_position, is_lfe};
 use crate::layout::Layout;
 use crate::point::PointPanner;
+use crate::trim::{LayoutTrim, Trims};
 
 /// What an input element is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +117,8 @@ pub enum SmallLayout {
     ///   then Ls = Lss + Lrs·(−1.2 dB) + Rrs·(−6.2 dB) and its mirror.
     ///
     /// Beds take the same path; the warp moves objects only. Other layouts
-    /// are rendered as [`Self::Direct`]. Trims are not applied.
+    /// are rendered as [`Self::Direct`]. The trim is the 5.1's, of the
+    /// object's position before the warp ([`crate::trim`]).
     Downmix(WarpMode),
 }
 
@@ -371,6 +378,10 @@ pub struct Renderer {
     position: u64,
     late: u64,
     options: RenderOptions,
+    /// How the layout is trimmed, if it is.
+    trim: Option<LayoutTrim>,
+    /// The trims the programme asks for.
+    trims: Trims,
 }
 
 impl Renderer {
@@ -445,7 +456,32 @@ impl Renderer {
             position: 0,
             late: 0,
             options,
+            trim: LayoutTrim::of(layout),
+            trims: Trims::default(),
         })
+    }
+
+    /// The trims the programme asks for from now on: the events pushed
+    /// after this take them. Until it is called the trim is automatic.
+    pub fn set_trims(&mut self, trims: Trims) {
+        self.trims = trims;
+    }
+
+    /// The trims the programme asks for.
+    #[must_use]
+    pub const fn trims(&self) -> &Trims {
+        &self.trims
+    }
+
+    /// How the layout is trimmed; `None` for a layout that is not.
+    #[must_use]
+    pub const fn layout_trim(&self) -> Option<LayoutTrim> {
+        self.trim
+    }
+
+    /// The trim factor of an element at the room position `pos`.
+    fn trim_at(&self, pos: [f64; 3]) -> f64 {
+        self.trim.map_or(1.0, |t| db(t.db(&self.trims, pos)))
     }
 
     /// A renderer of the elements of `program` (see [`program_elements`]).
@@ -487,7 +523,11 @@ impl Renderer {
         match (self.options.ramp, state) {
             (RampMode::Position, ElementState::Object(s)) => Some((
                 self.object_position(s.pos),
-                if s.active { linear(s.gain) } else { 0.0 },
+                if s.active {
+                    linear(s.gain) * self.trim_at(room_position(s.pos))
+                } else {
+                    0.0
+                },
             )),
             _ => None,
         }
@@ -510,14 +550,21 @@ impl Renderer {
         // the gains go with the change, which keeps them: the one allocation
         let mut g = vec![0.0f32; outputs];
         match (self.slots[index].kind, state) {
-            (Element::Bed(_), ElementState::Bed(s)) => {
-                let k = if s.active { linear(s.gain) } else { 0.0 };
+            (Element::Bed(ch), ElementState::Bed(s)) => {
+                let mut k = if s.active { linear(s.gain) } else { 0.0 };
+                if !is_lfe(ch) {
+                    k *= self.trim_at(bed_position(ch));
+                }
                 for (o, b) in g.iter_mut().zip(&self.slots[index].bed) {
                     *o = (k * b) as f32;
                 }
             }
             (Element::Object, ElementState::Object(s)) => {
-                let k = if s.active { linear(s.gain) } else { 0.0 };
+                let k = if s.active {
+                    linear(s.gain) * self.trim_at(room_position(s.pos))
+                } else {
+                    0.0
+                };
                 let p = self.object_position(s.pos);
                 self.panner.gains(p, &mut self.scratch);
                 let inner = &mut self.unfolded;
@@ -894,10 +941,11 @@ mod tests {
         r.push(0, 1, &off).unwrap();
         r.push(0, 2, &bed(Gain::MinusInfinity, 0)).unwrap();
         let out = run(&mut r, &[1.0; 3]);
-        let g = (10f64.powf(-6.0 / 20.0) * std::f64::consts::FRAC_1_SQRT_2) as f32;
+        // the side bed of 5.1 is split front and back, and trimmed by 2.5 dB
+        let g = 10f64.powf(-8.5 / 20.0) * std::f64::consts::FRAC_1_SQRT_2;
         let ls = l.index("Ls").unwrap();
-        assert_eq!(out[0], g, "the side bed of 5.1 is split front and back");
-        assert_eq!(out[ls], g);
+        assert!((f64::from(out[0]) - g).abs() < 1e-7, "{out:?}");
+        assert_eq!(out[ls], out[0]);
         assert!(out[6..].iter().all(|v| *v == 0.0));
     }
 
@@ -935,9 +983,10 @@ mod tests {
             r.push(9, 0, &bed(Gain::Db(0), 0)),
             Err(RenderError::UnknownElement(9))
         );
-        // L bed 1, LFE 2, ISF 4 (ignored), object 8
+        // L bed 1, LFE 2, ISF 4 (ignored), object 8, trimmed at the back
         let out = run(&mut r, &[1.0, 2.0, 4.0, 8.0]);
-        assert_eq!(out, [1.0, 0.0, 0.0, 2.0, 0.0, 8.0]);
+        let back = 8.0 * 10f64.powf(-3.0 / 20.0);
+        assert!(near(&out, &[1.0, 0.0, 0.0, 2.0, 0.0, back]), "{out:?}");
     }
 
     /// A late event is counted and takes effect at the next rendered sample.
@@ -986,8 +1035,9 @@ mod tests {
         ElementSpec { id: None, kind }
     }
 
+    /// A renderer of the fold alone: the trims are off.
     fn with_small(layout_name: &str, small: SmallLayout, elements: &[ElementSpec]) -> Renderer {
-        Renderer::with_options(
+        let mut r = Renderer::with_options(
             layout(layout_name).unwrap(),
             elements,
             RenderOptions {
@@ -995,7 +1045,9 @@ mod tests {
                 ..RenderOptions::default()
             },
         )
-        .unwrap()
+        .unwrap();
+        r.set_trims(Trims::Off);
+        r
     }
 
     fn object_gains(layout_name: &str, small: SmallLayout, pos: [f32; 3]) -> Vec<f32> {
@@ -1273,6 +1325,93 @@ mod tests {
         )
         .unwrap();
         r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
-        assert!(near(&run(&mut r, &[1.0]), &[0.0, H]));
+        // and the side position trims it by 2.5 dB, as the 5.1 does
+        assert!(near(&run(&mut r, &[1.0]), &[0.0, H * db(-2.5)]));
+    }
+
+    /// The automatic trim of 5.1: an object by its position before the
+    /// warp, a bed channel by its channel's position, the LFE not at all;
+    /// 7.1.4 is not trimmed.
+    #[test]
+    fn elements_are_trimmed_where_they_are() {
+        let elements = [
+            spec(Element::Object),
+            spec(Element::Bed(BedChannel::Tfl)),
+            spec(Element::Bed(BedChannel::LFE)),
+        ];
+        let mut r =
+            Renderer::with_options(layout("5.1").unwrap(), &elements, RenderOptions::default())
+                .unwrap();
+        assert_eq!(r.trims(), &Trims::Automatic);
+        assert_eq!(r.layout_trim().map(|t| t.configuration), Some(1));
+        // y = 0.5 is Y = 0.25 before the warp: 0.25/0.6 of -3 dB; the warp
+        // takes it to y = 0, half way between L and Ls
+        r.push(0, 0, &object([-1.0, 0.5, 0.0], 0)).unwrap();
+        for i in 1..3 {
+            r.push(i, 0, &bed(Gain::Db(0), 0)).unwrap();
+        }
+        let t = db(-3.0 * 0.25 / 0.6);
+        assert!(near(
+            &run(&mut r, &[1.0, 0.0, 0.0]),
+            &[H * t, 0.0, 0.0, 0.0, H * t, 0.0]
+        ));
+        assert!(near(
+            &run(&mut r, &[0.0, 1.0, 0.0]),
+            &[db(-3.0), 0.0, 0.0, 0.0, 0.0, 0.0]
+        ));
+        assert!(near(
+            &run(&mut r, &[0.0, 0.0, 1.0]),
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        ));
+        let mut r = one_object("7.1.4");
+        assert_eq!(r.layout_trim(), None);
+        r.push(0, 0, &object([-1.0, -1.0, 0.0], 0)).unwrap();
+        assert_eq!(run(&mut r, &[1.0])[4], 1.0);
+    }
+
+    /// The trims a programme gives take effect with the events pushed after
+    /// them: off, then its own surround trim of the 5.1's configuration.
+    #[test]
+    fn the_trims_of_a_programme_reach_the_events_after_them() {
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let mut r = one_object("5.1");
+        let back = [0.0, -1.0, 0.0];
+        r.push(0, 0, &object(back, 0)).unwrap();
+        r.set_trims(Trims::Off);
+        let auto = run(&mut r, &[1.0]);
+        r.push(0, 1, &object(back, 0)).unwrap();
+        let off = run(&mut r, &[1.0]);
+        let mut configs = vec![TrimConfig::default(); TRIM_CONFIGS];
+        configs[1].surround_db = Some(-6.0);
+        r.set_trims(Trims::PerConfiguration(configs));
+        r.push(0, 2, &object(back, 0)).unwrap();
+        let own = run(&mut r, &[1.0]);
+        assert!(near(
+            &auto,
+            &[0.0, 0.0, 0.0, 0.0, H * db(-3.0), H * db(-3.0)]
+        ));
+        assert!(near(&off, &[0.0, 0.0, 0.0, 0.0, H, H]));
+        assert!(near(
+            &own,
+            &[0.0, 0.0, 0.0, 0.0, H * db(-6.0), H * db(-6.0)]
+        ));
+    }
+
+    /// In the position reading of a ramp the trim goes with the gain factor.
+    #[test]
+    fn a_position_ramp_carries_the_trim() {
+        let options = RenderOptions {
+            ramp: RampMode::Position,
+            ..RenderOptions::default()
+        };
+        let mut r =
+            Renderer::with_options(layout("5.1").unwrap(), &[spec(Element::Object)], options)
+                .unwrap();
+        r.push(0, 0, &object([0.0, 1.0, 0.0], 0)).unwrap();
+        r.push(0, 1, &object([0.0, -1.0, 0.0], 2)).unwrap();
+        let out = run(&mut r, &[1.0; 4]);
+        assert!(near(&out[..6], &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0]));
+        let end = H * db(-3.0);
+        assert!(near(&out[18..], &[0.0, 0.0, 0.0, 0.0, end, end]), "{out:?}");
     }
 }

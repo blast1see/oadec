@@ -16,11 +16,13 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use oadec_emdf::oamd::Oamd;
 pub use oadec_render::Layout;
 use oadec_render::binaural::{Binaural, BinauralOptions};
 pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
 use oadec_render::{
-    Element, ElementSpec, RenderError, RenderOptions, Renderer, SmallLayout, program_elements,
+    Element, ElementSpec, RenderError, RenderOptions, Renderer, SmallLayout, Trims,
+    program_elements,
 };
 use oadec_spatial::{Event, LossKind, LossLedger, Program, WarpMode};
 
@@ -133,14 +135,17 @@ fn downmixes(layout: &Layout) -> bool {
 }
 
 /// Forgets the losses of a stream that a render to `to` does not have. The
-/// warp mode and the trims are of the 5.1 and 2.0 downmixes; a layout
-/// rendered as it is, the virtual 7.1.4 of a binaural render among them,
-/// uses neither, so what the stream says of them, or a change of it, is
-/// not lost to it.
+/// warp mode is of the 5.1 and 2.0 downmixes; a layout rendered as it is,
+/// the virtual 7.1.4 of a binaural render among them, does not use it, so
+/// what the stream says of it, or a change of it, is not lost to it. The
+/// trims a stream carries are applied by every layout that is trimmed and
+/// are of no use to one that is not (7.1.4, 9.1.6): they are lost to
+/// none, and what a render leaves out of them it says itself
+/// (`RenderWriter::note_payload`).
 pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
+    losses.forget(LossKind::TrimConfigDropped);
     if !downmixes(to.layout) {
         losses.forget(LossKind::WarpModeDropped);
-        losses.forget(LossKind::TrimConfigDropped);
     }
 }
 
@@ -222,6 +227,11 @@ pub(crate) struct RenderWriter {
     left_out_ids: std::collections::BTreeSet<u32>,
     /// What the WAVE header could not say of the channels.
     mask_note: Option<String>,
+    /// Changes of the trims of the programme, and those of them that carried
+    /// what the layout does not apply, and what that was.
+    trim_changes: u64,
+    trims_unapplied: u64,
+    unapplied: std::collections::BTreeSet<&'static str>,
 }
 
 impl RenderWriter {
@@ -315,7 +325,32 @@ impl RenderWriter {
             left_out: 0,
             left_out_ids: std::collections::BTreeSet::new(),
             mask_note,
+            trim_changes: 0,
+            trims_unapplied: 0,
+            unapplied: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// Takes the trims of a payload's trim element for the events after it;
+    /// a payload without one keeps the trims before it. What the layout
+    /// leaves out of them is counted, once per change.
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd) {
+        let Some(element) = oamd.trim_element() else {
+            return;
+        };
+        let trims = Trims::from_element(element);
+        if &trims == self.renderer.trims() {
+            return;
+        }
+        if let Some(t) = self.renderer.layout_trim() {
+            self.trim_changes += 1;
+            let left = t.unapplied(&trims, self.renderer.layout().name == "2.0");
+            if !left.is_empty() {
+                self.trims_unapplied += 1;
+                self.unapplied.extend(left);
+            }
+        }
+        self.renderer.set_trims(trims);
     }
 
     /// Queues an event. One of an element the output has no audio of (an id
@@ -449,6 +484,17 @@ impl RenderWriter {
         }
         if let Some(line) = self.mask_note.take() {
             said.push(line);
+        }
+        if self.trims_unapplied > 0 {
+            let what: Vec<&str> = self.unapplied.iter().copied().collect();
+            said.push(format!(
+                "render: {} of {} changes of the programme's trims carry {}, which a render to {} \
+                 does not apply (docs/render.md)",
+                self.trims_unapplied,
+                self.trim_changes,
+                what.join(" and "),
+                layout.name
+            ));
         }
         if self.isf_objects > 0 {
             said.push(format!(
@@ -958,8 +1004,9 @@ second line"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A layout rendered as it is uses neither the warp mode nor the trims,
-    /// and they are not lost to it; to the 5.1 and 2.0 downmixes they are.
+    /// A layout rendered as it is does not use the warp mode, and it is not
+    /// lost to it; to the 5.1 and 2.0 downmixes it is. The trims are lost to
+    /// no layout: they are applied, or of no use.
     #[test]
     fn what_a_layout_does_not_use_is_not_lost_to_it() {
         let mut stream = LossLedger::default();
@@ -979,8 +1026,77 @@ second line"
             let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), true);
             let mut l = stream.clone();
             forget_unused(&to, &mut l);
-            assert_eq!(l, stream, "{name}");
+            assert_eq!(l.count(LossKind::WarpModeDropped), 1, "{name}");
+            assert_eq!(l.count(LossKind::TrimConfigDropped), 0, "{name}");
+            assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
         }
+    }
+
+    /// The trims of a payload reach the events after it: those of the 5.1's
+    /// configuration (here the automatic trim), then none. A 2.0 takes the
+    /// 5.1's and says, once a change, that it leaves the stereo
+    /// configuration's own out.
+    #[test]
+    fn the_trims_of_a_payload_reach_its_events() {
+        use crate::oamd::vectors as V;
+        use oadec_emdf::oamd::Element as Carried;
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // configuration 0 trims its surround by 3 dB, the others are automatic
+        let stereo = Oamd::parse(&V::trim_surround(6)).unwrap();
+        let mut off = stereo.clone();
+        for e in &mut off.elements {
+            if let Carried::Trim(t) = &mut e.element {
+                t.global_trim_mode = 1;
+                t.configs.clear();
+            }
+        }
+        let render = |name: &str| {
+            let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), false);
+            let path = dir.join(format!("{name}.pcm"));
+            let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+            for (i, p) in [&stereo, &stereo, &off].into_iter().enumerate() {
+                w.note_payload(p);
+                w.push_event(&object_event(i as u64, [0.0, -1.0, 0.0], 0))
+                    .unwrap();
+            }
+            let rows = [[4_194_304i32]; 3];
+            w.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
+            let done = w.finish().unwrap();
+            let samples: Vec<f32> = std::fs::read(&path)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            (samples, done.said)
+        };
+        let h = std::f32::consts::FRAC_1_SQRT_2 * 0.5;
+        let t = 10f32.powf(-3.0 / 20.0);
+        let (five, said) = render("5.1");
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(near(five[4], h * t) && near(five[5], h * t), "{five:?}");
+        assert!(near(five[10], h * t), "{five:?}");
+        assert!(near(five[16], h) && near(five[17], h), "{five:?}");
+        assert!(!said.iter().any(|l| l.contains("trims")), "{said:?}");
+        let (two, said) = render("2.0");
+        // Lo = Ls at -3 dB
+        assert!(near(two[0], h * t * t) && near(two[4], h * t), "{two:?}");
+        let line = said.iter().find(|l| l.contains("trims")).expect("said");
+        assert!(
+            line.contains("1 of 2 changes")
+                && line.contains("the trims of the stereo configuration")
+                && line.contains("render to 2.0"),
+            "{line}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The degrees a run says are as short as they are exact.

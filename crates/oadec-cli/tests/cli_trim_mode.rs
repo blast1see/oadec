@@ -485,3 +485,38 @@ fn trim_mode_is_refused_by_a_streamed_decode_to_samples() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `--render` takes the trims a stream carries (round 10): the 5.1 applies
+/// them and has lost nothing; the 2.0, trimmed as its 5.1, says that it
+/// leaves the stereo configuration's surround trim out, once; the 7.1.4 is
+/// not trimmed and says nothing of them.
+#[test]
+fn a_render_takes_the_trims_of_the_stream() {
+    let dir = temp("render");
+    let input = dir.join("custom-trim.ec3");
+    std::fs::write(&input, custom_trim_stream()).unwrap();
+    for (layout, says) in [("5.1", false), ("2.0", true), ("7.1.4", false)] {
+        let out = dir.join(format!("{layout}.wav"));
+        let o = oadec(&[
+            "decode",
+            input.to_str().unwrap(),
+            "--render",
+            layout,
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let err = stderr(&o);
+        assert!(!err.contains("trim configuration"), "{layout}: {err}");
+        let line = err.lines().find(|l| l.contains("the programme's trims"));
+        assert_eq!(line.is_some(), says, "{layout}: {err}");
+        if let Some(line) = line {
+            assert!(
+                line.contains("1 of 1 changes")
+                    && line.contains("the trims of the stereo configuration"),
+                "{line}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
