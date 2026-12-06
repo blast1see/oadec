@@ -384,7 +384,7 @@ can, and never part of the decision whether an update is an event.
 | Position, extended precision | `object_render_info` 6+6+1+4 bits or a 3-bit differential; `ext_prec_pos` steps in element 5 | yes, `oamd.rs:619-640`, steps `oamd.rs:984-992`; the bit order of `ext_prec_pos_presence` measured (above) | `ObjectState.pos`, `program.rs:299` | `pos`, exact (`damf.rs:503`) | cartesian X/Y, Z omitted at 0 (`adm.rs:851-860`) | what sounds alone comes back at its place, 296 of 296 (`dolby-tools.md`, *A matrix of round trips*) | nothing is lost | nothing to report |
 | Distance | `b_object_distance_specified`, at infinity or `distance_factor` (table 15) | yes, `oamd.rs:641-648` | kept beside (`Extras.distance`, `program.rs:415`), not in the state | no key known | `absoluteDistance` shall not be used | not measured; no stream of the library or of the 269 encodes carries one | profile limit; BS.2076 has `absoluteDistance`, outside the profile, and no public source turns a `distance_factor` into metres | `distance-dropped` (unrepresentable), `program.rs:817`, per event and per change |
 | Divergence | element 5 `object_divergence`, tables 41/42 | yes, `oamd.rs:938-973`; mode 3 (reserved, table 40) reads as 0 and is kept in `reserved_divergence` (above) | kept beside (`Extras.divergence`) | no key known | `objectDivergence` shall not be used | not measured | profile limit; BS.2076 has `objectDivergence` | `divergence-dropped` (unrepresentable), `program.rs:826` |
-| Trim configurations | trim element, `global_trim_mode == 2`, nine configurations | yes, `oamd.rs:845-877` | kept beside (`Timeline.trim`, `program.rs:479`) | trim keys accepted, encoder output unchanged in every layout tried (`02-damf-key-probe.json`) | no field | `atmos_info` reports auto trims whatever the set says | a format limit as far as measured; round 7 (M8.3) found the nested `trimMode` form read, and `--trim-mode stream` writes the trims, balances and disabled configurations in it (below) | `trim-config-dropped` (unrepresentable), once per change, `program.rs:716-732`; with `--trim-mode stream`, only what the output does not carry, of mode 1 or 2 (below) |
+| Trim configurations | trim element, `global_trim_mode == 2`, nine configurations | yes, `oamd.rs:845-877` | kept beside (`Timeline.trim`, `program.rs:479`) | trim keys accepted, encoder output unchanged in every layout tried (`02-damf-key-probe.json`) | no field | `atmos_info` reports auto trims whatever the set says in the layouts tried then; of the nested `trimMode` form it reports the set (round 10) | a format limit as far as measured; round 7 (M8.3) found the nested `trimMode` form read, and `--trim-mode stream` writes the trims, balances and disabled configurations in it, of E-AC-3 and, since round 10, of TrueHD (below) | `trim-config-dropped` (unrepresentable), once per change, `program.rs:716-732`; with `--trim-mode stream`, only what the output does not carry, of mode 1 or 2 (below) |
 | Trim bypass | `b_disable_trim_per_obj`, or `global_trim_mode == 1` | yes, `oamd.rs:879-887` | `trim_bypass`, `program.rs:697-703` | `trimBypass`, exact (`damf.rs:486-493`, `damf.rs:518-525`), but on the one authored scene asked the encoders did not read it: `trimBypass: true` on every object leaves the E-AC-3 JOC stream byte-identical to the control and the TrueHD stream without a per-object disable (round 5, `p3.json`) | no field in the profile's `axml`; Dolby's ADM reader takes it from `dbmd`, whose bytes oadec copies from a fixed conversion and does not set (field names in Dolby's own tool messages; the byte layout not measured) | read by neither encoder on that scene (DAMF column); other scenes and rates not tried | profile limit in ADM; in DAMF a limit of what the encoders read | `trim-bypass-dropped` (profile reduction): objects `adm.rs:973`, the first state of a bed channel `adm.rs:535` |
 | Gain | `object_gain`: 0 dB, mute, 6-bit dB, or the previous object's | yes, `oamd.rs:521-531` | `gain`, exact | `gain` in dB | as Dolby's converters write it, ten decimals of the float32 factor (`adm.rs:844`) | the encoders drop it; the Conversion Tool carries -6 dB as `0.5011872053` (`adm-remediation-dolby.json`) | nothing lost by oadec | nothing to report |
 | Gain ramp | `ramp_duration` (table 25) or 11 bits | yes | `ramp`, exact | `rampLength`, exact | 250 samples after the first block (profile table 11), or the source with `--adm-interpolation real` (outside the profile) | Dolby's converters write 0 then 250 (`adm-dolby-reference.json`, S1) | profile limit | `ramp-replaced` (profile reduction) with the source lengths, `adm.rs:833` |
@@ -507,20 +507,36 @@ change of a mode-2 set (`program.rs:727-732`), and loss reports of the default
 path do not change.
 
 The E-AC-3 object output opens its sink with the first payload it decodes and
-writes its set. The TrueHD object output keeps no configurations, says so in
-a note, and counts them as the default path does. Dolby's TrueHD encoder
-writes a master's configurations into its stream (M8.3 and M9.21 B, above),
-but no measurement has taken a TrueHD stream's configurations through a DAMF
-set and an encoder again (deferred to round 9), and none of the 144 TrueHD
-streams of the library census (*What a library carries*) has a trim element.
-Of a TrueHD stream, `--warp-mode stream` reads the warp mode alone, before the
-sink opens, from the first payload whose elements all fit their declared
+writes its set. The TrueHD object output, since round 10, writes the set of
+the stream's first whole payload: the first whose elements all fit their
+declared sizes, the payload `--warp-mode stream` reads its mode from. The
+first payload of a segment can be a stale one cut short, and is skipped. When
+no payload fits, a note says so and no block is written; a whole payload
+without a trim element declares no set, and none is written, with nothing to
+say. A TrueHD stream's set was measured through a DAMF set and Dolby's TrueHD
+encoder again (round 10): a master with three configurations (trims and both
+balances in one, one disabled, a surround and height trim in a third) and
+`warpMode: normal`, encoded by DEE 6.5.4 `dee_dthd_encoder` with
+`legacy_authoring=0`, decoded by `decode --format damf --trim-mode stream
+--warp-mode stream`, gave the master's block back line for line; `atmos_info`
+reports the three configurations and the mode from that set, and the set
+encoded again gives a stream whose 63 payloads declare the same three
+configurations and mode as the first encode's 63. That stream is the fixture
+`trims/authored-scene-trims.thd` of the CLI tests, whose set
+`tests/cli_trim_mode.rs` holds. None of the 144 TrueHD streams of the library
+census (*What a library carries*) has a trim element, so the option changes no
+set of theirs.
+
+Of a TrueHD stream, `--warp-mode stream` reads the warp mode, before the
+sink opens, from the same first payload whose elements all fit their declared
 sizes (the mode Dolby's TrueHD encoder writes into every payload, round 8,
 M9.20): the first payload of a segment can be a stale one cut short, and is
 skipped. When no payload fits, or the first whole one has no trim element, a
 note says so and the default is written. An ADM BWF file has no place for
 trim configurations, and a sample output none: both are refused, before a
-directory is made. No stream of the round-8 regression corpus (127 streams)
+directory is made. A TrueHD stream read once, from standard input, looks for
+that payload in its first 64 MiB only (`docs/streaming.md`, *Object outputs
+from standard input*). No stream of the round-8 regression corpus (127 streams)
 has a trim element of `global_trim_mode` 1 or 2, so none of their sets
 changes with the option.
 

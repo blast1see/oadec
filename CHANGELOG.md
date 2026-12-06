@@ -61,6 +61,26 @@ Semantic Versioning.
   of a stream without an object presentation, no rule on the DRC fields, a
   presentation the first major sync does not carry, and `info` of a stream
   whose configuration changes.
+- **`decode --format damf --trim-mode stream` keeps a TrueHD stream's trim
+  configurations**, those of its first whole payload, as it keeps an E-AC-3
+  stream's. A master with three configurations, encoded by Dolby's TrueHD
+  encoder, decoded with the option and encoded again, gave the same
+  configurations in all 63 payloads (`docs/oamd.md`). Without the option
+  nothing changes; with it, a TrueHD stream without a trim element is written
+  as before and no longer has a note said of it.
+
+### Changed
+
+- **`decode --format damf|adm` reads standard input once, as it arrives.** It
+  took the whole stream into memory first: a TrueHD film of 2.6 GB to DAMF
+  peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of
+  `verify` run on a thread of their own over the units of the same pass; the
+  files, the loss report, what is said and the exit code are those of the
+  decode of the file. Under `--warp-mode stream` or `--trim-mode stream` a
+  TrueHD stream holds at most its first 64 MiB while it looks for its first
+  whole payload. A file is decoded as before. An ADM BWF file still cannot go
+  to standard output: Dolby's tools refuse the only form a one-pass writer can
+  make (`docs/streaming.md`).
 
 ## [0.12.0] - 2026-12-05
 

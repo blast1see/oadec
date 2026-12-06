@@ -49,6 +49,43 @@ its label; and the rate to what `info --json` and the WAVE header say.
 | `truehd-20-176k.thd` | 36 932 | `548a285b86795c673f3b2180f42e813c30400ac92aea45b68ca99d503e26a97d` | 176 400 | L 440 Hz R 660 Hz | `0x26e6fa9cc45fdf35` |
 | `truehd-20-192k.thd` | 39 470 | `b01ed3a53268d69d4312e2fdf4dedbb22d7037875fa69fa54e7ad6eee361f41b` | 192 000 | L 440 Hz R 660 Hz | `0xf6ef145eb7c06a4d` |
 
+## A TrueHD stream that declares trim configurations
+
+Neither encode of the scene declares trim configurations. One that does was
+made from the scene's TrueHD encode (round 10): `oadec decode --format damf`
+of `authored-scene.mlp`, with these lines put into the presentation of the
+`.atmos` header before `bedInstances`, in the form oadec writes with
+`--trim-mode stream`:
+
+```
+    warpMode: normal
+    trimMode:
+      NoSurroundsNoHeights:
+        centerTrim: -3
+        surroundTrim: -4.5
+        heightTrim: -6
+        frontBackBalanceOverheadFloor: 0.5
+        frontBackBalanceListener: -0.25
+      SomeSurroundsNoHeights:
+        autoTrim: false
+      ManySurroundsSomeHeights:
+        surroundTrim: -3
+        heightTrim: -6
+```
+
+That set was encoded by `dee_dthd_encoder` of Dolby Encoding Engine 6.5.4
+with `--presentation atmos:legacy_authoring=0`. Every one of the 63 payloads
+of the stream has a trim element of `global_trim_mode` 2 with the three
+configurations and `warp_mode` 0 (normal). `tests/cli_trim_mode.rs` holds
+the DAMF set written with `--trim-mode stream` to these lines, from the file
+and from a pipe. It is kept in a directory of its own, `trims/`, out of
+the sweeps over this directory that hold every stream in it to a golden
+transcript and loss report: it is there for that one test.
+
+| File | Bytes | SHA-256 | How |
+|---|---:|---|---|
+| `trims/authored-scene-trims.thd` | 564 762 | `46e8dd55f22002e9022db89c3c936cbe5e0c4385027c53e6cd0a7f7f0c82ba7d` | Dolby Encoding Engine 6.5.4, `dee_dthd_encoder --presentation atmos:legacy_authoring=0`, of the set above |
+
 ## The scene
 
 Two seconds at 48 kHz, a silent LFE bed and six objects, each a sine at

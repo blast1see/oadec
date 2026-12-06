@@ -285,7 +285,8 @@ enum Command {
         warp_mode: Option<WarpArg>,
         /// DAMF: write the trim configurations of the stream in the header
         /// (`stream`: those the first payload declares, every trim and
-        /// balance it gives a value for; a TrueHD stream's output keeps none).
+        /// balance it gives a value for; of a TrueHD stream, those of its
+        /// first whole payload).
         /// Without this the set writes none and they are counted as dropped.
         /// See docs/oamd.md.
         #[arg(long, value_enum, value_name = "MODE")]
@@ -641,6 +642,17 @@ const EXIT_NONCONFORMANT: u8 = 7;
 /// is read to its end here, before the command starts.
 fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
     Ok(progress::watched(Source::named(file)?))
+}
+
+/// The stream a command line names, where the command reads it in one
+/// pass: a file, or standard input for `-`, read as it arrives
+/// ([`Source::once`]).
+fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
+    if file.as_os_str() == oadec_engine::source::STDIN {
+        Ok(Source::stdin_once()?.watched(progress::unmeasured()))
+    } else {
+        stream_named(file)
+    }
 }
 
 /// Says what `--aht-coupling-fill` says of a decode of `source`, a stream
@@ -1110,7 +1122,17 @@ where
                     samples::decode(asked, err)
                 });
             }
-            let verdict = stream_named(&file).and_then(|source| {
+            // An object output reads its stream once (a TrueHD stream's checks
+            // of `verify` in the same pass), so standard input is read as it
+            // arrives and not taken into memory whole; the tap of the JOC
+            // decode is a second decode of the stream, which still needs it
+            // whole (docs/streaming.md).
+            let named = if matches!(format, Format::Damf | Format::Adm) && joc_tap.is_none() {
+                stream_once(&file)
+            } else {
+                stream_named(&file)
+            };
+            let verdict = named.and_then(|source| {
                 if let Err(e) = damf::check_presentation(format, presentation).and_then(|()| {
                     damf::check_interpolation(adm_interpolation.into(), dolby_origin_tag)
                 }) {

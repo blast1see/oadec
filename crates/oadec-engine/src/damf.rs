@@ -108,8 +108,8 @@ pub(crate) fn note_no_warp_mode(why: &str, remarks: &mut dyn Write) -> io::Resul
 pub enum TrimMode {
     /// The ones the first payload declares, when its trim element is of
     /// `global_trim_mode` 1 or 2, as a `trimMode` block of a DAMF set
-    /// (`oadec_spatial::program::written_trim`). A TrueHD stream's object
-    /// output keeps none.
+    /// (`oadec_spatial::program::written_trim`); of a TrueHD stream, the
+    /// first whole payload (round 10).
     Stream,
 }
 
@@ -169,10 +169,12 @@ pub(crate) fn open_sink_for(
 
 /// Opens the output of a TrueHD stream whose first whole payload is
 /// `first` (see [`first_truehd_payload`]; `None` when it has none or the
-/// options do not ask for it): its warp mode, and no trim configurations,
-/// which the TrueHD output does not keep (Dolby's TrueHD encoder writes
-/// both, M8.3 and M9.20; no measurement has taken a TrueHD stream's trims
-/// through a DAMF set and an encoder again).
+/// options do not ask for it): its warp mode and its trim configurations,
+/// as the E-AC-3 output takes them from its first payload. Dolby's TrueHD
+/// encoder writes both into every payload (M8.3 and M9.20); round 10 took a
+/// TrueHD stream's configurations through a DAMF set and the encoder again
+/// (`docs/oamd.md`, *Trim configurations on request*). A stream without a
+/// whole payload opens as one whose first payload declares nothing.
 fn open_truehd_sink(
     dir: &Path,
     name: &str,
@@ -182,16 +184,7 @@ fn open_truehd_sink(
     first: Option<&Oamd>,
     timeline: &mut Timeline,
 ) -> Result<Sink> {
-    open(
-        dir,
-        name,
-        program,
-        rate,
-        opts,
-        first.and_then(declared_warp),
-        None,
-        timeline,
-    )
+    open_sink_for(dir, name, program, rate, opts, first, timeline)
 }
 
 /// Whether every element of `oamd` fits the size it declares. An encoder
@@ -246,17 +239,7 @@ fn first_truehd_payload(source: &Source) -> Option<Oamd> {
             return Err(Found(None).into());
         }
         config = Some(cfg);
-        if let Some(extra) = &au.extra
-            && let ExtraKind::Evolution { frame: evo, .. } = &extra.kind
-            && !evo.is_empty()
-            && let Ok(c) = container::parse_evolution(evo)
-            && let Some(first) = first_whole(
-                c.payloads
-                    .iter()
-                    .filter(|p| p.id == PAYLOAD_ID_OAMD)
-                    .map(|p| &p.data[..]),
-            )
-        {
+        if let Some(first) = first_of_unit(&au) {
             return Err(Found(Some(first)).into());
         }
         Ok(())
@@ -264,6 +247,25 @@ fn first_truehd_payload(source: &Source) -> Option<Oamd> {
     pass.err()
         .and_then(|e| e.downcast::<Found>().ok())
         .and_then(|found| found.0)
+}
+
+/// The first whole Object Audio Metadata payload ([`first_whole`]) of the
+/// Evolution frame of one access unit, if it has one.
+fn first_of_unit(au: &AccessUnit) -> Option<Oamd> {
+    let extra = au.extra.as_ref()?;
+    let ExtraKind::Evolution { frame: evo, .. } = &extra.kind else {
+        return None;
+    };
+    if evo.is_empty() {
+        return None;
+    }
+    let c = container::parse_evolution(evo).ok()?;
+    first_whole(
+        c.payloads
+            .iter()
+            .filter(|p| p.id == PAYLOAD_ID_OAMD)
+            .map(|p| &p.data[..]),
+    )
 }
 
 /// Why `--warp-mode stream` has no mode to keep for a TrueHD stream whose
@@ -725,7 +727,94 @@ pub struct Written {
     first_payload_error: Option<String>,
     losses: LossLedger,
     pass: input::PassSummary,
-    check: crate::verify::StreamChecking,
+    check: Checked,
+}
+
+/// The checks of `verify` beside an object decode of a TrueHD stream: on a
+/// thread of their own over a stream that can be read again, or done in the
+/// one pass over a stream read once.
+#[derive(Debug)]
+enum Checked {
+    Thread(crate::verify::StreamChecking),
+    Done(Box<Result<crate::verify::StreamCheck>>),
+}
+
+impl Checked {
+    fn verdict(self) -> Result<crate::verify::StreamCheck> {
+        match self {
+            Self::Thread(check) => crate::verify::join_stream_check(check),
+            Self::Done(verdict) => *verdict,
+        }
+    }
+}
+
+/// How much of a stream read once, as it arrives, the object output of a
+/// TrueHD stream holds back under `--warp-mode stream` or `--trim-mode
+/// stream` while it looks for the first whole payload, which a decode of a
+/// file reads in a pass of its own (`first_truehd_payload`) before the output
+/// opens.
+const HOLD_BYTES: usize = 64 << 20;
+
+/// What [`Hold::take`] says of the unit it was given.
+enum Held {
+    /// Still looking: the unit is held.
+    Waiting,
+    /// The look is over: what `first_truehd_payload` gives a file of the
+    /// same bytes, unless `capped`.
+    Over { first: Option<Oamd>, capped: bool },
+}
+
+/// The units of a TrueHD stream read once, held until the first whole
+/// payload says what the output names: what `first_truehd_payload` looks
+/// for, looked for in the same way, unit by unit.
+struct Hold {
+    units: Vec<oadec_truehd::Unit>,
+    bytes: usize,
+    config: Option<StreamConfig>,
+    /// How many bytes of units it holds before it gives up.
+    cap: usize,
+}
+
+impl Hold {
+    fn new(cap: usize) -> Self {
+        Self {
+            units: Vec::new(),
+            bytes: 0,
+            config: None,
+            cap,
+        }
+    }
+
+    fn take(&mut self, unit: &oadec_truehd::Unit) -> Held {
+        self.units.push(unit.clone());
+        self.bytes += unit.bytes.len();
+        if let Ok((au, cfg)) = AccessUnit::parse(&unit.bytes, self.config.as_ref()) {
+            if self
+                .config
+                .as_ref()
+                .is_some_and(|c| c.incompatible_with(&cfg).is_some())
+            {
+                return Held::Over {
+                    first: None,
+                    capped: false,
+                };
+            }
+            self.config = Some(cfg);
+            if let Some(first) = first_of_unit(&au) {
+                return Held::Over {
+                    first: Some(first),
+                    capped: false,
+                };
+            }
+        }
+        if self.bytes > self.cap {
+            return Held::Over {
+                first: None,
+                capped: true,
+            };
+        }
+        Held::Waiting
+    }
 }
 
 impl Written {
@@ -803,7 +892,7 @@ impl Written {
     /// # Errors
     /// When the checks could not read the stream.
     pub fn findings(self) -> Result<crate::integrity::Findings> {
-        let stream = crate::verify::join_stream_check(self.check)?;
+        let stream = self.check.verdict()?;
         let mut f =
             crate::decode::truehd_findings(&self.pass, self.session.stats.as_ref(), &stream);
         f.note(self.payload_errors, "metadata payload errors");
@@ -842,8 +931,10 @@ pub fn write(
     let started = Instant::now();
     // the checks of `verify` read the stream in a pass of their own, beside the
     // decode: a presentation reads only its substreams, and only some outputs
-    // parse the object metadata
-    let check = crate::verify::spawn_stream_check(source);
+    // parse the object metadata. A stream read once, as it arrives, is read
+    // in one pass, which lends every unit to the checks and then to the decode.
+    let streamed = source.is_once();
+    let check = (!streamed).then(|| crate::verify::spawn_stream_check(source));
     let dir = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -871,7 +962,13 @@ pub fn write(
 
     let mut stopped: Option<ConfigStop> = None;
 
-    let pass = input::for_each_unit(source, |unit| {
+    // `given` is the first whole payload where the caller has looked for it
+    // already (a stream read once, held until it was found), with whether
+    // the look gave up at `HOLD_BYTES`; `None` has it read in a pass of its
+    // own when the output opens.
+    let mut on_unit = |unit: &oadec_truehd::Unit,
+                       given: Option<(Option<Oamd>, bool)>|
+     -> Result<()> {
         if stopped.is_some() {
             // the rest is still framed, so the verdict covers the whole file
             return Ok(());
@@ -899,25 +996,40 @@ pub fn write(
             // warp mode in every payload (round 8, M9.20: all four modes, 63
             // payloads of 63) and the trim configurations too (round 7, M8.3).
             // Under `--warp-mode stream` the mode is that of the first whole
-            // payload, read in a pass of its own; the payloads before it, if
-            // any, are counted against it as every later one is. The trim
-            // configurations are not kept: the note says so and the timeline
-            // counts them.
-            let first = if opts.warp == Some(Warp::Stream) {
-                let first = first_truehd_payload(source);
-                if let Some(why) = truehd_warp_note(first.as_ref()) {
+            // payload, read in a pass of its own, and under `--trim-mode
+            // stream` its trim configurations (round 10); the payloads before
+            // it, if any, are counted against them as every later one is.
+            let looked = opts.warp == Some(Warp::Stream)
+                || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
+            let first = if looked {
+                let first = match given {
+                    Some((first, capped)) => {
+                        if capped {
+                            writeln!(
+                                remarks,
+                                "note: no whole Object Audio Metadata payload in the first {} MiB of a stream read as it arrives",
+                                HOLD_BYTES >> 20
+                            )?;
+                        }
+                        first
+                    }
+                    None => first_truehd_payload(source),
+                };
+                if opts.warp == Some(Warp::Stream)
+                    && let Some(why) = truehd_warp_note(first.as_ref())
+                {
                     note_no_warp_mode(why, remarks)?;
+                }
+                if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {
+                    note_no_trim(
+                        "no Object Audio Metadata payload of this stream fits its declared size",
+                        remarks,
+                    )?;
                 }
                 first
             } else {
                 None
             };
-            if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {
-                note_no_trim(
-                    "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
-                    remarks,
-                )?;
-            }
             sink = Some(open_truehd_sink(
                 dir,
                 &name,
@@ -931,7 +1043,7 @@ pub fn write(
         }
         let w = sink.as_mut().expect("sink created above");
 
-        let frame = match session.decode(&unit, remarks) {
+        let frame = match session.decode(unit, remarks) {
             Ok(Some(frame)) => frame,
             Ok(None) => return Ok(()), // duplicate: its audio and metadata are dropped
             Err(e) => {
@@ -1023,7 +1135,58 @@ pub fn write(
         )?;
         emitted += frame.pcm.len() as u64;
         Ok(())
-    })?;
+    };
+
+    let (pass, check) = if streamed {
+        let looked = opts.warp == Some(Warp::Stream)
+            || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
+        let mut hold = looked.then(|| Hold::new(HOLD_BYTES));
+        let mut walk = |unit: &oadec_truehd::Unit| -> Result<()> {
+            let Some(h) = hold.as_mut() else {
+                return on_unit(unit, None);
+            };
+            if let Held::Over { first, capped } = h.take(unit) {
+                let units = std::mem::take(&mut h.units);
+                hold = None;
+                let mut given = Some((first, capped));
+                for u in &units {
+                    on_unit(u, given.take())?;
+                }
+            }
+            Ok(())
+        };
+        let mut checking = crate::verify::CheckingThread::spawn(source.name());
+        let reader = source
+            .open()
+            .with_context(|| format!("opening {}", source.name()))?;
+        let once = crate::pipeline::Once::new(reader)
+            .map_err(|e| crate::pipeline::read_error(source.name(), e))?
+            .framed_as(crate::pipeline::Codec::TrueHd);
+        let end = crate::pipeline::Pass::run(
+            once,
+            source.name(),
+            source.watcher(),
+            &mut [&mut checking, &mut crate::pipeline::OnUnit(&mut walk)],
+        )?;
+        // a stream that ended while it was held: no whole payload in all of
+        // it, which is what a pass over a file of it finds
+        if let Some(h) = hold.take() {
+            let mut given = Some((None, false));
+            for u in &h.units {
+                on_unit(u, given.take())?;
+            }
+        }
+        (
+            crate::pipeline::truehd_summary(&end),
+            Checked::Done(Box::new(checking.verdict())),
+        )
+    } else {
+        let pass = input::for_each_unit(source, |unit| on_unit(&unit, None))?;
+        (
+            pass,
+            Checked::Thread(check.expect("a stream read again has its checks on a thread")),
+        )
+    };
 
     let Some(sink) = sink else {
         bail!("no access units found");
@@ -1686,13 +1849,13 @@ mod tests {
         }
     }
 
-    /// The TrueHD object output under `--trim-mode stream` keeps no trim
-    /// configurations: it says so in a note and the set is the one written
-    /// without the option, byte for byte (round 8 reads the warp mode alone
-    /// of a TrueHD stream's first whole payload; its trims, which Dolby's
-    /// TrueHD encoder writes too, M8.3, are not kept).
+    /// The TrueHD object output under `--trim-mode stream` writes what the
+    /// first whole payload declares (round 10; round 8 read the warp mode
+    /// alone of it). The fixture's payloads carry no trim element: the set
+    /// is the one written without the option, byte for byte, and nothing is
+    /// said, as of an E-AC-3 stream whose first payload declares none.
     #[test]
-    fn truehd_trim_mode_stream_keeps_none_and_says_so() {
+    fn truehd_trim_mode_stream_of_a_stream_without_trims_writes_none() {
         let dir = std::env::temp_dir().join(format!("oadec-thd-trim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1713,16 +1876,8 @@ mod tests {
             (String::from_utf8(remarks).unwrap(), atmos, metadata)
         };
         let (remarks, atmos, metadata) = run("stream", Some(TrimMode::Stream));
-        let mut note = Vec::new();
-        note_no_trim(
-            "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
-            &mut note,
-        )
-        .unwrap();
-        assert!(
-            remarks.contains(std::str::from_utf8(&note).unwrap()),
-            "{remarks}"
-        );
+        assert!(!remarks.contains("trim configurations"), "{remarks}");
+        assert!(!atmos.contains("trimMode"), "{atmos}");
         let (remarks, default, default_metadata) = run("default", None);
         assert!(!remarks.contains("trim configurations"), "{remarks}");
         assert_eq!(atmos.replace("stream.", "default."), default);
@@ -1794,5 +1949,182 @@ mod tests {
             "the metadata chunks were written"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The units of the fixture `name`, as a walk over its file hands them out.
+    fn units_of(name: &str) -> Vec<oadec_truehd::Unit> {
+        let source = Source::file(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oadec-cli/tests/fixtures")
+                .join(name),
+        );
+        let mut units = Vec::new();
+        input::for_each_unit(&source, |unit| {
+            units.push(unit);
+            Ok(())
+        })
+        .unwrap();
+        units
+    }
+
+    /// Round 10: a stream read once holds its units until it finds the
+    /// payload a pass over its file finds first, and the same one.
+    #[test]
+    fn the_hold_finds_the_first_payload_a_pass_over_the_file_finds() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oadec-cli/tests/fixtures/authored-scene.mlp");
+        let expected = first_truehd_payload(&Source::file(&path)).expect("a whole payload");
+        let mut hold = Hold::new(HOLD_BYTES);
+        let mut found = None;
+        for (i, unit) in units_of("authored-scene.mlp").iter().enumerate() {
+            match hold.take(unit) {
+                Held::Waiting => {}
+                Held::Over { first, capped } => {
+                    assert!(!capped);
+                    found = Some((i, first));
+                    break;
+                }
+            }
+        }
+        let (at, first) = found.expect("the look ended");
+        assert_eq!(first.as_ref(), Some(&expected));
+        // every unit up to and with the one it was found in is held, to be decoded
+        assert_eq!(hold.units.len(), at + 1);
+        assert_eq!(
+            hold.bytes,
+            hold.units.iter().map(|u| u.bytes.len()).sum::<usize>()
+        );
+    }
+
+    /// A stream with no payload is held until the cap, and then given up
+    /// on, said as such; under the cap it is held to its end.
+    #[test]
+    fn the_hold_gives_up_past_its_cap() {
+        let units = units_of("truehd-20-44k.thd");
+        let total: usize = units.iter().map(|u| u.bytes.len()).sum();
+        let mut hold = Hold::new(total);
+        assert!(units.iter().all(|u| matches!(hold.take(u), Held::Waiting)));
+        assert_eq!(hold.units.len(), units.len());
+        let cap = units[0].bytes.len() + units[1].bytes.len();
+        let mut hold = Hold::new(cap);
+        let ended: Vec<bool> = units
+            .iter()
+            .take(3)
+            .map(|u| {
+                matches!(
+                    hold.take(u),
+                    Held::Over {
+                        first: None,
+                        capped: true
+                    }
+                )
+            })
+            .collect();
+        // two units are the cap, the third is past it
+        assert_eq!(ended, [false, false, true]);
+    }
+
+    /// Round 10: the object output of a TrueHD stream read once, as it
+    /// arrives, is the output of its file: the same files, the same ledger,
+    /// the same remarks and the same findings, with the warp mode looked for
+    /// in a pass of its own over the file and in the units held back over the
+    /// stream.
+    #[test]
+    fn a_truehd_stream_read_once_writes_what_its_file_writes() {
+        let dir = std::env::temp_dir().join(format!("oadec-thd-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oadec-cli/tests/fixtures/authored-scene.mlp");
+        let bytes = std::fs::read(&path).unwrap();
+        for adm in [false, true] {
+            for warp in [None, Some(Warp::Stream), Some(Warp::Normal)] {
+                let opts = Options {
+                    adm,
+                    warp,
+                    ..Options::default()
+                };
+                let run = |source: &Source, side: &str| {
+                    let base = dir.join(side).join("out");
+                    let mut remarks = Vec::new();
+                    let written = write(source, &base, &opts, &mut remarks).unwrap();
+                    let losses = written.losses.clone();
+                    let mut said = Vec::new();
+                    written.print_summary(&mut said).unwrap();
+                    let said: Vec<String> = String::from_utf8(said)
+                        .unwrap()
+                        .lines()
+                        .filter(|l| !l.starts_with("speed:"))
+                        .map(|l| l.replace(&dir.join(side).display().to_string(), ""))
+                        .collect();
+                    let findings = format!("{:?}", written.findings().unwrap());
+                    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir.join(side))
+                        .unwrap()
+                        .map(|e| {
+                            let e = e.unwrap();
+                            (
+                                e.file_name().into_string().unwrap(),
+                                std::fs::read(e.path()).unwrap(),
+                            )
+                        })
+                        .collect();
+                    files.sort();
+                    (
+                        String::from_utf8(remarks).unwrap(),
+                        losses,
+                        said,
+                        findings,
+                        files,
+                    )
+                };
+                let file = run(&Source::file(&path), "file");
+                let once = run(
+                    &Source::once(
+                        crate::source::STDIN_NAME,
+                        std::io::Cursor::new(bytes.clone()),
+                    )
+                    .unwrap(),
+                    "once",
+                );
+                let at = format!("adm {adm}, warp {warp:?}");
+                assert!(!file.4.is_empty(), "{at}");
+                assert_eq!(file.0, once.0, "{at}: remarks");
+                assert_eq!(file.1, once.1, "{at}: ledger");
+                assert_eq!(file.2, once.2, "{at}: summary");
+                assert_eq!(file.3, once.3, "{at}: findings");
+                assert!(file.4 == once.4, "{at}: files");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// A stream read once that ends while its units are held, with no whole
+    /// payload in it, has them decoded at its end, as its file is: here a
+    /// TrueHD stream without objects, refused by both in the same words.
+    #[test]
+    fn a_truehd_stream_held_to_its_end_is_decoded_as_its_file_is() {
+        let dir = std::env::temp_dir().join(format!("oadec-thd-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oadec-cli/tests/fixtures/truehd-20-44k.thd");
+        let bytes = std::fs::read(&path).unwrap();
+        let opts = Options {
+            warp: Some(Warp::Stream),
+            ..Options::default()
+        };
+        let refused = |source: &Source, side: &str| {
+            let base = dir.join(side).join("out");
+            let e = write(source, &base, &opts, &mut Vec::new()).expect_err("no objects");
+            format!("{e:#}")
+        };
+        let file = refused(&Source::file(&path), "file");
+        let once = refused(
+            &Source::once(crate::source::STDIN_NAME, std::io::Cursor::new(bytes)).unwrap(),
+            "once",
+        );
+        assert_eq!(
+            file.replace(&path.display().to_string(), "NAME"),
+            once.replace(crate::source::STDIN_NAME, "NAME")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
