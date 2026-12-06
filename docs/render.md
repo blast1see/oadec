@@ -147,6 +147,13 @@ least significant bits of the 32-bit float output.
 
 ### Speed
 
-On a 60-second TrueHD stream of 16 elements, the renderer alone runs at about
-a thousand times real time to 7.1.4, so a render costs little more than the
-object decode it rides on.
+The whole command, from the stream to the WAVE file, against the object decode
+it rides on (`--format damf`), as the median of five runs on one machine:
+
+| Stream (60 s) | `--format damf` | `--render 7.1.4` | `--render 5.1` |
+|---|---|---|---|
+| TrueHD, 16 elements | 0.85 s (70×) | 0.93 s (65×) | 0.98 s (61×) |
+| E-AC-3 JOC, 15 objects and a bed channel | 0.99 s (60×) | 0.97 s (62×) | 0.94 s (64×) |
+
+The renderer alone runs at about a thousand times real time to 7.1.4; the
+rest is the decode, and a render writes less than an object file does.
