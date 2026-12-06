@@ -82,14 +82,7 @@ pub enum RampMode {
     /// The object's position and gain factor; the panner gives the gains at
     /// every sample. Beds ramp their gains either way.
     Position,
-    /// The gain vector, held for each block of [`RAMP_BLOCK`] samples of the
-    /// output timeline at the value the linear ramp has at the block's first
-    /// sample (or at the ramp's first sample, in the block it starts in).
-    Blocks,
 }
-
-/// Block length of [`RampMode::Blocks`], in samples.
-pub const RAMP_BLOCK: u64 = 32;
 
 /// How the 5.1 and 2.0 layouts are rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -603,7 +596,6 @@ impl Renderer {
         assert_eq!(output.len(), frames * outs, "output frames match the input");
         output.fill(0.0);
         let pos = self.position;
-        let ramp_mode = self.options.ramp;
         let Self {
             slots,
             panner,
@@ -661,16 +653,9 @@ impl Renderer {
                         continue;
                     }
                     let inv = 1.0 / slot.len as f32;
-                    let blocks = ramp_mode == RampMode::Blocks;
                     for i in s..end {
                         let x = input[i * n + e];
-                        let at = pos + i as u64;
-                        let at = if blocks {
-                            (at - at % RAMP_BLOCK).max(slot.start)
-                        } else {
-                            at
-                        };
-                        let p = (at - slot.start) as f32 * inv;
+                        let p = (pos + i as u64 - slot.start) as f32 * inv;
                         let row = &mut output[i * outs..(i + 1) * outs];
                         for &c in &slot.ramp_outputs {
                             let g = slot.from[c] + (slot.to[c] - slot.from[c]) * p;
@@ -1086,30 +1071,6 @@ mod tests {
             &run(&mut r, &[0.0, 0.0, 1.0]),
             &[H, 0.0, 0.0, 0.0, H, 0.0]
         ));
-    }
-
-    /// A block ramp holds each 32-sample block of the timeline at the value
-    /// the linear ramp has at the block's first sample (or the ramp's).
-    #[test]
-    fn a_block_ramp_steps_every_32_samples() {
-        let mut r = Renderer::with_options(
-            layout("2.0").unwrap(),
-            &[spec(Element::Object)],
-            RenderOptions {
-                ramp: RampMode::Blocks,
-                ..RenderOptions::default()
-            },
-        )
-        .unwrap();
-        r.push(0, 0, &object([-1.0, 1.0, 0.0], 0)).unwrap();
-        r.push(0, 10, &object([1.0, 1.0, 0.0], 64)).unwrap();
-        let out = run(&mut r, &[1.0; 100]);
-        let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
-        assert!(right[..32].iter().all(|&v| v == 0.0));
-        let p = |s: f32| (s - 10.0) / 64.0;
-        assert!(right[32..64].iter().all(|&v| (v - p(32.0)).abs() < 1e-6));
-        assert!(right[64..74].iter().all(|&v| (v - p(64.0)).abs() < 1e-6));
-        assert!(right[74..].iter().all(|&v| v == 1.0));
     }
 
     /// Elements on one loudspeaker add up, held or ramping (BS.2127-1

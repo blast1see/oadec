@@ -5033,8 +5033,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            self.len = change.ramp;'),
     ('r10-p8-ramp-one-sample-late',
      'crates/oadec-render/src/renderer.rs',
-     '                        let at = pos + i as u64;\n',
-     '                        let at = pos + i as u64 + 1;\n'),
+     'let p = (pos + i as u64 - slot.start) as f32 * inv;',
+     'let p = (pos + i as u64 + 1 - slot.start) as f32 * inv;'),
     ('r10-p8-interrupted-ramp-jumps',
      'crates/oadec-render/src/renderer.rs',
      'let from: Vec<f32> = (0..self.to.len()).map(|c| self.gain_at(c, at)).collect();',
@@ -5049,7 +5049,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            (Element::Bed(_), ElementState::Bed(s)) => {\n                let k = linear(s.gain);'),
     # Part B (stage 3). Killers: renderer::tests (sums on one loudspeaker,
     # object gain and activity, events out of order, repeated ids, the 5.1
-    # options of the guide, Lo/Ro, block ramps).
+    # options of the guide, Lo/Ro).
     ('r10-p8-held-items-overwrite',
      'crates/oadec-render/src/renderer.rs',
      '                        for &(c, g) in &slot.fixed_outputs {\n                            row[c] += g * x;',
@@ -5086,10 +5086,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-render/src/renderer.rs',
      '            _ => (1.0, db(-1.2), db(-6.2)),',
      '            _ => (1.0, db(-1.2), 0.0),'),
-    ('r10-p8-block-ramp-linear',
-     'crates/oadec-render/src/renderer.rs',
-     '                    let blocks = ramp_mode == RampMode::Blocks;',
-     '                    let blocks = false && ramp_mode == RampMode::Blocks;'),
 ]
 
 

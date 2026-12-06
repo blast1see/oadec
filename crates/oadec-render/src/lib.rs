@@ -25,6 +25,6 @@ pub use layout::{LAYOUTS, Layout, Speaker, layout};
 pub use oadec_spatial::program::WarpMode;
 pub use point::{PointPanner, point_gains};
 pub use renderer::{
-    Element, ElementSpec, RAMP_BLOCK, RampMode, RenderError, RenderOptions, Renderer, SmallLayout,
+    Element, ElementSpec, RampMode, RenderError, RenderOptions, Renderer, SmallLayout,
     program_elements,
 };

@@ -4,7 +4,8 @@
 //! ```text
 //! cargo run --release -p oadec-render --example render_damf -- \
 //!     <base> <layout> <out.wav> [--audio-f32 <raw> <channels>] \
-//!     [--bed cartesian|rules] [--ramp gain|position|blocks] //!     [--small direct|stream|normal|warping|loro|pliix]
+//!     [--bed cartesian|rules] [--ramp gain|position] \
+//!     [--small direct|stream|normal|warping|loro|pliix]
 //! ```
 //!
 //! `--small` picks how 5.1 and 2.0 are reached ([`SmallLayout`]): `direct`
@@ -335,7 +336,8 @@ fn main() -> Result<()> {
     if args.len() < 3 {
         return Err(
             "usage: render_damf <base> <layout> <out.wav> [--audio-f32 <raw> <channels>] \
-                    [--bed cartesian|rules] [--ramp gain|position|blocks]                     [--small direct|stream|normal|warping|loro|pliix]"
+                    [--bed cartesian|rules] [--ramp gain|position] \
+                    [--small direct|stream|normal|warping|loro|pliix]"
                 .into(),
         );
     }
@@ -369,7 +371,6 @@ fn main() -> Result<()> {
                 options.ramp = match value(i + 1)? {
                     "gain" => RampMode::Gain,
                     "position" => RampMode::Position,
-                    "blocks" => RampMode::Blocks,
                     v => return Err(bad(v).into()),
                 };
             }

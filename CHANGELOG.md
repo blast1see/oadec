@@ -13,8 +13,11 @@ Semantic Versioning.
   to 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 with the Cartesian
   point source panner of ITU-R BS.2127-1, bed channels by its DirectSpeakers
   rules with the positions of ETSI TS 103 420 annex B, object gain, and ramps
-  as linear gain interpolation. Size, zones, snap, divergence, screen, trims
-  and warp are not rendered yet.
+  as linear gain interpolation. As an option, 5.1 and 2.0 follow the Dolby
+  Atmos Renderer user's guide: the 5.1 downmix a programme's warp mode names
+  (direct render, room balance with the warp of ETSI TS 103 420, Lo/Ro or Pro
+  Logic IIx from 7.1), and 2.0 as the Lo/Ro of that 5.1. Size, zones, snap,
+  divergence, screen and trims are not rendered yet.
 
 ## [0.12.0] - 2026-12-05
 
