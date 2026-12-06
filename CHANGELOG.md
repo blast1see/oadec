@@ -25,6 +25,12 @@ Semantic Versioning.
   of a stream without an object presentation, no rule on the DRC fields, a
   presentation the first major sync does not carry, and `info` of a stream
   whose configuration changes.
+- Seamless branches (`docs/truehd.md`): every access unit decodes to its
+  frame at a jump, as the Dolby Reference Player gives it; truehdd 0.7.1
+  leaves out the branch unit at 84 of 108 valid branches whose output time
+  jumps, over eight library tracks. Where the Reference Player's length
+  differs (`docs/dolby-tools.md`): it gives the `zero_samples` padding of the
+  last access unit, and leaves out two units at a jump that is not a branch.
 
 ## [0.12.0] - 2026-12-05
 
