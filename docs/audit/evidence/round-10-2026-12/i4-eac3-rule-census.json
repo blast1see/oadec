@@ -1,1 +1,64 @@
-{}
+{
+ "question": "Do the rules round 10 adds for an AC-3 or E-AC-3 stream, each resting on a clause of ETSI TS 102 366 or TS 103 420 that says an encoder shall not code an element so, or on Figure 3-4 of the BDA white paper, fire on streams written by encoders in use, and does adding them change anything else `verify` says?",
+ "method": "`verify --json` of the build with the rules and of v0.12.0 were run over each stream and compared: the findings of the new rules, the exit code, the counts of every other rule. The streams of the corpus were read whole. Every AC-3 and E-AC-3 track of a library was cut from its head with `ffmpeg -c copy` (the first 600 seconds of the first 42 tracks, the first 120 seconds of the others) and the tracks of one of its folders were also read whole. Each frame a new rule fired on was printed with `oadec au` and set beside the frames around it: its size, whether its CRCs hold, where the parse ended. The tracks read last were also run with `--require-disc bd`. The streams are media and are not in the repository.",
+ "result": {
+  "the_corpus": {
+   "streams": 80,
+   "streams_by_syntax": {
+    "AC-3": 25,
+    "E-AC-3": 55
+   },
+   "frames": 139272,
+   "findings_of_the_new_rules": 0,
+   "exit_codes_that_changed": 0,
+   "streams_where_another_rule_counted_otherwise": 0
+  },
+  "the_library_heads": {
+   "tracks": 1146,
+   "tracks_by_codec": {
+    "ac3": 678,
+    "eac3": 468
+   },
+   "tracks_by_seconds_read": {
+    "600": 42,
+    "120": 1104
+   },
+   "frames": 4901304,
+   "tracks_that_failed_to_read": 0,
+   "exit_codes_that_changed": 0,
+   "tracks_where_another_rule_counted_otherwise": 0,
+   "what_the_new_rules_found": {
+    "frame.five_eighths": {
+     "tracks": 3,
+     "findings": 3,
+     "item_1": 2,
+     "item_2": 1
+    },
+    "every_other_rule": {
+     "tracks": 0,
+     "findings": 0
+    }
+   },
+   "the_frames_found": "each an AC-3 frame of 768 bytes whose CRCs hold and whose parse is complete, between frames that keep to the item: blocks 0 and 1 ending at bit 3909 and at bit 4047 of 6144 where five eighths is bit 3840; the mantissas of block 5 taking 2315 bits from bit 3814, with no auxiliary data, where three eighths is 2304. The last frame is one v0.12.0 already filed under `frame.tail_overrun`, an error, for its track's exit code. They are frames their encoders wrote so, not frames the parse misread.",
+   "item_2_read_wide": "With the auxiliary data of item 2 of clause 4.5 taken as every bit the blocks leave, the first 339 tracks read had 2 tracks with findings (1 and 1040), and the encoder of `oadec-synth` broke it on every frame. Both tracks cut again and read with the rule as it stands were clean. The rule as it stands fires on no frame the wide reading does not, so the 339 tracks read under the wide reading hold under it."
+  },
+  "the_library_whole": {
+   "tracks": 6,
+   "tracks_by_codec": {
+    "ac3": 1,
+    "eac3": 5
+   },
+   "frames": 1175381,
+   "findings_of_the_new_rules": 0,
+   "exit_codes_that_changed": 0
+  },
+  "require_disc_bd": {
+   "tracks": 807,
+   "of_them_also_read_whole": 6,
+   "that_breach_figure_3_4": 3,
+   "what_each_breaks": "a sample rate of 44100 Hz, in AC-3 2/0 tracks at 192 and 256 kbit/s; their container says 44100 Hz too",
+   "over_the_rate_or_the_channels": 0
+  },
+  "time": "`verify --json` of 30 streams of the corpus, 7 rounds alternating the two builds: the build with the rules took 0.978 of the time of v0.12.0, on a machine with other work running."
+ }
+}

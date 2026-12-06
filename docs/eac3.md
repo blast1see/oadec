@@ -1031,6 +1031,85 @@ decodes with every frame in its place, and stands against Dolby's decode at
 that end inside their tail at 108,5
 (`audit/evidence/engine-round-2026-11/64-mantissa-codes-above-their-range.json`).
 
+## What a frame breaks of the constraints on an encoder
+
+ETSI TS 102 366 says of many elements that an encoder "shall not" code them
+one way, and a decoder can still read a frame that does: an exponent strategy
+of reuse in block 0 (clauses 4.4.3.21 to 4.4.3.23), coupling with one channel
+in it (clause 4.5, item 5), exponents reused after the bins they cover moved
+(clause 4.5, item 6). The parser goes past such a place as a decoder has to,
+with what it holds from the block before or from nothing, and it now records
+each place it goes past (`oadec_eac3::Breach`). `verify` files every one under
+a rule of its own, at the frame and substream it is in:
+
+| Rule | What breaks it | Clauses |
+|---|---|---|
+| `audblk.exponent_reuse` | an exponent strategy of reuse with no exponents to reuse: a channel's or the LFE channel's in block 0, the coupling channel's in block 0 or where coupling begins | 4.4.3.21 to 4.4.3.23; 4.5, items 3 and 4 |
+| `audblk.parameter_reuse` | `cplstre`, `rematstr`, `baie`, `snroffste` or `deltbae` of reuse in block 0; `cplcoe`, `cplleake` or `cpldeltbae` of reuse where coupling, or the channel in it, begins | 4.4.3.7, .14, .19, .30, .36, .44, .48, .49 |
+| `audblk.reuse_after_change` | a channel's exponents reused after its end mantissa moved, the coupling channel's after the coupling range moved, the rematrixing flags after their number changed | 4.5, item 6 |
+| `audblk.coupling_channels` | coupling in a 1/0 or 1+1 frame, or with fewer than two channels in it | 4.5, item 5 |
+| `audblk.spx_region` | spectral extension that has no region to copy from (`spxstrtf` at or above the begin) or none to fill (the end at or below the begin) | E.1.3.3.4 to E.1.3.3.6, E.2.6.4.1 |
+| `audblk.delta_reserved` | a delta bit allocation code of 3 | 4.4.3.48, 4.4.3.49, Table 4.11 |
+| `audblk.delta_range` | delta segments that reach past the fifty bands | 6.2.2.6; 6.10.2, items 15 and 16 |
+| `bsi.dialnorm_reserved` | a `dialnorm` or `dialnorm2` of 0, which a decoder takes as -31 dB | 4.4.2.8, 4.4.2.16 |
+| `audfrm.unused_flag` (information) | `ahte`, `transproce`, `spxattene` or `frmfgaincode` set in a frame that does not use the tool | E.1.3.2.2, .4, .8, .11 |
+| `frame.five_eighths` | AC-3: the syncinfo, the bsi and blocks 0 and 1 past the first five eighths of the frame, or the mantissas of block 5, the auxiliary data the frame declares and the error check over the last three eighths | 4.5, items 1 and 2; 6.10.1, Table 6.34 |
+| `substream.order` | a stream that does not begin with independent substream 0, an independent or a dependent substream out of the order of its ids, a dependent substream after one converted from AC-3 | E.1.3.1.1, E.1.3.1.2 |
+| `substream.alignment` | an independent substream after 0 with another block count or sample rate | E.1.3.1.2 |
+| `emdf.payload_frequency` | more than one Object Audio Metadata or JOC payload in a frame | TS 103 420, 8.2 and Table 55 |
+| `disc.bd_primary` (an error, under `--require-disc bd` alone) | a stream no Blu-ray Disc takes as primary audio: Dolby Digital over 640 kbit/s or 5.1, Dolby Digital Plus over 4.736 Mbit/s or 7.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.1, Figure 3-4 |
+
+All are warnings but the information one and the disc: none changes the
+exit code of `verify` or of a delivery, and `--fail-on warning` makes them
+count. The
+substream order is followed from the headers alone; the payloads are counted
+in the pass over the skip fields. `oadec au FILE --index N` prints frame `N`
+field by field with what it breaks, under the same rules.
+
+Each rule rests on a clause that says "shall" of the element, and on what a
+census of real streams found. The 80 AC-3 and E-AC-3 streams of the corpus
+were read whole, and every AC-3 and E-AC-3 track of a library from its first
+frames (the heads of 1146 tracks, 4,901,304 frames) and 6
+tracks whole (1,175,381 frames): three frames broke a rule, all of them `frame.five_eighths`: AC-3 frames whose CRCs hold, between frames that keep to the clause, two with blocks 0 and 1 past the five eighths and one with the mantissas of block 5 over the three eighths. Their encoders wrote them so, and the rule stays a warning. Nothing else a report says
+changed, and no exit code did
+(`audit/evidence/round-10-2026-12/i4-eac3-rule-census.json`).
+
+Where the documents disagree, both readings are taken as valid and a rule
+fires only on a stream that breaks both: none of these rules turns on one of
+the differences between V1.2.1 and V1.4.1 of TS 102 366 and A/52:2018. Two
+readings were chosen with care:
+
+- Item 2 of clause 4.5 puts the mantissas of block 5, the auxiliary data and
+  the error check in the last three eighths of the frame. The auxiliary data
+  can be every bit the blocks leave (`auxbits`, which makes the item say that
+  block 5's mantissas begin at the five-eighths point or after it) or the
+  data `auxdatal` declares. A frame breaks the item where it breaks both,
+  which is where the mantissas of block 5, the declared data with `auxdatal`
+  and `auxdatae`, and the error check take more than three eighths. The
+  first reading alone would name every frame of an encoder that leaves its
+  spare bits after block 5, `oadec-synth`'s among them, and two tracks of the
+  census; the one frame of the census that breaks the item breaks both.
+- A mantissa code above its range is still no finding of a rule (above): it
+  is read as the top of the range, as Dolby's decoder reads it.
+
+Not checked, because no clause says it of the element or because it is
+inferred and not stated: spectral extension with no channel in it, a delta
+bit allocation reused after the bins it covers moved, coupling coordinates
+reused after the band structure changed.
+
+What a disc allows is judged when a run asks, as it is of a TrueHD stream:
+`verify --require-disc bd` holds the stream to Figure 3-4 of the BDA white
+paper, and files what breaks it under `disc.bd_primary`, an error. The rate
+is the stream's, every substream of every programme: the bytes from one
+syncframe that opens a frame (an AC-3 one, or independent substream 0) to
+the next, over the time the first decodes to. A stream with a syncframe of
+E-AC-3 is Dolby Digital Plus. The channels are the programme's, the LFE
+channel among them. `hddvd` and `dvda` are refused for this family, and the
+secondary audio stream of Figure 3-5 (Dolby Digital Plus to 256 kbit/s) and
+the bounds of a broadcast are not checked: no option names them yet. Of
+the 807 tracks of the census run with `--require-disc bd`, three break
+Figure 3-4, all AC-3 2/0 at 44.1 kHz, as their container says too.
+
 ## Delta bit allocation, on frames written for it
 
 Delta bit allocation (clause 6.2.2.6) lets an encoder move the masking curve
