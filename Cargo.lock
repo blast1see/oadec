@@ -410,6 +410,7 @@ dependencies = [
  "oadec-eac3",
  "oadec-emdf",
  "oadec-joc",
+ "oadec-render",
  "oadec-spatial",
  "oadec-synth",
  "oadec-truehd",

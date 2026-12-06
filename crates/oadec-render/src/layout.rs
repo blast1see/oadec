@@ -56,6 +56,43 @@ impl Layout {
     pub fn index(&self, name: &str) -> Option<usize> {
         self.speakers.iter().position(|s| s.name == name)
     }
+
+    /// The `dwChannelMask` of a `WAVEFORMATEXTENSIBLE` file of this layout,
+    /// or `None` when a channel has no speaker bit (top middle, wide): a
+    /// mask names the channels in its bit order, so it is only true when all
+    /// of them have one.
+    #[must_use]
+    pub fn wave_mask(&self) -> Option<u32> {
+        self.speakers
+            .iter()
+            .map(Speaker::wave_bit)
+            .try_fold(0u32, |mask, bit| bit.map(|b| mask | (1 << b)))
+    }
+}
+
+impl Speaker {
+    /// The `WAVEFORMATEXTENSIBLE` speaker bit of the channel: the surround
+    /// pair of 5.1 (M+110) and the side pair of 7.1 (M+090) are the side
+    /// bits, as oadec's TrueHD decode writes Ls and Rs; the 7.1 back pair
+    /// (M+135) the back bits.
+    #[must_use]
+    pub fn wave_bit(&self) -> Option<u8> {
+        Some(match self.name {
+            "L" => 0,
+            "R" => 1,
+            "C" => 2,
+            "LFE" => 3,
+            "Lrs" => 4,
+            "Rrs" => 5,
+            "Ls" | "Lss" => 9,
+            "Rs" | "Rss" => 10,
+            "Ltf" => 12,
+            "Rtf" => 14,
+            "Ltb" => 15,
+            "Rtb" => 17,
+            _ => return None,
+        })
+    }
 }
 
 const fn sp(name: &'static str, label: &'static str, x: f64, y: f64, z: f64) -> Speaker {
@@ -192,6 +229,25 @@ mod tests {
             ["L", "R", "C", "LFE", "Ls", "Rs"]
         );
         assert!(layout("22.2").is_none());
+    }
+
+    /// The masks follow the output order, one bit a channel in rising
+    /// order; a layout with a channel WAVE has no bit for has none.
+    #[test]
+    fn wave_masks() {
+        let mask = |n: &str| layout(n).unwrap().wave_mask();
+        assert_eq!(mask("2.0"), Some(0x3));
+        assert_eq!(mask("5.1"), Some(0x60F));
+        assert_eq!(mask("5.1.2"), Some(0x560F));
+        assert_eq!(mask("5.1.4"), Some(0x2D60F));
+        assert_eq!(mask("7.1"), Some(0x63F));
+        assert_eq!(mask("7.1.4"), Some(0x2D63F));
+        assert_eq!(mask("7.1.2"), None);
+        assert_eq!(mask("9.1.6"), None);
+        for l in &LAYOUTS {
+            let bits: Vec<u8> = l.speakers.iter().filter_map(Speaker::wave_bit).collect();
+            assert!(bits.windows(2).all(|w| w[0] < w[1]), "{}", l.name);
+        }
     }
 
     /// Clause 7.3.10 needs every loudspeaker on the surface of the room cube

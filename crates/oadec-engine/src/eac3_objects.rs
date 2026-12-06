@@ -26,7 +26,7 @@ use oadec_joc::{
 use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
-use crate::damf::{Options, Sink, Warp, note_no_warp_mode, open_sink_for};
+use crate::damf::{Options, Sink, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
@@ -1366,7 +1366,7 @@ pub struct Written {
 
 impl Written {
     fn target(&self) -> &'static str {
-        if self.opts.adm { "adm" } else { "damf" }
+        crate::damf::target(&self.opts)
     }
 
     /// Says on stderr what was decoded and written, and what the output
@@ -1376,7 +1376,7 @@ impl Written {
         writeln!(
             err,
             "{}: {} frames x {} channels ({}) in {}{}",
-            if self.opts.adm { "ADM BWF" } else { "DAMF" },
+            crate::damf::output_name(&self.opts),
             summary.frames,
             summary.channels,
             format_duration(summary.frames as f64 / f64::from(rate.max(1))),
@@ -1386,6 +1386,7 @@ impl Written {
                 .map_or_else(String::new, |p| p.display().to_string()),
             summary.note
         )?;
+        crate::damf::print_said(summary, err)?;
         crate::damf::note_non_profile(&self.opts, err)?;
         writeln!(
             err,
@@ -1600,11 +1601,19 @@ pub fn write_with(
             // A payload with a reserved extension still says what the downmix
             // and the objects are, so a stream that starts with one decodes
             // from the zero history of clause 6.6.5 instead of not at all.
+            let refuse = |why: &str| {
+                let e = anyhow::anyhow!("{why}");
+                if opts.render.is_some() {
+                    e.context(crate::render::NO_OBJECTS)
+                } else {
+                    e
+                }
+            };
             let Some(header) = joc.as_ref().map(Joc::header).or(joc_reserved) else {
-                bail!("the first frame carries no JOC payload");
+                return Err(refuse("the first frame carries no JOC payload"));
             };
             let Some((o, _)) = oamds.first() else {
-                bail!("the first frame carries no Object Audio Metadata");
+                return Err(refuse("the first frame carries no Object Audio Metadata"));
             };
             let p = Program::from_oamd(o);
             pipeline = Some(Pipeline::new(
@@ -1625,7 +1634,8 @@ pub fn write_with(
                 pl.set_compat(compat);
             }
             if opts.warp == Some(Warp::Stream) && declared_warp(o).is_none() {
-                note_no_warp_mode(
+                note_no_warp_mode_for(
+                    opts,
                     "the first payload of this stream declares no warp mode",
                     remarks,
                 )?;

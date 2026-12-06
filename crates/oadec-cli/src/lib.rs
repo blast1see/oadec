@@ -29,6 +29,7 @@ mod joc_config;
 mod joc_offset;
 mod pipe;
 mod progress;
+mod render;
 mod repair;
 mod samples;
 mod thd_demux;
@@ -206,6 +207,15 @@ enum Command {
         /// Output container.
         #[arg(long, value_enum, default_value_t = FormatArg::Wav)]
         format: FormatArg,
+        /// Render the object programme to a loudspeaker layout as it is
+        /// decoded, instead of writing it: 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
+        /// 7.1.2, 7.1.4 or 9.1.6. The output is 32-bit float samples in the
+        /// layout's channel order (--format wav or pcm); 5.1 and 2.0 are the
+        /// downmixes the stream's warp mode names, or --warp-mode. A stream
+        /// without an object programme is refused. Experimental: see
+        /// docs/render.md for what is measured.
+        #[arg(long, value_name = "LAYOUT", value_parser = oadec_engine::render::layout_named)]
+        render: Option<&'static oadec_engine::render::Layout>,
         /// PCM/WAV: channel order of the samples; `interchange` when absent.
         /// An object output has the order of its format.
         #[arg(long, value_enum)]
@@ -788,6 +798,7 @@ where
             presentation,
             format,
             order,
+            render,
             keep_duplicates,
             on_error,
             start,
@@ -876,6 +887,46 @@ where
             // a decode to samples makes no objects, and says so once every
             // refusal below has passed (`joc_compat_does_nothing`)
             let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);
+            if let Some(layout) = render {
+                let asked = render::Asked {
+                    file,
+                    output,
+                    layout,
+                    format,
+                    presentation,
+                    every: every || every_programme,
+                    object_options: given_for_objects || trim_mode.is_some(),
+                    order: order.is_some(),
+                    warp: warp_mode.map(Warp::from),
+                    sample_options: json
+                        || report.is_some()
+                        || pipeline_stats.is_some()
+                        || on_layout_change.is_some()
+                        || start.is_some(),
+                    channel_options: core_only || decorrelate || programme.is_some(),
+                    keep_duplicates,
+                    on_error,
+                    no_dither,
+                    no_tpnp,
+                    ecpl_spec,
+                    no_clip_gain,
+                    flat_quadrature,
+                    sparse_as_printed,
+                    steep_as_printed,
+                    joc_lag,
+                    joc_low_band: joc_low_band.map(JocLowBand::from),
+                    joc_phase,
+                    joc_low_fir,
+                    joc_tap: joc_tap.is_some(),
+                    aht_coupling_fill,
+                };
+                break 'decode render::decode(asked, joc_compat, err).map(|verdict| {
+                    if matches!(verdict, Verdict::Clean) {
+                        eprintln!("done");
+                    }
+                    ExitCode::from(verdict.exit_code())
+                });
+            }
             if every_programme {
                 // Every programme is a file of its own, written in one pass
                 // over a stream read once, from a file or a pipe.
@@ -1245,6 +1296,7 @@ where
                             aht_coupling_fill,
                             // refused above for E-AC-3
                             on_error: None,
+                            render: None,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1332,6 +1384,7 @@ where
                         aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                         joc: JocOverrides::default(),
                         on_error,
+                        render: None,
                     };
                     joc_compat_does_nothing(joc_compat, err, |err| {
                         damf::run(&source, &output, &options, err)

@@ -8,8 +8,8 @@
 141 decode -o -: the receiver closed standard output before the samples ended
 ```
 
-Every command uses the same codes, and 4 belongs to the object outputs alone
-(below). Every command that delivers audio or metadata decides between 0 and 7
+Every command uses the same codes, and 4 belongs to the object outputs and
+the render of the object programme (`decode --render`) alone (below). Every command that delivers audio or metadata decides between 0 and 7
 with the same list of faults that `verify` uses; `emdf` and `oamd`, which walk
 only the metadata they report, run the checks of `verify` over the stream
 beside their walk and take its verdict with their own, and every TrueHD
@@ -176,6 +176,7 @@ what the format is.
 | `emdf`, `oamd` | clean | non-conformant: a fault `verify` finds in the stream, or one in the metadata they read | could not be read, or holds no stream |
 | `decode` (PCM, WAV, CAF, DAMF, ADM, objects) | clean | a fault above, a TrueHD access unit or a frame of AC-3 or E-AC-3 concealed among them | fatal decode failure (a TrueHD one only with `--on-error stop`, or before the first output sample), no access unit or whole syncframe in the file, a configuration change before any output, a DVD-Audio (FBB) stream whose second channel group runs at another rate, an object output asked of an FBB stream, or an option that does not apply (below) |
 | `decode --format damf\|adm` with a declared loss | -- | 4 (above) | -- |
+| `decode --render` with a declared loss (what the programme model does not carry, as for `--format damf`; `docs/render.md`) | -- | 4 (above) | -- |
 | `decode -o -` | as `decode` | as `decode`, and a change of the channels or the sampling frequency (below) | as `decode`, and an object format, a terminal on standard output, or `--report -` (below) |
 | `compare` | matches and clean | differs, or a fault above | could not be read, holds no stream, or an option that does not apply (below) |
 | `thd-demux`, `eac3-joc-config`, `eac3-ecpl-inject` | always | — | could not be written |

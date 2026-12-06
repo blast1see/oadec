@@ -62,6 +62,7 @@ pub mod integrity;
 pub mod oamd;
 pub mod pipeline;
 pub mod protection;
+pub mod render;
 pub mod scan;
 pub mod source;
 pub mod spool;
