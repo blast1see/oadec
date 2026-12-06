@@ -2824,3 +2824,56 @@ fn joc_compat_reaches_the_tap() {
     }
     std::fs::remove_dir_all(&work).unwrap();
 }
+
+/// `oadec au` on an AC-3 stream prints one frame field by field and what it
+/// breaks under the rule verify files it under. Frame 1 of the AC-3 fixture
+/// is given a `dialnorm` of 0, which clause 4.4.2.8 of TS 102 366 reserves;
+/// frame 0 is left as it is. A frame past the end is refused (exit 2).
+#[test]
+fn au_prints_a_frame_of_an_ac3_stream_and_what_it_breaks() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3");
+    let mut stream = std::fs::read(path).expect("the fixture");
+    let first = FrameHeader::parse(&stream).expect("a frame").frame_bytes;
+    let second = FrameHeader::parse(&stream[first..])
+        .expect("a frame")
+        .frame_bytes;
+    // bsid, bsmod, acmod 2/0, dsurmod and lfeon come before it
+    let bit = 8 * first + 40 + 5 + 3 + 3 + 2 + 1;
+    put_bits(&mut stream, bit, 5, 0);
+    oadec_eac3::repair::fix_crcs(&mut stream[first..first + second]).expect("a whole frame");
+    let dir = temp("au");
+    let file = dir.join("dialnorm.ac3");
+    std::fs::write(&file, &stream).unwrap();
+    let name = file.to_str().unwrap();
+
+    let untouched = oadec(&["au", "--index", "0", name]);
+    assert_eq!(untouched.status.code(), Some(0), "{}", stderr(&untouched));
+    let text = String::from_utf8_lossy(&untouched.stdout);
+    assert!(text.starts_with("Frame:             0 at byte 0"), "{text}");
+    assert!(
+        text.contains("Syncframe:         AC-3 ac3 substream 0"),
+        "{text}"
+    );
+    assert!(text.contains("  breaches:        none"), "{text}");
+
+    let broken = oadec(&["au", "--index", "1", "--json", name]);
+    assert_eq!(broken.status.code(), Some(0), "{}", stderr(&broken));
+    let v: Value = serde_json::from_slice(&broken.stdout).expect("JSON");
+    assert_eq!(v["offset"], first);
+    let syncframe = &v["syncframes"][0];
+    assert_eq!(syncframe["bsi"]["dialnorm"], 0);
+    assert_eq!(syncframe["crc_ok"], true);
+    assert_eq!(syncframe["audio_blocks"].as_array().map(Vec::len), Some(6));
+    assert_eq!(syncframe["breaches"][0]["rule"], "bsi.dialnorm_reserved");
+    assert_eq!(syncframe["breaches"][0]["severity"], "warning");
+
+    let past = oadec(&["au", "--index", "100000", name]);
+    assert_eq!(past.status.code(), Some(2));
+    assert!(
+        stderr(&past).contains("there is no frame 100000"),
+        "{}",
+        stderr(&past)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

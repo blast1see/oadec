@@ -131,6 +131,8 @@ pub struct Bsi {
     pub addbsi: Vec<u8>,
     /// Bit position just after the `bsi` (from the start of the frame).
     pub end_bit: usize,
+    /// Bit positions of `dialnorm` and, in a 1+1 frame, `dialnorm2`.
+    pub dialnorm_bits: (usize, Option<usize>),
 }
 
 impl Bsi {
@@ -184,6 +186,7 @@ fn parse_ac3(r: &mut BitReader<'_>, h: &FrameHeader, bsi: &mut Bsi) -> Result<()
         bsi.dsurmod = Some(r.read(2)? as u8);
     }
     r.skip(1)?; // lfeon
+    bsi.dialnorm_bits.0 = r.position();
     bsi.dialnorm = r.read(5)? as u8;
     if r.read_bool()? {
         bsi.compr = Some(r.read(8)? as u8);
@@ -195,6 +198,7 @@ fn parse_ac3(r: &mut BitReader<'_>, h: &FrameHeader, bsi: &mut Bsi) -> Result<()
         r.skip(5 + 2)?; // mixlevel, roomtyp
     }
     if acmod == 0 {
+        bsi.dialnorm_bits.1 = Some(r.position());
         bsi.dialnorm2 = Some(r.read(5)? as u8);
         if r.read_bool()? {
             bsi.compr2 = Some(r.read(8)? as u8);
@@ -245,11 +249,13 @@ fn parse_eac3(r: &mut BitReader<'_>, h: &FrameHeader, bsi: &mut Bsi) -> Result<(
     r.skip(3 + 1 + 5)?; // acmod, lfeon, bsid
     let acmod = h.acmod;
     let blocks = usize::from(h.blocks);
+    bsi.dialnorm_bits.0 = r.position();
     bsi.dialnorm = r.read(5)? as u8;
     if r.read_bool()? {
         bsi.compr = Some(r.read(8)? as u8);
     }
     if acmod == 0 {
+        bsi.dialnorm_bits.1 = Some(r.position());
         bsi.dialnorm2 = Some(r.read(5)? as u8);
         if r.read_bool()? {
             bsi.compr2 = Some(r.read(8)? as u8);

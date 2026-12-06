@@ -618,6 +618,13 @@ fn a_call_refuses_what_the_command_refuses_in_its_words() {
             },
             ["--fail-on", "warning"],
         ),
+        (
+            VerifyOptions {
+                require_disc: vec![Disc::BluRay],
+                ..VerifyOptions::default()
+            },
+            ["--require-disc", "bd"],
+        ),
     ] {
         let report = api::verify(&source, &rules).expect("taken");
         let said = oadec(&["verify", "--json", args[0], args[1], name]);
@@ -637,10 +644,10 @@ fn a_call_refuses_what_the_command_refuses_in_its_words() {
         ),
         (
             VerifyOptions {
-                require_disc: vec![Disc::BluRay],
+                require_disc: vec![Disc::DvdAudio],
                 ..VerifyOptions::default()
             },
-            ["--require-disc", "bd"],
+            ["--require-disc", "dvda"],
         ),
     ] {
         let refused = api::verify(&source, &rules).expect_err("refused");

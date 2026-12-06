@@ -24,9 +24,16 @@ pub const TS_102_366: &str = "ETSI TS 102 366 V1.4.1";
 /// E-AC-3).
 pub const TS_103_420: &str = "ETSI TS 103 420 V1.2.1";
 
+/// The Blu-ray Disc Association's white paper on the BD-ROM audio visual
+/// application format, whose Figure 3-4 bounds a primary audio stream.
+pub const BDA: &str =
+    "BDA, White Paper BD-ROM Audio Visual Application Format Specifications, version 2.5 (2011)";
+
 const MATRIX: &str = "docs/audit/conformance-matrix.md";
 const PARITY: &str = "docs/audit/evidence/engine-round-2026-11/22-verdict-parity.json";
 const CENSUS: &str = "docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json";
+/// What the rules round 10 adds find in the streams of a library: nothing.
+const R10_CENSUS: &str = "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json";
 
 oadec_diag::catalog! {
     /// A check `verify` makes on a stream of the AC-3 family.
@@ -367,6 +374,141 @@ oadec_diag::catalog! {
         summary: "a JOC payload whose sequence counter is neither 0 nor the one after the counter of the payload before it: frames are missing, repeated or out of order",
         provenance: [spec(TS_103_420, "6.3.3.3"), measured(CENSUS)],
     },
+    /// An exponent strategy of reuse with nothing to reuse (round 10).
+    AudblkExponentReuse {
+        id: "audblk.exponent_reuse",
+        severity: Warning,
+        legacy: None,
+        summary: "an exponent strategy says reuse where there are no exponents before it: a channel's or the LFE channel's in block 0, the coupling channel's in block 0 or in the block coupling begins in; the exponents left from before are used",
+        provenance: [spec(TS_102_366, "4.4.3.21, 4.4.3.22, 4.4.3.23; 4.5, items 3 and 4"), measured(R10_CENSUS)],
+    },
+    /// Another element that says reuse with nothing before it (round 10).
+    AudblkParameterReuse {
+        id: "audblk.parameter_reuse",
+        severity: Warning,
+        legacy: None,
+        summary: "an element says reuse where the standard forbids it: cplstre, rematstr, baie, snroffste or deltbae in block 0, cplleake, cplcoe or cpldeltbae in the block coupling, or the channel's coupling, begins in; what was left from before is used",
+        provenance: [spec(TS_102_366, "4.4.3.7, 4.4.3.14, 4.4.3.19, 4.4.3.30, 4.4.3.36, 4.4.3.44, 4.4.3.48, 4.4.3.49"), measured(R10_CENSUS)],
+    },
+    /// An element reused although its size changed (round 10).
+    AudblkReuseAfterChange {
+        id: "audblk.reuse_after_change",
+        severity: Warning,
+        legacy: None,
+        summary: "an element is reused from the block before although what its size depends on changed: a channel's exponents after its end mantissa moved, the coupling channel's after the coupling range moved, the rematrixing flags after their number changed",
+        provenance: [spec(TS_102_366, "4.5, item 6"), measured(R10_CENSUS)],
+    },
+    /// Coupling of one channel, or in a frame of one (round 10).
+    AudblkCouplingChannels {
+        id: "audblk.coupling_channels",
+        severity: Warning,
+        legacy: None,
+        summary: "a block uses coupling in a 1/0 or 1+1 frame, or with fewer than two channels in coupling",
+        provenance: [spec(TS_102_366, "4.5, item 5"), measured(R10_CENSUS)],
+    },
+    /// Spectral extension with an empty region (round 10).
+    AudblkSpxRegion {
+        id: "audblk.spx_region",
+        severity: Warning,
+        legacy: None,
+        summary: "spectral extension with no region to copy from, its copy start at or above its begin, or none to fill, its end at or below its begin",
+        provenance: [spec(TS_102_366, "E.1.3.3.4, E.1.3.3.5, E.1.3.3.6, E.2.6.4.1"), measured(R10_CENSUS)],
+    },
+    /// The reserved delta bit allocation code (round 10).
+    AudblkDeltaReserved {
+        id: "audblk.delta_reserved",
+        severity: Warning,
+        legacy: None,
+        summary: "a delta bit allocation code (cpldeltbae or deltbae) of 3, which the table reserves and after which a decoder should mute; it is read as no delta",
+        provenance: [spec(TS_102_366, "4.4.3.48, 4.4.3.49, Table 4.11"), measured(R10_CENSUS)],
+    },
+    /// Delta bit allocation past the fifty bands (round 10).
+    AudblkDeltaRange {
+        id: "audblk.delta_range",
+        severity: Warning,
+        legacy: None,
+        summary: "delta bit allocation segments (cpldeltoffst and cpldeltlen, or deltoffst and deltlen) that add up past the fifty bands of the masking curve; the bands past it are left as they are",
+        provenance: [spec(TS_102_366, "6.2.2.6; 6.10.2, items 15 and 16"), measured(R10_CENSUS)],
+    },
+    /// The reserved dialogue level (round 10).
+    BsiDialnormReserved {
+        id: "bsi.dialnorm_reserved",
+        severity: Warning,
+        legacy: None,
+        summary: "a frame codes dialnorm, or dialnorm2, as 0, which the clause reserves and a decoder takes as -31 dB",
+        provenance: [spec(TS_102_366, "4.4.2.8, 4.4.2.16"), measured(R10_CENSUS)],
+    },
+    /// A frame-level enable flag for a tool the frame does not use (round 10).
+    AudfrmUnusedFlag {
+        id: "audfrm.unused_flag",
+        severity: Info,
+        legacy: None,
+        summary: "an E-AC-3 frame sets an enable flag for a tool it then does not use: ahte with no channel coded with the hybrid transform, transproce with no channel in transient pre-noise processing, spxattene with no channel attenuated, frmfgaincode with no fast gain codes sent",
+        provenance: [spec(TS_102_366, "E.1.3.2.2, E.1.3.2.4, E.1.3.2.8, E.1.3.2.11"), measured(R10_CENSUS)],
+    },
+    /// AC-3 blocks 0 and 1 past five eighths of the frame (round 10).
+    FrameFiveEighths {
+        id: "frame.five_eighths",
+        severity: Warning,
+        legacy: None,
+        summary: "an AC-3 frame's syncinfo, bsi and blocks 0 and 1 run past the first five eighths of the frame, which crc1 covers, or the mantissas of block 5 begin inside them: a decoder that starts at that point reads what it has not checked",
+        provenance: [spec(TS_102_366, "4.5, items 1 and 2; 6.10.1, Table 6.34"), measured(R10_CENSUS)],
+    },
+    /// Substreams out of their order (round 10).
+    SubstreamOrder {
+        id: "substream.order",
+        severity: Warning,
+        legacy: None,
+        summary: "a syncframe out of the order of substreams: an independent substream whose id is neither 0 nor the one after the independent substream before it, a dependent substream whose id is not the one after the dependent substream before it in its group, or one after an independent substream converted from AC-3, which has none",
+        provenance: [spec(TS_102_366, "E.1.3.1.1, E.1.3.1.2"), measured(R10_CENSUS)],
+    },
+    /// An independent substream that does not line up with substream 0
+    /// (round 10).
+    SubstreamAlignment {
+        id: "substream.alignment",
+        severity: Warning,
+        legacy: None,
+        summary: "an independent substream other than 0 whose block count or sample rate is not that of independent substream 0",
+        provenance: [spec(TS_102_366, "E.1.3.1.2"), measured(R10_CENSUS)],
+    },
+    /// An Object Audio Metadata or JOC payload more than once in a frame
+    /// (round 10).
+    EmdfPayloadFrequency {
+        id: "emdf.payload_frequency",
+        severity: Warning,
+        legacy: None,
+        summary: "a syncframe whose EMDF containers carry the Object Audio Metadata payload, or the JOC payload, more than once, where the table allows one a frame; the first is read",
+        provenance: [spec(TS_103_420, "8.2, Table 55"), measured(R10_CENSUS)],
+    },
+    /// `verify --require-disc bd`: a stream Blu-ray Disc does not take as
+    /// primary audio (round 10).
+    DiscBdPrimary {
+        id: "disc.bd_primary",
+        severity: Error,
+        legacy: None,
+        summary: "verify --require-disc bd: the stream is no primary audio stream of a Blu-ray Disc, which takes Dolby Digital to 640 kbit/s and 5.1 and Dolby Digital Plus to 4.736 Mbit/s and 7.1, at 48 kHz",
+        provenance: [spec(BDA, "3.4.1, Figure 3-4"), measured(R10_CENSUS)],
+    },
+}
+
+impl RuleId {
+    /// The rule a [`crate::Breach`] of the syntax of a frame breaks.
+    #[must_use]
+    pub fn of_breach(kind: crate::BreachKind) -> Self {
+        use crate::BreachKind as K;
+        match kind {
+            K::ExponentReuse => Self::AudblkExponentReuse,
+            K::ParameterReuse => Self::AudblkParameterReuse,
+            K::ReuseAfterChange => Self::AudblkReuseAfterChange,
+            K::CouplingChannels => Self::AudblkCouplingChannels,
+            K::SpxRegion => Self::AudblkSpxRegion,
+            K::DeltaReserved => Self::AudblkDeltaReserved,
+            K::DeltaRange => Self::AudblkDeltaRange,
+            K::DialnormReserved => Self::BsiDialnormReserved,
+            K::UnusedFrameFlag => Self::AudfrmUnusedFlag,
+            K::FiveEighths => Self::FrameFiveEighths,
+        }
+    }
 }
 
 impl RuleId {
@@ -377,7 +519,8 @@ impl RuleId {
     /// index that disagrees with the object total change neither the audio
     /// nor the metadata. `verify` counts them and exits 7, and a decode of
     /// the same stream keeps its verdict (`docs/exit-codes.md`). A rule that
-    /// fails no stream by default is no fault of a delivery either.
+    /// fails no stream by default is no fault of a delivery either, and nor
+    /// is a disc format the run asked the stream to fit.
     #[must_use]
     pub fn faults_a_delivery(self) -> bool {
         !matches!(
@@ -386,6 +529,7 @@ impl RuleId {
                 | Self::SubstreamTailOverrun
                 | Self::EmdfPayloadConfig
                 | Self::BsiComplexityIndex
+                | Self::DiscBdPrimary
         ) && self.info().severity >= oadec_diag::Severity::Error
     }
 }
@@ -470,6 +614,20 @@ mod tests {
                 "emdf.protection_truncated",
                 "joc.sequence_restart",
                 "joc.sequence_gap",
+                "audblk.exponent_reuse",
+                "audblk.parameter_reuse",
+                "audblk.reuse_after_change",
+                "audblk.coupling_channels",
+                "audblk.spx_region",
+                "audblk.delta_reserved",
+                "audblk.delta_range",
+                "bsi.dialnorm_reserved",
+                "audfrm.unused_flag",
+                "frame.five_eighths",
+                "substream.order",
+                "substream.alignment",
+                "emdf.payload_frequency",
+                "disc.bd_primary",
             ]
         );
     }
@@ -498,9 +656,21 @@ mod tests {
     /// (`oamd.padding`), are warnings, as `oamd.reserved_value` is. The list
     /// is exactly these seven: one that leaves the catalog, or an eighth that
     /// joins the list, fails this test.
+    ///
+    /// Round 10 (I4) adds the constraints TS 102 366 puts on the syntax of a
+    /// frame and on the order of its substreams, and the frequency Table 55
+    /// of TS 103 420 gives the object payloads. Each is a "shall" of the
+    /// standard and none fired on a library (`R10_CENSUS`); they are
+    /// warnings, as the TrueHD rules of the same kind are
+    /// (`segment.block_count`, `au.sync_emulation`), and fail no stream by
+    /// default. One is information: an enable flag set for a tool the frame
+    /// does not use (`audfrm.unused_flag`), which changes nothing decoded.
+    /// And one is an error that only a run asks for, as the TrueHD rule of
+    /// a disc is: a stream no Blu-ray Disc takes as primary audio, under
+    /// `--require-disc bd` (`disc.bd_primary`).
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const EXCEPTIONS: [(&str, Severity); 7] = [
+        const EXCEPTIONS: [(&str, Severity); 20] = [
             ("oamd.version", Severity::Warning),
             ("oamd.reserved_value", Severity::Warning),
             ("oamd.unknown_element", Severity::Warning),
@@ -508,6 +678,19 @@ mod tests {
             ("oamd.padding", Severity::Warning),
             ("emdf.duration_groups", Severity::Warning),
             ("emdf.protection_truncated", Severity::Error),
+            ("audblk.exponent_reuse", Severity::Warning),
+            ("audblk.parameter_reuse", Severity::Warning),
+            ("audblk.reuse_after_change", Severity::Warning),
+            ("audblk.coupling_channels", Severity::Warning),
+            ("audblk.spx_region", Severity::Warning),
+            ("audblk.delta_reserved", Severity::Warning),
+            ("audblk.delta_range", Severity::Warning),
+            ("bsi.dialnorm_reserved", Severity::Warning),
+            ("frame.five_eighths", Severity::Warning),
+            ("substream.order", Severity::Warning),
+            ("substream.alignment", Severity::Warning),
+            ("emdf.payload_frequency", Severity::Warning),
+            ("disc.bd_primary", Severity::Error),
         ];
         let mut excepted = Vec::new();
         for rule in RuleId::ALL {
@@ -531,9 +714,22 @@ mod tests {
                 "oamd.unread_element",
                 "oamd.padding",
                 "emdf.duration_groups",
-                "emdf.protection_truncated"
+                "emdf.protection_truncated",
+                "audblk.exponent_reuse",
+                "audblk.parameter_reuse",
+                "audblk.reuse_after_change",
+                "audblk.coupling_channels",
+                "audblk.spx_region",
+                "audblk.delta_reserved",
+                "audblk.delta_range",
+                "bsi.dialnorm_reserved",
+                "frame.five_eighths",
+                "substream.order",
+                "substream.alignment",
+                "emdf.payload_frequency",
+                "disc.bd_primary",
             ],
-            "the exceptions are these seven, and all are in the catalog"
+            "the exceptions are these twenty, and all are in the catalog"
         );
     }
 
@@ -585,6 +781,20 @@ mod tests {
                 "emdf.payload_unparsed",
                 "joc.sequence_restart",
                 "joc.sequence_gap",
+                "audblk.exponent_reuse",
+                "audblk.parameter_reuse",
+                "audblk.reuse_after_change",
+                "audblk.coupling_channels",
+                "audblk.spx_region",
+                "audblk.delta_reserved",
+                "audblk.delta_range",
+                "bsi.dialnorm_reserved",
+                "audfrm.unused_flag",
+                "frame.five_eighths",
+                "substream.order",
+                "substream.alignment",
+                "emdf.payload_frequency",
+                "disc.bd_primary",
             ]
         );
         for rule in RuleId::ALL {
@@ -611,6 +821,39 @@ mod tests {
             assert_eq!(rule.info().severity, severity, "{id}");
             assert!(rule.info().legacy_counter.is_none(), "{id}");
         }
+    }
+
+    /// Every kind of breach the parser records is filed under a rule of its
+    /// own, and each of those rules rests on the standard.
+    #[test]
+    fn every_breach_has_a_rule_of_its_own() {
+        use crate::BreachKind as K;
+        let kinds = [
+            K::ExponentReuse,
+            K::ParameterReuse,
+            K::ReuseAfterChange,
+            K::CouplingChannels,
+            K::FiveEighths,
+            K::SpxRegion,
+            K::DeltaReserved,
+            K::DeltaRange,
+            K::DialnormReserved,
+            K::UnusedFrameFlag,
+        ];
+        let mut rules: Vec<RuleId> = kinds.iter().map(|&k| RuleId::of_breach(k)).collect();
+        for rule in &rules {
+            assert!(
+                rule.info()
+                    .provenance
+                    .iter()
+                    .any(|p| matches!(p, Provenance::Spec { .. })),
+                "{}",
+                rule.info().id
+            );
+        }
+        rules.sort_by_key(|r| r.info().id);
+        rules.dedup();
+        assert_eq!(rules.len(), kinds.len());
     }
 
     /// The part of `docs/conformance-rules.md` about this family is the

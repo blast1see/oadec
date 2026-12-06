@@ -6,6 +6,43 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **`verify` of an AC-3 or E-AC-3 stream names what a frame breaks of the
+  constraints TS 102 366 puts on an encoder**, each under a rule of its own
+  with the frame and the substream it is in: an exponent strategy or a
+  parameter of reuse where there is nothing to reuse
+  (`audblk.exponent_reuse`, `audblk.parameter_reuse`), a reuse after the
+  dimensions changed (`audblk.reuse_after_change`), coupling with fewer than
+  two channels (`audblk.coupling_channels`), spectral extension without a
+  region to copy or to fill (`audblk.spx_region`), a delta bit allocation
+  code of 3 or segments past the fifty bands (`audblk.delta_reserved`,
+  `audblk.delta_range`), a `dialnorm` of 0 (`bsi.dialnorm_reserved`), the
+  five eighths of an AC-3 frame (`frame.five_eighths`), substreams out of
+  their order or of another shape (`substream.order`,
+  `substream.alignment`), and an object payload twice in a frame
+  (`emdf.payload_frequency`). All are warnings, and an enable flag set for a
+  tool the frame does not use (`audfrm.unused_flag`) is information: none
+  changes an exit code by default. A census of 1226 AC-3 and E-AC-3
+  tracks found three frames that break one, all of `frame.five_eighths` and
+  written so by their encoders (`docs/eac3.md`).
+- **`verify --require-disc bd` takes an AC-3 or E-AC-3 stream**, and holds
+  it to the bounds Figure 3-4 of the BDA white paper puts on a primary audio
+  stream: Dolby Digital to 640 kbit/s and 5.1, Dolby Digital Plus to 4.736
+  Mbit/s and 7.1, at 48 kHz (`disc.bd_primary`, an error). `hddvd` and
+  `dvda` are still refused for the family.
+- **`oadec au` prints a frame of an AC-3 or E-AC-3 stream**: every syncframe
+  of the frame with its header, `bsi`, blocks, coding tools and what it
+  breaks, in text or `--json`.
+
+### Changed
+
+- `oadec au` of an AC-3 or E-AC-3 file prints its frame where it said the
+  file held no access unit.
+- `oadec_engine::api::BUFFER_AND_DISC_ARE_TRUEHD` is
+  `BUFFER_IS_TRUEHD`, for `--trace-fifo`, and `DISC_OF_AC3_IS_BD`, for a
+  disc of `--require-disc` other than `bd`.
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed
