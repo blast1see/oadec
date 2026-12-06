@@ -252,3 +252,10 @@ it rides on (`--format damf`), as the median of five runs on one machine:
 
 The renderer alone runs at about a thousand times real time to 7.1.4; the
 rest is the decode, and a render writes less than an object file does.
+
+`--render binaural`, through a set of 256 taps (SADIE II D1 at 48 kHz),
+ran the same streams at 46× and 44× real time, against 47× and 51× for
+`--render 7.1.4` in the same runs (the median of seven runs each, on a
+machine running other work, so slower than the table). The fold alone, the
+eleven loudspeakers convolved to the two ears, runs at about 280 times real
+time.
