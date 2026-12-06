@@ -245,9 +245,11 @@ Memory of a whole film, the peak of the private bytes of the process (round
 10): a TrueHD film of 2.6 GB decoded to DAMF took 12.8 MiB from a pipe, where
 it took 2 527 MiB before, and 33.7 MiB from the file, whose checks read it a
 second time; an E-AC-3 JOC film of 0.6 GB took 20.1 MiB from a pipe, where it
-took 600 MiB before, and 20.0 MiB from the file. The files written from the
-pipe were the bytes of those written from the file, and so was the loss
-report.
+took 600 MiB before, and 20.0 MiB from the file. To ADM BWF the same films
+took 33.1 MiB (TrueHD) and 20.3 MiB (E-AC-3 JOC) from a pipe, where they took
+2 527 and 600 MiB before, and 33.8 and 20.3 MiB from the file. The files
+written from the pipe were the bytes of those written from the file, and so
+was the loss report.
 
 **What is held.** Nothing of the stream is held but the units being decoded,
 with one exception. With `--warp-mode stream` or `--trim-mode stream` a
