@@ -1503,7 +1503,21 @@ pub fn run_with(
     compat: JocCompat,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
-    let written = write_with(source, base, opts, compat, err)?;
+    run_as(source, base, opts, compat, true, err)
+}
+
+/// [`run_with`], saying the line of `compat` ([`compat_line`]) only where
+/// `said`: a mode the command line was given is said, the default is not
+/// (round 10).
+pub fn run_as(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
+    said: bool,
+    err: &mut dyn Write,
+) -> Result<Verdict> {
+    let written = write_as(source, base, opts, compat, said, err)?;
     written.print_summary(err)?;
     written.write_loss_report()?;
     Ok(written.findings().report(err)?)
@@ -1532,6 +1546,20 @@ pub fn write_with(
     base: &Path,
     opts: &Options,
     compat: JocCompat,
+    remarks: &mut dyn Write,
+) -> Result<Written> {
+    write_as(source, base, opts, compat, true, remarks)
+}
+
+/// [`write_with`], saying the line of `compat` ([`compat_line`]) only where
+/// `said`. What the decode writes, the loss report's `policy` included, is
+/// that of [`write_with`] either way.
+pub fn write_as(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
+    said: bool,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
     let started = Instant::now();
@@ -1675,7 +1703,7 @@ pub fn write_with(
             )?);
             // said once the first frame has given the objects a pipeline and
             // the output is open: a run refused before that never ran the mode
-            if let Some(line) = compat_line(compat) {
+            if let Some(line) = compat_line(compat).filter(|_| said) {
                 writeln!(remarks, "{line}")?;
             }
             let clip = match &joc {

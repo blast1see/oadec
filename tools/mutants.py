@@ -4107,8 +4107,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
     ('round 8: WP1 --joc-compat dolby not said',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '            if compat == JocCompat::Dolby {\n                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;',
-     '            if false {\n                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;'),
+     '            if let Some(line) = compat_line(compat).filter(|_| said) {\n                writeln!(remarks, "{line}")?;',
+     '            if let Some(line) = None::<&str> {\n                writeln!(remarks, "{line}")?;'),
     # caught by cli_eac3::joc_compat_dolby_says_nothing_before_a_refusal
     ('round 8: WP1c --joc-compat dolby said before the first frame is checked',
      'crates/oadec-engine/src/eac3_objects.rs',
@@ -4137,8 +4137,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
     ('round 8: WP1 the CLI decodes the objects as standard whatever it is told',
      'crates/oadec-cli/src/lib.rs',
-     'eac3_objects::run_with(&source, &output, &options, joc_compat, err)',
-     'eac3_objects::run_with(&source, &output, &options, JocCompat::Standard, err)'),
+     '                                    &options,\n                                    joc_compat,\n',
+     '                                    &options,\n                                    JocCompat::Standard,\n'),
     # caught by joc_tap::a_dump_records_each_objects_slope_offsets_and_presence
     ('round 8: WP1c the dump records no frame objects',
      'crates/oadec-engine/src/eac3_objects/tap.rs',
@@ -4192,8 +4192,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
     ('round 8: WP1c the loss report names a policy under standard',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '    (compat == JocCompat::Dolby).then(|| {',
-     '    (compat == JocCompat::Dolby || true).then(|| {'),
+     '    (compat != JocCompat::Standard).then(|| {',
+     '    (compat != JocCompat::Standard || true).then(|| {'),
     # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
     ('round 8: WP1c the policy is never written',
      'crates/oadec-engine/src/damf.rs',
@@ -4207,13 +4207,13 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by lib oadec-engine::nothing_to_do_is_said_ahead_of_the_decodes_first_word
     ('round 8: WP1d --joc-compat dolby with nothing to act on never says so',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '            pending: compat == JocCompat::Dolby,',
-     '            pending: false,'),
+     '            pending: nothing_to_do_line(compat),',
+     '            pending: None,'),
     # caught by lib oadec-engine::nothing_to_do_is_said_ahead_of_the_decodes_first_word
     ('round 8: WP1d --joc-compat standard says dolby changes nothing',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '            pending: compat == JocCompat::Dolby,',
-     '            pending: true,'),
+     '            pending: nothing_to_do_line(compat),',
+     '            pending: Some(JOC_COMPAT_NOTHING_TO_DO),'),
     # caught by lib oadec-engine::nothing_to_do_is_said_ahead_of_the_decodes_first_word
     ('round 8: WP1d a decode that says nothing never hears of dolby',
      'crates/oadec-engine/src/eac3_objects.rs',
@@ -4227,28 +4227,28 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by cli_eac3::joc_compat_dolby_says_nothing_before_a_refusal
     ('round 8: WP1d --joc-compat dolby says it does nothing before the refusals',
      'crates/oadec-cli/src/lib.rs',
-     '            let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);\n',
-     '            let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);\n            let _ = joc_compat_does_nothing(joc_compat, err, |_| Ok(()));\n'),
+     '            let joc_compat = joc_compat_given.unwrap_or(JocCompat::Dolby);\n',
+     '            let joc_compat = joc_compat_given.unwrap_or(JocCompat::Dolby);\n            let _ = joc_compat_does_nothing(joc_compat_given, err, |_| Ok(()));\n'),
     # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
     ('round 8: WP1d --joc-compat dolby on streamed samples says nothing',
      'crates/oadec-cli/src/lib.rs',
-     "                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {\n                    samples::decode(asked, err)",
-     "                break 'decode joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                    samples::decode(asked, err)"),
+     "                break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {\n                    samples::decode(asked, err)",
+     "                break 'decode joc_compat_does_nothing(None, err, |err| {\n                    samples::decode(asked, err)"),
     # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
     ('round 8: WP1d --joc-compat dolby on E-AC-3 samples says nothing',
      'crates/oadec-cli/src/lib.rs',
-     '                    joc_compat_does_nothing(joc_compat, err, |err| {\n                        eac3::decode(',
-     '                    joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                        eac3::decode('),
+     '                    joc_compat_does_nothing(joc_compat_given, err, |err| {\n                        eac3::decode(',
+     '                    joc_compat_does_nothing(None, err, |err| {\n                        eac3::decode('),
     # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
     ('round 8: WP1d --joc-compat dolby on TrueHD objects says nothing',
      'crates/oadec-cli/src/lib.rs',
-     '                    joc_compat_does_nothing(joc_compat, err, |err| {\n                        damf::run(',
-     '                    joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                        damf::run('),
+     '                    joc_compat_does_nothing(joc_compat_given, err, |err| {\n                        damf::run(',
+     '                    joc_compat_does_nothing(None, err, |err| {\n                        damf::run('),
     # caught by cli_eac3::joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing
     ('round 8: WP1d --joc-compat dolby on TrueHD samples says nothing',
      'crates/oadec-cli/src/lib.rs',
-     '                    joc_compat_does_nothing(joc_compat, err, |err| {\n                        decode::run(',
-     '                    joc_compat_does_nothing(JocCompat::Standard, err, |err| {\n                        decode::run('),
+     '                    joc_compat_does_nothing(joc_compat_given, err, |err| {\n                        decode::run(',
+     '                    joc_compat_does_nothing(None, err, |err| {\n                        decode::run('),
     # caught by cli_eac3::joc_compat_dolby_says_nothing_before_the_decode_refuses
     ('round 8: WP1d --joc-compat dolby said before the object output is open',
      'crates/oadec-engine/src/eac3_objects.rs',
@@ -5032,6 +5032,32 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '            let (base, offset) = (frame_start, u64::from(*smploffst));',
      '            let (base, offset) = (frame_start + 1536, u64::from(*smploffst));'),
+    # round 10, V6: --joc-compat dolby is the default, and is not said
+    # caught by cli_eac3::joc_compat_dolby_is_the_default_and_is_not_announced
+    ('r10-i6-default-standard',
+     'crates/oadec-cli/src/lib.rs',
+     '            let joc_compat = joc_compat_given.unwrap_or(JocCompat::Dolby);',
+     '            let joc_compat = joc_compat_given.unwrap_or(JocCompat::Standard);'),
+    # caught by cli_eac3::joc_compat_dolby_is_the_default_and_is_not_announced
+    ('r10-i6-default-said',
+     'crates/oadec-cli/src/lib.rs',
+     '                                    joc_compat_given.is_some(),',
+     '                                    true,'),
+    # caught by cli_eac3::joc_compat_dolby_is_the_default_and_is_not_announced
+    ('r10-i6-default-said-where-nothing-to-do',
+     'crates/oadec-cli/src/lib.rs',
+     '    let said = given.unwrap_or(JocCompat::Standard);',
+     '    let said = given.unwrap_or(JocCompat::Dolby);'),
+    # caught by cli_eac3::joc_compat_dolby_is_the_default_and_is_not_announced
+    ('r10-i6-said-ignored',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            if let Some(line) = compat_line(compat).filter(|_| said) {',
+     '            if let Some(line) = compat_line(compat) {'),
+    # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
+    ('r10-i6-given-mode-unsaid',
+     'crates/oadec-cli/src/lib.rs',
+     '                                    joc_compat_given.is_some(),',
+     '                                    false,'),
 ]
 
 

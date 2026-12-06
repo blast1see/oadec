@@ -2519,11 +2519,61 @@ fn joc_spliced(dir: &Path) -> PathBuf {
     path
 }
 
-/// `--joc-compat standard` is the decode without the flag to the byte: the
-/// DAMF set and the ADM BWF file, the loss report, stderr and the exit code,
-/// on the JOC fixture and on it spliced to itself.
+/// Round 10, V6: `dolby` is the default. The decode without the flag is
+/// `--joc-compat dolby` to the byte -- the DAMF set and the ADM BWF file, the
+/// loss report with its `policy`, the exit code -- on the JOC fixture and on
+/// it spliced to itself, and is not `--joc-compat standard`. A default is not
+/// announced: stderr is that of `--joc-compat dolby` without its line, and a
+/// decode with no JOC objects to act on says nothing of the mode.
 #[test]
-fn joc_compat_standard_is_the_decode_byte_for_byte() {
+fn joc_compat_dolby_is_the_default_and_is_not_announced() {
+    let work = temp("compat-default");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let spliced = joc_spliced(&work);
+    for file in [fixture("authored-scene.ec3"), spliced] {
+        for format in ["damf", "adm"] {
+            let plain = compat_decode(&out, &file, format, &[]);
+            let dolby = compat_decode(&out, &file, format, &["--joc-compat", "dolby"]);
+            let standard = compat_decode(&out, &file, format, &["--joc-compat", "standard"]);
+            assert_eq!(plain.0, Some(0), "{format}: {}", plain.1);
+            assert!(!plain.2.is_empty(), "{format}: nothing written");
+            assert_eq!(plain.0, dolby.0, "{format}: the exit code");
+            assert!(!plain.1.contains("joc compat"), "{}", plain.1);
+            let said = "joc compat: dolby (the first frame, a splice and a gap decoded as \
+                        Dolby Reference Player 4.3 was measured to behave)\n";
+            assert_eq!(dolby.1.matches(said).count(), 1, "{}", dolby.1);
+            assert_eq!(dolby.1.replacen(said, "", 1), plain.1, "{format}: stderr");
+            assert_eq!(
+                plain.2.iter().map(|f| &f.0).collect::<Vec<_>>(),
+                dolby.2.iter().map(|f| &f.0).collect::<Vec<_>>(),
+                "{format}: the files"
+            );
+            for (a, b) in plain.2.iter().zip(&dolby.2) {
+                assert!(a.1 == b.1, "{format}: {} differs from dolby", a.0);
+            }
+            assert!(plain.2 != standard.2, "{format}: the default is standard");
+        }
+    }
+    // nothing to act on: a decode to samples, and a TrueHD stream
+    for (file, format) in [
+        (fixture("authored-scene.ec3"), "wav"),
+        (fixture("authored-scene.mlp"), "damf"),
+    ] {
+        let plain = compat_decode(&out, &file, format, &[]);
+        assert_eq!(plain.0, Some(0), "{format}: {}", plain.1);
+        assert!(!plain.1.contains("joc compat"), "{format}: {}", plain.1);
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// `--joc-compat standard` is the decode of 0.12.0, the default then: it
+/// says nothing of the mode on stderr, as the default does not, and writes
+/// no `policy` in the loss report; where the two differ it is in the object
+/// audio and `policy` only, the stderr and the exit code being the
+/// default's, on the JOC fixture and on it spliced to itself.
+#[test]
+fn joc_compat_standard_is_the_old_default() {
     let work = temp("compat-standard");
     let out = work.join("out");
     std::fs::create_dir_all(&out).unwrap();
@@ -2532,18 +2582,23 @@ fn joc_compat_standard_is_the_decode_byte_for_byte() {
         for format in ["damf", "adm"] {
             let plain = compat_decode(&out, &file, format, &[]);
             let standard = compat_decode(&out, &file, format, &["--joc-compat", "standard"]);
-            assert_eq!(plain.0, Some(0), "{format}: {}", plain.1);
-            assert!(!plain.2.is_empty(), "{format}: nothing written");
+            assert_eq!(standard.0, Some(0), "{format}: {}", standard.1);
             assert_eq!(plain.0, standard.0, "{format}: the exit code");
             assert_eq!(plain.1, standard.1, "{format}: stderr");
             assert!(!standard.1.contains("joc compat"), "{}", standard.1);
-            assert_eq!(
-                plain.2.iter().map(|f| &f.0).collect::<Vec<_>>(),
-                standard.2.iter().map(|f| &f.0).collect::<Vec<_>>(),
-                "{format}: the files"
-            );
+            let names = |f: &Made| f.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&plain.2), names(&standard.2), "{format}: the files");
             for (a, b) in plain.2.iter().zip(&standard.2) {
-                assert!(a.1 == b.1, "{format}: {} differs", a.0);
+                if a.0 == "out.loss.json" {
+                    let mut plain: Value = serde_json::from_slice(&a.1).unwrap();
+                    let standard: Value = serde_json::from_slice(&b.1).unwrap();
+                    assert!(standard.get("policy").is_none(), "{standard}");
+                    let policy = plain.as_object_mut().unwrap().remove("policy");
+                    assert_eq!(policy.unwrap()["joc_compat"], "dolby");
+                    assert_eq!(plain, standard, "{format}: the rest of the loss report");
+                } else if !(a.0.ends_with(".atmos.audio") || a.0.ends_with(".wav")) {
+                    assert!(a.1 == b.1, "{format}: {} differs", a.0);
+                }
             }
         }
     }
@@ -2553,9 +2608,9 @@ fn joc_compat_standard_is_the_decode_byte_for_byte() {
 /// `--joc-compat dolby` says so on stderr, once, and changes the object
 /// audio and the loss report's `policy` and nothing else: the exit code, the
 /// rest of stderr, the metadata and the header of the DAMF set are those of
-/// the decode without it, and the loss report is too but for `policy`, which
-/// names the three rules and is written only under `dolby` (decision D20 of
-/// round 8). On the spliced fixture the audio differs.
+/// `--joc-compat standard`, and the loss report is too but for `policy`,
+/// which names the three rules and is not written under `standard` (decision
+/// D20 of round 8). On the spliced fixture the audio differs.
 #[test]
 fn joc_compat_dolby_is_said_and_changes_only_the_object_audio() {
     let work = temp("compat-dolby");
@@ -2564,7 +2619,7 @@ fn joc_compat_dolby_is_said_and_changes_only_the_object_audio() {
     let spliced = joc_spliced(&work);
     let line = "joc compat: dolby (the first frame, a splice and a gap decoded as Dolby \
                 Reference Player 4.3 was measured to behave)\n";
-    let plain = compat_decode(&out, &spliced, "damf", &[]);
+    let plain = compat_decode(&out, &spliced, "damf", &["--joc-compat", "standard"]);
     let dolby = compat_decode(&out, &spliced, "damf", &["--joc-compat", "dolby"]);
     assert_eq!(plain.0, Some(0), "{}", plain.1);
     assert_eq!(dolby.0, plain.0, "the exit code: {}", dolby.1);
@@ -2636,7 +2691,7 @@ fn joc_compat_dolby_unmuted_is_dolby_but_for_the_splice() {
     assert_eq!(unmuted.0, Some(0), "{}", unmuted.1);
     assert_eq!(unmuted.1.matches(line).count(), 1, "{}", unmuted.1);
     assert!(audio(&unmuted.2) == audio(&dolby.2), "no splice: as dolby");
-    let plain = compat_decode(&out, &spliced, "damf", &[]);
+    let plain = compat_decode(&out, &spliced, "damf", &["--joc-compat", "standard"]);
     let dolby = compat_decode(&out, &spliced, "damf", &["--joc-compat", "dolby"]);
     let unmuted = compat_decode(&out, &spliced, "damf", &["--joc-compat", "dolby-unmuted"]);
     assert_eq!(unmuted.0, plain.0, "the exit code: {}", unmuted.1);

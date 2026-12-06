@@ -207,12 +207,12 @@ impl From<JocLowBandArg> for JocLowBand {
 /// the standard prints no rule or one Dolby's decoder does not keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum JocCompatArg {
-    /// Clause 6.6.5 as printed (the default).
+    /// Clause 6.6.5 as printed: the default of 0.12.0 and earlier.
     Standard,
     /// As Dolby Reference Player 4.3, where it was measured (docs/joc.md says
     /// which rules were): the first frame from its own matrix, every frame
     /// that restarts the sequence counter muted, a gap in the counter ramped
-    /// from zero.
+    /// from zero. The default.
     Dolby,
     /// As `dolby` for the first frame and a gap; a splice as `standard` has
     /// it, so the objects are not muted there.

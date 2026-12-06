@@ -14,8 +14,8 @@ Semantic Versioning.
   none of the 20 ms of silence `dolby` leaves there as Dolby's decoder does.
   Where nothing is spliced its objects are those of `dolby` to the byte. It
   says so on stderr, names its rules in the loss report's `policy`, and says
-  that it changes nothing where it has nothing to act on. The default stays
-  `standard` (`docs/joc.md`). A second sealed exam of the first-frame rule
+  that it changes nothing where it has nothing to act on. It is not the
+  default (`dolby` is, below; `docs/joc.md`). A second sealed exam of the first-frame rule
   on 22 held-out broadcast titles found it supported: all 153 scorable
   objects of 19 groups within the sealed limit under `dolby` and
   `dolby-unmuted` alike, none under `standard`; no cut held a splice, so the
@@ -34,6 +34,21 @@ Semantic Versioning.
 
 ### Changed
 
+- **`decode --joc-compat` defaults to `dolby`; a change of the default
+  output.** The objects of an E-AC-3 JOC stream (`--format damf` or `adm`)
+  start, and resume after a splice or a gap of the JOC sequence counter, as
+  Dolby's object decoder makes them: the first frame from its own matrix, a
+  splice muted, a gap ramped from zero. Each rule met Dolby's decoder on
+  material it was not fitted to: the first frame in two sealed exams on
+  held-out titles (153 of 153 objects in the second), splices and gaps in
+  round 8 (14 of 14, 9 of 9). Only the object audio of the first frame and
+  of the frames around a splice or a gap changes, and the loss report gains
+  `policy`; the metadata, the core and every decode to samples are as they
+  were. The default says nothing of itself on stderr, and a TrueHD stream or
+  a decode to samples says nothing of it either. **The decode of 0.12.0 is
+  `--joc-compat standard`**, which stays: it is TS 103 420 clause 6.6.5 as
+  printed. The library's `api::decode_objects` keeps `standard`
+  (`docs/joc.md`).
 - **The object metadata of an E-AC-3 JOC stream is timed 256 samples later
   in DAMF and ADM.** An event is `smploffst` samples past the first sample of
   its syncframe (TS 102 366 clause H.2.2.3.2; TS 103 420 clause 5.3.2 adds
