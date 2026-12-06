@@ -2765,7 +2765,10 @@ mod tests {
     /// to what they come to a sample at a time: the rows, the output, the
     /// check words and the bits, block after block of an access unit, over
     /// moving and still matrices, dither and bypassed bits, and blocks of
-    /// an odd number of samples.
+    /// an odd number of samples. A `0x31EA` or `0x31EB` substream, whose
+    /// bypassed bits keep the cut a matrix makes or not and whose noise
+    /// comes in its own order, is asked for in pairs and is given a sample
+    /// at a time.
     #[test]
     fn samples_in_pairs_rematrix_as_one_at_a_time() {
         let units = fixture_units("truehd-51-88k.thd");
@@ -2777,9 +2780,10 @@ mod tests {
             let matrices = draw.below(MAX_MATRICES + 1);
             let mut sub: [SubstreamDecoder; 4] = Default::default();
             let rotate = draw.below(MAX_CHANNELS);
+            let sync_word = [SYNC_A, SYNC_B, SYNC_C][draw.below(3)];
             sub[0] = SubstreamDecoder {
                 active: true,
-                sync_word: SYNC_C,
+                sync_word,
                 min_chan: 0,
                 max_chan: mmc,
                 max_matrix_chan: mmc,
@@ -2796,11 +2800,12 @@ mod tests {
             }
             let mut state = ParserState::new(&config);
             let ss = &mut state.substream[0];
-            ss.sync_word = SYNC_C;
+            ss.sync_word = sync_word;
             ss.max_matrix_chan = mmc;
             ss.primitive_matrices = matrices;
             for pmi in 0..MAX_MATRICES {
                 ss.matrix_ch[pmi] = draw.below(mmc + 1) as u8;
+                ss.lsb_bypass_used[pmi] = draw.below(2) == 0;
                 ss.dither_scale[pmi] = if draw.below(2) == 0 {
                     0
                 } else {
