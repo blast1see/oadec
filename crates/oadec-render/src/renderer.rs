@@ -1404,14 +1404,28 @@ mod tests {
             ramp: RampMode::Position,
             ..RenderOptions::default()
         };
-        let mut r =
-            Renderer::with_options(layout("5.1").unwrap(), &[spec(Element::Object)], options)
-                .unwrap();
-        r.push(0, 0, &object([0.0, 1.0, 0.0], 0)).unwrap();
-        r.push(0, 1, &object([0.0, -1.0, 0.0], 2)).unwrap();
-        let out = run(&mut r, &[1.0; 4]);
+        let ramp = |trims: Trims| {
+            let mut r =
+                Renderer::with_options(layout("5.1").unwrap(), &[spec(Element::Object)], options)
+                    .unwrap();
+            r.set_trims(trims);
+            r.push(0, 0, &object([0.0, 1.0, 0.0], 0)).unwrap();
+            r.push(0, 1, &object([0.0, -1.0, 0.0], 2)).unwrap();
+            run(&mut r, &[1.0; 4])
+        };
+        let out = ramp(Trims::Automatic);
         assert!(near(&out[..6], &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0]));
         let end = H * db(-3.0);
         assert!(near(&out[18..], &[0.0, 0.0, 0.0, 0.0, end, end]), "{out:?}");
+        // halfway the factor is halfway between the untrimmed start and the
+        // trimmed end, where the position is
+        let untrimmed = ramp(Trims::Off);
+        let k = (1.0 + db(-3.0)) / 2.0;
+        let half: Vec<f64> = untrimmed[12..18]
+            .iter()
+            .map(|&g| f64::from(g) * k)
+            .collect();
+        assert!(half.iter().any(|&g| g > 0.1), "{untrimmed:?}");
+        assert!(near(&out[12..18], &half), "{out:?} {untrimmed:?}");
     }
 }
