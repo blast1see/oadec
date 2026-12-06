@@ -2065,16 +2065,10 @@ interp 1
     fn a_held_frame_keeps_the_decorrelation_it_was_given_under() {
         use oadec_eac3::{Decorrelation, DecorrelationStatus, NotApplied, ProgrammeScope};
         // only frame 0 is enhanced: the decoder holds every frame after it
-        let frames = inject(
-            "amp all
-angle 0
-chaos 0
-frames every 100000
-",
-            "held",
-        );
-        let switch = 20;
-        assert!(frames.len() > switch + 2);
+        let frames = inject("amp all\nangle 0\nchaos 0\nframes every 100000\n", "held");
+        // the scope changes while frame 19 is held, the mode while frame 24 is
+        let (switch, off) = (20, 25);
+        assert!(frames.len() > off + 2);
         let start = |dec: &mut Decoder| {
             dec.set_decorrelation(Decorrelation::Experimental, ProgrammeScope::CoreOnly);
         };
@@ -2098,6 +2092,12 @@ frames every 100000
                     .set_decorrelation(Decorrelation::Experimental, ProgrammeScope::WithDependents);
                 assert_eq!(moved.decorrelation(), Decorrelation::Experimental);
             }
+            if f == off {
+                assert!(moved.holds_a_frame(), "frame {} is not held", f - 1);
+                moved.set_decorrelation(Decorrelation::Off, ProgrammeScope::WithDependents);
+                // what is said holds for the frames given from now on
+                assert_eq!(moved.decorrelation(), Decorrelation::Off);
+            }
             let (a, b) = (
                 moved.decode(bytes).expect("decode"),
                 stayed.decode(bytes).expect("decode"),
@@ -2113,9 +2113,14 @@ frames every 100000
                 applied +=
                     usize::from(stayed.decorrelation_status() == DecorrelationStatus::Applied);
             } else {
+                let why = if f <= off {
+                    NotApplied::WithDependents
+                } else {
+                    NotApplied::Off
+                };
                 assert_eq!(
                     moved.decorrelation_status(),
-                    DecorrelationStatus::NotApplied(NotApplied::WithDependents),
+                    DecorrelationStatus::NotApplied(why),
                     "call {f}"
                 );
             }
@@ -2127,7 +2132,7 @@ frames every 100000
         assert!(moved.flush().expect("flush").is_some());
         assert_eq!(
             moved.decorrelation_status(),
-            DecorrelationStatus::NotApplied(NotApplied::WithDependents)
+            DecorrelationStatus::NotApplied(NotApplied::Off)
         );
     }
 }
