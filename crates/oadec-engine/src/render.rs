@@ -253,7 +253,9 @@ impl RenderWriter {
     }
 
     /// Takes rows of 24-bit element samples; an element a row does not
-    /// carry is silence.
+    /// carry is silence. The rows are rendered a block at a time, the last
+    /// block by [`Self::finish`]: an event comes before the rows of its
+    /// sample, and takes effect at that sample however the rows are cut.
     pub(crate) fn write_frames<'a>(
         &mut self,
         rows: impl Iterator<Item = &'a [i32]>,
@@ -269,7 +271,7 @@ impl RenderWriter {
                 self.flush()?;
             }
         }
-        self.flush()
+        Ok(())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -768,6 +770,33 @@ second line"
             "{:?}",
             done.said
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rows are rendered a block at a time, not as they come: the forty
+    /// frames of a TrueHD access unit wait for the rest of their block, and
+    /// the block left at the end is rendered by `finish`.
+    #[test]
+    fn the_rows_are_rendered_a_block_at_a_time() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-block-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.pcm");
+        let to = RenderTo::speakers(oadec_render::layout("2.0").unwrap(), false);
+        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let row = [1_000i32];
+        w.write_frames(std::iter::repeat_n(&row[..], 40), 1).unwrap();
+        assert_eq!(w.renderer.position(), 0);
+        w.write_frames(std::iter::repeat_n(&row[..], BLOCK), 1)
+            .unwrap();
+        assert_eq!(w.renderer.position(), BLOCK as u64);
+        let done = w.finish().unwrap();
+        assert_eq!(done.frames, BLOCK as u64 + 40);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
