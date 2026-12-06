@@ -73,7 +73,9 @@ impl PointPanner {
     }
 
     /// Writes the gain of every loudspeaker for a source at `source` into
-    /// `gains` (one per loudspeaker, in the order of the positions).
+    /// `gains` (one per loudspeaker, in the order of the positions). A
+    /// source that is not a finite number has no gains: the caller keeps it
+    /// out, as [`crate::Renderer::push`] does.
     ///
     /// # Panics
     /// If `gains` is not one per loudspeaker.

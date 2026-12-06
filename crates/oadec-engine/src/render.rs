@@ -18,9 +18,11 @@ use std::sync::Arc;
 
 pub use oadec_render::Layout;
 use oadec_render::binaural::{Binaural, BinauralOptions};
-pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT};
-use oadec_render::{RenderOptions, Renderer, SmallLayout, program_elements};
-use oadec_spatial::{Event, Program, WarpMode};
+pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
+use oadec_render::{
+    Element, ElementSpec, RenderError, RenderOptions, Renderer, SmallLayout, program_elements,
+};
+use oadec_spatial::{Event, LossKind, LossLedger, Program, WarpMode};
 
 use crate::decode::{WavOut, WavSample, WavSpec};
 use crate::hrir::Hrir;
@@ -124,6 +126,63 @@ pub const NO_OBJECTS: &str = "--render renders an object programme (TrueHD prese
      Atmos, or E-AC-3 with JOC objects) and this stream carries none; decode its channels with \
      --format wav or pcm";
 
+/// Whether a render to `layout` is a downmix of 5.1 or 2.0, the layouts
+/// whose render follows the warp mode (`SmallLayout::for_warp_mode`).
+fn downmixes(layout: &Layout) -> bool {
+    matches!(layout.name, "2.0" | "5.1")
+}
+
+/// Forgets the losses of a stream that a render to `to` does not have. The
+/// warp mode and the trims are of the 5.1 and 2.0 downmixes; a layout
+/// rendered as it is, the virtual 7.1.4 of a binaural render among them,
+/// uses neither, so what the stream says of them, or a change of it, is
+/// not lost to it.
+pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
+    if !downmixes(to.layout) {
+        losses.forget(LossKind::WarpModeDropped);
+        losses.forget(LossKind::TrimConfigDropped);
+    }
+}
+
+/// An element as a run names it.
+fn element_name(e: &ElementSpec) -> String {
+    match (e.kind, e.id) {
+        (Element::Bed(ch), _) => format!("bed channel {ch:?}"),
+        (Element::Object, Some(id)) => format!("object {id}"),
+        (Element::Object, None) => "an object".to_string(),
+        (Element::Silent, _) => "an intermediate-spatial-format object".to_string(),
+    }
+}
+
+/// Whether the elements of `first`, the programme of the first Object Audio
+/// Metadata of a TrueHD stream, are those of `sync`, the programme of its
+/// major sync, at the same columns.
+///
+/// The audio is laid out as the major sync says, a column an element, and
+/// the events find their element by id; the DAMF writer writes them so.
+/// Where the two agree column for column, and `first` has more elements or
+/// fewer at the end, every event finds the audio of its element, or none
+/// (`RenderWriter::push_event` leaves those out). Where an element moves,
+/// an event would reach the audio of another element; that is refused.
+///
+/// # Errors
+/// The first column at which the two programmes place different elements.
+pub(crate) fn same_columns(sync: &Program, first: &Program) -> anyhow::Result<()> {
+    let (a, b) = (program_elements(sync), program_elements(first));
+    if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
+        anyhow::bail!(
+            "render: the major sync puts {} in column {i} of the audio and the first Object \
+             Audio Metadata puts {} there ({} elements and {}); the events would reach \
+             the audio of other elements, so the stream is not rendered",
+            element_name(&a[i]),
+            element_name(&b[i]),
+            a.len(),
+            b.len()
+        );
+    }
+    Ok(())
+}
+
 /// Frames rendered at a time: the buffers are this long whatever the stream.
 const BLOCK: usize = 4096;
 
@@ -156,6 +215,11 @@ pub(crate) struct RenderWriter {
     isf_objects: usize,
     mode: Option<WarpMode>,
     events: u64,
+    /// Events of elements the programme of the output does not have (a
+    /// TrueHD major sync of fewer elements than its metadata), left out,
+    /// and their ids.
+    left_out: u64,
+    left_out_ids: std::collections::BTreeSet<u32>,
     /// What the WAVE header could not say of the channels.
     mask_note: Option<String>,
 }
@@ -170,6 +234,11 @@ impl RenderWriter {
         to: &RenderTo,
         warp: Option<WarpMode>,
     ) -> anyhow::Result<Self> {
+        if program.elements() == 0 {
+            anyhow::bail!(
+                "render: the object programme has no element (no bed, no object); there is                  nothing to render"
+            );
+        }
         let options = RenderOptions {
             small: SmallLayout::for_warp_mode(warp),
             ..RenderOptions::default()
@@ -214,7 +283,7 @@ impl RenderWriter {
         } else {
             Out::Pcm(file)
         };
-        let small = matches!(to.layout.name, "2.0" | "5.1");
+        let small = downmixes(to.layout);
         let unnamed: Vec<&str> = to
             .layout
             .speakers
@@ -243,13 +312,25 @@ impl RenderWriter {
             isf_objects: program.isf_objects,
             mode: small.then(|| warp.unwrap_or(WarpMode::Warping)),
             events: 0,
+            left_out: 0,
+            left_out_ids: std::collections::BTreeSet::new(),
             mask_note,
         })
     }
 
+    /// Queues an event. One of an element the output has no audio of (an id
+    /// the programme does not have) is counted and left out, as it has
+    /// nothing to place.
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
         self.events += 1;
-        self.renderer.push_event(event).map_err(io::Error::other)
+        match self.renderer.push_event(event) {
+            Err(RenderError::UnknownId(id)) => {
+                self.left_out += 1;
+                self.left_out_ids.insert(id);
+                Ok(())
+            }
+            other => other.map_err(io::Error::other),
+        }
     }
 
     /// Takes rows of 24-bit element samples; an element a row does not
@@ -303,8 +384,18 @@ impl RenderWriter {
     }
 
     /// Writes interleaved frames of `channels`, counting what is above full
-    /// scale.
+    /// scale. A sample that is not a finite number is not written: the
+    /// render stops there with an error, rather than hand on a file of
+    /// samples no player can take.
     fn write(&mut self, samples: &[f32], channels: usize) -> io::Result<()> {
+        if let Some(i) = samples.iter().position(|v| !v.is_finite()) {
+            return Err(io::Error::other(format!(
+                "render: sample {} of channel {} of the output is not a finite number;                  the render stops at frame {}",
+                samples[i],
+                i % channels,
+                self.frames + (i / channels) as u64
+            )));
+        }
         self.bytes.clear();
         for &v in samples {
             if v.abs() > 1.0 {
@@ -375,6 +466,15 @@ impl RenderWriter {
             said.push(format!(
                 "render: {} samples above full scale, kept in the float output",
                 self.over
+            ));
+        }
+        if self.left_out > 0 {
+            let ids: Vec<String> = self.left_out_ids.iter().map(u32::to_string).collect();
+            said.push(format!(
+                "render: {} events of elements the programme of the audio does not have (id {}) \
+                 were left out: no column of the audio is theirs",
+                self.left_out,
+                ids.join(", ")
             ));
         }
         Ok(Rendered {
@@ -790,7 +890,8 @@ second line"
         let to = RenderTo::speakers(oadec_render::layout("2.0").unwrap(), false);
         let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
         let row = [1_000i32];
-        w.write_frames(std::iter::repeat_n(&row[..], 40), 1).unwrap();
+        w.write_frames(std::iter::repeat_n(&row[..], 40), 1)
+            .unwrap();
         assert_eq!(w.renderer.position(), 0);
         w.write_frames(std::iter::repeat_n(&row[..], BLOCK), 1)
             .unwrap();
@@ -798,6 +899,88 @@ second line"
         let done = w.finish().unwrap();
         assert_eq!(done.frames, BLOCK as u64 + 40);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sample that is not a finite number stops the render with an
+    /// error, and none of its block is written.
+    #[test]
+    fn a_sample_that_is_not_a_number_is_not_written() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-nan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n.pcm");
+        let to = RenderTo::speakers(oadec_render::layout("2.0").unwrap(), false);
+        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        w.write(&[0.5, -0.5], 2).unwrap();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let e = w.write(&[0.25, 0.25, 0.0, bad], 2).unwrap_err();
+            assert!(
+                e.to_string()
+                    .contains("channel 1 of the output is not a finite number")
+                    && e.to_string().contains("stops at frame 2"),
+                "{e}"
+            );
+        }
+        assert_eq!(w.frames, 1);
+        drop(w);
+        assert_eq!(
+            std::fs::read(&path).unwrap().len(),
+            8,
+            "the first frame alone"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A programme of no element is refused before its file is made.
+    #[test]
+    fn a_programme_of_no_element_is_refused() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-none-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("z.pcm");
+        let to = RenderTo::speakers(oadec_render::layout("2.0").unwrap(), false);
+        let e = RenderWriter::create(&path, &program, 48_000, &to, None).err();
+        assert!(
+            e.is_some_and(|e| e.to_string().contains("has no element")),
+            "refused"
+        );
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A layout rendered as it is uses neither the warp mode nor the trims,
+    /// and they are not lost to it; to the 5.1 and 2.0 downmixes they are.
+    #[test]
+    fn what_a_layout_does_not_use_is_not_lost_to_it() {
+        let mut stream = LossLedger::default();
+        stream.note(LossKind::WarpModeDropped, 0, 1536);
+        stream.note(LossKind::TrimConfigDropped, 0, 3072);
+        stream.note(LossKind::SizeAxesCollapsed, 10, 0);
+        for name in ["7.1.4", "9.1.6", "7.1", "5.1.2"] {
+            let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), true);
+            let mut l = stream.clone();
+            forget_unused(&to, &mut l);
+            assert_eq!(l.count(LossKind::WarpModeDropped), 0, "{name}");
+            assert_eq!(l.count(LossKind::TrimConfigDropped), 0, "{name}");
+            assert!(l.examples(LossKind::WarpModeDropped).is_empty(), "{name}");
+            assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
+        }
+        for name in ["5.1", "2.0"] {
+            let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), true);
+            let mut l = stream.clone();
+            forget_unused(&to, &mut l);
+            assert_eq!(l, stream, "{name}");
+        }
     }
 
     /// The degrees a run says are as short as they are exact.

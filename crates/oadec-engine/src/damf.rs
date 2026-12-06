@@ -994,6 +994,14 @@ pub fn write(
             } else {
                 None
             };
+            // A render places events on the audio of the major sync's
+            // programme: it is refused, before anything is written, where the
+            // first payload moves an element to another column.
+            if opts.render.is_some()
+                && let Some(o) = first.as_ref()
+            {
+                crate::render::same_columns(&program, &Program::from_oamd(o))?;
+            }
             if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {
                 note_no_trim(
                     "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
@@ -1066,6 +1074,14 @@ pub fn write(
                                 ps.dynamic_objects
                             )?;
                         }
+                        // the payload the timeline takes the programme of, if
+                        // the pass before did not read it
+                        if opts.render.is_some()
+                            && timeline.program.is_none()
+                            && let Some(ps) = &program_from_sync
+                        {
+                            crate::render::same_columns(ps, &Program::from_oamd(&oamd))?;
+                        }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
                         let mut io_error = None;
                         let result = timeline.push(&oamd, emitted, offset, |event| {
@@ -1113,6 +1129,9 @@ pub fn write(
     let summary = sink.finish(timeline.events)?;
     let mut losses = timeline.losses.clone();
     losses.merge(&summary.losses);
+    if let Some(to) = &opts.render {
+        crate::render::forget_unused(to, &mut losses);
+    }
     Ok(Written {
         opts: opts.clone(),
         stopped,

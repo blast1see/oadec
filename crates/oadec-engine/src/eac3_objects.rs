@@ -1040,6 +1040,21 @@ struct Tally {
     /// of the previous frame were held in their place.
     container_errors: u64,
     first_error: Option<String>,
+    /// A render stopped where the sampling frequency changed.
+    rate_stop: Option<RateStop>,
+}
+
+/// Where a render stopped: the frame group whose sampling frequency was not
+/// the one the output was opened at, and the two frequencies. The rest of
+/// the stream is not rendered, as a TrueHD decode ends at a configuration
+/// change ([`crate::decode::ConfigStop`]): the render, a WAVE file of one
+/// rate, and a binaural render, through responses of one rate, cannot
+/// follow it.
+#[derive(Debug, Clone, Copy)]
+struct RateStop {
+    group: u64,
+    from: u32,
+    to: u32,
 }
 
 impl Tally {
@@ -1087,6 +1102,12 @@ impl Tally {
             stats.missing_substream_frames,
             "substream frames that never came out of their decoder",
         );
+        if self.rate_stop.is_some() {
+            f.note(
+                1,
+                "mid-stream configuration change (the sampling frequency); the output ends there",
+            );
+        }
         f.first_problem(self.first_error.as_deref().or(stats.first_error.as_deref()));
         f
     }
@@ -1373,6 +1394,14 @@ impl Written {
     /// could not carry.
     pub fn print_summary(&self, err: &mut dyn Write) -> io::Result<()> {
         let (summary, tally, rate, elapsed) = (&self.sink, &self.tally, self.rate, self.elapsed);
+        if let Some(stop) = tally.rate_stop {
+            writeln!(
+                err,
+                "stopped at frame group {}: the sampling frequency changed from {} Hz to {} Hz, \
+                 which a render cannot follow; {} samples written",
+                stop.group, stop.from, stop.to, self.rows_written
+            )?;
+        }
         writeln!(
             err,
             "{}: {} frames x {} channels ({}) in {}{}",
@@ -1533,6 +1562,17 @@ pub fn write_with(
     let mut handle = |frame: &ProgramFrame| -> Result<()> {
         let frame_index = frame.index;
         let d = frame.core();
+        if tally.rate_stop.is_some() {
+            return Ok(());
+        }
+        if opts.render.is_some() && pipeline.is_some() && d.header.sample_rate != rate {
+            tally.rate_stop = Some(RateStop {
+                group: frame_index,
+                from: rate,
+                to: d.header.sample_rate,
+            });
+            return Ok(());
+        }
         rate = d.header.sample_rate;
         for part in &frame.parts {
             if !part.decoded.crc_ok {
@@ -1764,6 +1804,9 @@ pub fn write_with(
     let summary = sink.finish(timeline.events)?;
     let mut losses = timeline.losses.clone();
     losses.merge(&summary.losses);
+    if let Some(to) = &opts.render {
+        crate::render::forget_unused(to, &mut losses);
+    }
     Ok(Written {
         opts: opts.clone(),
         rate,

@@ -539,8 +539,10 @@ fn what_a_binaural_render_cannot_do_is_refused() {
     let said = stderr(&o);
     assert_eq!(o.status.code(), Some(2), "{said}");
     assert!(
-        said.contains("oadec carries none: give --hrir FILE.wav")
-            && said.contains("tools/sofa_to_hrir.py"),
+        said.contains(
+            "folds the render to the two ears through head-related impulse responses, and oadec \
+             carries none: give --hrir FILE.wav, a set tools/sofa_to_hrir.py makes"
+        ),
         "{said}"
     );
     assert!(!out.exists());
@@ -581,6 +583,21 @@ fn what_a_binaural_render_cannot_do_is_refused() {
         "{}",
         stderr(&o)
     );
+    // a level whose gain no float holds would make every sample infinite
+    let o = render(
+        input,
+        "binaural",
+        &out,
+        &["--hrir", hrir, "--binaural-lfe", "800"],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("for '--binaural-lfe")
+            && stderr(&o).contains("an LFE level of 800 dB is a gain no 32-bit float sample holds"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!out.exists());
     std::fs::remove_file(dir.join("set.json")).unwrap();
     let o = render(input, "binaural", &out, &["--hrir", hrir]);
     assert!(stderr(&o).contains("set.json"), "{}", stderr(&o));
@@ -601,4 +618,181 @@ fn what_a_binaural_render_cannot_do_is_refused() {
         );
         assert!(!out.exists(), "{what}");
     }
+}
+
+/// An E-AC-3 stream whose sampling frequency changes part way: a render, of
+/// one rate (a WAVE file, responses of one rate), stops there, says where,
+/// keeps what it wrote, and the run exits 7, in every layout.
+#[test]
+fn a_render_stops_where_the_sampling_frequency_changes() {
+    let dir = temp("rate");
+    let mut b = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at + 5 <= b.len() && b[at..at + 2] == [0x0B, 0x77] {
+        let len = ((usize::from(b[at + 2] & 7) << 8 | usize::from(b[at + 3])) + 1) * 2;
+        // independent frames (strmtyp 0) begin a group
+        frames.push((at, len, b[at + 2] >> 6 == 0));
+        at += len;
+    }
+    assert_eq!(at, b.len(), "whole syncframes");
+    let groups = frames.iter().filter(|f| f.2).count();
+    // from the first group of the second half on, fscod says 44.1 kHz
+    let from = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.2)
+        .nth(groups / 2)
+        .unwrap()
+        .0;
+    for &(at, len, _) in &frames[from..] {
+        b[at + 4] = (b[at + 4] & 0x3F) | 0x40;
+        oadec_eac3::repair::fix_crcs(&mut b[at..at + len]).unwrap();
+    }
+    let input = dir.join("rate.ec3");
+    std::fs::write(&input, &b).unwrap();
+    let hrir = write_hrir(&dir, 48_000);
+    for layout in ["2.0", "5.1", "7.1.4", "binaural"] {
+        let out = dir.join(format!("{layout}.wav"));
+        let mut extra = Vec::new();
+        if layout == "binaural" {
+            extra.extend(["--hrir", hrir.to_str().unwrap()]);
+        }
+        let o = render(input.to_str().unwrap(), layout, &out, &extra);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(7), "{layout}: {said}");
+        let w = Wave::read(&out);
+        assert!(
+            said.contains(&format!(
+                "stopped at frame group {}: the sampling frequency changed from 48000 Hz to \
+                 44100 Hz, which a render cannot follow; {} samples written",
+                groups / 2,
+                w.frames()
+            )),
+            "{layout}: {said}"
+        );
+        assert!(
+            said.contains("mid-stream configuration change (the sampling frequency)"),
+            "{layout}: {said}"
+        );
+        // the groups before the change, less the decoder's delay
+        assert!(
+            w.frames() > (groups / 2 - 1) * 1536 && w.frames() <= groups / 2 * 1536,
+            "{layout}: {} frames",
+            w.frames()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The CRC-16 of a TrueHD major sync (polynomial 0x002D), as
+/// `tools/thd_patch_major_sync.py` computes it.
+fn major_sync_crc(data: &[u8]) -> u16 {
+    let entry = |i: u16| {
+        let mut c = i << 8;
+        for _ in 0..8 {
+            c = if c & 0x8000 != 0 {
+                (c << 1) ^ 0x002D
+            } else {
+                c << 1
+            };
+        }
+        c
+    };
+    data.iter()
+        .fold(0u16, |c, &b| entry(c >> 8) ^ (c << 8) ^ u16::from(b))
+}
+
+/// `stream` with bit `bit` (counted from the format sync) of every major
+/// sync set to `value`, and its CRC mended.
+fn with_major_sync_bit(stream: &[u8], bit: usize, value: bool) -> Vec<u8> {
+    let mut d = stream.to_vec();
+    let mut patched = 0;
+    let mut from = 0;
+    while let Some(at) = d[from..]
+        .windows(4)
+        .position(|w| w == [0xF8, 0x72, 0x6F, 0xBA])
+        .map(|p| p + from)
+    {
+        from = at + 1;
+        let crc_at = (24..80).step_by(2).find(|&k| {
+            at + k + 2 <= d.len()
+                && major_sync_crc(&d[at..at + k]) == u16::from_be_bytes([d[at + k], d[at + k + 1]])
+        });
+        let Some(k) = crc_at else { continue };
+        let (byte, mask) = (at + bit / 8, 0x80u8 >> (bit % 8));
+        if value {
+            d[byte] |= mask;
+        } else {
+            d[byte] &= !mask;
+        }
+        let crc = major_sync_crc(&d[at..at + k]);
+        d[at + k..at + k + 2].copy_from_slice(&crc.to_be_bytes());
+        patched += 1;
+    }
+    assert!(patched > 0, "no major sync");
+    d
+}
+
+/// TrueHD whose major sync and first Object Audio Metadata disagree. Where
+/// the metadata has an object more than the audio, the render goes on as
+/// the DAMF writer does, the events of that object left out and said. Where
+/// an element moves between the two, it is refused before anything is
+/// written, rather than play an element's audio where another's metadata
+/// puts it.
+#[test]
+fn a_major_sync_the_metadata_disagrees_with() {
+    let dir = temp("sync");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    // bit 227 is the last of the channel count of the 16-channel
+    // presentation: the major sync says an object fewer than the metadata
+    let fewer = dir.join("fewer.mlp");
+    std::fs::write(&fewer, with_major_sync_bit(&stream, 227, false)).unwrap();
+    let fewer = fewer.to_str().unwrap();
+    let base = dir.join("d");
+    let damf = oadec(&[
+        "decode",
+        fewer,
+        "--format",
+        "damf",
+        "-o",
+        base.to_str().unwrap(),
+    ]);
+    assert!(damf.status.success(), "{}", stderr(&damf));
+    for layout in ["7.1.4", "binaural"] {
+        let out = dir.join(format!("fewer-{layout}.wav"));
+        let hrir = write_hrir(&dir, 48_000);
+        let mut extra = Vec::new();
+        if layout == "binaural" {
+            extra.extend(["--hrir", hrir.to_str().unwrap()]);
+        }
+        let o = render(fewer, layout, &out, &extra);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), damf.status.code(), "{layout}: {said}");
+        assert!(
+            said.contains(
+                "events of elements the programme of the audio does not have (id 20) were left \
+                 out: no column of the audio is theirs"
+            ),
+            "{layout}: {said}"
+        );
+        assert_eq!(Wave::read(&out).frames(), 96_000, "{layout}");
+    }
+    // bit 229 says the presentation has no LFE: the major sync's objects
+    // begin at column 0, where the metadata has its LFE
+    let moved = dir.join("moved.mlp");
+    std::fs::write(&moved, with_major_sync_bit(&stream, 229, false)).unwrap();
+    let out = dir.join("moved.wav");
+    let o = render(moved.to_str().unwrap(), "7.1.4", &out, &[]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(
+            "the major sync puts object 10 in column 0 of the audio and the first Object Audio \
+             Metadata puts bed channel LFE there (12 elements and 12)"
+        ),
+        "{said}"
+    );
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

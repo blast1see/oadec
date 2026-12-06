@@ -172,13 +172,15 @@ impl From<WarpArg> for Warp {
 pub(crate) struct LfeArg(pub(crate) Option<f64>);
 
 impl LfeArg {
-    /// `off`, or a finite number of dB.
+    /// `off`, or a finite number of dB whose gain a 32-bit float holds.
     pub(crate) fn parse(s: &str) -> Result<Self, String> {
         if s == "off" {
             return Ok(Self(None));
         }
         match s.parse::<f64>() {
-            Ok(db) if db.is_finite() => Ok(Self(Some(db))),
+            Ok(db) if db.is_finite() => oadec_engine::render::lfe_gain(db)
+                .map(|_| Self(Some(db)))
+                .map_err(|e| e.to_string()),
             _ => Err(format!("{s:?} is neither a level in dB (5.5, -3) nor off")),
         }
     }

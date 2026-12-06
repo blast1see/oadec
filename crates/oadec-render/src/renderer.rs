@@ -216,6 +216,10 @@ pub enum RenderError {
     /// channel, which the DAMF and ADM writers refuse too).
     #[error("more than one element has id {0}")]
     RepeatedId(u32),
+    /// An object position that is not a finite number: nothing says where
+    /// it is.
+    #[error("element {0} is given a position that is not a finite number")]
+    NotFinitePosition(usize),
 }
 
 /// A pending gain change.
@@ -503,6 +507,7 @@ impl Renderer {
     /// The output gains for an element of kind `kind` in state `state`.
     fn gains(&mut self, index: usize, state: &ElementState) -> Result<Vec<f32>, RenderError> {
         let outputs = self.layout.channels();
+        // the gains go with the change, which keeps them: the one allocation
         let mut g = vec![0.0f32; outputs];
         match (self.slots[index].kind, state) {
             (Element::Bed(_), ElementState::Bed(s)) => {
@@ -515,12 +520,22 @@ impl Renderer {
                 let k = if s.active { linear(s.gain) } else { 0.0 };
                 let p = self.object_position(s.pos);
                 self.panner.gains(p, &mut self.scratch);
-                let mut inner = vec![0.0; self.unfolded.len()];
+                let inner = &mut self.unfolded;
+                inner.fill(0.0);
                 for (&o, v) in self.panned.iter().zip(&self.scratch) {
                     inner[o] = k * v;
                 }
-                for (o, v) in g.iter_mut().zip(fold_gains(self.fold.as_ref(), &inner)) {
-                    *o = v as f32;
+                match self.fold.as_ref() {
+                    None => {
+                        for (o, v) in g.iter_mut().zip(inner.iter()) {
+                            *o = *v as f32;
+                        }
+                    }
+                    Some(f) => {
+                        for (o, r) in g.iter_mut().zip(&f.rows) {
+                            *o = r.iter().zip(inner.iter()).map(|(a, b)| a * b).sum::<f64>() as f32;
+                        }
+                    }
                 }
             }
             (Element::Silent, _) => {}
@@ -537,7 +552,8 @@ impl Renderer {
     /// next sample rendered.
     ///
     /// # Errors
-    /// An index out of range, or a state of the other kind.
+    /// An index out of range, a state of the other kind, or an object
+    /// position that is not a finite number.
     pub fn push(
         &mut self,
         index: usize,
@@ -546,6 +562,11 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         if index >= self.slots.len() {
             return Err(RenderError::UnknownElement(index));
+        }
+        if let ElementState::Object(s) = state
+            && !s.pos.iter().all(|v| v.is_finite())
+        {
+            return Err(RenderError::NotFinitePosition(index));
         }
         let gains = self.gains(index, state)?;
         let target = if self.slots[index].kind == Element::Object {
@@ -577,7 +598,8 @@ impl Renderer {
     /// Queues an event of the programme model, addressed by element id.
     ///
     /// # Errors
-    /// An id no element has, or a state of the other kind.
+    /// An id no element has, a state of the other kind, or an object
+    /// position that is not a finite number.
     pub fn push_event(&mut self, event: &Event) -> Result<(), RenderError> {
         let index = *self
             .ids
@@ -592,11 +614,12 @@ impl Renderer {
     ///
     /// # Panics
     /// If `input` is not whole frames or `output` is not the same number of
-    /// frames of the layout.
+    /// frames of the layout; with no elements, if `input` is not empty.
     pub fn render(&mut self, input: &[f32], output: &mut [f32]) {
         let n = self.slots.len();
         let outs = self.layout.channels();
         let frames = if n == 0 {
+            assert!(input.is_empty(), "no input of no elements");
             output.len() / outs.max(1)
         } else {
             assert_eq!(input.len() % n, 0, "whole input frames");
@@ -1198,6 +1221,41 @@ mod tests {
         assert_eq!(out, [1.0, 0.0, 1.0, 0.0]);
         r.render(&[], &mut []);
         assert_eq!(r.position(), 2);
+    }
+
+    /// A position that is not a finite number is refused: it would be
+    /// rendered at a corner of the room.
+    #[test]
+    fn a_position_that_is_not_a_number_is_refused() {
+        let mut r = one_object("7.1.4");
+        for pos in [
+            [f32::NAN, 0.0, 0.0],
+            [0.0, f32::INFINITY, 0.0],
+            [0.0, 0.0, f32::NEG_INFINITY],
+        ] {
+            assert_eq!(
+                r.push(0, 0, &object(pos, 0)),
+                Err(RenderError::NotFinitePosition(0))
+            );
+        }
+        let event = Event {
+            id: 10,
+            sample_pos: 0,
+            state: object([f32::NAN; 3], 0),
+            previous: None,
+        };
+        assert_eq!(r.push_event(&event), Err(RenderError::NotFinitePosition(0)));
+        assert_eq!(run(&mut r, &[1.0]), vec![0.0; 12], "nothing was queued");
+    }
+
+    /// With no elements there is nothing to take input of.
+    #[test]
+    #[should_panic(expected = "no input of no elements")]
+    fn no_elements_take_no_input() {
+        let mut r = Renderer::new(layout("2.0").unwrap(), &[]).unwrap();
+        r.render(&[], &mut [0.0; 4]);
+        assert_eq!(r.position(), 2);
+        r.render(&[1.0], &mut [0.0; 2]);
     }
 
     /// The renderer takes the bed mode it is given: table 16 folds a side

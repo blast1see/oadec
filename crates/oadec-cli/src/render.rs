@@ -18,7 +18,7 @@ use oadec_engine::{api, eac3};
 use crate::args::{FormatArg, OnErrorArg};
 
 /// What `--render binaural` without `--hrir` is told.
-pub(crate) const HRIR_NEEDED: &str = "--render binaural folds the render to the two ears through      head-related impulse responses, and oadec carries none: give --hrir FILE.wav, a set      tools/sofa_to_hrir.py makes from a SOFA file (docs/render.md says where to find one)";
+pub(crate) const HRIR_NEEDED: &str = "--render binaural folds the render to the two ears through head-related impulse responses, and oadec carries none: give --hrir FILE.wav, a set tools/sofa_to_hrir.py makes from a SOFA file (docs/render.md says where to find one)";
 
 /// What `--hrir` or `--binaural-lfe` without `--render binaural` is told.
 pub(crate) const HRIR_IS_BINAURAL: &str =

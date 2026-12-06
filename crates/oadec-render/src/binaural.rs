@@ -47,6 +47,13 @@ const LONGEST_PARTITION: usize = 1024;
 /// The shortest transform of the convolution.
 const SHORTEST_TRANSFORM: usize = 64;
 
+/// How far apart the cosines of two angles may be and the angles still be
+/// taken as equal ([`HrirSet::nearest`]): the rounding of the arithmetic
+/// puts two equal angles a few units of the last place apart (30 degrees
+/// from 20 and from 40: 2.2e-16), and 1e-12 of a cosine is at most 0.0001
+/// degrees of angle (near 0, and less further out).
+pub const SAME_ANGLE: f64 = 1e-12;
+
 /// A measured direction of an HRIR set, in the spherical coordinates of
 /// AES69 (SOFA): azimuth in degrees counter-clockwise from the front (90 is
 /// the left), elevation in degrees above the horizontal plane, distance in
@@ -95,10 +102,19 @@ pub enum BinauralError {
          make the set at {stream} Hz"
     )]
     Rate { set: u32, stream: u32 },
+    #[error("the layout has no loudspeaker but an LFE to fold")]
+    NoSpeakers,
     #[error("loudspeaker {0} of the layout has no nominal direction to take an HRIR of")]
     NoSpeakerDirection(&'static str),
     #[error("the level of the LFE is not a finite number of dB")]
     LfeLevel,
+    #[error("an LFE level of {0} dB is a gain no 32-bit float sample holds")]
+    LfeTooLoud(f64),
+    #[error(
+        "the HRIR set says {directions} directions of {taps} taps, more samples than an index \
+         reaches"
+    )]
+    TooLarge { directions: usize, taps: usize },
 }
 
 /// A set of head-related impulse responses: for each measured direction, a
@@ -138,7 +154,14 @@ impl HrirSet {
         if rate == 0 {
             return Err(BinauralError::NoRate);
         }
-        let want = directions.len() * taps * 2;
+        let want = directions
+            .len()
+            .checked_mul(taps)
+            .and_then(|n| n.checked_mul(2))
+            .ok_or(BinauralError::TooLarge {
+                directions: directions.len(),
+                taps,
+            })?;
         if samples.len() != want {
             return Err(BinauralError::Size {
                 got: samples.len(),
@@ -194,7 +217,10 @@ impl HrirSet {
 
     /// The measured direction nearest to (`azimuth`, `elevation`), in
     /// degrees, and the angle between the two in degrees. Of directions at
-    /// the same angle the first of the set is taken; distance plays no part.
+    /// the same angle the first of the set is taken: the cosines of the
+    /// angles are compared to within [`SAME_ANGLE`], which holds what the
+    /// rounding of the arithmetic makes of two equal angles. Distance plays
+    /// no part.
     #[must_use]
     pub fn nearest(&self, azimuth: f64, elevation: f64) -> (usize, f64) {
         let want = Direction::unit(azimuth, elevation);
@@ -202,7 +228,7 @@ impl HrirSet {
         for (i, d) in self.directions.iter().enumerate() {
             let u = Direction::unit(d.azimuth, d.elevation);
             let cos = want[0] * u[0] + want[1] * u[1] + want[2] * u[2];
-            if cos > best.1 {
+            if cos > best.1 + SAME_ANGLE {
                 best = (i, cos);
             }
         }
@@ -268,20 +294,56 @@ impl Default for BinauralOptions {
     }
 }
 
+/// The gain of the LFE in both ears at a level of `db` dB.
+///
+/// # Errors
+/// A level that is not a finite number, or one whose gain is beyond what a
+/// 32-bit float sample holds (above 770.6 dB), which would make every
+/// sample of the ears infinite or not a number.
+pub fn lfe_gain(db: f64) -> Result<f64, BinauralError> {
+    if !db.is_finite() {
+        return Err(BinauralError::LfeLevel);
+    }
+    let gain = 10f64.powf(db / 20.0);
+    if (gain as f32).is_finite() {
+        Ok(gain)
+    } else {
+        Err(BinauralError::LfeTooLoud(db))
+    }
+}
+
 /// The loudspeaker feeds of a layout folded to two ears.
+///
+/// The loudspeakers other than the LFE are convolved with their responses;
+/// the LFE, a gain alone, is added to both ears as it is, at the frame the
+/// convolution gives.
 #[derive(Debug, Clone)]
 pub struct Binaural {
     convolver: Convolver,
     choices: Vec<Choice>,
     lfe_db: Option<f64>,
+    /// Channels of a frame of the feeds.
+    channels: usize,
+    /// The feeds the convolver takes, in its order: every loudspeaker but
+    /// the LFE.
+    convolved: Vec<usize>,
+    /// The LFE feeds, and the gain both ears take them at; none when the
+    /// LFE is left out.
+    lfe: Vec<usize>,
+    lfe_gain: f64,
+    /// The LFE of the frames the convolver holds, the sum of the LFE feeds
+    /// of each.
+    lfe_held: Vec<f32>,
 }
 
 impl Binaural {
     /// The fold of `layout`'s feeds through `set`, for a stream at `rate`.
     ///
     /// # Errors
-    /// The set is at another rate (nothing is resampled), a loudspeaker has
-    /// no nominal direction, or the LFE level is not finite.
+    /// The set is at another rate (nothing is resampled), the layout has no
+    /// loudspeaker but an LFE, a loudspeaker has no nominal direction, or
+    /// the LFE level is not a finite number of dB whose gain a 32-bit float
+    /// holds.
     pub fn new(
         layout: &Layout,
         set: &HrirSet,
@@ -294,18 +356,15 @@ impl Binaural {
                 stream: rate,
             });
         }
-        let lfe_gain = match options.lfe_db {
-            Some(db) if !db.is_finite() => return Err(BinauralError::LfeLevel),
-            Some(db) => 10f64.powf(db / 20.0) as f32,
-            None => 0.0,
-        };
         let mut choices = Vec::new();
         let mut filters = Vec::with_capacity(layout.channels());
-        for speaker in layout.speakers {
+        let (mut convolved, mut lfe) = (Vec::new(), Vec::new());
+        for (column, speaker) in layout.speakers.iter().enumerate() {
             if speaker.lfe {
-                filters.push([vec![lfe_gain], vec![lfe_gain]]);
+                lfe.push(column);
                 continue;
             }
+            convolved.push(column);
             let (azimuth, elevation) = nominal_direction(speaker)
                 .ok_or(BinauralError::NoSpeakerDirection(speaker.name))?;
             let (index, error) = set.nearest(azimuth, elevation);
@@ -319,6 +378,14 @@ impl Binaural {
             });
             filters.push(set.ears(index));
         }
+        if filters.is_empty() {
+            return Err(BinauralError::NoSpeakers);
+        }
+        // left out, the LFE is no column of the fold
+        let (lfe, lfe_gain) = match options.lfe_db {
+            Some(db) => (lfe, lfe_gain(db)?),
+            None => (Vec::new(), 0.0),
+        };
         let convolver = if set.taps() <= LONGEST_PARTITION {
             Convolver::whole(&filters)
         } else {
@@ -328,6 +395,11 @@ impl Binaural {
             convolver,
             choices,
             lfe_db: options.lfe_db,
+            channels: layout.channels(),
+            convolved,
+            lfe,
+            lfe_gain,
+            lfe_held: Vec::new(),
         })
     }
 
@@ -346,14 +418,45 @@ impl Binaural {
 
     /// Takes frames of the layout's feeds, interleaved, and appends to `out`
     /// the frames of the two ears (left, right) the input has completed.
+    ///
+    /// # Panics
+    /// `feeds` is not whole frames of the layout.
     pub fn process(&mut self, feeds: &[f32], out: &mut Vec<f32>) {
-        self.convolver.process(feeds, out);
+        assert_eq!(feeds.len() % self.channels, 0, "whole frames");
+        if !self.lfe.is_empty() {
+            self.lfe_held.extend(
+                feeds
+                    .chunks_exact(self.channels)
+                    .map(|f| self.lfe.iter().map(|&c| f[c]).sum::<f32>()),
+            );
+        }
+        let from = out.len();
+        self.convolver
+            .take(feeds, self.channels, &self.convolved, out);
+        self.add_lfe(&mut out[from..]);
     }
 
     /// Appends the frames of the two ears still held: after it, `out` has
-    /// had as many frames as the input.
+    /// had as many frames as the input. The fold is then over: what it is
+    /// given after is not folded with what came before.
     pub fn finish(&mut self, out: &mut Vec<f32>) {
+        let from = out.len();
         self.convolver.finish(out);
+        self.add_lfe(&mut out[from..]);
+    }
+
+    /// Adds the LFE of the frames the convolver has given to `ears`.
+    fn add_lfe(&mut self, ears: &mut [f32]) {
+        if self.lfe.is_empty() {
+            return;
+        }
+        let frames = ears.len() / 2;
+        for (pair, &x) in ears.as_chunks_mut::<2>().0.iter_mut().zip(&self.lfe_held) {
+            let v = self.lfe_gain * f64::from(x);
+            pair[0] = (f64::from(pair[0]) + v) as f32;
+            pair[1] = (f64::from(pair[1]) + v) as f32;
+        }
+        self.lfe_held.drain(..frames);
     }
 }
 
@@ -511,20 +614,38 @@ impl Convolver {
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         assert_eq!(input.len() % self.channels, 0, "whole frames");
         for frame in input.chunks_exact(self.channels) {
-            let at = self.n - self.b + self.fill;
-            for (c, &v) in frame.iter().enumerate() {
-                self.history[c * self.n + at] = f64::from(v);
-            }
-            self.fill += 1;
-            if self.fill == self.b {
-                self.block(out, self.b);
-            }
+            self.push(frame.iter().copied(), out);
+        }
+    }
+
+    /// [`Self::process`] of the columns `columns` of frames of `stride`
+    /// samples, in the order of the inputs.
+    fn take(&mut self, input: &[f32], stride: usize, columns: &[usize], out: &mut Vec<f32>) {
+        debug_assert_eq!(columns.len(), self.channels);
+        for frame in input.chunks_exact(stride) {
+            self.push(columns.iter().map(|&c| frame[c]), out);
+        }
+    }
+
+    /// Takes one frame of the inputs.
+    fn push(&mut self, frame: impl Iterator<Item = f32>, out: &mut Vec<f32>) {
+        let at = self.n - self.b + self.fill;
+        for (c, v) in frame.enumerate() {
+            self.history[c * self.n + at] = f64::from(v);
+        }
+        self.fill += 1;
+        if self.fill == self.b {
+            self.block(out, self.b);
         }
     }
 
     /// Appends the frames of the block still filling. Each output frame
     /// is of the input frames up to its own, so what the block holds after
     /// the input (frames of the block before) reaches none of them.
+    ///
+    /// The convolution is then over: the block has moved on as a whole one
+    /// would, and frames given after it are not convolved with the input
+    /// before; a new convolution takes a new convolver.
     pub fn finish(&mut self, out: &mut Vec<f32>) {
         if self.fill > 0 {
             self.block(out, self.fill);
@@ -1232,5 +1353,129 @@ mod tests {
         let l_choice = b.choices()[0];
         assert_eq!((l_choice.measured.azimuth, l_choice.error), (30.0, 0.0));
         assert_eq!(b.lfe_db(), Some(LFE_DB));
+    }
+
+    /// An LFE level whose gain is beyond a 32-bit float is refused: it
+    /// would make every sample of the ears infinite, or not a number.
+    #[test]
+    fn an_lfe_level_beyond_a_float_is_refused() {
+        assert_eq!(lfe_gain(800.0), Err(BinauralError::LfeTooLoud(800.0)));
+        assert_eq!(lfe_gain(771.0), Err(BinauralError::LfeTooLoud(771.0)));
+        assert!(lfe_gain(770.0).is_ok_and(|g| (g as f32).is_finite()));
+        assert_eq!(lfe_gain(0.0), Ok(1.0));
+        assert_eq!(lfe_gain(-20.0), Ok(0.1));
+        assert_eq!(lfe_gain(f64::INFINITY), Err(BinauralError::LfeLevel));
+        let set = delay_set(grid(90.0, &[0.0]), 1, |_| [(0, 1.0), (0, 1.0)]);
+        let l = layout(VIRTUAL_LAYOUT).unwrap();
+        assert_eq!(
+            Binaural::new(
+                l,
+                &set,
+                48_000,
+                BinauralOptions {
+                    lfe_db: Some(800.0)
+                }
+            )
+            .err(),
+            Some(BinauralError::LfeTooLoud(800.0))
+        );
+    }
+
+    /// A set of more samples than an index reaches is refused before any
+    /// sample is counted.
+    #[test]
+    fn a_set_beyond_an_index_is_refused() {
+        let d = grid(90.0, &[0.0]);
+        let taps = usize::MAX / 2 + 1;
+        assert_eq!(
+            HrirSet::new(48_000, taps, d.clone(), vec![]),
+            Err(BinauralError::TooLarge {
+                directions: 4,
+                taps
+            })
+        );
+        let taps = usize::MAX / 8 + 1;
+        assert_eq!(
+            HrirSet::new(48_000, taps, d, vec![]),
+            Err(BinauralError::TooLarge {
+                directions: 4,
+                taps
+            })
+        );
+    }
+
+    /// Of two directions at the same angle the first of the set is taken,
+    /// though the rounding of the arithmetic puts them ulps apart.
+    #[test]
+    fn of_two_directions_at_the_same_angle_the_first_is_taken() {
+        let at = |a: f64| Direction {
+            azimuth: a,
+            elevation: 0.0,
+            distance: 1.2,
+        };
+        for pair in [[40.0, 20.0], [20.0, 40.0], [-10.0, 50.0], [50.0, -10.0]] {
+            let set = HrirSet::new(48_000, 1, pair.map(at).to_vec(), vec![0.0; 4]).unwrap();
+            let (i, e) = set.nearest(pair.iter().sum::<f64>() / 2.0, 0.0);
+            assert_eq!(i, 0, "{pair:?}");
+            assert!(
+                (e - (pair[0] - pair[1]).abs() / 2.0).abs() < 1e-9,
+                "{pair:?}"
+            );
+        }
+        // a direction nearer by more than the rounding is taken
+        let set = HrirSet::new(48_000, 1, vec![at(40.0), at(20.0)], vec![0.0; 4]).unwrap();
+        assert_eq!(set.nearest(29.999, 0.0).0, 1);
+    }
+
+    /// The LFE is not convolved: each ear is the LFE at its gain, sample
+    /// for sample, the other loudspeakers silent through responses of
+    /// zeros; and left out, it is not heard.
+    #[test]
+    fn the_lfe_reaches_the_ears_at_its_gain_alone() {
+        let set = delay_set(grid(15.0, &[0.0, 30.0]), 300, |_| [(0, 0.0), (0, 0.0)]);
+        let l = layout(VIRTUAL_LAYOUT).unwrap();
+        let lfe = l.speakers.iter().position(|s| s.lfe).unwrap();
+        let frames = 5000;
+        let mut noise = Noise(9);
+        let mut feeds = vec![0.0f32; frames * l.channels()];
+        for (t, frame) in feeds.chunks_exact_mut(l.channels()).enumerate() {
+            frame[lfe] = noise.next();
+            frame[(t % (l.channels() - 1) + lfe + 1) % l.channels()] = noise.next();
+        }
+        for lfe_db in [Some(LFE_DB), Some(-3.0), None] {
+            let mut b = Binaural::new(l, &set, 48_000, BinauralOptions { lfe_db }).unwrap();
+            let mut ears = Vec::new();
+            for piece in feeds.chunks(l.channels() * 777) {
+                b.process(piece, &mut ears);
+            }
+            b.finish(&mut ears);
+            assert_eq!(ears.len(), frames * 2);
+            let g = lfe_db.map_or(0.0, |db| lfe_gain(db).unwrap());
+            for (t, pair) in ears.as_chunks::<2>().0.iter().enumerate() {
+                let want = (g * f64::from(feeds[t * l.channels() + lfe])) as f32;
+                assert_eq!(*pair, [want, want], "{lfe_db:?} at {t}");
+            }
+        }
+    }
+
+    /// A layout of an LFE alone has nothing to convolve, and is refused.
+    #[test]
+    fn a_layout_of_an_lfe_alone_is_refused() {
+        static ONLY_LFE: [crate::layout::Speaker; 1] = [crate::layout::Speaker {
+            name: "LFE",
+            label: "LFE",
+            position: [0.0; 3],
+            lfe: true,
+        }];
+        let l = Layout {
+            name: "0.1",
+            itu: None,
+            speakers: &ONLY_LFE,
+        };
+        let set = delay_set(grid(90.0, &[0.0]), 1, |_| [(0, 1.0), (0, 1.0)]);
+        assert_eq!(
+            Binaural::new(&l, &set, 48_000, BinauralOptions::default()).err(),
+            Some(BinauralError::NoSpeakers)
+        );
     }
 }

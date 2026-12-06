@@ -121,6 +121,13 @@ pub fn load(path: &Path) -> Result<Hrir> {
     })
 }
 
+/// The `SubFormat` of `WAVE_FORMAT_EXTENSIBLE` for IEEE float samples,
+/// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` (00000003-0000-0010-8000-00aa00389b71),
+/// as it lies in the file.
+const SUBTYPE_IEEE_FLOAT: [u8; 16] = [
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+
 /// The samples of a WAVE file of two channels of 32-bit IEEE float at
 /// `rate`, interleaved.
 fn float_stereo(b: &[u8], rate: u32) -> Result<Vec<f32>> {
@@ -144,7 +151,10 @@ fn float_stereo(b: &[u8], rate: u32) -> Result<Vec<f32>> {
             b"fmt " if len >= 16 => {
                 let tag = u16_at(body);
                 // WAVE_FORMAT_IEEE_FLOAT, or WAVE_FORMAT_EXTENSIBLE of that subtype
-                let float = tag == 3 || (tag == 0xFFFE && len >= 40 && u16_at(body + 24) == 3);
+                let float = tag == 3
+                    || (tag == 0xFFFE
+                        && len >= 40
+                        && b[body + 24..body + 40] == SUBTYPE_IEEE_FLOAT);
                 format = Some((float, u16_at(body + 2), u32_at(body + 4), u16_at(body + 14)));
             }
             b"data" => {
@@ -160,6 +170,9 @@ fn float_stereo(b: &[u8], rate: u32) -> Result<Vec<f32>> {
                 }
                 if have_rate != rate {
                     bail!("the file is at {have_rate} Hz and its JSON file says {rate} Hz");
+                }
+                if !len.is_multiple_of(8) {
+                    bail!("the data chunk is {len} bytes, not whole frames of two 32-bit samples");
                 }
                 return Ok(b[body..end]
                     .as_chunks::<4>()
@@ -310,6 +323,93 @@ pub(crate) mod tests {
         assert!(refused("not the JSON file of an HRIR set"));
         std::fs::remove_file(&json).unwrap();
         assert!(refused("tools/sofa_to_hrir.py"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `float_wave` of `samples` as `WAVE_FORMAT_EXTENSIBLE` of `subformat`.
+    fn extensible_wave(samples: &[f32], rate: u32, subformat: [u8; 16]) -> Vec<u8> {
+        let data: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&0xFFFEu16.to_le_bytes());
+        fmt.extend_from_slice(&2u16.to_le_bytes());
+        fmt.extend_from_slice(&rate.to_le_bytes());
+        fmt.extend_from_slice(&(rate * 8).to_le_bytes());
+        fmt.extend_from_slice(&8u16.to_le_bytes());
+        fmt.extend_from_slice(&32u16.to_le_bytes());
+        fmt.extend_from_slice(&22u16.to_le_bytes());
+        fmt.extend_from_slice(&32u16.to_le_bytes());
+        fmt.extend_from_slice(&3u32.to_le_bytes());
+        fmt.extend_from_slice(&subformat);
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(4 + 8 + fmt.len() as u32 + 8 + data.len() as u32).to_le_bytes());
+        b.extend_from_slice(b"WAVE");
+        b.extend_from_slice(b"fmt ");
+        b.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        b.extend_from_slice(&fmt);
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        b.extend_from_slice(&data);
+        b
+    }
+
+    /// A WAVE_FORMAT_EXTENSIBLE file is read as float only of the float
+    /// `SubFormat`, every byte of it: another subtype that begins as it
+    /// does (here PCM's GUID with its first byte 3) is not float.
+    #[test]
+    fn an_extensible_file_is_float_only_of_the_float_subformat() {
+        let dir = temp("extensible");
+        let wav = write_set(&dir, "s", 48_000, 2, &[[0.0, 0.0, 1.0]], &[0.0; 4]);
+        let samples = [0.25, -0.5, 0.75, -1.0];
+        std::fs::write(&wav, extensible_wave(&samples, 48_000, SUBTYPE_IEEE_FLOAT)).unwrap();
+        assert_eq!(
+            load(&wav).unwrap().set.ears(0),
+            [vec![0.25, 0.75], vec![-0.5, -1.0]]
+        );
+        let mut other = SUBTYPE_IEEE_FLOAT;
+        other[15] ^= 1;
+        std::fs::write(&wav, extensible_wave(&samples, 48_000, other)).unwrap();
+        let e = format!("{:#}", load(&wav).unwrap_err());
+        assert!(e.contains("of 32-bit integers"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A data chunk that is not whole frames is refused, not cut to them.
+    #[test]
+    fn a_data_chunk_of_part_of_a_frame_is_refused() {
+        let dir = temp("part");
+        let wav = write_set(&dir, "s", 48_000, 1, &[[0.0, 0.0, 1.0]], &[0.0; 2]);
+        let mut b = float_wave(&[0.5, 0.5, 0.0], 48_000);
+        // the data chunk is two samples and two bytes of the third
+        b.truncate(b.len() - 2);
+        b[54..58].copy_from_slice(&10u32.to_le_bytes());
+        // the pad byte of a chunk of odd length
+        b.push(0);
+        let riff = b.len() as u32 - 8;
+        b[4..8].copy_from_slice(&riff.to_le_bytes());
+        std::fs::write(&wav, &b).unwrap();
+        let e = format!("{:#}", load(&wav).unwrap_err());
+        assert!(e.contains("10 bytes, not whole frames"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Taps that make more samples than an index reaches are refused, not
+    /// wrapped round to the samples the file holds.
+    #[test]
+    fn taps_beyond_an_index_are_refused() {
+        let dir = temp("taps");
+        let wav = write_set(&dir, "s", 48_000, 1, &[[0.0, 0.0, 1.0]; 4], &[0.0; 8]);
+        std::fs::write(&wav, float_wave(&[], 48_000)).unwrap();
+        let json = wav.with_extension("json");
+        let text = std::fs::read_to_string(&json).unwrap();
+        let taps = usize::MAX / 2 + 1;
+        std::fs::write(
+            &json,
+            text.replace("\"taps\":1", &format!("\"taps\":{taps}")),
+        )
+        .unwrap();
+        let e = format!("{:#}", load(&wav).unwrap_err());
+        assert!(e.contains("more samples than an index reaches"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
