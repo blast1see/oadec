@@ -290,6 +290,9 @@ struct SubstreamDecoder {
     iir_hist: [[i32; FILTER_ORDER]; MAX_CHANNELS],
     /// Recorrelated channels `min_chan..=max_chan` of the current access unit.
     recorrelated: Box<[[i32; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]>,
+    /// The rows of `recorrelated` a block is about to write, as they were
+    /// before it, for [`Self::recorrelate_block`] to put back.
+    rows_before: Box<[[i32; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]>,
     /// Scaled matrix coefficients (18 fractional bits), `[matrix][column]`.
     m: [[i32; REMATRIX_COLUMNS]; MAX_MATRICES],
     /// Scaled delta coefficients of sync word C.
@@ -315,6 +318,7 @@ impl Default for SubstreamDecoder {
             fir_hist: [[0; FILTER_ORDER]; MAX_CHANNELS],
             iir_hist: [[0; FILTER_ORDER]; MAX_CHANNELS],
             recorrelated: Box::new([[0; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]),
+            rows_before: Box::new([[0; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]),
             m: [[0; REMATRIX_COLUMNS]; MAX_MATRICES],
             d: [[0; MAX_CHANNELS]; MAX_MATRICES],
             decoded: 0,
@@ -444,6 +448,143 @@ impl SubstreamDecoder {
         }
         Ok(())
     }
+
+    /// Recorrelates every channel of the substream, `min_chan..=max_chan`,
+    /// for samples `n0..n1`, and comes to what [`Self::recorrelate`] run
+    /// channel by channel comes to: the same samples, histories and error.
+    ///
+    /// The channels go side by side, every channel of a sample before the
+    /// next sample. A channel reads its own histories and writes its own
+    /// column, so the order between channels changes no value; what it
+    /// changes is speed. Each sample of a channel waits on the one before
+    /// it, and a channel at a time is a chain the processor runs link by
+    /// link; channels side by side are chains it runs at once (round 10,
+    /// a tenth of the time of a 16-channel decode).
+    ///
+    /// A value out of range is the one place where the order shows: channel
+    /// by channel, the channels before the one it falls in are done for the
+    /// whole block, that one up to the sample before it, and those after it
+    /// are not touched. So on such a value the histories and the block's
+    /// rows are put back as they were and the block is recorrelated again
+    /// channel by channel, which stops where it stops and says what it says.
+    fn recorrelate_block(
+        &mut self,
+        ss: &SubstreamState,
+        n0: usize,
+        n1: usize,
+        buf: &SampleBuffer,
+    ) -> Result<()> {
+        let (lo, hi) = (ss.min_chan, ss.max_chan);
+        let fir_before = self.fir_hist;
+        let iir_before = self.iir_hist;
+        let Some(last) = self.recorrelate_side_by_side(ss, n0, n1, buf) else {
+            return Ok(());
+        };
+        self.fir_hist = fir_before;
+        self.iir_hist = iir_before;
+        self.recorrelated[n0..=last].copy_from_slice(&self.rows_before[n0..=last]);
+        for ch in lo..=hi {
+            self.recorrelate(ss, ch, n0, n1, buf)?;
+        }
+        Ok(())
+    }
+
+    /// The channels of [`Self::recorrelate_block`] side by side, each by
+    /// the arithmetic of [`Self::recorrelate`]. Each row is kept in
+    /// `rows_before` before it is written (copies the processor makes while
+    /// it waits on the chains). Stops at the first value out of range and
+    /// returns its sample, the last row it may have written, leaving what it
+    /// had written; `None` when the block is done.
+    fn recorrelate_side_by_side(
+        &mut self,
+        ss: &SubstreamState,
+        n0: usize,
+        n1: usize,
+        buf: &SampleBuffer,
+    ) -> Option<usize> {
+        let (lo, hi) = (ss.min_chan, ss.max_chan);
+        let limit: i64 = if self.sync_word == SYNC_C {
+            1 << 31
+        } else {
+            1 << 23
+        };
+        let mut shift = [0u8; MAX_CHANNELS];
+        let mut mask = [0i64; MAX_CHANNELS];
+        for ch in lo..=hi {
+            shift[ch] = if ss.fir[ch].order != 0 {
+                ss.fir[ch].coeff_q
+            } else {
+                ss.iir[ch].coeff_q
+            };
+            mask[ch] = !((1i64 << ss.quant_step_size[ch]) - 1);
+        }
+        for n in n0..n1 {
+            self.rows_before[n] = self.recorrelated[n];
+            for ch in lo..=hi {
+                let fir = &ss.fir[ch];
+                let iir = &ss.iir[ch];
+                let fir_hist = &mut self.fir_hist[ch];
+                let iir_hist = &mut self.iir_hist[ch];
+                let residual = i64::from(buf.samples[n][ch]);
+                let mut acc = 0i64;
+                // the taps a filter has and no more: a loop of a fixed
+                // eight goes to vector code that multiplies 64-bit values
+                // slower than these do one at a time
+                for (&c, &h) in fir.coeff[..usize::from(fir.order)]
+                    .iter()
+                    .zip(fir_hist.iter())
+                {
+                    acc += i64::from(c) * i64::from(h);
+                }
+                for (&c, &h) in iir.coeff[..usize::from(iir.order)]
+                    .iter()
+                    .zip(iir_hist.iter())
+                {
+                    acc += i64::from(c) * i64::from(h);
+                }
+                let pred = acc >> shift[ch];
+                let out = residual + (pred & mask[ch]);
+                let iir_in = out - pred;
+                if out < -limit || out >= limit || iir_in < -limit || iir_in >= limit {
+                    return Some(n);
+                }
+                *fir_hist = shifted_in(fir_hist, out as i32);
+                *iir_hist = shifted_in(iir_hist, iir_in as i32);
+                self.recorrelated[n][ch] = out as i32;
+            }
+        }
+        None
+    }
+}
+
+/// A history with `value` as its most recent entry and the oldest one gone:
+/// what `copy_within(0..FILTER_ORDER - 1, 1)` and a write of entry 0 make
+/// of it, built whole so that it stays in registers.
+#[inline(always)]
+fn shifted_in(hist: &[i32; FILTER_ORDER], value: i32) -> [i32; FILTER_ORDER] {
+    core::array::from_fn(|k| if k == 0 { value } else { hist[k - 1] })
+}
+
+/// Remaps the first `w` channels of a rematrixed `row` to `out` by their
+/// output shifts and assignment; returns the row's lossless check word and
+/// the bits it uses.
+#[inline(always)]
+fn remap(
+    row: &[i32; REMATRIX_COLUMNS],
+    out: &mut [i32; MAX_CHANNELS],
+    w: usize,
+    output_shift: &[i8; MAX_CHANNELS],
+    ch_assign: &[u8; MAX_CHANNELS],
+) -> (u32, u32) {
+    let mut check = 0u32;
+    let mut bits = 0u32;
+    for chi in 0..w {
+        let v = shift_left(row[chi], i32::from(output_shift[chi]));
+        out[usize::from(ch_assign[chi])] = v;
+        check ^= (v as u32 & 0xFF_FFFF) << (chi & 7);
+        bits |= (v ^ (v >> 31)) as u32;
+    }
+    (check, bits)
 }
 
 /// Shifts left by a possibly negative amount (a negative amount shifts right).
@@ -476,7 +617,13 @@ fn moving_matrices(
 ) -> [bool; MAX_MATRICES] {
     let mut moving = [false; MAX_MATRICES];
     for (moves, deltas) in moving.iter_mut().zip(d).take(matrices) {
-        *moves = deltas[..=max_matrix_chan].iter().any(|&delta| delta != 0);
+        // An OR over all of them rather than a search that stops at the
+        // first: no branch per delta, and the compiler takes them four at a
+        // time.
+        *moves = deltas[..=max_matrix_chan]
+            .iter()
+            .fold(0, |any, &delta| any | delta)
+            != 0;
     }
     moving
 }
@@ -787,6 +934,15 @@ impl Lane {
 
     /// Rematrixes and remaps samples `n0..n1` of the presentation, `top`
     /// being substream `i`.
+    ///
+    /// With `pairs`, the matrices of a `0x31EC` substream go over two
+    /// samples at once: each matrix of a sample reads what the matrix
+    /// before it wrote into that sample's row, a chain that two samples side
+    /// by side run at once, and no sample reads another's row. The sums are
+    /// of integers, the dither and the delta are those of each sample's own
+    /// index, and the check words fold by exclusive or and the bits by or,
+    /// so the result is the one of a sample at a time (round 10). Without it
+    /// every sample goes alone, which the tests hold the pairs to.
     #[allow(
         clippy::needless_range_loop,
         reason = "matrix rows, coefficients and bypassed bits share one index"
@@ -801,6 +957,7 @@ impl Lane {
         n0: usize,
         n1: usize,
         spa: usize,
+        pairs: bool,
     ) {
         // Union of the recorrelated channels of every substream in the presentation.
         for j in 0..=i {
@@ -844,7 +1001,54 @@ impl Lane {
         let mut lossless_au = self.lossless_au;
         let mut lossless_accum = self.lossless_accum;
         let mut output_bits = self.output_bits;
-        for n in n0..n1 {
+        let pairs = pairs && sd.sync_word != SYNC_A && sd.sync_word != SYNC_B;
+        let w = mmc + 1;
+        let mut n = n0;
+        while pairs && n + 1 < n1 {
+            let (head, tail) = rematrix.split_at_mut(n + 1);
+            let (row_a, row_b) = (&mut head[n], &mut tail[0]);
+            let (lsb_a, lsb_b) = (&buf.bypassed_lsb[n], &buf.bypassed_lsb[n + 1]);
+            for pmi in 0..matrices {
+                let out_ch = usize::from(ss.matrix_ch[pmi]);
+                let m = &sd.m[pmi][..w];
+                let (mut acc_a, mut acc_b) = (0i64, 0i64);
+                let (mut delta_a, mut delta_b) = (0i64, 0i64);
+                if moving[pmi] {
+                    let d = &sd.d[pmi][..w];
+                    for ch in 0..w {
+                        let (a, b) = (i64::from(row_a[ch]), i64::from(row_b[ch]));
+                        acc_a += a * i64::from(m[ch]);
+                        acc_b += b * i64::from(m[ch]);
+                        delta_a += a * i64::from(d[ch]);
+                        delta_b += b * i64::from(d[ch]);
+                    }
+                } else {
+                    for ch in 0..w {
+                        acc_a += i64::from(row_a[ch]) * i64::from(m[ch]);
+                        acc_b += i64::from(row_b[ch]) * i64::from(m[ch]);
+                    }
+                }
+                let scale = ss.dither_scale[pmi];
+                if scale != 0 {
+                    let at = |n: usize| (matrices - pmi) * (2 * n + 1) + n;
+                    acc_a += i64::from(dither_table[at(n) & table_mask]) << (11 + scale);
+                    acc_b += i64::from(dither_table[at(n + 1) & table_mask]) << (11 + scale);
+                }
+                acc_a += (delta_a >> MATRIX_FRAC) * n as i64 * (recip << 2);
+                acc_b += (delta_b >> MATRIX_FRAC) * (n + 1) as i64 * (recip << 2);
+                let qss = ss.quant_step_size[out_ch];
+                row_a[out_ch] = matrix_output(acc_a, qss, lsb_a[pmi], false);
+                row_b[out_ch] = matrix_output(acc_b, qss, lsb_b[pmi], false);
+            }
+            for (k, row) in [(n, &*row_a), (n + 1, &*row_b)] {
+                let (check, bits) = remap(row, &mut output[k], w, &ss.output_shift, &sd.ch_assign);
+                lossless_au ^= check;
+                lossless_accum ^= check;
+                output_bits |= bits;
+            }
+            n += 2;
+        }
+        for n in n..n1 {
             let row = &mut rematrix[n];
             let lsb = &buf.bypassed_lsb[n];
             match sd.sync_word {
@@ -913,17 +1117,7 @@ impl Lane {
                     }
                 }
             }
-            // remap
-            let out = &mut output[n];
-            let mut check = 0u32;
-            let mut bits = 0u32;
-            for chi in 0..=mmc {
-                let shift = ss.output_shift[chi];
-                let v = shift_left(row[chi], i32::from(shift));
-                out[usize::from(sd.ch_assign[chi])] = v;
-                check ^= (v as u32 & 0xFF_FFFF) << (chi & 7);
-                bits |= (v ^ (v >> 31)) as u32;
-            }
+            let (check, bits) = remap(row, &mut output[n], w, &ss.output_shift, &sd.ch_assign);
             lossless_au ^= check;
             lossless_accum ^= check;
             output_bits |= bits;
@@ -1034,12 +1228,10 @@ fn on_block(
             "substream {i}: block samples {n0}..{n1} beyond the buffer"
         )));
     }
-    for ch in ss.min_chan..=ss.max_chan {
-        sd.recorrelate(ss, ch, n0, n1, buf)?;
-    }
+    sd.recorrelate_block(ss, n0, n1, buf)?;
     for (k, lane) in lanes.iter_mut().enumerate() {
         if (reading >> k) & 1 == 1 && lane.top == i {
-            lane.rematrix_block(sub, i, state, buf, n0, n1, spa);
+            lane.rematrix_block(sub, i, state, buf, n0, n1, spa, true);
         }
     }
     let sd = &mut sub[i];
@@ -2025,6 +2217,7 @@ mod tests {
             // is written before it is read except where a substream
             // delivers fewer samples than the unit (`Engine::follow`).
             recorrelated: _,
+            rows_before: _,
             decoded: _,
             zero_samples: _,
         } = sd;
@@ -2060,6 +2253,7 @@ mod tests {
             fir_hist: [[7; FILTER_ORDER]; MAX_CHANNELS],
             iir_hist: [[-3; FILTER_ORDER]; MAX_CHANNELS],
             recorrelated: Box::new([[5; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]),
+            rows_before: Box::new([[6; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]),
             m: [[9; REMATRIX_COLUMNS]; MAX_MATRICES],
             d: [[-9; MAX_CHANNELS]; MAX_MATRICES],
             decoded: 17,
@@ -2458,5 +2652,203 @@ mod tests {
         );
         assert_eq!(sd.d[0][1], 0);
         assert_eq!(sd.m[0][0], 3 << 18);
+    }
+
+    /// A small generator for the tests that hold a faster path to the plain
+    /// one: the same draws every run.
+    struct Draw(u64);
+
+    impl Draw {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        /// A signed value of `bits` bits.
+        fn int(&mut self, bits: u32) -> i32 {
+            ((self.next() as i64) >> (64 - bits)) as i32
+        }
+    }
+
+    /// Channels side by side come to what channels one at a time come to:
+    /// the samples, both histories, every row of the buffer and the error,
+    /// where a value out of range falls in any channel at any sample (the
+    /// order between channels shows only there).
+    #[test]
+    fn channels_side_by_side_recorrelate_as_one_at_a_time() {
+        let mut draw = Draw(0x9E37_79B9_7F4A_7C15);
+        let (mut whole, mut stopped) = (0, 0);
+        for trial in 0..4000 {
+            let sync_word = if trial % 2 == 0 { SYNC_A } else { SYNC_C };
+            let lo = draw.below(8);
+            let hi = lo + draw.below(MAX_CHANNELS - lo);
+            let mut ss = SubstreamState {
+                sync_word,
+                restart_seen: true,
+                min_chan: lo,
+                max_chan: hi,
+                ..SubstreamState::default()
+            };
+            let mut sd = SubstreamDecoder {
+                active: true,
+                sync_word,
+                ..SubstreamDecoder::default()
+            };
+            let bits = if sync_word == SYNC_C { 30 } else { 22 };
+            for ch in 0..MAX_CHANNELS {
+                let fir_order = draw.below(FILTER_ORDER + 1);
+                let iir_order = draw.below(5);
+                ss.fir[ch] = FilterCoeffs {
+                    order: fir_order as u8,
+                    coeff_q: 8 + draw.below(8) as u8,
+                    coeff: core::array::from_fn(|k| if k < fir_order { draw.int(7) } else { 0 }),
+                    ..FilterCoeffs::default()
+                };
+                ss.iir[ch] = FilterCoeffs {
+                    order: iir_order as u8,
+                    coeff_q: 8 + draw.below(8) as u8,
+                    coeff: core::array::from_fn(|k| if k < iir_order { draw.int(6) } else { 0 }),
+                    ..FilterCoeffs::default()
+                };
+                ss.quant_step_size[ch] = draw.below(5) as u32;
+                sd.fir_hist[ch] = core::array::from_fn(|_| draw.int(bits - 6));
+                sd.iir_hist[ch] = core::array::from_fn(|_| draw.int(bits - 8));
+            }
+            for row in sd.recorrelated.iter_mut() {
+                *row = core::array::from_fn(|_| draw.int(24));
+            }
+            let n0 = draw.below(MAX_SAMPLES_PER_AU - 1);
+            let n1 = n0 + 1 + draw.below((MAX_SAMPLES_PER_AU - n0).min(48));
+            let mut buf = SampleBuffer::default();
+            for n in n0..n1 {
+                buf.samples[n] = core::array::from_fn(|_| draw.int(bits - 10));
+            }
+            // a sample far out in a channel at a sample, in two trials of three
+            if trial % 3 != 0 {
+                let n = n0 + draw.below(n1 - n0);
+                let ch = lo + draw.below(hi - lo + 1);
+                buf.samples[n][ch] = if draw.below(2) == 0 {
+                    i32::MAX
+                } else {
+                    i32::MIN
+                };
+            }
+            buf.len = n1;
+            let mut side = sd.clone();
+            let mut alone = sd;
+            let a = side.recorrelate_block(&ss, n0, n1, &buf);
+            let b = (lo..=hi).try_for_each(|ch| alone.recorrelate(&ss, ch, n0, n1, &buf));
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "trial {trial}");
+            assert_eq!(side.fir_hist, alone.fir_hist, "trial {trial}");
+            assert_eq!(side.iir_hist, alone.iir_hist, "trial {trial}");
+            assert!(side.recorrelated == alone.recorrelated, "trial {trial}");
+            if a.is_ok() {
+                whole += 1;
+            } else {
+                stopped += 1;
+            }
+        }
+        // both kinds were tried, many times
+        assert!(
+            whole > 1000 && stopped > 1000,
+            "{whole} whole, {stopped} stopped"
+        );
+    }
+
+    /// The matrices of a `0x31EC` substream over two samples at once come
+    /// to what they come to a sample at a time: the rows, the output, the
+    /// check words and the bits, block after block of an access unit, over
+    /// moving and still matrices, dither and bypassed bits, and blocks of
+    /// an odd number of samples.
+    #[test]
+    fn samples_in_pairs_rematrix_as_one_at_a_time() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let major_sync = first.major_sync.as_ref().unwrap();
+        let mut draw = Draw(0xD1B5_4A32_D192_ED03);
+        for trial in 0..600 {
+            let mmc = draw.below(MAX_CHANNELS);
+            let matrices = draw.below(MAX_MATRICES + 1);
+            let mut sub: [SubstreamDecoder; 4] = Default::default();
+            let rotate = draw.below(MAX_CHANNELS);
+            sub[0] = SubstreamDecoder {
+                active: true,
+                sync_word: SYNC_C,
+                min_chan: 0,
+                max_chan: mmc,
+                max_matrix_chan: mmc,
+                ch_assign: core::array::from_fn(|i| ((i + rotate) % MAX_CHANNELS) as u8),
+                ..SubstreamDecoder::default()
+            };
+            for pmi in 0..MAX_MATRICES {
+                sub[0].m[pmi] = core::array::from_fn(|_| draw.int(21));
+                let moves = draw.below(3) == 0;
+                sub[0].d[pmi] = core::array::from_fn(|_| if moves { draw.int(12) } else { 0 });
+            }
+            for row in sub[0].recorrelated.iter_mut() {
+                *row = core::array::from_fn(|_| draw.int(24));
+            }
+            let mut state = ParserState::new(&config);
+            let ss = &mut state.substream[0];
+            ss.sync_word = SYNC_C;
+            ss.max_matrix_chan = mmc;
+            ss.primitive_matrices = matrices;
+            for pmi in 0..MAX_MATRICES {
+                ss.matrix_ch[pmi] = draw.below(mmc + 1) as u8;
+                ss.dither_scale[pmi] = if draw.below(2) == 0 {
+                    0
+                } else {
+                    draw.below(4) as u8
+                };
+            }
+            for ch in 0..MAX_CHANNELS {
+                ss.quant_step_size[ch] = draw.below(4) as u32;
+                ss.output_shift[ch] = draw.below(4) as i8 - 1;
+            }
+            let spa = [40, 80, 160][draw.below(3)];
+            let mut buf = SampleBuffer::default();
+            for n in 0..spa {
+                buf.bypassed_lsb[n] = core::array::from_fn(|_| draw.below(2) as i32);
+            }
+            buf.len = spa;
+            let mut lane = Lane::new(0, &config, StreamTiming::new(major_sync, &config)).unwrap();
+            lane.top = 0;
+            lane.substream_mask = 1;
+            lane.dither_seed = draw.below(1 << 23) as u32;
+            let (mut pairs, mut alone) = (lane.clone(), lane);
+            let mut n0 = 0;
+            while n0 < spa {
+                let n1 = (n0 + 1 + draw.below(41)).min(spa);
+                pairs.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, true);
+                alone.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, false);
+                assert!(
+                    pairs.rematrix == alone.rematrix,
+                    "trial {trial}, {n0}..{n1}"
+                );
+                assert!(pairs.output == alone.output, "trial {trial}, {n0}..{n1}");
+                assert_eq!(
+                    (
+                        pairs.lossless_au,
+                        pairs.lossless_accum,
+                        pairs.output_bits,
+                        pairs.dither_seed
+                    ),
+                    (
+                        alone.lossless_au,
+                        alone.lossless_accum,
+                        alone.output_bits,
+                        alone.dither_seed
+                    ),
+                    "trial {trial}, {n0}..{n1}"
+                );
+                n0 = n1;
+            }
+        }
     }
 }

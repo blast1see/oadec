@@ -289,7 +289,7 @@ impl Block {
             block.block_data_bits = Some(bits as u16);
         }
         let start = reader.position();
-        read_block_data(reader, ss, block.block_size, buf)?;
+        read_block_data(reader, ss, block.block_size, buf, true)?;
         if let Some(expected) = block.block_data_bits {
             block.block_data_bits_ok = reader.position() - start == usize::from(expected);
         }
@@ -313,7 +313,20 @@ impl Block {
     }
 }
 
+/// Bits past the most one sample can take that the fast loop of
+/// [`read_block_data`] wants left in the segment: its bit buffer loads eight
+/// bytes from up to 39 bits ahead of the sample it is in.
+const FAST_LOOKAHEAD: usize = 104;
+
 /// Reads `block_size` samples of every coded channel into `buf`.
+///
+/// With `fast` (always, but for the tests that hold the two loops together)
+/// the samples that cannot run out of bits, whatever they hold, are read by a
+/// loop that keeps the next bits in a 64-bit buffer and loads from the
+/// segment only when fewer than 40 are left in it, instead of loading a window
+/// at every code; the samples near the end of the segment, where a sample can
+/// end inside the data, are read as before. Both read the same bits in the same
+/// order and fail on the same sample with the same error.
 #[allow(
     clippy::needless_range_loop,
     reason = "several arrays are indexed by the same sample and channel index"
@@ -323,6 +336,7 @@ fn read_block_data(
     ss: &SubstreamState,
     block_size: usize,
     buf: &mut SampleBuffer,
+    fast: bool,
 ) -> Result<()> {
     if buf.len + block_size > MAX_SAMPLES_PER_AU {
         return Err(Error::malformed(format!(
@@ -359,6 +373,7 @@ fn read_block_data(
     struct Chan {
         lsb_bits: u32,
         huff_type: u8,
+        book: &'static [(i8, u8); 512],
         qss: u32,
         bias: i64,
     }
@@ -377,6 +392,7 @@ fn read_block_data(
         Chan {
             lsb_bits,
             huff_type,
+            book: huffman::book(huff_type.max(1)),
             qss,
             bias: i64::from(ss.huff_offset[ch]) - sign,
         }
@@ -399,8 +415,95 @@ fn read_block_data(
     let data = reader.data();
     let len_bits = reader.len_bits();
     let mut pos = reader.position();
+    let end = buf.len + block_size;
+    let mut first = buf.len;
 
-    for n in buf.len..buf.len + block_size {
+    // The most bits one sample can take: every bypassed LSB field, and per
+    // channel the longest code and its LSBs.
+    let most = bypass_bits.iter().sum::<u32>() as usize
+        + (ss.min_chan..=ss.max_chan)
+            .map(|ch| {
+                let c = &chans[ch];
+                c.lsb_bits as usize + if c.huff_type != 0 { 9 } else { 0 }
+            })
+            .sum::<usize>();
+    // A sample may start in the fast loop while this many bits are left in
+    // the segment and in the bytes under it.
+    let room = len_bits.min(data.len() * 8);
+    if fast && pos + most + FAST_LOOKAHEAD <= room {
+        // `acc` holds the bits from `pos` on, left-aligned; `have` of them
+        // are loaded, the first of the rest is at byte `next`. Below the
+        // loaded ones `acc` holds either zeros or the bits the bytes there
+        // hold, so a load ORed in over them leaves the right bits.
+        let load = |at: usize| u64::from_be_bytes(data[at..at + 8].try_into().expect("8 bytes"));
+        let mut next = pos >> 3;
+        let mut acc = load(next) << (pos & 7);
+        let mut have = 64 - (pos & 7) as u32;
+        next += 8;
+        while first < end && pos + most + FAST_LOOKAHEAD <= room {
+            let n = first;
+            let lsb = &mut buf.bypassed_lsb[n];
+            if any_bypass {
+                for pmi in 0..matrices {
+                    let bits = bypass_bits[pmi];
+                    lsb[pmi] = if bits != 0 {
+                        if have < 40 {
+                            acc |= load(next) >> have;
+                            let whole = (64 - have) / 8;
+                            next += whole as usize;
+                            have += 8 * whole;
+                        }
+                        let v = (acc >> (64 - bits)) as i32;
+                        acc <<= bits;
+                        have -= bits;
+                        pos += bits as usize;
+                        v
+                    } else {
+                        0
+                    };
+                }
+            } else {
+                *lsb = [0; MAX_MATRICES];
+            }
+            let row = &mut buf.samples[n];
+            for ch in ss.min_chan..=ss.max_chan {
+                let c = &chans[ch];
+                if have < 40 {
+                    acc |= load(next) >> have;
+                    let whole = (64 - have) / 8;
+                    next += whole as usize;
+                    have += 8 * whole;
+                }
+                let (code, code_len) = if c.huff_type != 0 {
+                    let (value, len) = c.book[(acc >> (64 - huffman::MAX_CODE_BITS)) as usize];
+                    if len == 0 {
+                        return Err(Error::malformed("Huffman code without a terminating bit"));
+                    }
+                    (i32::from(value), u32::from(len))
+                } else {
+                    (0, 0)
+                };
+                // `lsb_bits` is at most 31: two shifts take none of them
+                // without a shift by 64.
+                let lsbs = (((acc << code_len) >> 1) >> (63 - c.lsb_bits)) as i64;
+                let total = code_len + c.lsb_bits;
+                acc <<= total;
+                have -= total;
+                pos += total as usize;
+                let value = (lsbs + (i64::from(code) << c.lsb_bits) + c.bias) << c.qss;
+                if value < -limit || value >= limit {
+                    return Err(Error::malformed(format!(
+                        "channel {ch} sample {n}: value {value} outside the {}-bit range",
+                        if object_presentation { 32 } else { 24 }
+                    )));
+                }
+                row[ch] = value as i32;
+            }
+            first += 1;
+        }
+    }
+
+    for n in first..end {
         let lsb = &mut buf.bypassed_lsb[n];
         if any_bypass {
             for pmi in 0..matrices {
@@ -891,5 +994,86 @@ pub(crate) mod tests {
         }
         let mut state = atmos_state();
         assert!(Block::parse(&mut BitReader::new(&w.bytes), &mut state, 0, &mut buf).is_err());
+    }
+
+    /// The fast loop of `read_block_data` against the loop it skips, over
+    /// random coding parameters and random bytes: the same samples, the same
+    /// bypassed LSBs, the same position after, and the same error on the same
+    /// sample. The bytes are random, so many blocks fail on a Huffman code, a
+    /// range or the end of the data, at every place the loops could disagree.
+    #[test]
+    fn the_buffered_loop_reads_as_the_window_loop() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut whole, mut failed, mut fast_samples) = (0, 0, 0usize);
+        for trial in 0..6000 {
+            let mut state = atmos_state();
+            let ss = &mut state.substream[0];
+            ss.sync_word = if trial % 2 == 0 {
+                SYNC_A
+            } else {
+                crate::state::SYNC_C
+            };
+            ss.min_chan = (next() % 4) as usize;
+            ss.max_chan = ss.min_chan + (next() % (MAX_CHANNELS - ss.min_chan) as u64) as usize;
+            ss.max_lsbs = 24;
+            ss.primitive_matrices = (next() % (MAX_MATRICES as u64 + 1)) as usize;
+            for pmi in 0..MAX_MATRICES {
+                ss.lsb_bypass_used[pmi] = next() % 3 == 0;
+                ss.lsb_bypass_bit_count[pmi] = (next() % 4) as u8;
+            }
+            let small = next() % 2 == 0;
+            for ch in 0..MAX_CHANNELS {
+                ss.huff_type[ch] = (next() % 4) as u8;
+                ss.huff_lsbs[ch] = if small {
+                    (next() % 6) as u32
+                } else {
+                    (next() % 25) as u32
+                };
+                ss.quant_step_size[ch] = (next() % (u64::from(ss.huff_lsbs[ch]) + 1)) as u32;
+                ss.huff_offset[ch] = (next() % 4096) as i32 - 2048;
+            }
+            let len = 1 + (next() % 400) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+            let start = (next() % (len as u64 * 8)) as usize;
+            let block_size = 1 + (next() % 40) as usize;
+            let already = (next() % 41) as usize;
+            let run = |fast: bool| {
+                let mut reader = BitReader::new(&bytes);
+                reader.seek(start).unwrap();
+                let mut buf = SampleBuffer {
+                    len: already,
+                    ..SampleBuffer::default()
+                };
+                let r = read_block_data(&mut reader, ss, block_size, &mut buf, fast);
+                (
+                    format!("{r:?}"),
+                    reader.position(),
+                    buf.samples,
+                    buf.bypassed_lsb,
+                    buf.len,
+                )
+            };
+            let (a, b) = (run(true), run(false));
+            assert_eq!(a, b, "trial {trial}");
+            if a.0.starts_with("Ok") {
+                whole += 1;
+            } else {
+                failed += 1;
+            }
+            let most = 9 * (ss.max_chan - ss.min_chan + 1) + 24 * 16 + 3 * MAX_MATRICES;
+            if start + most + FAST_LOOKAHEAD <= len * 8 {
+                fast_samples += 1;
+            }
+        }
+        assert!(
+            whole > 600 && failed > 600 && fast_samples > 1000,
+            "{whole} {failed} {fast_samples}"
+        );
     }
 }
