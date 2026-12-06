@@ -1,8 +1,8 @@
 //! Experimental object-audio renderer: beds and objects of an object-audio
 //! programme to a loudspeaker layout.
 //!
-//! Part of the `oadec` object-audio decoder engine; not yet wired to the
-//! command line. The panning law is the Cartesian (allocentric) path of
+//! Part of the `oadec` object-audio decoder engine; `oadec decode --render`
+//! uses it. The panning law is the Cartesian (allocentric) path of
 //! ITU-R BS.2127-1: the point source panner of clause 7.3.10 over the
 //! loudspeaker positions of clause 11.2 ([`layout`]); bed channels follow
 //! clause 8 (DirectSpeakers) with the positions ETSI TS 103 420 annex B gives
@@ -10,16 +10,21 @@
 //! ([`renderer`]). The OAMD position reaches the panner through TS 103 420
 //! table B.3, which is what the programme model's positions already are.
 //!
+//! [`binaural`] folds a render to a virtual 7.1.4 to the two ears through a
+//! set of head-related impulse responses.
+//!
 //! Not rendered yet: object size, zone constraints, channel lock (snap),
 //! elevation, divergence, screen scaling, trims, warp and intermediate
 //! spatial format objects. An object with any of them is rendered as a point
 //! at its position.
 
+pub mod binaural;
 pub mod direct;
 pub mod layout;
 pub mod point;
 pub mod renderer;
 
+pub use binaural::{Binaural, BinauralError, BinauralOptions, Choice, Direction, HrirSet};
 pub use direct::BedMode;
 pub use layout::{LAYOUTS, Layout, Speaker, layout};
 pub use oadec_spatial::program::WarpMode;
