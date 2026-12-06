@@ -156,7 +156,7 @@ exit 0
       }
     ],
     "severity": "error",
-    "summary": "a major sync changes the format, the substreams or the rate the first one declared, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync"
+    "summary": "a major sync changes the format, the substreams or the rate the first one declared, or brings them back, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync"
   },
   {
     "format": "truehd",
@@ -641,7 +641,7 @@ exit 0
       }
     ],
     "severity": "error",
-    "summary": "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so"
+    "summary": "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload since the major sync that declared the programme: an object output can make nothing of it and says so"
   },
   {
     "format": "truehd",
@@ -2032,7 +2032,7 @@ most, and fails a stream only when asked to with `--fail-on warning`.
 | `sync.skipped_bytes` | error | bytes that belong to no access unit were skipped (the magnitude is the byte count) | measured: `docs/audit/evidence/verification-2026-09-14/03-corruption-replays.json`; measured: `docs/audit/evidence/verification-2026-09-14/04-function-smoke-matrix.json` | `skipped_bytes` |
 | `sync.trailing_bytes` | error | bytes after the last access unit do not make one: a stream cut inside a unit (the magnitude is the byte count) | measured: `docs/audit/evidence/verification-2026-09-14/04-function-smoke-matrix.json` | `trailing_bytes` |
 | `sync.foreign_pattern` | info | the DVD-Audio (FBB) sync pattern met inside a TrueHD stream and passed over | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 3.1; measured: `docs/audit/evidence/verification-upgrade-2026-11/02-foreign-sync-old-new.json` | -- |
-| `config.changed` | error | a major sync changes the format, the substreams or the rate the first one declared, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync | measured: `docs/audit/evidence/remediation/sampling-rates.json` | `config_changes` |
+| `config.changed` | error | a major sync changes the format, the substreams or the rate the first one declared, or brings them back, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync | measured: `docs/audit/evidence/remediation/sampling-rates.json` | `config_changes` |
 | `extra.header_parity` | error | the length check nibble of the extra data does not fold to 0xF | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8 | `extra_header_parity` |
 | `extra.truncated` | error | the extra data declares more words than the access unit holds | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8 | `extra_truncated` |
 | `extra.parity` | error | the parity byte of an Evolution block does not match | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8; measured: `docs/audit/conformance-matrix.md` | `extra_evolution_parity` |
@@ -2061,7 +2061,7 @@ most, and fails a stream only when asked to with `--fail-on warning`.
 | `extra.trailing_bytes` | error | bytes after the extra-data block that its length does not cover, inside the access unit | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8; measured: `docs/audit/evidence/verification-upgrade-2026-11/04-integrity-rule-census.json` | -- |
 | `evo.length_mismatch` | error | an Evolution frame's declared length is not the length its container's syntax takes | measured: `docs/audit/evidence/verification-upgrade-2026-11/04-integrity-rule-census.json` | -- |
 | `evo.program_mismatch` | warning | the object metadata describes another bed or object count than the major sync declares | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.3; ETSI TS 103 420 V1.2.1, clause 5; measured: `docs/audit/evidence/verification-upgrade-2026-11/04-integrity-rule-census.json` | -- |
-| `evo.oamd_unusable` | error | an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so | measured: `docs/audit/conformance-matrix.md` | -- |
+| `evo.oamd_unusable` | error | an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload since the major sync that declared the programme: an object output can make nothing of it and says so | measured: `docs/audit/conformance-matrix.md` | -- |
 | `evo.oamd_version` | warning | an Object Audio Metadata payload declares a syntax version other than 0, the only one ETSI TS 103 420 V1.2.1 defines; it is read with that syntax, and its size and object count checks still hold it | ETSI TS 103 420 V1.2.1, 5.6.0.1 | -- |
 | `evo.oamd_reserved_value` | warning | an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked | ETSI TS 103 420 V1.2.1, 5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42 | -- |
 | `evo.oamd_unknown_element` | warning | an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it | ETSI TS 103 420 V1.2.1, 5.6.4.2, table 26 | -- |

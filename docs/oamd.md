@@ -408,6 +408,13 @@ channel whose first importance is not 1 or whose trim is bypassed: their loss
 reports (`crates/oadec-cli/tests/loss-golden/`) say what they said before, and
 `crates/oadec-spatial/tests/ledger_completeness.rs` builds a payload for each.
 
+A DAMF `pos` is written as the shortest decimal that reads back to the same
+32-bit float (`0.96774197`), a whole number without a point. A writer that
+prints the value in double precision (`0.967741935483871`, truehdd 0.7.1)
+writes the same position: the two agree within 1e-6, far inside a step of
+the coded grid (TS 103 420 V1.2.1 clause 5.6.1.1), and Dolby Encoding Engine
+6.5.4 took sets of both (round 10).
+
 ### The order of a DAMF bed
 
 *Round 8, M9.23 (`docs/audit/evidence/round-8-2026-12/m9-metadata.json`).*
@@ -432,6 +439,15 @@ that the encoder takes it there. The ids are unchanged: the encoder took the
 coded order with Lfh and Rfh (130, 131) before Lts and Rts (8, 9). An ADM
 BWF file is not affected: the profile has no label above 7.1.2, and a bed
 with one is refused (*The ADM profile guard*).
+
+`scBedConfiguration` in the header lists the id of every bed channel the set
+writes, so a conformed bed declares the ten of 7.1.2 and its other channels
+(`[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]` for a stream that codes the LFE alone), and
+`--no-bed-conform` the coded ones (`[3]`). truehdd 0.7.1 conforms the bed and
+lists the coded ids. Measured in round 10 on one set written both ways:
+`atmos_info` of the Dolby Reference Player read the same bed and objects
+from both, and Dolby Encoding Engine 6.5.4 encoded both to streams that
+decode to the same audio and metadata.
 
 ### Trim configurations on request
 

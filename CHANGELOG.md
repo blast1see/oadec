@@ -42,6 +42,25 @@ Semantic Versioning.
 - `oadec_engine::api::BUFFER_AND_DISC_ARE_TRUEHD` is
   `BUFFER_IS_TRUEHD`, for `--trace-fifo`, and `DISC_OF_AC3_IS_BD`, for a
   disc of `--require-disc` other than `bd`.
+### Fixed
+
+- **TrueHD: a major sync that declares another object programme starts the
+  payload checks again.** Two object encodes of one layout laid end to end
+  made every payload after the join an `evo.oamd_unusable` error and an
+  `evo.program_mismatch` warning, and a decode with
+  `--on-layout-change split` exited 7 on them (`docs/truehd.md`).
+- **TrueHD `verify`: the major sync that brings the first configuration back
+  is named for what it changes.** One that changed the rate alone was not
+  named; one that brought substreams back was named for a presentation's
+  channels. The count of every other stream is unchanged.
+
+### Documentation
+
+- What differs from truehdd 0.7.1 by choice: a copy presentation decoded by
+  itself, the text of a DAMF `pos`, `scBedConfiguration`, an object output
+  of a stream without an object presentation, no rule on the DRC fields, a
+  presentation the first major sync does not carry, and `info` of a stream
+  whose configuration changes.
 
 ## [0.12.0] - 2026-12-05
 

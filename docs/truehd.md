@@ -200,7 +200,10 @@ its presentation is to be.
 
 A presentation without a substream of its own is the one under it: the
 eight-channel presentation of a stream of two substreams reads those two and
-is its six channels.
+is its six channels. `decode -p N` of such a copy writes its file all the
+same, the bytes of the presentation it copies; `decode -p all` leaves it out
+([`streaming.md`](streaming.md#every-presentation-in-one-pass)). Other
+decoders differ here: truehdd 0.7.1 writes no file for a copy (round 10).
 
 A block of a substream states `quant_step_size` for every channel from 0 to
 its `max_chan`, the ones under its own included, and its matrices are cut to
@@ -390,6 +393,14 @@ severity follows the source. A clause of Dolby's high-level description, a
 measurement recorded under `docs/audit/evidence/`, or a clause of the ETSI
 specifications for the metadata may fail a stream; a rule that only another
 implementation states warns at most.
+
+The dynamic range control fields are read and counted, and no rule judges
+their values: `drc_start_up_gain` of the major sync, and `drc_gain_update`
+and `drc_time_update` of the substream directory. The description gives
+their syntax and no bound on them or on how they follow one another, and
+Dolby-encoded discs carry values another checker warns of (truehdd 0.7.1:
+a start-up gain against the first update, and a count of time updates)
+with samples that decode alike in both (round 10).
 
 A finding carries its place: the access unit (counted as `verify` counts them),
 the byte offset, the substream, and for a segment that does not parse the bit
@@ -973,6 +984,18 @@ at every unit until a change brings it back, and decodes it from the unit
 of that change on; while it is gone it gives no samples, never empty ones
 and never another presentation's, and counts no unit and no sample.
 
+A presentation the first major sync does not carry is refused before
+anything is written (`presentation N is not available`, exit 2), even where
+a change brings it later: `decode -p 3` of a stream that opens as 5.1 and
+turns to objects writes nothing. The `dlbtruehddec` element of the Dolby
+Reference Player refuses the object presentation of such a stream too
+(round 10); truehdd 0.7.1 writes it from the change on.
+
+`info` describes the stream as its first major sync configures it, and lists
+no parts: of a stream whose configuration changes, its `Integrity:` line
+counts the changes `verify` names, and the duration and the access units run
+to the end of the file.
+
 The channels of a presentation may change under one configuration, too: a
 restart header of its top substream that declares another `max_matrix_chan`
 changes how many channels it has, and a major sync that assigns them
@@ -1018,7 +1041,26 @@ what it names is the first it meets: what a major sync changes, then what a
 restart header does. A major sync that differs from the stream's first in
 what `verify` counts as a configuration is a finding at every major sync
 that differs, as it always was; the count of channels a restart header of
-such a unit changes is that unit's finding already.
+such a unit changes is that unit's finding already. The major sync that
+brings the first configuration back is a finding too, named for what it
+changes of the one before it, in the order a change away is named: the
+substreams (`substreams 2 -> 4, back to the first major sync's`), then the
+channels of a presentation, then the format. Before round 10 such a return
+was named for the channels of a presentation it brings back, and one that
+changed the rate alone was not named at all. The extractor passes over a
+unit whose major sync fails its CRC, and the checks hold to the same for
+whatever hands them units: such a major sync is no configuration to come
+back from or to, and changes no programme (below).
+
+The object programme a payload is held to is the one the major syncs
+declare (round 10, I1). A major sync whose CRC holds and that declares
+another programme than the one in force, as two object encodes laid end to
+end do, starts it again: the payloads from there on are judged against the
+first of them and against that major sync, and `evo.oamd_unusable` and
+`evo.program_mismatch` say nothing of them. Before, every payload after such
+a change was judged against the first payload of the stream, and a decode
+that split at the change exited 7 on them. A programme the payloads change
+while the major syncs declare the same one is still refused.
 
 The written streams `change-channels`, `change-rate` and
 `change-presentation` (`crates/oadec-synth/src/change.rs`) carry one change
