@@ -12,10 +12,17 @@ use oadec_engine::damf::{self, Warp};
 use oadec_engine::decode::OnError;
 use oadec_engine::eac3_objects::{self, JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
-use oadec_engine::render::{Layout, RenderTo};
+use oadec_engine::render::{LFE_DB, Layout, RenderTo, Target};
 use oadec_engine::{api, eac3};
 
 use crate::args::{FormatArg, OnErrorArg};
+
+/// What `--render binaural` without `--hrir` is told.
+pub(crate) const HRIR_NEEDED: &str = "--render binaural folds the render to the two ears through      head-related impulse responses, and oadec carries none: give --hrir FILE.wav, a set      tools/sofa_to_hrir.py makes from a SOFA file (docs/render.md says where to find one)";
+
+/// What `--hrir` or `--binaural-lfe` without `--render binaural` is told.
+pub(crate) const HRIR_IS_BINAURAL: &str =
+    "--hrir and --binaural-lfe are of --render binaural; leave them out of any other decode";
 
 /// What `--render` with an object format is told.
 pub(crate) const RENDER_IS_SAMPLES: &str = "--render writes the loudspeaker feeds as samples: \
@@ -72,7 +79,11 @@ pub(crate) const RENDER_HAS_NO_TAP: &str =
 pub(crate) struct Asked {
     pub(crate) file: PathBuf,
     pub(crate) output: PathBuf,
-    pub(crate) layout: &'static Layout,
+    pub(crate) target: Target,
+    /// `--hrir`.
+    pub(crate) hrir: Option<PathBuf>,
+    /// `--binaural-lfe`: `Some(None)` is `off`.
+    pub(crate) lfe_db: Option<Option<f64>>,
     pub(crate) format: FormatArg,
     pub(crate) presentation: Option<usize>,
     /// `-p all` or `--programme all`.
@@ -104,10 +115,18 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
+    /// The layout rendered to: of a binaural render, the virtual one.
+    fn layout(&self) -> &'static Layout {
+        match self.target {
+            Target::Speakers(layout) => layout,
+            Target::Binaural => oadec_engine::render::virtual_layout(),
+        }
+    }
+
     /// What the command line asks for that a render cannot do, in the words
     /// it is refused in, before the stream is read.
     fn refused(&self) -> Option<&'static str> {
-        let small = matches!(self.layout.name, "2.0" | "5.1");
+        let small = matches!(self.layout().name, "2.0" | "5.1");
         [
             (
                 !matches!(self.format, FormatArg::Wav | FormatArg::Pcm),
@@ -127,6 +146,10 @@ impl Asked {
             (self.sample_options, RENDER_HAS_NO_REPORT),
             (self.channel_options, RENDER_IS_PROGRAMME_0),
             (self.joc_tap, RENDER_HAS_NO_TAP),
+            (
+                self.target == Target::Binaural && self.hrir.is_none(),
+                HRIR_NEEDED,
+            ),
         ]
         .into_iter()
         .find(|(given, _)| *given)
@@ -155,6 +178,15 @@ pub(crate) fn decode(
     if let Some(words) = asked.refused() {
         anyhow::bail!(words);
     }
+    let wave = matches!(asked.format, FormatArg::Wav);
+    let to = match (&asked.target, &asked.hrir) {
+        (Target::Binaural, Some(path)) => RenderTo::binaural(
+            oadec_engine::hrir::load(path)?,
+            asked.lfe_db.unwrap_or(Some(LFE_DB)),
+            wave,
+        ),
+        _ => RenderTo::speakers(asked.layout(), wave),
+    };
     let source = crate::stream_named(&asked.file)?;
     let ac3 = eac3::is_eac3(&source).unwrap_or(false);
     let refused = if ac3 {
@@ -205,10 +237,7 @@ pub(crate) fn decode(
             oadec_eac3::frame::AhtCouplingFill::None
         },
         on_error: asked.on_error.map(OnError::from),
-        render: Some(RenderTo {
-            layout: asked.layout,
-            wave: matches!(asked.format, FormatArg::Wav),
-        }),
+        render: Some(to),
         ..damf::Options::default()
     };
     if ac3 {

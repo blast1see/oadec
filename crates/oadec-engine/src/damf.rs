@@ -110,7 +110,7 @@ pub(crate) fn note_no_warp_mode_for(
     why: &str,
     remarks: &mut dyn Write,
 ) -> io::Result<()> {
-    match opts.render {
+    match &opts.render {
         None => note_no_warp_mode(why, remarks),
         Some(to) if matches!(to.layout.name, "2.0" | "5.1") => writeln!(
             remarks,
@@ -621,7 +621,7 @@ impl Sink {
         warp: Option<WarpMode>,
         trim: Option<Vec<TrimConfig>>,
     ) -> Result<Self> {
-        if let Some(to) = opts.render {
+        if let Some(to) = &opts.render {
             let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
             return Ok(Self(Some(Writer::Render(w))));
         }
@@ -777,8 +777,8 @@ pub struct Written {
 
 /// What the object path wrote, as the summary names it.
 pub(crate) fn output_name(opts: &Options) -> String {
-    match opts.render {
-        Some(to) => format!("render {}", to.layout.name),
+    match &opts.render {
+        Some(to) => format!("render {}", to.name()),
         None if opts.adm => "ADM BWF".to_string(),
         None => "DAMF".to_string(),
     }

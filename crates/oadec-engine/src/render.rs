@@ -7,25 +7,101 @@
 //! feeds to a 32-bit float WAVE file or raw samples. Nothing of the object
 //! output reaches the disk, and memory does not grow with the stream. See
 //! `docs/render.md`.
+//!
+//! `--render binaural` renders to a virtual 7.1.4 and folds it to the two
+//! ears through the HRIR set `--hrir` names ([`oadec_render::binaural`]).
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use oadec_render::Layout;
+use oadec_render::binaural::{Binaural, BinauralOptions};
+pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT};
 use oadec_render::{RenderOptions, Renderer, SmallLayout, program_elements};
 use oadec_spatial::{Event, Program, WarpMode};
 
 use crate::decode::{WavOut, WavSample, WavSpec};
+use crate::hrir::Hrir;
 
 /// What `--render` asks for.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderTo {
-    /// The loudspeaker layout.
+    /// The loudspeaker layout; of a binaural render, the virtual one.
     pub layout: &'static Layout,
     /// A WAVE file (`--format wav`); headerless little-endian 32-bit float
     /// samples otherwise (`--format pcm`).
     pub wave: bool,
+    /// A binaural render: the layout folded to two ears.
+    pub binaural: Option<Arc<Headphones>>,
+}
+
+impl RenderTo {
+    /// A render to the loudspeakers of `layout`.
+    #[must_use]
+    pub const fn speakers(layout: &'static Layout, wave: bool) -> Self {
+        Self {
+            layout,
+            wave,
+            binaural: None,
+        }
+    }
+
+    /// A binaural render through `hrir`, the LFE at `lfe_db` (`None`: left
+    /// out).
+    #[must_use]
+    pub fn binaural(hrir: Hrir, lfe_db: Option<f64>, wave: bool) -> Self {
+        Self {
+            layout: virtual_layout(),
+            wave,
+            binaural: Some(Arc::new(Headphones { hrir, lfe_db })),
+        }
+    }
+
+    /// What the summary calls the render: the layout's name, or `binaural`.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        if self.binaural.is_some() {
+            "binaural"
+        } else {
+            self.layout.name
+        }
+    }
+}
+
+/// The layout a binaural render goes through.
+#[must_use]
+pub fn virtual_layout() -> &'static Layout {
+    oadec_render::layout(VIRTUAL_LAYOUT).expect("the virtual layout is a layout")
+}
+
+/// What a binaural render folds through.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Headphones {
+    pub hrir: Hrir,
+    /// The level of the LFE in both ears, in dB; `None` leaves it out.
+    pub lfe_db: Option<f64>,
+}
+
+/// What `--render` names: a loudspeaker layout, or the two ears.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Target {
+    Speakers(&'static Layout),
+    Binaural,
+}
+
+/// The target called `name`: a layout, or `binaural`.
+///
+/// # Errors
+/// A name that is neither, in words that list them.
+pub fn target_named(name: &str) -> Result<Target, String> {
+    if name == "binaural" {
+        return Ok(Target::Binaural);
+    }
+    layout_named(name)
+        .map(Target::Speakers)
+        .map_err(|e| format!("{e}, and binaural"))
 }
 
 /// The layout called `name`, or the names there are.
@@ -62,6 +138,12 @@ enum Out {
 /// The renderer and the file it writes.
 pub(crate) struct RenderWriter {
     renderer: Renderer,
+    /// The fold to two ears of a binaural render, and what it folds through.
+    binaural: Option<Box<(Binaural, Arc<Headphones>)>>,
+    /// The two ears' frames of the last block.
+    ears: Vec<f32>,
+    /// Largest magnitude of a sample written.
+    peak: f32,
     out: Out,
     path: PathBuf,
     /// Element samples of the frames not yet rendered, `elements` a frame.
@@ -85,7 +167,7 @@ impl RenderWriter {
         path: &Path,
         program: &Program,
         rate: u32,
-        to: RenderTo,
+        to: &RenderTo,
         warp: Option<WarpMode>,
     ) -> anyhow::Result<Self> {
         let options = RenderOptions {
@@ -93,18 +175,39 @@ impl RenderWriter {
             ..RenderOptions::default()
         };
         let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?;
+        let binaural = match &to.binaural {
+            Some(h) => {
+                let fold = Binaural::new(
+                    to.layout,
+                    &h.hrir.set,
+                    rate,
+                    BinauralOptions { lfe_db: h.lfe_db },
+                )
+                .map_err(|e| anyhow::anyhow!("{}: {e}", h.hrir.name))?;
+                Some(Box::new((fold, Arc::clone(h))))
+            }
+            None => None,
+        };
         let file = BufWriter::new(
             File::create(path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?,
         );
-        let channels = u16::try_from(to.layout.channels()).expect("a layout has few channels");
+        let (channels, mask) = if binaural.is_some() {
+            // the two ears, as the front pair
+            (2, 0x3)
+        } else {
+            (
+                u16::try_from(to.layout.channels()).expect("a layout has few channels"),
+                to.layout.wave_mask().unwrap_or(0),
+            )
+        };
         let out = if to.wave {
             Out::Wave(WavOut::create(
                 file,
                 WavSpec {
                     channels,
                     rate,
-                    mask: to.layout.wave_mask().unwrap_or(0),
+                    mask,
                     sample: WavSample::Float32,
                 },
             )?)
@@ -119,7 +222,7 @@ impl RenderWriter {
             .filter(|s| s.wave_bit().is_none())
             .map(|s| s.name)
             .collect();
-        let mask_note = (to.wave && !unnamed.is_empty()).then(|| {
+        let mask_note = (to.wave && binaural.is_none() && !unnamed.is_empty()).then(|| {
             format!(
                 "render: WAVE has no channel mask bit for {}; writing an unassigned mask",
                 unnamed.join(", ")
@@ -127,6 +230,9 @@ impl RenderWriter {
         });
         Ok(Self {
             renderer,
+            binaural,
+            ears: Vec::new(),
+            peak: 0.0,
             out,
             path: path.to_path_buf(),
             input: Vec::with_capacity(BLOCK * program.elements()),
@@ -176,14 +282,36 @@ impl RenderWriter {
         self.output.resize(frames * outs, 0.0);
         self.renderer.render(&self.input, &mut self.output);
         self.input.clear();
+        match self.binaural.as_deref_mut() {
+            Some((fold, _)) => {
+                let mut ears = std::mem::take(&mut self.ears);
+                ears.clear();
+                fold.process(&self.output, &mut ears);
+                let written = self.write(&ears, 2);
+                self.ears = ears;
+                written
+            }
+            None => {
+                let output = std::mem::take(&mut self.output);
+                let written = self.write(&output, outs);
+                self.output = output;
+                written
+            }
+        }
+    }
+
+    /// Writes interleaved frames of `channels`, counting what is above full
+    /// scale.
+    fn write(&mut self, samples: &[f32], channels: usize) -> io::Result<()> {
         self.bytes.clear();
-        for &v in &self.output {
+        for &v in samples {
             if v.abs() > 1.0 {
                 self.over += 1;
             }
+            self.peak = self.peak.max(v.abs());
             self.bytes.extend_from_slice(&v.to_le_bytes());
         }
-        self.frames += frames as u64;
+        self.frames += (samples.len() / channels) as u64;
         match &mut self.out {
             Out::Wave(w) => w.write(&self.bytes),
             Out::Pcm(w) => w.write_all(&self.bytes),
@@ -197,6 +325,16 @@ impl RenderWriter {
     /// Closes the file and says what was rendered.
     pub(crate) fn finish(mut self) -> io::Result<Rendered> {
         self.flush()?;
+        let mut said = Vec::new();
+        let ears = self.binaural.is_some();
+        if let Some(taken) = self.binaural.take() {
+            let (mut fold, headphones) = *taken;
+            let mut ears = std::mem::take(&mut self.ears);
+            ears.clear();
+            fold.finish(&mut ears);
+            self.write(&ears, 2)?;
+            said = binaural_said(&fold, &headphones, self.peak);
+        }
         let rf64 = match self.out {
             Out::Wave(w) => w.finish()?,
             Out::Pcm(mut w) => {
@@ -205,7 +343,6 @@ impl RenderWriter {
             }
         };
         let layout = self.renderer.layout();
-        let mut said = Vec::new();
         if let Some(mode) = self.mode {
             said.push(format!(
                 "render: {} of warp mode {} (docs/render.md)",
@@ -240,12 +377,68 @@ impl RenderWriter {
         }
         Ok(Rendered {
             frames: self.frames,
-            channels: layout.channels(),
+            channels: if ears { 2 } else { layout.channels() },
             events: self.events,
             rf64,
             said,
         })
     }
+}
+
+/// A number of degrees, as short as it is exact to a hundredth.
+fn degrees(x: f64) -> String {
+    let s = format!("{x:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// What a binaural render says: what it folded through, the measured
+/// direction each virtual loudspeaker took and how far it is from the
+/// loudspeaker's own, the LFE, and the peak of the two ears.
+fn binaural_said(fold: &Binaural, headphones: &Headphones, peak: f32) -> Vec<String> {
+    let hrir = &headphones.hrir;
+    let mut said = vec![format!(
+        "render: binaural, a virtual {VIRTUAL_LAYOUT} through {} ({} directions of {} taps at {} Hz, made from {}; licence: {})",
+        hrir.name,
+        hrir.set.directions().len(),
+        hrir.set.taps(),
+        hrir.set.rate(),
+        hrir.source,
+        hrir.license.lines().next().unwrap_or("none given"),
+    )];
+    let choices = fold.choices();
+    let each: Vec<String> = choices
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {}/{} from {}/{} ({} off)",
+                c.speaker,
+                degrees(c.azimuth),
+                degrees(c.elevation),
+                degrees(c.measured.azimuth),
+                degrees(c.measured.elevation),
+                degrees(c.error)
+            )
+        })
+        .collect();
+    let worst = choices.iter().map(|c| c.error).fold(0.0, f64::max);
+    said.push(format!(
+        "render: the nearest measured direction of each loudspeaker (azimuth/elevation, degrees): {}; at most {} degrees off",
+        each.join(", "),
+        degrees(worst)
+    ));
+    said.push(match fold.lfe_db() {
+        Some(db) => format!("render: the LFE in both ears at {db:+} dB, through no HRIR"),
+        None => "render: the LFE left out".to_string(),
+    });
+    said.push(if peak > 0.0 {
+        format!(
+            "render: peak {:.2} dBFS ({peak}), not limited",
+            20.0 * f64::from(peak).log10()
+        )
+    } else {
+        "render: peak: silence".to_string()
+    });
+    said
 }
 
 /// What a finished render says.
@@ -263,6 +456,7 @@ mod tests {
 
     use oadec_emdf::oamd::BedChannel;
     use oadec_emdf::oamd::Gain;
+    use oadec_render::Renderer;
     use oadec_spatial::program::{
         BedState, ElementState, FIRST_OBJECT_ID, ObjectState, bed_channel_id,
     };
@@ -306,10 +500,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oadec-render-writer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("r.pcm");
-        let to = RenderTo {
-            layout,
-            wave: false,
-        };
+        let to = RenderTo::speakers(layout, false);
         let total = 3 * BLOCK + 517;
         let rows: Vec<[i32; 2]> = (0..total)
             .map(|i| {
@@ -343,7 +534,7 @@ mod tests {
             object_event(BLOCK as u64 - 3, [1.0, 1.0, 0.0], 700),
             object_event(2 * BLOCK as u64 + 5, [0.0, 1.0, 0.0], 0),
         ];
-        let mut w = RenderWriter::create(&path, &program, 48_000, to, None).unwrap();
+        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
         let pieces = [1, 40, BLOCK + 3, 1536, BLOCK, 2, total];
         let mut at = 0;
         let mut next_event = 0;
@@ -414,5 +605,179 @@ mod tests {
             done.said
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A synthetic HRIR set: four taps an ear, a direction's left response
+    /// 0.25 at a delay that grows with the azimuth, its right one 0.5 two
+    /// taps later.
+    fn synthetic_hrir(rate: u32) -> Hrir {
+        let directions: Vec<oadec_render::Direction> = (0..24)
+            .flat_map(|k| {
+                [0.0, 30.0].map(|elevation| oadec_render::Direction {
+                    azimuth: f64::from(k) * 15.0,
+                    elevation,
+                    distance: 1.0,
+                })
+            })
+            .collect();
+        let taps = 8;
+        let mut samples = vec![0.0; directions.len() * taps * 2];
+        for i in 0..directions.len() {
+            let delay = i % 5;
+            samples[(i * taps + delay) * 2] = 0.25;
+            samples[(i * taps + delay + 2) * 2 + 1] = 0.5;
+        }
+        Hrir {
+            set: oadec_render::HrirSet::new(rate, taps, directions, samples).unwrap(),
+            name: "s.wav".to_string(),
+            source: "made by the test".to_string(),
+            license: "none
+second line"
+                .to_string(),
+        }
+    }
+
+    /// A binaural render writes the fold of the virtual 7.1.4 render of the
+    /// whole programme, whatever the rows' pieces, two channels as long as
+    /// the input; it says what it folded through and the peak. A set at
+    /// another rate is refused before the file is made.
+    #[test]
+    fn the_binaural_file_is_the_fold_of_the_whole_render() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L, BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let dir =
+            std::env::temp_dir().join(format!("oadec-render-binaural-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.pcm");
+        let to = RenderTo::binaural(synthetic_hrir(48_000), Some(-2.0), false);
+        assert_eq!(to.name(), "binaural");
+        assert_eq!(to.layout.name, "7.1.4");
+
+        let refused = RenderWriter::create(&path, &program, 44_100, &to, None)
+            .err()
+            .unwrap();
+        assert!(
+            refused
+                .to_string()
+                .contains("s.wav: the HRIR set is at 48000 Hz and the stream at 44100 Hz"),
+            "{refused}"
+        );
+        assert!(!path.exists());
+
+        let total = 2 * BLOCK + 333;
+        let rows: Vec<[i32; 3]> = (0..total)
+            .map(|i| {
+                let i = i as i32;
+                [
+                    (i * 7919) % 4_000_000 - 2_000_000,
+                    (i * 3571) % 2_000_000 - 1_000_000,
+                    (i * 104_729) % 8_000_000 - 4_000_000,
+                ]
+            })
+            .collect();
+        let bed = |channel| Event {
+            id: bed_channel_id(channel),
+            sample_pos: 0,
+            state: ElementState::Bed(BedState {
+                active: true,
+                importance: 1.0,
+                gain: Gain::Db(0),
+                ramp: 0,
+                trim_bypass: false,
+            }),
+            previous: None,
+        };
+        let events = [
+            bed(BedChannel::L),
+            bed(BedChannel::LFE),
+            object_event(0, [0.3, -0.5, 0.4], 0),
+            object_event(BLOCK as u64 + 9, [-1.0, -1.0, 1.0], 300),
+        ];
+        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let mut at = 0;
+        let mut next_event = 0;
+        for len in [5, BLOCK + 1, 77, total] {
+            let end = (at + len).min(total);
+            while next_event < events.len() && events[next_event].sample_pos < end as u64 {
+                w.push_event(&events[next_event]).unwrap();
+                next_event += 1;
+            }
+            w.write_frames(rows[at..end].iter().map(|r| &r[..]), 3)
+                .unwrap();
+            at = end;
+        }
+        let done = w.finish().unwrap();
+        assert_eq!((done.frames, done.channels), (total as u64, 2));
+        let written: Vec<f32> = std::fs::read(&path)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let mut whole = Renderer::new(layout, &program_elements(&program)).unwrap();
+        for e in &events {
+            whole.push_event(e).unwrap();
+        }
+        let input: Vec<f32> = rows
+            .iter()
+            .flat_map(|r| r.iter().map(|&v| v as f32 * SCALE))
+            .collect();
+        let mut feeds = vec![0.0; total * 12];
+        whole.render(&input, &mut feeds);
+        let hrir = synthetic_hrir(48_000);
+        let mut fold = Binaural::new(
+            layout,
+            &hrir.set,
+            48_000,
+            BinauralOptions { lfe_db: Some(-2.0) },
+        )
+        .unwrap();
+        let mut ears = Vec::new();
+        fold.process(&feeds, &mut ears);
+        fold.finish(&mut ears);
+        assert_eq!(written, ears);
+        let peak = ears.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.0);
+        let want = [
+            "render: binaural, a virtual 7.1.4 through s.wav (48 directions of 8 taps at 48000 Hz, made from made by the test; licence: none)".to_string(),
+            "render: the LFE in both ears at -2 dB, through no HRIR".to_string(),
+            format!(
+                "render: peak {:.2} dBFS ({peak}), not limited",
+                20.0 * f64::from(peak).log10()
+            ),
+        ];
+        for line in want {
+            assert!(
+                done.said.contains(&line),
+                "{line}
+{:?}",
+                done.said
+            );
+        }
+        assert!(
+            done.said[1].starts_with(
+                "render: the nearest measured direction of each loudspeaker (azimuth/elevation, degrees): L 30/0 from 30/0 (0 off), R -30/0 from 330/0 (0 off), C 0/0 from 0/0 (0 off), Lrs 135/0 from 135/0 (0 off)"
+            ),
+            "{:?}",
+            done.said
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The degrees a run says are as short as they are exact.
+    #[test]
+    fn degrees_are_short() {
+        assert_eq!(degrees(30.0), "30");
+        assert_eq!(degrees(-135.0), "-135");
+        assert_eq!(degrees(35.3), "35.3");
+        assert_eq!(degrees(4.123), "4.12");
+        assert_eq!(degrees(0.0), "0");
     }
 }

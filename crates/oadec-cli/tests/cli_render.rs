@@ -363,3 +363,242 @@ fn what_a_render_cannot_do_is_refused() {
     );
     assert!(!out.exists());
 }
+
+/// The directions of a synthetic HRIR set: every 15 degrees of azimuth at
+/// ear level and at 30 degrees up, which holds each loudspeaker of the
+/// virtual 7.1.4 at its own direction.
+fn grid() -> Vec<[f64; 3]> {
+    let mut d = Vec::new();
+    for elevation in [0.0, 30.0] {
+        for k in 0..24 {
+            d.push([f64::from(k) * 15.0, elevation, 1.5]);
+        }
+    }
+    d
+}
+
+/// Each ear of a direction of the synthetic set: one tap, of a delay and a
+/// gain the direction gives it (the near ear first and louder).
+fn ears(d: &[f64; 3]) -> [(usize, f32); 2] {
+    let lateral = d[0].to_radians().sin() * d[1].to_radians().cos();
+    let itd = (12.0 * lateral).round() as i64;
+    let gain = |s: f64| (0.5 * (1.0 + 0.7 * s)).sqrt() as f32;
+    let up = if d[1] > 0.0 { 3 } else { 0 };
+    [
+        ((16 + up - itd) as usize, gain(lateral)),
+        ((16 + up + itd) as usize, gain(-lateral)),
+    ]
+}
+
+/// Writes the synthetic set at `rate` as `dir/set.wav` and `dir/set.json`,
+/// in oadec's HRIR format (docs/render.md), and returns the WAVE file.
+fn write_hrir(dir: &Path, rate: u32) -> PathBuf {
+    let taps = 40;
+    let directions = grid();
+    let mut samples = vec![0f32; directions.len() * taps * 2];
+    for (i, d) in directions.iter().enumerate() {
+        for (e, (delay, gain)) in ears(d).into_iter().enumerate() {
+            samples[(i * taps + delay) * 2 + e] = gain;
+        }
+    }
+    let data: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(4 + 24 + 8 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    for v in [3u16, 2] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 8).to_le_bytes());
+    for v in [8u16, 32] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    let wav = dir.join("set.wav");
+    std::fs::write(&wav, b).unwrap();
+    let list: Vec<String> = directions
+        .iter()
+        .map(|d| format!("[{}, {}, {}]", d[0], d[1], d[2]))
+        .collect();
+    let json = format!(
+        "{{\"format\": \"oadec-hrir\", \"version\": 1, \"sample_rate\": {rate}, \"taps\": {taps}, \
+         \"directions\": [{}], \"source\": \"made by the test\", \"license\": \"none\"}}",
+        list.join(", ")
+    );
+    std::fs::write(dir.join("set.json"), json).unwrap();
+    wav
+}
+
+/// A binaural render is the 7.1.4 render of the same stream folded to the
+/// two ears: each loudspeaker through the responses of its direction, the
+/// LFE at its level. With a synthetic set of one tap an ear, each ear of
+/// the file is the sum the 7.1.4 file gives, sample for sample, from
+/// TrueHD and from E-AC-3 JOC alike; the file is two channels of float
+/// with the front pair's mask, as long as the 7.1.4 one, and the run says
+/// what it folded through, the direction each loudspeaker took, the LFE and
+/// the peak.
+#[test]
+fn binaural_is_the_714_render_folded_to_the_ears() {
+    let dir = temp("binaural");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    // L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltb Rtb, and where the set holds them
+    let at: [Option<[f64; 3]>; 12] = [
+        Some([30.0, 0.0, 1.5]),
+        Some([330.0, 0.0, 1.5]),
+        Some([0.0, 0.0, 1.5]),
+        None,
+        Some([135.0, 0.0, 1.5]),
+        Some([225.0, 0.0, 1.5]),
+        Some([90.0, 0.0, 1.5]),
+        Some([270.0, 0.0, 1.5]),
+        Some([45.0, 30.0, 1.5]),
+        Some([315.0, 30.0, 1.5]),
+        Some([135.0, 30.0, 1.5]),
+        Some([225.0, 30.0, 1.5]),
+    ];
+    for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(name);
+        let input = input.to_str().unwrap();
+        let speakers = dir.join(format!("{name}-714.wav"));
+        assert!(render(input, "7.1.4", &speakers, &[]).status.success());
+        let feeds = Wave::read(&speakers);
+        for (lfe, g) in [
+            (None, 10f64.powf(5.5 / 20.0)),
+            (Some("-3"), 10f64.powf(-3.0 / 20.0)),
+            (Some("off"), 0.0),
+        ] {
+            let out = dir.join(format!("{name}-bin.wav"));
+            let mut extra = vec!["--hrir", hrir];
+            if let Some(l) = lfe {
+                extra.extend(["--binaural-lfe", l]);
+            }
+            let o = render(input, "binaural", &out, &extra);
+            let said = stderr(&o);
+            assert!(o.status.success(), "{name}: {said}");
+            assert!(said.contains("render binaural: "), "{said}");
+            assert!(
+                said.contains("render: binaural, a virtual 7.1.4 through set.wav (48 directions of 40 taps at 48000 Hz, made from made by the test; licence: none)"),
+                "{said}"
+            );
+            assert!(
+                said.contains("L 30/0 from 30/0 (0 off), R -30/0 from 330/0 (0 off)")
+                    && said.contains("Rtb -135/30 from 225/30 (0 off); at most 0 degrees off"),
+                "{said}"
+            );
+            let lfe_line = match lfe {
+                None => "render: the LFE in both ears at +5.5 dB, through no HRIR",
+                Some("-3") => "render: the LFE in both ears at -3 dB, through no HRIR",
+                _ => "render: the LFE left out",
+            };
+            assert!(said.contains(lfe_line), "{said}");
+            assert!(said.contains("render: peak "), "{said}");
+            let w = Wave::read(&out);
+            assert_eq!((w.channels, w.subtype, w.bits, w.mask), (2, 3, 32, 0x3));
+            assert_eq!(w.frames(), feeds.frames());
+            let ch: Vec<Vec<f32>> = (0..12).map(|c| feeds.channel(c)).collect();
+            let got = [w.channel(0), w.channel(1)];
+            let mut worst = 0f64;
+            let mut energy = 0f64;
+            for t in 0..w.frames() {
+                for (ear, got) in got.iter().enumerate() {
+                    let mut want = g * f64::from(ch[3][t]);
+                    for (c, d) in at.iter().enumerate() {
+                        if let Some(d) = d {
+                            let (delay, gain) = ears(d)[ear];
+                            if t >= delay {
+                                want += f64::from(gain) * f64::from(ch[c][t - delay]);
+                            }
+                        }
+                    }
+                    worst = worst.max((f64::from(got[t]) - want).abs());
+                    energy += want * want;
+                }
+            }
+            assert!(energy > 1.0, "{name}: a scene that is heard");
+            assert!(worst < 1e-6, "{name} {lfe:?}: {worst}");
+        }
+    }
+}
+
+/// A binaural render is refused before the stream is read without a set,
+/// with a set at another rate than the stream's (nothing is resampled),
+/// with a set that is not one, and with a warp mode; the options of a
+/// binaural render are refused anywhere else.
+#[test]
+fn what_a_binaural_render_cannot_do_is_refused() {
+    let dir = temp("binaural-refused");
+    let out = dir.join("r.wav");
+    let input = fixture("authored-scene.mlp");
+    let input = input.to_str().unwrap();
+    let o = render(input, "binaural", &out, &[]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("oadec carries none: give --hrir FILE.wav")
+            && said.contains("tools/sofa_to_hrir.py"),
+        "{said}"
+    );
+    assert!(!out.exists());
+    let slow = dir.join("slow");
+    std::fs::create_dir_all(&slow).unwrap();
+    let hrir = write_hrir(&slow, 44_100);
+    let o = render(input, "binaural", &out, &["--hrir", hrir.to_str().unwrap()]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(
+            "the HRIR set is at 44100 Hz and the stream at 48000 Hz; oadec does not resample"
+        ),
+        "{said}"
+    );
+    assert!(!out.exists());
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    let o = render(
+        input,
+        "binaural",
+        &out,
+        &["--hrir", hrir, "--warp-mode", "lo-ro"],
+    );
+    assert!(
+        stderr(&o).contains("render to 5.1 or 2.0"),
+        "{}",
+        stderr(&o)
+    );
+    let o = render(
+        input,
+        "binaural",
+        &out,
+        &["--hrir", hrir, "--binaural-lfe", "loud"],
+    );
+    assert!(
+        stderr(&o).contains("is neither a level in dB (5.5, -3) nor off"),
+        "{}",
+        stderr(&o)
+    );
+    std::fs::remove_file(dir.join("set.json")).unwrap();
+    let o = render(input, "binaural", &out, &["--hrir", hrir]);
+    assert!(stderr(&o).contains("set.json"), "{}", stderr(&o));
+    assert!(!out.exists());
+    for (args, what) in [
+        (vec!["--render", "7.1.4", "--hrir", hrir], "--hrir"),
+        (vec!["--binaural-lfe", "off"], "--binaural-lfe"),
+        (vec!["--hrir", hrir], "--hrir"),
+    ] {
+        let mut all = vec!["decode", input, "-o", out.to_str().unwrap()];
+        all.extend(args);
+        let o = oadec(&all);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(2), "{what}: {said}");
+        assert!(
+            said.contains("--hrir and --binaural-lfe are of --render binaural"),
+            "{what}: {said}"
+        );
+        assert!(!out.exists(), "{what}");
+    }
+}

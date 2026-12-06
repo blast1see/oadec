@@ -12,6 +12,7 @@ oadec decode film.thd --render 7.1.4 -o film-714.wav
 oadec decode film.ec3 --render 5.1   -o film-51.wav
 oadec decode film.ec3 --render 2.0   --warp-mode lo-ro -o film-20.wav
 oadec decode film.thd --render 5.1.4 --format pcm -o film-514.f32
+oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
 ```
 
 The renderer is experimental. What it does is taken from open documents only,
@@ -25,7 +26,7 @@ approximate.
   programme, or an E-AC-3 stream with JOC objects. Anything else is refused
   before an output is opened (exit 2), with the reason the stream gave.
 - **Layouts**: `2.0`, `5.1`, `5.1.2`, `5.1.4`, `7.1`, `7.1.2`, `7.1.4`,
-  `9.1.6`.
+  `9.1.6`; and `binaural`, for headphones ([below](#binaural-headphones)).
 - **Output**: 32-bit IEEE float samples, interleaved in the layout's channel
   order: a `WAVE_FORMAT_EXTENSIBLE` file with `--format wav` (the default,
   RF64 past 4 GiB), headerless little-endian samples with `--format pcm`. A
@@ -106,6 +107,100 @@ measurement and not reachable from the command line: 5.1 and 2.0 panned
 directly to their own loudspeakers (BS.2127-1), bed channels by the
 BS.2127-1 mapping rules of table 16, and a ramp that moves the position
 instead of the gains.
+
+## Binaural (headphones)
+
+`--render binaural --hrir SET.wav` renders the programme to a virtual 7.1.4
+and folds each of its loudspeakers to the two ears through the head-related
+impulse responses (HRIRs) of its direction: the virtual loudspeaker method of
+the classic literature, with the responses of a measured set. The file is two
+channels, left and right, of 32-bit float (the WAVE mask of the front pair),
+as long as the 7.1.4 render of the same stream; what a response rings on
+after the last sample is not written.
+
+| Part | What it does, and from where |
+|---|---|
+| Virtual layout | 7.1.4, rendered as `--render 7.1.4` renders it, the loudspeakers at the nominal directions of ITU-R BS.2051-3 system J (4+7+0): L/R ±30°, C 0°, Lss/Rss ±90°, Lrs/Rrs ±135° at ear level; Ltf/Rtf ±45° and Ltb/Rtb ±135° at 30° up |
+| Responses | each loudspeaker takes the left and right response of the measured direction of the set nearest to its own (the smallest angle; of two at the same angle the first of the set; distance plays no part). There is no interpolation between directions. The run says, for each loudspeaker, the direction it took and how many degrees off it is |
+| Convolution | overlap-save in the frequency domain, in double precision: a response of up to 1024 taps in one partition (transforms of four times its length rounded up to a power of two), a longer one in uniform partitions of 1024 (Wefers, *Partitioned convolution algorithms for real-time auralization*, 2015). No latency is added: each output sample is the causal convolution of the input up to it |
+| LFE | no HRIR: added to both ears at +5.5 dB, the level the Dolby Atmos Renderer user's guide v5.5 gives its binaural headphone output (clause 9.1, p. 48; clause 23.2, p. 200: "LFE signal is added to the binaural headphone output at +5.5 dB"). `--binaural-lfe DB` gives another level, `--binaural-lfe off` leaves it out |
+| Level | nothing is limited or clipped: the float file keeps every sample, the run counts those above full scale and gives the peak of the two ears |
+| Sample rate | the set's must be the stream's; nothing is resampled, and a set at another rate is refused before the output is opened |
+
+What it does not do: there are no distance modes (near, mid, far), no room,
+reflections or reverberation, nothing that changes with the programme's
+metadata, and no remapping to a screen. The render is the same for every
+object at a position whatever else its metadata says, and is that of the
+loudspeaker render the rest of this page describes. Dolby's headphone render
+uses its own responses and processing; no number of it is a target here, and
+what the fold was tested for is its own consistency (below).
+
+### The HRIR set
+
+oadec carries no set: the responses are data with licences of their own. A
+set is two files of one name, which `tools/sofa_to_hrir.py` makes from a SOFA
+file (AES69):
+
+```text
+python tools/sofa_to_hrir.py D1_48K_24bit_256tap_FIR_SOFA.sofa sadie-d1-48k.wav
+```
+
+- `NAME.wav`: two channels (left ear, right ear) of 32-bit IEEE float at the
+  set's rate, the responses of the directions one after another, `taps`
+  frames each.
+- `NAME.json`: what they are.
+
+```json
+{
+ "format": "oadec-hrir",
+ "version": 1,
+ "sample_rate": 48000,
+ "taps": 256,
+ "source": "the SOFA file it was made from",
+ "license": "the licence the SOFA file states",
+ "directions": [
+  [0.0, -90.0, 1.2],
+  [0.0, -81.0, 1.2]
+ ]
+}
+```
+
+A direction is azimuth (degrees counter-clockwise from the front, so 90 is
+the left), elevation (degrees up) and distance (metres), the spherical
+coordinates of SOFA, in the order of the responses. `--hrir` takes either
+file. The script reads impulse responses of two receivers (SOFA's
+SimpleFreeFieldHRIR, or a file of its shape) at one rate, with no delays, the
+listener at the origin facing the front; it needs h5py, which nothing else in
+oadec does, and resamples and interpolates nothing.
+
+A free set: **SADIE II** of the University of York (Apache-2.0; Armstrong,
+Thresh, Murphy and Kearney, "A Perceptual Evaluation of Individual and
+Non-Individual HRTFs: A Case Study of the SADIE II Database", *Applied
+Sciences* 8(11), 2029, 2018, doi:10.3390/app8112029). Its subjects D1
+(Neumann KU100 dummy head) and D2 (KEMAR) are published at 44.1, 48 and
+96 kHz, 8802 directions at 1.2 m; at 48 kHz the responses are 256 taps. Both
+hold every loudspeaker of the virtual 7.1.4 at its own direction: no
+loudspeaker is more than 0 degrees off. Name the licence where the render is
+passed on.
+
+### What the fold was tested for
+
+With synthetic responses made by the tests (no set is part of oadec):
+
+- **The fold is the loudspeaker render.** With the unit impulse for every
+  ear, each ear is the sum of the virtual 7.1.4 feeds, the LFE at its level,
+  to within −120 dB of full scale; through the command, with responses of one
+  tap each, each ear is the delayed and weighted sum of the channels of the
+  `--render 7.1.4` file of the same stream, to within 10⁻⁶.
+- **Energy.** With responses of unit energy (the two ears together), the two
+  ears carry the energy of an object to within 0.05 dB, at a loudspeaker and
+  between eight of them; the LFE reaches each ear at its level.
+- **Direction.** An object in one direction reaches each ear at that
+  direction's delay and gain: the near ear first and louder, on the left and
+  on the right, at ear level and above.
+- **The partitioned convolution** is the direct convolution to within −120 dB
+  of full scale, with inputs at full scale, responses of one and of many
+  partitions, and input that ends inside a block.
 
 ## What was measured
 

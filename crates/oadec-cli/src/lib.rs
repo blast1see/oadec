@@ -52,6 +52,7 @@ use oadec_engine::damf::{TRIM_MODE_IS_DAMF, TrimMode};
 use oadec_engine::decode::{Format, OnError, Order};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
+use oadec_engine::render::Target;
 use oadec_engine::source::{STDIN_NAME, Source};
 use oadec_engine::stream::LayoutChange;
 use oadec_engine::{api, damf, decode, eac3, eac3_objects, emdf, oamd};
@@ -209,13 +210,27 @@ enum Command {
         format: FormatArg,
         /// Render the object programme to a loudspeaker layout as it is
         /// decoded, instead of writing it: 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
-        /// 7.1.2, 7.1.4 or 9.1.6. The output is 32-bit float samples in the
-        /// layout's channel order (--format wav or pcm); 5.1 and 2.0 are the
+        /// 7.1.2, 7.1.4 or 9.1.6; or binaural, for headphones: a virtual
+        /// 7.1.4 folded to the two ears through the HRIR set of --hrir. The
+        /// output is 32-bit float samples in the layout's channel order, or
+        /// left and right (--format wav or pcm); 5.1 and 2.0 are the
         /// downmixes the stream's warp mode names, or --warp-mode. A stream
         /// without an object programme is refused. Experimental: see
         /// docs/render.md for what is measured.
-        #[arg(long, value_name = "LAYOUT", value_parser = oadec_engine::render::layout_named)]
-        render: Option<&'static oadec_engine::render::Layout>,
+        #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
+        render: Option<oadec_engine::render::Target>,
+        /// --render binaural: the head-related impulse responses to fold the
+        /// render through, an HRIR set of oadec's own (FILE.wav and FILE.json
+        /// beside it) that tools/sofa_to_hrir.py makes from a SOFA file.
+        /// oadec carries none; docs/render.md says where to find one. Its
+        /// sample rate must be the stream's.
+        #[arg(long, value_name = "FILE")]
+        hrir: Option<PathBuf>,
+        /// --render binaural: the level of the LFE in both ears, in dB, or
+        /// off. 5.5 when absent, the level of the binaural output of Dolby's
+        /// Atmos renderer (docs/render.md).
+        #[arg(long, value_name = "DB|off", value_parser = args::LfeArg::parse, allow_hyphen_values = true)]
+        binaural_lfe: Option<args::LfeArg>,
         /// PCM/WAV: channel order of the samples; `interchange` when absent.
         /// An object output has the order of its format.
         #[arg(long, value_enum)]
@@ -799,6 +814,8 @@ where
             format,
             order,
             render,
+            hrir,
+            binaural_lfe,
             keep_duplicates,
             on_error,
             start,
@@ -887,11 +904,18 @@ where
             // a decode to samples makes no objects, and says so once every
             // refusal below has passed (`joc_compat_does_nothing`)
             let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);
-            if let Some(layout) = render {
+            if !matches!(render, Some(Target::Binaural))
+                && (hrir.is_some() || binaural_lfe.is_some())
+            {
+                break 'decode Err(anyhow::anyhow!(render::HRIR_IS_BINAURAL));
+            }
+            if let Some(target) = render {
                 let asked = render::Asked {
                     file,
                     output,
-                    layout,
+                    target,
+                    hrir,
+                    lfe_db: binaural_lfe.map(|l| l.0),
                     format,
                     presentation,
                     every: every || every_programme,

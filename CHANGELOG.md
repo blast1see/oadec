@@ -16,6 +16,20 @@ Semantic Versioning.
   object programme is refused. What was measured against Dolby's renderer,
   and where the render is only approximate, is in `docs/render.md`. A decode
   without `--render` writes what it wrote before, to the byte.
+- **`decode --render binaural --hrir SET.wav`, experimental**: the object
+  programme rendered for headphones. The renderer feeds a virtual 7.1.4 at
+  the directions of ITU-R BS.2051-3 (the top loudspeakers 30 degrees up),
+  and each loudspeaker is folded to the two ears through the head-related
+  impulse responses of the nearest measured direction of the set, by a
+  partitioned convolution in the frequency domain; the run says the
+  direction each loudspeaker took and how far off it is, and the peak. The
+  LFE reaches both ears through no response at +5.5 dB, the level of the
+  Dolby Atmos Renderer user's guide (`--binaural-lfe` gives another, or
+  `off`). Nothing is limited, resampled or interpolated, and there are no
+  distance modes and no room. oadec carries no set: `tools/sofa_to_hrir.py`
+  turns a SOFA file (for example SADIE II, Apache-2.0) into oadec's own two
+  files, a float WAVE file of the responses and a JSON file of their
+  directions (`docs/render.md`).
 - **`oadec-render`, the experimental object renderer crate** behind it: beds
   and point objects with the Cartesian point source panner of ITU-R
   BS.2127-1, bed channels by its DirectSpeakers rules with the positions of
