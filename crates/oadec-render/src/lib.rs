@@ -14,9 +14,11 @@
 //! set of head-related impulse responses.
 //!
 //! Not rendered yet: object size, zone constraints, channel lock (snap),
-//! elevation, divergence, screen scaling, trims, warp and intermediate
-//! spatial format objects. An object with any of them is rendered as a point
-//! at its position.
+//! the elevation flag, divergence, screen scaling and trims; an object with
+//! any of them is rendered as a point at its position. The warp mode is
+//! followed by the 5.1 and 2.0 downmixes ([`SmallLayout`]) alone.
+//! Intermediate spatial format objects are silent ([`Element::Silent`]): no
+//! public source gives their positions.
 
 pub mod binaural;
 pub mod direct;

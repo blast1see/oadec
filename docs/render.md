@@ -46,11 +46,38 @@ approximate.
 - **What it says**: the summary of the object decode, with the line of what
   was written beginning `render LAYOUT:`, and lines beginning `render:` for
   the warp mode a 5.1 or 2.0 followed, a WAVE mask that could not be written,
-  intermediate-spatial-format objects that were not rendered, events that
-  arrived late and samples above full scale. What the stream said that the
-  programme model does not carry (distance, divergence, trim configurations,
-  a change of warp mode) is counted in the loss lines, under `render:`, and
-  exits 4 as an object output does (`docs/exit-codes.md`).
+  intermediate-spatial-format objects that were not rendered, events of
+  elements the audio has no column of ([below](#where-a-render-stops)),
+  events that arrived late and samples above full scale. What the stream said
+  that the programme model does not carry (distance, divergence, trim
+  configurations, a change of warp mode) is counted in the loss lines, under
+  `render:`. None of it is a declared loss: a render does not exit 4
+  (`docs/exit-codes.md`). The warp mode and the trims are of the 5.1 and 2.0
+  downmixes; a layout rendered as it is, 7.1.4 and binaural among them, uses
+  neither, so what the stream says of them, or a change of it, is no loss to
+  it and is not counted.
+
+### Where a render stops
+
+- **A sample that is not a finite number**: the render stops there with an
+  error (exit 2) rather than write it; the samples before it stay in the file.
+  No reading of the command line makes one; `--binaural-lfe` refuses a level
+  whose gain no 32-bit float holds (above 770.6 dB).
+- **TrueHD whose major sync and first Object Audio Metadata disagree**: the
+  audio is laid out as the major sync says, an element a column, and the
+  events find their element by id, as the DAMF writer writes them. Where the
+  two agree column for column and the metadata has more elements at the end,
+  the render goes on as the DAMF writer does: the events of the elements
+  beyond the audio are left out (they have no column), and the run says how
+  many and of which ids. Where an element moves to another column (the major
+  sync says no LFE and the metadata has one), an event would reach the audio
+  of another element: the render is refused before anything is written
+  (exit 2).
+- **E-AC-3 whose sampling frequency changes part way**: a render is of one
+  rate (a WAVE header, the responses of a binaural set), so it ends at the
+  first frame group of the new rate, in every layout, as a TrueHD decode ends
+  at a configuration change: what came before is kept, the run says where it
+  stopped, and it exits 7 (a mid-stream configuration change).
 
 ### Channel order and WAVE mask
 
@@ -95,8 +122,8 @@ for the warp mode, the same for every object; there is no screen-related
 warping and no adaptive warping.
 
 What is not rendered: an object's size (every object is a point), zone
-constraints, snap, divergence, the screen reference, trims and the trim
-bypass. Intermediate-spatial-format objects are silent: no public source gives
+constraints, the elevation flag (`b_enable_elevation` of TS 103 420: an
+object whose flag is off is panned as any other), snap, divergence, the screen reference, trims and the trim bypass. Intermediate-spatial-format objects are silent: no public source gives
 their positions (the run counts them). An Atmos renderer of Dolby's does more
 than this one, and no coefficient here was fitted to Dolby's output: where the
 documents leave a choice, a measurement chose between documented readings

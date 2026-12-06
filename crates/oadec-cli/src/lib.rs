@@ -300,7 +300,8 @@ enum Command {
         /// (`stream`; of a TrueHD stream, that of its first whole payload) or a
         /// given one. Without this the output names none and Dolby's encoders
         /// write warping, which is not what most E-AC-3 streams declare. See
-        /// docs/dolby-tools.md.
+        /// docs/dolby-tools.md. --render 5.1 or 2.0: the warp mode the downmix
+        /// follows, the stream's when this is absent (docs/render.md).
         #[arg(long, value_enum, value_name = "MODE")]
         warp_mode: Option<WarpArg>,
         /// DAMF: write the trim configurations of the stream in the header
@@ -353,8 +354,8 @@ enum Command {
         /// standard (the default) is clause 6.6.5 as printed; dolby follows
         /// Dolby Reference Player 4.3 where it was measured (docs/joc.md says
         /// which rules were), and is said on stderr. It acts on an E-AC-3
-        /// stream with --format damf or adm; elsewhere it says so on stderr
-        /// and changes nothing.
+        /// stream with --format damf or adm, or with --render; elsewhere it
+        /// says so on stderr and changes nothing.
         #[arg(long, value_enum, value_name = "DECODER")]
         joc_compat: Option<JocCompatArg>,
         /// JOC measurement: hold the matrices back by this many time slots
