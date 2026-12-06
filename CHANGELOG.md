@@ -27,6 +27,19 @@ Semantic Versioning.
   decode changes (`docs/joc.md`,
   `docs/audit/evidence/round-10-2026-12/i6-high-bands.json`).
 
+### Changed
+
+- **The object metadata of an E-AC-3 JOC stream is timed 256 samples later
+  in DAMF and ADM.** An event is `smploffst` samples past the first sample of
+  its syncframe (TS 102 366 clause H.2.2.3.2; TS 103 420 clause 5.3.2 adds
+  1 536 per frame and nothing for the decoder); the decode took the 256
+  samples of the decoder delay off it as well as off the audio, so every
+  event came 256 samples early. One encoder's TrueHD and JOC encodes of the
+  same programme now say the same sample for the same update (284 of 284
+  events over 28 scenes were 256 apart before), and the objects' audio of the
+  two decodes is aligned at lag 0. The audio, PCM output, TrueHD and what
+  `info` and `verify` report do not change (`docs/joc.md`).
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed

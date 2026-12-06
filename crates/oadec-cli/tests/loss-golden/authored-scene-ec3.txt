@@ -25,15 +25,15 @@ adm: profile reductions: 17 interpolation lengths replaced by 250 samples (1536 
       "examples": [
         {
           "element": 11,
-          "sample": 22784
+          "sample": 23040
         },
         {
           "element": 11,
-          "sample": 24320
+          "sample": 24576
         },
         {
           "element": 11,
-          "sample": 25856
+          "sample": 26112
         }
       ],
       "kind": "ramp-replaced"
@@ -80,15 +80,15 @@ adm: profile reductions: 17 interpolation lengths replaced by 250 samples (1536 
       "examples": [
         {
           "element": 11,
-          "sample": 22784
+          "sample": 23040
         },
         {
           "element": 11,
-          "sample": 24320
+          "sample": 24576
         },
         {
           "element": 11,
-          "sample": 25856
+          "sample": 26112
         }
       ],
       "kind": "ramp-replaced"
@@ -135,15 +135,15 @@ adm: profile reductions: 17 interpolation lengths replaced by 250 samples (1536 
       "examples": [
         {
           "element": 11,
-          "sample": 22784
+          "sample": 23040
         },
         {
           "element": 11,
-          "sample": 24320
+          "sample": 24576
         },
         {
           "element": 11,
-          "sample": 25856
+          "sample": 26112
         }
       ],
       "kind": "ramp-replaced"

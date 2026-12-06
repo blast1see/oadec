@@ -289,6 +289,24 @@ that the decoder relies on. Clause numbers refer to that document.
   ceiling beside every ratio it measures.
   `docs/audit/evidence/round-10-2026-12/i6-high-bands.json`.
 
+  **When the metadata applies (round 10).** An update is `smploffst`
+  samples past the first sample of its syncframe (TS 102 366 clause
+  H.2.2.3.2), plus `sample_offset` and 32 per `block_offset_factor` inside
+  the payload, and every frame adds 1 536 (TS 103 420 clause 5.3.2); neither
+  document takes anything off for the decoder. The objects drop the 256
+  samples of the decoder delay, which puts output sample `n·1536` at the
+  first sample of frame `n` as the encoder read it; the events are placed on
+  that timeline. Until this round the delay came off the events as well, and
+  each was 256 samples early: the same encoder's TrueHD and JOC encodes of
+  one programme (28 scenes, DEE 6.5.4) said times 256 apart for 284 events
+  of 284, while the objects' audio of the two decodes is aligned at lag 0.
+  Dolby's reference player agrees once its decoder keeps its delay: with
+  `drop-delay` off it applies the events at +255 (to within 16 samples) of
+  where the decode used to put them. With `drop-delay` on it trims about
+  1 473 samples off the audio and nothing off the metadata, so its events
+  then come about a frame later than the content; a reference taken that
+  way has to allow for it.
+
   **On tracks that were in no corpus.** The operator, the place of the clip
   gain and the dither were each read off what Dolby's decoder writes for
   streams of one library, and measured on that library. Four whole tracks of

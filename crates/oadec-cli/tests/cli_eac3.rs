@@ -2901,3 +2901,56 @@ fn joc_compat_reaches_the_tap() {
     }
     std::fs::remove_dir_all(&work).unwrap();
 }
+
+/// The `samplePos` of every event of a DAMF that `oadec` made of `file`, as
+/// (object ID, sample), the initial state at sample 0 left out.
+fn damf_event_times(dir: &Path, file: &Path) -> Vec<(u64, u64)> {
+    let (code, err, made) = compat_decode(dir, file, "damf", &[]);
+    assert_eq!(code, Some(0), "{err}");
+    let metadata = made
+        .iter()
+        .find(|f| f.0.ends_with(".atmos.metadata"))
+        .expect("the DAMF metadata");
+    let text = String::from_utf8(metadata.1.clone()).unwrap();
+    let mut id = None;
+    let mut times = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("- ID:") {
+            id = Some(v.trim().parse::<u64>().unwrap());
+        } else if let Some(v) = line.strip_prefix("samplePos:") {
+            let at = v.trim().parse::<u64>().unwrap();
+            if at > 0 {
+                times.push((id.expect("an event has an ID"), at));
+            }
+        }
+    }
+    times
+}
+
+/// The fixture's two encodes come from one DAMF and one encoder, which puts
+/// every update at the first sample of a frame. An event of the E-AC-3 JOC
+/// stream is `smploffst` samples past the first sample of its syncframe
+/// (TS 102 366 clause H.2.2.3.2, TS 103 420 clause 5.3.2), with no decoder
+/// delay taken off, so it falls on a multiple of 1 536, and where the TrueHD
+/// encode updates at the same time the two decodes say the same sample.
+#[test]
+fn joc_events_are_on_the_timeline_of_the_frames_as_truehd_says_it() {
+    let work = temp("joc-event-times");
+    let out = work.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let joc = damf_event_times(&out, &fixture("authored-scene.ec3"));
+    let thd = damf_event_times(&out, &fixture("authored-scene.mlp"));
+    assert!(joc.len() >= 10, "{joc:?}");
+    for (id, at) in &joc {
+        assert_eq!(at % 1536, 0, "object {id}: event at {at}");
+    }
+    let thd_times: std::collections::BTreeSet<u64> = thd.iter().map(|e| e.1).collect();
+    let shared = joc.iter().filter(|e| thd_times.contains(&e.1)).count();
+    assert!(
+        shared * 2 >= joc.len(),
+        "{shared} of {} JOC event times are TrueHD's too: {joc:?} {thd:?}",
+        joc.len()
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}

@@ -381,7 +381,11 @@ four are the same specification, and for enhanced coupling they disagree.
 - **Decoder delay.** The first 256 output samples are the first block's
   half window over silence. The Dolby decoder drops them; FFmpeg and oadec
   keep them. Object metadata counts time from the first frame's first
-  sample, so the object output drops them too.
+  sample, so the object output drops them too; with them dropped, output
+  sample `n·1536` is the first sample of frame `n` on the encoder's
+  timeline, and an event is placed there plus its `smploffst` with nothing
+  taken off (round 10: before, the delay came off the events too and they
+  were 256 samples early against the same encoder's TrueHD).
 - **Block switching.** The pair of 256-sample transforms takes the even
   coefficients for the first half and the odd ones for the second, as
   clause 6.9.4.2 says; swapping them ruins every switched block (tried).

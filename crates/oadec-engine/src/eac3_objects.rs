@@ -1704,7 +1704,12 @@ pub fn write_with(
         }
         let pl = pipeline.as_mut().expect("created above");
         let w = sink.as_mut().expect("created above");
-        // metadata: event times count from the first frame's first sample, less the decoder delay
+        // metadata: an event is `smploffst` samples past the first sample of
+        // its syncframe (ETSI TS 102 366 clause H.2.2.3.2; TS 103 420 clause
+        // 5.3.2 adds 1 536 per frame and has no term for the decoder). The
+        // output drops the decoder delay, so sample `frame_start` of the
+        // output is the first sample of this frame, on the timeline of the
+        // encoder's input: no delay is taken off the event time.
         for (o, smploffst) in &oamds {
             if let Some(p) = &program
                 && Program::from_oamd(o) != *p
@@ -1714,12 +1719,7 @@ pub fn write_with(
                     "warning: frame {frame_index}: the program changed; keeping the first"
                 )?;
             }
-            let (base, offset) = if frame_start >= DECODER_DELAY as u64 {
-                (frame_start - DECODER_DELAY as u64, u64::from(*smploffst))
-            } else {
-                let short = DECODER_DELAY as u64 - frame_start;
-                (0, u64::from(*smploffst).saturating_sub(short))
-            };
+            let (base, offset) = (frame_start, u64::from(*smploffst));
             let mut io_error = None;
             let result = timeline.push(o, base, offset, |event| {
                 if io_error.is_none()

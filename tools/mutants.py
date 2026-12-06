@@ -5024,6 +5024,14 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/args.rs',
      '            JocCompatArg::DolbyUnmuted => Self::DolbyUnmuted,',
      '            JocCompatArg::DolbyUnmuted => Self::Dolby,'),
+    ('r10-i6-joc-events-less-the-decoder-delay',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            let (base, offset) = (frame_start, u64::from(*smploffst));',
+     '            let (base, offset) = (frame_start.saturating_sub(256), u64::from(*smploffst));'),
+    ('r10-i6-joc-events-a-frame-late',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '            let (base, offset) = (frame_start, u64::from(*smploffst));',
+     '            let (base, offset) = (frame_start + 1536, u64::from(*smploffst));'),
 ]
 
 

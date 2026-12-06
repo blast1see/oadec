@@ -1389,55 +1389,55 @@ events:
     headTrackMode: undefined
     binauralRenderMode: undefined
   - ID: 15
-    samplePos: 19712
+    samplePos: 19968
     pos: [0, 1, 0]
   - ID: 11
-    samplePos: 22784
+    samplePos: 23040
     pos: [-0.70967746, 0, 0]
   - ID: 11
-    samplePos: 24320
+    samplePos: 24576
     pos: [-0.5483871, 0, 0]
   - ID: 11
-    samplePos: 25856
+    samplePos: 26112
     pos: [-0.516129, 0, 0]
   - ID: 15
-    samplePos: 25856
+    samplePos: 26112
     pos: [-1, 1, 0]
   - ID: 15
-    samplePos: 44288
+    samplePos: 44544
     pos: [0, 1, 0]
   - ID: 11
-    samplePos: 47360
+    samplePos: 47616
     pos: [-0.12903225, 0, 0]
   - ID: 11
-    samplePos: 48896
+    samplePos: 49152
     pos: [-0.032258093, 0, 0]
   - ID: 11
-    samplePos: 50432
+    samplePos: 50688
     pos: [0, 0, 0]
   - ID: 15
-    samplePos: 50432
+    samplePos: 50688
     pos: [-1, 1, 0]
   - ID: 15
-    samplePos: 67328
+    samplePos: 67584
     pos: [0, 1, 0]
   - ID: 11
-    samplePos: 70400
+    samplePos: 70656
     pos: [0.16129029, 0, 0]
   - ID: 11
-    samplePos: 71936
+    samplePos: 72192
     pos: [0.4193548, 0, 0]
   - ID: 11
-    samplePos: 73472
+    samplePos: 73728
     pos: [0.48387098, 0, 0]
   - ID: 15
-    samplePos: 73472
+    samplePos: 73728
     pos: [-1, 1, 0]
   - ID: 11
-    samplePos: 93440
+    samplePos: 93696
     pos: [0.6774193, 0, 0]
   - ID: 11
-    samplePos: 94976
+    samplePos: 95232
     pos: [0.9032258, 0, 0]
 [file] scene.atmos.audio: 7238468 bytes
 
