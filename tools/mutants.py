@@ -10,6 +10,12 @@ comparison against another decoder can judge it.
     python tools/mutants.py
     python tools/mutants.py --out mutants.json
     python tools/mutants.py --check
+    python tools/mutants.py --release --timeout 3600
+
+The suite is run as `cargo test --workspace` and is given 30 minutes; on a
+machine busy with other work the unoptimised suite can take longer than
+that, and `--release` and `--timeout` (seconds) change the two. Neither
+changes what a mutation is or which tests judge it.
 
 The tree must be clean: every mutation is undone with `git checkout --`, and
 the run refuses to start otherwise. Each entry is a bug someone could write,
@@ -5189,8 +5195,8 @@ EXPECTED_SURVIVORS: dict[str, str] = {
 }
 
 
-def run(cmd, env=None):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env=env)
+def run(cmd, env=None, timeout=1800):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
 
 
 # The tests write under the temporary directory, and a test that fails leaves
@@ -5204,8 +5210,8 @@ SCRATCH = os.path.abspath(os.path.join('target', 'mutants-tmp'))
 def suite():
     shutil.rmtree(SCRATCH, ignore_errors=True)
     os.makedirs(SCRATCH)
-    return run(['cargo', 'test', '--workspace', '--locked'],
-               dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH))
+    return run(['cargo', 'test', '--workspace', '--locked'] + (['--release'] if _args.release else []),
+               dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH), _args.timeout)
 
 
 def clean():
@@ -5217,6 +5223,9 @@ _ap.add_argument('--out')
 _ap.add_argument('--only', help='run the mutations whose name matches this regular expression')
 _ap.add_argument('--check', action='store_true',
                  help='only check that the text every mutation changes is still in its file')
+_ap.add_argument('--release', action='store_true', help='run the suite optimised')
+_ap.add_argument('--timeout', type=int, default=1800,
+                 help='seconds a run of the suite may take (default 1800)')
 _args = _ap.parse_args()
 
 selected = [m for m in MUTANTS if not _args.only or re.search(_args.only, m[0])]

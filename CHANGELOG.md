@@ -18,7 +18,8 @@ Semantic Versioning.
   decode with four objects or more makes half of their synthesis on a second
   thread. Where a block's filters leave the range of the stream, the block is
   filtered again channel by channel, as before. `tools/bench.py --compare`
-  runs one untimed warm-up and changes the order of the binaries every run.
+  runs one untimed warm-up and changes the order of the binaries every run;
+  `tools/mutants.py` takes `--release` and `--timeout` for a busy machine.
 
 ### Fixed
 
