@@ -321,9 +321,9 @@ every major sync decodes to the samples of the fixture here, in FFmpeg, in
   output of every access unit since the previous restart header, folded 32 → 8
   bits and compared with the next restart header's `lossless_check`.
 
-Evidence (whole films, `oadec compare`): presentations 0, 1 and 2 of Pi, Talk to
-Me, Knives Out, Shaun of the Dead, Braveheart and The King's Man are
-sample-identical to FFmpeg; presentation 3 of Pi (12 channels) is
+Evidence (whole films, `oadec compare`): presentations 0, 1 and 2 of six
+TrueHD streams with objects, 1 LFE and 11 to 15 objects each, are
+sample-identical to FFmpeg; presentation 3 of one of them (12 channels) is
 sample-identical to truehdd's CAF output, with every lossless check passing.
 See `docs/evidence/`.
 

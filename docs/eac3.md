@@ -546,8 +546,8 @@ L C R Ls Rs LFE Lrs Rrs.
   It matters more than it sounds: `Frame::parse` seeks the audio blocks to the
   bit the `bsi` ended at, so one bit wrong there misreads the whole frame, and
   the frame CRC will not catch it because the CRC is over the bytes. The check
-  that settled it was bit slack, `frame_bytes * 8 - used_bits`: on the 1917
-  extract the dependent substream leaves 18 to 1 281 bits unread over 1 875
+  that settled it was bit slack, `frame_bytes * 8 - used_bits`: on the
+  extract of a Dolby Digital Plus 7.1 track the dependent substream leaves 18 to 1 281 bits unread over 1 875
   frames, and the floor of exactly 18 is the mandatory `auxdatae` and error
   check that closes every frame.
 

@@ -13,7 +13,7 @@ that the decoder relies on. Clause numbers refer to that document.
   0 and **three at 4**; 1 and 2 are still unseen. Scanning head clips finds
   none of the rare syntax: the same library scanned three megabytes at a time
   gives zero sparse and zero coarse. Nor is the rare syntax a streaming habit --
-  Dangal, a Blu-ray remux, carries sparse matrices, and coarse quantisation
+  a Blu-ray remux carries sparse matrices, and coarse quantisation
   turns up in eight streams across discs and streaming.
   `docs/audit/evidence/remediation/library-syntax-scan.json`.
 
@@ -231,8 +231,8 @@ that the decoder relies on. Clause numbers refer to that document.
   median. `--flat-quadrature` and the hidden `--joc-low-band untouched` are
   the two readings, kept for measurement.
   Configuration 4 behaves like 3, and that is now measured rather than assumed:
-  five library tracks carry it and Green Book's objects come out at 50,13 dB
-  worst against Dolby's. Configurations 1 and 2 occur in no track of any file --
+  five library tracks carry it, and the objects of one of them come out at
+  50,13 dB worst against Dolby's. Configurations 1 and 2 occur in no track of any file --
   0 of the 118 that carry JOC, across 111 films and 226 Dolby tracks.
 
 
@@ -307,15 +307,15 @@ that the decoder relies on. Clause numbers refer to that document.
   what was left of them.
   `docs/audit/evidence/engine-round-2026-11/49-the-operator-on-the-lowest-subband.json`.
 - **Configuration 0 is rare, and Dolby does upmix it.** It appears twice in the
-  material read so far: Snatch, a hybrid disc remux, and Dredd. Dolby gives
-  Snatch six channels rather than sixteen objects -- `Channel-based decoding
+  material read so far, in a hybrid disc remux and in a second remux. Dolby
+  gives the first six channels rather than sixteen objects -- `Channel-based decoding
   joc_enable(1), jocd_out_mode(1)` -- and that single observation used to carry
   the claim that the configuration itself turns its upmix off. It does not.
-  Dolby decodes **Dredd's** configuration 0 to sixteen objects, and ours agree
+  Dolby decodes **the second's** configuration 0 to sixteen objects, and ours agree
   with its to **52,44 dB** at worst and 54,38 median, the closest agreement of
   any title measured here, with an inter-object correlation structure identical
-  to four decimal places. So whatever makes Dolby refuse Snatch belongs to
-  Snatch. oadec follows clause 6.6, which draws no distinction, and reconstructs
+  to four decimal places. So whatever makes Dolby refuse the first belongs
+  to that stream. oadec follows clause 6.6, which draws no distinction, and reconstructs
   the objects either way.
   `docs/audit/evidence/remediation/configuration-0-vs-dolby.json`.
 

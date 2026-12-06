@@ -2151,8 +2151,8 @@ Semantic Versioning.
   Where the stale value happened to be small, an ordinary fall in the advance
   read as a rise, the branch was called invalid, and the lossless check words
   across it -- meaningless at a splice, and skipped at every branch recognised
-  as one -- were evaluated and failed in every substream. Reported on Leon
-  (1994), International Cut, PROPER: eight branches, all valid to `truehdd`,
+  as one -- were evaluated and failed in every substream. Reported on a library
+  TrueHD track with eight seamless branches, all valid to `truehdd`,
   two of them rejected here, judged against advances of 376 and 14 where the
   buffer stood near 1 800. The advance is carried forward unit by unit now, and
   the file is clean. The decoded samples were right all along and are unchanged
@@ -2290,7 +2290,8 @@ Semantic Versioning.
   data rate in the major sync and may change it at a branch and nowhere else,
   so the change is the stream saying that access unit is one. This model
   counted those changes and never used them: it judged a branch only where a
-  clock jumped, and Up (2009) splices once without moving either clock. Six of
+  clock jumped, and a library TrueHD track spliced twice splices once
+  without moving either clock. Six of
   its lossless check words failed, in a stream `truehdd` calls conformant;
   four survived the fix that gave the branch to every substream of its access
   unit, and they are gone now. The signal is the stream's own and it is rare
@@ -2400,10 +2401,11 @@ Semantic Versioning.
   the lossless check word where the branch is, so every other substream of
   that access unit compared a check word across the splice. Which header the
   branch landed on depends on the presentation being decoded, so presentations
-  disagreed about the same access unit: on Up (2009) presentations 0 and 2
-  skipped the check at access unit 54205, the seamless branch of that stream,
+  disagreed about the same access unit: on a library TrueHD track spliced
+  twice, presentations 0 and 2 skipped the check at access unit 54205, the
+  seamless branch of that stream,
   where 1 and 3 failed it. The branch belongs to the access unit now and every
-  restart header of it hears about the branch. Two of that title's six
+  restart header of it hears about the branch. Two of that track's six
   failures were this artefact and are gone; the four that remain are one event
   at access unit 77078, and the four presentations agree about it. No new
   branch is judged, so no stream can gain a fault from this: the 55 inputs of

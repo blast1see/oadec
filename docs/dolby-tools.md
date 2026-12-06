@@ -1131,7 +1131,7 @@ dee_ddpjoc_encoder ... -e drc_profile_line=none:drc_profile_rf=none
 
 `dynrngprof` is the line mode profile and `comprprof` the RF one: six pairs asked of
 the encoder come back as asked. It matters less than the warp mode and it does matter.
-An hour into 1917, whose profile is `none`, the default encode plays in line mode
+An hour into a library track whose profile is `none`, the default encode plays in line mode
 0.45 dB quieter over a minute and up to 1.47 dB in a 100 ms window; a title already at
 `film_light`, the control, differs by nothing (`12-programme-payloads.json`).
 
@@ -1394,7 +1394,7 @@ not the way to find out.
 
 **The E-AC-3 refusal is still open, and it is not the trim element.** Three of 133
 tracks carry no trim element, all at configuration 0. Two drop to six channels and
-"Dolby Atmos : No" (Snatch and one other, dialogue normalisation 31), and one opens
+"Dolby Atmos : No" (a hybrid disc remux and one other, dialogue normalisation 31), and one opens
 with sixteen (dialogue normalisation 26), so the element's absence is not the
 cause (`08-dolby-no-trim.json`). A stream edited in place shows the same symptom
 (`remediation/payload-rewrite-rejected.json`), which is a resemblance and not a
