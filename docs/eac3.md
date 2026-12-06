@@ -315,6 +315,10 @@ four are the same specification, and for enhanced coupling they disagree.
   | the same, side and rear | -0,4 -0,4 -0,3 -0,3 | 72,3 71,6 87,8 89,4 |
   | 7.1 library stream, core | -1,0 -0,3 | 40,2 42,4 |
   | the same, side and rear | 1,8 2,1 2,0 2,2 | 50,2 49,4 47,3 49,3 |
+  | DEE 7.1 384 noise, core | -1,2 -0,5 | 89,4 83,2 |
+  | the same, side and rear | 1,7 1,6 1,2 1,5 | 50,2 48,8 46,0 44,8 |
+  | DEE 7.1 448 noise, core | -0,1 0,6 | 91,6 90,8 |
+  | the same, side and rear | 1,8 1,7 1,4 1,7 | 50,6 50,2 50,2 49,9 |
 
   The eleven streams of the first rows were held out of every measurement
   the rule was read from, and the rule was frozen before its one look at
@@ -323,22 +327,45 @@ four are the same specification, and for enhanced coupling they disagree.
   this decoder, and the mode agree to 137 to 152 dB on the eleven, to 134
   to 153 dB on seven of nine streams the rule was read from (95 to 101 dB
   on one, 41 to 47 dB on the one with transient pre-noise processing
-  below), and to 129 to 154 dB on both 7.1 streams. The 7.1 rows are two
-  streams of libraries; no 7.1 stream was made for the check, and the 7.1
-  fixture of the tests has no coupling.
+  below), and to 129 to 154 dB on both 7.1 streams of libraries. The last
+  two 7.1 streams were made for the check: eight channels of noise that
+  share part of their signal, encoded by the Dolby Encoding Engine 5.2.1
+  (`pcm_to_ddp`, `encoder_mode` `ddp71`; the engine's later command-line
+  encoder writes no 7.1), the core coupled from bin 61 and the dependent
+  substream from bin 37 in every block, 75 frame groups measured. With
+  `--aht-coupling-fill dolby` the side and rear pairs of the 384 kbit/s
+  stream stand at 52,3 51,8 50,8 49,5; the rest is unchanged. Forty groups
+  of that stream are the coupled 7.1 fixture of the tests.
 
   What the mode does not claim, and where it was not measured:
 
-  - That it equals Dolby's decode. Some channels stand at 33 dB; what is
-    left is not known.
+  - That it equals Dolby's decode. Some channels stand at 33 dB. On the
+    3/2 stream with bursts, Dolby's coupled coefficients are the plain ones
+    and the filtered ones mixed band by band to 140 dB, as the rule mixes
+    them; the error lies in the first four blocks after a burst, where
+    Dolby's decode lets more of the filtered part through than the
+    transient control of the rule does, and from the fifth block on the two
+    decay alike. How Dolby's control reads a burst there is not known.
   - A frame of fewer than six blocks runs with its own blocks; a concealed
     frame, a reset, a change of layout, mode or scope bring every state
-    back to its start, the generator included. Neither was measured.
+    back to its start, the generator included. Under the full reading of
+    enhanced coupling (`--ecpl-spec`), where a frame is held back one call,
+    a change of mode or scope holds from the frames given after it: the
+    held frame keeps what it was given under. No encoder at hand writes a
+    frame of fewer than six blocks. A frame whose checksum fails is decoded,
+    not concealed. On a 2/0 stream with three frames that do not parse,
+    Dolby's decoder leaves out about three frames of output at each; in the
+    seconds after them the coupled band agrees with Dolby's to 25 to 31 dB
+    whether the states start again, are kept or are set to zero (the three
+    within 0.5 dB), so the choice could not be read.
   - Transient pre-noise processing runs on the decorrelated samples. On one
     quiet 3/2 stream with it (a stream the rule was read from), decoded with
     `--no-tpnp`, the decode and the reference model agree to 148 dB; with
-    it, to 41 to 47 dB. Which comes first in Dolby's decoder was not
-    measured.
+    it, to 41 to 47 dB. Against Dolby's decoder this order stands nearer
+    than the decorrelation added after the processing: on that stream by
+    0.1 to 0.4 dB on three channels and 2.9 dB on the fourth, and by 9 to
+    14 dB on a 3/2 stream made for the check whose bursts take the
+    processing in 84 of 250 frames.
   - 2/0 with the LFE, a substream converted from AC-3, a dependent
     substream of any other programme and the core of a programme with other
     dependents are left as the standard has them. Whether a dependent

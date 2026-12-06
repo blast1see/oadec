@@ -5247,6 +5247,24 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {',
      'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {'),
+    # round 10, P10: a frame held back for enhanced coupling keeps the decorrelation
+    # it was given under
+    ('r10-p10-held-frame-rendered-with-the-new-setting',
+     'crates/oadec-eac3/src/decoder.rs',
+     '.map(|(held, was, then)| (held, next, was, then))',
+     '.map(|(held, was, _)| (held, next, was, told))'),
+    ('r10-p10-render-ignores-the-tag',
+     'crates/oadec-eac3/src/decoder.rs',
+     '        // the decorrelation the frame was taken under\n        self.apply(mode, scope);\n',
+     '        let _ = (mode, scope);\n'),
+    ('r10-p10-setting-waits-for-a-frame-when-none-is-held',
+     'crates/oadec-eac3/src/decoder.rs',
+     '        if self.hold.is_none() {\n            self.apply(mode, scope);',
+     '        if false {\n            self.apply(mode, scope);'),
+    ('r10-p10-mode-said-is-the-last-rendered',
+     'crates/oadec-eac3/src/decoder.rs',
+     '    pub fn decorrelation(&self) -> Decorrelation {\n        self.told.0',
+     '    pub fn decorrelation(&self) -> Decorrelation {\n        self.decorrelation'),
 ]
 
 
