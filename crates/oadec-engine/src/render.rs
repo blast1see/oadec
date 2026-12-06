@@ -19,9 +19,7 @@ use std::sync::Arc;
 pub use oadec_render::Layout;
 use oadec_render::binaural::{Binaural, BinauralOptions};
 pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
-use oadec_render::{
-    Element, ElementSpec, RenderError, RenderOptions, Renderer, SmallLayout, program_elements,
-};
+use oadec_render::{RenderError, RenderOptions, Renderer, SmallLayout, program_elements};
 use oadec_spatial::{Event, LossKind, LossLedger, Program, WarpMode};
 
 use crate::decode::{WavOut, WavSample, WavSpec};
@@ -144,45 +142,6 @@ pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
     }
 }
 
-/// An element as a run names it.
-fn element_name(e: &ElementSpec) -> String {
-    match (e.kind, e.id) {
-        (Element::Bed(ch), _) => format!("bed channel {ch:?}"),
-        (Element::Object, Some(id)) => format!("object {id}"),
-        (Element::Object, None) => "an object".to_string(),
-        (Element::Silent, _) => "an intermediate-spatial-format object".to_string(),
-    }
-}
-
-/// Whether the elements of `first`, the programme of the first Object Audio
-/// Metadata of a TrueHD stream, are those of `sync`, the programme of its
-/// major sync, at the same columns.
-///
-/// The audio is laid out as the major sync says, a column an element, and
-/// the events find their element by id; the DAMF writer writes them so.
-/// Where the two agree column for column, and `first` has more elements or
-/// fewer at the end, every event finds the audio of its element, or none
-/// (`RenderWriter::push_event` leaves those out). Where an element moves,
-/// an event would reach the audio of another element; that is refused.
-///
-/// # Errors
-/// The first column at which the two programmes place different elements.
-pub(crate) fn same_columns(sync: &Program, first: &Program) -> anyhow::Result<()> {
-    let (a, b) = (program_elements(sync), program_elements(first));
-    if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
-        anyhow::bail!(
-            "render: the major sync puts {} in column {i} of the audio and the first Object \
-             Audio Metadata puts {} there ({} elements and {}); the events would reach \
-             the audio of other elements, so the stream is not rendered",
-            element_name(&a[i]),
-            element_name(&b[i]),
-            a.len(),
-            b.len()
-        );
-    }
-    Ok(())
-}
-
 /// Frames rendered at a time: the buffers are this long whatever the stream.
 const BLOCK: usize = 4096;
 
@@ -236,7 +195,7 @@ impl RenderWriter {
     ) -> anyhow::Result<Self> {
         if program.elements() == 0 {
             anyhow::bail!(
-                "render: the object programme has no element (no bed, no object); there is                  nothing to render"
+                "render: the object programme has no element (no bed, no object); there is nothing to render"
             );
         }
         let options = RenderOptions {
@@ -390,7 +349,7 @@ impl RenderWriter {
     fn write(&mut self, samples: &[f32], channels: usize) -> io::Result<()> {
         if let Some(i) = samples.iter().position(|v| !v.is_finite()) {
             return Err(io::Error::other(format!(
-                "render: sample {} of channel {} of the output is not a finite number;                  the render stops at frame {}",
+                "render: sample {} of channel {} of the output is not a finite number; the render stops at frame {}",
                 samples[i],
                 i % channels,
                 self.frames + (i / channels) as u64

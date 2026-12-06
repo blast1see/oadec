@@ -41,6 +41,22 @@ Semantic Versioning.
   kept as an experimental option. Size, zones, snap, divergence, screen and
   trims are not rendered.
 
+### Changed
+
+- **A TrueHD stream whose first Object Audio Metadata places its elements
+  in other columns than its major sync is refused by `--format damf` and
+  `adm` (exit 2)**, before anything is written, and the run names the first
+  column at which the two part. Up to 0.12.0 it was written with a warning,
+  the audio in the columns of the major sync and the metadata by the ids of
+  the payload, so the metadata of an element went with the audio of
+  another (a major sync that says no LFE over a payload with an LFE before
+  its objects put the first object's metadata on the LFE's audio). This is
+  a change of the default output, and only of such streams: none of the 127
+  streams of the measurement corpus, and no log of a library run, shows
+  the warning; streams whose payload agrees with the major sync column for
+  column, with more elements or fewer after them, are written to the byte as
+  before (`docs/oamd.md`).
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed

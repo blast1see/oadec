@@ -276,6 +276,16 @@ So `oadec` names the ISF channels and gives their samples, and puts them nowhere
   `ISF 16ch_intermediate_spatial_format 0 (reserved)`, and DAMF and ADM refuse
   it with that name. A major sync whose bed, ISF channels and dynamic objects
   do not come to `16ch_channel_count` is refused by DAMF and ADM by name.
+* The audio of a DAMF or ADM output is laid out as the major sync says, an
+  element a column, and the metadata finds its element by id. A first Object
+  Audio Metadata payload whose elements stand in other columns than the
+  major sync's (the major sync says no LFE, and the payload has one before
+  its objects) would put the metadata of an element on the audio of
+  another: the stream is refused before anything is written (exit 2), the
+  run naming the first column at which the two part. Up to 0.12.0 it was
+  written with a warning. A payload that agrees with the major sync column
+  for column, with more elements or fewer after them, is written as before,
+  with the warning that the two differ.
 
 The streams `crates/oadec-cli/tests/cli_isf.rs` writes with `oadec-synth`
 (SR7.3.0.0 alone and with C, LFE and two objects, SR9.5.0.0 with LFE and an

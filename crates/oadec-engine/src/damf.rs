@@ -9,6 +9,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use oadec_emdf::container::{self, PAYLOAD_ID_OAMD};
 use oadec_emdf::oamd::{BedChannel, Oamd, TRIM_CONFIGS, TrimConfig};
+use oadec_render::{Element, ElementSpec, program_elements};
 use oadec_spatial::program::ISF_TYPES;
 use oadec_spatial::{
     AdmError, AdmOptions, AdmWriter, DamfError, DamfOptions, DamfWriter, Event, Interpolation,
@@ -243,6 +244,50 @@ impl fmt::Display for Found {
 }
 
 impl std::error::Error for Found {}
+
+/// An element as a run names it.
+fn element_name(e: &ElementSpec) -> String {
+    match (e.kind, e.id) {
+        (Element::Bed(ch), _) => format!("bed channel {ch:?}"),
+        (Element::Object, Some(id)) => format!("object {id}"),
+        (Element::Object, None) => "an object".to_string(),
+        (Element::Silent, _) => "an intermediate-spatial-format object".to_string(),
+    }
+}
+
+/// Whether the elements of `first`, the programme of the first Object Audio
+/// Metadata of a TrueHD stream, are those of `sync`, the programme of its
+/// major sync, at the same columns.
+///
+/// The audio of an object output, and of a render, is laid out as the major
+/// sync says, a column an element, and the events find their element by id.
+/// Where the two agree column for column, and `first` has more elements or
+/// fewer at the end, every event finds the audio of its element, or none.
+/// Where an element moves, the metadata of an element would go with the
+/// audio of another: the stream is refused, by DAMF and ADM as by a render
+/// (`render`), before anything is written.
+///
+/// # Errors
+/// The first column at which the two programmes place different elements.
+pub(crate) fn same_columns(sync: &Program, first: &Program, render: bool) -> Result<()> {
+    let (a, b) = (program_elements(sync), program_elements(first));
+    if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
+        bail!(
+            "{}the major sync puts {} in column {i} of the audio and the first Object Audio Metadata puts {} there ({} elements and {}); {}",
+            if render { "render: " } else { "" },
+            element_name(&a[i]),
+            element_name(&b[i]),
+            a.len(),
+            b.len(),
+            if render {
+                "the events would reach the audio of other elements, so the stream is not rendered"
+            } else {
+                "the metadata of an element would be written for the audio of another, so nothing is written"
+            }
+        );
+    }
+    Ok(())
+}
 
 /// The first whole Object Audio Metadata payload of a TrueHD stream
 /// ([`first_whole`]), read in a pass of its own that stops there, so that
@@ -985,23 +1030,19 @@ pub fn write(
             // any, are counted against it as every later one is. The trim
             // configurations are not kept: the note says so and the timeline
             // counts them.
-            let first = if opts.warp == Some(Warp::Stream) {
-                let first = first_truehd_payload(source);
-                if let Some(why) = truehd_warp_note(first.as_ref()) {
-                    note_no_warp_mode_for(opts, why, remarks)?;
-                }
-                first
-            } else {
-                None
-            };
-            // A render places events on the audio of the major sync's
-            // programme: it is refused, before anything is written, where the
-            // first payload moves an element to another column.
-            if opts.render.is_some()
-                && let Some(o) = first.as_ref()
+            let first = first_truehd_payload(source);
+            if opts.warp == Some(Warp::Stream)
+                && let Some(why) = truehd_warp_note(first.as_ref())
             {
-                crate::render::same_columns(&program, &Program::from_oamd(o))?;
+                note_no_warp_mode_for(opts, why, remarks)?;
             }
+            // The events go to the audio of the major sync's programme: the
+            // stream is refused, before anything is written, where the first
+            // payload moves an element to another column.
+            if let Some(o) = first.as_ref() {
+                same_columns(&program, &Program::from_oamd(o), opts.render.is_some())?;
+            }
+            let first = first.filter(|_| opts.warp == Some(Warp::Stream));
             if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {
                 note_no_trim(
                     "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
@@ -1076,11 +1117,10 @@ pub fn write(
                         }
                         // the payload the timeline takes the programme of, if
                         // the pass before did not read it
-                        if opts.render.is_some()
-                            && timeline.program.is_none()
+                        if timeline.program.is_none()
                             && let Some(ps) = &program_from_sync
                         {
-                            crate::render::same_columns(ps, &Program::from_oamd(&oamd))?;
+                            same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
                         let mut io_error = None;
