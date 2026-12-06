@@ -16,7 +16,11 @@ It reads a file of the SimpleFreeFieldHRIR convention, or any SOFA file of
 its shape: impulse responses (`DataType` FIR) of M directions, 2 receivers
 and N taps, one sample rate, no delays, the listener at the origin facing
 the front. The receiver further to the left (larger y) is the left ear.
-Directions given as Cartesian positions are turned to spherical ones.
+Directions given as Cartesian positions are turned to spherical ones. The
+file must say what its numbers are: the sample rate in hertz, the source
+positions of a `Type` and `Units`, spherical ones in degrees and metres; a
+file without responses, of another position type or of other units is
+refused (`tools/test_sofa_to_hrir.py`).
 
 Nothing is resampled or interpolated: the set keeps the rate and the
 directions of the SOFA file, and oadec refuses it for a stream at another
@@ -52,6 +56,35 @@ def text(v):
 
 def attr(node, name, default=''):
     return text(node.attrs[name]) if name in node.attrs else default
+
+
+METRES = {'metre', 'metres', 'meter', 'meters'}
+DEGREES = {'degree', 'degrees'}
+
+
+def units(node):
+    """The `Units` attribute of `node` as a list, one entry a coordinate; empty
+    when it has none."""
+    u = attr(node, 'Units')
+    return [x.strip().lower() for x in u.replace(',', ' ').split()] if u else []
+
+
+def kind_of(path, name, node):
+    """What `Type` says of the coordinates of variable `name`: 'cartesian' or
+    'spherical' (cartesian when it says nothing, as AES69 has it), refused
+    otherwise. Spherical coordinates must say their units, degrees and
+    metres: angles in radians would be read as degrees."""
+    kind = attr(node, 'Type', 'cartesian')
+    if kind not in ('cartesian', 'spherical'):
+        raise SystemExit(f'{path}: {name} is of Type {kind!r}; this reads cartesian or spherical')
+    u = units(node)
+    if kind == 'spherical':
+        if len(u) != 3 or u[0] not in DEGREES or u[1] not in DEGREES or u[2] not in METRES:
+            raise SystemExit(f'{path}: {name} is spherical in units {attr(node, "Units")!r}; '
+                             'this reads degree, degree, metre')
+    elif u and not all(x in METRES for x in u):
+        raise SystemExit(f'{path}: {name} is cartesian in units {attr(node, "Units")!r}; this reads metres')
+    return kind
 
 
 def cartesian(position, kind):
@@ -91,20 +124,28 @@ def read(path):
         ir = np.asarray(variable(f, 'Data.IR')[...], dtype=np.float64)
         if ir.ndim != 3 or ir.shape[1] != 2:
             raise SystemExit(f'{path}: Data.IR is {ir.shape}; this reads directions x 2 receivers x taps')
-        rates = np.unique(np.asarray(variable(f, 'Data.SamplingRate')[...]).reshape(-1))
+        if ir.shape[0] == 0 or ir.shape[2] == 0:
+            raise SystemExit(f'{path}: Data.IR is {ir.shape}; it holds no response')
+        rate_node = variable(f, 'Data.SamplingRate')
+        if units(rate_node) not in (['hertz'], ['hz']):
+            raise SystemExit(f'{path}: Data.SamplingRate is in units {attr(rate_node, "Units")!r}; '
+                             'this reads hertz')
+        rates = np.unique(np.asarray(rate_node[...]).reshape(-1))
         if len(rates) != 1 or rates[0] != round(rates[0]) or rates[0] <= 0:
             raise SystemExit(f'{path}: sample rates {rates.tolist()}; this reads one rate of whole hertz')
         if 'Data.Delay' in f and np.any(np.asarray(f['Data.Delay'][...]) != 0):
             raise SystemExit(f'{path}: Data.Delay is not zero; this reads responses that hold their delays')
         for name, want in (('ListenerView', (1.0, 0.0, 0.0)), ('ListenerUp', (0.0, 0.0, 1.0))):
             if name in f:
-                v = cartesian(f[name][...], attr(f[name], 'Type', 'cartesian'))
+                v = cartesian(f[name][...], kind_of(path, name, f[name]))
                 if not all(same_direction(row, want) for row in v):
                     raise SystemExit(f'{path}: {name} is {v.tolist()}; this reads a listener facing the front, upright')
         if 'ListenerPosition' in f and np.any(np.asarray(f['ListenerPosition'][...]) != 0):
             raise SystemExit(f'{path}: the listener is not at the origin; this reads directions from the origin')
         source = variable(f, 'SourcePosition')
-        kind = attr(source, 'Type', 'spherical')
+        if 'Type' not in source.attrs or 'Units' not in source.attrs:
+            raise SystemExit(f'{path}: SourcePosition does not say its Type and Units')
+        kind = kind_of(path, 'SourcePosition', source)
         positions = np.asarray(source[...], dtype=np.float64).reshape(-1, 3)
         if len(positions) == 1 and len(ir) > 1:
             raise SystemExit(f'{path}: one source position for {len(ir)} responses')
@@ -114,7 +155,7 @@ def read(path):
         left = 0
         if 'ReceiverPosition' in f:
             r = np.asarray(f['ReceiverPosition'][...], dtype=np.float64).reshape(2, 3, -1)[:, :, 0]
-            r = cartesian(r, attr(f['ReceiverPosition'], 'Type', 'cartesian'))
+            r = cartesian(r, kind_of(path, 'ReceiverPosition', f['ReceiverPosition']))
             if r[1, 1] > r[0, 1]:
                 left = 1
         ir = ir[:, [left, 1 - left], :]
