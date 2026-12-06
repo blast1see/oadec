@@ -339,6 +339,19 @@ mod tests {
         };
         let h = std::f64::consts::FRAC_1_SQRT_2;
         assert!((m("2.0", BedChannel::Ls, "L") - h).abs() < 1e-12);
+        // whole vectors: nothing else sounds
+        let v = |l: &str, ch| bed_gains_with(layout(l).unwrap(), ch, BedMode::MappingRules);
+        let close = |a: Vec<f64>, b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12);
+        assert!(close(v("2.0", BedChannel::Ls), &[h, 0.0]));
+        let (two, one) = ((2.0f64 / 3.0).sqrt(), (1.0f64 / 3.0).sqrt());
+        assert!(close(
+            v("5.1", BedChannel::Lw),
+            &[two, 0.0, 0.0, 0.0, one, 0.0]
+        ));
+        assert!(close(
+            v("7.1.4", BedChannel::Tsl),
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, h, 0.0, h, 0.0]
+        ));
         assert!((m("2.0", BedChannel::Rb, "R") - h).abs() < 1e-12);
         assert!((m("2.0", BedChannel::Tsr, "R") - h).abs() < 1e-12);
         assert!((m("2.0", BedChannel::Tfl, "L") - 1.0).abs() < 1e-12);
@@ -363,6 +376,10 @@ mod tests {
                 let g = bed_gains_with(l, ch, BedMode::MappingRules);
                 let power: f64 = g.iter().map(|v| v * v).sum();
                 assert!(power <= 1.0 + 1e-12, "{} {ch:?}: {power}", l.name);
+                // and every channel sounds somewhere, but an LFE without an
+                // LFE output
+                let dropped = is_lfe(ch) && !l.speakers.iter().any(|s| s.lfe);
+                assert_eq!(power > 0.25, !dropped, "{} {ch:?}: {power}", l.name);
                 for (s, v) in l.speakers.iter().zip(&g) {
                     if s.lfe != is_lfe(ch) {
                         assert_eq!(*v, 0.0, "{} {ch:?} -> {}", l.name, s.name);

@@ -21,7 +21,9 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use oadec_emdf::oamd::{BedChannel, Gain};
-use oadec_spatial::program::{ElementState, Event, FIRST_OBJECT_ID, Program, bed_channel_id};
+use oadec_spatial::program::{
+    ElementState, Event, FIRST_OBJECT_ID, Program, WarpMode, bed_channel_id,
+};
 
 use crate::direct::{BedMode, bed_gains_with};
 use crate::layout::Layout;
@@ -80,6 +82,51 @@ pub enum RampMode {
     /// The object's position and gain factor; the panner gives the gains at
     /// every sample. Beds ramp their gains either way.
     Position,
+    /// The gain vector, held for each block of [`RAMP_BLOCK`] samples of the
+    /// output timeline at the value the linear ramp has at the block's first
+    /// sample (or at the ramp's first sample, in the block it starts in).
+    Blocks,
+}
+
+/// Block length of [`RampMode::Blocks`], in samples.
+pub const RAMP_BLOCK: u64 = 32;
+
+/// How the 5.1 and 2.0 layouts are rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SmallLayout {
+    /// Panned to the layout's own loudspeakers (BS.2127-1).
+    #[default]
+    Direct,
+    /// The 5.1 of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2)
+    /// option `mode` names, the option a programme's `warp_mode` carries;
+    /// 2.0 is the guide's "Lo/Ro" downmix of that 5.1 (clause 11.2: the
+    /// stereo downmixes are from the 5.1), Lo = L + C·(−3 dB) + Ls·(−3 dB),
+    /// the same on the right, the LFE dropped. The 5.1 options:
+    ///
+    /// - [`WarpMode::Normal`], "Direct render": the panner on 5.1 itself;
+    /// - [`WarpMode::Warping`], "Direct Render with room balance" (formerly
+    ///   "with warp"): the same with the object's y position multiplied by 2
+    ///   before rendering (ETSI TS 103 420 table 32, y from 0 at the front
+    ///   wall to 1 at the back), so the back half of the room plays from the
+    ///   surrounds alone;
+    /// - [`WarpMode::LoRo`], "Lo/Ro": rendered to 7.1, then Ls = Lss + Lrs,
+    ///   Rs = Rss + Rrs;
+    /// - [`WarpMode::ProLogicIIx`], "Dolby Pro Logic IIx": rendered to 7.1,
+    ///   then Ls = Lss + Lrs·(−1.2 dB) + Rrs·(−6.2 dB) and its mirror.
+    ///
+    /// Beds take the same path; the warp moves objects only. Other layouts
+    /// are rendered as [`Self::Direct`]. Trims are not applied.
+    Downmix(WarpMode),
+}
+
+impl SmallLayout {
+    /// The downmix a programme's `warp_mode` names; a programme that names
+    /// none is read as warping, as a Dolby encoder reads a DAMF set without
+    /// `warpMode`.
+    #[must_use]
+    pub fn for_warp_mode(mode: Option<WarpMode>) -> Self {
+        Self::Downmix(mode.unwrap_or(WarpMode::Warping))
+    }
 }
 
 /// Choices where the documents allow more than one reading.
@@ -89,6 +136,66 @@ pub struct RenderOptions {
     pub bed: BedMode,
     /// What a ramp interpolates.
     pub ramp: RampMode,
+    /// How 5.1 and 2.0 are reached.
+    pub small: SmallLayout,
+}
+
+/// A level in dB as a factor.
+fn db(v: f64) -> f64 {
+    10f64.powf(v / 20.0)
+}
+
+/// The layout the panner works in, the rows that take its channels to the
+/// output layout, and whether object positions are warped, for
+/// [`SmallLayout::Downmix`] on 5.1 and 2.0.
+#[derive(Debug, Clone)]
+struct Fold {
+    inner: &'static Layout,
+    rows: Vec<Vec<f64>>,
+    warp: bool,
+}
+
+fn fold_for(layout: &Layout, small: SmallLayout) -> Option<Fold> {
+    let SmallLayout::Downmix(mode) = small else {
+        return None;
+    };
+    if !matches!(layout.name, "2.0" | "5.1") {
+        return None;
+    }
+    let seven = matches!(mode, WarpMode::LoRo | WarpMode::ProLogicIIx);
+    let inner = crate::layout::layout(if seven { "7.1" } else { "5.1" }).expect("a layout");
+    let n = inner.channels();
+    let unit = |k: usize| -> Vec<f64> { (0..n).map(|j| if j == k { 1.0 } else { 0.0 }).collect() };
+    // 5.1 (L R C LFE Ls Rs) from the inner layout (7.1: L R C LFE Lrs Rrs Lss Rss)
+    let to_51: Vec<Vec<f64>> = if seven {
+        let (same, near, far) = match mode {
+            WarpMode::LoRo => (1.0, 1.0, 0.0),
+            _ => (1.0, db(-1.2), db(-6.2)),
+        };
+        let mut ls = vec![0.0; n];
+        let mut rs = vec![0.0; n];
+        (ls[6], ls[4], ls[5]) = (same, near, far);
+        (rs[7], rs[5], rs[4]) = (same, near, far);
+        vec![unit(0), unit(1), unit(2), unit(3), ls, rs]
+    } else {
+        (0..n).map(unit).collect()
+    };
+    let rows = if layout.name == "5.1" {
+        to_51
+    } else {
+        let a = db(-3.0);
+        let row = |front: usize, surround: usize| {
+            (0..n)
+                .map(|k| to_51[front][k] + a * to_51[2][k] + a * to_51[surround][k])
+                .collect()
+        };
+        vec![row(0, 4), row(1, 5)]
+    };
+    Some(Fold {
+        inner,
+        rows,
+        warp: mode == WarpMode::Warping,
+    })
 }
 
 /// Errors of the renderer.
@@ -103,6 +210,10 @@ pub enum RenderError {
     /// A bed state for an object, or the reverse.
     #[error("element {0} is not of the kind its event describes")]
     KindMismatch(usize),
+    /// Two elements with one id (two bed instances that carry the same
+    /// channel, which the DAMF and ADM writers refuse too).
+    #[error("more than one element has id {0}")]
+    RepeatedId(u32),
 }
 
 /// A pending gain change.
@@ -190,6 +301,26 @@ impl Slot {
     }
 }
 
+/// `gains` through the fold rows, or unchanged without a fold.
+fn fold_gains(fold: Option<&Fold>, gains: &[f64]) -> Vec<f64> {
+    match fold {
+        None => gains.to_vec(),
+        Some(f) => f
+            .rows
+            .iter()
+            .map(|r| r.iter().zip(gains).map(|(a, b)| a * b).sum())
+            .collect(),
+    }
+}
+
+/// The warp of [`WarpMode::Warping`] on a room position: TS 103 420 y
+/// (0 front .. 1 back) times 2, at most the back wall; in the renderer's
+/// y (1 front .. −1 back) that is 2y − 1, at least −1.
+fn warped(mut pos: [f64; 3]) -> [f64; 3] {
+    pos[1] = (2.0 * pos[1] - 1.0).max(-1.0);
+    pos
+}
+
 /// Clips to `[lo, hi]`.
 fn clip(v: f64, lo: f64, hi: f64) -> f64 {
     v.max(lo).min(hi)
@@ -224,6 +355,13 @@ pub struct Renderer {
     /// Output index of each loudspeaker of the panner (the non-LFE outputs).
     panned: Vec<usize>,
     scratch: Vec<f64>,
+    /// The layout the panner works in and the fold from it to the output,
+    /// for [`SmallLayout::Downmix`]; the beds are folded the same way.
+    fold: Option<Fold>,
+    /// The gains of one sample in the inner layout and folded, for
+    /// [`RampMode::Position`].
+    unfolded: Vec<f64>,
+    folded: Vec<f64>,
     position: u64,
     late: u64,
     options: RenderOptions,
@@ -231,20 +369,26 @@ pub struct Renderer {
 
 impl Renderer {
     /// A renderer of `elements` (in input order) to `layout`.
-    #[must_use]
-    pub fn new(layout: &'static Layout, elements: &[ElementSpec]) -> Self {
+    ///
+    /// # Errors
+    /// Two elements with one id.
+    pub fn new(layout: &'static Layout, elements: &[ElementSpec]) -> Result<Self, RenderError> {
         Self::with_options(layout, elements, RenderOptions::default())
     }
 
     /// A renderer with the readings `options` chooses.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Two elements with one id.
     pub fn with_options(
         layout: &'static Layout,
         elements: &[ElementSpec],
         options: RenderOptions,
-    ) -> Self {
+    ) -> Result<Self, RenderError> {
         let outputs = layout.channels();
-        let (panned, positions): (Vec<usize>, Vec<[f64; 3]>) = layout
+        let fold = fold_for(layout, options.small);
+        let inner: &Layout = fold.as_ref().map_or(layout, |f| f.inner);
+        let (panned, positions): (Vec<usize>, Vec<[f64; 3]>) = inner
             .speakers
             .iter()
             .enumerate()
@@ -264,35 +408,45 @@ impl Renderer {
                 fixed_outputs: Vec::new(),
                 pending: VecDeque::new(),
                 bed: match e.kind {
-                    Element::Bed(ch) => bed_gains_with(layout, ch, options.bed),
+                    Element::Bed(ch) => {
+                        fold_gains(fold.as_ref(), &bed_gains_with(inner, ch, options.bed))
+                    }
                     _ => Vec::new(),
                 },
                 from_target: None,
                 to_target: None,
             })
             .collect();
-        let ids = elements
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| e.id.map(|id| (id, i)))
-            .collect();
+        let mut ids = BTreeMap::new();
+        for (i, e) in elements.iter().enumerate() {
+            if let Some(id) = e.id
+                && ids.insert(id, i).is_some()
+            {
+                return Err(RenderError::RepeatedId(id));
+            }
+        }
         let scratch = vec![0.0; positions.len()];
-        Self {
+        Ok(Self {
             layout,
             slots,
             ids,
             panner: PointPanner::new(positions),
             panned,
             scratch,
+            unfolded: vec![0.0; inner.channels()],
+            folded: vec![0.0; outputs],
+            fold,
             position: 0,
             late: 0,
             options,
-        }
+        })
     }
 
     /// A renderer of the elements of `program` (see [`program_elements`]).
-    #[must_use]
-    pub fn for_program(layout: &'static Layout, program: &Program) -> Self {
+    ///
+    /// # Errors
+    /// A bed channel that more than one bed instance carries.
+    pub fn for_program(layout: &'static Layout, program: &Program) -> Result<Self, RenderError> {
         Self::new(layout, &program_elements(program))
     }
 
@@ -326,10 +480,21 @@ impl Renderer {
     fn target(&self, state: &ElementState) -> Option<([f64; 3], f64)> {
         match (self.options.ramp, state) {
             (RampMode::Position, ElementState::Object(s)) => Some((
-                room_position(s.pos),
+                self.object_position(s.pos),
                 if s.active { linear(s.gain) } else { 0.0 },
             )),
             _ => None,
+        }
+    }
+
+    /// Where the panner places an object at `pos`: in the room, warped when
+    /// the downmix warps.
+    fn object_position(&self, pos: [f32; 3]) -> [f64; 3] {
+        let p = room_position(pos);
+        if self.fold.as_ref().is_some_and(|f| f.warp) {
+            warped(p)
+        } else {
+            p
         }
     }
 
@@ -346,9 +511,14 @@ impl Renderer {
             }
             (Element::Object, ElementState::Object(s)) => {
                 let k = if s.active { linear(s.gain) } else { 0.0 };
-                self.panner.gains(room_position(s.pos), &mut self.scratch);
+                let p = self.object_position(s.pos);
+                self.panner.gains(p, &mut self.scratch);
+                let mut inner = vec![0.0; self.unfolded.len()];
                 for (&o, v) in self.panned.iter().zip(&self.scratch) {
-                    g[o] = (k * v) as f32;
+                    inner[o] = k * v;
+                }
+                for (o, v) in g.iter_mut().zip(fold_gains(self.fold.as_ref(), &inner)) {
+                    *o = v as f32;
                 }
             }
             (Element::Silent, _) => {}
@@ -358,8 +528,11 @@ impl Renderer {
     }
 
     /// Queues a state for element `index` from sample `sample_pos` on.
-    /// Events of an element are taken in the order they are pushed; one for a
-    /// sample already rendered takes effect at the next sample rendered.
+    /// Events of an element take effect in the order of their samples, those
+    /// for one sample in the order they are pushed: an event pushed after
+    /// one for a later sample goes before it. One for a sample already
+    /// rendered is counted ([`Self::late_events`]) and takes effect at the
+    /// next sample rendered.
     ///
     /// # Errors
     /// An index out of range, or a state of the other kind.
@@ -385,12 +558,17 @@ impl Renderer {
         if sample_pos < self.position {
             self.late += 1;
         }
-        self.slots[index].pending.push_back(Change {
-            at: sample_pos,
-            gains,
-            ramp: u64::from(ramp),
-            target,
-        });
+        let pending = &mut self.slots[index].pending;
+        let k = pending.partition_point(|c| c.at <= sample_pos);
+        pending.insert(
+            k,
+            Change {
+                at: sample_pos,
+                gains,
+                ramp: u64::from(ramp),
+                target,
+            },
+        );
         Ok(())
     }
 
@@ -425,11 +603,15 @@ impl Renderer {
         assert_eq!(output.len(), frames * outs, "output frames match the input");
         output.fill(0.0);
         let pos = self.position;
+        let ramp_mode = self.options.ramp;
         let Self {
             slots,
             panner,
             panned,
             scratch,
+            fold,
+            unfolded,
+            folded,
             ..
         } = self;
         for (e, slot) in slots.iter_mut().enumerate() {
@@ -458,17 +640,37 @@ impl Renderer {
                             panner.gains(p, scratch);
                             let x = input[i * n + e];
                             let row = &mut output[i * outs..(i + 1) * outs];
-                            for (&c, g) in panned.iter().zip(scratch.iter()) {
-                                row[c] += (k * g) as f32 * x;
+                            if let Some(f) = fold.as_ref() {
+                                unfolded.fill(0.0);
+                                for (&c, g) in panned.iter().zip(scratch.iter()) {
+                                    unfolded[c] = k * g;
+                                }
+                                for (v, r) in folded.iter_mut().zip(&f.rows) {
+                                    *v = r.iter().zip(unfolded.iter()).map(|(a, b)| a * b).sum();
+                                }
+                                for (o, f) in row.iter_mut().zip(folded.iter()) {
+                                    *o += *f as f32 * x;
+                                }
+                            } else {
+                                for (&c, g) in panned.iter().zip(scratch.iter()) {
+                                    row[c] += (k * g) as f32 * x;
+                                }
                             }
                         }
                         s = end;
                         continue;
                     }
                     let inv = 1.0 / slot.len as f32;
+                    let blocks = ramp_mode == RampMode::Blocks;
                     for i in s..end {
                         let x = input[i * n + e];
-                        let p = (pos + i as u64 - slot.start) as f32 * inv;
+                        let at = pos + i as u64;
+                        let at = if blocks {
+                            (at - at % RAMP_BLOCK).max(slot.start)
+                        } else {
+                            at
+                        };
+                        let p = (at - slot.start) as f32 * inv;
                         let row = &mut output[i * outs..(i + 1) * outs];
                         for &c in &slot.ramp_outputs {
                             let g = slot.from[c] + (slot.to[c] - slot.from[c]) * p;
@@ -533,6 +735,7 @@ mod tests {
                 kind: Element::Object,
             }],
         )
+        .unwrap()
     }
 
     fn run(r: &mut Renderer, input: &[f32]) -> Vec<f32> {
@@ -583,7 +786,7 @@ mod tests {
             ramp: RampMode::Position,
             ..RenderOptions::default()
         };
-        let mut r = Renderer::with_options(l, &spec, options);
+        let mut r = Renderer::with_options(l, &spec, options).unwrap();
         r.push(0, 0, &object([-1.0, 1.0, 0.0], 0)).unwrap();
         r.push(0, 2, &object([1.0, 1.0, 0.0], 4)).unwrap();
         let out = run(&mut r, &[1.0; 8]);
@@ -601,7 +804,7 @@ mod tests {
         let q = std::f32::consts::FRAC_PI_8;
         assert!((out[6] - q.cos()).abs() < 1e-6 && (out[7] - q.sin()).abs() < 1e-6);
         // an event inside the ramp starts from the position reached
-        let mut r = Renderer::with_options(l, &spec, options);
+        let mut r = Renderer::with_options(l, &spec, options).unwrap();
         r.push(0, 0, &object([-1.0, 1.0, 0.0], 0)).unwrap();
         r.push(0, 0, &object([1.0, 1.0, 0.0], 4)).unwrap();
         r.push(0, 2, &object([-1.0, 1.0, 0.0], 2)).unwrap();
@@ -663,7 +866,8 @@ mod tests {
                 id: Some(4),
                 kind: Element::Bed(BedChannel::Ls),
             }],
-        );
+        )
+        .unwrap();
         r.push(0, 0, &bed(Gain::Db(-6), 0)).unwrap();
         let mut off = bed(Gain::Db(0), 0);
         if let ElementState::Bed(b) = &mut off {
@@ -690,7 +894,7 @@ mod tests {
             dynamic_objects: 1,
         };
         let l = layout("5.1").unwrap();
-        let mut r = Renderer::for_program(l, &program);
+        let mut r = Renderer::for_program(l, &program).unwrap();
         assert_eq!(r.elements(), 4);
         let ev = |id, state| Event {
             id,
@@ -742,5 +946,296 @@ mod tests {
         for (c, v) in out.iter().enumerate() {
             assert!((v - if c == l { 1.0 } else { 0.0 }).abs() < 1e-7, "{c} {v}");
         }
+    }
+
+    fn object_with(pos: [f32; 3], ramp: u32, gain: Gain, active: bool) -> ElementState {
+        let mut s = object(pos, ramp);
+        if let ElementState::Object(o) = &mut s {
+            o.gain = gain;
+            o.active = active;
+        }
+        s
+    }
+
+    fn near(a: &[f32], b: &[f64]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| (f64::from(*x) - y).abs() < 1e-6)
+    }
+
+    fn spec(kind: Element) -> ElementSpec {
+        ElementSpec { id: None, kind }
+    }
+
+    fn with_small(layout_name: &str, small: SmallLayout, elements: &[ElementSpec]) -> Renderer {
+        Renderer::with_options(
+            layout(layout_name).unwrap(),
+            elements,
+            RenderOptions {
+                small,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn object_gains(layout_name: &str, small: SmallLayout, pos: [f32; 3]) -> Vec<f32> {
+        let mut r = with_small(layout_name, small, &[spec(Element::Object)]);
+        r.push(0, 0, &object(pos, 0)).unwrap();
+        run(&mut r, &[1.0])
+    }
+
+    const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+    /// The four 5.1 options of the guide: the direct render pans a side
+    /// object between L and Ls; room balance (the warp) puts the back half
+    /// of the room on the surrounds alone and leaves the front; Lo/Ro and
+    /// Pro Logic IIx render 7.1 and fold its surround pairs.
+    #[test]
+    fn the_5_1_downmix_options() {
+        use WarpMode::{LoRo, Normal, ProLogicIIx, Warping};
+        let g = |mode, p| object_gains("5.1", SmallLayout::Downmix(mode), p);
+        assert!(near(
+            &g(Normal, [-1.0, 0.0, 0.0]),
+            &[H, 0.0, 0.0, 0.0, H, 0.0]
+        ));
+        assert!(near(
+            &g(Warping, [-1.0, 0.0, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        ));
+        assert!(near(
+            &g(Warping, [1.0, -0.5, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        ));
+        assert!(near(
+            &g(Warping, [-1.0, 0.5, 0.0]),
+            &[H, 0.0, 0.0, 0.0, H, 0.0]
+        ));
+        assert!(near(
+            &g(Warping, [0.0, 1.0, 0.0]),
+            &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        ));
+        assert!(near(
+            &g(LoRo, [-1.0, 0.0, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        ));
+        assert!(near(
+            &g(LoRo, [-1.0, -0.5, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, 2.0 * H, 0.0]
+        ));
+        let (near_, far) = (10f64.powf(-1.2 / 20.0), 10f64.powf(-6.2 / 20.0));
+        assert!(near(
+            &g(ProLogicIIx, [-1.0, -1.0, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, near_, far]
+        ));
+        assert!(near(
+            &g(ProLogicIIx, [1.0, 0.0, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        ));
+        assert_eq!(
+            SmallLayout::for_warp_mode(None),
+            SmallLayout::Downmix(Warping)
+        );
+        assert_eq!(
+            SmallLayout::for_warp_mode(Some(Normal)),
+            SmallLayout::Downmix(Normal)
+        );
+    }
+
+    /// 2.0 is the Lo/Ro of the 5.1: C and the surround at -3 dB; other
+    /// layouts are rendered directly.
+    #[test]
+    fn stereo_is_the_lo_ro_of_the_5_1() {
+        use WarpMode::{Normal, Warping};
+        let a = 10f64.powf(-3.0 / 20.0);
+        let g = |mode, p| object_gains("2.0", SmallLayout::Downmix(mode), p);
+        assert!(near(&g(Normal, [-1.0, 0.0, 0.0]), &[H + a * H, 0.0]));
+        assert!(near(&g(Warping, [-1.0, 0.0, 0.0]), &[a, 0.0]));
+        assert!(near(&g(Warping, [0.0, 1.0, 0.0]), &[a, a]));
+        assert!(near(&g(Normal, [1.0, 1.0, 0.0]), &[0.0, 1.0]));
+        // the direct 2.0 render has one row: a back object plays at the front
+        assert!(near(
+            &object_gains("2.0", SmallLayout::Direct, [-1.0, -1.0, 0.0]),
+            &[1.0, 0.0]
+        ));
+        assert!(near(
+            &object_gains("7.1.4", SmallLayout::Downmix(Warping), [1.0, -0.5, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, 0.0, H, 0.0, H, 0.0, 0.0, 0.0, 0.0]
+        ));
+    }
+
+    /// Beds take the same path without the warp, and the LFE leaves 2.0.
+    #[test]
+    fn beds_fold_but_do_not_warp() {
+        let a = 10f64.powf(-3.0 / 20.0);
+        let elements = [
+            spec(Element::Bed(BedChannel::Lb)),
+            spec(Element::Bed(BedChannel::LFE)),
+            spec(Element::Bed(BedChannel::Ls)),
+        ];
+        let mut r = with_small("2.0", SmallLayout::Downmix(WarpMode::Warping), &elements);
+        for i in 0..3 {
+            r.push(i, 0, &bed(Gain::Db(0), 0)).unwrap();
+        }
+        assert!(near(&run(&mut r, &[1.0, 0.0, 0.0]), &[a, 0.0]));
+        assert!(near(&run(&mut r, &[0.0, 1.0, 0.0]), &[0.0, 0.0]));
+        let mut r = with_small("5.1", SmallLayout::Downmix(WarpMode::Warping), &elements);
+        r.push(2, 0, &bed(Gain::Db(0), 0)).unwrap();
+        assert!(near(
+            &run(&mut r, &[0.0, 0.0, 1.0]),
+            &[H, 0.0, 0.0, 0.0, H, 0.0]
+        ));
+    }
+
+    /// A block ramp holds each 32-sample block of the timeline at the value
+    /// the linear ramp has at the block's first sample (or the ramp's).
+    #[test]
+    fn a_block_ramp_steps_every_32_samples() {
+        let mut r = Renderer::with_options(
+            layout("2.0").unwrap(),
+            &[spec(Element::Object)],
+            RenderOptions {
+                ramp: RampMode::Blocks,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        r.push(0, 0, &object([-1.0, 1.0, 0.0], 0)).unwrap();
+        r.push(0, 10, &object([1.0, 1.0, 0.0], 64)).unwrap();
+        let out = run(&mut r, &[1.0; 100]);
+        let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
+        assert!(right[..32].iter().all(|&v| v == 0.0));
+        let p = |s: f32| (s - 10.0) / 64.0;
+        assert!(right[32..64].iter().all(|&v| (v - p(32.0)).abs() < 1e-6));
+        assert!(right[64..74].iter().all(|&v| (v - p(64.0)).abs() < 1e-6));
+        assert!(right[74..].iter().all(|&v| v == 1.0));
+    }
+
+    /// Elements on one loudspeaker add up, held or ramping (BS.2127-1
+    /// clause 7.1: the outputs of the items are mixed together).
+    #[test]
+    fn elements_on_one_loudspeaker_add_up() {
+        let elements = [
+            spec(Element::Bed(BedChannel::LFE)),
+            spec(Element::Bed(BedChannel::LFE2)),
+            spec(Element::Object),
+            spec(Element::Object),
+        ];
+        let mut r = Renderer::new(layout("5.1").unwrap(), &elements).unwrap();
+        r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+        r.push(1, 0, &bed(Gain::Db(0), 0)).unwrap();
+        r.push(2, 0, &object([-1.0, 1.0, 0.0], 0)).unwrap();
+        r.push(3, 0, &object([-1.0, 1.0, 0.0], 0)).unwrap();
+        r.push(3, 2, &object([1.0, 1.0, 0.0], 4)).unwrap();
+        let out = run(&mut r, &[1.0, 2.0, 4.0, 8.0].repeat(4));
+        let frame = |i: usize| &out[6 * i..6 * i + 6];
+        assert_eq!(frame(0), [12.0, 0.0, 0.0, 3.0, 0.0, 0.0]);
+        assert_eq!(frame(2), [12.0, 0.0, 0.0, 3.0, 0.0, 0.0]);
+        assert_eq!(frame(3), [10.0, 2.0, 0.0, 3.0, 0.0, 0.0]);
+    }
+
+    /// An object's gain and activity scale it, held and ramping, and a bed
+    /// ramps its gain too.
+    #[test]
+    fn object_gain_and_activity_ramp() {
+        let g6 = 10f64.powf(-6.0 / 20.0);
+        let mut r = one_object("2.0");
+        let left = [-1.0, 1.0, 0.0];
+        r.push(0, 0, &object_with(left, 0, Gain::Db(-6), true))
+            .unwrap();
+        r.push(0, 1, &object_with(left, 0, Gain::Db(0), false))
+            .unwrap();
+        r.push(0, 2, &object_with(left, 0, Gain::MinusInfinity, true))
+            .unwrap();
+        r.push(0, 3, &object_with(left, 4, Gain::Db(0), true))
+            .unwrap();
+        r.push(0, 8, &object_with(left, 2, Gain::Db(0), false))
+            .unwrap();
+        let out = run(&mut r, &[1.0; 12]);
+        let l: Vec<f32> = out.iter().step_by(2).copied().collect();
+        assert!(near(
+            &l,
+            &[g6, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 0.5, 0.0, 0.0]
+        ));
+        assert!(out.iter().skip(1).step_by(2).all(|v| *v == 0.0));
+        let mut r =
+            Renderer::new(layout("2.0").unwrap(), &[spec(Element::Bed(BedChannel::L))]).unwrap();
+        r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+        r.push(0, 1, &bed(Gain::MinusInfinity, 4)).unwrap();
+        let out = run(&mut r, &[1.0; 6]);
+        let l: Vec<f32> = out.iter().step_by(2).copied().collect();
+        assert_eq!(l, [1.0, 1.0, 0.75, 0.5, 0.25, 0.0]);
+    }
+
+    /// Events take effect in the order of their samples whatever order they
+    /// are pushed in; those for one sample in the order pushed.
+    #[test]
+    fn events_pushed_out_of_order_take_effect_in_time() {
+        let mut r = one_object("2.0");
+        r.push(0, 6, &object([1.0, 1.0, 0.0], 0)).unwrap();
+        r.push(0, 2, &object([-1.0, 1.0, 0.0], 0)).unwrap();
+        r.push(0, 4, &object([0.0, 1.0, 0.0], 0)).unwrap();
+        r.push(0, 4, &object([-1.0, 1.0, 0.0], 0)).unwrap();
+        let out = run(&mut r, &[1.0; 8]);
+        assert_eq!(r.late_events(), 0);
+        assert_eq!(
+            out,
+            [
+                0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0
+            ]
+        );
+    }
+
+    /// Two elements with one id are refused: an event could reach only one.
+    #[test]
+    fn a_repeated_id_is_refused() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L, BedChannel::R], vec![BedChannel::L]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        assert_eq!(
+            Renderer::for_program(layout("2.0").unwrap(), &program).err(),
+            Some(RenderError::RepeatedId(0))
+        );
+        let one = ElementSpec {
+            id: Some(10),
+            kind: Element::Object,
+        };
+        assert_eq!(
+            Renderer::new(layout("2.0").unwrap(), &[one, one]).err(),
+            Some(RenderError::RepeatedId(10))
+        );
+    }
+
+    /// The output is overwritten, not added to, and no frames is no work.
+    #[test]
+    fn the_output_is_overwritten() {
+        let mut r = one_object("2.0");
+        r.push(0, 0, &object([-1.0, 1.0, 0.0], 0)).unwrap();
+        let mut out = [5.0f32; 4];
+        r.render(&[1.0, 1.0], &mut out);
+        assert_eq!(out, [1.0, 0.0, 1.0, 0.0]);
+        r.render(&[], &mut []);
+        assert_eq!(r.position(), 2);
+    }
+
+    /// The renderer takes the bed mode it is given: table 16 folds a side
+    /// bed of 2.0 into its front loudspeaker at -3 dB.
+    #[test]
+    fn the_bed_mode_reaches_the_renderer() {
+        let mut r = Renderer::with_options(
+            layout("2.0").unwrap(),
+            &[spec(Element::Bed(BedChannel::Rs))],
+            RenderOptions {
+                bed: BedMode::MappingRules,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+        assert!(near(&run(&mut r, &[1.0]), &[0.0, H]));
     }
 }

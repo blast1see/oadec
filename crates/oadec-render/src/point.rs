@@ -270,4 +270,50 @@ mod tests {
         assert_eq!(axis_gain(0.5, [0.5, 0.25].into_iter()), 0.0);
         assert_eq!(axis_gain(-0.5, [-0.5].into_iter()), 1.0);
     }
+
+    /// A point inside the 7.1.4 room: each axis balanced on its own, the
+    /// gains the products of the cosine law (clause 7.3.10).
+    #[test]
+    fn an_inside_point_of_7_1_4() {
+        let (names, pos) = positions("7.1.4");
+        let g = point_gains(&pos, [-0.5, 0.5, 0.5]);
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let (c, s) = (
+            std::f64::consts::FRAC_PI_8.cos(),
+            std::f64::consts::FRAC_PI_8.sin(),
+        );
+        let want = |n: &str| match n {
+            "L" | "C" => h * h * h,
+            "Lss" => h * h * c,
+            "Rss" => h * h * s,
+            "Ltf" => h * c * c,
+            "Rtf" => h * c * s,
+            "Ltb" => h * s * c,
+            "Rtb" => h * s * s,
+            _ => 0.0,
+        };
+        for (n, v) in names.iter().zip(&g) {
+            assert!((v - want(n)).abs() < 1e-12, "{n} {v}");
+        }
+    }
+
+    /// A layer of one row (the top of 5.1.2) plays a source in it whatever
+    /// its y, and the wides of 9.1.6 take the cosine law with the front row.
+    #[test]
+    fn one_row_layers_and_the_wides() {
+        let (names, pos) = positions("5.1.2");
+        let ltf = names.iter().position(|n| *n == "Ltf").unwrap();
+        for y in [-1.0, -0.3, 0.0, 0.5, 1.0] {
+            let g = point_gains(&pos, [-1.0, y, 1.0]);
+            assert!((g[ltf] - 1.0).abs() < 1e-12, "{y} {g:?}");
+        }
+        let (names, pos) = positions("9.1.6");
+        let g = point_gains(&pos, [-1.0, 0.8, 0.0]);
+        let at = |n: &str| g[names.iter().position(|m| *m == n).unwrap()];
+        let (front, wide) = (1.0 - 0.8, 0.677_419 - 0.8);
+        let law = |this: f64, other: f64| ((1.0 + this / (other - this)) * FRAC_PI_2).sin();
+        assert!((at("L") - law(front, wide)).abs() < 1e-12, "{g:?}");
+        assert!((at("Lw") - law(wide, front)).abs() < 1e-12, "{g:?}");
+        assert!((at("L").powi(2) + at("Lw").powi(2) - 1.0).abs() < 1e-12);
+    }
 }

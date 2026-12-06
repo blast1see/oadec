@@ -176,6 +176,21 @@ mod tests {
             }
         }
         assert_eq!(layout("7.1.4").unwrap().itu, Some("4+7+0"));
+        // output order: the WAVE mask order, back pair before side pair
+        assert_eq!(
+            layout("7.1.4").unwrap().names(),
+            [
+                "L", "R", "C", "LFE", "Lrs", "Rrs", "Lss", "Rss", "Ltf", "Rtf", "Ltb", "Rtb"
+            ]
+        );
+        assert_eq!(
+            layout("9.1.6").unwrap().names()[12..],
+            ["Ltm", "Rtm", "Lw", "Rw"]
+        );
+        assert_eq!(
+            layout("5.1").unwrap().names(),
+            ["L", "R", "C", "LFE", "Ls", "Rs"]
+        );
         assert!(layout("22.2").is_none());
     }
 
@@ -188,8 +203,9 @@ mod tests {
             let speakers: Vec<_> = l.speakers.iter().filter(|s| !s.lfe).collect();
             for s in &speakers {
                 let [x, y, z] = s.position;
-                let on_surface =
-                    x.abs() == 1.0 || y.abs() == 1.0 || z == 0.0 || z == 1.0 || z == -1.0;
+                // the walls, the ceiling and the floor; the ear-level plane
+                // z = 0 crosses the room and is no surface
+                let on_surface = x.abs() == 1.0 || y.abs() == 1.0 || z.abs() == 1.0;
                 assert!(on_surface, "{} {}", l.name, s.name);
             }
             for s in &speakers {

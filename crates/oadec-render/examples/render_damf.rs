@@ -4,8 +4,12 @@
 //! ```text
 //! cargo run --release -p oadec-render --example render_damf -- \
 //!     <base> <layout> <out.wav> [--audio-f32 <raw> <channels>] \
-//!     [--bed cartesian|rules] [--ramp gain|position]
+//!     [--bed cartesian|rules] [--ramp gain|position|blocks] //!     [--small direct|stream|normal|warping|loro|pliix]
 //! ```
+//!
+//! `--small` picks how 5.1 and 2.0 are reached ([`SmallLayout`]): `direct`
+//! renders to the layout itself, `stream` takes the 5.1 downmix the set's
+//! `warpMode` names (warping when it names none), the others name one.
 //!
 //! `--audio-f32` takes the element audio from a headerless little-endian
 //! 32-bit float file instead of the CAF of the set (same element order: bed
@@ -20,8 +24,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use oadec_emdf::oamd::{BedChannel, Gain};
-use oadec_render::{BedMode, Element, ElementSpec, RampMode, RenderOptions, Renderer, layout};
-use oadec_spatial::program::{BedState, ElementState, ObjectState, damf_channel_name};
+use oadec_render::{
+    BedMode, Element, ElementSpec, RampMode, RenderOptions, Renderer, SmallLayout, layout,
+};
+use oadec_spatial::program::{BedState, ElementState, ObjectState, WarpMode, damf_channel_name};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -64,6 +70,27 @@ fn read_atmos(path: &Path) -> Result<Vec<ElementSpec>> {
         }
     }
     Ok(specs)
+}
+
+/// The `warpMode` of a set's `.atmos` header, if it names one.
+fn read_warp_mode(path: &Path) -> Result<Option<WarpMode>> {
+    let text = std::fs::read_to_string(path)?;
+    for line in text.lines() {
+        if let Some(name) = line.trim().strip_prefix("warpMode:") {
+            let name = name.trim();
+            return [
+                WarpMode::Normal,
+                WarpMode::Warping,
+                WarpMode::ProLogicIIx,
+                WarpMode::LoRo,
+            ]
+            .into_iter()
+            .find(|m| m.damf_name() == name)
+            .map(Some)
+            .ok_or_else(|| format!("unknown warpMode {name}").into());
+        }
+    }
+    Ok(None)
 }
 
 fn parse_gain(v: &str) -> Result<Gain> {
@@ -308,7 +335,7 @@ fn main() -> Result<()> {
     if args.len() < 3 {
         return Err(
             "usage: render_damf <base> <layout> <out.wav> [--audio-f32 <raw> <channels>] \
-                    [--bed cartesian|rules] [--ramp gain|position]"
+                    [--bed cartesian|rules] [--ramp gain|position|blocks]                     [--small direct|stream|normal|warping|loro|pliix]"
                 .into(),
         );
     }
@@ -318,28 +345,50 @@ fn main() -> Result<()> {
     let mut options = RenderOptions::default();
     let mut raw: Option<(PathBuf, usize)> = None;
     let mut i = 3;
+    let value = |k: usize| -> Result<&str> {
+        args.get(k)
+            .map(String::as_str)
+            .ok_or_else(|| format!("{} needs a value", args[k - 1]).into())
+    };
     while i < args.len() {
+        let bad = |v: &str| format!("{} {v}?", args[i]);
         match args[i].as_str() {
             "--audio-f32" => {
-                raw = Some((PathBuf::from(&args[i + 1]), args[i + 2].parse()?));
+                raw = Some((PathBuf::from(value(i + 1)?), value(i + 2)?.parse()?));
                 i += 3;
+                continue;
             }
             "--bed" => {
-                options.bed = match args[i + 1].as_str() {
+                options.bed = match value(i + 1)? {
+                    "cartesian" => BedMode::Cartesian,
                     "rules" => BedMode::MappingRules,
-                    _ => BedMode::Cartesian,
+                    v => return Err(bad(v).into()),
                 };
-                i += 2;
             }
             "--ramp" => {
-                options.ramp = match args[i + 1].as_str() {
+                options.ramp = match value(i + 1)? {
+                    "gain" => RampMode::Gain,
                     "position" => RampMode::Position,
-                    _ => RampMode::Gain,
+                    "blocks" => RampMode::Blocks,
+                    v => return Err(bad(v).into()),
                 };
-                i += 2;
+            }
+            "--small" => {
+                options.small = match value(i + 1)? {
+                    "direct" => SmallLayout::Direct,
+                    "stream" => SmallLayout::for_warp_mode(read_warp_mode(Path::new(&format!(
+                        "{base}.atmos"
+                    )))?),
+                    "normal" => SmallLayout::Downmix(WarpMode::Normal),
+                    "warping" => SmallLayout::Downmix(WarpMode::Warping),
+                    "loro" => SmallLayout::Downmix(WarpMode::LoRo),
+                    "pliix" => SmallLayout::Downmix(WarpMode::ProLogicIIx),
+                    v => return Err(bad(v).into()),
+                };
             }
             other => return Err(format!("unknown argument {other}").into()),
         }
+        i += 2;
     }
     let t0 = Instant::now();
     let specs = read_atmos(Path::new(&format!("{base}.atmos")))?;
@@ -366,7 +415,7 @@ fn main() -> Result<()> {
         id: None,
         kind: Element::Silent,
     }));
-    let mut renderer = Renderer::with_options(lay, &all, options);
+    let mut renderer = Renderer::with_options(lay, &all, options)?;
     let mut wav = Wav::create(&out_path, lay.channels(), 48_000)?;
     let block = 4096usize;
     let mut input = Vec::new();
