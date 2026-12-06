@@ -7502,13 +7502,17 @@ mod r10_substream_order {
         frame(StreamType::Dependent, id, 6, 48_000)
     }
 
-    /// The rules the frames fire, with their counts.
+    /// The rules the frames fire, with their counts; each count is the
+    /// counter the pass keeps of it.
     fn fired(frames: &[FrameHeader]) -> Vec<(&'static str, u64)> {
         let mut order = SubstreamOrder::default();
         let mut diag = Diag::default();
         for (i, h) in frames.iter().enumerate() {
             order.frame(h, Location::byte(i as u64), &mut diag);
         }
+        let filed = |rule| diag.get(rule).map_or(0, |t| t.count);
+        assert_eq!(filed(RuleId::SubstreamOrder), order.out_of_order);
+        assert_eq!(filed(RuleId::SubstreamAlignment), order.misaligned);
         diag.iter()
             .map(|(rule, t)| (rule.info().id, t.count))
             .collect()
