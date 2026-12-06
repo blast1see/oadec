@@ -8,9 +8,10 @@
 //!     [--small direct|stream|normal|warping|loro|pliix]
 //! ```
 //!
-//! `--small` picks how 5.1 and 2.0 are reached ([`SmallLayout`]): `direct`
-//! renders to the layout itself, `stream` takes the 5.1 downmix the set's
-//! `warpMode` names (warping when it names none), the others name one.
+//! `--small` picks how 5.1 and 2.0 are reached ([`SmallLayout`]): `stream`,
+//! the default, takes the 5.1 downmix the set's `warpMode` names (warping
+//! when it names none), `normal`, `warping`, `loro` and `pliix` name one,
+//! and `direct` (experimental) renders to the layout itself.
 //!
 //! `--audio-f32` takes the element audio from a headerless little-endian
 //! 32-bit float file instead of the CAF of the set (same element order: bed
@@ -344,7 +345,11 @@ fn main() -> Result<()> {
     let base = &args[0];
     let lay = layout(&args[1]).ok_or_else(|| format!("unknown layout {}", args[1]))?;
     let out_path = PathBuf::from(&args[2]);
-    let mut options = RenderOptions::default();
+    // the documented default: the 5.1 downmix the set's warp mode names
+    let mut options = RenderOptions {
+        small: SmallLayout::for_warp_mode(read_warp_mode(Path::new(&format!("{base}.atmos")))?),
+        ..RenderOptions::default()
+    };
     let mut raw: Option<(PathBuf, usize)> = None;
     let mut i = 3;
     let value = |k: usize| -> Result<&str> {

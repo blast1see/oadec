@@ -84,11 +84,14 @@ pub enum RampMode {
     Position,
 }
 
-/// How the 5.1 and 2.0 layouts are rendered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How the 5.1 and 2.0 layouts are rendered. The default is the downmix the
+/// documents describe, [`Self::Downmix`] of [`WarpMode::Warping`], which is
+/// how a programme that names no warp mode is read ([`Self::for_warp_mode`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmallLayout {
-    /// Panned to the layout's own loudspeakers (BS.2127-1).
-    #[default]
+    /// Experimental: panned to the layout's own loudspeakers (BS.2127-1),
+    /// which no document gives as the way an Atmos programme reaches 5.1 or
+    /// 2.0; kept for measurement.
     Direct,
     /// The 5.1 of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2)
     /// option `mode` names, the option a programme's `warp_mode` carries;
@@ -110,6 +113,12 @@ pub enum SmallLayout {
     /// Beds take the same path; the warp moves objects only. Other layouts
     /// are rendered as [`Self::Direct`]. Trims are not applied.
     Downmix(WarpMode),
+}
+
+impl Default for SmallLayout {
+    fn default() -> Self {
+        Self::for_warp_mode(None)
+    }
 }
 
 impl SmallLayout {
@@ -769,6 +778,7 @@ mod tests {
         }];
         let options = RenderOptions {
             ramp: RampMode::Position,
+            small: SmallLayout::Direct,
             ..RenderOptions::default()
         };
         let mut r = Renderer::with_options(l, &spec, options).unwrap();
@@ -1022,6 +1032,13 @@ mod tests {
             SmallLayout::for_warp_mode(None),
             SmallLayout::Downmix(Warping)
         );
+        // the documented downmix is the default; panning to 5.1 or 2.0
+        // directly is asked for
+        assert_eq!(SmallLayout::default(), SmallLayout::Downmix(Warping));
+        assert_eq!(
+            RenderOptions::default().small,
+            SmallLayout::Downmix(Warping)
+        );
         assert_eq!(
             SmallLayout::for_warp_mode(Some(Normal)),
             SmallLayout::Downmix(Normal)
@@ -1192,6 +1209,7 @@ mod tests {
             &[spec(Element::Bed(BedChannel::Rs))],
             RenderOptions {
                 bed: BedMode::MappingRules,
+                small: SmallLayout::Direct,
                 ..RenderOptions::default()
             },
         )
