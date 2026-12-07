@@ -6043,6 +6043,20 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/output.rs',
      '                let _ = std::fs::remove_file(path);',
      '                let _ = path;'),
+    # round 10, P11 (K78): no two channels of a split output are given one
+    # file, whatever labels a caller of the library gives
+    ('r10-p11-empty-label-not-named',
+     'crates/oadec-engine/src/output.rs',
+     '        if label.is_empty() {',
+     '        if label.is_empty() && k >= names.len() {'),
+    ('r10-p11-label-numbered-once',
+     'crates/oadec-engine/src/output.rs',
+     '        while out.iter().any(|o| o.eq_ignore_ascii_case(&label)) {',
+     '        if out.iter().any(|o| o.eq_ignore_ascii_case(&label)) {'),
+    ('r10-p11-label-case-told-apart',
+     'crates/oadec-engine/src/output.rs',
+     '        while out.iter().any(|o| o.eq_ignore_ascii_case(&label)) {',
+     '        while out.iter().any(|o| *o == label) {'),
 ]
 
 

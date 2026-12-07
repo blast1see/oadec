@@ -116,15 +116,17 @@ pub fn mono_file(name: &Path, label: &str) -> PathBuf {
 }
 
 /// The labels the files of a split output are named by: the decode's, with
-/// what a file name cannot hold made `_`, a channel without one called
-/// `chN` (counted from 1), and a label met again given its position after a
-/// `-` (`L`, then `L-3`), so that no two files are one.
+/// what a file name cannot hold made `_`, a channel without one, or with an
+/// empty one, called `chN` (counted from 1), and a label met before given
+/// its position after a `-` (`L`, then `L-3`), again until it is one no
+/// channel has, so that no two files are one. Labels that differ in case
+/// alone are met before, since a file system may not tell them apart.
 pub(crate) fn file_labels(names: &[String], channels: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(channels);
     for k in 0..channels {
-        let label: String = names.get(k).map_or_else(
-            || format!("ch{}", k + 1),
-            |n| {
+        let mut label: String = names
+            .get(k)
+            .map(|n| {
                 n.chars()
                     .map(|c| {
                         if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -134,13 +136,14 @@ pub(crate) fn file_labels(names: &[String], channels: usize) -> Vec<String> {
                         }
                     })
                     .collect()
-            },
-        );
-        let label = if label.is_empty() || out.contains(&label) {
-            format!("{label}-{}", k + 1)
-        } else {
-            label
-        };
+            })
+            .unwrap_or_default();
+        if label.is_empty() {
+            label = format!("ch{}", k + 1);
+        }
+        while out.iter().any(|o| o.eq_ignore_ascii_case(&label)) {
+            label = format!("{label}-{}", k + 1);
+        }
         out.push(label);
     }
     out
@@ -1075,8 +1078,41 @@ mod tests {
         let names: Vec<String> = ["L", "R", "L", "a/b", ""].map(String::from).to_vec();
         assert_eq!(
             file_labels(&names, 7),
-            ["L", "R", "L-3", "a_b", "-5", "ch6", "ch7"]
+            ["L", "R", "L-3", "a_b", "ch5", "ch6", "ch7"]
         );
+    }
+
+    /// No two channels are given one file, whatever the labels a caller of
+    /// the library gives: one that already ends in the number another is
+    /// given, one that is made the same by what a file name cannot hold, one
+    /// that differs from another in case alone (one file where a file
+    /// system does not tell case apart), and a label of `chN`.
+    #[test]
+    fn no_two_channels_are_given_one_file() {
+        let labels = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|&n| n.to_string()).collect();
+            file_labels(&names, names.len())
+        };
+        assert_eq!(labels(&["L-3", "L", "L"]), ["L-3", "L", "L-3-3"]);
+        assert_eq!(labels(&["L", "L", "L-2"]), ["L", "L-2", "L-2-3"]);
+        assert_eq!(labels(&["a b", "a_b", "a?b"]), ["a_b", "a_b-2", "a_b-3"]);
+        assert_eq!(
+            labels(&["L", "l", "LFE", "lfe"]),
+            ["L", "l-2", "LFE", "lfe-4"]
+        );
+        assert_eq!(labels(&["ch2", ""]), ["ch2", "ch2-2"]);
+        for names in [
+            &["L-3", "L", "L", "", "l", "ch4", "a/b", "a_b"][..],
+            &["", "", "", "-2", "-3"],
+        ] {
+            let got = labels(names);
+            for (k, a) in got.iter().enumerate() {
+                assert!(!a.is_empty(), "{names:?}: {got:?}");
+                for b in &got[k + 1..] {
+                    assert!(!a.eq_ignore_ascii_case(b), "{names:?}: {got:?}");
+                }
+            }
+        }
     }
 
     /// A mono file carries the bit its channel has in the mask of the
