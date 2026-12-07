@@ -1497,6 +1497,68 @@ mod tests {
         assert_eq!(run(&mut r, &[1.0])[4], 1.0);
     }
 
+    /// The 2.0 of a downmix is trimmed as its 5.1, a 2.0 panned directly as
+    /// itself (configuration 0, -4.5 dB).
+    #[test]
+    fn a_stereo_is_trimmed_as_what_it_is_made_from() {
+        let elements = [spec(Element::Object)];
+        let folded = Renderer::new(layout("2.0").unwrap(), &elements).unwrap();
+        assert_eq!(folded.layout_trim(), LayoutTrim::of(layout("5.1").unwrap()));
+        assert_eq!(folded.layout_trim().configuration, 1);
+        let direct = Renderer::with_options(
+            layout("2.0").unwrap(),
+            &elements,
+            RenderOptions {
+                small: SmallLayout::Direct,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(direct.layout_trim().configuration, 0);
+        assert_eq!(direct.layout_trim().max_db, -4.5);
+    }
+
+    /// The trim takes |Z| below ear level, where the panner puts the object
+    /// at ear level: at the floor the whole automatic trim of the 5.1.
+    #[test]
+    fn an_object_below_ear_level_is_trimmed_by_its_height() {
+        let mut r = one_object("5.1");
+        r.push(0, 0, &object([-1.0, 1.0, -1.0], 0)).unwrap();
+        assert!(near(
+            &run(&mut r, &[1.0]),
+            &[db(-3.0), 0.0, 0.0, 0.0, 0.0, 0.0]
+        ));
+    }
+
+    /// Bed channels follow table 6 where a point at their position would
+    /// not: the wide channel to the front alone at -3 dB, the top side
+    /// between the top front and top back of 7.1.4, the top front of 7.1
+    /// into its side surround at -3 dB.
+    #[test]
+    fn beds_go_by_table_6() {
+        let elements = [
+            spec(Element::Bed(BedChannel::Lw)),
+            spec(Element::Bed(BedChannel::Tsr)),
+            spec(Element::Bed(BedChannel::Tfl)),
+        ];
+        for (name, input, routes) in [
+            ("7.1.4", [1.0, 0.0, 0.0], &[("L", H)][..]),
+            ("7.1.4", [0.0, 1.0, 0.0], &[("Rtf", H), ("Rtb", H)][..]),
+            ("7.1", [0.0, 0.0, 1.0], &[("Lss", H)][..]),
+        ] {
+            let l = layout(name).unwrap();
+            let mut r = with_small(name, SmallLayout::default(), &elements);
+            for i in 0..3 {
+                r.push(i, 0, &bed(Gain::Db(0), 0)).unwrap();
+            }
+            let mut want = vec![0.0; l.channels()];
+            for &(speaker, g) in routes {
+                want[l.index(speaker).unwrap()] = g;
+            }
+            assert!(near(&run(&mut r, &input), &want), "{name} {input:?}");
+        }
+    }
+
     /// The trims a programme gives take effect at their sample for every
     /// object: one without an event there (off at 1, then its own surround
     /// trim of the 5.1's configuration at 2), and an event at or after it

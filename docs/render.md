@@ -198,9 +198,10 @@ Z from the floor, though the panner takes nothing below ear level):
   the stream's trims carried a balance of the layout's configuration, and,
   on the 2.0 of a downmix, a stereo configuration not left to the automatic
   trim; it says nothing of an object's own `b_disable_trim`.
-- **Measured** against Dolby on 2.0, 5.1 and 7.1 (below), on objects; 5.1.2,
-  5.1.4 and 7.1.2, configuration 8, the centre trim and the timing of a
-  change follow from the text and were not measured.
+- **Measured** against Dolby on 2.0, 5.1 and 7.1 (below), on objects, and
+  the stream's own trims of configurations 1 and 8 on one stream (below);
+  5.1.2, 5.1.4 and 7.1.2, the centre trim and the timing of a change follow
+  from the text and were not measured.
 
 ### Other presentations of the same stream
 
@@ -342,7 +343,7 @@ is not met. **Not measured**: no stream that would show it was measured.
 | Warp mode `lo-ro` | (not used) | approximate: on one E-AC-3 stream that declares it, six static objects, the channel ratios of the guide's 7.1 fold agree to 0.01 dB (measured before the trim was added); read as warping, an object half way to the back is 0.5 dB off in its ratios |
 | Warp mode `pro-logic-iix` | (not used) | not measured: no stream declaring it was measured |
 | Automatic trim | (none to apply) | see below |
-| The stream's own trims | not measured | not measured: no stream that carries them was measured; tested on synthetic metadata |
+| The stream's own trims | approximate: configuration 8, below | 5.1 approximate: configuration 1, below; 2.0 not measured |
 | Bed channels as beds | not measured: our chain's encoder turns a bed into objects | not measured |
 | Size, zones, snap, divergence, screen | not rendered | not rendered |
 
@@ -370,6 +371,27 @@ objects, and the LFE:
   encoding, which is not of the objects alone (above); Dolby's consumer
   renderer gave the TrueHD bed master's 2.0 as the Lo/Ro of its trimmed 5.1,
   to 0.018 dB.
+
+The stream's own trims were measured on one master of an object moved
+through eight positions along the left wall (front, a quarter back, half
+way, back, at ear level, then half way up at the front and at the ceiling
+at the front, half way and back), with a surround trim of −6 dB in
+configuration 1 and a surround trim of −6 dB and a height trim of −9 dB in
+configuration 8, encoded to E-AC-3 JOC by Dolby's encoder, which carried
+them, and rendered by Dolby's Reference Player to 5.1 and 7.1.4. The level
+of each position, relative to the first:
+
+- **Dolby's render applies them**: on 5.1 the surround trim of
+  configuration 1 in place of the automatic trim, on 7.1.4 those of
+  configuration 8. At every position but the ceiling away from the front
+  it agrees with the text to within 0.31 dB (5.1: 0.05 dB; this renderer,
+  on 5.1, 0.03 dB).
+- **At the ceiling it leaves the surround trim out**: at the ceiling half
+  way and at the back, 7.1.4 is at −9 dB, the height trim alone, where
+  pseudocode 17 adds the two to −15 dB, and 5.1 at 0 dB where the text
+  gives −6 dB. This renderer follows the text there. No position between
+  ear level and the ceiling away from the front was measured, so how the
+  surround trim gives way with height in Dolby's render is not known.
 
 **Films, held out.** Twelve titles (eight TrueHD, four E-AC-3 JOC, two 30 s
 windows each), rendered to 2.0, 5.1 and 7.1.4 and compared with Dolby's
