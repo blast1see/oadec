@@ -335,14 +335,14 @@ and a ramp is 1536 samples but for one shorter one in 6 E-AC-3 streams of 51 and
 
 ## What the corpus exercises
 
-| Film | Payloads | Objects | Elements | Notes |
+| Whole TrueHD stream | Payloads | Objects | Elements | Notes |
 |---|---:|---:|---|---|
-| Pi | 157,763 | 1 LFE + 11 | object only | one 32-sample ramp at the start |
-| Talk to Me | 177,988 | 1 LFE + 15 | object only | |
-| Shaun of the Dead | 186,209 | 1 LFE + 11 | object only | first element size wrong |
-| Knives Out | 244,157 | 1 LFE + 11 | object only | one 1472-sample ramp |
-| Braveheart | 333,078 | 1 LFE + 11 | object only | one 480-sample ramp |
-| The King's Man | 244,951 | 1 LFE + 13 | object only | |
+| 1 | 157,763 | 1 LFE + 11 | object only | one 32-sample ramp at the start |
+| 2 | 177,988 | 1 LFE + 15 | object only | |
+| 3 | 186,209 | 1 LFE + 11 | object only | first element size wrong |
+| 4 | 244,157 | 1 LFE + 11 | object only | one 1472-sample ramp |
+| 5 | 333,078 | 1 LFE + 11 | object only | one 480-sample ramp |
+| 6 | 244,951 | 1 LFE + 13 | object only | |
 
 All updates are full (no reuse, no differential positions, no inactive
 objects, no snap, no zone constraints, no screen reference, no distance, no

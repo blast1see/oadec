@@ -1132,7 +1132,7 @@ dee_ddpjoc_encoder ... -e drc_profile_line=none:drc_profile_rf=none
 
 `dynrngprof` is the line mode profile and `comprprof` the RF one: six pairs asked of
 the encoder come back as asked. It matters less than the warp mode and it does matter.
-An hour into 1917, whose profile is `none`, the default encode plays in line mode
+An hour into a library track whose profile is `none`, the default encode plays in line mode
 0.45 dB quieter over a minute and up to 1.47 dB in a 100 ms window; a title already at
 `film_light`, the control, differs by nothing (`12-programme-payloads.json`).
 
@@ -1433,11 +1433,36 @@ not the way to find out.
 
 **The E-AC-3 refusal is still open, and it is not the trim element.** Three of 133
 tracks carry no trim element, all at configuration 0. Two drop to six channels and
-"Dolby Atmos : No" (Snatch and one other, dialogue normalisation 31), and one opens
+"Dolby Atmos : No" (a hybrid disc remux and one other, dialogue normalisation 31), and one opens
 with sixteen (dialogue normalisation 26), so the element's absence is not the
 cause (`08-dolby-no-trim.json`). A stream edited in place shows the same symptom
 (`remediation/payload-rewrite-rejected.json`), which is a resemblance and not a
 measurement of these two.
+
+## The length of a TrueHD decode in the Reference Player
+
+Two places where the `dlbtruehddec` element of the Dolby Reference Player
+gives another number of samples than this decoder, both measured in round 10.
+
+**The end of a stream.** The last access unit of a stream may end each
+substream with a termination word that counts `zero_samples`, "the number of
+sample periods which have been added to the input audio material to complete
+the access unit" (Dolby's high-level description, 4.6). This decoder leaves
+them out, and so does truehdd 0.7.1; the Reference Player gives them. Four
+streams written by Dolby's encoder end so, 24 samples in every substream: 96 256
+samples here, 96 280 from the Reference Player. On one of them, with
+`drc-mode=disabled`, the first 96 256 of the Reference Player's samples are
+this decoder's, bit for bit, and the 24 after them are the padding decoded,
+noise at about −105 dBFS.
+
+**A jump that is not a branch.** Where the output time jumps forward and the
+jump is not a valid seamless branch (`timing.invalid_branch`,
+[`truehd.md`](truehd.md#seamless-branches)), the Reference Player gives 80
+samples fewer than the access units carry, as many as two units hold: on two
+streams, one of which also keeps the 24 padding samples above and so comes
+out 56 samples shorter. This decoder and truehdd 0.7.1 give every unit. The
+description says nothing of what a decoder does at such a jump; this decoder
+drops no unit it read.
 
 ## The tools installed since 2026-11-21 (round 6, stop 1)
 

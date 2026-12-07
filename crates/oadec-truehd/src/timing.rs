@@ -70,7 +70,8 @@ pub struct BranchConditions {
     pub fifo_duration: bool,
     /// `advance <= samples_per_75ms − samples_per_au`.
     pub within_75ms: bool,
-    /// `prev_length_words << 8 <= prev_peak_data_rate · input_timing_interval`.
+    /// `prev_length_words << 8 <= prev_peak_data_rate · input_timing_interval`,
+    /// the interval not 0: a unit delivered in no time is over any rate.
     pub data_rate: bool,
 }
 
@@ -357,19 +358,27 @@ impl TimingModel {
             {
                 let prev_advance = self.prev_advance.unwrap_or(advance);
                 let interval = (spa.wrapping_add(prev_advance).wrapping_sub(advance)) & 0xFFFF;
-                let conditions = if interval == 0 {
-                    BranchConditions::default()
-                } else {
-                    let fifo_limit = (prev_advance + spa).checked_sub(self.prev_fifo);
-                    let limit_75 = self.config.samples_per_75ms().checked_sub(spa);
-                    BranchConditions {
-                        advance_step: advance <= prev_advance + 3 * (spa >> 2),
-                        fifo_duration: fifo_limit.is_some_and(|l| advance <= l),
-                        within_75ms: limit_75.is_some_and(|l| advance <= l),
-                        data_rate: (u64::from(self.prev_length_words) << 8)
+                // Each condition is judged on its own, an interval of 0
+                // included. Such an interval delivers the unit before in no
+                // time, which is over any rate however few its words, so the
+                // data-rate condition fails there and the branch is invalid
+                // whatever the other three say: the four used to be reported
+                // failed together, one of them wrongly where the advance was
+                // within 75 ms, and the judgement is the one it was.
+                let fifo_limit = (prev_advance + spa).checked_sub(self.prev_fifo);
+                let limit_75 = self.config.samples_per_75ms().checked_sub(spa);
+                let conditions = BranchConditions {
+                    advance_step: advance <= prev_advance + 3 * (spa >> 2),
+                    fifo_duration: fifo_limit.is_some_and(|l| advance <= l),
+                    within_75ms: limit_75.is_some_and(|l| advance <= l),
+                    data_rate: interval > 0
+                        && (u64::from(self.prev_length_words) << 8)
                             <= u64::from(self.prev_peak_data_rate) * u64::from(interval),
-                    }
                 };
+                debug_assert!(
+                    interval > 0 || !conditions.is_valid(),
+                    "a branch whose unit before it was delivered in no time is never valid"
+                );
                 let branch = Branch {
                     unit: self.units,
                     input_jump: self.input_jump,
@@ -671,6 +680,84 @@ mod tests {
         assert!(!m.valid_branch());
         m.end_unit();
         assert_eq!(m.invalid_branches(), 1);
+    }
+
+    /// Both clocks jump forward together and the advance grows by one unit:
+    /// the unit before the jump would have to be delivered in no time (an
+    /// interval of 0), so the branch is invalid. It used to be reported as
+    /// failing all four conditions; each is now judged on its own, and the
+    /// advance is within 75 ms.
+    #[test]
+    fn an_interval_of_zero_fails_the_data_rate_and_says_what_else_holds() {
+        let mut m = TimingModel::new(cfg());
+        run_continuous(&mut m, 1000, 4000, 16);
+        let advance_before = 4000u16.wrapping_sub(40).wrapping_sub(1000);
+        let last_input = 1000u16.wrapping_add(15 * 40);
+        let new_input = last_input.wrapping_add(8616);
+        let new_output = new_input
+            .wrapping_add(40)
+            .wrapping_add(advance_before)
+            .wrapping_add(40);
+        assert!(m.begin_unit(new_input, 300), "the input timing jumps");
+        let b = m.restart_header(0, new_output).branch.expect("judged");
+        assert!(b.input_jump && b.output_jump);
+        assert_eq!(b.advance, b.prev_advance + 40);
+        assert_eq!(
+            b.conditions,
+            BranchConditions {
+                advance_step: false,
+                fifo_duration: false,
+                within_75ms: true,
+                data_rate: false,
+            }
+        );
+        assert!(!b.is_valid());
+        assert!(!m.valid_branch());
+        m.end_unit();
+        assert_eq!((m.valid_branches(), m.invalid_branches()), (0, 1));
+    }
+
+    /// The conditions an interval of 0 reports changed, the judgement did not:
+    /// at every advance before the jump, those that wrap past 65 535 among
+    /// them (where the advance after it is small and the other three
+    /// conditions hold), the branch is invalid, as it was when all four were
+    /// reported failed. What changed reaches the report alone: the message of
+    /// `timing.invalid_branch` and the four fields of a branch in `--json`.
+    #[test]
+    fn an_interval_of_zero_is_invalid_at_every_advance() {
+        let c = cfg();
+        let spa = c.samples_per_au as u16;
+        let mut other_three_held = 0;
+        for prev_advance in 0..=u16::MAX {
+            let mut m = TimingModel::new(c);
+            let input = 1000u16;
+            m.begin_unit(input, 300);
+            m.restart_header(0, input.wrapping_add(spa).wrapping_add(prev_advance));
+            m.end_unit();
+            let next = input.wrapping_add(spa);
+            m.begin_unit(next, 300);
+            // the output time a frame on, less 40 samples: the advance grows
+            // by a unit, the input interval it implies is 0
+            let output = next
+                .wrapping_add(spa)
+                .wrapping_add(prev_advance)
+                .wrapping_add(spa);
+            let b = m
+                .restart_header(0, output)
+                .branch
+                .expect("an output jump is judged");
+            assert_eq!(b.prev_advance, u32::from(prev_advance));
+            let k = b.conditions;
+            assert!(!k.data_rate, "advance {prev_advance}");
+            assert!(!b.is_valid(), "advance {prev_advance}");
+            assert!(!m.valid_branch(), "advance {prev_advance}");
+            if k.advance_step && k.fifo_duration && k.within_75ms {
+                other_three_held += 1;
+            }
+            m.end_unit();
+            assert_eq!(m.invalid_branches(), 1, "advance {prev_advance}");
+        }
+        assert!(other_three_held > 0, "the wrap past 65 535 was reached");
     }
 
     #[test]

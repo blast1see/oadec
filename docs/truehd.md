@@ -321,9 +321,9 @@ every major sync decodes to the samples of the fixture here, in FFmpeg, in
   output of every access unit since the previous restart header, folded 32 → 8
   bits and compared with the next restart header's `lossless_check`.
 
-Evidence (whole films, `oadec compare`): presentations 0, 1 and 2 of Pi, Talk to
-Me, Knives Out, Shaun of the Dead, Braveheart and The King's Man are
-sample-identical to FFmpeg; presentation 3 of Pi (12 channels) is
+Evidence (whole films, `oadec compare`): presentations 0, 1 and 2 of six
+TrueHD streams with objects, 1 LFE and 11 to 15 objects each, are
+sample-identical to FFmpeg; presentation 3 of one of them (12 channels) is
 sample-identical to truehdd's CAF output, with every lossless check passing.
 See `docs/evidence/`.
 
@@ -861,6 +861,38 @@ play the fixture. `truehdd`, asked in its strict mode, refuses the copy at
 the unit where the delay first changes ("FIFO 0 latency must be constant
 when bit 15 of flags is set"), which is the unit this rule names first
 (`docs/audit/evidence/engine-round-2026-11/35-what-a-major-sync-declares.json`).
+
+## Seamless branches
+
+A disc that branches seamlessly joins stretches encoded apart, and at a join
+the timing of the stream jumps: the `input_timing` of the access units, the
+`output_timing` of the restart headers, or both. The timing model
+(`crates/oadec-truehd/src/timing.rs`) judges each jump by the advance -- the
+output time less one frame less the input time -- before and after it, and by
+the delivery rate across it. A jump that meets its four conditions is a valid
+seamless branch; one that does not is `timing.invalid_branch`. Dolby's
+high-level description has no clause on a join: section 2.7 gives the buffer
+and a frame for each access unit, and says nothing of a jump.
+
+A decode gives every access unit its frame at a jump, valid or not, the unit
+the jump is in included, and the output moves on one frame for each unit. The
+one unit left out is a duplicate: a unit whose restart header restates the
+output time of the one before and whose samples repeat it (*Several
+presentations in one pass*, below); `--keep-duplicates` keeps it.
+
+Round 10 read eight whole library tracks with both this decoder and truehdd
+0.7.1: 249 jumps, 247 of them valid branches, and in 108 of those the output
+time jumps. At 84 of the 108 truehdd gives no samples for the unit the branch
+is in, so its output runs one unit early from there on: five of the eight
+tracks, three of them clean streams this decoder decodes with exit 0, come
+out of truehdd 40 to 1 640 samples shorter than they code. The
+`dlbtruehddec` element of the Dolby Reference Player, on a cut of 513 units
+around one of the 84 branches, gives every unit as this decoder does: 20 520
+samples, the branch unit included, and each unit this decoder's samples
+under one constant gain, −4.000 dB, that the element applied with the
+settings used. Where a jump is not a valid branch the Reference Player
+leaves out units of its own
+([`dolby-tools.md`](dolby-tools.md#the-length-of-a-truehd-decode-in-the-reference-player)).
 
 ## Disc formats
 

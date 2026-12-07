@@ -15,7 +15,9 @@
   next point of synchronisation when that is possible.
 - Every behavioural claim needs evidence: a unit test with a hand-built
   bitstream, or a measurement on real media recorded in `docs/evidence/`
-  with the exact command. A clip is not a film; say which one was measured.
+  with the exact command. A clip is not a whole stream; describe the stream
+  measured by what it is -- codec, presentations, duration, branches and the
+  like -- and not by its title.
 - Brand-neutral names in code and command-line flags. Trademarks appear
   only in documentation, with the notice in the README.
 
