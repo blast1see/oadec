@@ -264,7 +264,7 @@ impl RenderWriter {
             }
             None => None,
         };
-        let mut out = PcmFile::create_as(path, to.form)?;
+        let mut out = PcmFile::create_for_blocks(path, to.form)?;
         let (channels, mask, names, masks) = if binaural.is_some() {
             // the two ears, as the front pair
             (

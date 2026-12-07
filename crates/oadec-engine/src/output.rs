@@ -494,6 +494,8 @@ impl Output {
 /// what it always took, each file of a split output a quarter of it.
 const BUFFER: usize = 4 << 20;
 const MONO_BUFFER: usize = 1 << 20;
+/// The standard library's own buffer, which a writer of large blocks takes.
+const SMALL_BUFFER: usize = 8 << 10;
 
 /// A file of samples, or a file of each channel, in the form asked for.
 #[derive(Debug)]
@@ -539,12 +541,29 @@ impl PcmFile {
     /// # Errors
     /// When the file cannot be created.
     pub fn create_as(path: &Path, form: PcmForm) -> Result<Self> {
+        Self::create_buffered(path, form, BUFFER)
+    }
+
+    /// As [`PcmFile::create_as`], for a writer that hands over large blocks
+    /// of its own (the render's): the one file buffers no more than the
+    /// standard small buffer, which a block larger than it passes by on its
+    /// way to the file, as the render's file always did. Through a large
+    /// buffer, the blocks of a WAVE file are written behind its header at
+    /// offsets no block boundary is aligned to, which is measurably slower.
+    ///
+    /// # Errors
+    /// When the file cannot be created.
+    pub fn create_for_blocks(path: &Path, form: PcmForm) -> Result<Self> {
+        Self::create_buffered(path, form, SMALL_BUFFER)
+    }
+
+    fn create_buffered(path: &Path, form: PcmForm, buffer: usize) -> Result<Self> {
         let mut outs = Vec::new();
         let mut made = Vec::new();
         if !form.split {
             let file =
                 File::create(path).with_context(|| format!("creating {}", path.display()))?;
-            outs.push(Output::Raw(BufWriter::with_capacity(BUFFER, file)));
+            outs.push(Output::Raw(BufWriter::with_capacity(buffer, file)));
             made.push(path.to_path_buf());
         }
         Ok(Self {
