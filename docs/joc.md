@@ -510,7 +510,8 @@ that the decoder relies on. Clause numbers refer to that document.
   counted (`splices:` on stderr, `seq_count_gaps` in `verify --json`) and
   changes nothing, and 1 023 followed by 1 is no event at all.
 
-  `--joc-compat dolby` (`decode --format damf` or `adm` of an E-AC-3 stream)
+  `--joc-compat dolby` (`decode --format damf` or `adm`, or `--render`, of an
+  E-AC-3 stream)
   follows Dolby's object decoder instead, Dolby Reference Player 4.3, and is
   the default since round 10. Until then it was an option and `standard` the
   default, on the ground that one build of one decoder is not a standard. It
