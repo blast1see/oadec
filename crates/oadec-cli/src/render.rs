@@ -169,10 +169,13 @@ impl Asked {
     }
 }
 
-/// Runs the render the command line asks for.
+/// Runs the render the command line asks for. The JOC objects follow
+/// `compat`; `given` is the mode the command line gave, which alone is said,
+/// as in a decode to objects (round 10).
 pub(crate) fn decode(
     asked: Asked,
     compat: JocCompat,
+    given: Option<JocCompat>,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<Verdict> {
     if let Some(words) = asked.refused() {
@@ -242,10 +245,17 @@ pub(crate) fn decode(
     };
     if ac3 {
         crate::args::say_aht_coupling_fill(err, asked.aht_coupling_fill, true, !asked.no_dither)?;
-        eac3_objects::run_with(&source, &asked.output, &options, compat, err)
+        eac3_objects::run_as(
+            &source,
+            &asked.output,
+            &options,
+            compat,
+            given.is_some(),
+            err,
+        )
     } else {
         crate::say_aht_coupling_fill_of_truehd(err, asked.aht_coupling_fill, &source)?;
-        crate::joc_compat_does_nothing(Some(compat), err, |err| {
+        crate::joc_compat_does_nothing(given, err, |err| {
             damf::run(&source, &asked.output, &options, err)
         })
     }

@@ -5776,6 +5776,20 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/decoder.rs',
      '    pub fn decorrelation(&self) -> Decorrelation {\n        self.told.0',
      '    pub fn decorrelation(&self) -> Decorrelation {\n        self.decorrelation'),
+    # round 10, P13: the render among the defaults of round 10 (the JOC
+    # compatibility mode, the warp mode and the trim configurations)
+    ('r10-p13-render-says-the-default-joc-compat',
+     'crates/oadec-cli/src/render.rs',
+     '            given.is_some(),',
+     '            true,'),
+    ('r10-p13-truehd-render-says-the-default-joc-compat',
+     'crates/oadec-cli/src/render.rs',
+     'crate::joc_compat_does_nothing(given, err',
+     'crate::joc_compat_does_nothing(Some(compat), err'),
+    ('r10-p13-render-not-told-the-mode-given',
+     'crates/oadec-cli/src/lib.rs',
+     'render::decode(asked, joc_compat, joc_compat_given, err)',
+     'render::decode(asked, joc_compat, None, err)'),
 ]
 
 

@@ -971,12 +971,14 @@ where
                     joc_tap: joc_tap.is_some(),
                     aht_coupling_fill,
                 };
-                break 'decode render::decode(asked, joc_compat, err).map(|verdict| {
-                    if matches!(verdict, Verdict::Clean) {
-                        eprintln!("done");
-                    }
-                    ExitCode::from(verdict.exit_code())
-                });
+                break 'decode render::decode(asked, joc_compat, joc_compat_given, err).map(
+                    |verdict| {
+                        if matches!(verdict, Verdict::Clean) {
+                            eprintln!("done");
+                        }
+                        ExitCode::from(verdict.exit_code())
+                    },
+                );
             }
             if every_programme {
                 // Every programme is a file of its own, written in one pass

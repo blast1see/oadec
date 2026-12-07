@@ -65,6 +65,8 @@ Semantic Versioning.
   object programme is refused. What was measured against Dolby's renderer,
   and where the render is only approximate, is in `docs/render.md`. A decode
   without `--render` writes what it wrote before, to the byte.
+  The objects of an E-AC-3 stream follow `--joc-compat` as in a decode to
+  objects: `dolby` by default, and only a mode given is said.
 - **`decode --render binaural --hrir SET.wav`, experimental**: the object
   programme rendered for headphones. The renderer feeds a virtual 7.1.4 at
   the directions of ITU-R BS.2051-3 (the top loudspeakers 30 degrees up),

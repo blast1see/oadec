@@ -796,3 +796,59 @@ fn a_major_sync_the_metadata_disagrees_with() {
     assert!(!out.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--joc-compat` reaches a render as it reaches a decode to objects (round
+/// 10): the default, `dolby`, is not said, and renders what `--joc-compat
+/// dolby` renders, which is said; `standard`, the decode of 0.12.0, renders
+/// the splice of the JOC fixture spliced to itself otherwise and, as in a
+/// decode, has no line of its own. A TrueHD render says nothing of the
+/// default, and of a mode given that it changes nothing.
+#[test]
+fn a_render_takes_joc_compat_as_a_decode_does() {
+    let dir = temp("compat");
+    let run = |input: &Path, extra: &[&str], name: &str| -> (String, Wave) {
+        let out = dir.join(name);
+        let o = render(input.to_str().unwrap(), "7.1.4", &out, extra);
+        let said = stderr(&o);
+        assert!(o.status.success(), "{name}: {said}");
+        // what is said, but for the times it took and the name of the file
+        let said: String = said
+            .lines()
+            .filter(|l| !l.starts_with("speed: "))
+            .map(|l| match l.rfind(", ") {
+                Some(at) if l.ends_with("realtime)") => &l[..at],
+                _ => l,
+            })
+            .map(|l| format!("{}\n", l.replace(name, "OUT")))
+            .collect();
+        (said, Wave::read(&out))
+    };
+    // the modes differ where the JOC sequence is spliced
+    let once = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let ec3 = dir.join("twice.ec3");
+    std::fs::write(&ec3, [once.as_slice(), once.as_slice()].concat()).unwrap();
+    let (said, plain) = run(&ec3, &[], "plain.wav");
+    assert!(!said.contains("joc compat"), "{said}");
+    let (dolby_said, dolby) = run(&ec3, &["--joc-compat", "dolby"], "dolby.wav");
+    let line = "joc compat: dolby (the first frame, a splice and a gap decoded as \
+                Dolby Reference Player 4.3 was measured to behave)\n";
+    assert_eq!(dolby_said.matches(line).count(), 1, "{dolby_said}");
+    assert_eq!(dolby_said.replacen(line, "", 1), said);
+    assert!(dolby.data == plain.data, "the default is dolby");
+    let (standard_said, standard) = run(&ec3, &["--joc-compat", "standard"], "standard.wav");
+    assert_eq!(standard_said, said);
+    assert_eq!(standard.frames(), plain.frames());
+    assert!(
+        standard.data != plain.data,
+        "standard renders what dolby renders"
+    );
+    let mlp = fixture("authored-scene.mlp");
+    let (said, _) = run(&mlp, &[], "thd.wav");
+    assert!(!said.contains("joc compat"), "{said}");
+    let (said, _) = run(&mlp, &["--joc-compat", "dolby"], "thd-dolby.wav");
+    assert!(
+        said.contains("joc compat: dolby changes nothing here"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
