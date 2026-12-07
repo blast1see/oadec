@@ -232,6 +232,10 @@ what its default outputs change is under Changed.
 
 ### Fixed
 
+- **`--joc-compat` with nothing to act on names `--render` among what it acts
+  on.** The line `joc compat: dolby changes nothing here` (and that of
+  `dolby-unmuted`) said the mode applies with `--format damf or adm`; it
+  applies with `--render` too, as the help says.
 - **TrueHD: a major sync that declares another object programme starts the
   payload checks again.** Two object encodes of one layout laid end to end
   made every payload after the join an `evo.oamd_unusable` error and an

@@ -57,7 +57,7 @@ pub const JOC_COMPAT_DOLBY: &str = "joc compat: dolby (the first frame, a splice
 /// a decode that makes no JOC objects. It is not refused, so that one command
 /// line serves a batch of streams of every kind.
 pub const JOC_COMPAT_NOTHING_TO_DO: &str = "joc compat: dolby changes nothing here: it applies \
-     to the JOC objects of an E-AC-3 stream with --format damf or adm";
+     to the JOC objects of an E-AC-3 stream with --format damf or adm, or with --render";
 
 /// What `--joc-compat dolby-unmuted` says on stderr when the decode follows
 /// it (round 10): the first frame and a gap as `dolby` has them, a splice as
@@ -69,7 +69,8 @@ pub const JOC_COMPAT_DOLBY_UNMUTED: &str = "joc compat: dolby-unmuted (the first
 /// What `--joc-compat dolby-unmuted` says on stderr where it has nothing to
 /// act on, as [`JOC_COMPAT_NOTHING_TO_DO`] does for `dolby`.
 pub const JOC_COMPAT_UNMUTED_NOTHING_TO_DO: &str = "joc compat: dolby-unmuted changes nothing \
-     here: it applies to the JOC objects of an E-AC-3 stream with --format damf or adm";
+     here: it applies to the JOC objects of an E-AC-3 stream with --format damf or adm, or with \
+     --render";
 
 /// The line a decode that follows `compat` says once its objects have a
 /// pipeline: none under [`JocCompat::Standard`].

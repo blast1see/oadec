@@ -5884,6 +5884,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      '                None => read_ahead(source, opts, looked),',
      '                None => read_ahead(source, opts, false),'),
+    # round 10, P13 (stage 2a): the line of --joc-compat with nothing to act on
+    # names --render. Killer: cli_eac3's joc compat with nothing to act on.
+    ('r10-p13-joc-compat-nothing-to-do-without-render',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'stream with --format damf or adm, or with --render";',
+     'stream with --format damf or adm";'),
     # round 10, P8: the trims of TS 103 448 clause 5.3 and the panner targets
     # of its annex A. Killers: trim::tests, renderer::tests of the trims,
     # layout::tests of the targets, the engine's render tests, cli_trim_mode's

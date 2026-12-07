@@ -2724,7 +2724,7 @@ fn joc_compat_dolby_unmuted_is_dolby_but_for_the_splice() {
         })
     );
     let nothing = "joc compat: dolby-unmuted changes nothing here: it applies to the JOC \
-                   objects of an E-AC-3 stream with --format damf or adm\n";
+                   objects of an E-AC-3 stream with --format damf or adm, or with --render\n";
     let wav = compat_decode(&out, &once, "wav", &[]);
     let wav_unmuted = compat_decode(&out, &once, "wav", &["--joc-compat", "dolby-unmuted"]);
     assert_eq!(
@@ -2773,7 +2773,7 @@ fn joc_compat_dolby_with_nothing_to_act_on_says_so_and_changes_nothing() {
     let out = work.join("out");
     std::fs::create_dir_all(&out).unwrap();
     let line = "joc compat: dolby changes nothing here: it applies to the JOC objects of an \
-                E-AC-3 stream with --format damf or adm\n";
+                E-AC-3 stream with --format damf or adm, or with --render\n";
     // `--json`: a decode to samples read as the stream arrives
     for (name, format, flags) in [
         ("authored-scene.mlp", "damf", &[][..]),
