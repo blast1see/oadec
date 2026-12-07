@@ -195,7 +195,8 @@ fn pcm_is_the_samples_of_the_wave_file() {
     let o = render(input, "5.1.2", &pcm, &["--format", "pcm"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let w = Wave::read(&wav);
-    assert_eq!((w.channels, w.mask), (8, 0x560F));
+    // the top middle pair of 5.1.2 has no speaker bit
+    assert_eq!((w.channels, w.mask), (8, 0));
     assert_eq!(std::fs::read(&pcm).unwrap(), w.data);
 }
 
@@ -925,24 +926,33 @@ fn the_default_warp_mode_is_not_a_warp_mode_given() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The trim configurations an object output keeps by default since round 10
-/// are of a DAMF set (`--trim-mode`, which a render refuses): a render does
-/// not apply them, and to 5.1 or 2.0, whose downmix they are of, counts them
-/// in its loss lines as before. 7.1.4 is rendered directly and counts none.
+/// A render takes the trims a TrueHD stream carries (round 10), as it takes
+/// those of an E-AC-3 stream (`cli_trim_mode`), through the writer behind
+/// the decode. The committed stream, made by Dolby's TrueHD encoder,
+/// declares configurations 0, 1 (disabled) and 5: the 2.0, trimmed as its
+/// 5.1, says once that it leaves the stereo configuration's trims out; the
+/// 5.1 and the 7.1.4 say nothing of them, and no render counts the
+/// configurations of a DAMF set as lost.
 #[test]
-fn a_render_counts_the_trims_it_does_not_apply() {
+fn a_render_takes_the_trims_of_a_truehd_stream() {
     let dir = temp("trims");
     let input = fixture("trims/authored-scene-trims.thd");
     let input = input.to_str().unwrap();
-    for (layout, counted) in [("5.1", true), ("2.0", true), ("7.1.4", false)] {
+    for (layout, says) in [("5.1", false), ("2.0", true), ("7.1.4", false)] {
         let out = dir.join(format!("{layout}.wav"));
         let o = render(input, layout, &out, &[]);
         let said = stderr(&o);
         assert!(o.status.success(), "{layout}: {said}");
-        let line = said
-            .lines()
-            .find(|l| l.starts_with("render:") && l.contains("trim configuration set"));
-        assert_eq!(line.is_some(), counted, "{layout}: {said}");
+        assert!(!said.contains("trim configuration"), "{layout}: {said}");
+        let line = said.lines().find(|l| l.contains("the programme's trims"));
+        assert_eq!(line.is_some(), says, "{layout}: {said}");
+        if let Some(line) = line {
+            assert!(
+                line.contains("1 of 1 changes")
+                    && line.contains("the trims of the stereo configuration"),
+                "{line}"
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

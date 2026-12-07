@@ -57,7 +57,7 @@ fn main() {
             ] {
                 beds.push(format!(
                     "{{\"bed\": \"{ch:?}\", \"mode\": \"{tag}\", \"gains\": {}}}",
-                    gains_json(&names, &bed_gains_with(l, ch, mode))
+                    gains_json(&names, &bed_gains_with(l, ch, mode, false))
                 ));
             }
         }

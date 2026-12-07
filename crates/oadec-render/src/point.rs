@@ -274,7 +274,9 @@ mod tests {
     }
 
     /// A point inside the 7.1.4 room: each axis balanced on its own, the
-    /// gains the products of the cosine law (clause 7.3.10).
+    /// gains the products of the cosine law (clause 7.3.10). The point is
+    /// below the top front left target of TS 103 448 annex A, which takes
+    /// the whole of the top layer's share.
     #[test]
     fn an_inside_point_of_7_1_4() {
         let (names, pos) = positions("7.1.4");
@@ -288,10 +290,7 @@ mod tests {
             "L" | "C" => h * h * h,
             "Lss" => h * h * c,
             "Rss" => h * h * s,
-            "Ltf" => h * c * c,
-            "Rtf" => h * c * s,
-            "Ltb" => h * s * c,
-            "Rtb" => h * s * s,
+            "Ltf" => h,
             _ => 0.0,
         };
         for (n, v) in names.iter().zip(&g) {
@@ -304,10 +303,13 @@ mod tests {
     #[test]
     fn one_row_layers_and_the_wides() {
         let (names, pos) = positions("5.1.2");
-        let ltf = names.iter().position(|n| *n == "Ltf").unwrap();
+        let ltm = names.iter().position(|n| *n == "Ltm").unwrap();
         for y in [-1.0, -0.3, 0.0, 0.5, 1.0] {
-            let g = point_gains(&pos, [-1.0, y, 1.0]);
-            assert!((g[ltf] - 1.0).abs() < 1e-12, "{y} {g:?}");
+            // beyond the end of the row too: the outermost loudspeaker
+            for x in [-1.0, -0.5] {
+                let g = point_gains(&pos, [x, y, 1.0]);
+                assert!((g[ltm] - 1.0).abs() < 1e-12, "{y} {g:?}");
+            }
         }
         let (names, pos) = positions("9.1.6");
         let g = point_gains(&pos, [-1.0, 0.8, 0.0]);

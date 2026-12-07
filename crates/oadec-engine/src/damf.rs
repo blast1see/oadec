@@ -213,6 +213,16 @@ fn open_truehd_sink(
     open_sink_for(dir, name, program, rate, opts, first, timeline)
 }
 
+/// The first sample of `oamd`, a payload whose container is at `at` with
+/// `offset` (what the timeline is given): there its first update is, after
+/// its object element's `sample_offset`, and from there its trims hold.
+pub(crate) fn payload_start(at: u64, offset: u64, oamd: &Oamd) -> u64 {
+    at + offset
+        + oamd
+            .object_element()
+            .map_or(0, |o| u64::from(o.timing.sample_offset))
+}
+
 /// Whether every element of `oamd` fits the size it declares. An encoder
 /// writes the first payload of a segment with another payload's size, and
 /// `Oamd::parse` reads it anyway (`ElementMd::size_ok`); a stream's
@@ -397,7 +407,8 @@ impl Options {
     /// a DAMF set, the trim configurations the stream declares where none
     /// were asked for (round 10, of every codec). An ADM BWF file has no
     /// place for the configurations, and a render is no DAMF set: it takes
-    /// no `--trim-mode`, and the trims are its own to apply or to count.
+    /// no `--trim-mode` and applies the stream's trims itself
+    /// ([`Sink::note_payload`]).
     pub(crate) fn with_stream_defaults(&self) -> Self {
         let mut o = self.clone();
         o.warp.get_or_insert(Warp::Stream);
@@ -611,7 +622,7 @@ pub(crate) struct Sink(Option<Writer>);
 enum Writer {
     Damf(DamfWriter),
     Adm(AdmWriter),
-    Render(crate::render::RenderWriter),
+    Render(Box<crate::render::RenderWriter>),
 }
 
 impl Drop for Sink {
@@ -652,7 +663,7 @@ impl Sink {
     ) -> Result<Self> {
         if let Some(to) = &opts.render {
             let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
-            return Ok(Self(Some(Writer::Render(w))));
+            return Ok(Self(Some(Writer::Render(Box::new(w)))));
         }
         if opts.adm {
             let mut options = AdmOptions {
@@ -700,6 +711,21 @@ impl Sink {
         self.0
             .as_mut()
             .expect("a sink is open until it is finished")
+    }
+
+    /// Whether the sink is a render, which takes the payloads
+    /// ([`Sink::note_payload`]).
+    pub(crate) fn is_render(&self) -> bool {
+        matches!(self.0, Some(Writer::Render(_)))
+    }
+
+    /// Tells a render the trims of a payload the timeline has taken, from
+    /// `at`, its first sample. The object outputs carry the trim element
+    /// through the timeline and take nothing here.
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+        if let Writer::Render(w) = self.writer() {
+            w.note_payload(oamd, at);
+        }
     }
 
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
@@ -767,7 +793,7 @@ impl Sink {
             }
             Writer::Render(w) => {
                 let path = w.path().to_path_buf();
-                let s = w.finish()?;
+                let s = (*w).finish()?;
                 Ok(SinkSummary {
                     frames: s.frames,
                     channels: s.channels,
@@ -1238,6 +1264,9 @@ pub fn write(
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
                         let result =
                             timeline.push(&oamd, emitted, offset, |event| w.push_event(event));
+                        if result.is_ok() {
+                            w.note_payload(&oamd, payload_start(emitted, offset, &oamd));
+                        }
                         if let Err(e) = result {
                             payload_errors += 1;
                             if first_payload_error.is_none() {
@@ -1936,6 +1965,29 @@ mod tests {
             default
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The trim configurations an object output keeps by default are of a
+    /// DAMF set: an ADM file and a render are given none (a render applies
+    /// the stream's trims itself and takes no `--trim-mode`), and all three
+    /// take the stream's warp mode.
+    #[test]
+    fn the_stream_defaults_keep_the_trim_configurations_for_a_damf_set_only() {
+        let five = crate::render::RenderTo::speakers(oadec_render::layout("5.1").unwrap(), false);
+        for (adm, render, trim) in [
+            (false, None, Some(TrimMode::Stream)),
+            (true, None, None),
+            (false, Some(five), None),
+        ] {
+            let o = Options {
+                adm,
+                render,
+                ..Options::default()
+            }
+            .with_stream_defaults();
+            assert_eq!(o.trim_mode, trim, "adm {adm}");
+            assert_eq!(o.warp, Some(Warp::Stream), "adm {adm}");
+        }
     }
 
     /// `--trim-mode` with an ADM BWF file is refused before a file is made:

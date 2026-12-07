@@ -26,6 +26,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
 use anyhow::Result;
+use oadec_emdf::oamd::Oamd;
 use oadec_spatial::Event;
 
 use crate::damf::Sink;
@@ -39,6 +40,14 @@ pub(crate) trait Target: Send + 'static {
         elements: usize,
     ) -> io::Result<()>;
     fn push_event(&mut self, event: &Event) -> io::Result<()>;
+    /// Takes a payload the timeline has taken, from `at`, its first sample;
+    /// see [`Sink::note_payload`].
+    fn note_payload(&mut self, _oamd: &Oamd, _at: u64) {}
+    /// Whether [`Target::note_payload`] does anything: the payloads are
+    /// held for the writer only then.
+    fn takes_payloads(&self) -> bool {
+        false
+    }
 }
 
 impl Target for Sink {
@@ -52,6 +61,14 @@ impl Target for Sink {
 
     fn push_event(&mut self, event: &Event) -> io::Result<()> {
         Sink::push_event(self, event)
+    }
+
+    fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+        Sink::note_payload(self, oamd, at);
+    }
+
+    fn takes_payloads(&self) -> bool {
+        self.is_render()
     }
 }
 
@@ -69,6 +86,8 @@ enum Op {
     },
     /// A metadata event.
     Event(Box<Event>),
+    /// A payload the timeline has taken, from `at`, its first sample.
+    Payload { oamd: Box<Oamd>, at: u64 },
     /// One write call of what the decode said, the text up to `end` in
     /// [`Batch::text`] from where the call before it ends.
     Said { end: usize },
@@ -114,11 +133,14 @@ pub(crate) struct Behind<S: Target = Sink> {
     /// The writer has failed and the error was handed out: nothing it sends
     /// back after it is said.
     failed: bool,
+    /// The sink takes the payloads (a render, for its trims).
+    payloads: bool,
 }
 
 impl<S: Target> Behind<S> {
     /// Starts the writer, which sends a batch on once it holds `units` units.
     pub(crate) fn start(sink: S, units: usize) -> Self {
+        let payloads = sink.takes_payloads();
         let (to_writer, batches) = channel::<Batch>();
         let (written, from_writer) = channel::<Done>();
         let thread = std::thread::spawn(move || write(sink, &batches, &written));
@@ -131,6 +153,7 @@ impl<S: Target> Behind<S> {
             thread: Some(thread),
             units: units.max(1),
             failed: false,
+            payloads,
         }
     }
 
@@ -163,6 +186,19 @@ impl<S: Target> Behind<S> {
     /// Writes an event, as [`Sink::push_event`].
     pub(crate) fn push_event(&mut self, event: &Event) {
         self.batch.ops.push(Op::Event(Box::new(event.clone())));
+    }
+
+    /// Hands a payload the timeline has taken to the sink, as
+    /// [`Sink::note_payload`], in its place among the events. Nothing is
+    /// held for a sink that takes none, nor for a payload without a trim
+    /// element, which a render takes nothing from.
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+        if self.payloads && oamd.trim_element().is_some() {
+            self.batch.ops.push(Op::Payload {
+                oamd: Box::new(oamd.clone()),
+                at,
+            });
+        }
     }
 
     /// Ends a unit: the batch is sent once it holds its units.
@@ -235,7 +271,7 @@ impl<S: Target> Behind<S> {
                         start = *end;
                     }
                     Op::Flushed => remarks.flush()?,
-                    Op::Frames { .. } | Op::Event(_) => {}
+                    Op::Frames { .. } | Op::Event(_) | Op::Payload { .. } => {}
                 }
             }
         }
@@ -343,6 +379,10 @@ fn write<S: Target>(mut sink: S, batches: &Receiver<Batch>, written: &Sender<Don
                         }
                     }
                     Op::Event(event) => sink.push_event(event),
+                    Op::Payload { oamd, at } => {
+                        sink.note_payload(oamd, *at);
+                        Ok(())
+                    }
                     Op::Said { .. } | Op::Flushed => Ok(()),
                 };
                 if let Err(e) = result {

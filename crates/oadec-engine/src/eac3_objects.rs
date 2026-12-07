@@ -2028,7 +2028,9 @@ pub fn write_as(
             }
             let (base, offset) = (frame_start, u64::from(*smploffst));
             let result = timeline.push(o, base, offset, |event| w.push_event(event));
-            if result.is_err() {
+            if result.is_ok() {
+                w.note_payload(o, crate::damf::payload_start(base, offset, o));
+            } else {
                 tally.payload_errors += 1;
             }
         }

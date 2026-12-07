@@ -1,11 +1,25 @@
 //! Loudspeaker layouts and the Cartesian positions the panner works with.
 //!
-//! The ITU-R BS.2051-3 layouts take their positions from ITU-R BS.2127-1
-//! clause 11.2 (tables 5 to 14). 7.1.2 and 9.1.6 are not BS.2051 systems and
-//! have no table there: their extra loudspeakers sit where ETSI TS 103 420
+//! The positions are the panner targets of ETSI TS 103 448 V1.1.1 annex A
+//! (tables A.2 to A.8), which are for the panner's own use and are not where
+//! the loudspeakers stand in a room: 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 and
+//! 7.1.4. Where they differ from ITU-R BS.2127-1 clause 11.2 (tables 5 to
+//! 14), which the renderer took before:
+//!
+//! - the top loudspeakers of 5.1.4 and 7.1.4 are at x = ∓0.5, y = ±0.5, and
+//!   the top middle pair of 5.1.2 and 7.1.2 at x = ∓0.5, y = 0, not on the
+//!   walls;
+//! - the surround pair of 5.1.2 and 5.1.4 is at the side, y = 0; the 5.1
+//!   itself keeps it at the back and reaches annex A's 5.1 by the warp of
+//!   its downmix ([`crate::SmallLayout`]): the warp of
+//!   [`crate::WarpMode::Warping`] takes the room's front half to the front
+//!   row and the surround row, which is where annex A puts the surrounds;
+//! - 5.1.2 has a top middle pair (`Ltm`, `Rtm`, U+090), as annex A's 3/2/2,
+//!   not a top front one.
+//!
+//! 9.1.6 is in neither document: its loudspeakers sit where ETSI TS 103 420
 //! table B.10 puts the bed channel of the same role (top middle at the top
-//! side position, wides at y = 0.677419), which keeps the rows and planes the
-//! clause 7.3.10 panner needs.
+//! side position, wides at y = 0.677419).
 //!
 //! The channels of each layout are in the bit order of the WAVE channel mask
 //! (front, LFE, back, side, top front, top back), with the top middle and
@@ -16,9 +30,9 @@
 pub struct Speaker {
     /// Short channel name (`L`, `Lss`, `Ltf`, ...).
     pub name: &'static str,
-    /// ITU-R BS.2051 label (`M+030`, ...). The loudspeakers of the two
-    /// layouts BS.2051 does not define carry the label of the BS.2051
-    /// loudspeaker of the same role (top middle `U+090`, wide `M+060`).
+    /// ITU-R BS.2051 label (`M+030`, ...). The loudspeakers of the layouts
+    /// BS.2051 does not define carry the label of the BS.2051 loudspeaker
+    /// of the same role (top middle `U+090`, wide `M+060`).
     pub label: &'static str,
     /// Allocentric (Cartesian) position: x -1 left .. 1 right, y -1 back ..
     /// 1 front, z 0 ear level .. 1 ceiling. Unused for an LFE channel.
@@ -123,16 +137,27 @@ const LSS: Speaker = sp("Lss", "M+090", -1.0, 0.0, 0.0);
 const RSS: Speaker = sp("Rss", "M-090", 1.0, 0.0, 0.0);
 const LRS: Speaker = sp("Lrs", "M+135", -1.0, -1.0, 0.0);
 const RRS: Speaker = sp("Rrs", "M-135", 1.0, -1.0, 0.0);
-const LTF_030: Speaker = sp("Ltf", "U+030", -1.0, 1.0, 1.0);
-const RTF_030: Speaker = sp("Rtf", "U-030", 1.0, 1.0, 1.0);
-const LTB_110: Speaker = sp("Ltb", "U+110", -1.0, -1.0, 1.0);
-const RTB_110: Speaker = sp("Rtb", "U-110", 1.0, -1.0, 1.0);
 const LTF_045: Speaker = sp("Ltf", "U+045", -1.0, 1.0, 1.0);
 const RTF_045: Speaker = sp("Rtf", "U-045", 1.0, 1.0, 1.0);
 const LTB_135: Speaker = sp("Ltb", "U+135", -1.0, -1.0, 1.0);
 const RTB_135: Speaker = sp("Rtb", "U-135", 1.0, -1.0, 1.0);
 const LTM: Speaker = sp("Ltm", "U+090", -1.0, 0.0, 1.0);
 const RTM: Speaker = sp("Rtm", "U-090", 1.0, 0.0, 1.0);
+// TS 103 448 annex A: the surrounds of 3/2/2 and 3/2/4 (tables A.7 and A.8)
+const LS_SIDE: Speaker = sp("Ls", "M+110", -1.0, 0.0, 0.0);
+const RS_SIDE: Speaker = sp("Rs", "M-110", 1.0, 0.0, 0.0);
+// the top middle pair of 3/2/2 and 3/4/2 (tables A.6 and A.8)
+const LTM_A: Speaker = sp("Ltm", "U+090", -0.5, 0.0, 1.0);
+const RTM_A: Speaker = sp("Rtm", "U-090", 0.5, 0.0, 1.0);
+// the four top loudspeakers of 3/2/4 and 3/4/4 (tables A.5 and A.7)
+const LTF_030_A: Speaker = sp("Ltf", "U+030", -0.5, 0.5, 1.0);
+const RTF_030_A: Speaker = sp("Rtf", "U-030", 0.5, 0.5, 1.0);
+const LTB_110_A: Speaker = sp("Ltb", "U+110", -0.5, -0.5, 1.0);
+const RTB_110_A: Speaker = sp("Rtb", "U-110", 0.5, -0.5, 1.0);
+const LTF_045_A: Speaker = sp("Ltf", "U+045", -0.5, 0.5, 1.0);
+const RTF_045_A: Speaker = sp("Rtf", "U-045", 0.5, 0.5, 1.0);
+const LTB_135_A: Speaker = sp("Ltb", "U+135", -0.5, -0.5, 1.0);
+const RTB_135_A: Speaker = sp("Rtb", "U-135", 0.5, -0.5, 1.0);
 const LW: Speaker = sp("Lw", "M+060", -1.0, 0.677_419, 0.0);
 const RW: Speaker = sp("Rw", "M-060", 1.0, 0.677_419, 0.0);
 
@@ -150,14 +175,15 @@ pub const LAYOUTS: [Layout; 8] = [
     },
     Layout {
         name: "5.1.2",
-        itu: Some("2+5+0"),
-        speakers: &[L, R, C, LFE, LS_110, RS_110, LTF_030, RTF_030],
+        // BS.2051's 2+5+0 has a top front pair; annex A's 3/2/2 a top middle
+        itu: None,
+        speakers: &[L, R, C, LFE, LS_SIDE, RS_SIDE, LTM_A, RTM_A],
     },
     Layout {
         name: "5.1.4",
         itu: Some("4+5+0"),
         speakers: &[
-            L, R, C, LFE, LS_110, RS_110, LTF_030, RTF_030, LTB_110, RTB_110,
+            L, R, C, LFE, LS_SIDE, RS_SIDE, LTF_030_A, RTF_030_A, LTB_110_A, RTB_110_A,
         ],
     },
     Layout {
@@ -168,13 +194,13 @@ pub const LAYOUTS: [Layout; 8] = [
     Layout {
         name: "7.1.2",
         itu: None,
-        speakers: &[L, R, C, LFE, LRS, RRS, LSS, RSS, LTM, RTM],
+        speakers: &[L, R, C, LFE, LRS, RRS, LSS, RSS, LTM_A, RTM_A],
     },
     Layout {
         name: "7.1.4",
         itu: Some("4+7+0"),
         speakers: &[
-            L, R, C, LFE, LRS, RRS, LSS, RSS, LTF_045, RTF_045, LTB_135, RTB_135,
+            L, R, C, LFE, LRS, RRS, LSS, RSS, LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A,
         ],
     },
     Layout {
@@ -238,7 +264,7 @@ mod tests {
         let mask = |n: &str| layout(n).unwrap().wave_mask();
         assert_eq!(mask("2.0"), Some(0x3));
         assert_eq!(mask("5.1"), Some(0x60F));
-        assert_eq!(mask("5.1.2"), Some(0x560F));
+        assert_eq!(mask("5.1.2"), None);
         assert_eq!(mask("5.1.4"), Some(0x2D60F));
         assert_eq!(mask("7.1"), Some(0x63F));
         assert_eq!(mask("7.1.4"), Some(0x2D63F));
@@ -250,9 +276,10 @@ mod tests {
         }
     }
 
-    /// Clause 7.3.10 needs every loudspeaker on the surface of the room cube
-    /// and, on a row strictly between the front and back walls, loudspeakers
-    /// at x = -1 and x = 1.
+    /// Every loudspeaker is on the surface of the room cube, and every row
+    /// has a loudspeaker on each side of the middle, as a mirror pair: the
+    /// clause 7.3.10 panner then reaches each row's ends with the outermost
+    /// pair alone.
     #[test]
     fn positions_meet_the_conditions_of_the_point_panner() {
         for l in &LAYOUTS {
@@ -263,18 +290,39 @@ mod tests {
                 // z = 0 crosses the room and is no surface
                 let on_surface = x.abs() == 1.0 || y.abs() == 1.0 || z.abs() == 1.0;
                 assert!(on_surface, "{} {}", l.name, s.name);
-            }
-            for s in &speakers {
-                let [_, y, z] = s.position;
-                if y.abs() < 1.0 {
-                    let row: Vec<f64> = speakers
-                        .iter()
-                        .filter(|o| o.position[1] == y && o.position[2] == z)
-                        .map(|o| o.position[0])
-                        .collect();
-                    assert!(row.contains(&-1.0) && row.contains(&1.0), "{}", l.name);
-                }
+                let [x, y, z] = s.position;
+                assert!(
+                    speakers.iter().any(|o| o.position == [-x, y, z]),
+                    "{} {} has no mirror",
+                    l.name,
+                    s.name
+                );
             }
         }
+    }
+
+    /// The panner targets of TS 103 448 annex A, in the renderer's
+    /// coordinates (x = 2X − 1, y = 1 − 2Y).
+    #[test]
+    fn top_and_surround_targets_are_those_of_annex_a() {
+        let at = |l: &str, s: &str| {
+            let l = layout(l).unwrap();
+            l.speakers[l.index(s).unwrap()].position
+        };
+        for l in ["5.1.4", "7.1.4"] {
+            assert_eq!(at(l, "Ltf"), [-0.5, 0.5, 1.0]);
+            assert_eq!(at(l, "Rtb"), [0.5, -0.5, 1.0]);
+        }
+        for l in ["5.1.2", "7.1.2"] {
+            assert_eq!(at(l, "Ltm"), [-0.5, 0.0, 1.0]);
+            assert_eq!(at(l, "Rtm"), [0.5, 0.0, 1.0]);
+        }
+        for l in ["5.1.2", "5.1.4"] {
+            assert_eq!(at(l, "Ls"), [-1.0, 0.0, 0.0]);
+        }
+        assert_eq!(at("7.1", "Lss"), [-1.0, 0.0, 0.0]);
+        assert_eq!(at("7.1", "Lrs"), [-1.0, -1.0, 0.0]);
+        assert_eq!(at("9.1.6", "Ltf"), [-1.0, 1.0, 1.0]);
+        assert_eq!(at("9.1.6", "Ltm"), [-1.0, 0.0, 1.0]);
     }
 }

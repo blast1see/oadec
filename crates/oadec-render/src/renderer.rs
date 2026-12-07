@@ -17,6 +17,11 @@
 //! [`RampMode::Position`] is the other reading of a ramp, kept for
 //! measurement: the position (and the gain factor) move linearly and the
 //! panner runs at every sample of the ramp.
+//!
+//! An object is trimmed by where it is ([`crate::trim`]); a bed channel is
+//! not (ETSI TS 103 448 clause 5.3.2). The trims a programme carries are
+//! given with [`Renderer::set_trims`], from a sample on: every object takes
+//! them there, whether an event of its own comes then or not.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -25,9 +30,10 @@ use oadec_spatial::program::{
     ElementState, Event, FIRST_OBJECT_ID, Program, WarpMode, bed_channel_id,
 };
 
-use crate::direct::{BedMode, bed_gains_with};
+use crate::direct::{BedMode, bed_gains_with, is_lfe, speaker_anchored_gains};
 use crate::layout::Layout;
 use crate::point::PointPanner;
+use crate::trim::{LayoutTrim, Trims};
 
 /// What an input element is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,8 +116,12 @@ pub enum SmallLayout {
     /// - [`WarpMode::ProLogicIIx`], "Dolby Pro Logic IIx": rendered to 7.1,
     ///   then Ls = Lss + Lrs·(−1.2 dB) + Rrs·(−6.2 dB) and its mirror.
     ///
-    /// Beds take the same path; the warp moves objects only. Other layouts
-    /// are rendered as [`Self::Direct`]. Trims are not applied.
+    /// The warp moves objects only. Bed channels go to the 5.1 by TS 103 448
+    /// table 6 ([`BedMode::SpeakerAnchored`]), whatever the option, and to
+    /// the 2.0 by its Lo/Ro; under another [`BedMode`] they take the path of
+    /// the objects. Other layouts are rendered as [`Self::Direct`]. The trim
+    /// is the 5.1's, of the object's position before the warp
+    /// ([`crate::trim`]).
     Downmix(WarpMode),
 }
 
@@ -230,6 +240,8 @@ struct Change {
     ramp: u64,
     /// The object's position and gain factor, for [`RampMode::Position`].
     target: Option<([f64; 3], f64)>,
+    /// The state the gains are of, for a change of trims.
+    state: ElementState,
 }
 
 /// Per-element gain state.
@@ -252,6 +264,8 @@ struct Slot {
     /// ramp moves the position.
     from_target: Option<([f64; 3], f64)>,
     to_target: Option<([f64; 3], f64)>,
+    /// The state of the last change that took effect.
+    state: Option<ElementState>,
 }
 
 impl Slot {
@@ -283,6 +297,7 @@ impl Slot {
 
     fn apply(&mut self, change: Change, now: u64) {
         let at = change.at.max(now);
+        self.state = Some(change.state);
         if self.started {
             let from: Vec<f32> = (0..self.to.len()).map(|c| self.gain_at(c, at)).collect();
             self.from_target = self.target_at(at);
@@ -305,6 +320,41 @@ impl Slot {
             .map(|c| (c, self.to[c]))
             .collect();
     }
+}
+
+/// The ramp of an element's state.
+const fn ramp_of(state: &ElementState) -> u32 {
+    match state {
+        ElementState::Bed(s) => s.ramp,
+        ElementState::Object(s) => s.ramp,
+    }
+}
+
+/// The gains of bed channel `channel` on the output `layout`, of a bed with
+/// both back channels (`back_pair`) or not: under
+/// [`BedMode::SpeakerAnchored`] TS 103 448 table 6 of the output layout, or
+/// of the 5.1 of a downmix with the 2.0 its Lo/Ro; otherwise, and for the
+/// LFE, the layout the panner works in, folded.
+fn bed_row(
+    layout: &Layout,
+    fold: Option<&Fold>,
+    channel: BedChannel,
+    mode: BedMode,
+    back_pair: bool,
+) -> Vec<f64> {
+    if mode == BedMode::SpeakerAnchored && !is_lfe(channel) {
+        let table = fold.map_or(layout, |_| crate::layout::layout("5.1").expect("a layout"));
+        if let Some(g) = speaker_anchored_gains(table, channel, back_pair) {
+            if table.name == layout.name {
+                return g;
+            }
+            // Lo/Ro of the 5.1 (L R C LFE Ls Rs)
+            let a = db(-3.0);
+            return vec![g[0] + a * g[2] + a * g[4], g[1] + a * g[2] + a * g[5]];
+        }
+    }
+    let inner = fold.map_or(layout, |f| f.inner);
+    fold_gains(fold, &bed_gains_with(inner, channel, mode, back_pair))
 }
 
 /// `gains` through the fold rows, or unchanged without a fold.
@@ -342,6 +392,16 @@ fn room_position(pos: [f32; 3]) -> [f64; 3] {
     ]
 }
 
+/// A programme-model position clipped to the room for the trim: z from the
+/// floor, −1, as TS 103 448 pseudocode 16 and 17 take |Z|.
+fn trim_position(pos: [f32; 3]) -> [f64; 3] {
+    [
+        clip(f64::from(pos[0]), -1.0, 1.0),
+        clip(f64::from(pos[1]), -1.0, 1.0),
+        clip(f64::from(pos[2]), -1.0, 1.0),
+    ]
+}
+
 /// The linear factor of an OAMD gain (TS 103 420 clause B.2.4: applied to the
 /// element's audio).
 fn linear(gain: Gain) -> f64 {
@@ -371,6 +431,10 @@ pub struct Renderer {
     position: u64,
     late: u64,
     options: RenderOptions,
+    /// How the layout is trimmed.
+    trim: LayoutTrim,
+    /// The trims the programme asks for.
+    trims: Trims,
 }
 
 impl Renderer {
@@ -401,6 +465,9 @@ impl Renderer {
             .filter(|(_, s)| !s.lfe)
             .map(|(i, s)| (i, s.position))
             .unzip();
+        let back_pair = [BedChannel::Lb, BedChannel::Rb]
+            .iter()
+            .all(|ch| elements.iter().any(|e| e.kind == Element::Bed(*ch)));
         let slots = elements
             .iter()
             .map(|e| Slot {
@@ -414,13 +481,12 @@ impl Renderer {
                 fixed_outputs: Vec::new(),
                 pending: VecDeque::new(),
                 bed: match e.kind {
-                    Element::Bed(ch) => {
-                        fold_gains(fold.as_ref(), &bed_gains_with(inner, ch, options.bed))
-                    }
+                    Element::Bed(ch) => bed_row(layout, fold.as_ref(), ch, options.bed, back_pair),
                     _ => Vec::new(),
                 },
                 from_target: None,
                 to_target: None,
+                state: None,
             })
             .collect();
         let mut ids = BTreeMap::new();
@@ -432,6 +498,12 @@ impl Renderer {
             }
         }
         let scratch = vec![0.0; positions.len()];
+        // the 2.0 of a downmix is trimmed as its 5.1
+        let trim = LayoutTrim::of(if fold.is_some() {
+            crate::layout::layout("5.1").expect("a layout")
+        } else {
+            layout
+        });
         Ok(Self {
             layout,
             slots,
@@ -445,7 +517,87 @@ impl Renderer {
             position: 0,
             late: 0,
             options,
+            trim,
+            trims: Trims::default(),
         })
+    }
+
+    /// The trims the programme asks for from sample `from` on. Every object
+    /// takes them at `from`: an event at `from` or after it, pushed before
+    /// or after this, is placed with them, and an object without one there
+    /// moves from the gains it has to its new ones at `from`, over the ramp
+    /// of its state. Until it is called the trim is automatic.
+    pub fn set_trims(&mut self, trims: Trims, from: u64) {
+        if trims == self.trims {
+            return;
+        }
+        self.trims = trims;
+        for index in 0..self.slots.len() {
+            if self.slots[index].kind != Element::Object {
+                continue;
+            }
+            let pending = &self.slots[index].pending;
+            let retrimmed: Vec<(usize, ElementState)> = pending
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.at >= from)
+                .map(|(k, c)| (k, c.state.clone()))
+                .collect();
+            // the state in effect at `from`, when no event comes then
+            let held = if pending.iter().any(|c| c.at == from) {
+                None
+            } else {
+                pending
+                    .iter()
+                    .rev()
+                    .find(|c| c.at < from)
+                    .map(|c| c.state.clone())
+                    .or_else(|| self.slots[index].state.clone())
+            };
+            for (k, state) in retrimmed {
+                let gains = self.gains(index, &state).expect("pushed already");
+                let target = self.target(&state);
+                let c = &mut self.slots[index].pending[k];
+                (c.gains, c.target) = (gains, target);
+            }
+            if let Some(state) = held {
+                let gains = self.gains(index, &state).expect("pushed already");
+                let change = Change {
+                    at: from,
+                    gains,
+                    ramp: u64::from(ramp_of(&state)),
+                    target: self.target(&state),
+                    state,
+                };
+                let pending = &mut self.slots[index].pending;
+                let k = pending.partition_point(|c| c.at <= from);
+                pending.insert(k, change);
+            }
+        }
+    }
+
+    /// The trims the programme asks for.
+    #[must_use]
+    pub const fn trims(&self) -> &Trims {
+        &self.trims
+    }
+
+    /// How the layout is trimmed.
+    #[must_use]
+    pub const fn layout_trim(&self) -> LayoutTrim {
+        self.trim
+    }
+
+    /// What of `trims` the render does not apply ([`LayoutTrim::unapplied`]).
+    #[must_use]
+    pub fn unapplied(&self, trims: &Trims) -> Vec<&'static str> {
+        let folded_stereo = self.fold.is_some() && self.layout.name == "2.0";
+        self.trim.unapplied(trims, folded_stereo)
+    }
+
+    /// The trim factor of an object at `pos`.
+    fn trim_at(&self, pos: [f32; 3]) -> f64 {
+        db(self.trim.db(&self.trims, trim_position(pos)))
     }
 
     /// A renderer of the elements of `program` (see [`program_elements`]).
@@ -487,7 +639,11 @@ impl Renderer {
         match (self.options.ramp, state) {
             (RampMode::Position, ElementState::Object(s)) => Some((
                 self.object_position(s.pos),
-                if s.active { linear(s.gain) } else { 0.0 },
+                if s.active {
+                    linear(s.gain) * self.trim_at(s.pos)
+                } else {
+                    0.0
+                },
             )),
             _ => None,
         }
@@ -517,7 +673,11 @@ impl Renderer {
                 }
             }
             (Element::Object, ElementState::Object(s)) => {
-                let k = if s.active { linear(s.gain) } else { 0.0 };
+                let k = if s.active {
+                    linear(s.gain) * self.trim_at(s.pos)
+                } else {
+                    0.0
+                };
                 let p = self.object_position(s.pos);
                 self.panner.gains(p, &mut self.scratch);
                 let inner = &mut self.unfolded;
@@ -574,10 +734,7 @@ impl Renderer {
         } else {
             None
         };
-        let ramp = match state {
-            ElementState::Bed(s) => s.ramp,
-            ElementState::Object(s) => s.ramp,
-        };
+        let ramp = ramp_of(state);
         if sample_pos < self.position {
             self.late += 1;
         }
@@ -590,6 +747,7 @@ impl Renderer {
                 gains,
                 ramp: u64::from(ramp),
                 target,
+                state: state.clone(),
             },
         );
         Ok(())
@@ -894,10 +1052,11 @@ mod tests {
         r.push(0, 1, &off).unwrap();
         r.push(0, 2, &bed(Gain::MinusInfinity, 0)).unwrap();
         let out = run(&mut r, &[1.0; 3]);
-        let g = (10f64.powf(-6.0 / 20.0) * std::f64::consts::FRAC_1_SQRT_2) as f32;
+        // the side bed goes to the surround of 5.1 whole (TS 103 448 table
+        // 6, g = 1 without a back pair), untrimmed
         let ls = l.index("Ls").unwrap();
-        assert_eq!(out[0], g, "the side bed of 5.1 is split front and back");
-        assert_eq!(out[ls], g);
+        assert!((f64::from(out[ls]) - db(-6.0)).abs() < 1e-7, "{out:?}");
+        assert_eq!(out[0], 0.0);
         assert!(out[6..].iter().all(|v| *v == 0.0));
     }
 
@@ -935,9 +1094,10 @@ mod tests {
             r.push(9, 0, &bed(Gain::Db(0), 0)),
             Err(RenderError::UnknownElement(9))
         );
-        // L bed 1, LFE 2, ISF 4 (ignored), object 8
+        // L bed 1, LFE 2, ISF 4 (ignored), object 8, trimmed at the back
         let out = run(&mut r, &[1.0, 2.0, 4.0, 8.0]);
-        assert_eq!(out, [1.0, 0.0, 0.0, 2.0, 0.0, 8.0]);
+        let back = 8.0 * 10f64.powf(-3.0 / 20.0);
+        assert!(near(&out, &[1.0, 0.0, 0.0, 2.0, 0.0, back]), "{out:?}");
     }
 
     /// A late event is counted and takes effect at the next rendered sample.
@@ -986,8 +1146,9 @@ mod tests {
         ElementSpec { id: None, kind }
     }
 
+    /// A renderer of the fold alone: the trims are off.
     fn with_small(layout_name: &str, small: SmallLayout, elements: &[ElementSpec]) -> Renderer {
-        Renderer::with_options(
+        let mut r = Renderer::with_options(
             layout(layout_name).unwrap(),
             elements,
             RenderOptions {
@@ -995,7 +1156,9 @@ mod tests {
                 ..RenderOptions::default()
             },
         )
-        .unwrap()
+        .unwrap();
+        r.set_trims(Trims::Off, 0);
+        r
     }
 
     fn object_gains(layout_name: &str, small: SmallLayout, pos: [f32; 3]) -> Vec<f32> {
@@ -1090,9 +1253,11 @@ mod tests {
         ));
     }
 
-    /// Beds take the same path without the warp, and the LFE leaves 2.0.
+    /// Beds go by table 6 of the 5.1, unwarped, whatever the downmix; the
+    /// 2.0 is its Lo/Ro, and the LFE leaves 2.0. g is m with both back
+    /// channels in the bed, 1 without them.
     #[test]
-    fn beds_fold_but_do_not_warp() {
+    fn beds_go_by_table_6_of_the_51() {
         let a = 10f64.powf(-3.0 / 20.0);
         let elements = [
             spec(Element::Bed(BedChannel::Lb)),
@@ -1103,13 +1268,35 @@ mod tests {
         for i in 0..3 {
             r.push(i, 0, &bed(Gain::Db(0), 0)).unwrap();
         }
-        assert!(near(&run(&mut r, &[1.0, 0.0, 0.0]), &[a, 0.0]));
+        assert!(near(&run(&mut r, &[1.0, 0.0, 0.0]), &[a * H, 0.0]));
         assert!(near(&run(&mut r, &[0.0, 1.0, 0.0]), &[0.0, 0.0]));
-        let mut r = with_small("5.1", SmallLayout::Downmix(WarpMode::Warping), &elements);
-        r.push(2, 0, &bed(Gain::Db(0), 0)).unwrap();
+        assert!(near(&run(&mut r, &[0.0, 0.0, 1.0]), &[a, 0.0]));
+        for mode in [WarpMode::Warping, WarpMode::LoRo, WarpMode::ProLogicIIx] {
+            let mut r = with_small("5.1", SmallLayout::Downmix(mode), &elements);
+            r.push(2, 0, &bed(Gain::Db(0), 0)).unwrap();
+            assert!(near(
+                &run(&mut r, &[0.0, 0.0, 1.0]),
+                &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            ));
+            // the back channel by the 5.1's column, not through the 7.1 a
+            // Lo/Ro or Pro Logic IIx downmix folds from
+            let mut r = with_small("5.1", SmallLayout::Downmix(mode), &elements);
+            r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+            assert!(near(
+                &run(&mut r, &[1.0, 0.0, 0.0]),
+                &[0.0, 0.0, 0.0, 0.0, H, 0.0]
+            ));
+        }
+        let pair = [
+            spec(Element::Bed(BedChannel::Ls)),
+            spec(Element::Bed(BedChannel::Lb)),
+            spec(Element::Bed(BedChannel::Rb)),
+        ];
+        let mut r = with_small("5.1", SmallLayout::Downmix(WarpMode::Warping), &pair);
+        r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
         assert!(near(
-            &run(&mut r, &[0.0, 0.0, 1.0]),
-            &[H, 0.0, 0.0, 0.0, H, 0.0]
+            &run(&mut r, &[1.0, 0.0, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, H, 0.0]
         ));
     }
 
@@ -1273,6 +1460,196 @@ mod tests {
         )
         .unwrap();
         r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+        // untrimmed: a bed channel is not
         assert!(near(&run(&mut r, &[1.0]), &[0.0, H]));
+    }
+
+    /// The automatic trim of 5.1: an object by its position before the
+    /// warp; no bed channel (TS 103 448 clause 5.3.2); 7.1.4 has no
+    /// automatic trim.
+    #[test]
+    fn elements_are_trimmed_where_they_are() {
+        let elements = [
+            spec(Element::Object),
+            spec(Element::Bed(BedChannel::Tfl)),
+            spec(Element::Bed(BedChannel::LFE)),
+        ];
+        let mut r =
+            Renderer::with_options(layout("5.1").unwrap(), &elements, RenderOptions::default())
+                .unwrap();
+        assert_eq!(r.trims(), &Trims::Automatic);
+        assert_eq!(r.layout_trim().configuration, 1);
+        // y = 0.5 is Y = 0.25 before the warp: 0.25/0.6 of -3 dB; the warp
+        // takes it to y = 0, half way between L and Ls
+        r.push(0, 0, &object([-1.0, 0.5, 0.0], 0)).unwrap();
+        for i in 1..3 {
+            r.push(i, 0, &bed(Gain::Db(0), 0)).unwrap();
+        }
+        let t = db(-3.0 * 0.25 / 0.6);
+        assert!(near(
+            &run(&mut r, &[1.0, 0.0, 0.0]),
+            &[H * t, 0.0, 0.0, 0.0, H * t, 0.0]
+        ));
+        // table 6: the top front bed into the surround at -3 dB
+        assert!(near(
+            &run(&mut r, &[0.0, 1.0, 0.0]),
+            &[0.0, 0.0, 0.0, 0.0, H, 0.0]
+        ));
+        assert!(near(
+            &run(&mut r, &[0.0, 0.0, 1.0]),
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        ));
+        let mut r = one_object("7.1.4");
+        assert_eq!(r.layout_trim().configuration, 8);
+        r.push(0, 0, &object([-1.0, -1.0, 0.0], 0)).unwrap();
+        assert_eq!(run(&mut r, &[1.0])[4], 1.0);
+    }
+
+    /// The 2.0 of a downmix is trimmed as its 5.1, a 2.0 panned directly as
+    /// itself (configuration 0, -4.5 dB).
+    #[test]
+    fn a_stereo_is_trimmed_as_what_it_is_made_from() {
+        let elements = [spec(Element::Object)];
+        let folded = Renderer::new(layout("2.0").unwrap(), &elements).unwrap();
+        assert_eq!(folded.layout_trim(), LayoutTrim::of(layout("5.1").unwrap()));
+        assert_eq!(folded.layout_trim().configuration, 1);
+        let direct = Renderer::with_options(
+            layout("2.0").unwrap(),
+            &elements,
+            RenderOptions {
+                small: SmallLayout::Direct,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(direct.layout_trim().configuration, 0);
+        assert_eq!(direct.layout_trim().max_db, -4.5);
+    }
+
+    /// The trim takes |Z| below ear level, where the panner puts the object
+    /// at ear level: at the floor the whole automatic trim of the 5.1.
+    #[test]
+    fn an_object_below_ear_level_is_trimmed_by_its_height() {
+        let mut r = one_object("5.1");
+        r.push(0, 0, &object([-1.0, 1.0, -1.0], 0)).unwrap();
+        assert!(near(
+            &run(&mut r, &[1.0]),
+            &[db(-3.0), 0.0, 0.0, 0.0, 0.0, 0.0]
+        ));
+    }
+
+    /// Bed channels follow table 6 where a point at their position would
+    /// not: the wide channel to the front alone at -3 dB, the top side
+    /// between the top front and top back of 7.1.4, the top front of 7.1
+    /// into its side surround at -3 dB.
+    #[test]
+    fn beds_go_by_table_6() {
+        let elements = [
+            spec(Element::Bed(BedChannel::Lw)),
+            spec(Element::Bed(BedChannel::Tsr)),
+            spec(Element::Bed(BedChannel::Tfl)),
+        ];
+        for (name, input, routes) in [
+            ("7.1.4", [1.0, 0.0, 0.0], &[("L", H)][..]),
+            ("7.1.4", [0.0, 1.0, 0.0], &[("Rtf", H), ("Rtb", H)][..]),
+            ("7.1", [0.0, 0.0, 1.0], &[("Lss", H)][..]),
+        ] {
+            let l = layout(name).unwrap();
+            let mut r = with_small(name, SmallLayout::default(), &elements);
+            for i in 0..3 {
+                r.push(i, 0, &bed(Gain::Db(0), 0)).unwrap();
+            }
+            let mut want = vec![0.0; l.channels()];
+            for &(speaker, g) in routes {
+                want[l.index(speaker).unwrap()] = g;
+            }
+            assert!(near(&run(&mut r, &input), &want), "{name} {input:?}");
+        }
+        // a 2.0 panned directly: the centre to both at -3 dB
+        let centre = [spec(Element::Bed(BedChannel::C))];
+        let mut r = with_small("2.0", SmallLayout::Direct, &centre);
+        r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+        assert!(near(&run(&mut r, &[1.0]), &[H, H]));
+    }
+
+    /// The trims a programme gives take effect at their sample for every
+    /// object: one without an event there (off at 1, then its own surround
+    /// trim of the 5.1's configuration at 2), and an event at or after it
+    /// that was pushed before them.
+    #[test]
+    fn the_trims_of_a_programme_reach_every_object_at_their_sample() {
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let mut r = Renderer::new(
+            layout("5.1").unwrap(),
+            &[spec(Element::Object), spec(Element::Object)],
+        )
+        .unwrap();
+        let back = [0.0, -1.0, 0.0];
+        let front = [0.0, 1.0, 0.0];
+        r.push(0, 0, &object(back, 0)).unwrap();
+        r.push(1, 0, &object(front, 0)).unwrap();
+        r.push(1, 2, &object(back, 0)).unwrap();
+        r.set_trims(Trims::Off, 1);
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[1].surround_db = Some(-6.0);
+        r.set_trims(Trims::PerConfiguration(Box::new(configs)), 2);
+        let one = run(&mut r, &[1.0, 0.0].repeat(3));
+        let other = run(&mut r, &[0.0, 1.0]);
+        let surround = |g: f64| [0.0, 0.0, 0.0, 0.0, H * g, H * g];
+        assert!(near(&one[..6], &surround(db(-3.0))), "{one:?}");
+        assert!(near(&one[6..12], &surround(1.0)), "{one:?}");
+        assert!(near(&one[12..], &surround(db(-6.0))), "{one:?}");
+        // the event of object 1 at 2 was pushed under the automatic trim
+        assert!(near(&other, &surround(db(-6.0))), "{other:?}");
+    }
+
+    /// An object without an event moves to its new trim over the ramp of its
+    /// state, from where it is.
+    #[test]
+    fn a_change_of_trims_ramps_as_the_object_does() {
+        let mut r = one_object("5.1");
+        r.push(0, 0, &object([0.0, -1.0, 0.0], 2)).unwrap();
+        r.set_trims(Trims::Off, 2);
+        let out = run(&mut r, &[1.0; 5]);
+        let at = |i: usize| f64::from(out[6 * i + 4]) / H;
+        let t = db(-3.0);
+        assert!(
+            (at(1) - t).abs() < 1e-6 && (at(2) - t).abs() < 1e-6,
+            "{out:?}"
+        );
+        assert!((at(3) - (t + 1.0) / 2.0).abs() < 1e-6, "{out:?}");
+        assert!((at(4) - 1.0).abs() < 1e-6, "{out:?}");
+    }
+
+    /// In the position reading of a ramp the trim goes with the gain factor.
+    #[test]
+    fn a_position_ramp_carries_the_trim() {
+        let options = RenderOptions {
+            ramp: RampMode::Position,
+            ..RenderOptions::default()
+        };
+        let ramp = |trims: Trims| {
+            let mut r =
+                Renderer::with_options(layout("5.1").unwrap(), &[spec(Element::Object)], options)
+                    .unwrap();
+            r.set_trims(trims, 0);
+            r.push(0, 0, &object([0.0, 1.0, 0.0], 0)).unwrap();
+            r.push(0, 1, &object([0.0, -1.0, 0.0], 2)).unwrap();
+            run(&mut r, &[1.0; 4])
+        };
+        let out = ramp(Trims::Automatic);
+        assert!(near(&out[..6], &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0]));
+        let end = H * db(-3.0);
+        assert!(near(&out[18..], &[0.0, 0.0, 0.0, 0.0, end, end]), "{out:?}");
+        // halfway the factor is halfway between the untrimmed start and the
+        // trimmed end, where the position is
+        let untrimmed = ramp(Trims::Off);
+        let k = (1.0 + db(-3.0)) / 2.0;
+        let half: Vec<f64> = untrimmed[12..18]
+            .iter()
+            .map(|&g| f64::from(g) * k)
+            .collect();
+        assert!(half.iter().any(|&g| g > 0.1), "{untrimmed:?}");
+        assert!(near(&out[12..18], &half), "{out:?} {untrimmed:?}");
     }
 }
