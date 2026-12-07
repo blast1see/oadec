@@ -59,30 +59,64 @@ pub const JOC_COMPAT_DOLBY: &str = "joc compat: dolby (the first frame, a splice
 pub const JOC_COMPAT_NOTHING_TO_DO: &str = "joc compat: dolby changes nothing here: it applies \
      to the JOC objects of an E-AC-3 stream with --format damf or adm";
 
+/// What `--joc-compat dolby-unmuted` says on stderr when the decode follows
+/// it (round 10): the first frame and a gap as `dolby` has them, a splice as
+/// the standard's reading has it, with nothing muted.
+pub const JOC_COMPAT_DOLBY_UNMUTED: &str = "joc compat: dolby-unmuted (the first frame and a gap \
+     decoded as Dolby Reference Player 4.3 was measured to behave; a splice as the standard \
+     reads it, not muted)";
+
+/// What `--joc-compat dolby-unmuted` says on stderr where it has nothing to
+/// act on, as [`JOC_COMPAT_NOTHING_TO_DO`] does for `dolby`.
+pub const JOC_COMPAT_UNMUTED_NOTHING_TO_DO: &str = "joc compat: dolby-unmuted changes nothing \
+     here: it applies to the JOC objects of an E-AC-3 stream with --format damf or adm";
+
+/// The line a decode that follows `compat` says once its objects have a
+/// pipeline: none under [`JocCompat::Standard`].
+#[must_use]
+pub const fn compat_line(compat: JocCompat) -> Option<&'static str> {
+    match compat {
+        JocCompat::Standard => None,
+        JocCompat::Dolby => Some(JOC_COMPAT_DOLBY),
+        JocCompat::DolbyUnmuted => Some(JOC_COMPAT_DOLBY_UNMUTED),
+    }
+}
+
+/// The line a decode that makes no JOC objects says under `compat`: none
+/// under [`JocCompat::Standard`].
+#[must_use]
+pub const fn nothing_to_do_line(compat: JocCompat) -> Option<&'static str> {
+    match compat {
+        JocCompat::Standard => None,
+        JocCompat::Dolby => Some(JOC_COMPAT_NOTHING_TO_DO),
+        JocCompat::DolbyUnmuted => Some(JOC_COMPAT_UNMUTED_NOTHING_TO_DO),
+    }
+}
+
 /// The remarks of a decode that makes no JOC objects, with
-/// [`JOC_COMPAT_NOTHING_TO_DO`] said under [`JocCompat::Dolby`] ahead of the
-/// first thing the decode says, or by [`finish`](Self::finish) when it ends
+/// [`nothing_to_do_line`] said under a mode other than [`JocCompat::Standard`]
+/// ahead of the first thing the decode says, or by [`finish`](Self::finish) when it ends
 /// having said nothing. A decode refused before it says anything -- a stream
 /// that cannot be read, a codec an option does not fit, a presentation the
 /// stream does not have -- says nothing of a mode it never ran. Under
 /// [`JocCompat::Standard`] it is `remarks` to the byte.
 pub struct JocCompatRemarks<'a> {
-    pending: bool,
+    pending: Option<&'static str>,
     remarks: &'a mut dyn Write,
 }
 
 impl<'a> JocCompatRemarks<'a> {
-    /// `remarks`, with the line pending under [`JocCompat::Dolby`].
+    /// `remarks`, with the line of `compat` pending ([`nothing_to_do_line`]).
     pub fn new(compat: JocCompat, remarks: &'a mut dyn Write) -> Self {
         Self {
-            pending: compat == JocCompat::Dolby,
+            pending: nothing_to_do_line(compat),
             remarks,
         }
     }
 
     fn say(&mut self) -> io::Result<()> {
-        if std::mem::take(&mut self.pending) {
-            writeln!(self.remarks, "{JOC_COMPAT_NOTHING_TO_DO}")?;
+        if let Some(line) = self.pending.take() {
+            writeln!(self.remarks, "{line}")?;
         }
         Ok(())
     }
@@ -1675,18 +1709,19 @@ impl Written {
 }
 
 /// Runs the object output for an E-AC-3 JOC stream; `base` is the output path
-/// without extension.
+/// without extension. The objects follow [`JocCompat::default()`], unsaid,
+/// as the command line's default does.
 pub fn run(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
-    run_with(source, base, opts, JocCompat::Standard, err)
+    run_as(source, base, opts, JocCompat::default(), false, err)
 }
 
-/// [`run`], the JOC objects following `compat` (`--joc-compat`).
-/// [`JocCompat::Standard`] is [`run`] to the byte.
+/// [`run`], the JOC objects following `compat` (`--joc-compat`), which is
+/// said on `err` ([`compat_line`]).
 pub fn run_with(
     source: &crate::source::Source,
     base: &Path,
@@ -1694,7 +1729,21 @@ pub fn run_with(
     compat: JocCompat,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
-    let written = write_with(source, base, opts, compat, err)?;
+    run_as(source, base, opts, compat, true, err)
+}
+
+/// [`run_with`], saying the line of `compat` ([`compat_line`]) only where
+/// `said`: a mode the command line was given is said, the default is not
+/// (round 10).
+pub fn run_as(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
+    said: bool,
+    err: &mut dyn Write,
+) -> Result<Verdict> {
+    let written = write_as(source, base, opts, compat, said, err)?;
     written.print_summary(err)?;
     written.write_loss_report()?;
     Ok(written.findings().report(err)?)
@@ -1703,26 +1752,42 @@ pub fn run_with(
 /// Decodes the objects of an E-AC-3 JOC stream into a DAMF set or an ADM BWF
 /// file at `base`, the output path without extension, and prints nothing.
 /// What the decode has to say while it runs goes to `remarks`, a line at a
-/// time.
+/// time. The objects follow [`JocCompat::default()`], unsaid, as the command
+/// line's default does.
 pub fn write(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
-    write_with(source, base, opts, JocCompat::Standard, remarks)
+    write_as(source, base, opts, JocCompat::default(), false, remarks)
 }
 
 /// [`write`], the JOC objects following `compat` (`--joc-compat`): where the
 /// first frame starts from, what a splice of the sequence counter does and
-/// what a gap in it does. [`JocCompat::Standard`] is [`write`] to the byte;
-/// [`JocCompat::Dolby`] says so on `remarks` once the first frame has passed
-/// its checks and the objects have a pipeline, before the `program:` line.
+/// what a gap in it does. [`write`] is [`write_as`] under the default mode,
+/// unsaid; this says a mode other than [`JocCompat::Standard`] on `remarks`
+/// ([`compat_line`]) once the first frame has passed its checks and the
+/// objects have a pipeline, before the `program:` line.
 pub fn write_with(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     compat: JocCompat,
+    remarks: &mut dyn Write,
+) -> Result<Written> {
+    write_as(source, base, opts, compat, true, remarks)
+}
+
+/// [`write_with`], saying the line of `compat` ([`compat_line`]) only where
+/// `said`. What the decode writes, the loss report's `policy` included, is
+/// that of [`write_with`] either way.
+pub fn write_as(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
+    said: bool,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
     let started = Instant::now();
@@ -1867,8 +1932,8 @@ pub fn write_with(
             ));
             // said once the first frame has given the objects a pipeline and
             // the output is open: a run refused before that never ran the mode
-            if compat == JocCompat::Dolby {
-                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;
+            if let Some(line) = compat_line(compat).filter(|_| said) {
+                writeln!(remarks, "{line}")?;
             }
             let clip = match &joc {
                 Some(j) => format!(
@@ -1896,7 +1961,12 @@ pub fn write_with(
         }
         let pl = pipeline.as_mut().expect("created above");
         let w = sink.as_mut().expect("created above");
-        // metadata: event times count from the first frame's first sample, less the decoder delay
+        // metadata: an event is `smploffst` samples past the first sample of
+        // its syncframe (ETSI TS 102 366 clause H.2.2.3.2; TS 103 420 clause
+        // 5.3.2 adds 1 536 per frame and has no term for the decoder). The
+        // output drops the decoder delay, so sample `frame_start` of the
+        // output is the first sample of this frame, on the timeline of the
+        // encoder's input: no delay is taken off the event time.
         for (o, smploffst) in &oamds {
             if let Some(p) = &program
                 && Program::from_oamd(o) != *p
@@ -1906,12 +1976,7 @@ pub fn write_with(
                     "warning: frame {frame_index}: the program changed; keeping the first"
                 )?;
             }
-            let (base, offset) = if frame_start >= DECODER_DELAY as u64 {
-                (frame_start - DECODER_DELAY as u64, u64::from(*smploffst))
-            } else {
-                let short = DECODER_DELAY as u64 - frame_start;
-                (0, u64::from(*smploffst).saturating_sub(short))
-            };
+            let (base, offset) = (frame_start, u64::from(*smploffst));
             let result = timeline.push(o, base, offset, |event| w.push_event(event));
             if result.is_err() {
                 tally.payload_errors += 1;
@@ -2002,13 +2067,14 @@ pub fn write_with(
     })
 }
 
-/// The loss report's `policy` under `--joc-compat dolby`: the mode and the
-/// three rules it ran, by the names the tap gives them (decision D20 of
-/// round 8). `None` under `standard`, whose report is the one it always was.
+/// The loss report's `policy` under `--joc-compat dolby` or `dolby-unmuted`:
+/// the mode and the three rules it ran, by the names the tap gives them
+/// (decision D20 of round 8). `None` under `standard`, whose report is the
+/// one it always was.
 fn compat_policy(compat: JocCompat) -> Option<Value> {
-    (compat == JocCompat::Dolby).then(|| {
+    (compat != JocCompat::Standard).then(|| {
         json!({
-            "joc_compat": "dolby",
+            "joc_compat": compat.name(),
             "first_frame": tap::first_frame_name(compat.first_frame()),
             "splice": tap::splice_name(compat.splice()),
             "gap": tap::gap_name(compat.gap()),
@@ -2122,6 +2188,47 @@ mod tests {
                 "program: one\nsummary: two\n"
             );
         }
+        let unmuted = format!("{JOC_COMPAT_UNMUTED_NOTHING_TO_DO}\n");
+        assert_eq!(
+            said(JocCompat::DolbyUnmuted, &words, true),
+            format!("{unmuted}program: one\nsummary: two\n")
+        );
+        assert_eq!(said(JocCompat::DolbyUnmuted, &[], true), unmuted);
+    }
+
+    /// Round 10: each mode says its own line, `standard` none; and the loss
+    /// report's `policy` names the mode and its three rules, `standard` none.
+    #[test]
+    fn each_mode_says_its_own_line_and_policy() {
+        assert_eq!(compat_line(JocCompat::Standard), None);
+        assert_eq!(compat_line(JocCompat::Dolby), Some(JOC_COMPAT_DOLBY));
+        assert_eq!(
+            compat_line(JocCompat::DolbyUnmuted),
+            Some(JOC_COMPAT_DOLBY_UNMUTED)
+        );
+        assert_eq!(nothing_to_do_line(JocCompat::Standard), None);
+        assert_eq!(
+            nothing_to_do_line(JocCompat::Dolby),
+            Some(JOC_COMPAT_NOTHING_TO_DO)
+        );
+        assert_eq!(
+            nothing_to_do_line(JocCompat::DolbyUnmuted),
+            Some(JOC_COMPAT_UNMUTED_NOTHING_TO_DO)
+        );
+        assert_eq!(compat_policy(JocCompat::Standard), None);
+        assert_eq!(
+            compat_policy(JocCompat::DolbyUnmuted),
+            Some(json!({
+                "joc_compat": "dolby-unmuted",
+                "first_frame": "own-matrix",
+                "splice": "reset-ramp",
+                "gap": "reset-ramp",
+            }))
+        );
+        assert_eq!(
+            compat_policy(JocCompat::Dolby).map(|p| p["joc_compat"].clone()),
+            Some(json!("dolby"))
+        );
     }
 
     /// The smallest JOC payload there is: a 5.X downmix and one object, absent.
@@ -2485,6 +2592,20 @@ mod tests {
                     GapRule::ResetRamp
                 ),
             "dolby"
+        );
+        let unmuted = told(JocCompat::DolbyUnmuted);
+        assert!(
+            unmuted
+                == by_hand(
+                    FirstFrame::OwnMatrix,
+                    SpliceRule::ResetRamp,
+                    GapRule::ResetRamp
+                ),
+            "dolby-unmuted"
+        );
+        assert!(
+            unmuted != dolby,
+            "dolby-unmuted is dolby but for the splice"
         );
         let standard = told(JocCompat::Standard);
         assert!(standard == decode(&|_: &mut Pipeline| {}), "standard");

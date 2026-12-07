@@ -331,11 +331,13 @@ enum Command {
         /// JOC: which decoder the objects follow where the standard prints no
         /// rule or one Dolby's decoder does not keep: the first frame, a
         /// restart of the JOC sequence counter (a splice) and a gap in it.
-        /// standard (the default) is clause 6.6.5 as printed; dolby follows
-        /// Dolby Reference Player 4.3 where it was measured (docs/joc.md says
-        /// which rules were), and is said on stderr. It acts on an E-AC-3
-        /// stream with --format damf or adm; elsewhere it says so on stderr
-        /// and changes nothing.
+        /// dolby, the default (it was standard up to 0.12.0: a change of the
+        /// default output), follows Dolby Reference Player 4.3 where it was
+        /// measured (docs/joc.md says which rules were); standard is clause
+        /// 6.6.5 as printed, the decode of 0.12.0 and earlier. It acts on an E-AC-3
+        /// stream with --format damf or adm. A mode given is said on stderr,
+        /// and elsewhere says so and changes nothing; the default is not
+        /// said.
         #[arg(long, value_enum, value_name = "DECODER")]
         joc_compat: Option<JocCompatArg>,
         /// JOC measurement: hold the matrices back by this many time slots
@@ -690,11 +692,14 @@ fn piped(file: &std::path::Path) -> Option<anyhow::Result<std::io::StdinLock<'st
 /// by the decode once it has read what the stream is, says nothing of a mode
 /// it never ran.
 fn joc_compat_does_nothing<T>(
-    compat: JocCompat,
+    given: Option<JocCompat>,
     err: &mut dyn std::io::Write,
     run: impl FnOnce(&mut dyn std::io::Write) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let mut remarks = eac3_objects::JocCompatRemarks::new(compat, err);
+    // the default is not said, here or where it acts (round 10): under
+    // `standard` the remarks are `err` to the byte
+    let said = given.unwrap_or(JocCompat::Standard);
+    let mut remarks = eac3_objects::JocCompatRemarks::new(said, err);
     let done = run(&mut remarks)?;
     remarks.finish()?;
     Ok(done)
@@ -891,8 +896,11 @@ where
             // --joc-compat is not refused where it has nothing to act on, so
             // that one command line serves a batch of every kind of stream:
             // a decode to samples makes no objects, and says so once every
-            // refusal below has passed (`joc_compat_does_nothing`)
-            let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);
+            // refusal below has passed (`joc_compat_does_nothing`). The
+            // default is dolby (round 10, V6) and is not said: what is said is
+            // the mode the command line gave
+            let joc_compat_given = joc_compat.map(JocCompat::from);
+            let joc_compat = joc_compat_given.unwrap_or(JocCompat::Dolby);
             if every_programme {
                 // Every programme is a file of its own, written in one pass
                 // over a stream read once, from a file or a pipe.
@@ -931,7 +939,7 @@ where
                     report,
                     pipeline_stats,
                 };
-                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
                     every::decode(&asked, err)
                 });
             }
@@ -986,7 +994,7 @@ where
                         report,
                         pipeline_stats,
                     };
-                    break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                    break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
                         every::decode(&asked, err)
                     });
                 }
@@ -1005,7 +1013,7 @@ where
                             Err(anyhow::anyhow!(EVERY_TAKES_LITTLE))
                         } else {
                             say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
-                            joc_compat_does_nothing(joc_compat, err, |err| {
+                            joc_compat_does_nothing(joc_compat_given, err, |err| {
                                 decode::run_every(
                                     &source,
                                     &output,
@@ -1118,7 +1126,7 @@ where
                     report,
                     pipeline_stats,
                 };
-                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
                     samples::decode(asked, err)
                 });
             }
@@ -1291,29 +1299,36 @@ where
                         match free {
                             Err(e) => Err(e),
                             Ok(()) => {
-                                eac3_objects::run_with(&source, &output, &options, joc_compat, err)
-                                    .and_then(|verdict| {
-                                        // The tap is a decode of its own, after
-                                        // the one that wrote the objects: that
-                                        // one is the decode it always was.
-                                        if let Some(dir) = &joc_tap {
-                                            use std::io::Write as _;
-                                            eac3_objects::tap_to_dir(
-                                                &source,
-                                                dir,
-                                                &options,
-                                                eac3_objects::TapOptions::compat(joc_compat),
-                                            )?;
-                                            writeln!(err, "joc tap: {}", dir.display())?;
-                                        }
-                                        Ok(verdict)
-                                    })
+                                eac3_objects::run_as(
+                                    &source,
+                                    &output,
+                                    &options,
+                                    joc_compat,
+                                    joc_compat_given.is_some(),
+                                    err,
+                                )
+                                .and_then(|verdict| {
+                                    // The tap is a decode of its own, after
+                                    // the one that wrote the objects: that
+                                    // one is the decode it always was.
+                                    if let Some(dir) = &joc_tap {
+                                        use std::io::Write as _;
+                                        eac3_objects::tap_to_dir(
+                                            &source,
+                                            dir,
+                                            &options,
+                                            eac3_objects::TapOptions::compat(joc_compat),
+                                        )?;
+                                        writeln!(err, "joc tap: {}", dir.display())?;
+                                    }
+                                    Ok(verdict)
+                                })
                             }
                         }
                     }
                 } else if eac3::is_eac3(&source).unwrap_or(false) {
                     crate::args::say_aht_coupling_fill(err, aht_coupling_fill, true, !no_dither)?;
-                    joc_compat_does_nothing(joc_compat, err, |err| {
+                    joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
                             &source,
                             &output,
@@ -1360,12 +1375,12 @@ where
                         joc: JocOverrides::default(),
                         on_error,
                     };
-                    joc_compat_does_nothing(joc_compat, err, |err| {
+                    joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)
                     })
                 } else {
                     say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
-                    joc_compat_does_nothing(joc_compat, err, |err| {
+                    joc_compat_does_nothing(joc_compat_given, err, |err| {
                         decode::run(
                             &source,
                             &output,

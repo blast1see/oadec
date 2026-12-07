@@ -97,7 +97,8 @@ fn take<T>(
 
 /// The switches of `examples/joc_tap.rs`, taken out of `args` wherever they
 /// stand, and whether the core is dithered (`--no-dither` turns it off):
-/// `--joc-compat standard|dolby` sets the three rules of the mode, and
+/// `--joc-compat standard|dolby|dolby-unmuted` sets the three rules of the
+/// mode, and
 /// `--splice reset-ramp|mute-keep-own`, `--gap ignore|reset-ramp`,
 /// `--reset-banks`, `--first-frame-own` and `--clip-gain-own` change one
 /// each over it. What is left in `args` is the stream and the directory.
@@ -109,9 +110,12 @@ pub fn tap_args(args: &mut Vec<String>) -> Result<(TapOptions, bool), String> {
     let compat = take(args, "--joc-compat", |v| match v {
         "standard" => Some(JocCompat::Standard),
         "dolby" => Some(JocCompat::Dolby),
+        "dolby-unmuted" => Some(JocCompat::DolbyUnmuted),
         _ => None,
     })?
-    .unwrap_or_default();
+    // a measurement is told what it measures: without --joc-compat the
+    // standard's rules, whatever the decode's default (round 10)
+    .unwrap_or(JocCompat::Standard);
     let splice = take(args, "--splice", |v| match v {
         "reset-ramp" => Some(SpliceRule::ResetRamp),
         "mute-keep-own" => Some(SpliceRule::MuteKeepOwn),

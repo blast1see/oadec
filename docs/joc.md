@@ -271,6 +271,42 @@ that the decoder relies on. Clause numbers refer to that document.
   127 tracks is nearer to Dolby's over the whole band than it was.
   `docs/audit/evidence/engine-round-2026-11/51-the-dither-dolbys-decoder-draws.json`.
 
+  **What the figures at 12 and 18 kHz measure (round 10).** They are the
+  rounding of the output, not a difference of the decoders. A DAMF set holds
+  24-bit samples and Dolby's object decode is 32-bit float; rounding to 24
+  bits leaves a white error of -167,3 dBFS in every band of 375 Hz, and the
+  signal of a film is 55 to 110 dB lower at 12 and 18 kHz than at the bottom
+  of the band. Over 27 cuts of broadcast streams, Dolby's own output rounded
+  to 24 bits stands as far from itself, band by band, as our DAMF objects
+  stand from it: 57,8 against 57,8 dB at 12 kHz and 42,8 against 42,8 at 18
+  kHz at the median, 0,23 dB apart at most. Taken before the rounding
+  (`--joc-tap`), the objects are 124 to 136 dB from Dolby's over the whole
+  band, 97,2 dB at 12 kHz and 78,7 at 18 kHz at the median, and what is left
+  is white as well: about 17 dB above one rounding of the object to a 32-bit
+  float, in the low bands as in the high, the floor of arithmetic in 32-bit
+  floats. Nothing of the decode differs at the top of the band, so nothing
+  is corrected there. `tools/joc_bands.py --format-floor` gives the 24-bit
+  ceiling beside every ratio it measures.
+  `docs/audit/evidence/round-10-2026-12/i6-high-bands.json`.
+
+  **When the metadata applies (round 10).** An update is `smploffst`
+  samples past the first sample of its syncframe (TS 102 366 clause
+  H.2.2.3.2), plus `sample_offset` and 32 per `block_offset_factor` inside
+  the payload, and every frame adds 1 536 (TS 103 420 clause 5.3.2); neither
+  document takes anything off for the decoder. The objects drop the 256
+  samples of the decoder delay, which puts output sample `n·1536` at the
+  first sample of frame `n` as the encoder read it; the events are placed on
+  that timeline. Until this round the delay came off the events as well, and
+  each was 256 samples early: the same encoder's TrueHD and JOC encodes of
+  one programme (28 scenes, DEE 6.5.4) said times 256 apart for 284 events
+  of 284, while the objects' audio of the two decodes is aligned at lag 0.
+  Dolby's reference player agrees once its decoder keeps its delay: with
+  `drop-delay` off it applies the events at +255 (to within 16 samples) of
+  where the decode used to put them. With `drop-delay` on it trims about
+  1 473 samples off the audio and nothing off the metadata, so its events
+  then come about a frame later than the content; a reference taken that
+  way has to allow for it.
+
   **On tracks that were in no corpus.** The operator, the place of the clip
   gain and the dither were each read off what Dolby's decoder writes for
   streams of one library, and measured on that library. Four whole tracks of
@@ -475,9 +511,22 @@ that the decoder relies on. Clause numbers refer to that document.
   changes nothing, and 1 023 followed by 1 is no event at all.
 
   `--joc-compat dolby` (`decode --format damf` or `adm` of an E-AC-3 stream)
-  follows Dolby's object decoder instead, Dolby Reference Player 4.3, one
-  build of one decoder, so it is a choice, never the default
-  (`--joc-compat standard`, the decode above, is). It changes three rules and
+  follows Dolby's object decoder instead, Dolby Reference Player 4.3, and is
+  the default since round 10. Until then it was an option and `standard` the
+  default, on the ground that one build of one decoder is not a standard. It
+  became the default once each of its three rules had met Dolby's decoder on
+  material it was not fitted to: the first frame in two sealed exams on
+  held-out titles (round 9, and round 10 with 153 of 153 objects, below), a
+  splice on 14 of 14 joins and a gap on 9 of 9 in round 8 (matched, the
+  class of each row unresolved, as the table says), a run of zeros measured
+  there too. A stream played back through a Dolby decoder starts,
+  and resumes after a splice or a gap, as `dolby` decodes it.
+  `--joc-compat standard` stays, for the decode that is TS 103 420 as
+  printed: clause 6.6.5 starts every stream and every splice from a zero
+  history and makes a gap no event, and that letter of the standard, which
+  the rules of `dolby` part from where no measurement of a second decoder
+  stands behind them, is what `standard` keeps. It is also the decode of
+  oadec 0.12.0 and earlier, to the byte. `dolby` changes three rules and
   nothing else. What each rests on is said beside it: *measured* is a
   preregistered row that came out for the rule; *matched* is a rule whose
   candidate met Dolby's output in every event of its row while the row's
@@ -485,7 +534,7 @@ that the decoder relies on. Clause numbers refer to that document.
   measurement has reached. The rows of round 8 are in
   `docs/audit/evidence/round-8-2026-12/m9-joc.json`.
 
-  | event | `standard` (default) | `dolby` |
+  | event | `standard` | `dolby` (default) |
   |---|---|---|
   | first frame | ramps from the zero history | starts from its own first data point (measured, round 7, M7.1b) |
   | a zero after the first frame | history forgotten, the frame ramps from zero | the frame is muted: a zero matrix in every slot, banks untouched (matched, round 8, M9.2: 14 of 14 splices at 95.7 dB or more) |
@@ -528,18 +577,26 @@ that the decoder relies on. Clause numbers refer to that document.
   what preceded a splice through the operator on it up to `J + 1214` in
   either mode, since neither clears the banks; the core is the same in both.
 
-  `dolby` says so on stderr (`joc compat: dolby (the first frame, a splice
-  and a gap decoded as Dolby Reference Player 4.3 was measured to behave)`)
-  once the first frame has passed its checks and the output is open, and
-  writes the mode and its rules into the loss report as `policy`. On a
-  decode that makes no JOC objects -- a TrueHD stream, a decode to samples
-  -- it is not refused, so that one command line serves a batch; it says in
-  one line that it changes nothing, ahead of the first thing the decode says
-  (or after the decode, if it says nothing), and nothing else changes. A run
-  refused by the command line, or by the decode once it has read what the
-  stream is, says neither line. `standard` given or not is the same decode to the byte, loss
-  report included. The library takes the mode through
-  `api::decode_objects_with`. The measuring example `examples/joc_tap.rs`
+  `dolby` writes the mode and its rules into the loss report as `policy`,
+  given or not. Given on the command line, it says so on stderr too
+  (`joc compat: dolby (the first frame, a splice and a gap decoded as Dolby
+  Reference Player 4.3 was measured to behave)`) once the first frame has
+  passed its checks and the output is open; as the default it says nothing
+  of itself, as `standard` never did. On a decode that makes no JOC objects
+  -- a TrueHD stream, a decode to samples -- a mode given is not refused, so
+  that one command line serves a batch; it says in one line that it changes
+  nothing, ahead of the first thing the decode says (or after the decode, if
+  it says nothing), and nothing else changes. The default there says
+  nothing. A run refused by the command line, or by the decode once it has
+  read what the stream is, says neither line. `standard` is the decode of
+  0.12.0 to the byte, loss report included: it says nothing of itself and
+  writes no `policy`. The library takes the mode through
+  `api::decode_objects_with`. `JocCompat::default()` is `dolby`, and
+  `api::decode_objects` (with `calls::decode_objects`, `eac3_objects::run`
+  and `eac3_objects::write`) decodes as `dolby` and says nothing of it, as
+  the command line does; a program that wants the decode of 0.12.0 asks for
+  `JocCompat::Standard`. The measuring tap (`TapOptions::default()`) keeps
+  the standard's three rules: a measurement is told what it measures. The measuring example `examples/joc_tap.rs`
   takes `--joc-compat` and, one rule at a time, `--splice
   reset-ramp|mute-keep-own` and `--gap ignore|reset-ramp`, and records in its
   dump what each frame codes of each object; `tools/joc_discontinuity.py`
@@ -547,6 +604,35 @@ that the decoder relies on. Clause numbers refer to that document.
   of the decode, and refuses what that dump cannot give: a frame that never
   reaches its steep switch, an object absent from the frames it rebuilds, a
   run of zeros.
+
+  `--joc-compat dolby-unmuted` (round 10) is the way between the two: the
+  first frame and a gap as `dolby` has them, a zero of the counter after the
+  first frame as `standard` has it -- the history forgotten and the frame
+  ramped from zero, nothing muted. A splice in `dolby` leaves every object
+  silent for some 20 ms, as Dolby's decoder does; this mode keeps Dolby's
+  first frame without that silence. Where nothing is spliced its objects are
+  those of `dolby` to the byte; at a splice they are those of `standard`
+  over the window of the table above. It says `joc compat: dolby-unmuted
+  (...)` on stderr, writes `policy` with its own name and rules into the loss
+  report, and says that it changes nothing where it has nothing to act on, as
+  `dolby` given does. It is an option, not the default.
+
+  **The first frame held out (round 10).** The first-frame rule of `dolby`
+  was examined a second time, on broadcast titles in no corpus, no earlier
+  holdout and no earlier exam, against thresholds sealed before any of their
+  objects was decoded: an object passes where its first-frame window is
+  within six decibels of its own steady state (capped at 90 dB) or within
+  one 24-bit LSB of Dolby's object sample for sample. Of 22 groups drawn with
+  a fixed seed, 19 could be scored (two carry a clip gain in the cut, and
+  Dolby's decoder stopped on one), with 153 objects: every one passes under
+  `dolby`, at 101,5 dB at the median and 70,4 dB at the least, the largest
+  difference 0,81 LSB; nine of them, quiet in the first frame, pass on the
+  LSB and not on the ratio. Under `standard` all 153 fall short, by 42 to 74
+  dB. `dolby-unmuted` scores the same, and is `dolby` to the byte in every
+  cut: no cut holds a splice, so the exam does not tell the two apart. With
+  the splice and gap rows of round 8 this is what made `dolby` the default
+  (round 10, decided apart from the exam; `standard` is the decode of 0.12.0).
+  `docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`.
 - **The LFE** is not part of JOC (table 47, note); it comes from the core
   decode and is aligned with the objects by delaying the objects' start by
   the filter bank delay.

@@ -34,6 +34,29 @@ Semantic Versioning.
 - **`oadec au` prints a frame of an AC-3 or E-AC-3 stream**: every syncframe
   of the frame with its header, `bsi`, blocks, coding tools and what it
   breaks, in text or `--json`.
+- **`decode --joc-compat dolby-unmuted`, an option.** The first frame and a
+  gap of the JOC sequence counter as `dolby` decodes them, a splice as
+  `standard` does: the history forgotten and the frame ramped from zero, with
+  none of the 20 ms of silence `dolby` leaves there as Dolby's decoder does.
+  Where nothing is spliced its objects are those of `dolby` to the byte. It
+  says so on stderr, names its rules in the loss report's `policy`, and says
+  that it changes nothing where it has nothing to act on. It is not the
+  default (`dolby` is, below; `docs/joc.md`). A second sealed exam of the first-frame rule
+  on 22 held-out broadcast titles found it supported: all 153 scorable
+  objects of 19 groups within the sealed limit under `dolby` and
+  `dolby-unmuted` alike, none under `standard`; no cut held a splice, so the
+  exam does not tell the two Dolby modes apart
+  (`docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`).
+- **`tools/joc_bands.py --format-floor`** gives, beside every ratio, the one
+  Dolby's own object decode has against itself rounded to 24 bits. With it
+  the distance of the JOC objects from Dolby's at 12 and 18 kHz (74,1 and
+  61,4 dB at the median over a library) is read for what it is: the 24-bit
+  rounding of the DAMF output against Dolby's 32-bit float, not a difference
+  of the decoders. Over 27 cuts the objects stand at that ceiling to 0,23 dB,
+  and before the rounding 124 to 136 dB from Dolby's, with a white remainder
+  at the floor of 32-bit float arithmetic in every band. Nothing of the
+  decode changes (`docs/joc.md`,
+  `docs/audit/evidence/round-10-2026-12/i6-high-bands.json`).
 
 ### Changed
 
@@ -54,6 +77,68 @@ Semantic Versioning.
   filtered again channel by channel, as before. `tools/bench.py --compare`
   runs one untimed warm-up and changes the order of the binaries every run;
   `tools/mutants.py` takes `--release` and `--timeout` for a busy machine.
+- **Default output change: object outputs keep the warp mode and the trim
+  configurations the stream declares.** Without `--warp-mode`, the DAMF
+  header's `warpMode` and the ADM BWF file's `dbmd` warp byte are the mode
+  the stream declares; without `--trim-mode`, the DAMF header writes the
+  configurations it declares as a `trimMode` block. Both come from the first
+  payload of an E-AC-3 stream and the first whole payload of a TrueHD one,
+  and both were opt-in (`stream`) since round 8: an output that named no
+  mode was encoded as warping, which most E-AC-3 streams do not declare (the
+  library census of round 10: 38 of 52 tracks lost their mode, 5 their
+  configurations), and the loss ledger counted `warp-mode-dropped` and
+  `trim-config-dropped`. No TrueHD stream of the library has a trim element,
+  which carries both, so none of their outputs changes. The new value `none`
+  of either option writes what 0.12.0 wrote: `--warp-mode none --trim-mode
+  none` gives its outputs byte for byte. Only the header and, in `dbmd`
+  segment 9, the warp byte and the segment's checksum change; the metadata
+  and the audio do not. A stream that declares warping now names it, which
+  encoders assumed before; one that declares no mode and no configurations
+  is written as before, and nothing is said of it unless `stream` is asked
+  for (`docs/oamd.md`).
+- **`decode --format damf|adm` reads standard input once, as it arrives.** It
+  took the whole stream into memory first: a TrueHD film of 2.6 GB to DAMF
+  peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of
+  `verify` run on a thread of their own over the units of the same pass; the
+  files, the loss report, what is said and the exit code are those of the
+  decode of the file. Under `--warp-mode stream` or `--trim-mode stream` a
+  TrueHD stream holds at most its first 64 MiB while it looks for its first
+  whole payload. A file is decoded as before. An ADM BWF file still cannot go
+  to standard output: Dolby's tools refuse the only form a one-pass writer can
+  make (`docs/streaming.md`).
+- **`decode --joc-compat` defaults to `dolby`; a change of the default
+  output.** The objects of an E-AC-3 JOC stream (`--format damf` or `adm`)
+  start, and resume after a splice or a gap of the JOC sequence counter, as
+  Dolby's object decoder makes them: the first frame from its own matrix, a
+  splice muted, a gap ramped from zero. Each rule met Dolby's decoder on
+  material it was not fitted to: the first frame in two sealed exams on
+  held-out titles (153 of 153 objects in the second), splices and gaps in
+  round 8 (14 of 14, 9 of 9). Only the object audio of the first frame and
+  of the frames around a splice or a gap changes, and the loss report gains
+  `policy`; the metadata, the core and every decode to samples are as they
+  were. The default says nothing of itself on stderr, and a TrueHD stream or
+  a decode to samples says nothing of it either. **The decode of 0.12.0 is
+  `--joc-compat standard`**, which stays: it is TS 103 420 clause 6.6.5 as
+  printed (`docs/joc.md`).
+- **Library: `JocCompat::default()` is `Dolby`, and `api::decode_objects`
+  decodes as `dolby`; a change of the API's behaviour.** The library's
+  default is the command line's: `api::decode_objects`,
+  `calls::decode_objects`, `eac3_objects::run` and `eac3_objects::write`
+  decode the objects of an E-AC-3 JOC stream as `--joc-compat dolby` does,
+  loss report included, and say nothing of the mode in their remarks. **The
+  decode of 0.12.0 is `api::decode_objects_with(…, JocCompat::Standard, …)`**
+  (or `eac3_objects::write_with`). `TapOptions::default()`, the measuring
+  tap's, keeps the standard's rules.
+- **The object metadata of an E-AC-3 JOC stream is timed 256 samples later
+  in DAMF and ADM.** An event is `smploffst` samples past the first sample of
+  its syncframe (TS 102 366 clause H.2.2.3.2; TS 103 420 clause 5.3.2 adds
+  1 536 per frame and nothing for the decoder); the decode took the 256
+  samples of the decoder delay off it as well as off the audio, so every
+  event came 256 samples early. One encoder's TrueHD and JOC encodes of the
+  same programme now say the same sample for the same update (284 of 284
+  events over 28 scenes were 256 apart before), and the objects' audio of the
+  two decodes is aligned at lag 0. The audio, PCM output, TrueHD and what
+  `info` and `verify` report do not change (`docs/joc.md`).
 
 ### Fixed
 
@@ -93,38 +178,6 @@ Semantic Versioning.
   configurations in all 63 payloads (`docs/oamd.md`). Without the option
   nothing changes; with it, a TrueHD stream without a trim element is written
   as before and no longer has a note said of it.
-
-### Changed
-
-- **Default output change: object outputs keep the warp mode and the trim
-  configurations the stream declares.** Without `--warp-mode`, the DAMF
-  header's `warpMode` and the ADM BWF file's `dbmd` warp byte are the mode
-  the stream declares; without `--trim-mode`, the DAMF header writes the
-  configurations it declares as a `trimMode` block. Both come from the first
-  payload of an E-AC-3 stream and the first whole payload of a TrueHD one,
-  and both were opt-in (`stream`) since round 8: an output that named no
-  mode was encoded as warping, which most E-AC-3 streams do not declare (the
-  library census of round 10: 38 of 52 tracks lost their mode, 5 their
-  configurations), and the loss ledger counted `warp-mode-dropped` and
-  `trim-config-dropped`. No TrueHD stream of the library has a trim element,
-  which carries both, so none of their outputs changes. The new value `none`
-  of either option writes what 0.12.0 wrote: `--warp-mode none --trim-mode
-  none` gives its outputs byte for byte. Only the header and, in `dbmd`
-  segment 9, the warp byte and the segment's checksum change; the metadata
-  and the audio do not. A stream that declares warping now names it, which
-  encoders assumed before; one that declares no mode and no configurations
-  is written as before, and nothing is said of it unless `stream` is asked
-  for (`docs/oamd.md`).
-- **`decode --format damf|adm` reads standard input once, as it arrives.** It
-  took the whole stream into memory first: a TrueHD film of 2.6 GB to DAMF
-  peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of
-  `verify` run on a thread of their own over the units of the same pass; the
-  files, the loss report, what is said and the exit code are those of the
-  decode of the file. Under `--warp-mode stream` or `--trim-mode stream` a
-  TrueHD stream holds at most its first 64 MiB while it looks for its first
-  whole payload. A file is decoded as before. An ADM BWF file still cannot go
-  to standard output: Dolby's tools refuse the only form a one-pass writer can
-  make (`docs/streaming.md`).
 
 ## [0.12.0] - 2026-12-05
 

@@ -23,6 +23,14 @@ For every object:
 - and, band by band, how far the correlation of every pair of objects is from
   what it is in the reference.
 
+With `--format-floor` every band and every object also gets
+`snr_of_the_reference_at_24_bits_db`: the reference against itself rounded
+to 24 bits, measured the same way. That is as near as a 24-bit output such
+as the DAMF set can come to a 32-bit float reference; where an object's
+`snr_db` equals it, what is left between the two decodes is the rounding of
+the output format, not the decoder (round 10). Without the switch the record
+is what it always was.
+
 The first input is what `oadec decode --format damf` writes as
 `<base>.atmos.audio`, or headerless 32-bit float; the second is headerless
 32-bit float, little-endian, interleaved, with as many channels, which is what
@@ -156,8 +164,10 @@ def correlation(pairs):
     return out
 
 
-def compare(ours, reference, skip_seconds=2.0):
-    """Everything this tool says of two decodes, as one record."""
+def compare(ours, reference, skip_seconds=2.0, format_floor=False):
+    """Everything this tool says of two decodes, as one record; with
+    `format_floor`, beside each ratio the one the reference has against itself
+    rounded to 24 bits."""
     if ours.shape[1] != reference.shape[1]:
         sys.exit(f'{ours.shape[1]} channels against {reference.shape[1]}')
     lag, loud = find_lag(ours, reference)
@@ -171,6 +181,7 @@ def compare(ours, reference, skip_seconds=2.0):
     # the ratio of a band from frames of 11,7 Hz a bin, the fit from frames of 1,46 Hz
     _, yy, dd, _, frames, mine, theirs = spectra(a, b, NFFT, pairs=len(measured) > 1)
     fit = spectra(a, b, FIT)
+    floor = spectra(np.round(b * 2.0 ** 23) / 2.0 ** 23, b, NFFT)[2] if format_floor else None
     objects = []
     for i, c in enumerate(measured):
         fitted = lambda bins, i=i: measure(fit[0][:, i], fit[1][:, i], fit[2][:, i], fit[3][:, i], bins)  # noqa: E731
@@ -179,6 +190,10 @@ def compare(ours, reference, skip_seconds=2.0):
             noise = float(dd[k * BINS:(k + 1) * BINS, i].sum())
             row = fitted(slice(k * FIT_BINS, (k + 1) * FIT_BINS))
             row['snr_db'] = db(float(yy[k * BINS:(k + 1) * BINS, i].sum()) / noise) if noise > 0 else None
+            if floor is not None:
+                rounding = float(floor[k * BINS:(k + 1) * BINS, i].sum())
+                row['snr_of_the_reference_at_24_bits_db'] = (
+                    db(float(yy[k * BINS:(k + 1) * BINS, i].sum()) / rounding) if rounding > 0 else None)
             bands.append(row)
         noise = float(dd[:BANDS * BINS, i].sum())
         signal = float(yy[:BANDS * BINS, i].sum())
@@ -190,6 +205,8 @@ def compare(ours, reference, skip_seconds=2.0):
             'of_the_difference_in_the_lowest_band': round(float(dd[:BINS, i].sum() / noise), 4) if noise > 0 else None,
             'of_the_signal_in_the_lowest_band': round(float(yy[:BINS, i].sum() / signal), 4),
             'bands': bands,
+            **({'snr_of_the_reference_at_24_bits_db': db(signal / float(floor[:BANDS * BINS, i].sum()))
+                if float(floor[:BANDS * BINS, i].sum()) > 0 else None} if floor is not None else {}),
             'below_750_hz': [dict(hz=round((k + 0.5) * STEP * RATE / FIT, 1), **fitted(slice(k * STEP, (k + 1) * STEP)))
                              for k in range(2 * BINS)],
         })
@@ -220,13 +237,15 @@ def main():
     parser.add_argument('--channels', type=int, help='channels of a headerless first input')
     parser.add_argument('--skip', type=float, default=2.0, help='seconds left out at the start (default 2)')
     parser.add_argument('--out', type=Path, help='write the record here as JSON')
+    parser.add_argument('--format-floor', action='store_true',
+                        help='also give the ratio of the reference to itself rounded to 24 bits')
     args = parser.parse_args()
     for path in (args.ours, args.reference):
         if not path.is_file():
             sys.exit(f'{path}: no such file')
     ours = read(args.ours, args.channels)
     reference = read(args.reference, ours.shape[1])
-    record = compare(ours, reference, args.skip)
+    record = compare(ours, reference, args.skip, args.format_floor)
     print(f"{'channel':>7} {'dBFS':>7} {'SNR':>7} {'fitted':>7} {'band 0':>7} {'fitted':>7} "
           f"{'gain':>7} {'phase':>7}  of the difference in band 0")
     show = lambda v: '      -' if v is None else f'{v:7.2f}'  # noqa: E731
