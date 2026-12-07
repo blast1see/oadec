@@ -53,9 +53,13 @@ Semantic Versioning.
   its objects put the first object's metadata on the LFE's audio). This is
   a change of the default output, and only of such streams: none of the 127
   streams of the measurement corpus, and no log of a library run, shows
-  the warning; streams whose payload agrees with the major sync column for
-  column, with more elements or fewer after them, are written to the byte as
-  before (`docs/oamd.md`).
+  the warning. Where the payload agrees with the major sync column for
+  column and has more elements after them, the events of those elements,
+  which have no column of audio, are left out of DAMF and ADM, counted, and
+  the run says how many and of which ids; DAMF wrote them before, for an id
+  its header does not have, and ADM dropped them without a word. The exit
+  code does not change. Every other stream, the 127 among them, is written
+  to the byte as before (`docs/oamd.md`).
 
 ## [0.12.0] - 2026-12-05
 

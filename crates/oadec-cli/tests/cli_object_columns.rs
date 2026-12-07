@@ -130,6 +130,68 @@ fn an_element_that_moves_to_another_column_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The events of an element `text` holds in a DAMF metadata file, by id.
+fn damf_events(text: &str) -> Vec<(u32, String)> {
+    let mut events: Vec<(u32, String)> = Vec::new();
+    for line in text.lines() {
+        if let Some(id) = line.strip_prefix("  - ID: ") {
+            events.push((id.parse().unwrap(), String::new()));
+        } else if line.starts_with("    ")
+            && let Some((_, body)) = events.last_mut()
+        {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    events
+}
+
+/// A major sync of an object fewer than its metadata (bit 227) has no
+/// column for the metadata's last object, id 20: its events are counted and
+/// left out of DAMF and ADM, as a render leaves them out, and the run says
+/// how many. Every other event is written as from the stream as it is.
+#[test]
+fn events_of_an_element_the_audio_has_no_column_of_are_left_out() {
+    let dir = temp("left-out");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let fewer = dir.join("fewer.mlp");
+    std::fs::write(&fewer, with_major_sync_bit(&stream, 227, false)).unwrap();
+    let line = "warning: 2 events of elements the programme of the audio does not have (id 20) \
+                were left out: no column of the audio is theirs";
+    let mut metadata = Vec::new();
+    for (input, tag) in [(fixture("authored-scene.mlp"), "same"), (fewer, "fewer")] {
+        for format in ["damf", "adm"] {
+            let base = dir.join(format!("{tag}-{format}"));
+            let o = oadec(&[
+                "decode",
+                input.to_str().unwrap(),
+                "--format",
+                format,
+                "-o",
+                base.to_str().unwrap(),
+            ]);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(0), "{tag} {format}: {said}");
+            assert_eq!(
+                said.contains(line),
+                tag == "fewer",
+                "{tag} {format}: {said}"
+            );
+            assert!(
+                !said.contains("were left out") || tag == "fewer",
+                "{tag} {format}: {said}"
+            );
+        }
+        let text = std::fs::read_to_string(dir.join(format!("{tag}-damf.atmos.metadata"))).unwrap();
+        metadata.push(damf_events(&text));
+    }
+    let (same, fewer) = (&metadata[0], &metadata[1]);
+    assert_eq!(same.iter().filter(|(id, _)| *id == 20).count(), 2);
+    let expected: Vec<_> = same.iter().filter(|(id, _)| *id != 20).cloned().collect();
+    assert_eq!(fewer, &expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Where the two agree column for column, the object outputs are written as
 /// before: the stream as it is, and one whose major sync says an object
 /// fewer than its metadata (bit 227, the last of the channel count), whose

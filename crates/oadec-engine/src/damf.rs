@@ -1,6 +1,7 @@
 //! `oadec decode --format damf|adm`: the object presentation and its metadata
 //! as a Dolby Atmos Master Format set or an ADM BWF file.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -622,7 +623,19 @@ pub(crate) fn program_from_major_sync(ms: &MajorSync) -> Result<Program> {
 /// hold. An ADM file used to be left with a RIFF size and a `data` size of
 /// zero, and the CAF audio of a DAMF set with the size of a file still being
 /// streamed.
-pub(crate) struct Sink(Option<Writer>);
+///
+/// The audio of a DAMF or ADM output has a column for each element of the
+/// programme it was opened with, and an event finds its element by id. An
+/// event of an element the programme does not have (a TrueHD stream whose
+/// metadata has more elements than its major sync) has no column: it is
+/// counted and left out, as a render leaves it out, and the run says how
+/// many.
+pub(crate) struct Sink {
+    writer: Option<Writer>,
+    ids: BTreeSet<u32>,
+    left_out: u64,
+    left_out_ids: BTreeSet<u32>,
+}
 
 enum Writer {
     Damf(DamfWriter),
@@ -632,9 +645,9 @@ enum Writer {
 
 impl Drop for Sink {
     fn drop(&mut self) {
-        if let Some(w) = self.0.take() {
+        if let Some(w) = self.writer.take() {
             // nothing to report an error to; the run is already failing
-            let _ = Sink::close(w, 0);
+            let _ = Sink::close(w, 0, None);
         }
     }
 }
@@ -657,6 +670,18 @@ pub(crate) struct SinkSummary {
 }
 
 impl Sink {
+    fn new(writer: Writer, program: &Program) -> Self {
+        Self {
+            writer: Some(writer),
+            ids: program_elements(program)
+                .iter()
+                .filter_map(|e| e.id)
+                .collect(),
+            left_out: 0,
+            left_out_ids: BTreeSet::new(),
+        }
+    }
+
     pub(crate) fn create(
         dir: &Path,
         name: &str,
@@ -668,7 +693,7 @@ impl Sink {
     ) -> Result<Self> {
         if let Some(to) = &opts.render {
             let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
-            return Ok(Self(Some(Writer::Render(w))));
+            return Ok(Self::new(Writer::Render(w), program));
         }
         if opts.adm {
             let mut options = AdmOptions {
@@ -684,7 +709,7 @@ impl Sink {
             }
             let path = dir.join(format!("{name}.wav"));
             match AdmWriter::create(&path, program, rate, &options) {
-                Ok(w) => Ok(Self(Some(Writer::Adm(w)))),
+                Ok(w) => Ok(Self::new(Writer::Adm(w), program)),
                 Err(AdmError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
@@ -703,7 +728,7 @@ impl Sink {
                 ..DamfOptions::default()
             };
             match DamfWriter::create(dir, name, program, rate, &options) {
-                Ok(w) => Ok(Self(Some(Writer::Damf(w)))),
+                Ok(w) => Ok(Self::new(Writer::Damf(w), program)),
                 Err(DamfError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
@@ -713,12 +738,18 @@ impl Sink {
     }
 
     fn writer(&mut self) -> &mut Writer {
-        self.0
+        self.writer
             .as_mut()
             .expect("a sink is open until it is finished")
     }
 
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        // a render counts the events it has no element for itself
+        if !matches!(self.writer, Some(Writer::Render(_))) && !self.ids.contains(&event.id) {
+            self.left_out += 1;
+            self.left_out_ids.insert(event.id);
+            return Ok(());
+        }
         match self.writer() {
             Writer::Damf(w) => w.push_event(event),
             Writer::Adm(w) => {
@@ -742,11 +773,26 @@ impl Sink {
     }
 
     pub(crate) fn finish(mut self, events: u64) -> Result<SinkSummary> {
-        let w = self.0.take().expect("a sink is finished once");
-        Self::close(w, events)
+        let w = self.writer.take().expect("a sink is finished once");
+        let left_out = (self.left_out > 0).then(|| {
+            let ids: Vec<String> = self.left_out_ids.iter().map(u32::to_string).collect();
+            (
+                self.left_out,
+                format!(
+                    "warning: {} events of elements the programme of the audio does not have (id {}) \
+                     were left out: no column of the audio is theirs",
+                    self.left_out,
+                    ids.join(", ")
+                ),
+            )
+        });
+        Self::close(w, events, left_out)
     }
 
-    fn close(w: Writer, events: u64) -> Result<SinkSummary> {
+    /// `left_out`: how many events of elements the audio has no column of
+    /// were left out, and the line that says so.
+    fn close(w: Writer, events: u64, left_out: Option<(u64, String)>) -> Result<SinkSummary> {
+        let (skipped, said) = left_out.map_or((0, Vec::new()), |(n, line)| (n, vec![line]));
         match w {
             Writer::Damf(w) => {
                 let paths = w.paths().to_vec();
@@ -759,7 +805,7 @@ impl Sink {
                     note: String::new(),
                     losses: s.losses,
                     profile: Vec::new(),
-                    said: Vec::new(),
+                    said,
                 })
             }
             Writer::Adm(w) => {
@@ -768,7 +814,7 @@ impl Sink {
                 Ok(SinkSummary {
                     frames: s.frames,
                     channels: s.channels,
-                    events,
+                    events: events - skipped,
                     paths: vec![path],
                     note: format!(
                         ", {} object blocks, {} bytes{}",
@@ -778,7 +824,7 @@ impl Sink {
                     ),
                     losses: s.losses,
                     profile: s.profile,
-                    said: Vec::new(),
+                    said,
                 })
             }
             Writer::Render(w) => {

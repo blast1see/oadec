@@ -284,8 +284,11 @@ So `oadec` names the ISF channels and gives their samples, and puts them nowhere
   another: the stream is refused before anything is written (exit 2), the
   run naming the first column at which the two part. Up to 0.12.0 it was
   written with a warning. A payload that agrees with the major sync column
-  for column, with more elements or fewer after them, is written as before,
-  with the warning that the two differ.
+  for column, with more elements or fewer after them, is written, with the
+  warning that the two differ. The events of an element after the major
+  sync's have no column: they are counted and left out, as a render leaves
+  them out, and the run says how many and of which ids (exit as before). Up
+  to 0.12.0 DAMF wrote them for an id its header does not have.
 
 The streams `crates/oadec-cli/tests/cli_isf.rs` writes with `oadec-synth`
 (SR7.3.0.0 alone and with C, LFE and two objects, SR9.5.0.0 with LFE and an
