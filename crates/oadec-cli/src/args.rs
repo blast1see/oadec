@@ -153,7 +153,7 @@ pub(crate) enum WarpArg {
     /// Standard Lo/Ro.
     LoRo,
     /// None: the output names no warp mode and an encoder assumes warping;
-    /// the output of 0.12.0, and of a TrueHD stream without the option.
+    /// the output of 0.12.0 without the option.
     None,
 }
 
@@ -177,8 +177,7 @@ pub(crate) enum TrimModeArg {
     /// whole payload.
     Stream,
     /// None: the set writes no trim configurations and a stream's are counted
-    /// as dropped; the output of 0.12.0, and of a TrueHD stream without the
-    /// option.
+    /// as dropped; the output of 0.12.0 without the option.
     None,
 }
 

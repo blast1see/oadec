@@ -5017,8 +5017,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            let looked = opts.warp == Some(Warp::Stream);\n            let first = if looked {'),
     ('r10-p4-truehd-without-trims-said-to-have-lost-them',
      'crates/oadec-engine/src/damf.rs',
-     'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {',
-     'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {'),
+     'if asked_trim == Some(TrimMode::Stream) && !opts.adm && first.is_none() {',
+     'if asked_trim == Some(TrimMode::Stream) && !opts.adm {'),
     # round 10, P4 (V4/V5): an E-AC-3 stream's warp mode and trims by default
     ('r10-p4-eac3-default-names-no-warp-mode',
      'crates/oadec-engine/src/damf.rs',
@@ -5036,6 +5036,15 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      'if asked_warp == Some(Warp::Stream) && declared_warp(o).is_none() {',
      'if declared_warp(o).is_none() {'),
+    # round 10, P4 (K61): a TrueHD stream's object outputs under the same defaults
+    ('r10-p4-truehd-default-as-before',
+     'crates/oadec-engine/src/damf.rs',
+     '    let asked_trim = opts.trim_mode;\n    let opts = &opts.with_stream_defaults();\n',
+     '    let asked_trim = opts.trim_mode;\n'),
+    ('r10-p4-truehd-default-says-the-stream-named-no-warp-mode',
+     'crates/oadec-engine/src/damf.rs',
+     '                if asked_warp == Some(Warp::Stream)\n                    && let Some(why) = truehd_warp_note(first.as_ref())',
+     '                if opts.warp == Some(Warp::Stream)\n                    && let Some(why) = truehd_warp_note(first.as_ref())'),
 ]
 
 

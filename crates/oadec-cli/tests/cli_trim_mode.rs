@@ -1,7 +1,6 @@
-//! `decode --format damf --trim-mode stream` (round 8, opt-in; of an E-AC-3
-//! stream the default since round 10, `--trim-mode none` the output of
-//! 0.12.0): the trim configurations a stream declares, written in the
-//! `.atmos` header. Neither
+//! `decode --format damf --trim-mode stream` (round 8, opt-in; the default
+//! since round 10, `--trim-mode none` the output of 0.12.0): the trim
+//! configurations a stream declares, written in the `.atmos` header. Neither
 //! committed encode of the authored scene declares any (the E-AC-3 one has a
 //! trim element of `global_trim_mode` 0 in every payload, the TrueHD one no
 //! trim element), so on both the set is the one written without the option,
@@ -509,9 +508,12 @@ fn the_default_of_a_stream_without_a_warp_mode_writes_none_and_says_nothing() {
 /// A TrueHD stream whose payloads declare a set (round 10): Dolby's TrueHD
 /// encoder wrote it from a master with this `trimMode` block (fixtures
 /// README), and `--trim-mode stream` writes the same block back, from the
-/// file and from a pipe alike, and counts nothing of it; without the option
-/// the set has no block and the configurations are counted as dropped, once.
-/// The rest of the header, the metadata and the audio are the same.
+/// file and from a pipe alike, and counts nothing of it; with
+/// `--trim-mode none` the set has no block and the configurations are
+/// counted as dropped, once. Without either option the set is the one
+/// `--warp-mode stream --trim-mode stream` writes (round 10, for every
+/// codec): the block and the warp mode the stream declares. The rest of the
+/// header, the metadata and the audio are the same.
 #[test]
 fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     let dir = temp("truehd");
@@ -519,17 +521,27 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     let report = |tag: &str| dir.join(format!("{tag}.loss.json"));
     let plain_report = report("plain");
     let kept_report = report("kept");
+    let default_report = report("default");
     let (atmos, metadata, audio, _) = damf(
         &dir,
         &input,
         "plain",
-        &["--loss-report", plain_report.to_str().unwrap()],
+        &[
+            "--warp-mode",
+            "none",
+            "--trim-mode",
+            "none",
+            "--loss-report",
+            plain_report.to_str().unwrap(),
+        ],
     );
     let (kept, kept_metadata, kept_audio, err) = damf(
         &dir,
         &input,
         "kept",
         &[
+            "--warp-mode",
+            "none",
             "--trim-mode",
             "stream",
             "--loss-report",
@@ -561,6 +573,32 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     assert_eq!(lost(&plain_report, "trim-config-dropped"), 1);
     assert_eq!(lost(&kept_report, "trim-config-dropped"), 0);
 
+    let (default, default_metadata, default_audio, err) = damf(
+        &dir,
+        &input,
+        "default",
+        &["--loss-report", default_report.to_str().unwrap()],
+    );
+    let (both, _, _, _) = damf(
+        &dir,
+        &input,
+        "both",
+        &["--warp-mode", "stream", "--trim-mode", "stream"],
+    );
+    assert_eq!(default, both, "the default is the stream's, of TrueHD too");
+    let warp: Vec<&str> = default
+        .lines()
+        .filter(|l| l.starts_with("    warpMode: "))
+        .collect();
+    assert_eq!(warp.len(), 1, "{default}");
+    assert_eq!(default.replace(&format!("{}\n", warp[0]), ""), kept);
+    assert_eq!(default_metadata, metadata);
+    assert_eq!(default_audio, audio);
+    assert!(!err.contains("trim configurations"), "{err}");
+    assert!(!err.contains("warp mode"), "{err}");
+    assert_eq!(lost(&default_report, "trim-config-dropped"), 0);
+    assert_eq!(lost(&default_report, "warp-mode-dropped"), 0);
+
     let base = dir.join("piped");
     let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
         .args([
@@ -568,8 +606,6 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
             "-",
             "--format",
             "damf",
-            "--trim-mode",
-            "stream",
             "-o",
             base.to_str().unwrap(),
         ])
@@ -588,7 +624,7 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     let piped_atmos = String::from_utf8(read("atmos"))
         .unwrap()
         .replace("piped.atmos", "NAME.atmos");
-    assert_eq!(piped_atmos, kept);
+    assert_eq!(piped_atmos, default);
     assert_eq!(read("atmos.metadata"), kept_metadata);
     assert_eq!(read("atmos.audio"), kept_audio);
     std::fs::remove_dir_all(&dir).unwrap();

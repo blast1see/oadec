@@ -1091,7 +1091,7 @@ position multiplied by two, and reserves 2 and 3; the encoder writes them anyway
 24 tracks carry 3. An output that says nothing is encoded as warping, while the
 library's E-AC-3 streams declare normal 78 times, warping 28 and Lo/Ro 24, so the
 default trip changes the mode of 102 of 130. `oadec decode --warp-mode stream` keeps it, through
-either output, and since round 10 an E-AC-3 stream's outputs keep it without the option
+either output, and since round 10 the outputs keep it without the option
 (`--warp-mode none` names none, as before): on five titles the mode survives with the flag, becomes warping
 without it, and the DAMF and ADM routes encode to the same bytes.
 
@@ -1109,9 +1109,10 @@ No TrueHD stream of the library carries a trim element, so those have no mode to
 keep. Dolby's TrueHD encoder with `legacy_authoring=0` writes the master's mode into
 every payload (round 8, M9.20: each of the four modes, 63 payloads of 63;
 `docs/audit/evidence/round-8-2026-12/m9-metadata.json`), and
-`--warp-mode stream` keeps that of the stream's first whole payload, the first whose
-elements all fit their declared sizes. Since round 10 `--trim-mode stream` keeps a
-TrueHD stream's trim configurations from the same payload, measured through the
+`--warp-mode stream`, the default since round 10, keeps that of the stream's first
+whole payload, the first whose elements all fit their declared sizes. Since round 10
+`--trim-mode stream`, the default too, keeps a TrueHD stream's trim configurations
+from the same payload, measured through the
 TrueHD encoder and back (`docs/oamd.md`, *Trim configurations on request*). The mode shapes what the
 TrueHD encoder derives: `warpMode: normal` changes the 8-, 6- and 2-channel
 presentations and the measured dialogue normalisation. For a title that also has an

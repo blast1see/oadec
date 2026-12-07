@@ -252,8 +252,8 @@ written from the pipe were the bytes of those written from the file, and so
 was the loss report.
 
 **What is held.** Nothing of the stream is held but the units being decoded,
-with one exception. With `--warp-mode stream` or `--trim-mode stream` a
-TrueHD stream's header is written from its first whole payload, the first
+with one exception. With `--warp-mode stream` or `--trim-mode stream`, the
+defaults since round 10, a TrueHD stream's header is written from its first whole payload, the first
 whose elements all fit their declared sizes (`docs/oamd.md`), and the header
 is written when the files open. A file is read ahead for that payload; a
 stream read once holds its units until the payload has come, and at most the

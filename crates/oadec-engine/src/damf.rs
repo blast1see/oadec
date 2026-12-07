@@ -80,8 +80,7 @@ pub enum Warp {
     /// Standard Lo/Ro.
     LoRo,
     /// None named: an encoder assumes warping. What an object output wrote
-    /// without `--warp-mode` before round 10, and still what a TrueHD
-    /// stream's output writes without it.
+    /// without `--warp-mode` before round 10.
     None,
 }
 
@@ -118,8 +117,7 @@ pub enum TrimMode {
     Stream,
     /// None: the set has no `trimMode`, and a stream's configurations are
     /// counted as dropped. What a DAMF set wrote without `--trim-mode`
-    /// before round 10, and still what a TrueHD stream's set writes without
-    /// it.
+    /// before round 10.
     None,
 }
 
@@ -361,12 +359,11 @@ pub struct Options {
     /// ADM: how interpolation lengths are written.
     pub interpolation: Interpolation,
     /// The warp mode the output names. `None`, the default, is
-    /// [`Warp::Stream`] for an E-AC-3 stream (round 10) and [`Warp::None`]
-    /// for a TrueHD stream.
+    /// [`Warp::Stream`] (round 10; [`Warp::None`] before).
     pub warp: Option<Warp>,
     /// DAMF: the trim configurations the set writes. `None`, the default,
-    /// is [`TrimMode::Stream`] for an E-AC-3 stream (round 10; opt-in since
-    /// round 8 before) and [`TrimMode::None`] for a TrueHD stream.
+    /// is [`TrimMode::Stream`] (round 10; [`TrimMode::None`] before, and
+    /// `Stream` opt-in since round 8).
     pub trim_mode: Option<TrimMode>,
     /// TrueHD: what to do with an access unit that cannot be read; `None`
     /// for the default, which is to conceal it. An E-AC-3 decode has its own
@@ -375,12 +372,11 @@ pub struct Options {
 }
 
 impl Options {
-    /// The options an E-AC-3 stream's output is written with: the warp mode
-    /// and, in a DAMF set, the trim configurations the stream declares
-    /// where none were asked for (round 10). An ADM BWF file has no place
-    /// for the configurations, and a TrueHD stream's output reads `None` as
-    /// it did before.
-    pub(crate) fn of_eac3(&self) -> Self {
+    /// The options an object output is written with: the warp mode and, in
+    /// a DAMF set, the trim configurations the stream declares where none
+    /// were asked for (round 10, of every codec). An ADM BWF file has no
+    /// place for the configurations.
+    pub(crate) fn with_stream_defaults(&self) -> Self {
         let mut o = self.clone();
         o.warp.get_or_insert(Warp::Stream);
         if !o.adm {
@@ -779,7 +775,8 @@ impl Checked {
 
 /// How much of a stream read once, as it arrives, the object output of a
 /// TrueHD stream holds back under `--warp-mode stream` or `--trim-mode
-/// stream` while it looks for the first whole payload, which a decode of a
+/// stream` (the default since round 10) while it looks for the first whole
+/// payload, which a decode of a
 /// file reads in a pass of its own (`first_truehd_payload`) before the output
 /// opens.
 const HOLD_BYTES: usize = 64 << 20;
@@ -957,6 +954,12 @@ pub fn write(
     if opts.adm && opts.trim_mode.is_some() {
         return Err(crate::calls::refusal(TRIM_MODE_IS_DAMF));
     }
+    // the stream's warp mode and trim configurations unless others were
+    // asked for (round 10); only `stream` asked says when the stream has
+    // none to keep, the output then being what it was before
+    let asked_warp = opts.warp;
+    let asked_trim = opts.trim_mode;
+    let opts = &opts.with_stream_defaults();
     let started = Instant::now();
     // the checks of `verify` read the stream in a pass of their own, beside the
     // decode: a presentation reads only its substreams, and only some outputs
@@ -1044,12 +1047,12 @@ pub fn write(
                     }
                     None => first_truehd_payload(source),
                 };
-                if opts.warp == Some(Warp::Stream)
+                if asked_warp == Some(Warp::Stream)
                     && let Some(why) = truehd_warp_note(first.as_ref())
                 {
                     note_no_warp_mode(why, remarks)?;
                 }
-                if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {
+                if asked_trim == Some(TrimMode::Stream) && !opts.adm && first.is_none() {
                     note_no_trim(
                         "no Object Audio Metadata payload of this stream fits its declared size",
                         remarks,

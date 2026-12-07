@@ -1518,7 +1518,7 @@ pub fn write_with(
     // asked for (round 10); only `--warp-mode stream` asked says when the
     // stream declares no mode, the output then being what it was before
     let asked_warp = opts.warp;
-    let opts = &opts.of_eac3();
+    let opts = &opts.with_stream_defaults();
 
     let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts));
     let mut timeline = Timeline::new(opts.all_events);

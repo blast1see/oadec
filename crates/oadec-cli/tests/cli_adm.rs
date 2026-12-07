@@ -225,10 +225,11 @@ fn dbmd_chunk(path: &Path) -> Vec<u8> {
 
 /// `--warp-mode` reaches the two outputs where Dolby's converter puts it:
 /// `warpMode` in the `.atmos` header and byte 152 of `dbmd` segment 9. `stream`
-/// takes what the stream declares, and is what an E-AC-3 stream's outputs do
-/// without the option (round 10); `none` names none, as 0.12.0 did. The first
-/// payload of the TrueHD fixture declares none (it has no trim element), and
-/// a TrueHD output without the option names none, as before.
+/// takes what the stream declares, and is what the outputs do without the
+/// option (round 10, of every codec); `none` names none, as 0.12.0 did. The
+/// first payload of the TrueHD fixture declares none (it has no trim
+/// element), so its output without the option names none, as before, and
+/// says nothing of it: only `stream` asked says the stream declares none.
 #[test]
 fn warp_mode_reaches_the_damf_header_and_the_adm_dbmd() {
     let dir = temp("warp");
