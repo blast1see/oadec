@@ -8,8 +8,9 @@ Semantic Versioning.
 
 ### Breaking
 
-Changes to the library's public items. The command line is not among them;
-what its default outputs change is under Changed.
+Changes to the library's public items. The command line is not among them:
+what its default outputs change is under Changed, and what was wrong in its
+reports under Fixed.
 
 - **`oadec_engine::eac3::ReportOptions` takes `require_bd`**, for `verify
   --require-disc bd` of an AC-3 or E-AC-3 stream (`false` in
@@ -122,10 +123,10 @@ what its default outputs change is under Changed.
   (`docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`).
 - **`tools/joc_bands.py --format-floor`** gives, beside every ratio, the one
   Dolby's own object decode has against itself rounded to 24 bits. With it
-  the distance of the JOC objects from Dolby's at 12 and 18 kHz (74,1 and
-  61,4 dB at the median over a library) is read for what it is: the 24-bit
+  the distance of the JOC objects from Dolby's at 12 and 18 kHz (74.1 and
+  61.4 dB at the median over a library) is read for what it is: the 24-bit
   rounding of the DAMF output against Dolby's 32-bit float, not a difference
-  of the decoders. Over 27 cuts the objects stand at that ceiling to 0,23 dB,
+  of the decoders. Over 27 cuts the objects stand at that ceiling to 0.23 dB,
   and before the rounding 124 to 136 dB from Dolby's, with a white remainder
   at the floor of 32-bit float arithmetic in every band. Nothing of the
   decode changes (`docs/joc.md`,
@@ -142,9 +143,9 @@ what its default outputs change is under Changed.
   objects: `dolby` by default, and only a mode given is said.
   `--warp-mode none` is refused, as is any `--warp-mode` of a layout other
   than 5.1 and 2.0.
-  A render to 5.1 or 2.0 counts the trim configurations the stream
-  declares under `render:`, which it does not apply; the DAMF default that
-  keeps them in the header is not a render's.
+  A render to 5.1 or 2.0 says under `render:` which of the trim
+  configurations the stream declares the layout does not apply; the DAMF
+  default that keeps them in the header is not a render's.
 - **`decode --render binaural --hrir SET.wav`, experimental**: the object
   programme rendered for headphones. The renderer feeds a virtual 7.1.4 at
   the directions of ITU-R BS.2051-3 (the top loudspeakers 30 degrees up),
@@ -176,6 +177,13 @@ what its default outputs change is under Changed.
   trimmed as the 5.1; panning to 5.1 and 2.0 directly is kept as an
   experimental option. Size, zones, snap, divergence and screen are not
   rendered.
+- **`decode --format damf --trim-mode stream` keeps a TrueHD stream's trim
+  configurations**, those of its first whole payload, as it keeps an E-AC-3
+  stream's; `stream` is the default of every codec since this release
+  (under Changed). A master with three configurations, encoded by Dolby's
+  TrueHD encoder, decoded and encoded again, gave the same configurations in
+  all 63 payloads (`docs/oamd.md`). A TrueHD stream without a trim element
+  is written as before.
 
 ### Changed
 
@@ -214,7 +222,9 @@ what its default outputs change is under Changed.
   and the audio do not. A stream that declares warping now names it, which
   encoders assumed before; one that declares no mode and no configurations
   is written as before, and nothing is said of it unless `stream` is asked
-  for (`docs/oamd.md`).
+  for (`docs/oamd.md`). The library does the same: `damf::Options` with no
+  `warp` or `trim_mode`, as `Options::default()` builds it, writes the
+  stream's; `Warp::None` and `TrimMode::None` give 0.12.0's output.
 - **`decode --format damf|adm` reads standard input once, as it arrives.** It
   took the whole stream into memory first: a TrueHD film of 2.6 GB to DAMF
   peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of
@@ -342,13 +352,6 @@ what its default outputs change is under Changed.
   jumps, over eight library tracks. Where the Reference Player's length
   differs (`docs/dolby-tools.md`): it gives the `zero_samples` padding of the
   last access unit, and leaves out two units at a jump that is not a branch.
-- **`decode --format damf --trim-mode stream` keeps a TrueHD stream's trim
-  configurations**, those of its first whole payload, as it keeps an E-AC-3
-  stream's. A master with three configurations, encoded by Dolby's TrueHD
-  encoder, decoded with the option and encoded again, gave the same
-  configurations in all 63 payloads (`docs/oamd.md`). Without the option
-  nothing changes; with it, a TrueHD stream without a trim element is written
-  as before and no longer has a note said of it.
 - **`docs/output.md`** lists every output of a decode to samples: the four
   containers and what each states, the sample formats and the rule between
   them, how the mono files are named and masked, and which programs were
