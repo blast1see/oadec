@@ -884,3 +884,43 @@ fn a_render_refuses_warp_mode_none() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The warp mode an object output names by default since round 10 is the
+/// stream's (`--warp-mode` left out). A render to a layout that is not
+/// downmixed takes no `--warp-mode`, and that default does not make it one
+/// given: 7.1.4 and binaural render without it, and say nothing of a warp
+/// mode. A mode given there, `stream` too, is refused, as docs/render.md
+/// says ("the other layouts ... take no `--warp-mode`").
+#[test]
+fn the_default_warp_mode_is_not_a_warp_mode_given() {
+    let dir = temp("unasked-mode");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    for input in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(input);
+        let input = input.to_str().unwrap();
+        for (layout, extra) in [("7.1.4", vec![]), ("binaural", vec!["--hrir", hrir])] {
+            let out = dir.join(format!("{layout}.wav"));
+            let o = render(input, layout, &out, &extra);
+            // the path of the output is not something said of a warp mode
+            let said = stderr(&o).replace(out.to_str().unwrap(), "OUT");
+            assert!(o.status.success(), "{layout}: {said}");
+            assert!(!said.contains("warp"), "{layout}: {said}");
+            assert!(out.exists(), "{layout}");
+            std::fs::remove_file(&out).unwrap();
+            let mut given = vec!["--warp-mode", "stream"];
+            given.extend(&extra);
+            let o = render(input, layout, &out, &given);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(2), "{layout}: {said}");
+            assert!(
+                said.contains(
+                    "--warp-mode with --render picks the downmix of a render to 5.1 or 2.0"
+                ),
+                "{layout}: {said}"
+            );
+            assert!(!out.exists(), "{layout}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
