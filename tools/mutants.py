@@ -5274,8 +5274,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # Killer: cli_object_columns
     ('r10-v7-object-output-moved-element-found-after-the-file',
      'crates/oadec-engine/src/damf.rs',
-     '            if let Some(o) = first.as_ref() {',
-     '            if let Some(o) = first.as_ref().filter(|_| opts.render.is_some()) {'),
+     '            if let Some(o) = ahead.first.as_ref() {',
+     '            if let Some(o) = ahead.first.as_ref().filter(|_| opts.render.is_some()) {'),
     # round 10, V7b: events of an element the audio has no column of
     # Killer: cli_object_columns
     ('r10-v7b-left-out-events-written',

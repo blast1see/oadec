@@ -125,6 +125,8 @@ fn an_element_that_moves_to_another_column_is_refused() {
             ),
             "{format}: {said}"
         );
+        // refused by the pass ahead, before the decode met a unit
+        assert!(!said.contains("warning: access unit"), "{format}: {said}");
         assert_eq!(files(&out), Vec::<String>::new(), "{format}");
     }
     let _ = std::fs::remove_dir_all(&dir);
