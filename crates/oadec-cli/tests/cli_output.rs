@@ -1108,6 +1108,49 @@ fn a_split_output_is_warned_of_the_files_without_a_bit() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A split output whose file of a channel cannot be made leaves none of
+/// the files it made before it, which hold nothing yet: on a TrueHD and an
+/// E-AC-3 file, read as it arrives, and in a render. What stood in the way
+/// is left as it was.
+#[test]
+fn a_split_output_that_cannot_make_a_file_leaves_none() {
+    let dir = temp("split-fails");
+    let thd = fixture("truehd-51-88k.thd");
+    let ec3 = eac3_fixture("eac3-71-tones.ec3");
+    let scene = fixture("authored-scene.ec3");
+    for (case, input, extra, blocked) in [
+        ("thd", &thd, &[][..], "C"),
+        ("thd-json", &thd, &["--json"][..], "C"),
+        ("ec3", &ec3, &[][..], "LFE"),
+        ("render", &scene, &["--render", "2.0"][..], "R"),
+    ] {
+        let out = dir.join(format!("{case}.wav"));
+        let wall = dir.join(format!("{case}.{blocked}.wav"));
+        std::fs::create_dir_all(wall.join("inside")).unwrap();
+        let o = oadec(
+            &[
+                &["decode", s(input), "-o", s(&out), "--split-mono"][..],
+                extra,
+            ]
+            .concat(),
+        );
+        assert_eq!(o.status.code(), Some(2), "{case}: {}", stderr(&o));
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(&format!("{case}.")))
+            .collect();
+        assert_eq!(
+            left,
+            [format!("{case}.{blocked}.wav")],
+            "{case}: {}",
+            stderr(&o)
+        );
+        assert!(wall.join("inside").is_dir(), "{case}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What cannot be done is refused before anything is written (exit 2): a
 /// file of each channel, CAF and Wave64 to standard output; the forms of
 /// samples with an object output; a split output beside parts of layouts.

@@ -684,7 +684,23 @@ impl PcmFile {
             .collect()
     }
 
+    /// Makes the file of each channel. A file that cannot be made takes back
+    /// the ones made before it, which hold nothing yet: the decode fails
+    /// there, and a file of it left behind would be taken for its output.
     fn open_split(&mut self, spec: WavSpec) -> io::Result<()> {
+        let (outs, made) = (self.outs.len(), self.made.len());
+        let opened = self.open_each(spec);
+        if opened.is_err() {
+            // closed before they are removed, which Windows needs
+            self.outs.truncate(outs);
+            for path in self.made.drain(made..) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        opened
+    }
+
+    fn open_each(&mut self, spec: WavSpec) -> io::Result<()> {
         let channels = usize::from(spec.channels);
         let labels = file_labels(&self.names, channels);
         for (k, label) in labels.iter().enumerate() {

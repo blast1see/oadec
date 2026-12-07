@@ -6037,6 +6037,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/output.rs',
      '        (self.peak > 0.0).then(|| 20.0 * f64::from(self.peak).log10())',
      '        Some(20.0 * f64::from(self.peak).log10())'),
+    # round 10, P11 (K78): a split output that cannot make a file of a
+    # channel takes back the ones it made before it
+    ('r10-p11-split-leaves-the-files-before-a-failure',
+     'crates/oadec-engine/src/output.rs',
+     '                let _ = std::fs::remove_file(path);',
+     '                let _ = path;'),
 ]
 
 
