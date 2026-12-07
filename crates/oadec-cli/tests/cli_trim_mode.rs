@@ -1,4 +1,5 @@
-//! `decode --format damf --trim-mode stream` (round 8, opt-in): the trim
+//! `decode --format damf --trim-mode stream` (round 8, opt-in; the default
+//! since round 10, `--trim-mode none` the output of 0.12.0): the trim
 //! configurations a stream declares, written in the `.atmos` header. Neither
 //! committed encode of the authored scene declares any (the E-AC-3 one has a
 //! trim element of `global_trim_mode` 0 in every payload, the TrueHD one no
@@ -190,17 +191,25 @@ fn variable_bits_len(value: usize) -> usize {
     groups * 5
 }
 
-/// `payload` with its trim element replaced by [`custom_trim`] of the same
-/// warp mode, every other bit as it was. Clause 5.5.4 frames an element
+/// `payload` with its trim element replaced by [`custom_trim`] of warp mode
+/// `warp`, or of the same warp mode, every other bit as it was.
+fn with_custom_trim(payload: &[u8], warp: Option<u8>) -> Vec<u8> {
+    let parsed = Oamd::parse(payload).expect("an OAMD payload");
+    let warp = warp.unwrap_or(parsed.trim_element().expect("a trim element").warp_mode);
+    with_trim(payload, Some(custom_trim(warp)))
+}
+
+/// `payload` with its trim element replaced by the element body `trim`, or
+/// taken out with `None` (`oa_element_count_bits` one less), every other
+/// bit as it was. Clause 5.5.4 frames an element
 /// with `oa_element_id_idx` (4 bits) and `oa_element_size_bits`
 /// (`variable_bits(4)`), and the size counts the bits after it: the
 /// alternate id when the payload has them, `b_discard_unknown_element` and
 /// the body. The elements' sizes and the trailing padding are what the
 /// parser read; where the first element begins is the payload less them,
 /// and each element's id and size are read back there to show it.
-fn with_custom_trim(payload: &[u8]) -> Vec<u8> {
+fn with_trim(payload: &[u8], trim: Option<Vec<bool>>) -> Vec<u8> {
     let parsed = Oamd::parse(payload).expect("an OAMD payload");
-    let warp = parsed.trim_element().expect("a trim element").warp_mode;
     let bits = bits_of(payload);
     let framing = |size: usize| 4 + variable_bits_len(size - 1);
     let elements: usize = parsed
@@ -210,6 +219,18 @@ fn with_custom_trim(payload: &[u8]) -> Vec<u8> {
         .sum();
     let mut at = bits.len() - parsed.padding_bits - elements;
     let mut out = bits[..at].to_vec();
+    if trim.is_none() {
+        // oa_element_count_bits, the 4 bits before the first element
+        let n = parsed.elements.len();
+        assert!(n < 15, "a count of one group");
+        assert!(
+            parsed.trim_element().is_some(),
+            "a trim element to take out"
+        );
+        let count = out.len() - 4;
+        out.truncate(count);
+        push(&mut out, 4, n as u64 - 1);
+    }
     let alternate = if parsed.alternate_object_data_present {
         4
     } else {
@@ -222,8 +243,9 @@ fn with_custom_trim(payload: &[u8]) -> Vec<u8> {
         let (size, inside) = variable_bits(&bits, at + 4);
         assert_eq!((id, size + 1), (e.id, e.size_bytes), "the element at {at}");
         let end = inside + 8 * e.size_bytes;
-        if e.id == 2 {
-            let body = custom_trim(warp);
+        if e.id == 2 && trim.is_none() {
+            // taken out
+        } else if let (2, Some(body)) = (e.id, trim.clone()) {
             let inner = alternate + 1 + body.len();
             let size = inner.div_ceil(8);
             assert!(size <= 16, "one group of oa_element_size_bits");
@@ -244,20 +266,42 @@ fn with_custom_trim(payload: &[u8]) -> Vec<u8> {
 
 /// The JOC fixture of `oadec-eac3` (16 objects, a trim element of
 /// `global_trim_mode` 0 in every payload) with [`custom_trim`] in every
-/// payload, the JOC payloads as they were.
-fn custom_trim_stream() -> Vec<u8> {
+/// payload, the JOC payloads as they were; of warp mode `warp`, or of the
+/// fixture's.
+fn custom_trim_stream(warp: Option<u8>) -> Vec<u8> {
+    let stream = rewritten(|p| with_custom_trim(p, warp));
+    for p in payloads_of(&stream, PAYLOAD_ID_OAMD) {
+        let t = Oamd::parse(&p).expect("the payload parses");
+        let t = t.trim_element().expect("a trim element");
+        assert_eq!(t.global_trim_mode, 2);
+        assert_eq!(t.configs[0].surround_db, Some(-3.0));
+        assert!(t.configs[1..].iter().all(|c| c.default_trim));
+    }
+    stream
+}
+
+/// The JOC fixture of `oadec-eac3` with no trim element in its payloads: a
+/// stream that declares no warp mode.
+fn trimless_stream() -> Vec<u8> {
+    let stream = rewritten(|p| with_trim(p, None));
+    for p in payloads_of(&stream, PAYLOAD_ID_OAMD) {
+        let parsed = Oamd::parse(&p).expect("the payload parses");
+        assert!(parsed.trim_element().is_none());
+    }
+    stream
+}
+
+/// The JOC fixture of `oadec-eac3` with `f` of each OAMD payload, the JOC
+/// payloads as they were.
+fn rewritten(f: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
     let stream = carrier::fixture(carrier::FIXTURE_512);
     let oamd = payloads_of(&stream, PAYLOAD_ID_OAMD);
     let joc = payloads_of(&stream, PAYLOAD_ID_JOC);
     assert_eq!(oamd.len(), joc.len());
-    let custom: Vec<Vec<u8>> = oamd.iter().map(|p| with_custom_trim(p)).collect();
+    let custom: Vec<Vec<u8>> = oamd.iter().map(|p| f(p)).collect();
     for p in &custom {
         let parsed = Oamd::parse(p).expect("the payload parses");
         assert!(parsed.elements.iter().all(|e| e.size_ok && e.padding_zero));
-        let t = parsed.trim_element().expect("a trim element");
-        assert_eq!(t.global_trim_mode, 2);
-        assert_eq!(t.configs[0].surround_db, Some(-3.0));
-        assert!(t.configs[1..].iter().all(|c| c.default_trim));
     }
     carrier::with_containers(&stream, |g| {
         Some(carrier::emdf_container(&[
@@ -281,24 +325,31 @@ fn lost(report: &Path, kind: &str) -> u64 {
 }
 
 /// An E-AC-3 stream whose payloads declare a set (round 8, review B1 and
-/// B3): with `--trim-mode stream` the set's header carries it, a
-/// `trimMode` block with configuration 0's surround trim, and the ledger
-/// counts nothing of it; without the option the set is the default one,
-/// with no block and the configurations counted as dropped, once. The rest
-/// of the header, the metadata and the audio are the same.
+/// B3): with `--trim-mode stream`, and since round 10 without the option,
+/// the set's header carries it, a `trimMode` block with configuration 0's
+/// surround trim, and the ledger counts nothing of it; with `--trim-mode
+/// none` the set is the one 0.12.0 wrote, with no block and the
+/// configurations counted as dropped, once. The rest of the header, the
+/// metadata and the audio are the same.
 #[test]
 fn trim_mode_stream_writes_the_set_an_eac3_stream_declares() {
     let dir = temp("eac3");
     let input = dir.join("custom-trim.ec3");
-    std::fs::write(&input, custom_trim_stream()).unwrap();
+    std::fs::write(&input, custom_trim_stream(None)).unwrap();
     let report = |tag: &str| dir.join(format!("{tag}.loss.json"));
     let plain_report = report("plain");
     let kept_report = report("kept");
+    let default_report = report("default");
     let (atmos, metadata, audio, _) = damf(
         &dir,
         &input,
         "plain",
-        &["--loss-report", plain_report.to_str().unwrap()],
+        &[
+            "--trim-mode",
+            "none",
+            "--loss-report",
+            plain_report.to_str().unwrap(),
+        ],
     );
     let (kept, kept_metadata, kept_audio, err) = damf(
         &dir,
@@ -326,15 +377,143 @@ fn trim_mode_stream_writes_the_set_an_eac3_stream_declares() {
     assert!(!err.contains("trim configurations"), "{err}");
     assert_eq!(lost(&plain_report, "trim-config-dropped"), 1);
     assert_eq!(lost(&kept_report, "trim-config-dropped"), 0);
+    let (default, default_metadata, default_audio, err) = damf(
+        &dir,
+        &input,
+        "kept",
+        &["--loss-report", default_report.to_str().unwrap()],
+    );
+    assert_eq!(default, kept, "the default is --trim-mode stream");
+    assert_eq!(default_metadata, kept_metadata);
+    assert_eq!(default_audio, kept_audio);
+    assert!(!err.contains("trim configurations"), "{err}");
+    assert_eq!(lost(&default_report, "trim-config-dropped"), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The bytes where two files of the same length differ.
+fn differing(a: &[u8], b: &[u8]) -> Vec<usize> {
+    assert_eq!(a.len(), b.len());
+    (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+}
+
+/// Round 10: without `--warp-mode` and `--trim-mode` the outputs of an
+/// E-AC-3 stream keep what its first payload declares, here warp mode
+/// LoRo and a set of trim configurations, and the ledger counts neither as
+/// lost; `--warp-mode none --trim-mode none` gives what 0.12.0 wrote, a
+/// header without the two and both counted. Nothing else differs: not the
+/// rest of the header, not the metadata, not the audio of the DAMF set,
+/// and of the ADM BWF file only the warp mode byte of `dbmd` (0x83 LoRo
+/// against 0x84, none named).
+#[test]
+fn the_default_keeps_the_warp_mode_and_the_set_an_eac3_stream_declares() {
+    let dir = temp("default");
+    let input = dir.join("lo-ro.ec3");
+    std::fs::write(&input, custom_trim_stream(Some(3))).unwrap();
+    let report = |tag: &str| dir.join(format!("{tag}.loss.json"));
+    let (default_report, none_report) = (report("default"), report("none"));
+    let (default, metadata, audio, err) = damf(
+        &dir,
+        &input,
+        "x",
+        &["--loss-report", default_report.to_str().unwrap()],
+    );
+    let (none, none_metadata, none_audio, _) = damf(
+        &dir,
+        &input,
+        "x",
+        &[
+            "--warp-mode",
+            "none",
+            "--trim-mode",
+            "none",
+            "--loss-report",
+            none_report.to_str().unwrap(),
+        ],
+    );
+    let block: String = [
+        "    trimMode:",
+        "      NoSurroundsNoHeights:",
+        "        surroundTrim: -3",
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    assert!(default.contains("    warpMode: LoRo\n"), "{default}");
+    assert!(default.contains(&block), "{default}");
+    assert_eq!(
+        default
+            .replace("    warpMode: LoRo\n", "")
+            .replace(&block, ""),
+        none
+    );
+    assert_eq!(metadata, none_metadata);
+    assert_eq!(audio, none_audio);
+    assert!(!err.contains("warp mode"), "{err}");
+    assert!(!err.contains("trim configurations"), "{err}");
+    assert_eq!(lost(&default_report, "warp-mode-dropped"), 0);
+    assert_eq!(lost(&default_report, "trim-config-dropped"), 0);
+    assert_eq!(lost(&none_report, "warp-mode-dropped"), 1);
+    assert_eq!(lost(&none_report, "trim-config-dropped"), 1);
+
+    let adm = |tag: &str, extra: &[&str]| {
+        let base = dir.join(tag);
+        let mut args = vec![
+            "decode",
+            input.to_str().unwrap(),
+            "--format",
+            "adm",
+            "-o",
+            base.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        let o = oadec(&args);
+        assert!(o.status.success(), "{}", stderr(&o));
+        std::fs::read(dir.join(format!("{tag}.wav"))).unwrap()
+    };
+    let default = adm("a", &[]);
+    let none = adm("a", &["--warp-mode", "none"]);
+    // the warp byte of dbmd segment 9, and the checksum closing that segment
+    let at = differing(&default, &none);
+    assert_eq!(at.len(), 2, "{at:?}");
+    assert_eq!((default[at[0]], none[at[0]]), (0x83, 0x84));
+    assert_eq!(none[at[1]], default[at[1]].wrapping_sub(1), "{at:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An E-AC-3 stream that declares no warp mode (no trim element): the
+/// default writes none and says nothing of it, as 0.12.0 did;
+/// `--warp-mode stream` asked writes none and says the stream
+/// declares none.
+#[test]
+fn the_default_of_a_stream_without_a_warp_mode_writes_none_and_says_nothing() {
+    let dir = temp("trimless");
+    let input = dir.join("trimless.ec3");
+    std::fs::write(&input, trimless_stream()).unwrap();
+    let (default, _, _, err) = damf(&dir, &input, "plain", &[]);
+    assert!(!default.contains("warpMode"), "{default}");
+    assert!(!default.contains("trimMode"), "{default}");
+    assert!(!err.contains("warp mode"), "{err}");
+    let (none, _, _, _) = damf(
+        &dir,
+        &input,
+        "none",
+        &["--warp-mode", "none", "--trim-mode", "none"],
+    );
+    assert_eq!(default, none);
+    let (_, _, _, err) = damf(&dir, &input, "asked", &["--warp-mode", "stream"]);
+    assert!(err.contains("declares no warp mode"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A TrueHD stream whose payloads declare a set (round 10): Dolby's TrueHD
 /// encoder wrote it from a master with this `trimMode` block (fixtures
 /// README), and `--trim-mode stream` writes the same block back, from the
-/// file and from a pipe alike, and counts nothing of it; without the option
-/// the set has no block and the configurations are counted as dropped, once.
-/// The rest of the header, the metadata and the audio are the same.
+/// file and from a pipe alike, and counts nothing of it; with
+/// `--trim-mode none` the set has no block and the configurations are
+/// counted as dropped, once. Without either option the set is the one
+/// `--warp-mode stream --trim-mode stream` writes (round 10, for every
+/// codec): the block and the warp mode the stream declares. The rest of the
+/// header, the metadata and the audio are the same.
 #[test]
 fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     let dir = temp("truehd");
@@ -342,17 +521,27 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     let report = |tag: &str| dir.join(format!("{tag}.loss.json"));
     let plain_report = report("plain");
     let kept_report = report("kept");
+    let default_report = report("default");
     let (atmos, metadata, audio, _) = damf(
         &dir,
         &input,
         "plain",
-        &["--loss-report", plain_report.to_str().unwrap()],
+        &[
+            "--warp-mode",
+            "none",
+            "--trim-mode",
+            "none",
+            "--loss-report",
+            plain_report.to_str().unwrap(),
+        ],
     );
     let (kept, kept_metadata, kept_audio, err) = damf(
         &dir,
         &input,
         "kept",
         &[
+            "--warp-mode",
+            "none",
             "--trim-mode",
             "stream",
             "--loss-report",
@@ -384,6 +573,32 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     assert_eq!(lost(&plain_report, "trim-config-dropped"), 1);
     assert_eq!(lost(&kept_report, "trim-config-dropped"), 0);
 
+    let (default, default_metadata, default_audio, err) = damf(
+        &dir,
+        &input,
+        "default",
+        &["--loss-report", default_report.to_str().unwrap()],
+    );
+    let (both, _, _, _) = damf(
+        &dir,
+        &input,
+        "both",
+        &["--warp-mode", "stream", "--trim-mode", "stream"],
+    );
+    assert_eq!(default, both, "the default is the stream's, of TrueHD too");
+    let warp: Vec<&str> = default
+        .lines()
+        .filter(|l| l.starts_with("    warpMode: "))
+        .collect();
+    assert_eq!(warp.len(), 1, "{default}");
+    assert_eq!(default.replace(&format!("{}\n", warp[0]), ""), kept);
+    assert_eq!(default_metadata, metadata);
+    assert_eq!(default_audio, audio);
+    assert!(!err.contains("trim configurations"), "{err}");
+    assert!(!err.contains("warp mode"), "{err}");
+    assert_eq!(lost(&default_report, "trim-config-dropped"), 0);
+    assert_eq!(lost(&default_report, "warp-mode-dropped"), 0);
+
     let base = dir.join("piped");
     let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
         .args([
@@ -391,8 +606,6 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
             "-",
             "--format",
             "damf",
-            "--trim-mode",
-            "stream",
             "-o",
             base.to_str().unwrap(),
         ])
@@ -411,7 +624,7 @@ fn trim_mode_stream_writes_the_set_a_truehd_stream_declares() {
     let piped_atmos = String::from_utf8(read("atmos"))
         .unwrap()
         .replace("piped.atmos", "NAME.atmos");
-    assert_eq!(piped_atmos, kept);
+    assert_eq!(piped_atmos, default);
     assert_eq!(read("atmos.metadata"), kept_metadata);
     assert_eq!(read("atmos.audio"), kept_audio);
     std::fs::remove_dir_all(&dir).unwrap();

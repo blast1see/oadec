@@ -139,8 +139,9 @@ printed once per run, one line per class:
   `object_div_mode` among it), and a reserved zone index read as all.
   Printed, exit 0.
 - **approximations** -- oadec's own choice where the formats leave room:
-  a warp mode other than the one the output reads as (`--warp-mode` names one;
-  with none an encoder reads warping), differing size axes written with the
+  a warp mode other than the one the output reads as (the outputs name
+  the stream's unless `--warp-mode` names another or `none`; with none an
+  encoder reads warping), differing size axes written with the
   width, a first event held from sample 0, an event superseded at the same
   sample, an event beyond the programme end. Printed, exit 0.
 - **written with loss** -- something is missing or outside the profile at the

@@ -225,8 +225,11 @@ fn dbmd_chunk(path: &Path) -> Vec<u8> {
 
 /// `--warp-mode` reaches the two outputs where Dolby's converter puts it:
 /// `warpMode` in the `.atmos` header and byte 152 of `dbmd` segment 9. `stream`
-/// takes what the stream declares; the first payload of the TrueHD fixture
-/// declares none (it has no trim element).
+/// takes what the stream declares, and is what the outputs do without the
+/// option (round 10, of every codec); `none` names none, as 0.12.0 did. The
+/// first payload of the TrueHD fixture declares none (it has no trim
+/// element), so its output without the option names none, as before, and
+/// says nothing of it: only `stream` asked says the stream declares none.
 #[test]
 fn warp_mode_reaches_the_damf_header_and_the_adm_dbmd() {
     let dir = temp("warp");
@@ -248,10 +251,17 @@ fn warp_mode_reaches_the_damf_header_and_the_adm_dbmd() {
         )
     };
 
-    let (plain, _) = header(&joc, "none", None);
-    assert!(!plain.contains("warpMode"), "{plain}");
+    let (none, _) = header(&joc, "none", Some("none"));
+    assert!(!none.contains("warpMode"), "{none}");
     let (kept, err) = header(&joc, "kept", Some("stream"));
     assert!(kept.contains("    warpMode: warping\n"), "{kept}");
+    assert!(!err.contains("warp mode"), "{err}");
+    let (plain, err) = header(&joc, "plain", None);
+    assert_eq!(
+        plain.replace("plain.", "kept."),
+        kept,
+        "an E-AC-3 output keeps the stream's warp mode by default"
+    );
     assert!(!err.contains("warp mode"), "{err}");
 
     let (forced, err) = header(&joc, "forced", Some("lo-ro"));
@@ -266,10 +276,14 @@ fn warp_mode_reaches_the_damf_header_and_the_adm_dbmd() {
     assert!(err.contains("declares no warp mode"), "{err}");
     let (thd_set, _) = header(&thd, "thdset", Some("normal"));
     assert!(thd_set.contains("    warpMode: normal\n"), "{thd_set}");
+    let (thd_plain, err) = header(&thd, "thdplain", None);
+    assert!(!thd_plain.contains("warpMode"), "{thd_plain}");
+    assert!(!err.contains("warp mode"), "{err}");
 
     const WARP: usize = 4 + 100 + 3 + 152;
     for (arg, byte) in [
-        (None, 0x84),
+        (None, 0x81),
+        (Some("none"), 0x84),
         (Some("stream"), 0x81),
         (Some("pro-logic-iix"), 0x82),
     ] {
