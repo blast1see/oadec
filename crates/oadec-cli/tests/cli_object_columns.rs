@@ -407,6 +407,8 @@ fn a_first_payload_that_is_not_whole_is_judged_before_anything_is_written() {
             said.contains("in column 0 of the audio"),
             "{format}: {said}"
         );
+        // refused by the pass ahead, before the decode met a unit
+        assert!(!said.contains("warning: access unit"), "{format}: {said}");
         assert_eq!(files(&out), Vec::<String>::new(), "{format}");
     }
     let _ = std::fs::remove_dir_all(&dir);
