@@ -348,6 +348,14 @@ what its default outputs change is under Changed.
   measured to read each. `docs/render.md` gives the masks of a render in
   CAF, Wave64 and mono files; they were checked against the WAVE speaker
   bits, and none of the masks the render writes was wrong.
+- **What a stream on standard input costs each command**: `decode --render`
+  takes it into memory whole, as `compare` does, which the README and
+  `docs/streaming.md` did not say; the README still had `decode --format
+  damf` and `adm` holding it, which read it once since round 10. Where a
+  stream read once and a file of it can part (no whole payload in the first
+  64 MiB), `docs/streaming.md` says what parts: the header's warp mode and
+  trim configurations and the loss counts of the two, not the audio, the
+  events or the exit code.
 
 ## [0.12.0] - 2026-12-05
 

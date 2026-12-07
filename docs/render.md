@@ -24,7 +24,9 @@ approximate.
 
 - **Input**: a TrueHD stream whose presentation 3 is an Atmos object
   programme, or an E-AC-3 stream with JOC objects. Anything else is refused
-  before an output is opened (exit 2), with the reason the stream gave.
+  before an output is opened (exit 2), with the reason the stream gave. A
+  stream on standard input (`-`) is taken into memory whole and rendered as
+  a file of it is (`docs/streaming.md`).
 - **Layouts**: `2.0`, `5.1`, `5.1.2`, `5.1.4`, `7.1`, `7.1.2`, `7.1.4`,
   `9.1.6`; and `binaural`, for headphones ([below](#binaural-headphones)).
 - **Output**: 32-bit IEEE float samples, interleaved in the layout's channel

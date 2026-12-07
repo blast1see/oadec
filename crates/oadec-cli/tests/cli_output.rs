@@ -1237,3 +1237,184 @@ fn what_the_forms_cannot_do_is_refused() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `oadec` with `input` on its standard input, as a pipe gives it.
+fn oadec_fed(args: &[&str], input: &[u8]) -> Output {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run oadec");
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    let feed = std::thread::spawn(move || {
+        // a run that refuses before it reads closes the pipe: not a failure
+        let _ = stdin.write_all(&input);
+    });
+    let o = child.wait_with_output().expect("wait for oadec");
+    feed.join().unwrap();
+    o
+}
+
+/// An HRIR set of one direction, one tap an ear at half the level, in
+/// oadec's format (`docs/render.md`): every loudspeaker of the virtual 7.1.4
+/// takes it, which is all a binaural render needs to run.
+fn one_direction_hrir(dir: &Path) -> PathBuf {
+    let taps = 4u32;
+    let mut data = Vec::new();
+    for k in 0..taps {
+        let v: f32 = if k == 0 { 0.5 } else { 0.0 };
+        for _ in 0..2 {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(4 + 24 + 8 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    for v in [3u16, 2] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&48_000u32.to_le_bytes());
+    b.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
+    for v in [8u16, 32] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    let wav = dir.join("one.wav");
+    std::fs::write(&wav, b).unwrap();
+    std::fs::write(
+        dir.join("one.json"),
+        format!(
+            "{{\"format\": \"oadec-hrir\", \"version\": 1, \"sample_rate\": 48000, \
+             \"taps\": {taps}, \"directions\": [[0, 0, 1.5]], \"source\": \"made by the test\", \
+             \"license\": \"none\"}}"
+        ),
+    )
+    .unwrap();
+    wav
+}
+
+/// Round 10 (2b): the forms of a sample output with what a render takes.
+/// Every target, trimmed (5.1, 2.0, of a TrueHD stream that carries trims)
+/// or not (7.1.4, binaural), of TrueHD and of E-AC-3 JOC under a
+/// `--joc-compat`, read from a file and from standard input (which a render
+/// takes whole), writes the samples of its default render: CAF the floats
+/// as they are, a split Wave64 file of 24-bit integers and headerless 32-bit
+/// integers by the one rule. Standard output and `--all-events` are refused
+/// with every form, before anything is written, as they are without one.
+#[test]
+fn a_render_takes_every_form_from_every_input() {
+    let dir = temp("render-forms");
+    let hrir = one_direction_hrir(&dir);
+    let thd = fixture("trims/authored-scene-trims.thd");
+    let ec3 = fixture("authored-scene.ec3");
+    for (input, extra) in [
+        (&thd, &[][..]),
+        (&ec3, &["--joc-compat", "dolby-unmuted"][..]),
+    ] {
+        let bytes = std::fs::read(input).unwrap();
+        for target in ["7.1.4", "5.1", "2.0", "binaural"] {
+            let case = format!("{} {target}", input.display());
+            let mut asked = vec!["--render", target];
+            if target == "binaural" {
+                asked.extend(["--hrir", s(&hrir)]);
+            }
+            asked.extend(extra);
+            let run = |file: &str, out: &Path, form: &[&str]| {
+                let args = [&["decode", file, "-o", s(out)][..], &asked, form].concat();
+                if file == "-" {
+                    oadec_fed(&args, &bytes)
+                } else {
+                    oadec(&args)
+                }
+            };
+            let reference = dir.join("ref.wav");
+            ok(&run(s(input), &reference, &[]));
+            let whole = read(&reference);
+            assert_eq!((whole.bits, whole.float), (32, true), "{case}");
+            let floats = whole.floats();
+
+            let caf = dir.join("piped.caf");
+            ok(&run("-", &caf, &["--format", "caf"]));
+            let got = read(&caf);
+            assert_eq!(
+                (got.channels, got.bits, got.float, got.mask),
+                (whole.channels, 32, true, whole.mask),
+                "{case}"
+            );
+            assert!(got.data == whole.data, "{case}: caf from standard input");
+
+            let w64 = dir.join("split.w64");
+            let o = run(
+                s(input),
+                &w64,
+                &["--format", "w64", "--sample-format", "s24", "--split-mono"],
+            );
+            ok(&o);
+            let files = split_files(&o).remove(0);
+            assert_eq!(files.len(), whole.channels, "{case}");
+            for (k, file) in files.iter().enumerate() {
+                let mono = read(file);
+                assert_eq!((mono.channels, mono.bits, mono.float), (1, 24, false));
+                let want: Vec<i64> = floats
+                    .iter()
+                    .skip(k)
+                    .step_by(whole.channels)
+                    .map(|&v| to_int(v, 24).0)
+                    .collect();
+                assert!(mono.ints() == want, "{case}: {}", file.display());
+                std::fs::remove_file(file).unwrap();
+            }
+            assert!(!w64.exists(), "{case}: a split output makes no whole file");
+
+            let pcm = dir.join("piped.pcm");
+            ok(&run(
+                "-",
+                &pcm,
+                &["--format", "pcm", "--sample-format", "s32"],
+            ));
+            let raw = std::fs::read(&pcm).unwrap();
+            let got: Vec<i64> = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| i64::from(i32::from_le_bytes(*b)))
+                .collect();
+            let want: Vec<i64> = floats.iter().map(|&v| to_int(v, 32).0).collect();
+            assert!(got == want, "{case}: pcm s32 from standard input");
+
+            for form in [
+                &["--format", "caf"][..],
+                &["--format", "w64"][..],
+                &["--split-mono"][..],
+                &["--sample-format", "s24"][..],
+            ] {
+                let o = oadec(&[&["decode", s(input), "-o", "-"][..], &asked, form].concat());
+                refused(&o, "--render writes one file of loudspeaker feeds");
+                assert!(o.stdout.is_empty(), "{case} {form:?}");
+                let gone = dir.join("gone.caf");
+                refused(
+                    &run(s(input), &gone, &[form, &["--all-events"][..]].concat()),
+                    "--all-events",
+                );
+                assert!(!gone.exists(), "{case} {form:?}");
+            }
+            for f in [&reference, &caf, &pcm] {
+                std::fs::remove_file(f).unwrap();
+            }
+        }
+    }
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left.len(), 2, "only the HRIR set is left: {left:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

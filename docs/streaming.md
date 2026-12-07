@@ -41,7 +41,7 @@ damaged.
 | `decode --format pcm`, `wav`, `caf`, `w64` | read as a stream, once |
 | `info`, `verify` (with and without `--decode`), `emdf`, `oamd`, `au` | read once, as it comes (below) |
 | `decode --format damf`, `decode --format adm` | read once, as a stream, since round 10 (*Object outputs from standard input*, below) |
-| `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
+| `decode --render`, `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
 
 The commands of the last row read their stream more than once, and a pipe can
 be read once; they hold standard input in memory for as long as they run, as
@@ -274,7 +274,12 @@ the stream. When no whole payload is in them, the files are opened with the
 default mode and no trim configurations, after the note `no whole Object
 Audio Metadata payload in the first 64 MiB of a stream read as it arrives`;
 the decode of the file would have looked further, and only then can the two
-differ.
+differ: in the warp mode and the trim configurations the header declares,
+and so in the bytes of the header (the `.atmos` file, or the `dbmd` chunk of
+ADM BWF), and in the counts of `warp-mode-dropped` and
+`trim-config-dropped` that the loss report gives against it. Neither kind is
+a declared loss, so the exit code is the same (`docs/exit-codes.md`); the
+audio and the events are the same too.
 
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
 the stream, so with it standard input is still taken whole.
