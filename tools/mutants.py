@@ -5290,8 +5290,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            Err(_) => return Ok(()),'),
     ('r10-k64-ahead-first-whole-only',
      'crates/oadec-engine/src/damf.rs',
-     '                    if ahead.first.is_none() {',
-     '                    if ahead.first.is_none() && is_whole(&oamd) {'),
+     '                    if ahead.first.is_none() && !past {',
+     '                    if ahead.first.is_none() && !past && is_whole(&oamd) {'),
     # round 10, K70: past the bound, the warp search alone goes on
     # Killer: cli_object_columns
     ('r10-k70-warp-search-bounded',
