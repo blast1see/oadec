@@ -5276,6 +5276,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      '            if let Some(o) = first.as_ref() {',
      '            if let Some(o) = first.as_ref().filter(|_| opts.render.is_some()) {'),
+    # round 10, V7b: events of an element the audio has no column of
+    # Killer: cli_object_columns
+    ('r10-v7b-left-out-events-written',
+     'crates/oadec-engine/src/damf.rs',
+     '&& !self.ids.contains(&event.id) {',
+     '&& !self.ids.contains(&event.id) && false {'),
     ('r10-g8a-direct-layout-loses-warp',
      'crates/oadec-engine/src/render.rs',
      '    if !downmixes(to.layout) {',
