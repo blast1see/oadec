@@ -258,7 +258,8 @@ what its default outputs change is under Changed.
   in other columns than its major sync is refused by `--format damf` and
   `adm` (exit 2)**, and the run names the first column at which the two
   part. Where the first payload comes in the first second of the stream,
-  the refusal comes before anything is written; where it comes later, which
+  the refusal comes before anything is written, and the pass ahead ends
+  there, without looking on for a whole payload; where it comes later, which
   the pass that reads it ahead does not reach, the refusal comes where the
   decode meets it, and the files begun are removed (a render's as well,
   every mono file of `--split-mono` among them). Up to 0.12.0 it was

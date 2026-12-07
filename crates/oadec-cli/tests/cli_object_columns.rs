@@ -403,7 +403,10 @@ fn without_whole_payloads(stream: &[u8]) -> Vec<u8> {
 /// The first payload is judged as it is read, whole or not: a stream whose
 /// payloads all have an element of another size than declared, and whose
 /// major sync moves the elements (bit 229), is refused before anything is
-/// written, as one of whole payloads is.
+/// written, as one of whole payloads is. It is refused at that payload,
+/// from a file and from a pipe, whatever is asked of the whole payload it
+/// has none of (round 10, G8c R1): the run says nothing of a warp mode or of
+/// trims it would have declared, nor of a hold given up.
 #[test]
 fn a_first_payload_that_is_not_whole_is_judged_before_anything_is_written() {
     let dir = temp("not-whole");
@@ -414,23 +417,39 @@ fn a_first_payload_that_is_not_whole_is_judged_before_anything_is_written() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     for format in ["damf", "adm"] {
-        let o = oadec(&[
-            "decode",
-            input.to_str().unwrap(),
-            "--format",
-            format,
-            "-o",
-            out.join(format).to_str().unwrap(),
-        ]);
-        let said = stderr(&o);
-        assert_eq!(o.status.code(), Some(2), "{format}: {said}");
-        assert!(
-            said.contains("in column 0 of the audio"),
-            "{format}: {said}"
-        );
-        // refused by the pass ahead, before the decode met a unit
-        assert!(!said.contains("warning: access unit"), "{format}: {said}");
-        assert_eq!(files(&out), Vec::<String>::new(), "{format}");
+        let mut asked = vec![Vec::new(), vec!["--warp-mode", "stream"]];
+        if format == "damf" {
+            asked.push(vec!["--warp-mode", "stream", "--trim-mode", "stream"]);
+        }
+        for options in &asked {
+            for from in [input.to_str().unwrap(), "-"] {
+                let target = out.join(format);
+                let mut args = vec![
+                    "decode",
+                    from,
+                    "--format",
+                    format,
+                    "-o",
+                    target.to_str().unwrap(),
+                ];
+                args.extend(options);
+                let o = if from == "-" {
+                    oadec_piped(&args, &moved)
+                } else {
+                    oadec(&args)
+                };
+                let said = stderr(&o);
+                assert_eq!(o.status.code(), Some(2), "{args:?}: {said}");
+                assert!(
+                    said.contains("in column 0 of the audio"),
+                    "{args:?}: {said}"
+                );
+                // refused by the pass ahead, before the decode met a unit
+                assert!(!said.contains("warning: access unit"), "{args:?}: {said}");
+                assert!(!said.contains("note:"), "{args:?}: {said}");
+                assert_eq!(files(&out), Vec::<String>::new(), "{args:?}");
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

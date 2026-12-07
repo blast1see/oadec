@@ -376,12 +376,20 @@ impl std::error::Error for Enough {}
 /// of a file, as the pass of 0.12.0 did, and to [`HOLD_BYTES`] of a stream
 /// read once; it parses the units without decoding them and stops at a
 /// change to another layout. The first payload is not taken there; the
-/// column check judges it where the decode meets it.
+/// column check judges it where the decode meets it. A first payload that
+/// moves an element ends the pass where it is read: the stream is refused
+/// there, and the first whole payload would name nothing (round 10, G8c R1).
 struct AheadPass {
     /// The first whole payload is wanted ([`wants_whole`]).
     whole_too: bool,
     session: Session,
     config: Option<StreamConfig>,
+    /// The programme of the first major sync, which the output is laid out
+    /// by; `None` where the first unit declares none, which the decode
+    /// refuses.
+    sync: Option<Program>,
+    /// The first payload moves an element of `sync` ([`same_columns`]).
+    refused: bool,
     ahead: Ahead,
 }
 
@@ -393,6 +401,8 @@ impl AheadPass {
             whole_too,
             session,
             config: None,
+            sync: None,
+            refused: false,
             ahead: Ahead::default(),
         }
     }
@@ -417,6 +427,12 @@ impl AheadPass {
             }
             Err(_) => None,
         };
+        if self.ahead.units == 1 {
+            self.sync = au
+                .as_ref()
+                .and_then(|au| au.major_sync.as_ref())
+                .and_then(|ms| program_from_major_sync(ms).ok());
+        }
         if !past {
             match self.session.decode(unit, &mut io::sink()) {
                 Ok(Some(_)) => {}
@@ -431,22 +447,37 @@ impl AheadPass {
         {
             for p in c.payloads.iter().filter(|p| p.id == PAYLOAD_ID_OAMD) {
                 if let Ok(oamd) = Oamd::parse(&p.data) {
-                    if self.ahead.whole.is_none() && is_whole(&oamd) {
-                        self.ahead.whole = Some(oamd.clone());
-                    }
-                    if self.ahead.first.is_none() && !past {
-                        self.ahead.first = Some(oamd);
-                    }
+                    self.met(oamd, past);
                 }
             }
         }
         self.reads_on()
     }
 
+    /// Takes `oamd`, a payload of the stream, read past [`AHEAD_UNITS`]
+    /// (`past`) or not: the first whole one, and the first one in the first
+    /// second, judged against the major sync as it is taken.
+    fn met(&mut self, oamd: Oamd, past: bool) {
+        if self.ahead.whole.is_none() && is_whole(&oamd) {
+            self.ahead.whole = Some(oamd.clone());
+        }
+        if self.ahead.first.is_none() && !past {
+            self.refused = self
+                .sync
+                .as_ref()
+                .is_some_and(|s| same_columns(s, &Program::from_oamd(&oamd), false).is_err());
+            self.ahead.first = Some(oamd);
+        }
+    }
+
     /// Whether the pass reads another unit: within [`AHEAD_UNITS`], until
     /// the first payload and the first whole one where it is wanted; past
-    /// them, until the first whole one where it is wanted.
+    /// them, until the first whole one where it is wanted; none after a
+    /// first payload that moves an element.
     fn reads_on(&self) -> bool {
+        if self.refused {
+            return false;
+        }
         let wanting = self.whole_too && self.ahead.whole.is_none();
         if self.ahead.units >= AHEAD_UNITS {
             wanting
@@ -1366,6 +1397,14 @@ pub fn write(
                 Some(ahead) => ahead,
                 None => read_ahead(source, opts, looked),
             };
+            // The events go to the audio of the major sync's programme: the
+            // stream is refused, before anything is written, where the first
+            // payload moves an element to another column. One the pass does
+            // not reach is judged below, where it comes. A refused stream
+            // says nothing of what the output would have declared.
+            if let Some(o) = ahead.first.as_ref() {
+                same_columns(&program, &Program::from_oamd(o), opts.render.is_some())?;
+            }
             if ahead.capped {
                 writeln!(
                     remarks,
@@ -1383,13 +1422,6 @@ pub fn write(
                     "no Object Audio Metadata payload of this stream fits its declared size",
                     remarks,
                 )?;
-            }
-            // The events go to the audio of the major sync's programme: the
-            // stream is refused, before anything is written, where the first
-            // payload moves an element to another column. One the pass does
-            // not reach is judged below, where it comes.
-            if let Some(o) = ahead.first.as_ref() {
-                same_columns(&program, &Program::from_oamd(o), opts.render.is_some())?;
             }
             let first = ahead.whole.filter(|_| looked);
             // written on a thread of its own, a batch of units at a time
@@ -2535,6 +2567,50 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// Round 10 (G8c R1): a first payload that moves an element of the
+    /// programme of the major sync ends the pass ahead where it is read,
+    /// whole or not: the stream is refused there, and the first whole
+    /// payload, wanted here, would name nothing. One that agrees and is not
+    /// whole leaves the pass looking for the first whole one.
+    #[test]
+    fn a_first_payload_that_moves_an_element_ends_the_pass_ahead() {
+        let stale = Oamd::parse(&ka10_payload(1, true)).unwrap();
+        assert!(!is_whole(&stale));
+        let agrees = Program::from_oamd(&stale);
+        let moved = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            ..agrees.clone()
+        };
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        for (sync, refused) in [(agrees, false), (moved, true)] {
+            let mut pass = AheadPass::new(&warp, wants_whole(&warp));
+            pass.sync = Some(sync);
+            pass.met(stale.clone(), false);
+            assert!(pass.ahead.first.is_some() && pass.ahead.whole.is_none());
+            assert_eq!(pass.reads_on(), !refused, "refused: {refused}");
+        }
+    }
+
+    /// The programme the pass ahead judges the first payload by is that of
+    /// the first major sync of the stream, which the output is laid out by;
+    /// the fixture's first payload agrees with it.
+    #[test]
+    fn the_pass_ahead_judges_by_the_first_major_sync() {
+        let units = units_in(fixture_bytes("authored-scene.mlp"));
+        let mut pass = AheadPass::new(&sink_options(false), false);
+        assert!(
+            !pass.take(&units[0]),
+            "the first unit has the first payload"
+        );
+        let (au, _) = AccessUnit::parse(&units[0].bytes, None).unwrap();
+        let sync = program_from_major_sync(au.major_sync.as_ref().unwrap()).unwrap();
+        assert_eq!(pass.sync, Some(sync));
+        assert!(pass.ahead.first.is_some() && !pass.refused);
     }
 
     /// Where the first whole payload is wanted and none comes, a stream read

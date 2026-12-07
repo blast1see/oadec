@@ -284,7 +284,9 @@ So `oadec` names the ISF channels and gives their samples, and puts them nowhere
   another: the stream is refused (exit 2), the run naming the first column
   at which the two part. Up to 0.12.0 it was written with a warning. Where
   the first payload comes in the first second of the stream (1200 access
-  units), the refusal comes before anything is written. Where it comes
+  units), the refusal comes before anything is written, and the pass that
+  reads it ahead ends there: it does not look on for the first whole
+  payload, which would name nothing for a stream refused. Where it comes
   later, the refusal comes where the decode meets it, and the files already
   begun are removed: nothing is left written. The first payload, whole or
   not, is read ahead as the decode reads it: the pass decodes the units, so
