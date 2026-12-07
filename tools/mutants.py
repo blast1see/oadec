@@ -4523,7 +4523,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-truehd/src/decoder.rs',
      '        let end = au.segments_end().min(unit.len());',
      '        let end = unit.len();'),
-    # caught by damf the_first_payload_is_not_looked_for_past_an_incompatible_change
+    # caught by damf the_whole_payload_is_not_looked_for_past_an_incompatible_change_after_the_first_second
+    # (within the first second the decode ends the pass at the change)
     ('round 8: the first payload looked for past an incompatible change',
      'crates/oadec-engine/src/damf.rs',
      '                        .is_some_and(|c| c.incompatible_with(&cfg).is_some())\n                {\n                    return false;',
@@ -5863,7 +5864,9 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        false\n'),
     # round 10, P13 (stage 2a, R2): a stream read once is held while the pass
     # ahead reads it, under every option, and the decode takes what it held.
-    # Killers: cli_object_columns (a stream read once), damf::tests of the hold.
+    # Killers: cli_object_columns (a stream read once; the stream with trims
+    # whose first payload comes late for the whole payload), damf::tests of
+    # the hold.
     ('r10-p13-hold-only-where-the-whole-payload-is-wanted',
      'crates/oadec-engine/src/damf.rs',
      '            let mut hold = Some(Hold::new(',

@@ -639,13 +639,21 @@ fn a_stream_read_once_is_refused_as_a_file_of_it_is() {
 /// the units the pass ahead reads are decoded after it, none lost. A stream
 /// with its first payload in its first unit, and one with it after the
 /// first second, under the defaults and under `--warp-mode none` (and
-/// `--trim-mode none`), as DAMF and as ADM.
+/// `--trim-mode none`), as DAMF and as ADM. The stream with trims whose
+/// first payload comes after the first second has them written from the
+/// pipe as from the file: the hold reads on to the first whole payload.
 #[test]
 fn a_stream_read_once_is_written_as_a_file_of_it_is() {
     let dir = temp("piped-same");
     let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
     let late = without_metadata_before(&stream, 1300);
-    for (tag, bytes) in [("first", &stream), ("late", &late)] {
+    let trims = std::fs::read(fixture("trims/authored-scene-trims.thd")).unwrap();
+    let late_trims = without_metadata_before(&trims, 1300);
+    for (tag, bytes) in [
+        ("first", &stream),
+        ("late", &late),
+        ("late-trims", &late_trims),
+    ] {
         let input = dir.join(format!("{tag}.mlp"));
         std::fs::write(&input, bytes).unwrap();
         for format in ["damf", "adm"] {

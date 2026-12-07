@@ -2122,6 +2122,28 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// Past the second the pass decodes, the search for the first whole
+    /// payload only parses the units, and ends where they change to a
+    /// layout of another output: a whole payload after a stream of another
+    /// layout is not this output's. Without the change, it is found.
+    #[test]
+    fn the_whole_payload_is_not_looked_for_past_an_incompatible_change_after_the_first_second() {
+        let objects = fixture_bytes("authored-scene.mlp");
+        let bare = without_metadata(&objects);
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        let same = [bare.clone(), objects.clone()].concat();
+        let ahead = read_ahead_of(&Source::memory("s", same), &warp);
+        assert!(ahead.units > AHEAD_UNITS);
+        assert!(ahead.first.is_none() && ahead.whole.is_some());
+        let other = [bare, fixture_bytes("truehd-51-88k.thd"), objects].concat();
+        let ahead = read_ahead_of(&Source::memory("s", other), &warp);
+        assert!(ahead.units > AHEAD_UNITS);
+        assert!(ahead.first.is_none() && ahead.whole.is_none());
+    }
+
     /// The pass ahead reads no further than it needs: one access unit where
     /// the first carries a payload, and [`AHEAD_UNITS`] where none of them
     /// does, however long the stream; under `--warp-mode stream`, the whole
