@@ -457,6 +457,60 @@ fn a_first_payload_after_the_first_second_is_judged_where_it_comes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The search for the first whole payload under `--warp-mode stream` is not
+/// bound to the second the column check reads ahead: a stream whose first
+/// payload comes after it still has its warp mode read from that payload
+/// (the fixture's declares none, which the note says), and is not taken
+/// for one without a whole payload. The column check keeps its bound: a
+/// stream that moves the elements is judged where the decode meets the
+/// payload, under this option as without it.
+#[test]
+fn the_warp_mode_of_a_first_payload_after_the_first_second_is_read() {
+    let dir = temp("late-warp");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let late = 1300;
+    let moved = without_metadata_before(&with_major_sync_bit(&stream, 229, false), late);
+    let agrees = without_metadata_before(&stream, late);
+    for (tag, bytes) in [("moved", &moved), ("agrees", &agrees)] {
+        let input = dir.join(format!("{tag}.mlp"));
+        std::fs::write(&input, bytes).unwrap();
+        let out = dir.join(format!("out-{tag}"));
+        std::fs::create_dir_all(&out).unwrap();
+        for format in ["damf", "adm"] {
+            let o = oadec(&[
+                "decode",
+                input.to_str().unwrap(),
+                "--format",
+                format,
+                "--warp-mode",
+                "stream",
+                "-o",
+                out.join(format).to_str().unwrap(),
+            ]);
+            let said = stderr(&o);
+            if tag == "moved" {
+                assert_eq!(o.status.code(), Some(2), "{tag} {format}: {said}");
+                assert!(
+                    said.contains("warning: access unit"),
+                    "{tag} {format}: {said}"
+                );
+                assert_eq!(files(&out), Vec::<String>::new(), "{tag} {format}");
+            } else {
+                assert_eq!(o.status.code(), Some(0), "{tag} {format}: {said}");
+                assert!(
+                    said.contains("the first payload of this stream declares no warp mode"),
+                    "{tag} {format}: {said}"
+                );
+                assert!(
+                    !said.contains("fits its declared size"),
+                    "{tag} {format}: {said}"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// DAMF, ADM and a render count the events alike: those that reach an
 /// element of the audio. The events of the metadata's last object, which the
 /// major sync of an object fewer (bit 227) has no column for, are not counted.

@@ -45,10 +45,11 @@ Semantic Versioning.
 
 - **A TrueHD stream whose first Object Audio Metadata places its elements
   in other columns than its major sync is refused by `--format damf` and
-  `adm` (exit 2)**, before anything is written, and the run names the first
-  column at which the two part (a first payload after the first second of
-  the stream, which the pass that reads it ahead does not reach, is refused
-  where it comes, and the files begun are taken away). Up to 0.12.0 it was
+  `adm` (exit 2)**, and the run names the first column at which the two
+  part. Where the first payload comes in the first second of the stream,
+  the refusal comes before anything is written; where it comes later, which
+  the pass that reads it ahead does not reach, the refusal comes where the
+  decode meets it, and the files begun are removed. Up to 0.12.0 it was
   written with a warning,
   the audio in the columns of the major sync and the metadata by the ids of
   the payload, so the metadata of an element went with the audio of

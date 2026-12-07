@@ -71,10 +71,11 @@ approximate.
   the audio are left out (they have no column), and the run says how many
   and of which ids. Where an element moves to another column (the major
   sync says no LFE and the metadata has one), an event would reach the audio
-  of another element: the render is refused before anything is written
-  (exit 2), as DAMF and ADM refuse such a stream; one whose first payload
-  comes after the first second is refused where it comes, and the file
-  begun is taken away (`docs/oamd.md`). The events counted are those that
+  of another element: the render is refused (exit 2), as DAMF and ADM
+  refuse such a stream. Where the first payload comes in the first second,
+  the refusal comes before anything is written; where it comes later, the
+  refusal comes where the decode meets it, and the file begun is removed
+  (`docs/oamd.md`). The events counted are those that
   reach an element, as DAMF and ADM count those they write.
 - **E-AC-3 whose sampling frequency changes part way**: a render is of one
   rate (a WAVE header, the responses of a binaural set), so it ends at the

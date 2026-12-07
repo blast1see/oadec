@@ -344,7 +344,11 @@ impl std::error::Error for Enough {}
 /// metadata of a unit the decode drops as a repeat; and it reads the
 /// payloads of a unit once the unit is decoded, as the decode does. It
 /// stops at the first payload (under `--warp-mode stream`, at the first
-/// whole one), and after [`AHEAD_UNITS`] units.
+/// whole one), and after [`AHEAD_UNITS`] units. Past those, the search for
+/// the first whole payload alone goes on under `--warp-mode stream`, to the
+/// end of a file, as the pass of 0.12.0 did: it parses the units without
+/// decoding them and stops at a change to another layout. The first payload
+/// is not taken there; the column check judges it where the decode meets it.
 fn read_ahead(source: &Source, opts: &Options) -> Ahead {
     let whole_too = opts.warp == Some(Warp::Stream);
     let mut session = Session::new(3, opts.keep_duplicates, Order::Stream);
@@ -352,21 +356,31 @@ fn read_ahead(source: &Source, opts: &Options) -> Ahead {
     let mut config: Option<StreamConfig> = None;
     let mut ahead = Ahead::default();
     let _ = input::for_each_unit_with(source, AHEAD_CHUNK, |unit| {
-        if ahead.units == AHEAD_UNITS {
+        let past = ahead.units >= AHEAD_UNITS;
+        if past && !(whole_too && ahead.whole.is_none()) {
             return Err(Enough.into());
         }
         ahead.units += 1;
         let au = match AccessUnit::parse(&unit.bytes, config.as_ref()) {
             Ok((au, cfg)) => {
+                if past
+                    && config
+                        .as_ref()
+                        .is_some_and(|c| c.incompatible_with(&cfg).is_some())
+                {
+                    return Err(Enough.into());
+                }
                 config = Some(cfg);
                 Some(au)
             }
             Err(_) => None,
         };
-        match session.decode(&unit, &mut io::sink()) {
-            Ok(Some(_)) => {}
-            Ok(None) => return Ok(()),
-            Err(_) => return Err(Enough.into()),
+        if !past {
+            match session.decode(&unit, &mut io::sink()) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(()),
+                Err(_) => return Err(Enough.into()),
+            }
         }
         if let Some(extra) = au.as_ref().and_then(|au| au.extra.as_ref())
             && let ExtraKind::Evolution { frame: evo, .. } = &extra.kind
@@ -378,7 +392,7 @@ fn read_ahead(source: &Source, opts: &Options) -> Ahead {
                     if ahead.whole.is_none() && is_whole(&oamd) {
                         ahead.whole = Some(oamd.clone());
                     }
-                    if ahead.first.is_none() {
+                    if ahead.first.is_none() && !past {
                         ahead.first = Some(oamd);
                     }
                 }
@@ -1849,7 +1863,8 @@ mod tests {
 
     /// The pass ahead reads no further than it needs: one access unit where
     /// the first carries a payload, and [`AHEAD_UNITS`] where none of them
-    /// does, however long the stream.
+    /// does, however long the stream; under `--warp-mode stream`, the whole
+    /// stream where none does.
     #[test]
     fn the_pass_ahead_reads_a_second_at_most() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-cli/tests/fixtures");
@@ -1872,9 +1887,18 @@ mod tests {
             units += 1;
         }
         assert!(units > AHEAD_UNITS);
-        let ahead = read_ahead(&Source::memory("s", bare), &sink_options(false));
+        let ahead = read_ahead(&Source::memory("s", bare.clone()), &sink_options(false));
         assert_eq!(ahead.units, AHEAD_UNITS);
         assert!(ahead.first.is_none());
+        // under --warp-mode stream, the search for a whole payload alone
+        // goes on, to the end
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        let ahead = read_ahead(&Source::memory("s", bare), &warp);
+        assert_eq!(ahead.units, units);
+        assert!(ahead.first.is_none() && ahead.whole.is_none());
     }
 
     /// `--trim-mode stream`: a sink opened for a first payload whose trim
