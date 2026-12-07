@@ -1175,7 +1175,7 @@ fn a_change_of_one_presentation_s_channels_stops_it_alone() {
     oadec_engine::decode::run_every(
         &Source::memory("stream", units.concat()),
         &base,
-        oadec_engine::decode::Format::Pcm,
+        oadec_engine::output::PcmForm::of(oadec_engine::output::Container::Pcm),
         oadec_engine::decode::Order::Stream,
         false,
         &mut said,

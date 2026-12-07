@@ -16,6 +16,7 @@ use std::io;
 use std::path::Path;
 
 use oadec_engine::decode::Format;
+use oadec_engine::output::Container;
 use oadec_engine::stream::{LAYOUT_CHANGE_IS_SAMPLES, LayoutChange};
 
 /// What the command line writes for standard output where it would name a
@@ -45,26 +46,51 @@ pub(crate) struct Asked<'a> {
     pub on_layout_change: Option<LayoutChange>,
     /// The use of the queue is asked for (`--pipeline-stats`).
     pub pipeline_stats: bool,
+    /// A mono file of each channel is asked for (`--split-mono`).
+    pub split_mono: bool,
 }
 
 /// Refuses what a decode cannot do with where its output and its report go,
 /// before anything is read.
 ///
 /// # Errors
-/// An object output to standard output, which is gone back over when it is
-/// closed; samples to a terminal; JSON to standard output beside samples;
+/// An object output, a CAF or Wave64 file or a mono file of each channel
+/// to standard output; samples to a terminal; JSON to standard output beside samples;
 /// a report or a policy for a change of layout with an object output.
 pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
     let objects = match asked.format {
         Format::Damf => Some("damf"),
         Format::Adm => Some("adm"),
-        Format::Pcm | Format::Wav => None,
+        Format::Pcm | Format::Wav | Format::Caf | Format::W64 => None,
     };
     if let (true, Some(name)) = (asked.to_stdout, objects) {
         anyhow::bail!(
             "--format {name} cannot be written to standard output (-o -): its files are gone \
              back over when they are closed, and a pipe cannot be; name a base path, or ask for \
              --format pcm or wav. The stream itself can come in on standard input"
+        );
+    }
+    if let (true, Some(container)) = (asked.to_stdout, asked.format.container())
+        && matches!(container, Container::Caf | Container::W64)
+    {
+        anyhow::bail!(
+            "--format {} cannot be written to standard output (-o -): the sizes in its header \
+             are written when the file is closed, and a pipe cannot be gone back over; name a \
+             file, or ask for --format wav or pcm",
+            container.name()
+        );
+    }
+    if asked.split_mono && asked.to_stdout {
+        anyhow::bail!(
+            "--split-mono writes a file of each channel (out.L.wav, out.R.wav, ...), and \
+             standard output is one stream: name a file"
+        );
+    }
+    if asked.split_mono && asked.on_layout_change == Some(LayoutChange::Split) {
+        anyhow::bail!(
+            "--split-mono and --on-layout-change split both make files of the output's name, \
+             and a layout that follows a change may name its channels differently: ask for one \
+             of them"
         );
     }
     if asked.to_stdout && asked.on_layout_change == Some(LayoutChange::Split) {
@@ -87,8 +113,8 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
     }
     if objects.is_some() && (asked.json || asked.report.is_some()) {
         anyhow::bail!(
-            "--json and --report report a decode to samples: they apply to --format pcm or wav; \
-             an object output writes its ledger with --loss-report"
+            "--json and --report report a decode to samples: they apply to --format pcm, wav, \
+             caf or w64; an object output writes its ledger with --loss-report"
         );
     }
     if objects.is_some() && asked.on_layout_change.is_some() {
@@ -97,7 +123,7 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
     if objects.is_some() && asked.pipeline_stats {
         anyhow::bail!(
             "--pipeline-stats measures the queue of a decode to samples: it applies to \
-             --format pcm or wav"
+             --format pcm, wav, caf or w64"
         );
     }
     Ok(())
@@ -147,6 +173,7 @@ mod tests {
             stdout_is_terminal: false,
             on_layout_change: None,
             pipeline_stats: false,
+            split_mono: false,
         }
     }
 
@@ -169,6 +196,49 @@ mod tests {
         }
         assert!(check(&asked(Format::Pcm)).is_ok());
         assert!(check(&asked(Format::Wav)).is_ok());
+    }
+
+    /// A file whose header is finished when it closes cannot go down a
+    /// pipe, and neither can a file of each channel; to a file they can.
+    #[test]
+    fn caf_w64_and_mono_files_are_refused_on_standard_output() {
+        for (format, name) in [(Format::Caf, "caf"), (Format::W64, "w64")] {
+            let refused = check(&asked(format)).expect_err("refused");
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with(&format!("--format {name} cannot be written")),
+                "{refused}"
+            );
+            let to_file = Asked {
+                to_stdout: false,
+                ..asked(format)
+            };
+            assert!(check(&to_file).is_ok());
+        }
+        let split = Asked {
+            split_mono: true,
+            ..asked(Format::Wav)
+        };
+        let refused = check(&split).expect_err("refused");
+        assert!(
+            refused.to_string().starts_with("--split-mono writes"),
+            "{refused}"
+        );
+        assert!(
+            check(&Asked {
+                to_stdout: false,
+                ..split
+            })
+            .is_ok()
+        );
+        let parts = Asked {
+            to_stdout: false,
+            on_layout_change: Some(LayoutChange::Split),
+            ..split
+        };
+        let refused = check(&parts).expect_err("refused");
+        assert!(refused.to_string().contains("ask for one"), "{refused}");
     }
 
     /// No test can hand the binary a terminal through a pipe, so the

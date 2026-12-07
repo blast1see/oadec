@@ -3917,10 +3917,15 @@ pub struct DecodeOptions {
     /// What the coefficients without bits of a hybrid-transform coupling
     /// channel give ([`ProgramConfig::aht_coupling_fill`]).
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
+    /// The sample format written (`--sample-format`); `None` for the 32-bit
+    /// floats the decode makes.
+    pub sample_format: Option<crate::decode::WavSample>,
+    /// A mono file of each channel (`--split-mono`).
+    pub split_mono: bool,
 }
 
-/// `oadec decode` for AC-3 family streams: 32-bit float samples, as raw
-/// little-endian PCM or as WAVE.
+/// `oadec decode` for AC-3 family streams: 32-bit float samples, or the
+/// sample format asked for, as raw little-endian PCM, WAVE, CAF or Wave64.
 pub fn decode(
     source: &Source,
     output: &Path,
@@ -3928,10 +3933,17 @@ pub fn decode(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<bool> {
-    if matches!(opts.format, Format::Damf | Format::Adm) {
+    let Some(container) = opts.format.container() else {
         bail!("object output of E-AC-3 JOC streams is not implemented yet");
-    }
-    let mut file = crate::decode::PcmFile::create(output, opts.format == Format::Wav)?;
+    };
+    let mut file = crate::decode::PcmFile::create_as(
+        output,
+        crate::output::PcmForm {
+            container,
+            sample: opts.sample_format,
+            split: opts.split_mono,
+        },
+    )?;
     let report = match decode_into(source, opts, &mut file, err) {
         Ok(report) => report,
         Err(e) => {
@@ -3944,6 +3956,9 @@ pub fn decode(
         }
     };
     report.print(false, out, err)?;
+    for line in file.said() {
+        writeln!(err, "{line}")?;
+    }
     Ok(report.findings().report_clean(err)?)
 }
 
@@ -3995,6 +4010,9 @@ pub fn decode_into(
                 if let Some(warning) = warning {
                     writeln!(remarks, "{warning}")?;
                 }
+                let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
+                let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
+                sink.channel_names(&names, &masks);
                 // the WAVE header waits for the first frame, which says what
                 // the file holds
                 sink.begin(crate::decode::WavSpec {
@@ -7319,6 +7337,8 @@ mod r7_core_only {
             programme: None,
             decorrelate: false,
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+            sample_format: None,
+            split_mono: false,
         }
     }
 
@@ -7439,6 +7459,8 @@ mod r8_aht_coupling_fill {
             programme: None,
             decorrelate: false,
             aht_coupling_fill: fill,
+            sample_format: None,
+            split_mono: false,
         }
     }
 

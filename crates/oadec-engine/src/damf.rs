@@ -32,7 +32,7 @@ pub fn check_presentation(format: Format, presentation: Option<usize>) -> Result
     let name = match format {
         Format::Damf => "damf",
         Format::Adm => "adm",
-        Format::Pcm | Format::Wav => return Ok(()),
+        Format::Pcm | Format::Wav | Format::Caf | Format::W64 => return Ok(()),
     };
     match presentation {
         Some(p) if p != 3 => Err(crate::calls::refusal(format!(
@@ -611,7 +611,7 @@ pub(crate) struct Sink(Option<Writer>);
 enum Writer {
     Damf(DamfWriter),
     Adm(AdmWriter),
-    Render(crate::render::RenderWriter),
+    Render(Box<crate::render::RenderWriter>),
 }
 
 impl Drop for Sink {
@@ -652,7 +652,7 @@ impl Sink {
     ) -> Result<Self> {
         if let Some(to) = &opts.render {
             let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
-            return Ok(Self(Some(Writer::Render(w))));
+            return Ok(Self(Some(Writer::Render(Box::new(w)))));
         }
         if opts.adm {
             let mut options = AdmOptions {
@@ -773,7 +773,12 @@ impl Sink {
                     channels: s.channels,
                     events: s.events,
                     paths: vec![path],
-                    note: if s.rf64 { ", RF64" } else { "" }.to_string(),
+                    note: format!(
+                        "{}{}",
+                        s.files
+                            .map_or_else(String::new, |n| format!(" ({n} mono files)")),
+                        if s.rf64 { ", RF64" } else { "" }
+                    ),
                     losses: LossLedger::default(),
                     profile: Vec::new(),
                     said: s.said,

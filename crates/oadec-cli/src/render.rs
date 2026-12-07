@@ -3,19 +3,21 @@
 //!
 //! The decode is the object decode of `--format damf` and takes what that
 //! decode takes of the stream (`--on-error`, `--keep-duplicates`, the JOC
-//! readings); what it writes is samples, in a file, so it takes `--format wav`
-//! or `pcm` and none of the options of an object file.
+//! readings); what it writes is samples, in a file, so it takes the sample
+//! containers (`--format wav`, `pcm`, `caf`, `w64`), `--sample-format` and
+//! `--split-mono`, and none of the options of an object file.
 
 use std::path::PathBuf;
 
 use oadec_engine::damf::{self, Warp};
-use oadec_engine::decode::OnError;
+use oadec_engine::decode::{Format, OnError};
 use oadec_engine::eac3_objects::{self, JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
+use oadec_engine::output::PcmForm;
 use oadec_engine::render::{LFE_DB, Layout, RenderTo, Target};
 use oadec_engine::{api, eac3};
 
-use crate::args::{FormatArg, OnErrorArg};
+use crate::args::{FormatArg, OnErrorArg, SampleFormatArg};
 
 /// What `--render binaural` without `--hrir` is told.
 pub(crate) const HRIR_NEEDED: &str = "--render binaural folds the render to the two ears through head-related impulse responses, and oadec carries none: give --hrir FILE.wav, a set tools/sofa_to_hrir.py makes from a SOFA file (docs/render.md says where to find one)";
@@ -26,7 +28,7 @@ pub(crate) const HRIR_IS_BINAURAL: &str =
 
 /// What `--render` with an object format is told.
 pub(crate) const RENDER_IS_SAMPLES: &str = "--render writes the loudspeaker feeds as samples: \
-     it takes --format wav (the default) or pcm, and is itself the object decode";
+     it takes --format wav (the default), pcm, caf or w64, and is itself the object decode";
 
 /// What `--render` to standard output, or of every presentation or
 /// programme, is told.
@@ -91,6 +93,10 @@ pub(crate) struct Asked {
     /// `--binaural-lfe`: `Some(None)` is `off`.
     pub(crate) lfe_db: Option<Option<f64>>,
     pub(crate) format: FormatArg,
+    /// `--sample-format`: 32-bit floats when absent.
+    pub(crate) sample_format: Option<SampleFormatArg>,
+    /// `--split-mono`.
+    pub(crate) split_mono: bool,
     pub(crate) presentation: Option<usize>,
     /// `-p all` or `--programme all`.
     pub(crate) every: bool,
@@ -135,7 +141,7 @@ impl Asked {
         let small = matches!(self.layout().name, "2.0" | "5.1");
         [
             (
-                !matches!(self.format, FormatArg::Wav | FormatArg::Pcm),
+                Format::from(self.format).container().is_none(),
                 RENDER_IS_SAMPLES,
             ),
             (
@@ -188,14 +194,20 @@ pub(crate) fn decode(
     if let Some(words) = asked.refused() {
         anyhow::bail!(words);
     }
-    let wave = matches!(asked.format, FormatArg::Wav);
+    let form = PcmForm {
+        container: Format::from(asked.format)
+            .container()
+            .expect("an object format is refused above"),
+        sample: asked.sample_format.map(Into::into),
+        split: asked.split_mono,
+    };
     let to = match (&asked.target, &asked.hrir) {
         (Target::Binaural, Some(path)) => RenderTo::binaural(
             oadec_engine::hrir::load(path)?,
             asked.lfe_db.unwrap_or(Some(LFE_DB)),
-            wave,
+            form,
         ),
-        _ => RenderTo::speakers(asked.layout(), wave),
+        _ => RenderTo::speakers(asked.layout(), form),
     };
     let source = crate::stream_named(&asked.file)?;
     let ac3 = eac3::is_eac3(&source).unwrap_or(false);

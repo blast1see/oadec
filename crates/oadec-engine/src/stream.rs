@@ -94,7 +94,8 @@ pub const FIXED_LAYOUT_IS_EAC3: &str = "--on-layout-change fixed keeps the layou
 
 /// What a policy for a change of layout with an object output is told.
 pub const LAYOUT_CHANGE_IS_SAMPLES: &str = "--on-layout-change says what a decode to samples \
-     does when the channels or the sampling frequency change: it applies to --format pcm or wav";
+     does when the channels or the sampling frequency change: it applies to --format pcm, wav, \
+     caf or w64";
 
 /// What is done when the channels or the sampling frequency of a stream
 /// change in the middle of it.
@@ -187,11 +188,7 @@ impl Layout {
     /// Bytes of one sample of every channel.
     #[must_use]
     pub const fn frame_bytes(self) -> usize {
-        self.channels as usize
-            * match self.sample {
-                WavSample::Int24 => 3,
-                WavSample::Float32 => 4,
-            }
+        self.channels as usize * self.sample.bytes()
     }
 
     /// The WAVE `fmt ` of samples of this shape at `rate`.
@@ -239,6 +236,12 @@ pub enum StreamEvent {
         layout: Layout,
         /// The sampling frequency, in hertz.
         rate: u32,
+        /// The names of the channels in the order written, as the summary
+        /// prints them: what the files of a split output are named by.
+        names: Vec<String>,
+        /// The WAVE speaker bit of each channel as a mask, zero where WAVE
+        /// has none: what each file of a split output is marked with.
+        masks: Vec<u32>,
     },
     /// The channels or the sampling frequency changed at a unit. With
     /// [`LayoutChange::Stop`] nothing of that unit or after it is written.
@@ -805,11 +808,18 @@ struct Kept {
     wave: bool,
     spec: Option<WavSpec>,
     bytes: Vec<u8>,
+    names: Vec<String>,
+    masks: Vec<u32>,
 }
 
 impl decode::PcmSink for Kept {
     fn states_the_channels(&self) -> bool {
         self.wave
+    }
+
+    fn channel_names(&mut self, names: &[String], masks: &[u32]) {
+        self.names = names.to_vec();
+        self.masks = masks.to_vec();
     }
 
     fn begin(&mut self, spec: WavSpec) -> io::Result<()> {
@@ -1049,6 +1059,8 @@ impl ThdLane {
                 format,
                 layout,
                 rate: spec.rate,
+                names: self.kept.names.clone(),
+                masks: self.kept.masks.clone(),
             });
         }
         if taken == Taken::Stopped
@@ -1123,6 +1135,8 @@ impl TrueHd {
                 keep_duplicates: pcm.keep_duplicates,
                 start: pcm.start,
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
+                sample_format: None,
+                split_mono: false,
             },
             lanes: Vec::new(),
             checks: Checks::spawn(&options.name, gate.clone()),
@@ -1484,6 +1498,8 @@ impl Groups {
                 },
                 layout,
                 rate,
+                names: ordered.iter().map(|c| c.name().to_string()).collect(),
+                masks: ordered.iter().map(|c| c.wave_mask()).collect(),
             });
             (layout, rate)
         };
@@ -2749,6 +2765,8 @@ mod tests {
                     programme: None,
                     decorrelate: false,
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                    sample_format: None,
+                    split_mono: false,
                 },
                 &mut programme,
                 &mut io::sink(),

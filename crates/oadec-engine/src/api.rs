@@ -622,6 +622,9 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         programme: options.programme,
         decorrelate: options.decorrelate,
         aht_coupling_fill: options.aht_coupling_fill,
+        // the sink is what decides the samples written, too
+        sample_format: None,
+        split_mono: false,
     }
 }
 
@@ -676,6 +679,8 @@ pub fn decode_pcm(
             keep_duplicates: options.keep_duplicates,
             start: options.start,
             on_error: options.on_error.unwrap_or(OnError::Conceal),
+            sample_format: None,
+            split_mono: false,
         },
         sink,
         remarks,

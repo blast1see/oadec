@@ -306,12 +306,12 @@ fn what_a_render_cannot_do_is_refused() {
         (
             &["--format", "damf"],
             "7.1.4",
-            "--format wav (the default) or pcm",
+            "--format wav (the default), pcm, caf or w64",
         ),
         (
             &["--format", "adm"],
             "7.1.4",
-            "--format wav (the default) or pcm",
+            "--format wav (the default), pcm, caf or w64",
         ),
         (&["-p", "2"], "7.1.4", "presentation 3 of a TrueHD stream"),
         (&["-p", "all"], "7.1.4", "leave out -o -, -p all"),

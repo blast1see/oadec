@@ -10,16 +10,16 @@ use oadec_spatial::{Interpolation, IsfPolicy};
 
 use oadec_engine::damf::TrimMode;
 use oadec_engine::damf::Warp;
-use oadec_engine::decode::{Format, OnError, Order};
+use oadec_engine::decode::{Format, OnError, Order, WavSample};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand};
 use oadec_engine::stream::LayoutChange;
 
 /// `--format`: the output container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum FormatArg {
-    /// Headerless interleaved 24-bit little-endian PCM.
+    /// Headerless interleaved little-endian samples.
     Pcm,
-    /// 24-bit WAVE (format extensible); RF64 once it passes 4 GiB.
+    /// WAVE (format extensible, with the channel mask); RF64 once it passes 4 GiB.
     Wav,
     /// Dolby Atmos Master Format set (`.atmos`, `.atmos.metadata`, `.atmos.audio`),
     /// object presentation only; the output path is the base name.
@@ -27,6 +27,12 @@ pub(crate) enum FormatArg {
     /// ADM BWF (Broadcast Wave with axml/chna/dbmd chunks), object presentation
     /// only; the output path is the base name (`.wav` is appended).
     Adm,
+    /// Core Audio Format: little-endian samples, the channel mask as a layout
+    /// bitmap, 64-bit sizes; to a file only.
+    Caf,
+    /// Sony Wave64: WAVE's format with 64-bit sizes, for programs that read
+    /// no RF64; to a file only.
+    W64,
 }
 
 impl From<FormatArg> for Format {
@@ -36,6 +42,29 @@ impl From<FormatArg> for Format {
             FormatArg::Wav => Self::Wav,
             FormatArg::Damf => Self::Damf,
             FormatArg::Adm => Self::Adm,
+            FormatArg::Caf => Self::Caf,
+            FormatArg::W64 => Self::W64,
+        }
+    }
+}
+
+/// `--sample-format`: the samples written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SampleFormatArg {
+    /// 24-bit integers.
+    S24,
+    /// 32-bit integers.
+    S32,
+    /// 32-bit IEEE floats.
+    F32,
+}
+
+impl From<SampleFormatArg> for WavSample {
+    fn from(arg: SampleFormatArg) -> Self {
+        match arg {
+            SampleFormatArg::S24 => Self::Int24,
+            SampleFormatArg::S32 => Self::Int32,
+            SampleFormatArg::F32 => Self::Float32,
         }
     }
 }
