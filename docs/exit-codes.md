@@ -180,10 +180,10 @@ what the format is.
 | `verify` | clean | non-conformant; with `--decode`, also a failed lossless check word or a presentation whose decode stopped | could not be read, or holds no stream |
 | `info` | the stream was read | — | could not be read, or holds no stream |
 | `emdf`, `oamd` | clean | non-conformant: a fault `verify` finds in the stream, or one in the metadata they read | could not be read, or holds no stream |
-| `decode` (PCM, WAV, CAF, DAMF, ADM, objects) | clean | a fault above, a TrueHD access unit or a frame of AC-3 or E-AC-3 concealed among them | fatal decode failure (a TrueHD one only with `--on-error stop`, or before the first output sample), no access unit or whole syncframe in the file, a configuration change before any output, a DVD-Audio (FBB) stream whose second channel group runs at another rate, an object output asked of an FBB stream or of a TrueHD stream whose first major sync declares no 16-channel presentation, or an option that does not apply (below) |
+| `decode` (PCM, WAV, CAF, W64, DAMF, ADM, objects) | clean | a fault above, a TrueHD access unit or a frame of AC-3 or E-AC-3 concealed among them | fatal decode failure (a TrueHD one only with `--on-error stop`, or before the first output sample), no access unit or whole syncframe in the file, a configuration change before any output, a DVD-Audio (FBB) stream whose second channel group runs at another rate, an object output asked of an FBB stream or of a TrueHD stream whose first major sync declares no 16-channel presentation, or an option that does not apply (below) |
 | `decode --format damf\|adm` with a declared loss | -- | 4 (above) | -- |
 | `decode --render` | as `decode`; what the programme model does not carry is in its loss lines and is no declared loss (`docs/render.md`) | as `decode`, and an E-AC-3 stream whose sampling frequency changes part way: the render ends at the change | as `decode`, and a sample of the render that is not a finite number, or a TrueHD stream whose first Object Audio Metadata places its elements in other columns than its major sync (`docs/render.md`) |
-| `decode -o -` | as `decode` | as `decode`, and a change of the channels or the sampling frequency (below) | as `decode`, and an object format, a terminal on standard output, or `--report -` (below) |
+| `decode -o -` | as `decode` | as `decode`, and a change of the channels or the sampling frequency (below) | as `decode`, and an object format, `--format caf` or `w64`, `--split-mono`, a terminal on standard output, or `--report -` (below) |
 | `compare` | matches and clean | differs, or a fault above | could not be read, holds no stream, or an option that does not apply (below) |
 | `thd-demux`, `eac3-joc-config`, `eac3-ecpl-inject` | always | — | could not be written |
 
@@ -220,9 +220,10 @@ that `--programme` names and the stream does not carry is exit 2, and no
 file is left.
 
 What cannot go to standard output is refused before the stream is read, exit
-2: `--format damf` or `adm`, whose files are gone back over when they are
-closed; standard output on a terminal; and `--report -`, which would put JSON
-beside the samples.
+2: `--format damf`, `adm`, `caf` or `w64`, whose files are gone back over when
+they are closed; `--split-mono`, which writes a file of each channel; standard
+output on a terminal; and `--report -`, which would put JSON beside the
+samples.
 
 A receiver that closes the pipe before the samples end, as `head -c` does,
 ends the run with one line on standard error and exit **141**, the status a
@@ -286,11 +287,13 @@ for a measurement that is a wrong number under a right name.
 | `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf`, `--warp-mode` | an object output (`--format damf` or `adm`) | a sample output |
 | `--dolby-origin-tag`, `--adm-allow-non-profile-rate`, `--adm-interpolation` | `--format adm` | `--format damf`, and a sample output |
 | `--fps` | `--format damf` | `--format adm`, and a sample output |
-| `--on-layout-change`, `--json`, `--report` (`decode`) | a sample output (`--format pcm` or `wav`) | an object output |
+| `--on-layout-change`, `--json`, `--report` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
 | `--on-layout-change fixed` | an AC-3 or E-AC-3 stream | a TrueHD stream, whose decoder has no layout to keep |
-| `--on-layout-change split` | a sample output to a file | `-o -` |
+| `--on-layout-change split` | a sample output to a file | `-o -`, and `--split-mono` |
+| `--sample-format`, `--split-mono` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`), and `--render` | an object output |
+| `--split-mono` | a sample output to a file | `-o -`, and `--on-layout-change split` |
 | `--programme N` | an AC-3 or E-AC-3 stream, in `decode`, `compare`, `info` and `verify` | a TrueHD stream, an object output, and `-p all` |
-| `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm` or `wav`) | a TrueHD stream, an object output, and `-p all` |
+| `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output, and `-p all` |
 | `-p all` (`decode`) | a TrueHD stream to sample files, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `--on-error stop`, `--programme`, `--pipeline-stats` without a report, and an AC-3 or E-AC-3 stream |
 | `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--keep-duplicates`), and a TrueHD stream |
 | `--reference-format` (`compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, whose reference is 32-bit float |

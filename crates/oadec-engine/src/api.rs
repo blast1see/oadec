@@ -75,7 +75,7 @@ pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode do
 /// What `--start` on an AC-3 family stream, or with an object output, is told.
 pub const START_IS_TRUEHD_SAMPLES: &str = "--start begins a TrueHD decode at a major sync, which \
      is exact because a restart header re-initialises every substream: it applies to a TrueHD \
-     stream with --format pcm or wav";
+     stream with --format pcm, wav, caf or w64";
 
 /// What the JOC measurement overrides on anything but the object decode of an
 /// E-AC-3 stream are told.
@@ -127,7 +127,8 @@ pub const REFERENCE_IS_FLOAT: &str = "--reference-format names the integer forma
 /// told.
 pub const DECORRELATE_IS_AC3_SAMPLES: &str = "--decorrelate turns on the experimental \
      decorrelation of the coupled channels in the decode of an AC-3 or E-AC-3 stream to samples \
-     (--format wav or pcm); an object output and a TrueHD stream are never decorrelated";
+     (--format pcm, wav, caf or w64); an object output and a TrueHD stream are never \
+     decorrelated";
 
 /// What `--programme` on a TrueHD stream, or with an object output, is told.
 pub const PROGRAMME_IS_AC3: &str = "--programme names a programme of an AC-3 or E-AC-3 \

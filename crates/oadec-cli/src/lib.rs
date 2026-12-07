@@ -257,8 +257,8 @@ enum Command {
         /// Atmos renderer (docs/render.md).
         #[arg(long, value_name = "DB|off", value_parser = args::LfeArg::parse, allow_hyphen_values = true)]
         binaural_lfe: Option<args::LfeArg>,
-        /// PCM/WAV: channel order of the samples; `interchange` when absent.
-        /// An object output has the order of its format.
+        /// PCM/WAV/CAF/W64: channel order of the samples; `interchange` when
+        /// absent. An object output has the order of its format.
         #[arg(long, value_enum)]
         order: Option<OrderArg>,
         /// Keep access units flagged as duplicates at seamless branches.
@@ -300,8 +300,9 @@ enum Command {
         /// DAMF/ADM: intermediate-spatial-format (ISF) objects, which neither
         /// format can place: refuse the decode (`error`, and what is done
         /// when this is absent), or write the output without them and declare
-        /// the loss (`drop`, exit 4). A PCM or WAVE output needs no policy:
-        /// it decodes the ISF channels and labels them M1, M2, ... (MULZ).
+        /// the loss (`drop`, exit 4). A sample output (PCM, WAVE, CAF,
+        /// Wave64) needs no policy: it decodes the ISF channels and labels
+        /// them M1, M2, ... (MULZ).
         /// There is no `objects`: no public source gives the ring elevations
         /// or channel positions an object output would need.
         #[arg(long, value_enum)]
@@ -421,9 +422,9 @@ enum Command {
         /// unchanged.
         #[arg(long, hide = true, value_name = "DIR")]
         joc_tap: Option<PathBuf>,
-        /// PCM/WAV: what to do when the channels or the sampling frequency
-        /// change in the middle of the stream. stop: end the output at the
-        /// unit that changed (exit 7), which is what a decode to standard
+        /// PCM/WAV/CAF/W64: what to do when the channels or the sampling
+        /// frequency change in the middle of the stream. stop: end the output
+        /// at the unit that changed (exit 7), which is what a decode to standard
         /// output does when this is absent, since a receiver of headerless
         /// samples cannot be told their width changed. fixed: keep the layout
         /// of the first frame group, with silence in the channels a group does
@@ -431,13 +432,13 @@ enum Command {
         /// when this is absent; a TrueHD stream refuses it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
-        /// PCM/WAV: the report of the decode as JSON, instead of the summary
-        /// in text: on standard output, or on standard error when the samples
-        /// go to standard output (-o -).
+        /// PCM/WAV/CAF/W64: the report of the decode as JSON, instead of the
+        /// summary in text: on standard output, or on standard error when the
+        /// samples go to standard output (-o -).
         #[arg(long)]
         json: bool,
-        /// PCM/WAV: write the JSON report of the decode to FILE, `-` for
-        /// standard output, which -o - refuses.
+        /// PCM/WAV/CAF/W64: write the JSON report of the decode to FILE, `-`
+        /// for standard output, which -o - refuses.
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
         /// Measurement of a decode that reads or writes a pipe: write how the
@@ -454,7 +455,7 @@ enum Command {
         /// --programme N writes; to samples in a file only.
         #[arg(long, value_name = "N|all")]
         programme: Option<ProgrammeArg>,
-        /// AC-3/E-AC-3 to wav or pcm, EXPERIMENTAL: decorrelate the coupled
+        /// AC-3/E-AC-3 to samples, EXPERIMENTAL: decorrelate the coupled
         /// channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 (a 3/2 core and
         /// a dependent substream of the side and rear pairs), by a rule
         /// measured on Dolby's decoder; a decode with it is not claimed to
@@ -658,7 +659,7 @@ enum Command {
 
 /// What `-p all` with an object output is told.
 const EVERY_IS_SAMPLES: &str = "-p all writes every presentation of a TrueHD stream as samples, \
-     a file each; an object output is of presentation 3: ask for --format pcm or wav";
+     a file each; an object output is of presentation 3: ask for --format pcm, wav, caf or w64";
 
 /// What `-p all` to standard output, or with a report of a stream decode, is
 /// told.

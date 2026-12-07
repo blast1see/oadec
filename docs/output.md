@@ -50,8 +50,9 @@ the same file as when nothing is asked. A conversion follows one rule:
 - **Integers to wider integers** (`s24` to `s32`): shifted left by eight bits.
   Exact.
 - **Integers to floats** (`s24` to `f32`): divided by 2^23. Exact, since a
-  float has 24 bits of significand: -2^23 is -1.0, 2^23-1 is the largest float
-  below 1.0.
+  float has 24 bits of significand: -2^23 becomes -1.0, and 2^23-1 becomes
+  1 - 2^-23 (the largest float below 1.0 is 1 - 2^-24, which no `s24`
+  sample becomes).
 - **Floats to integers** (`f32` to `s24` or `s32`): multiplied by 2^(bits-1),
   which is exact, rounded to the nearest integer, a tie to the even one, and
   clipped to the integers: what is 2^(bits-1) or more becomes 2^(bits-1)-1,
@@ -108,7 +109,7 @@ of the output named, or after a name that has none:
 
 ```text
 oadec decode film.thd -p 2 --split-mono -o film.wav
-    film.L.wav film.R.wav film.C.wav film.LFE.wav film.Lrs.wav ...
+    film.L.wav film.R.wav film.C.wav film.LFE.wav film.Lb.wav film.Rb.wav ...
 oadec decode film.thd -p 2 --split-mono --format pcm -o out/film
     out/film.L out/film.R ...
 ```
@@ -120,7 +121,9 @@ decode, in the order written; the loudspeakers of a render, in the order of
 its layout ([`render.md`](render.md)), and `L` and `R` of a binaural render.
 A character other than an ASCII letter, a digit, `-` or `_` becomes `_`, a
 channel without a label is `chN` (counted from 1), and a label met a second
-time takes its position after a `-` (`L-3`), so that no two files are one.
+time, in capitals or not, takes its position after a `-` (`L-3`), as often as
+it takes to differ from every name before it, so that no two files are one,
+also where the file system does not tell `L` from `l`.
 With `-p all` or `--programme all`, the member's file is split:
 `film.p2.L.wav`, `film.g0.L.wav`. The output named is not itself made.
 

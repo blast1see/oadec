@@ -93,9 +93,10 @@ of TrueHD, 32-bit floats of AC-3, E-AC-3 and a render) or the one
 its label. [`docs/output.md`](docs/output.md) lists every output, its channel
 masks, how the mono files are named, the one rule that turns floats into
 integers, and which programs were measured to read each. Where a command reads a stream, `-` is standard input, so a track
-can go from its container to a verdict without a file in between. `decode
---format pcm` and `wav` read it once, as it arrives, and `-o -` writes the
-samples to standard output unit by unit, and `info`, `verify`, `emdf`, `oamd`
+can go from its container to a verdict without a file in between. A `decode`
+to samples (`--format pcm`, `wav`, `caf` or `w64`) reads it once, as it
+arrives, and `-o -` writes the samples of `pcm` or `wav` to standard output
+unit by unit, and `info`, `verify`, `emdf`, `oamd`
 and `au` read it once as well, without holding it whole (17 MiB for a stream
 of 2.6 GB; [`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
 and `adm`, `compare` and `eac3-blocks` still hold a stream on standard input

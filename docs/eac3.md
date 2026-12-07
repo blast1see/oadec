@@ -382,10 +382,11 @@ four are the same specification, and for enhanced coupling they disagree.
     TrueHD stream refuse it.
 
   On the command line `decode --decorrelate` turns it on for a decode to
-  samples (`--format wav` or `pcm`, to a file or to standard output). The
-  summary (`Decorrelation:`) and the JSON report (`decorrelation`) say, for
-  the programme, the outcome of every frame of its substreams: applied, or
-  not and why (`decorrelation not applied: AC-3 stream`, `... no coupling`,
+  samples (`--format pcm`, `wav`, `caf` or `w64` to a file, and `pcm` or
+  `wav` to standard output). The summary (`Decorrelation:`) and the JSON
+  report (`decorrelation`) say, for the programme, the outcome of every
+  frame of its substreams: applied, or not and why
+  (`decorrelation not applied: AC-3 stream`, `... no coupling`,
   `... unproven mapping (programme has dependent substreams)`, `... concealed
   frame` and the others of `NotApplied`), and how many frames each. With
   the mode off nothing waits and the decode is the same to the byte. The

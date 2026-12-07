@@ -655,6 +655,26 @@ fn a_render_splits_with_the_bit_of_each_loudspeaker() {
 /// shifted by eight bits, and divided by 2^23; asking for s24 writes the
 /// file the default writes. The WAVE header says the format.
 #[test]
+fn the_help_names_every_sample_output() {
+    let help = oadec(&["decode", "--help"]);
+    ok(&help);
+    let said = String::from_utf8_lossy(&help.stdout);
+    for words in [
+        "PCM/WAV/CAF/W64: channel order of the samples",
+        "PCM/WAV/CAF/W64: what to do when the channels",
+        "PCM/WAV/CAF/W64: the report of the decode as JSON",
+        "PCM/WAV/CAF/W64: write the JSON report",
+        "A sample output (PCM, WAVE, CAF, Wave64) needs no policy",
+        "AC-3/E-AC-3 to samples, EXPERIMENTAL",
+    ] {
+        assert!(said.contains(words), "{words}");
+    }
+    for words in ["PCM/WAV:", "A PCM or WAVE output", "to wav or pcm"] {
+        assert!(!said.contains(words), "{words}");
+    }
+}
+
+#[test]
 fn truehd_integers_widen_exactly() {
     let dir = temp("widen");
     let input = fixture("truehd-51-88k.thd");

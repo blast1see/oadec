@@ -334,9 +334,9 @@ pub fn verify(source: &Source, options: &VerifyOptions) -> Result<VerifyReport, 
 }
 
 /// Decodes a presentation of a TrueHD or MLP stream, or the programme of an
-/// AC-3 or E-AC-3 one, into `sink`, as `oadec decode --format pcm` and `wav`
-/// do. What the decode has to say while it runs goes to `remarks`, a line at
-/// a time.
+/// AC-3 or E-AC-3 one, into `sink`, as `oadec decode --format pcm`, `wav`,
+/// `caf` and `w64` do. What the decode has to say while it runs goes to
+/// `remarks`, a line at a time.
 ///
 /// # Errors
 /// When the source cannot be read or holds no stream, when an option is

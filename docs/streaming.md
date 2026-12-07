@@ -159,7 +159,7 @@ the same file on every run:
 |---|---|
 | `stream` | the name of the stream: its path, or `<stdin>` |
 | `format` | `TrueHD`, `MLP`, `AC-3` or `E-AC-3` |
-| `output` | `format` (`pcm` or `wav`), `channels`, `rate`, `mask`, `sample` (`s24le` or `f32le`); `null` where nothing was written |
+| `output` | `format` (`pcm`, `wav`, `caf` or `w64`), `channels`, `rate`, `mask`, `sample` (`s24le`, `s32le` or `f32le`); `null` where nothing was written |
 | `samples` | samples written, per channel |
 | `units`, `bytes` | access units or frame groups framed, and bytes read |
 | `parts` | the files written, in order: one, or more with `--on-layout-change split`; empty to standard output |

@@ -33,9 +33,10 @@ approximate.
   CAF or Wave64 file with `--format caf` or `w64`. A float render is not
   clipped: a sample above full scale stays in the file, and the run says how
   many there were. `--sample-format s24` or `s32` writes integers instead, by
-  the rule of [`output.md`](output.md): a sample at or above full scale is
-  clipped, and the run counts what it clipped and says the gain that would
-  have avoided it, on stderr, never silently; the exit code is not changed.
+  the rule of [`output.md`](output.md): a sample at +1.0 or above, or below
+  -1.0, is clipped (-1.0 itself is the smallest integer, and kept), and the
+  run counts what it clipped and says the gain that would have avoided it, on
+  stderr, never silently; the exit code is not changed.
   `--split-mono` writes a mono file of each loudspeaker, named by it
   (`film.Ltf.wav`), with its own speaker bit (below).
 - **Options that apply**: those of the object decode of the stream:

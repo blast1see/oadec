@@ -55,7 +55,7 @@ impl std::str::FromStr for ProgrammeArg {
 /// The refusal of what makes no files of samples.
 pub(crate) const PROGRAMMES_ARE_SAMPLES: &str = "--programme all writes every programme of an \
      AC-3 or E-AC-3 stream as samples, a file each; an object output is of programme 0: ask for \
-     --format pcm or wav";
+     --format pcm, wav, caf or w64";
 
 /// The refusal of what writes one stream, or begins or ends a decode of one.
 pub(crate) const PROGRAMMES_ARE_FILES: &str = "--programme all writes every programme to a file \
