@@ -5434,20 +5434,16 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '                    ramp: 0,'),
     ('r10-p8t-damf-payload-unnoted',
      'crates/oadec-engine/src/damf.rs',
-     '                            w.note_payload(&oamd, emitted + offset + payload_offset(&oamd));\n',
+     '                            w.note_payload(&oamd, payload_start(emitted, offset, &oamd));\n',
      ''),
-    ('r10-p8t-damf-payload-at-its-container',
-     'crates/oadec-engine/src/damf.rs',
-     '                            w.note_payload(&oamd, emitted + offset + payload_offset(&oamd));',
-     '                            w.note_payload(&oamd, emitted + offset);'),
-    ('r10-p8t-eac3-payload-at-its-container',
-     'crates/oadec-engine/src/eac3_objects.rs',
-     '                w.note_payload(o, base + offset + crate::damf::payload_offset(o));',
-     '                w.note_payload(o, base + offset);'),
     ('r10-p8t-payload-offset-ignored',
      'crates/oadec-engine/src/damf.rs',
-     '        .map_or(0, |o| u64::from(o.timing.sample_offset))',
-     '        .map_or(0, |o| u64::from(o.timing.sample_offset) * 0)'),
+     '            .map_or(0, |o| u64::from(o.timing.sample_offset))',
+     '            .map_or(0, |o| u64::from(o.timing.sample_offset) * 0)'),
+    ('r10-p8t-payload-start-without-the-container-offset',
+     'crates/oadec-engine/src/damf.rs',
+     '    at + offset\n        + oamd',
+     '    at\n        + oamd'),
     ('r10-p8t-damf-refused-payload-noted',
      'crates/oadec-engine/src/damf.rs',
      '                        if result.is_ok() {\n                            w.note_payload(',
@@ -5478,7 +5474,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        if false {'),
     ('r10-p8t-eac3-payload-unnoted',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '                w.note_payload(o, base + offset + crate::damf::payload_offset(o));\n',
+     '                w.note_payload(o, crate::damf::payload_start(base, offset, o));\n',
      ''),
 ]
 
@@ -5487,6 +5483,17 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
 # written so the record of what the suite was held to is not lost; the run
 # never applies them, and a name here may not come back in MUTANTS.
 RETIRED = [
+    # retired in round 10 (K64): both engines give the first sample of a payload by
+    # damf::payload_start, held by r10-p8t-payload-offset-ignored and
+    # r10-p8t-payload-start-without-the-container-offset
+    ('r10-p8t-damf-payload-at-its-container',
+     'crates/oadec-engine/src/damf.rs',
+     '                            w.note_payload(&oamd, emitted + offset + payload_offset(&oamd));',
+     '                            w.note_payload(&oamd, emitted + offset);'),
+    ('r10-p8t-eac3-payload-at-its-container',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                w.note_payload(o, base + offset + crate::damf::payload_offset(o));',
+     '                w.note_payload(o, base + offset);'),
     # retired in round 10 (K64): a bed channel is not trimmed and the reference
     # layout is configuration 8, trimmed as the others; the r10-p8t- table 6
     # mutations and the trim mutations hold what replaces them
@@ -5591,10 +5598,17 @@ RETIRED = [
 
 
 # The mutations that survive the unit tests on purpose, and why. Anything else
-# that survives is a hole in the suite. There is none at present: the one
-# there was, the matrix alignment, is held by the tests of the lag since the
-# operator on the lowest subband accounted for it.
+# that survives is a hole in the suite. The matrix alignment, which once
+# survived, is held by the tests of the lag since the operator on the lowest
+# subband accounted for it.
 EXPECTED_SURVIVORS: dict[str, str] = {
+    'r10-p8t-damf-payload-unnoted':
+        'no TrueHD stream carries a trim element (the TrueHD encoder of Dolby writes none, '
+        'and none of the corpus has one), and no TrueHD fixture can carry one: the '
+        'TrueHD hook hands the trims as the E-AC-3 hook does, which the trim tests hold',
+    'r10-p8t-damf-refused-payload-noted':
+        'as r10-p8t-damf-payload-unnoted: a refused TrueHD payload with trims is '
+        'nowhere to be had; the E-AC-3 hook takes the same order',
     'a call that lists a payload in full as it walks':
         'the call hands the walk a sink that drops what is written, so a payload '
         'listed in full changes nothing a caller can see',

@@ -1072,7 +1072,7 @@ second line"
         });
         let program = Program::from_oamd(&custom);
         const N: u64 = 1536;
-        let render = |name: &str, tag: &str, payloads: &[&Oamd]| {
+        let render = |name: &str, tag: &str, container: u64, payloads: &[&Oamd]| {
             let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), false);
             let path = dir.join(format!("{name}-{tag}.pcm"));
             let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
@@ -1081,12 +1081,12 @@ second line"
             for (i, p) in payloads.iter().enumerate() {
                 let base = i as u64 * N;
                 timeline
-                    .push(p, base, 0, |e| {
+                    .push(p, base, container, |e| {
                         events += 1;
                         w.push_event(e).unwrap();
                     })
                     .unwrap();
-                w.note_payload(p, base + crate::damf::payload_offset(p));
+                w.note_payload(p, crate::damf::payload_start(base, container, p));
             }
             let rows = vec![[4_194_304i32]; (payloads.len() as u64 * N) as usize];
             w.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
@@ -1100,11 +1100,11 @@ second line"
                 .collect();
             (samples, done.said, events)
         };
-        let (switched, said, events) = render("5.1", "switched", &[&auto, &auto, &nine, &nine]);
+        let (switched, said, events) = render("5.1", "switched", 0, &[&auto, &auto, &nine, &nine]);
         assert_eq!(events, 1, "the object does not move");
         assert!(!said.iter().any(|l| l.contains("trims")), "{said:?}");
-        let (all_nine, _, _) = render("5.1", "nine", &[&nine; 4]);
-        let (all_auto, _, _) = render("5.1", "auto", &[&auto; 4]);
+        let (all_nine, _, _) = render("5.1", "nine", 0, &[&nine; 4]);
+        let (all_auto, _, _) = render("5.1", "auto", 0, &[&auto; 4]);
         // frames of 6 channels: the change at 2N ramps over the object's
         // ramp, N; from 3N on the object is where nine's trims put it
         let frames = |v: &[f32], a: u64, b: u64| v[(6 * a) as usize..(6 * b) as usize].to_vec();
@@ -1117,7 +1117,29 @@ second line"
             frames(&all_nine, 3 * N, 4 * N),
             frames(&all_auto, 3 * N, 4 * N)
         );
-        let (_, said, _) = render("2.0", "said", &[&custom, &custom, &off]);
+        // a payload's first update is its container's offset and its object
+        // element's sample offset after its container: its trims start there
+        let mut late = nine.clone();
+        for e in &mut late.elements {
+            if let Carried::Object(o) = &mut e.element {
+                o.timing.sample_offset = 256;
+            }
+        }
+        let start = 2 * N + 128 + 256;
+        let (switched, _, _) = render("5.1", "late", 128, &[&auto, &auto, &late, &late]);
+        assert_eq!(
+            frames(&switched, 2 * N, start),
+            frames(&all_auto, 2 * N, start)
+        );
+        assert_ne!(
+            frames(&switched, start, start + N),
+            frames(&all_auto, start, start + N)
+        );
+        assert_eq!(
+            frames(&switched, start + N, 4 * N),
+            frames(&all_nine, start + N, 4 * N)
+        );
+        let (_, said, _) = render("2.0", "said", 0, &[&custom, &custom, &off]);
         let line = said.iter().find(|l| l.contains("trims")).expect("said");
         assert!(
             line.contains("1 of 2 changes")

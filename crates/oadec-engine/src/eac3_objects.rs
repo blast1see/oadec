@@ -1748,7 +1748,7 @@ pub fn write_with(
                 return Err(e.into());
             }
             if result.is_ok() {
-                w.note_payload(o, base + offset + crate::damf::payload_offset(o));
+                w.note_payload(o, crate::damf::payload_start(base, offset, o));
             } else {
                 tally.payload_errors += 1;
             }

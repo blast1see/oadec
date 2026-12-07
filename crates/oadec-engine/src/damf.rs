@@ -211,11 +211,14 @@ fn open_truehd_sink(
     )
 }
 
-/// Where a payload's first update is, from the sample its container is
-/// given at: its object element's `sample_offset` (the timeline's offset).
-pub(crate) fn payload_offset(oamd: &Oamd) -> u64 {
-    oamd.object_element()
-        .map_or(0, |o| u64::from(o.timing.sample_offset))
+/// The first sample of `oamd`, a payload whose container is at `at` with
+/// `offset` (what the timeline is given): there its first update is, after
+/// its object element's `sample_offset`, and from there its trims hold.
+pub(crate) fn payload_start(at: u64, offset: u64, oamd: &Oamd) -> u64 {
+    at + offset
+        + oamd
+            .object_element()
+            .map_or(0, |o| u64::from(o.timing.sample_offset))
 }
 
 /// Whether every element of `oamd` fits the size it declares. An encoder
@@ -1111,7 +1114,7 @@ pub fn write(
                             return Err(e.into());
                         }
                         if result.is_ok() {
-                            w.note_payload(&oamd, emitted + offset + payload_offset(&oamd));
+                            w.note_payload(&oamd, payload_start(emitted, offset, &oamd));
                         }
                         if let Err(e) = result {
                             payload_errors += 1;
