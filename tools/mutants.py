@@ -5895,6 +5895,14 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      'stream with --format damf or adm, or with --render";',
      'stream with --format damf or adm";'),
+    # round 10, P13 (2a-ek, K75 item 6): an E-AC-3 render's trims change on the
+    # sample of their payload's events, on the timeline of V1; here a decoder
+    # delay away from them. Killer: cli_trim_mode's
+    # a_change_of_trims_starts_where_its_payload_places_the_objects.
+    ('r10-p13-eac3-render-trims-a-delay-off-their-events',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                w.note_payload(o, crate::damf::payload_start(base, offset, o));',
+     '                w.note_payload(o, crate::damf::payload_start(base, offset, o) + 256);'),
     # round 10, P8: the trims of TS 103 448 clause 5.3 and the panner targets
     # of its annex A. Killers: trim::tests, renderer::tests of the trims,
     # layout::tests of the targets, the engine's render tests, cli_trim_mode's

@@ -832,6 +832,59 @@ fn a_render_takes_the_trims_of_the_stream() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The frame groups of the JOC fixture, a payload each.
+fn frame_groups() -> usize {
+    payloads_of(&carrier::fixture(carrier::FIXTURE_512), PAYLOAD_ID_OAMD).len()
+}
+
+/// The JOC fixture with the automatic trim in the payloads of its frame
+/// groups before `from` and the 5.1's surround trimmed by 9 dB from `from`
+/// on.
+fn trims_from(from: usize) -> Vec<u8> {
+    let stream = carrier::fixture(carrier::FIXTURE_512);
+    let oamd = payloads_of(&stream, PAYLOAD_ID_OAMD);
+    let joc = payloads_of(&stream, PAYLOAD_ID_JOC);
+    // table 36: code 10 is -9 dB
+    let nine: Vec<Vec<u8>> = oamd
+        .iter()
+        .map(|p| with_trim(p, Some(&|warp| surround_trim(warp, 1, 10))))
+        .collect();
+    carrier::with_containers(&stream, |g| {
+        let p = if g >= from { &nine[g] } else { &oamd[g] };
+        Some(carrier::emdf_container(&[
+            (PAYLOAD_ID_OAMD, p),
+            (PAYLOAD_ID_JOC, &joc[g]),
+        ]))
+    })
+    .expect("the payloads go back")
+}
+
+/// [`trims_from`] `from`, written as `tag.ec3` in `dir` and rendered to 5.1:
+/// its samples, six to a frame.
+fn render_51(dir: &Path, tag: &str, from: usize) -> Vec<f32> {
+    let input = dir.join(format!("{tag}.ec3"));
+    std::fs::write(&input, trims_from(from)).unwrap();
+    let out = dir.join(format!("{tag}.pcm"));
+    let o = oadec(&[
+        "decode",
+        input.to_str().unwrap(),
+        "--render",
+        "5.1",
+        "--format",
+        "pcm",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    std::fs::read(&out)
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
+}
+
 /// A change of trims part way through a stream reaches every object at the
 /// payload that carries it, those that do not move as well (round 10, review
 /// B1): the JOC fixture with the automatic trim in its first half and the
@@ -841,49 +894,10 @@ fn a_render_takes_the_trims_of_the_stream() {
 #[test]
 fn a_change_of_trims_part_way_reaches_every_object() {
     let dir = temp("switch");
-    let stream = carrier::fixture(carrier::FIXTURE_512);
-    let oamd = payloads_of(&stream, PAYLOAD_ID_OAMD);
-    let joc = payloads_of(&stream, PAYLOAD_ID_JOC);
-    // table 36: code 10 is -9 dB
-    let nine: Vec<Vec<u8>> = oamd
-        .iter()
-        .map(|p| with_trim(p, Some(&|warp| surround_trim(warp, 1, 10))))
-        .collect();
-    let half = oamd.len() / 2;
-    let render = |tag: &str, from: usize| -> Vec<f32> {
-        let bytes = carrier::with_containers(&stream, |g| {
-            let p = if g >= from { &nine[g] } else { &oamd[g] };
-            Some(carrier::emdf_container(&[
-                (PAYLOAD_ID_OAMD, p),
-                (PAYLOAD_ID_JOC, &joc[g]),
-            ]))
-        })
-        .expect("the payloads go back");
-        let input = dir.join(format!("{tag}.ec3"));
-        std::fs::write(&input, bytes).unwrap();
-        let out = dir.join(format!("{tag}.pcm"));
-        let o = oadec(&[
-            "decode",
-            input.to_str().unwrap(),
-            "--render",
-            "5.1",
-            "--format",
-            "pcm",
-            "-o",
-            out.to_str().unwrap(),
-        ]);
-        assert!(o.status.success(), "{}", stderr(&o));
-        std::fs::read(&out)
-            .unwrap()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect()
-    };
-    let auto = render("auto", oamd.len());
-    let all_nine = render("nine", 0);
-    let switched = render("switched", half);
+    let half = frame_groups() / 2;
+    let auto = render_51(&dir, "auto", usize::MAX);
+    let all_nine = render_51(&dir, "nine", 0);
+    let switched = render_51(&dir, "switched", half);
     assert_eq!(auto.len(), switched.len());
     let frames = auto.len() / 6;
     let (head, tail) = (6 * (frames * 2 / 5), 6 * (frames * 3 / 4));
@@ -903,5 +917,40 @@ fn a_change_of_trims_part_way_reaches_every_object() {
         "{}",
         differ(&switched[tail..], &all_nine[tail..])
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A change of trims takes effect on the sample where the payload that
+/// carries it places the objects (round 10): an E-AC-3 render with the trims
+/// changed part way starts its ramp to them on the first sample of that
+/// payload's events, as DAMF writes them (every payload's, under
+/// `--all-events`). Both are on one timeline: the first sample of the frame
+/// and the sample offset of the payload, with no decoder delay (V1). A ramp
+/// is at the old gains on its first sample, as an event's is, so the render
+/// first differs from the automatic one a sample after it.
+#[test]
+fn a_change_of_trims_starts_where_its_payload_places_the_objects() {
+    let dir = temp("same-sample");
+    let groups = frame_groups();
+    let half = groups / 2;
+    let auto = render_51(&dir, "auto", usize::MAX);
+    let switched = render_51(&dir, "switched", half);
+    let first = auto
+        .chunks(6)
+        .zip(switched.chunks(6))
+        .position(|(a, b)| a != b)
+        .expect("the trims tell");
+    let input = dir.join("switched.ec3");
+    let (_, metadata, _, _) = damf(&dir, &input, "events", &["--all-events"]);
+    let mut starts: Vec<u64> = String::from_utf8(metadata)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("samplePos: "))
+        .map(|v| v.parse().unwrap())
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    assert_eq!(starts.len(), groups, "a first sample a payload: {starts:?}");
+    assert_eq!(first as u64, starts[half] + 1, "{starts:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
