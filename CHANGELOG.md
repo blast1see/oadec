@@ -39,6 +39,13 @@ what its default outputs change is under Changed.
   `stream::StreamOptions` takes `split` (`false` in `StreamOptions::new`),
   which code that builds it with every field named must name. `PcmFile` is
   now `output::PcmFile`, still at `decode::PcmFile` and `api::PcmFile`.
+- **`oadec_engine::source::Reader` has `Once`**, the reader of a stream read
+  once, as it arrives (`Source::once`, `Source::stdin_once`), which a
+  `match` outside the workspace must take.
+- **What an E-AC-3 frame breaks is in its parse** (the constraints of TS 102
+  366 that `verify` checks; Added): `oadec_eac3::Frame`, `frame::Partial`
+  and `Decoded` have `breaches`, and `Bsi` has `dialnorm_bits`. Code outside
+  the workspace that builds one with every field named must name them.
 
 ### Added
 
