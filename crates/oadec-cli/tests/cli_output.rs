@@ -745,7 +745,15 @@ fn eac3_floats_become_integers_by_the_rule() {
             if streamed {
                 let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
                 assert_eq!(report["output"]["sample"], format!("{name}le"));
-                assert_eq!(report["clipped"]["samples"], clipped);
+                // the samples always; the peak where there is one; a gain
+                // only where something was clipped
+                let c = &report["clipped"];
+                assert_eq!(c["samples"], clipped);
+                let peak = floats.iter().fold(0f32, |m, v| m.max(v.abs()));
+                assert!(peak > 0.0);
+                let dbfs = c["peak_dbfs"].as_f64().unwrap();
+                assert!((dbfs - 20.0 * f64::from(peak).log10()).abs() < 1e-9, "{c}");
+                assert_eq!(c["gain_db"].is_null(), clipped == 0, "{c}");
             }
         }
     }

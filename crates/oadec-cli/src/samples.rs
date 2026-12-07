@@ -573,4 +573,30 @@ mod tests {
         assert_eq!(name("out", 2), Path::new("out.002"));
         assert_eq!(name("dir/out", 1000), Path::new("dir/out.1000"));
     }
+
+    /// `clipped` has the samples always, the peak where there is one, and a
+    /// gain only where something was clipped: silence has neither, and a
+    /// decode that clipped nothing no gain.
+    #[test]
+    fn the_report_of_a_clip_says_null_where_there_is_nothing_to_say() {
+        let said = |samples, peak| {
+            clipped_json(&Clipping {
+                samples,
+                peak,
+                bits: 24,
+            })
+        };
+        assert_eq!(
+            said(0, 0.0),
+            json!({"samples": 0, "peak_dbfs": null, "gain_db": null})
+        );
+        let quiet = said(0, 0.5);
+        assert_eq!(quiet["samples"], 0);
+        assert!((quiet["peak_dbfs"].as_f64().unwrap() + 6.0206).abs() < 1e-3);
+        assert!(quiet["gain_db"].is_null());
+        assert_eq!(
+            said(7, 2.0),
+            json!({"samples": 7, "peak_dbfs": 20.0 * 2f64.log10(), "gain_db": -6.03})
+        );
+    }
 }

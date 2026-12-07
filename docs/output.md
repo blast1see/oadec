@@ -79,9 +79,15 @@ warning: 427 samples clipped to 24-bit integers (peak +2.08 dBFS); a gain of -2.
 
 The count is of samples written at an end of the integers, the peak is the
 largest magnitude converted, and the gain is the one, rounded down to a
-hundredth of a dB, that brings the peak to the largest integer. With `--json`
-or `--report`, the report has the same in `clipped` (`samples`, `peak_dbfs`,
-`gain_db`); with no conversion to integers it has no `clipped`. A clip does
+hundredth of a dB, that brings the peak to the largest float the conversion
+keeps: 1 - 2^-23 for `s24` (the float above it rounds up to 2^23) and
+1 - 2^-24 for `s32`, the largest float below 1.0. Where the rounding of the
+gain or of the product would still clip, the gain said is a hundredth lower:
+applied to the floats as a 32-bit factor or in double precision, it clips
+nothing. With `--json` or `--report`, the report has the same in `clipped`:
+`samples` always, `peak_dbfs` (`null` where the peak is 0, as of silence),
+and `gain_db` (`null` where nothing was clipped); with no conversion to
+integers it has no `clipped`. A clip does
 not change the exit code: the samples written are the decode, in the format
 asked for, and the run says what that format could not hold and what avoids
 it. A TrueHD decode never clips, since its integers only widen.

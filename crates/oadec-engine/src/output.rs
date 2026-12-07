@@ -216,36 +216,66 @@ pub struct Clipping {
     pub bits: u32,
 }
 
+/// The largest float a conversion to `bits`-bit integers does not clip: the
+/// float below 1.0 that [`float_to_int`] keeps. For 24 bits it is
+/// 1 - 2^-23, since the float above it, 1 - 2^-24, rounds up to 2^23; for 32
+/// bits it is 1 - 2^-24, the largest float below 1.0, since 1 - 2^-31 is no
+/// float.
+fn largest_kept(bits: u32) -> f32 {
+    let mut top = 1.0_f32;
+    while float_to_int(top, bits).1 {
+        top = f32::from_bits(top.to_bits() - 1);
+    }
+    top
+}
+
 impl Clipping {
-    /// The peak in dB relative to full scale.
+    /// The peak in dB relative to full scale; `None` where the peak is 0,
+    /// as it is of silence.
     #[must_use]
-    pub fn peak_dbfs(&self) -> f64 {
-        20.0 * f64::from(self.peak).log10()
+    pub fn peak_dbfs(&self) -> Option<f64> {
+        (self.peak > 0.0).then(|| 20.0 * f64::from(self.peak).log10())
     }
 
-    /// The gain in dB, rounded down to a hundredth, that would have kept
-    /// every sample inside the range: one that brings the peak to the
-    /// largest integer.
+    /// The gain in dB, in hundredths rounded down, that would have kept
+    /// every sample inside the range, applied to the floats before their
+    /// conversion as a 32-bit factor or in double precision: one that brings
+    /// the peak to the largest float kept ([`largest_kept`]), and a hundredth
+    /// lower where the rounding of the factor or of the product would still
+    /// land past it. `None` where nothing was clipped.
     #[must_use]
-    pub fn gain_db(&self) -> f64 {
-        let top = ((1u64 << (self.bits - 1)) - 1) as f64 / (1u64 << (self.bits - 1)) as f64;
-        (100.0 * 20.0 * (top / f64::from(self.peak)).log10()).floor() / 100.0
+    pub fn gain_db(&self) -> Option<f64> {
+        if self.samples == 0 || !self.peak.is_finite() {
+            return None;
+        }
+        let top = f64::from(largest_kept(self.bits));
+        let mut hundredths = (100.0 * 20.0 * (top / f64::from(self.peak)).log10()).floor() as i64;
+        while self.clips_at(hundredths) {
+            hundredths -= 1;
+        }
+        Some(hundredths as f64 / 100.0)
+    }
+
+    /// Whether the peak still clips with a gain of `hundredths` of a dB,
+    /// applied as a 32-bit factor or in double precision.
+    fn clips_at(&self, hundredths: i64) -> bool {
+        let gain = 10f64.powf(hundredths as f64 / 100.0 / 20.0);
+        float_to_int(self.peak * gain as f32, self.bits).1
+            || float_to_int((f64::from(self.peak) * gain) as f32, self.bits).1
     }
 
     /// What a run says of it, on stderr; nothing where nothing was clipped.
     #[must_use]
     pub fn said(&self) -> Option<String> {
-        (self.samples > 0).then(|| {
-            format!(
-                "warning: {} sample{} clipped to {}-bit integers (peak {:+.2} dBFS); \
-                 a gain of {:.2} dB or lower would avoid it, and --sample-format f32 keeps them",
-                self.samples,
-                if self.samples == 1 { "" } else { "s" },
-                self.bits,
-                self.peak_dbfs(),
-                self.gain_db()
-            )
-        })
+        let gain = self.gain_db()?;
+        let peak = self.peak_dbfs()?;
+        Some(format!(
+            "warning: {} sample{} clipped to {}-bit integers (peak {peak:+.2} dBFS); \
+             a gain of {gain:.2} dB or lower would avoid it, and --sample-format f32 keeps them",
+            self.samples,
+            if self.samples == 1 { "" } else { "s" },
+            self.bits,
+        ))
     }
 }
 
@@ -886,8 +916,8 @@ mod tests {
             peak: 2.0,
             bits: 24,
         };
-        assert_eq!(c.gain_db(), -6.03);
-        assert!((c.peak_dbfs() - 6.0206).abs() < 1e-3);
+        assert_eq!(c.gain_db(), Some(-6.03));
+        assert!((c.peak_dbfs().unwrap() - 6.0206).abs() < 1e-3);
         let line = c.said().unwrap();
         assert!(
             line.starts_with("warning: 7 samples clipped to 24-bit integers"),
@@ -901,17 +931,26 @@ mod tests {
                 peak,
                 bits,
             };
-            let g = 10f64.powf(c.gain_db() / 20.0) as f32;
+            let g = 10f64.powf(c.gain_db().unwrap() / 20.0) as f32;
             assert!(!float_to_int(peak * g, bits).1, "{peak} {bits}");
             assert!(!float_to_int(-peak * g, bits).1, "{peak} {bits}");
-            assert!(c.gain_db() < 0.0);
+            assert!(c.gain_db().unwrap() < 0.0);
         }
+        // nothing clipped: no gain, and the peak said where there is one
         let none = Clipping {
             samples: 0,
             peak: 0.5,
             bits: 24,
         };
         assert!(none.said().is_none());
+        assert_eq!(none.gain_db(), None);
+        assert!((none.peak_dbfs().unwrap() + 6.0206).abs() < 1e-3);
+        let silence = Clipping {
+            samples: 0,
+            peak: 0.0,
+            bits: 32,
+        };
+        assert_eq!((silence.peak_dbfs(), silence.gain_db()), (None, None));
         let one = Clipping {
             samples: 1,
             peak: 1.0,
@@ -922,7 +961,83 @@ mod tests {
                 .unwrap()
                 .starts_with("warning: 1 sample clipped to 32-bit")
         );
-        assert_eq!(one.gain_db(), -0.01);
+        assert_eq!(one.gain_db(), Some(-0.01));
+    }
+
+    /// The gain said avoids the clip however it is applied, as a 32-bit
+    /// factor or in double precision, for every peak a sweep gives: each
+    /// float from the first that clips on for 4096, every 97th float from
+    /// there to 2.0 and every 9973rd to 16.0, and the peaks the old gain let
+    /// clip. It is the largest such gain to within two hundredths: rounded
+    /// down from the one that brings the peak to the largest float kept.
+    #[test]
+    fn the_gain_said_avoids_the_clip_for_every_peak() {
+        let mut clipped = Vec::new();
+        let mut far = Vec::new();
+        let mut swept = 0;
+        for bits in [24, 32] {
+            let mut top = 1.0_f32;
+            while float_to_int(top, bits).1 {
+                top = f32::from_bits(top.to_bits() - 1);
+            }
+            let want = if bits == 24 { 23 } else { 24 };
+            assert_eq!(top, 1.0 - 2f32.powi(-want), "{bits}");
+            assert_eq!(top, largest_kept(bits));
+            let first = f32::from_bits(top.to_bits() + 1);
+            let mut peaks: Vec<f32> = (0..4096)
+                .map(|k| f32::from_bits(first.to_bits() + k))
+                .collect();
+            peaks.extend(
+                (first.to_bits()..2.0_f32.to_bits())
+                    .step_by(97)
+                    .map(f32::from_bits),
+            );
+            peaks.extend(
+                (2.0_f32.to_bits()..16.0_f32.to_bits())
+                    .step_by(9973)
+                    .map(f32::from_bits),
+            );
+            peaks.extend([
+                1.004_615_8,
+                1.013_911_4,
+                1.001_151_9,
+                1.003_459_8,
+                1.543_476_2,
+                1.559_552_3,
+                1.663_412_5,
+            ]);
+            swept += peaks.len();
+            for &peak in &peaks {
+                let c = Clipping {
+                    samples: 1,
+                    peak,
+                    bits,
+                };
+                let db = c.gain_db().expect("a gain where a sample clipped");
+                let gain = 10f64.powf(db / 20.0);
+                let as_float = float_to_int(peak * gain as f32, bits).1
+                    || float_to_int(-peak * gain as f32, bits).1;
+                let as_double = float_to_int((f64::from(peak) * gain) as f32, bits).1
+                    || float_to_int((-f64::from(peak) * gain) as f32, bits).1;
+                if as_float || as_double {
+                    clipped.push((bits, peak, db, as_float, as_double));
+                }
+                let exact = 20.0 * (f64::from(top) / f64::from(peak)).log10();
+                if db > exact || db < exact - 0.02 {
+                    far.push((bits, peak, db, exact));
+                }
+            }
+        }
+        assert!(
+            clipped.is_empty() && far.is_empty(),
+            "of {swept} peaks, {} clip with the gain said, as (bits, peak, dB, as a float, as a \
+             double): {:?}; {} are said a gain past the largest or two hundredths below it, as \
+             (bits, peak, dB, the gain to the largest float kept): {:?}",
+            clipped.len(),
+            &clipped[..clipped.len().min(12)],
+            far.len(),
+            &far[..far.len().min(6)]
+        );
     }
 
     /// The files of a split output are named by the labels, before the

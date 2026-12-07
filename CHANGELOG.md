@@ -57,9 +57,11 @@ what its default outputs change is under Changed.
   to `f32` divided by 2^23); floats become integers scaled by 2^(bits-1),
   rounded to the nearest with ties to even, and clipped at full scale. A
   clip is never silent: the run says on stderr how many samples were
-  clipped, the peak and the gain that would have avoided it, and the JSON
-  report has them in `clipped`; the exit code is not changed. A render to
-  integers is the float render by this rule.
+  clipped, the peak and the gain that would have avoided it, applied as a
+  32-bit factor or in double precision, and the JSON report has them in
+  `clipped` (the peak `null` where it is 0, the gain `null` where nothing
+  was clipped); the exit code is not changed. A render to integers is the
+  float render by this rule.
 - **`decode --split-mono`**: a mono file of each channel, named by the label
   the run prints before the extension (`film.L.wav`, `film.obj3.wav`,
   `film.Ltf.wav`), each with the channel's own speaker bit in its mask, also
