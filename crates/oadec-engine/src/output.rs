@@ -353,13 +353,15 @@ impl Converter {
                     }
                 }
             }
-            // no decode makes 32-bit integers; taken as the integers they are
+            // no decode makes 32-bit integers; taken as the integers they
+            // are, rounded to 24 bits, the top 128 held at the largest. The
+            // clips counted are of floats ([`Self::clipping`]), so these
+            // are not.
             (Int32, Int24) => {
                 for b in input.as_chunks::<4>().0 {
-                    let (v, clipped) = oadec_spatial::clamp_i24(
+                    let (v, _) = oadec_spatial::clamp_i24(
                         (f64::from(s32le(b)) / 256.0).round_ties_even() as i32,
                     );
-                    self.clipped += u64::from(clipped);
                     put_s24(out, v);
                 }
             }
@@ -447,7 +449,7 @@ impl W64Out {
         self.closed = true;
         // the chunks are aligned to eight bytes; the pad is outside the size
         let pad = (8 - self.data_len % 8) % 8;
-        self.out.write_all(&vec![0; pad as usize])?;
+        self.out.write_all(&[0u8; 7][..pad as usize])?;
         self.out.flush()?;
         let file = self.out.get_mut();
         file.seek(SeekFrom::Start(16))?;
@@ -863,6 +865,30 @@ mod tests {
             put_s24(&mut b, v);
         }
         b
+    }
+
+    /// 32-bit integers, which no decode makes, become 24-bit ones rounded
+    /// to the nearest, a tie to the even one, the top 128 held at the
+    /// largest; nothing is counted, since only floats are.
+    #[test]
+    fn thirty_two_bit_integers_round_to_twenty_four() {
+        let input: Vec<u8> = [
+            i32::MAX,
+            i32::MAX - 127,
+            i32::MAX - 128,
+            i32::MIN,
+            256,
+            128,
+            384,
+        ]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+        let mut c = Converter::new(WavSample::Int32, WavSample::Int24).unwrap();
+        let mut out = Vec::new();
+        c.convert(&input, &mut out);
+        assert_eq!(out, s24_bytes(&[MAX24, MAX24, MAX24, MIN24, 1, 0, 2]));
+        assert!(c.clipping().is_none());
     }
 
     /// 24-bit integers become 32-bit ones and floats exactly, both ways

@@ -134,7 +134,9 @@ impl CafWriter {
             bytes_per_frame: u64::from(format.bytes_per_frame().max(1)),
             data_bytes: 0,
             data_size_pos,
-            buf: Vec::with_capacity(160 * 16 * 3),
+            // grown by the first write_samples: a file written with
+            // write_bytes, as a decode's is, never needs it
+            buf: Vec::new(),
         })
     }
 
