@@ -6,6 +6,26 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them;
+what its default outputs change is under Changed.
+
+- **`oadec_engine::eac3::ReportOptions` takes `require_bd`**, for `verify
+  --require-disc bd` of an AC-3 or E-AC-3 stream (`false` in
+  `ReportOptions::default()`). Code outside the workspace that builds it with
+  every field named must name it.
+- `oadec_engine::api::BUFFER_AND_DISC_ARE_TRUEHD` is
+  `BUFFER_IS_TRUEHD`, for `--trace-fifo`, and `DISC_OF_AC3_IS_BD`, for a
+  disc of `--require-disc` other than `bd`.
+- **`oadec_engine::damf::Options` takes `render`**, `None` for the object
+  output (`--render`; `None` in `Options::default()`). Code that builds it
+  with every field named must name it.
+- **New variants of public enums**: `damf::Warp::None` and
+  `damf::TrimMode::None` (`--warp-mode none`, `--trim-mode none`), and
+  `JocCompat::DolbyUnmuted` (`--joc-compat dolby-unmuted`). A `match` on
+  them outside the workspace must take the new one.
+
 ### Added
 
 - **`verify` of an AC-3 or E-AC-3 stream names what a frame breaks of the
@@ -101,9 +121,6 @@ Semantic Versioning.
 
 - `oadec au` of an AC-3 or E-AC-3 file prints its frame where it said the
   file held no access unit.
-- `oadec_engine::api::BUFFER_AND_DISC_ARE_TRUEHD` is
-  `BUFFER_IS_TRUEHD`, for `--trace-fifo`, and `DISC_OF_AC3_IS_BD`, for a
-  disc of `--require-disc` other than `bd`.
 - **Faster decoding, the same output to the bit.** TrueHD reads its Huffman
   codes through a 64-bit buffer, runs the prediction filters of a block one
   sample across every channel at a time and the rematrixing of the
