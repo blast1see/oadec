@@ -108,6 +108,23 @@ pub(crate) fn note_no_warp_mode(why: &str, remarks: &mut dyn Write) -> io::Resul
     )
 }
 
+/// [`note_no_warp_mode`] for the output `opts` asks for: a render follows
+/// warping itself, and says so only where it downmixes (5.1 and 2.0).
+pub(crate) fn note_no_warp_mode_for(
+    opts: &Options,
+    why: &str,
+    remarks: &mut dyn Write,
+) -> io::Result<()> {
+    match &opts.render {
+        None => note_no_warp_mode(why, remarks),
+        Some(to) if matches!(to.layout.name, "2.0" | "5.1") => writeln!(
+            remarks,
+            "note: {why}, so the render reads it as warping; give --warp-mode a mode to choose"
+        ),
+        Some(_) => Ok(()),
+    }
+}
+
 /// The trim configurations an object output writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrimMode {
@@ -370,6 +387,9 @@ pub struct Options {
     /// for the default, which is to conceal it. An E-AC-3 decode has its own
     /// way with a bad frame, and is not to be handed one.
     pub on_error: Option<crate::decode::OnError>,
+    /// Render the programme to a loudspeaker layout instead of writing it
+    /// (`--render`); `None`, the default, writes the object output.
+    pub render: Option<crate::render::RenderTo>,
 }
 
 impl Options {
@@ -411,6 +431,7 @@ impl Default for Options {
             warp: None,
             trim_mode: None,
             on_error: None,
+            render: None,
         }
     }
 }
@@ -589,6 +610,7 @@ pub(crate) struct Sink(Option<Writer>);
 enum Writer {
     Damf(DamfWriter),
     Adm(AdmWriter),
+    Render(crate::render::RenderWriter),
 }
 
 impl Drop for Sink {
@@ -612,6 +634,9 @@ pub(crate) struct SinkSummary {
     /// What an ADM file has more of than the profile allows, as stderr says
     /// it; empty for DAMF and for every file the writer makes today.
     pub(crate) profile: Vec<String>,
+    /// What a render has to say after the line of what it wrote; empty for
+    /// the object outputs.
+    pub(crate) said: Vec<String>,
 }
 
 impl Sink {
@@ -624,6 +649,10 @@ impl Sink {
         warp: Option<WarpMode>,
         trim: Option<Vec<TrimConfig>>,
     ) -> Result<Self> {
+        if let Some(to) = &opts.render {
+            let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
+            return Ok(Self(Some(Writer::Render(w))));
+        }
         if opts.adm {
             let mut options = AdmOptions {
                 bed_conform: opts.bed_conform,
@@ -679,6 +708,7 @@ impl Sink {
                 w.push_event(event);
                 Ok(())
             }
+            Writer::Render(w) => w.push_event(event),
         }
     }
 
@@ -690,6 +720,7 @@ impl Sink {
         match self.writer() {
             Writer::Damf(w) => w.write_frames(rows, elements),
             Writer::Adm(w) => w.write_frames(rows, elements),
+            Writer::Render(w) => w.write_frames(rows, elements),
         }
     }
 
@@ -711,6 +742,7 @@ impl Sink {
                     note: String::new(),
                     losses: s.losses,
                     profile: Vec::new(),
+                    said: Vec::new(),
                 })
             }
             Writer::Adm(w) => {
@@ -729,6 +761,21 @@ impl Sink {
                     ),
                     losses: s.losses,
                     profile: s.profile,
+                    said: Vec::new(),
+                })
+            }
+            Writer::Render(w) => {
+                let path = w.path().to_path_buf();
+                let s = w.finish()?;
+                Ok(SinkSummary {
+                    frames: s.frames,
+                    channels: s.channels,
+                    events: s.events,
+                    paths: vec![path],
+                    note: if s.rf64 { ", RF64" } else { "" }.to_string(),
+                    losses: LossLedger::default(),
+                    profile: Vec::new(),
+                    said: s.said,
                 })
             }
         }
@@ -844,9 +891,37 @@ impl Hold {
     }
 }
 
+/// What the object path wrote, as the summary names it.
+pub(crate) fn output_name(opts: &Options) -> String {
+    match &opts.render {
+        Some(to) => format!("render {}", to.name()),
+        None if opts.adm => "ADM BWF".to_string(),
+        None => "DAMF".to_string(),
+    }
+}
+
+/// What the loss lines and the loss report call the output.
+pub(crate) const fn target(opts: &Options) -> &'static str {
+    if opts.render.is_some() {
+        "render"
+    } else if opts.adm {
+        "adm"
+    } else {
+        "damf"
+    }
+}
+
+/// Prints what a render has to say, after the line of what was written.
+pub(crate) fn print_said(sink: &SinkSummary, err: &mut dyn Write) -> io::Result<()> {
+    for line in &sink.said {
+        writeln!(err, "{line}")?;
+    }
+    Ok(())
+}
+
 impl Written {
     fn target(&self) -> &'static str {
-        if self.opts.adm { "adm" } else { "damf" }
+        target(&self.opts)
     }
 
     /// Says on stderr what was decoded and written, and what the output
@@ -859,7 +934,7 @@ impl Written {
         writeln!(
             err,
             "{}: {} frames x {} channels ({}) in {}{}",
-            if self.opts.adm { "ADM BWF" } else { "DAMF" },
+            output_name(&self.opts),
             self.sink.frames,
             self.sink.channels,
             format_duration(
@@ -871,6 +946,7 @@ impl Written {
                 .map_or_else(String::new, |p| p.display().to_string()),
             self.sink.note
         )?;
+        print_said(&self.sink, err)?;
         note_non_profile(&self.opts, err)?;
         writeln!(
             err,
@@ -1026,7 +1102,13 @@ pub fn write(
             let Some(ms) = au.as_ref().and_then(|au| au.major_sync.as_ref()) else {
                 bail!("the stream does not start with a major sync");
             };
-            let program = program_from_major_sync(ms)?;
+            let program = program_from_major_sync(ms).map_err(|e| {
+                if opts.render.is_some() {
+                    e.context(crate::render::NO_OBJECTS)
+                } else {
+                    e
+                }
+            })?;
             // The output opens here, before this unit's payloads are read.
             // Dolby's TrueHD encoder writes a trim element with the master's
             // warp mode in every payload (round 8, M9.20: all four modes, 63
@@ -1054,7 +1136,7 @@ pub fn write(
                 if asked_warp == Some(Warp::Stream)
                     && let Some(why) = truehd_warp_note(first.as_ref())
                 {
-                    note_no_warp_mode(why, remarks)?;
+                    note_no_warp_mode_for(opts, why, remarks)?;
                 }
                 if asked_trim == Some(TrimMode::Stream) && !opts.adm && first.is_none() {
                     note_no_trim(
@@ -1066,6 +1148,14 @@ pub fn write(
             } else {
                 None
             };
+            // A render places events on the audio of the major sync's
+            // programme: it is refused, before anything is written, where the
+            // first payload moves an element to another column.
+            if opts.render.is_some()
+                && let Some(o) = first.as_ref()
+            {
+                crate::render::same_columns(&program, &Program::from_oamd(o))?;
+            }
             // written on a thread of its own, a batch of units at a time
             sink = Some(Behind::start(
                 open_truehd_sink(
@@ -1135,6 +1225,14 @@ pub fn write(
                                 ps.bed_channels().len(),
                                 ps.dynamic_objects
                             )?;
+                        }
+                        // the payload the timeline takes the programme of, if
+                        // the pass before did not read it
+                        if opts.render.is_some()
+                            && timeline.program.is_none()
+                            && let Some(ps) = &program_from_sync
+                        {
+                            crate::render::same_columns(ps, &Program::from_oamd(&oamd))?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
                         let result =
@@ -1237,6 +1335,9 @@ pub fn write(
     let summary = sink.finish(timeline.events)?;
     let mut losses = timeline.losses.clone();
     losses.merge(&summary.losses);
+    if let Some(to) = &opts.render {
+        crate::render::forget_unused(to, &mut losses);
+    }
     Ok(Written {
         opts: opts.clone(),
         stopped,
@@ -1277,6 +1378,7 @@ mod tests {
             note: String::new(),
             losses: LossLedger::default(),
             profile: vec![line.to_string()],
+            said: Vec::new(),
         };
         let mut err = Vec::new();
         print_profile(&sink, &mut err).unwrap();
@@ -1447,6 +1549,7 @@ mod tests {
             warp: None,
             trim_mode: None,
             on_error: Some(crate::decode::OnError::Stop),
+            render: None,
         }
     }
 

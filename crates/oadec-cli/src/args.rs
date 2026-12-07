@@ -170,6 +170,26 @@ impl From<WarpArg> for Warp {
     }
 }
 
+/// `--binaural-lfe`: the level of the LFE in both ears of a binaural render,
+/// in dB, or `off`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LfeArg(pub(crate) Option<f64>);
+
+impl LfeArg {
+    /// `off`, or a finite number of dB whose gain a 32-bit float holds.
+    pub(crate) fn parse(s: &str) -> Result<Self, String> {
+        if s == "off" {
+            return Ok(Self(None));
+        }
+        match s.parse::<f64>() {
+            Ok(db) if db.is_finite() => oadec_engine::render::lfe_gain(db)
+                .map(|_| Self(Some(db)))
+                .map_err(|e| e.to_string()),
+            _ => Err(format!("{s:?} is neither a level in dB (5.5, -3) nor off")),
+        }
+    }
+}
+
 /// `--trim-mode`: the trim configurations a DAMF set writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TrimModeArg {

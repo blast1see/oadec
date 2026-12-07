@@ -27,7 +27,7 @@ use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
 use crate::behind::Behind;
-use crate::damf::{Options, Warp, note_no_warp_mode, open_sink_for};
+use crate::damf::{Options, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
@@ -1299,6 +1299,21 @@ struct Tally {
     /// of the previous frame were held in their place.
     container_errors: u64,
     first_error: Option<String>,
+    /// A render stopped where the sampling frequency changed.
+    rate_stop: Option<RateStop>,
+}
+
+/// Where a render stopped: the frame group whose sampling frequency was not
+/// the one the output was opened at, and the two frequencies. The rest of
+/// the stream is not rendered, as a TrueHD decode ends at a configuration
+/// change ([`crate::decode::ConfigStop`]): the render, a WAVE file of one
+/// rate, and a binaural render, through responses of one rate, cannot
+/// follow it.
+#[derive(Debug, Clone, Copy)]
+struct RateStop {
+    group: u64,
+    from: u32,
+    to: u32,
 }
 
 impl Tally {
@@ -1346,6 +1361,12 @@ impl Tally {
             stats.missing_substream_frames,
             "substream frames that never came out of their decoder",
         );
+        if self.rate_stop.is_some() {
+            f.note(
+                1,
+                "mid-stream configuration change (the sampling frequency); the output ends there",
+            );
+        }
         f.first_problem(self.first_error.as_deref().or(stats.first_error.as_deref()));
         f
     }
@@ -1625,17 +1646,25 @@ pub struct Written {
 
 impl Written {
     fn target(&self) -> &'static str {
-        if self.opts.adm { "adm" } else { "damf" }
+        crate::damf::target(&self.opts)
     }
 
     /// Says on stderr what was decoded and written, and what the output
     /// could not carry.
     pub fn print_summary(&self, err: &mut dyn Write) -> io::Result<()> {
         let (summary, tally, rate, elapsed) = (&self.sink, &self.tally, self.rate, self.elapsed);
+        if let Some(stop) = tally.rate_stop {
+            writeln!(
+                err,
+                "stopped at frame group {}: the sampling frequency changed from {} Hz to {} Hz, \
+                 which a render cannot follow; {} samples written",
+                stop.group, stop.from, stop.to, self.rows_written
+            )?;
+        }
         writeln!(
             err,
             "{}: {} frames x {} channels ({}) in {}{}",
-            if self.opts.adm { "ADM BWF" } else { "DAMF" },
+            crate::damf::output_name(&self.opts),
             summary.frames,
             summary.channels,
             format_duration(summary.frames as f64 / f64::from(rate.max(1))),
@@ -1645,6 +1674,7 @@ impl Written {
                 .map_or_else(String::new, |p| p.display().to_string()),
             summary.note
         )?;
+        crate::damf::print_said(summary, err)?;
         crate::damf::note_non_profile(&self.opts, err)?;
         writeln!(
             err,
@@ -1827,6 +1857,17 @@ pub fn write_as(
     let mut handle = |frame: &ProgramFrame| -> Result<()> {
         let frame_index = frame.index;
         let d = frame.core();
+        if tally.rate_stop.is_some() {
+            return Ok(());
+        }
+        if opts.render.is_some() && pipeline.is_some() && d.header.sample_rate != rate {
+            tally.rate_stop = Some(RateStop {
+                group: frame_index,
+                from: rate,
+                to: d.header.sample_rate,
+            });
+            return Ok(());
+        }
         rate = d.header.sample_rate;
         for part in &frame.parts {
             if !part.decoded.crc_ok {
@@ -1895,11 +1936,19 @@ pub fn write_as(
             // A payload with a reserved extension still says what the downmix
             // and the objects are, so a stream that starts with one decodes
             // from the zero history of clause 6.6.5 instead of not at all.
+            let refuse = |why: &str| {
+                let e = anyhow::anyhow!("{why}");
+                if opts.render.is_some() {
+                    e.context(crate::render::NO_OBJECTS)
+                } else {
+                    e
+                }
+            };
             let Some(header) = joc.as_ref().map(Joc::header).or(joc_reserved) else {
-                bail!("the first frame carries no JOC payload");
+                return Err(refuse("the first frame carries no JOC payload"));
             };
             let Some((o, _)) = oamds.first() else {
-                bail!("the first frame carries no Object Audio Metadata");
+                return Err(refuse("the first frame carries no Object Audio Metadata"));
             };
             let p = Program::from_oamd(o);
             pipeline = Some(Pipeline::new(
@@ -1920,7 +1969,8 @@ pub fn write_as(
                 pl.set_compat(compat);
             }
             if asked_warp == Some(Warp::Stream) && declared_warp(o).is_none() {
-                note_no_warp_mode(
+                note_no_warp_mode_for(
+                    opts,
                     "the first payload of this stream declares no warp mode",
                     remarks,
                 )?;
@@ -2046,6 +2096,9 @@ pub fn write_as(
     let summary = sink.finish(timeline.events)?;
     let mut losses = timeline.losses.clone();
     losses.merge(&summary.losses);
+    if let Some(to) = &opts.render {
+        crate::render::forget_unused(to, &mut losses);
+    }
     Ok(Written {
         opts: opts.clone(),
         rate,

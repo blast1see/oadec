@@ -1102,7 +1102,10 @@ It matters unevenly. Rendered by the player's own renderer, on the same objects
   pair 1 to 3 dB down and the front pair up to 1 dB up, with the difference 10 to
   16 dB below the signal in the front pair; at 2.0 about the same.
 - Lo/Ro against warping is below any level that matters: −58 dB and lower, on every
-  channel of two heads.
+  channel of two heads. The two readings part only for an object in the back half
+  of the room, where the guide's Lo/Ro folds the 7.1 surrounds and warping plays
+  the surround alone; on a synthetic E-AC-3 stream that declares Lo/Ro, with
+  objects there, the player follows the 7.1 fold (`docs/render.md`).
 - warping against warping is bit-identical, the control.
 
 No TrueHD stream of the library carries a trim element, so those have no mode to

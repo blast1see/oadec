@@ -30,6 +30,7 @@ mod joc_config;
 mod joc_offset;
 mod pipe;
 mod progress;
+mod render;
 mod repair;
 mod samples;
 mod thd_demux;
@@ -52,6 +53,7 @@ use oadec_engine::damf::{TRIM_MODE_IS_DAMF, TrimMode};
 use oadec_engine::decode::{Format, OnError, Order};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
+use oadec_engine::render::Target;
 use oadec_engine::source::{STDIN_NAME, Source};
 use oadec_engine::stream::LayoutChange;
 use oadec_engine::{api, damf, decode, eac3, eac3_objects, emdf, oamd};
@@ -211,6 +213,29 @@ enum Command {
         /// Output container.
         #[arg(long, value_enum, default_value_t = FormatArg::Wav)]
         format: FormatArg,
+        /// Render the object programme to a loudspeaker layout as it is
+        /// decoded, instead of writing it: 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
+        /// 7.1.2, 7.1.4 or 9.1.6; or binaural, for headphones: a virtual
+        /// 7.1.4 folded to the two ears through the HRIR set of --hrir. The
+        /// output is 32-bit float samples in the layout's channel order, or
+        /// left and right (--format wav or pcm); 5.1 and 2.0 are the
+        /// downmixes the stream's warp mode names, or --warp-mode. A stream
+        /// without an object programme is refused. Experimental: see
+        /// docs/render.md for what is measured.
+        #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
+        render: Option<oadec_engine::render::Target>,
+        /// --render binaural: the head-related impulse responses to fold the
+        /// render through, an HRIR set of oadec's own (FILE.wav and FILE.json
+        /// beside it) that tools/sofa_to_hrir.py makes from a SOFA file.
+        /// oadec carries none; docs/render.md says where to find one. Its
+        /// sample rate must be the stream's.
+        #[arg(long, value_name = "FILE")]
+        hrir: Option<PathBuf>,
+        /// --render binaural: the level of the LFE in both ears, in dB, or
+        /// off. 5.5 when absent, the level of the binaural output of Dolby's
+        /// Atmos renderer (docs/render.md).
+        #[arg(long, value_name = "DB|off", value_parser = args::LfeArg::parse, allow_hyphen_values = true)]
+        binaural_lfe: Option<args::LfeArg>,
         /// PCM/WAV: channel order of the samples; `interchange` when absent.
         /// An object output has the order of its format.
         #[arg(long, value_enum)]
@@ -281,6 +306,8 @@ enum Command {
         /// payload), a given one, or `none`, which Dolby's encoders read as
         /// warping. Without this the output names the stream's (since round
         /// 10; `none` is the output of 0.12.0). See docs/dolby-tools.md.
+        /// --render 5.1 or 2.0: the warp mode the downmix follows, the
+        /// stream's when this is absent (docs/render.md).
         #[arg(long, value_enum, value_name = "MODE")]
         warp_mode: Option<WarpArg>,
         /// DAMF: the trim configurations the header writes: the stream's
@@ -334,10 +361,10 @@ enum Command {
         /// dolby, the default (it was standard up to 0.12.0: a change of the
         /// default output), follows Dolby Reference Player 4.3 where it was
         /// measured (docs/joc.md says which rules were); standard is clause
-        /// 6.6.5 as printed, the decode of 0.12.0 and earlier. It acts on an E-AC-3
-        /// stream with --format damf or adm. A mode given is said on stderr,
-        /// and elsewhere says so and changes nothing; the default is not
-        /// said.
+        /// 6.6.5 as printed, the decode of 0.12.0 and earlier. It acts on an
+        /// E-AC-3 stream with --format damf or adm, or with --render. A mode
+        /// given is said on stderr, and elsewhere says so and changes nothing;
+        /// the default is not said.
         #[arg(long, value_enum, value_name = "DECODER")]
         joc_compat: Option<JocCompatArg>,
         /// JOC measurement: hold the matrices back by this many time slots
@@ -810,6 +837,9 @@ where
             presentation,
             format,
             order,
+            render,
+            hrir,
+            binaural_lfe,
             keep_duplicates,
             on_error,
             start,
@@ -901,6 +931,53 @@ where
             // the mode the command line gave
             let joc_compat_given = joc_compat.map(JocCompat::from);
             let joc_compat = joc_compat_given.unwrap_or(JocCompat::Dolby);
+            if !matches!(render, Some(Target::Binaural))
+                && (hrir.is_some() || binaural_lfe.is_some())
+            {
+                break 'decode Err(anyhow::anyhow!(render::HRIR_IS_BINAURAL));
+            }
+            if let Some(target) = render {
+                let asked = render::Asked {
+                    file,
+                    output,
+                    target,
+                    hrir,
+                    lfe_db: binaural_lfe.map(|l| l.0),
+                    format,
+                    presentation,
+                    every: every || every_programme,
+                    object_options: given_for_objects || trim_mode.is_some(),
+                    order: order.is_some(),
+                    warp: warp_mode.map(Warp::from),
+                    sample_options: json
+                        || report.is_some()
+                        || pipeline_stats.is_some()
+                        || on_layout_change.is_some()
+                        || start.is_some(),
+                    channel_options: core_only || decorrelate || programme.is_some(),
+                    keep_duplicates,
+                    on_error,
+                    no_dither,
+                    no_tpnp,
+                    ecpl_spec,
+                    no_clip_gain,
+                    flat_quadrature,
+                    sparse_as_printed,
+                    steep_as_printed,
+                    joc_lag,
+                    joc_low_band: joc_low_band.map(JocLowBand::from),
+                    joc_phase,
+                    joc_low_fir,
+                    joc_tap: joc_tap.is_some(),
+                    aht_coupling_fill,
+                };
+                break 'decode render::decode(asked, joc_compat, err).map(|verdict| {
+                    if matches!(verdict, Verdict::Clean) {
+                        eprintln!("done");
+                    }
+                    ExitCode::from(verdict.exit_code())
+                });
+            }
             if every_programme {
                 // Every programme is a file of its own, written in one pass
                 // over a stream read once, from a file or a pipe.
@@ -1280,6 +1357,7 @@ where
                             aht_coupling_fill,
                             // refused above for E-AC-3
                             on_error: None,
+                            render: None,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1374,6 +1452,7 @@ where
                         aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                         joc: JocOverrides::default(),
                         on_error,
+                        render: None,
                     };
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)

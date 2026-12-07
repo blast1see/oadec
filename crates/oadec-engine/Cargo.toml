@@ -17,6 +17,7 @@ oadec-truehd.workspace = true
 oadec-eac3.workspace = true
 oadec-joc.workspace = true
 oadec-spatial.workspace = true
+oadec-render.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
