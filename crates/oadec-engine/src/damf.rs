@@ -396,11 +396,12 @@ impl Options {
     /// The options an object output is written with: the warp mode and, in
     /// a DAMF set, the trim configurations the stream declares where none
     /// were asked for (round 10, of every codec). An ADM BWF file has no
-    /// place for the configurations.
+    /// place for the configurations, and a render is no DAMF set: it takes
+    /// no `--trim-mode`, and the trims are its own to apply or to count.
     pub(crate) fn with_stream_defaults(&self) -> Self {
         let mut o = self.clone();
         o.warp.get_or_insert(Warp::Stream);
-        if !o.adm {
+        if !o.adm && o.render.is_none() {
             o.trim_mode.get_or_insert(TrimMode::Stream);
         }
         o

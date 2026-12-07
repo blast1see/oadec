@@ -69,6 +69,9 @@ Semantic Versioning.
   objects: `dolby` by default, and only a mode given is said.
   `--warp-mode none` is refused, as is any `--warp-mode` of a layout other
   than 5.1 and 2.0.
+  A render to 5.1 or 2.0 counts the trim configurations the stream
+  declares under `render:`, which it does not apply; the DAMF default that
+  keeps them in the header is not a render's.
 - **`decode --render binaural --hrir SET.wav`, experimental**: the object
   programme rendered for headphones. The renderer feeds a virtual 7.1.4 at
   the directions of ITU-R BS.2051-3 (the top loudspeakers 30 degrees up),

@@ -5798,6 +5798,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/lib.rs',
      '                    warp: warp_mode.map(Warp::from),',
      '                    warp: Some(warp_mode.map_or(Warp::Stream, Warp::from)),'),
+    ('r10-p13-render-given-the-damf-trim-default',
+     'crates/oadec-engine/src/damf.rs',
+     '        if !o.adm && o.render.is_none() {',
+     '        if !o.adm {'),
 ]
 
 

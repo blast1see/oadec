@@ -924,3 +924,25 @@ fn the_default_warp_mode_is_not_a_warp_mode_given() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The trim configurations an object output keeps by default since round 10
+/// are of a DAMF set (`--trim-mode`, which a render refuses): a render does
+/// not apply them, and to 5.1 or 2.0, whose downmix they are of, counts them
+/// in its loss lines as before. 7.1.4 is rendered directly and counts none.
+#[test]
+fn a_render_counts_the_trims_it_does_not_apply() {
+    let dir = temp("trims");
+    let input = fixture("trims/authored-scene-trims.thd");
+    let input = input.to_str().unwrap();
+    for (layout, counted) in [("5.1", true), ("2.0", true), ("7.1.4", false)] {
+        let out = dir.join(format!("{layout}.wav"));
+        let o = render(input, layout, &out, &[]);
+        let said = stderr(&o);
+        assert!(o.status.success(), "{layout}: {said}");
+        let line = said
+            .lines()
+            .find(|l| l.starts_with("render:") && l.contains("trim configuration set"));
+        assert_eq!(line.is_some(), counted, "{layout}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
