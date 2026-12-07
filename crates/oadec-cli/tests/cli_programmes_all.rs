@@ -551,7 +551,7 @@ fn what_every_programme_cannot_be_is_refused_and_writes_nothing() {
         out.to_str().unwrap(),
     );
     let all = ["--programme", "all"];
-    let samples = "an object output is of programme 0";
+    let samples = "an object output is of programme 0: ask for --format pcm, wav, caf or w64";
     let files = "--programme all writes every programme to a file of its own";
     let little = "--programme all decodes an AC-3 or E-AC-3 stream to samples";
     let kinds = "--programme all and -p are of two kinds of stream";

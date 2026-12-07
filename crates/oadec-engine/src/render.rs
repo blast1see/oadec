@@ -11,8 +11,7 @@
 //! `--render binaural` renders to a virtual 7.1.4 and folds it to the two
 //! ears through the HRIR set `--hrir` names ([`oadec_render::binaural`]).
 
-use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,17 +22,19 @@ pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
 use oadec_render::{RenderError, RenderOptions, Renderer, SmallLayout, Trims, program_elements};
 use oadec_spatial::{Event, LossKind, LossLedger, Program, WarpMode};
 
-use crate::decode::{WavOut, WavSample, WavSpec};
+use crate::decode::{PcmSink, WavSample, WavSpec};
 use crate::hrir::Hrir;
+use crate::output::{PcmFile, PcmForm};
 
 /// What `--render` asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderTo {
     /// The loudspeaker layout; of a binaural render, the virtual one.
     pub layout: &'static Layout,
-    /// A WAVE file (`--format wav`); headerless little-endian 32-bit float
-    /// samples otherwise (`--format pcm`).
-    pub wave: bool,
+    /// How the feeds are written: the container (`--format`), the sample
+    /// format (32-bit float unless `--sample-format` names another) and a
+    /// file of each channel (`--split-mono`).
+    pub form: PcmForm,
     /// A binaural render: the layout folded to two ears.
     pub binaural: Option<Arc<Headphones>>,
 }
@@ -41,10 +42,10 @@ pub struct RenderTo {
 impl RenderTo {
     /// A render to the loudspeakers of `layout`.
     #[must_use]
-    pub const fn speakers(layout: &'static Layout, wave: bool) -> Self {
+    pub const fn speakers(layout: &'static Layout, form: PcmForm) -> Self {
         Self {
             layout,
-            wave,
+            form,
             binaural: None,
         }
     }
@@ -52,12 +53,19 @@ impl RenderTo {
     /// A binaural render through `hrir`, the LFE at `lfe_db` (`None`: left
     /// out).
     #[must_use]
-    pub fn binaural(hrir: Hrir, lfe_db: Option<f64>, wave: bool) -> Self {
+    pub fn binaural(hrir: Hrir, lfe_db: Option<f64>, form: PcmForm) -> Self {
         Self {
             layout: virtual_layout(),
-            wave,
+            form,
             binaural: Some(Arc::new(Headphones { hrir, lfe_db })),
         }
+    }
+
+    /// Whether the feeds are written as integers, which a sample above
+    /// full scale does not fit.
+    #[must_use]
+    pub const fn integers(&self) -> bool {
+        matches!(self.form.sample, Some(WavSample::Int24 | WavSample::Int32))
     }
 
     /// What the summary calls the render: the layout's name, or `binaural`.
@@ -152,11 +160,6 @@ const BLOCK: usize = 4096;
 /// Full scale of the 24-bit element rows.
 const SCALE: f32 = 1.0 / 8_388_608.0;
 
-enum Out {
-    Wave(WavOut),
-    Pcm(BufWriter<File>),
-}
-
 /// The renderer and the file it writes.
 pub(crate) struct RenderWriter {
     renderer: Renderer,
@@ -166,8 +169,12 @@ pub(crate) struct RenderWriter {
     ears: Vec<f32>,
     /// Largest magnitude of a sample written.
     peak: f32,
-    out: Out,
+    out: PcmFile,
+    /// What the summary says was written: the output named, or the files of
+    /// a split one as a pattern (`film.*.wav`).
     path: PathBuf,
+    /// The feeds are written as integers.
+    integers: bool,
     /// Element samples of the frames not yet rendered, `elements` a frame.
     input: Vec<f32>,
     output: Vec<f32>,
@@ -225,32 +232,34 @@ impl RenderWriter {
             }
             None => None,
         };
-        let file = BufWriter::new(
-            File::create(path)
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?,
-        );
-        let (channels, mask) = if binaural.is_some() {
+        let mut out = PcmFile::create_for_blocks(path, to.form)?;
+        let (channels, mask, names, masks) = if binaural.is_some() {
             // the two ears, as the front pair
-            (2, 0x3)
+            (
+                2,
+                0x3,
+                vec!["L".to_string(), "R".to_string()],
+                vec![0x1, 0x2],
+            )
         } else {
             (
                 u16::try_from(to.layout.channels()).expect("a layout has few channels"),
                 to.layout.wave_mask().unwrap_or(0),
+                to.layout.names().iter().map(ToString::to_string).collect(),
+                to.layout
+                    .speakers
+                    .iter()
+                    .map(|s| s.wave_bit().map_or(0, |b| 1 << b))
+                    .collect(),
             )
         };
-        let out = if to.wave {
-            Out::Wave(WavOut::create(
-                file,
-                WavSpec {
-                    channels,
-                    rate,
-                    mask,
-                    sample: WavSample::Float32,
-                },
-            )?)
-        } else {
-            Out::Pcm(file)
-        };
+        out.channel_names(&names, &masks);
+        out.begin(WavSpec {
+            channels,
+            rate,
+            mask,
+            sample: WavSample::Float32,
+        })?;
         let small = downmixes(to.layout);
         let unnamed: Vec<&str> = to
             .layout
@@ -259,10 +268,12 @@ impl RenderWriter {
             .filter(|s| s.wave_bit().is_none())
             .map(|s| s.name)
             .collect();
-        let mask_note = (to.wave && binaural.is_none() && !unnamed.is_empty()).then(|| {
+        let headed = to.form.container.states_the_channels();
+        let mask_note = (headed && binaural.is_none() && !unnamed.is_empty()).then(|| {
             format!(
-                "render: WAVE has no channel mask bit for {}; writing an unassigned mask",
-                unnamed.join(", ")
+                "render: WAVE has no channel mask bit for {}; writing an unassigned mask{}",
+                unnamed.join(", "),
+                if to.form.split { " in their files" } else { "" }
             )
         });
         Ok(Self {
@@ -271,7 +282,12 @@ impl RenderWriter {
             ears: Vec::new(),
             peak: 0.0,
             out,
-            path: path.to_path_buf(),
+            path: if to.form.split {
+                crate::output::mono_file(path, "*")
+            } else {
+                path.to_path_buf()
+            },
+            integers: to.integers(),
             input: Vec::with_capacity(BLOCK * program.elements()),
             output: Vec::with_capacity(BLOCK * to.layout.channels()),
             bytes: Vec::with_capacity(BLOCK * to.layout.channels() * 4),
@@ -402,10 +418,7 @@ impl RenderWriter {
             self.bytes.extend_from_slice(&v.to_le_bytes());
         }
         self.frames += (samples.len() / channels) as u64;
-        match &mut self.out {
-            Out::Wave(w) => w.write(&self.bytes),
-            Out::Pcm(w) => w.write_all(&self.bytes),
-        }
+        self.out.write(&self.bytes)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -425,13 +438,9 @@ impl RenderWriter {
             self.write(&ears, 2)?;
             said = binaural_said(&fold, &headphones, self.peak);
         }
-        let rf64 = match self.out {
-            Out::Wave(w) => w.finish()?,
-            Out::Pcm(mut w) => {
-                w.flush()?;
-                false
-            }
-        };
+        self.out.finish()?;
+        let rf64 = self.out.rf64();
+        said.extend(self.out.files_said());
         let layout = self.renderer.layout();
         if let Some(mode) = self.mode {
             said.push(format!(
@@ -470,7 +479,12 @@ impl RenderWriter {
                 self.renderer.late_events()
             ));
         }
-        if self.over > 0 {
+        if self.integers {
+            // an integer render never clips without saying so (round 10, K45)
+            if let Some(line) = self.out.clipping().and_then(|c| c.said()) {
+                said.push(line);
+            }
+        } else if self.over > 0 {
             said.push(format!(
                 "render: {} samples above full scale, kept in the float output",
                 self.over
@@ -490,6 +504,7 @@ impl RenderWriter {
             channels: if ears { 2 } else { layout.channels() },
             events: self.events,
             rf64,
+            files: self.out.form().split.then(|| self.out.paths().len()),
             said,
         })
     }
@@ -557,6 +572,8 @@ pub(crate) struct Rendered {
     pub(crate) channels: usize,
     pub(crate) events: u64,
     pub(crate) rf64: bool,
+    /// The files of a split output.
+    pub(crate) files: Option<usize>,
     pub(crate) said: Vec<String>,
 }
 
@@ -564,6 +581,7 @@ pub(crate) struct Rendered {
 mod tests {
     use super::*;
 
+    use crate::output::Container;
     use oadec_emdf::oamd::BedChannel;
     use oadec_emdf::oamd::Gain;
     use oadec_render::Renderer;
@@ -610,7 +628,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oadec-render-writer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("r.pcm");
-        let to = RenderTo::speakers(layout, false);
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
         let total = 3 * BLOCK + 517;
         let rows: Vec<[i32; 2]> = (0..total)
             .map(|i| {
@@ -644,28 +662,31 @@ mod tests {
             object_event(BLOCK as u64 - 3, [1.0, 1.0, 0.0], 700),
             object_event(2 * BLOCK as u64 + 5, [0.0, 1.0, 0.0], 0),
         ];
-        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
-        let pieces = [1, 40, BLOCK + 3, 1536, BLOCK, 2, total];
-        let mut at = 0;
-        let mut next_event = 0;
-        for len in pieces {
-            let end = (at + len).min(total);
-            while next_event < events.len() && events[next_event].sample_pos < end as u64 {
-                w.push_event(&events[next_event]).unwrap();
-                next_event += 1;
+        let run = |path: &Path, to: &RenderTo| {
+            let mut w = RenderWriter::create(path, &program, 48_000, to, None).unwrap();
+            let pieces = [1, 40, BLOCK + 3, 1536, BLOCK, 2, total];
+            let mut at = 0;
+            let mut next_event = 0;
+            for len in pieces {
+                let end = (at + len).min(total);
+                while next_event < events.len() && events[next_event].sample_pos < end as u64 {
+                    w.push_event(&events[next_event]).unwrap();
+                    next_event += 1;
+                }
+                if at == 0 {
+                    // a row that carries the bed alone: the object is silent
+                    w.write_frames(std::iter::once(&rows[0][..1]), 1).unwrap();
+                    w.write_frames(rows[1..end].iter().map(|r| &r[..]), 2)
+                        .unwrap();
+                } else {
+                    w.write_frames(rows[at..end].iter().map(|r| &r[..]), 2)
+                        .unwrap();
+                }
+                at = end;
             }
-            if at == 0 {
-                // a row that carries the bed alone: the object is silent
-                w.write_frames(std::iter::once(&rows[0][..1]), 1).unwrap();
-                w.write_frames(rows[1..end].iter().map(|r| &r[..]), 2)
-                    .unwrap();
-            } else {
-                w.write_frames(rows[at..end].iter().map(|r| &r[..]), 2)
-                    .unwrap();
-            }
-            at = end;
-        }
-        let done = w.finish().unwrap();
+            w.finish().unwrap()
+        };
+        let done = run(&path, &to);
         assert_eq!(
             (done.frames, done.channels, done.events),
             (total as u64, 2, 4)
@@ -713,6 +734,59 @@ mod tests {
                 .any(|l| l.contains("the Lo/Ro of the 5.1 of warp mode warping")),
             "{:?}",
             done.said
+        );
+
+        // The same render to 24-bit integers: each sample the float one
+        // by the rule of `output`, and what was clipped warned about, with
+        // the gain that would have avoided it, never silently (K45); the
+        // run is not failed by it.
+        let ints = dir.join("r24.pcm");
+        let to24 = RenderTo::speakers(
+            layout,
+            PcmForm {
+                sample: Some(WavSample::Int24),
+                ..PcmForm::of(Container::Pcm)
+            },
+        );
+        let done24 = run(&ints, &to24);
+        let written24: Vec<i32> = std::fs::read(&ints)
+            .unwrap()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8)
+            .collect();
+        let want: Vec<(i32, bool)> = output
+            .iter()
+            .map(|&v| crate::output::float_to_int(v, 24))
+            .collect();
+        assert_eq!(written24, want.iter().map(|&(i, _)| i).collect::<Vec<_>>());
+        let clipped = want.iter().filter(|&&(_, c)| c).count();
+        assert!(clipped >= over, "{clipped} {over}");
+        let peak = output.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let line = crate::output::Clipping {
+            samples: clipped as u64,
+            peak,
+            bits: 24,
+        }
+        .said()
+        .unwrap();
+        assert!(
+            line.starts_with(&format!("warning: {clipped} sample")),
+            "{line}"
+        );
+        assert!(
+            line.contains(" clipped to 24-bit integers (peak +"),
+            "{line}"
+        );
+        assert!(done24.said.contains(&line), "{:?}", done24.said);
+        assert!(
+            !done24
+                .said
+                .iter()
+                .any(|l| l.contains("kept in the float output")),
+            "{:?}",
+            done24.said
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -763,7 +837,11 @@ second line"
             std::env::temp_dir().join(format!("oadec-render-binaural-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("b.pcm");
-        let to = RenderTo::binaural(synthetic_hrir(48_000), Some(-2.0), false);
+        let to = RenderTo::binaural(
+            synthetic_hrir(48_000),
+            Some(-2.0),
+            PcmForm::of(Container::Pcm),
+        );
         assert_eq!(to.name(), "binaural");
         assert_eq!(to.layout.name, "7.1.4");
 
@@ -895,7 +973,10 @@ second line"
         let dir = std::env::temp_dir().join(format!("oadec-render-block-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("b.pcm");
-        let to = RenderTo::speakers(oadec_render::layout("2.0").unwrap(), false);
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
         let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
         let row = [1_000i32];
         w.write_frames(std::iter::repeat_n(&row[..], 40), 1)
@@ -922,7 +1003,10 @@ second line"
         let dir = std::env::temp_dir().join(format!("oadec-render-nan-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("n.pcm");
-        let to = RenderTo::speakers(oadec_render::layout("2.0").unwrap(), false);
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
         let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
         w.write(&[0.5, -0.5], 2).unwrap();
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -956,7 +1040,10 @@ second line"
         let dir = std::env::temp_dir().join(format!("oadec-render-none-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("z.pcm");
-        let to = RenderTo::speakers(oadec_render::layout("2.0").unwrap(), false);
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
         let e = RenderWriter::create(&path, &program, 48_000, &to, None).err();
         assert!(
             e.is_some_and(|e| e.to_string().contains("has no element")),
@@ -976,7 +1063,10 @@ second line"
         stream.note(LossKind::TrimConfigDropped, 0, 3072);
         stream.note(LossKind::SizeAxesCollapsed, 10, 0);
         for name in ["7.1.4", "9.1.6", "7.1", "5.1.2"] {
-            let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), true);
+            let to = RenderTo::speakers(
+                oadec_render::layout(name).unwrap(),
+                PcmForm::of(Container::Wav),
+            );
             let mut l = stream.clone();
             forget_unused(&to, &mut l);
             assert_eq!(l.count(LossKind::WarpModeDropped), 0, "{name}");
@@ -985,7 +1075,10 @@ second line"
             assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
         }
         for name in ["5.1", "2.0"] {
-            let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), true);
+            let to = RenderTo::speakers(
+                oadec_render::layout(name).unwrap(),
+                PcmForm::of(Container::Wav),
+            );
             let mut l = stream.clone();
             forget_unused(&to, &mut l);
             assert_eq!(l.count(LossKind::WarpModeDropped), 1, "{name}");
@@ -1035,7 +1128,10 @@ second line"
         let program = Program::from_oamd(&custom);
         const N: u64 = 1536;
         let render = |name: &str, tag: &str, container: u64, payloads: &[&Oamd]| {
-            let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), false);
+            let to = RenderTo::speakers(
+                oadec_render::layout(name).unwrap(),
+                PcmForm::of(Container::Pcm),
+            );
             let path = dir.join(format!("{name}-{tag}.pcm"));
             let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
             let mut timeline = Timeline::new(false);

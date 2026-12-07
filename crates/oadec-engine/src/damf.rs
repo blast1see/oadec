@@ -34,7 +34,7 @@ pub fn check_presentation(format: Format, presentation: Option<usize>) -> Result
     let name = match format {
         Format::Damf => "damf",
         Format::Adm => "adm",
-        Format::Pcm | Format::Wav => return Ok(()),
+        Format::Pcm | Format::Wav | Format::Caf | Format::W64 => return Ok(()),
     };
     match presentation {
         Some(p) if p != 3 => Err(crate::calls::refusal(format!(
@@ -1028,7 +1028,12 @@ impl Sink {
                     channels: s.channels,
                     events: s.events,
                     paths: vec![path],
-                    note: if s.rf64 { ", RF64" } else { "" }.to_string(),
+                    note: format!(
+                        "{}{}",
+                        s.files
+                            .map_or_else(String::new, |n| format!(" ({n} mono files)")),
+                        if s.rf64 { ", RF64" } else { "" }
+                    ),
                     losses: LossLedger::default(),
                     profile: Vec::new(),
                     said: s.said,
@@ -2287,7 +2292,10 @@ mod tests {
     /// take the stream's warp mode.
     #[test]
     fn the_stream_defaults_keep_the_trim_configurations_for_a_damf_set_only() {
-        let five = crate::render::RenderTo::speakers(oadec_render::layout("5.1").unwrap(), false);
+        let five = crate::render::RenderTo::speakers(
+            oadec_render::layout("5.1").unwrap(),
+            crate::output::PcmForm::of(crate::output::Container::Pcm),
+        );
         for (adm, render, trim) in [
             (false, None, Some(TrimMode::Stream)),
             (true, None, None),

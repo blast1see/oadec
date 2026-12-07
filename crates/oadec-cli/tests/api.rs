@@ -685,6 +685,14 @@ fn a_call_refuses_what_the_command_refuses_in_its_words() {
         ]);
         assert_eq!(complaint(&said), format!("{refused:#}"), "{args:?}");
         assert!(sink.bytes.is_empty());
+        if args[0] == "--start" {
+            assert!(
+                complaint(&said)
+                    .ends_with("it applies to a TrueHD stream with --format pcm, wav, caf or w64"),
+                "{}",
+                complaint(&said)
+            );
+        }
     }
 
     // the object outputs: what measures the JOC decode on a stream without

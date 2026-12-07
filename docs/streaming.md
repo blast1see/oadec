@@ -1,8 +1,8 @@
 # Decoding a stream as it arrives
 
-`oadec decode --format pcm|wav` reads its stream once, as it arrives, from
-standard input (`-`), and writes its samples to a file or to standard output
-(`-o -`) unit by unit:
+`oadec decode` to samples (`--format pcm`, `wav`, `caf` or `w64`) reads its
+stream once, as it arrives, from standard input (`-`), and writes its samples
+to a file or, as `pcm` or `wav`, to standard output (`-o -`) unit by unit:
 
 ```text
 mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --format wav -o - | ffplay -
@@ -16,7 +16,7 @@ decoded, long before the stream has ended.
 
 ## Which decode takes which path
 
-| `decode --format pcm\|wav` | Path |
+| `decode --format pcm\|wav\|caf\|w64` | Path |
 |---|---|
 | `-` as input, or `-o -` as output | read once, as a stream |
 | a file to a file, with `--json`, `--report`, `--on-layout-change` (or the hidden `--pipeline-stats`) | read once, as a stream: what those options report is of that path |
@@ -38,7 +38,7 @@ damaged.
 
 | Command | Standard input |
 |---|---|
-| `decode --format pcm`, `decode --format wav` | read as a stream, once |
+| `decode --format pcm`, `wav`, `caf`, `w64` | read as a stream, once |
 | `info`, `verify` (with and without `--decode`), `emdf`, `oamd`, `au` | read once, as it comes (below) |
 | `decode --format damf`, `decode --format adm` | read once, as a stream, since round 10 (*Object outputs from standard input*, below) |
 | `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
@@ -159,7 +159,7 @@ the same file on every run:
 |---|---|
 | `stream` | the name of the stream: its path, or `<stdin>` |
 | `format` | `TrueHD`, `MLP`, `AC-3` or `E-AC-3` |
-| `output` | `format` (`pcm` or `wav`), `channels`, `rate`, `mask`, `sample` (`s24le` or `f32le`); `null` where nothing was written |
+| `output` | `format` (`pcm`, `wav`, `caf` or `w64`), `channels`, `rate`, `mask`, `sample` (`s24le`, `s32le` or `f32le`); `null` where nothing was written |
 | `samples` | samples written, per channel |
 | `units`, `bytes` | access units or frame groups framed, and bytes read |
 | `parts` | the files written, in order: one, or more with `--on-layout-change split`; empty to standard output |
@@ -192,6 +192,13 @@ Not every program reads such a header. FFmpeg and SoX take the data chunk as
 running to the end of the stream; others stop at four gigabytes, refuse the
 file, or take the size at its word. Nothing is promised of any player or
 container: a receiver that has to know the length is to be given a file.
+
+`--sample-format` applies to standard output as to a file: the samples are
+converted as they go out, by the rule of [`output.md`](output.md), and the
+header of `--format wav` says the format written. `--format caf` and `w64`
+cannot go to standard output: each states its sizes in a header written when
+the file is closed, and `-o -` with either is refused (exit 2). Nor can
+`--split-mono`, which writes a file of each channel.
 
 `--format damf` and `--format adm` cannot go to standard output. A DAMF set
 is three files and an ADM BWF file has its chunks written when it is closed,

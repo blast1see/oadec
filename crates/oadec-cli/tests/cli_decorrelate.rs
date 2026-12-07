@@ -496,6 +496,21 @@ fn an_object_output_and_a_truehd_stream_refuse_it() {
     assert_eq!(run.status.code(), Some(2));
     assert!(text(&run.stderr).contains(api::DECORRELATE_IS_AC3_SAMPLES));
     assert!(!out.exists());
+    // the refusal names every sample output, and a CAF one is refused alike
+    assert!(api::DECORRELATE_IS_AC3_SAMPLES.contains("(--format pcm, wav, caf or w64)"));
+    let caf = dir.join("thd.caf");
+    let run = oadec(&[
+        "decode",
+        thd.to_str().unwrap(),
+        "-o",
+        caf.to_str().unwrap(),
+        "--format",
+        "caf",
+        "--decorrelate",
+    ]);
+    assert_eq!(run.status.code(), Some(2));
+    assert!(text(&run.stderr).contains(api::DECORRELATE_IS_AC3_SAMPLES));
+    assert!(!caf.exists());
     let run = piped(
         &["decode", "-", "-o", "-", "--format", "pcm", "--decorrelate"],
         &std::fs::read(&thd).unwrap(),

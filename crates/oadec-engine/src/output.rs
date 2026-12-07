@@ -1,0 +1,1429 @@
+//! Where the samples of a decode go: the container, the sample format, and
+//! one file of every channel or one file for each.
+//!
+//! A decode makes 24-bit integers (TrueHD, MLP) or 32-bit floats (AC-3,
+//! E-AC-3, a render) and hands them over packed, as a headerless file holds
+//! them ([`PcmSink`]). What is written of them is decided here, by the
+//! [`PcmForm`] a [`PcmFile`] is made with: the container (headerless,
+//! WAVE, CAF or Wave64), the sample format (`--sample-format`), and a file
+//! per channel (`--split-mono`). The decode itself does not change: a form
+//! that asks for nothing writes the bytes it is handed, as it always did.
+//!
+//! A float becomes an integer by one rule: scaled by 2^(bits-1), rounded to
+//! the nearest integer with ties to even (the rounding of IEEE 754, and the
+//! one a C `lrintf` gives by default), and clipped to the range, so +1.0 is
+//! one past the largest integer and is clipped to it while -1.0 is the
+//! smallest. Every step is exact in single precision, so the result does
+//! not depend on the machine. What is clipped is counted, with the peak, for
+//! the run to say ([`Clipping`]). A 24-bit integer becomes a 32-bit one
+//! shifted up eight bits and a float divided by 2^23, both exactly.
+
+use std::fs::File;
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use oadec_spatial::caf::{CafFormat, CafWriter};
+
+use crate::decode::{PcmSink, WavOut, WavSample, WavSpec};
+
+/// The container of a decode to samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Container {
+    /// Headerless interleaved little-endian samples.
+    Pcm,
+    /// WAVE, format extensible; RF64 once it passes 4 GiB.
+    Wav,
+    /// Core Audio Format, little-endian samples and a channel layout chunk.
+    Caf,
+    /// Sony Wave64: WAVE's chunks under GUIDs, with 64-bit sizes.
+    W64,
+}
+
+impl Container {
+    /// The name `--format` gives it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pcm => "pcm",
+            Self::Wav => "wav",
+            Self::Caf => "caf",
+            Self::W64 => "w64",
+        }
+    }
+
+    /// Whether the file has a header that says what its channels are.
+    #[must_use]
+    pub const fn states_the_channels(self) -> bool {
+        !matches!(self, Self::Pcm)
+    }
+}
+
+/// How the samples of a decode are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PcmForm {
+    pub container: Container,
+    /// The sample format written; `None` for the one the decode makes.
+    pub sample: Option<WavSample>,
+    /// A mono file for each channel, named by its label ([`mono_file`]),
+    /// instead of one file of every channel.
+    pub split: bool,
+}
+
+impl PcmForm {
+    /// One file of `container`, of the samples the decode makes.
+    #[must_use]
+    pub const fn of(container: Container) -> Self {
+        Self {
+            container,
+            sample: None,
+            split: false,
+        }
+    }
+
+    /// What is written of samples shaped as `spec`: the sample format asked
+    /// for, or theirs.
+    #[must_use]
+    pub const fn written(&self, spec: WavSpec) -> WavSpec {
+        WavSpec {
+            sample: match self.sample {
+                Some(sample) => sample,
+                None => spec.sample,
+            },
+            ..spec
+        }
+    }
+}
+
+/// The file the channel labelled `label` of a split output named `name` is
+/// written to: the label before the extension, or after a name that has none
+/// (`film.wav` gives `film.L.wav`; `film` gives `film.L`).
+#[must_use]
+pub fn mono_file(name: &Path, label: &str) -> PathBuf {
+    match (name.file_stem(), name.extension()) {
+        (Some(stem), Some(ext)) => {
+            let mut file = stem.to_os_string();
+            file.push(format!(".{label}."));
+            file.push(ext);
+            name.with_file_name(file)
+        }
+        _ => {
+            let mut file = name.as_os_str().to_os_string();
+            file.push(format!(".{label}"));
+            PathBuf::from(file)
+        }
+    }
+}
+
+/// The labels the files of a split output are named by: the decode's, with
+/// what a file name cannot hold made `_`, a channel without one, or with an
+/// empty one, called `chN` (counted from 1), and a label met before given
+/// its position after a `-` (`L`, then `L-3`), again until it is one no
+/// channel has, so that no two files are one. Labels that differ in case
+/// alone are met before, since a file system may not tell them apart.
+pub(crate) fn file_labels(names: &[String], channels: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(channels);
+    for k in 0..channels {
+        let mut label: String = names
+            .get(k)
+            .map(|n| {
+                n.chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if label.is_empty() {
+            label = format!("ch{}", k + 1);
+        }
+        while out.iter().any(|o| o.eq_ignore_ascii_case(&label)) {
+            label = format!("{label}-{}", k + 1);
+        }
+        out.push(label);
+    }
+    out
+}
+
+/// The `WAVEFORMATEXTENSIBLE` mask of channel `k` alone, of an output of
+/// `channels` whose mask is `mask`: the channel's own speaker bit where the
+/// decode gave one for each channel (`masks`, [`PcmSink::channel_names`]),
+/// which a mono file can carry although the whole output has none; else the
+/// `k`th bit set in `mask`, lowest first, where it names all `channels`; 0
+/// where neither does.
+pub(crate) fn mono_mask(masks: &[u32], mask: u32, channels: usize, k: usize) -> u32 {
+    if masks.len() == channels {
+        let own = masks[k];
+        return if own.count_ones() == 1 { own } else { 0 };
+    }
+    if mask.count_ones() as usize != channels {
+        return 0;
+    }
+    let mut bits = mask;
+    for _ in 0..k {
+        bits &= bits - 1;
+    }
+    bits.isolate_lowest_one()
+}
+
+/// What a decode split into a file of each channel warns of: the channels,
+/// `names` in the order written, whose speaker bit in `masks`
+/// ([`PcmSink::channel_names`]) is none, so that their files carry an
+/// unassigned mask ([`mono_mask`]), in the words of a render's note; `None`
+/// where every file carries its bit. The mask of the whole output, and the
+/// order it is written in, say nothing of the files.
+#[must_use]
+pub fn split_mask_warning(names: &[String], masks: &[u32]) -> Option<String> {
+    let unnamed: Vec<&str> = names
+        .iter()
+        .zip(masks)
+        .filter(|&(_, mask)| mask.count_ones() != 1)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    (!unnamed.is_empty()).then(|| {
+        format!(
+            "WAVE has no channel mask bit for {}; writing an unassigned mask in their files",
+            unnamed.join(", ")
+        )
+    })
+}
+
+/// A float in [-1, 1) as a `bits`-bit integer, by the rule of the module:
+/// scaled, rounded with ties to even, clipped. The flag says it was clipped.
+/// A NaN, which no decode makes, is 0.
+#[must_use]
+pub(crate) fn float_to_int(v: f32, bits: u32) -> (i32, bool) {
+    let scale = (1u64 << (bits - 1)) as f32;
+    let x = (v * scale).round_ties_even();
+    if x >= scale {
+        (((1u64 << (bits - 1)) - 1) as i32, true)
+    } else if x < -scale {
+        ((-(1i64 << (bits - 1))) as i32, true)
+    } else {
+        (x as i32, false)
+    }
+}
+
+/// What a conversion from floats to integers had to clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clipping {
+    /// Samples outside the range of the integers, written at its nearer end.
+    pub samples: u64,
+    /// The largest magnitude of a sample converted; full scale is 1.
+    pub peak: f32,
+    /// Bits of the integers.
+    pub bits: u32,
+}
+
+/// The largest float a conversion to `bits`-bit integers does not clip: the
+/// float below 1.0 that [`float_to_int`] keeps. For 24 bits it is
+/// 1 - 2^-23, since the float above it, 1 - 2^-24, rounds up to 2^23; for 32
+/// bits it is 1 - 2^-24, the largest float below 1.0, since 1 - 2^-31 is no
+/// float.
+fn largest_kept(bits: u32) -> f32 {
+    let mut top = 1.0_f32;
+    while float_to_int(top, bits).1 {
+        top = f32::from_bits(top.to_bits() - 1);
+    }
+    top
+}
+
+impl Clipping {
+    /// The peak in dB relative to full scale; `None` where the peak is 0,
+    /// as it is of silence.
+    #[must_use]
+    pub fn peak_dbfs(&self) -> Option<f64> {
+        (self.peak > 0.0).then(|| 20.0 * f64::from(self.peak).log10())
+    }
+
+    /// The gain in dB, in hundredths rounded down, that would have kept
+    /// every sample inside the range, applied to the floats before their
+    /// conversion as a 32-bit factor or in double precision: one that brings
+    /// the peak to the largest float kept ([`largest_kept`]), and a hundredth
+    /// lower where the rounding of the factor or of the product would still
+    /// land past it. `None` where nothing was clipped.
+    #[must_use]
+    pub fn gain_db(&self) -> Option<f64> {
+        if self.samples == 0 || !self.peak.is_finite() {
+            return None;
+        }
+        let top = f64::from(largest_kept(self.bits));
+        let mut hundredths = (100.0 * 20.0 * (top / f64::from(self.peak)).log10()).floor() as i64;
+        while self.clips_at(hundredths) {
+            hundredths -= 1;
+        }
+        Some(hundredths as f64 / 100.0)
+    }
+
+    /// Whether the peak still clips with a gain of `hundredths` of a dB,
+    /// applied as a 32-bit factor or in double precision.
+    fn clips_at(&self, hundredths: i64) -> bool {
+        let gain = 10f64.powf(hundredths as f64 / 100.0 / 20.0);
+        float_to_int(self.peak * gain as f32, self.bits).1
+            || float_to_int((f64::from(self.peak) * gain) as f32, self.bits).1
+    }
+
+    /// What a run says of it, on stderr; nothing where nothing was clipped.
+    #[must_use]
+    pub fn said(&self) -> Option<String> {
+        let gain = self.gain_db()?;
+        let peak = self.peak_dbfs()?;
+        Some(format!(
+            "warning: {} sample{} clipped to {}-bit integers (peak {peak:+.2} dBFS); \
+             a gain of {gain:.2} dB or lower would avoid it, and --sample-format f32 keeps them",
+            self.samples,
+            if self.samples == 1 { "" } else { "s" },
+            self.bits,
+        ))
+    }
+}
+
+/// Samples of one format turned into another, as they go by.
+#[derive(Debug, Clone, Copy)]
+pub struct Converter {
+    from: WavSample,
+    to: WavSample,
+    clipped: u64,
+    peak: f32,
+}
+
+/// A 24-bit little-endian sample, sign-extended.
+fn s24(b: &[u8]) -> i32 {
+    i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8
+}
+
+fn f32le(b: &[u8]) -> f32 {
+    f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn s32le(b: &[u8]) -> i32 {
+    i32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn put_s24(out: &mut Vec<u8>, v: i32) {
+    let [low, middle, high, _] = v.to_le_bytes();
+    out.extend_from_slice(&[low, middle, high]);
+}
+
+impl Converter {
+    /// A conversion of samples of `from` to `to`; `None` where the two are
+    /// one.
+    #[must_use]
+    pub fn new(from: WavSample, to: WavSample) -> Option<Self> {
+        (from != to).then_some(Self {
+            from,
+            to,
+            clipped: 0,
+            peak: 0.0,
+        })
+    }
+
+    /// Appends `input`, samples of the format converted from, to `out` as
+    /// samples of the format converted to.
+    pub fn convert(&mut self, input: &[u8], out: &mut Vec<u8>) {
+        use WavSample::{Float32, Int24, Int32};
+        let n = input.len() / self.from.bytes();
+        out.reserve(n * self.to.bytes());
+        match (self.from, self.to) {
+            (Int24, Int32) => {
+                for b in input.as_chunks::<3>().0 {
+                    out.extend_from_slice(&(s24(b) << 8).to_le_bytes());
+                }
+            }
+            (Int24, Float32) => {
+                for b in input.as_chunks::<3>().0 {
+                    out.extend_from_slice(&(s24(b) as f32 / 8_388_608.0).to_le_bytes());
+                }
+            }
+            (Float32, Int24 | Int32) => {
+                let bits = if self.to == Int24 { 24 } else { 32 };
+                for b in input.as_chunks::<4>().0 {
+                    let v = f32le(b);
+                    self.peak = self.peak.max(v.abs());
+                    let (i, clipped) = float_to_int(v, bits);
+                    self.clipped += u64::from(clipped);
+                    if bits == 24 {
+                        put_s24(out, i);
+                    } else {
+                        out.extend_from_slice(&i.to_le_bytes());
+                    }
+                }
+            }
+            // no decode makes 32-bit integers; taken as the integers they
+            // are, rounded to 24 bits, the top 128 held at the largest. The
+            // clips counted are of floats ([`Self::clipping`]), so these
+            // are not.
+            (Int32, Int24) => {
+                for b in input.as_chunks::<4>().0 {
+                    let (v, _) = oadec_spatial::clamp_i24(
+                        (f64::from(s32le(b)) / 256.0).round_ties_even() as i32,
+                    );
+                    put_s24(out, v);
+                }
+            }
+            (Int32, Float32) => {
+                for b in input.as_chunks::<4>().0 {
+                    let v = (f64::from(s32le(b)) / 2_147_483_648.0) as f32;
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            (Int24, Int24) | (Float32, Float32) | (Int32, Int32) => out.extend_from_slice(input),
+        }
+    }
+
+    /// What the conversion clipped, where it turns floats into integers.
+    #[must_use]
+    pub fn clipping(&self) -> Option<Clipping> {
+        (self.from.is_float() && !self.to.is_float()).then_some(Clipping {
+            samples: self.clipped,
+            peak: self.peak,
+            bits: if self.to == WavSample::Int24 { 24 } else { 32 },
+        })
+    }
+}
+
+/// `riff`, the GUID a Wave64 file begins with.
+const W64_RIFF: [u8; 16] = [
+    b'r', b'i', b'f', b'f', 0x2E, 0x91, 0xCF, 0x11, 0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00, 0x00,
+];
+/// The GUIDs of Wave64's `wave` form and its `fmt ` and `data` chunks: the
+/// FourCC, then the same twelve bytes.
+const W64_TAIL: [u8; 12] = [
+    0xF3, 0xAC, 0xD3, 0x11, 0x8C, 0xD1, 0x00, 0xC0, 0x4F, 0x8E, 0xDB, 0x8A,
+];
+
+fn w64_guid(fourcc: &[u8; 4]) -> [u8; 16] {
+    let mut g = [0; 16];
+    g[..4].copy_from_slice(fourcc);
+    g[4..].copy_from_slice(&W64_TAIL);
+    g
+}
+
+/// Bytes of the header of a Wave64 file: the `riff` header with its size and
+/// `wave`, the `fmt ` chunk with an extensible format, and the header of the
+/// `data` chunk. A chunk's size counts its 24-byte header.
+pub(crate) const W64_HEADER_LEN: u64 = 16 + 8 + 16 + 24 + 40 + 24;
+
+/// A Wave64 file being written: the header first with its sizes unknown,
+/// the samples, and the sizes when it is closed (or dropped, as a WAVE file
+/// is), every one of them 64 bits wide.
+#[derive(Debug)]
+pub(crate) struct W64Out {
+    out: BufWriter<File>,
+    data_len: u64,
+    closed: bool,
+}
+
+impl W64Out {
+    pub(crate) fn create(mut out: BufWriter<File>, spec: WavSpec) -> io::Result<Self> {
+        out.write_all(&W64_RIFF)?;
+        out.write_all(&0u64.to_le_bytes())?;
+        out.write_all(&w64_guid(b"wave"))?;
+        out.write_all(&w64_guid(b"fmt "))?;
+        out.write_all(&(24u64 + 40).to_le_bytes())?;
+        out.write_all(&crate::decode::wave_fmt_body(spec))?;
+        out.write_all(&w64_guid(b"data"))?;
+        out.write_all(&24u64.to_le_bytes())?;
+        Ok(Self {
+            out,
+            data_len: 0,
+            closed: false,
+        })
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.out.write_all(bytes)?;
+        self.data_len += bytes.len() as u64;
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> io::Result<()> {
+        self.close()
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        self.closed = true;
+        // the chunks are aligned to eight bytes; the pad is outside the size
+        let pad = (8 - self.data_len % 8) % 8;
+        self.out.write_all(&[0u8; 7][..pad as usize])?;
+        self.out.flush()?;
+        let file = self.out.get_mut();
+        file.seek(SeekFrom::Start(16))?;
+        file.write_all(&(W64_HEADER_LEN + self.data_len + pad).to_le_bytes())?;
+        file.seek(SeekFrom::Start(W64_HEADER_LEN - 8))?;
+        file.write_all(&(24 + self.data_len).to_le_bytes())?;
+        file.flush()
+    }
+}
+
+impl Drop for W64Out {
+    fn drop(&mut self) {
+        if !self.closed {
+            // nothing to report an error to; the decode is already failing
+            let _ = self.close();
+        }
+    }
+}
+
+/// A CAF file of a decode being written, closed when dropped.
+#[derive(Debug)]
+struct CafOut(Option<CafWriter>);
+
+impl CafOut {
+    fn create(out: BufWriter<File>, spec: WavSpec) -> io::Result<Self> {
+        let format = CafFormat {
+            rate: spec.rate,
+            channels: u32::from(spec.channels),
+            bits: spec.sample.bytes() as u32 * 8,
+            float: spec.sample.is_float(),
+            little_endian: true,
+            layout: Some(spec.mask),
+        };
+        Ok(Self(Some(CafWriter::start(out, &format)?)))
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0
+            .as_mut()
+            .expect("open until finished")
+            .write_bytes(bytes)
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        self.0.take().map_or(Ok(()), |w| w.finish().map(|_| ()))
+    }
+}
+
+impl Drop for CafOut {
+    fn drop(&mut self) {
+        if let Some(w) = self.0.take() {
+            let _ = w.finish();
+        }
+    }
+}
+
+/// One file being written.
+#[derive(Debug)]
+enum Output {
+    /// Headerless samples, or a file whose header waits for the first frame.
+    Raw(BufWriter<File>),
+    Wav(WavOut),
+    Caf(CafOut),
+    W64(W64Out),
+}
+
+impl Output {
+    /// The file with the header of `container` for samples shaped as `spec`.
+    fn begin(raw: BufWriter<File>, container: Container, spec: WavSpec) -> io::Result<Self> {
+        Ok(match container {
+            Container::Pcm => Self::Raw(raw),
+            Container::Wav => Self::Wav(WavOut::create(raw, spec)?),
+            Container::Caf => Self::Caf(CafOut::create(raw, spec)?),
+            Container::W64 => Self::W64(W64Out::create(raw, spec)?),
+        })
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Raw(w) => w.write_all(bytes),
+            Self::Wav(w) => w.write(bytes),
+            Self::Caf(w) => w.write(bytes),
+            Self::W64(w) => w.write(bytes),
+        }
+    }
+
+    /// Closes the file; says whether a WAVE file became RF64.
+    fn finish(self) -> io::Result<bool> {
+        match self {
+            Self::Raw(mut w) => w.flush().map(|()| false),
+            Self::Wav(w) => w.finish(),
+            Self::Caf(w) => w.finish().map(|()| false),
+            Self::W64(w) => w.finish().map(|()| false),
+        }
+    }
+}
+
+/// Bytes a file buffers before it writes: one file of every channel takes
+/// what it always took, each file of a split output a quarter of it.
+const BUFFER: usize = 4 << 20;
+const MONO_BUFFER: usize = 1 << 20;
+/// The standard library's own buffer, which a writer of large blocks takes.
+const SMALL_BUFFER: usize = 8 << 10;
+
+/// A file of samples, or a file of each channel, in the form asked for.
+#[derive(Debug)]
+pub struct PcmFile {
+    path: PathBuf,
+    form: PcmForm,
+    /// The channels' names, as the decode gave them before the first frame.
+    names: Vec<String>,
+    /// The WAVE speaker bit of each channel, as the decode gave them.
+    masks: Vec<u32>,
+    /// The file, or the file of each channel once the first frame is in.
+    outs: Vec<Output>,
+    /// Every file made, in the order of the channels.
+    made: Vec<PathBuf>,
+    converter: Option<Converter>,
+    /// Bytes of a sample written.
+    sample_bytes: usize,
+    begun: bool,
+    /// A WAVE file was closed as RF64.
+    long_form: bool,
+    converted: Vec<u8>,
+    lanes: Vec<Vec<u8>>,
+}
+
+impl PcmFile {
+    /// Creates a headerless file, or a WAVE file whose header waits for the
+    /// first frame, which says what the file holds.
+    ///
+    /// # Errors
+    /// When the file cannot be created.
+    pub fn create(path: &Path, wav: bool) -> Result<Self> {
+        Self::create_as(
+            path,
+            PcmForm::of(if wav { Container::Wav } else { Container::Pcm }),
+        )
+    }
+
+    /// An output of the form `form` at `path`. One file is created at
+    /// once, and its header waits for the first frame; the files of a
+    /// split output are made at the first frame, which says how many there
+    /// are, and are named by the channels' labels ([`mono_file`]).
+    ///
+    /// # Errors
+    /// When the file cannot be created.
+    pub fn create_as(path: &Path, form: PcmForm) -> Result<Self> {
+        Self::create_buffered(path, form, BUFFER)
+    }
+
+    /// As [`PcmFile::create_as`], for a writer that hands over large blocks
+    /// of its own (the render's): the one file buffers no more than the
+    /// standard small buffer, which a block larger than it passes by on its
+    /// way to the file, as the render's file always did. Through a large
+    /// buffer, the blocks of a WAVE file are written behind its header at
+    /// offsets no block boundary is aligned to, which is measurably slower.
+    ///
+    /// # Errors
+    /// When the file cannot be created.
+    pub fn create_for_blocks(path: &Path, form: PcmForm) -> Result<Self> {
+        Self::create_buffered(path, form, SMALL_BUFFER)
+    }
+
+    fn create_buffered(path: &Path, form: PcmForm, buffer: usize) -> Result<Self> {
+        let mut outs = Vec::new();
+        let mut made = Vec::new();
+        if !form.split {
+            let file =
+                File::create(path).with_context(|| format!("creating {}", path.display()))?;
+            outs.push(Output::Raw(BufWriter::with_capacity(buffer, file)));
+            made.push(path.to_path_buf());
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            form,
+            names: Vec::new(),
+            masks: Vec::new(),
+            outs,
+            made,
+            converter: None,
+            sample_bytes: 0,
+            begun: false,
+            long_form: false,
+            converted: Vec::new(),
+            lanes: Vec::new(),
+        })
+    }
+
+    /// The form the output was made with.
+    #[must_use]
+    pub const fn form(&self) -> PcmForm {
+        self.form
+    }
+
+    /// The files made, in the order of the channels of a split output.
+    #[must_use]
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.made
+    }
+
+    /// Whether a WAVE file of the output outgrew 4 GiB and was closed as
+    /// RF64.
+    #[must_use]
+    pub const fn rf64(&self) -> bool {
+        self.long_form
+    }
+
+    /// What a conversion from floats to integers clipped, where there was
+    /// one.
+    #[must_use]
+    pub fn clipping(&self) -> Option<Clipping> {
+        self.converter.and_then(|c| c.clipping())
+    }
+
+    /// What a run says of the files of a split output, once they are made.
+    #[must_use]
+    pub fn files_said(&self) -> Option<String> {
+        (self.form.split && !self.made.is_empty()).then(|| {
+            let names: Vec<String> = self.made.iter().map(|p| p.display().to_string()).collect();
+            format!(
+                "split into {} mono file{}: {}",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" },
+                names.join(" ")
+            )
+        })
+    }
+
+    /// What a run says of the output after its summary: the files of a
+    /// split output, and the samples a conversion clipped.
+    #[must_use]
+    pub fn said(&self) -> Vec<String> {
+        self.files_said()
+            .into_iter()
+            .chain(self.clipping().and_then(|c| c.said()))
+            .collect()
+    }
+
+    /// Makes the file of each channel. A file that cannot be made takes back
+    /// the ones made before it, which hold nothing yet: the decode fails
+    /// there, and a file of it left behind would be taken for its output.
+    fn open_split(&mut self, spec: WavSpec) -> io::Result<()> {
+        let (outs, made) = (self.outs.len(), self.made.len());
+        let opened = self.open_each(spec);
+        if opened.is_err() {
+            // closed before they are removed, which Windows needs
+            self.outs.truncate(outs);
+            for path in self.made.drain(made..) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        opened
+    }
+
+    fn open_each(&mut self, spec: WavSpec) -> io::Result<()> {
+        let channels = usize::from(spec.channels);
+        let labels = file_labels(&self.names, channels);
+        for (k, label) in labels.iter().enumerate() {
+            let path = mono_file(&self.path, label);
+            let file = File::create(&path)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            self.made.push(path);
+            let raw = BufWriter::with_capacity(MONO_BUFFER, file);
+            let mono = WavSpec {
+                channels: 1,
+                mask: mono_mask(&self.masks, spec.mask, channels, k),
+                ..spec
+            };
+            self.outs
+                .push(Output::begin(raw, self.form.container, mono)?);
+        }
+        self.lanes = vec![Vec::new(); channels];
+        Ok(())
+    }
+}
+
+impl PcmSink for PcmFile {
+    fn states_the_channels(&self) -> bool {
+        self.form.container.states_the_channels()
+    }
+
+    fn splits(&self) -> bool {
+        self.form.split
+    }
+
+    fn channel_names(&mut self, names: &[String], masks: &[u32]) {
+        if !self.begun {
+            self.names = names.to_vec();
+            self.masks = masks.to_vec();
+        }
+    }
+
+    fn begin(&mut self, spec: WavSpec) -> io::Result<()> {
+        if self.begun {
+            // the shape of a file is that of its first frame
+            return Ok(());
+        }
+        self.begun = true;
+        let written = self.form.written(spec);
+        self.converter = Converter::new(spec.sample, written.sample);
+        self.sample_bytes = written.sample.bytes();
+        if self.form.split {
+            return self.open_split(written);
+        }
+        if let Some(Output::Raw(raw)) = self.outs.pop() {
+            self.outs
+                .push(Output::begin(raw, self.form.container, written)?);
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if !self.form.split && self.converter.is_none() {
+            return match self.outs.first_mut() {
+                Some(out) => out.write(bytes),
+                None => unreachable!("the output stays open until the pass ends"),
+            };
+        }
+        let bytes = match self.converter.as_mut() {
+            Some(c) => {
+                self.converted.clear();
+                c.convert(bytes, &mut self.converted);
+                &self.converted[..]
+            }
+            None => bytes,
+        };
+        if !self.form.split {
+            return self.outs[0].write(bytes);
+        }
+        let size = self.sample_bytes;
+        let channels = self.lanes.len();
+        if channels == 0 {
+            return Err(io::Error::other(
+                "samples came before the first frame said the channels",
+            ));
+        }
+        for lane in &mut self.lanes {
+            lane.clear();
+        }
+        for frame in bytes.chunks_exact(size * channels) {
+            for (lane, sample) in self.lanes.iter_mut().zip(frame.chunks_exact(size)) {
+                lane.extend_from_slice(sample);
+            }
+        }
+        for (out, lane) in self.outs.iter_mut().zip(&self.lanes) {
+            out.write(lane)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        for out in self.outs.drain(..) {
+            self.long_form |= out.finish()?;
+        }
+        Ok(())
+    }
+
+    fn nothing(&mut self) {
+        self.outs.clear();
+        for path in self.made.drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oadec-output-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const MAX24: i32 = (1 << 23) - 1;
+    const MIN24: i32 = -(1 << 23);
+
+    /// The rule at and around full scale: +1.0 is one past the largest
+    /// integer and clipped, -1.0 is the smallest, the largest float below
+    /// 1.0 lands exactly, and half a step rounds to the even neighbour.
+    #[test]
+    fn floats_become_integers_by_rounding_to_even_and_clipping() {
+        let step24 = 1.0 / 8_388_608.0_f32;
+        assert_eq!(float_to_int(1.0, 24), (MAX24, true));
+        assert_eq!(float_to_int(-1.0, 24), (MIN24, false));
+        assert_eq!(float_to_int(1.0 - step24, 24), (MAX24, false));
+        assert_eq!(float_to_int(-1.0 - step24, 24), (MIN24, true));
+        assert_eq!(float_to_int(1.5, 24), (MAX24, true));
+        assert_eq!(float_to_int(-3.0, 24), (MIN24, true));
+        assert_eq!(float_to_int(0.5 * step24, 24), (0, false), "ties to even");
+        assert_eq!(float_to_int(1.5 * step24, 24), (2, false), "ties to even");
+        assert_eq!(float_to_int(2.5 * step24, 24), (2, false), "ties to even");
+        assert_eq!(float_to_int(-0.5 * step24, 24), (0, false));
+        assert_eq!(float_to_int(-1.5 * step24, 24), (-2, false));
+        assert_eq!(float_to_int(0.75 * step24, 24), (1, false));
+        assert_eq!(float_to_int(f32::NAN, 24), (0, false));
+        assert_eq!(float_to_int(1.0, 32), (i32::MAX, true));
+        assert_eq!(float_to_int(-1.0, 32), (i32::MIN, false));
+        // the largest float below 1.0 is 1 - 2^-24: exact in 32 bits
+        let below = 1.0 - 1.0 / 16_777_216.0_f32;
+        assert_eq!(float_to_int(below, 32), (i32::MAX - 127, false));
+        assert_eq!(float_to_int(0.5, 32), (1 << 30, false));
+        assert_eq!(float_to_int(f32::INFINITY, 32), (i32::MAX, true));
+        assert_eq!(float_to_int(f32::NEG_INFINITY, 32), (i32::MIN, true));
+    }
+
+    fn s24_bytes(values: &[i32]) -> Vec<u8> {
+        let mut b = Vec::new();
+        for &v in values {
+            put_s24(&mut b, v);
+        }
+        b
+    }
+
+    /// 32-bit integers, which no decode makes, become 24-bit ones rounded
+    /// to the nearest, a tie to the even one, the top 128 held at the
+    /// largest; nothing is counted, since only floats are.
+    #[test]
+    fn thirty_two_bit_integers_round_to_twenty_four() {
+        let input: Vec<u8> = [
+            i32::MAX,
+            i32::MAX - 127,
+            i32::MAX - 128,
+            i32::MIN,
+            256,
+            128,
+            384,
+        ]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+        let mut c = Converter::new(WavSample::Int32, WavSample::Int24).unwrap();
+        let mut out = Vec::new();
+        c.convert(&input, &mut out);
+        assert_eq!(out, s24_bytes(&[MAX24, MAX24, MAX24, MIN24, 1, 0, 2]));
+        assert!(c.clipping().is_none());
+    }
+
+    /// 24-bit integers become 32-bit ones and floats exactly, both ways
+    /// back to what they were.
+    #[test]
+    fn twenty_four_bit_integers_convert_exactly() {
+        let values = [0, 1, -1, MAX24, MIN24, 0x12_3456, -0x65_4321];
+        let input = s24_bytes(&values);
+        let mut c = Converter::new(WavSample::Int24, WavSample::Int32).unwrap();
+        let mut out = Vec::new();
+        c.convert(&input, &mut out);
+        let ints: Vec<i32> = out.as_chunks::<4>().0.iter().map(|b| s32le(b)).collect();
+        let shifted: Vec<i32> = values.iter().map(|v| v << 8).collect();
+        assert_eq!(ints, shifted);
+        assert!(c.clipping().is_none(), "nothing to clip from integers");
+        let mut c = Converter::new(WavSample::Int24, WavSample::Float32).unwrap();
+        let mut out = Vec::new();
+        c.convert(&input, &mut out);
+        let floats: Vec<f32> = out.as_chunks::<4>().0.iter().map(|b| f32le(b)).collect();
+        for (&f, &v) in floats.iter().zip(&values) {
+            assert_eq!(f64::from(f), f64::from(v) / 8_388_608.0, "{v}");
+        }
+        assert_eq!(floats[3], 1.0 - 1.0 / 8_388_608.0);
+        assert_eq!(floats[4], -1.0);
+        // and back: a float written from a 24-bit integer is that integer
+        let mut back = Converter::new(WavSample::Float32, WavSample::Int24).unwrap();
+        let mut again = Vec::new();
+        back.convert(&out, &mut again);
+        assert_eq!(again, input);
+        assert_eq!(back.clipping().unwrap().samples, 0);
+        assert!(Converter::new(WavSample::Int24, WavSample::Int24).is_none());
+    }
+
+    /// A conversion of floats counts what it clipped and the peak.
+    #[test]
+    fn a_conversion_counts_what_it_clips() {
+        let floats = [0.25_f32, -1.0, 1.0, 1.5, -2.0, 0.0];
+        let input: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let mut c = Converter::new(WavSample::Float32, WavSample::Int32).unwrap();
+        let mut out = Vec::new();
+        c.convert(&input, &mut out);
+        let ints: Vec<i32> = out.as_chunks::<4>().0.iter().map(|b| s32le(b)).collect();
+        assert_eq!(
+            ints,
+            [1 << 29, i32::MIN, i32::MAX, i32::MAX, i32::MIN, 0],
+            "-1.0 is in range"
+        );
+        let clipping = c.clipping().unwrap();
+        assert_eq!(clipping.samples, 3);
+        assert_eq!(clipping.peak, 2.0);
+        assert_eq!(clipping.bits, 32);
+        let mut c24 = Converter::new(WavSample::Float32, WavSample::Int24).unwrap();
+        let mut out = Vec::new();
+        c24.convert(&input, &mut out);
+        assert_eq!(
+            out,
+            s24_bytes(&[1 << 21, MIN24, MAX24, MAX24, MIN24, 0]),
+            "three bytes a sample"
+        );
+        assert_eq!(c24.clipping().unwrap().bits, 24);
+        assert_eq!(c24.clipping().unwrap().samples, 3);
+    }
+
+    /// The gain said is the one that brings the peak inside the range,
+    /// rounded down; nothing is said where nothing was clipped.
+    #[test]
+    fn the_gain_said_avoids_the_clip() {
+        let c = Clipping {
+            samples: 7,
+            peak: 2.0,
+            bits: 24,
+        };
+        assert_eq!(c.gain_db(), Some(-6.03));
+        assert!((c.peak_dbfs().unwrap() - 6.0206).abs() < 1e-3);
+        let line = c.said().unwrap();
+        assert!(
+            line.starts_with("warning: 7 samples clipped to 24-bit integers"),
+            "{line}"
+        );
+        assert!(line.contains("peak +6.02 dBFS"), "{line}");
+        assert!(line.contains("-6.03 dB or lower"), "{line}");
+        for (peak, bits) in [(1.0_f32, 24), (1.0, 32), (1.2345, 24), (3.5, 32)] {
+            let c = Clipping {
+                samples: 1,
+                peak,
+                bits,
+            };
+            let g = 10f64.powf(c.gain_db().unwrap() / 20.0) as f32;
+            assert!(!float_to_int(peak * g, bits).1, "{peak} {bits}");
+            assert!(!float_to_int(-peak * g, bits).1, "{peak} {bits}");
+            assert!(c.gain_db().unwrap() < 0.0);
+        }
+        // nothing clipped: no gain, and the peak said where there is one
+        let none = Clipping {
+            samples: 0,
+            peak: 0.5,
+            bits: 24,
+        };
+        assert!(none.said().is_none());
+        assert_eq!(none.gain_db(), None);
+        assert!((none.peak_dbfs().unwrap() + 6.0206).abs() < 1e-3);
+        let silence = Clipping {
+            samples: 0,
+            peak: 0.0,
+            bits: 32,
+        };
+        assert_eq!((silence.peak_dbfs(), silence.gain_db()), (None, None));
+        let one = Clipping {
+            samples: 1,
+            peak: 1.0,
+            bits: 32,
+        };
+        assert!(
+            one.said()
+                .unwrap()
+                .starts_with("warning: 1 sample clipped to 32-bit")
+        );
+        assert_eq!(one.gain_db(), Some(-0.01));
+    }
+
+    /// The gain said avoids the clip however it is applied, as a 32-bit
+    /// factor or in double precision, for every peak a sweep gives: each
+    /// float from the first that clips on for 4096, every 97th float from
+    /// there to 2.0 and every 9973rd to 16.0, and the peaks the old gain let
+    /// clip. It is the largest such gain to within two hundredths: rounded
+    /// down from the one that brings the peak to the largest float kept.
+    #[test]
+    fn the_gain_said_avoids_the_clip_for_every_peak() {
+        let mut clipped = Vec::new();
+        let mut far = Vec::new();
+        let mut swept = 0;
+        for bits in [24, 32] {
+            let mut top = 1.0_f32;
+            while float_to_int(top, bits).1 {
+                top = f32::from_bits(top.to_bits() - 1);
+            }
+            let want = if bits == 24 { 23 } else { 24 };
+            assert_eq!(top, 1.0 - 2f32.powi(-want), "{bits}");
+            assert_eq!(top, largest_kept(bits));
+            let first = f32::from_bits(top.to_bits() + 1);
+            let mut peaks: Vec<f32> = (0..4096)
+                .map(|k| f32::from_bits(first.to_bits() + k))
+                .collect();
+            peaks.extend(
+                (first.to_bits()..2.0_f32.to_bits())
+                    .step_by(97)
+                    .map(f32::from_bits),
+            );
+            peaks.extend(
+                (2.0_f32.to_bits()..16.0_f32.to_bits())
+                    .step_by(9973)
+                    .map(f32::from_bits),
+            );
+            peaks.extend([
+                1.004_615_8,
+                1.013_911_4,
+                1.001_151_9,
+                1.003_459_8,
+                1.543_476_2,
+                1.559_552_3,
+                1.663_412_5,
+            ]);
+            swept += peaks.len();
+            for &peak in &peaks {
+                let c = Clipping {
+                    samples: 1,
+                    peak,
+                    bits,
+                };
+                let db = c.gain_db().expect("a gain where a sample clipped");
+                let gain = 10f64.powf(db / 20.0);
+                let as_float = float_to_int(peak * gain as f32, bits).1
+                    || float_to_int(-peak * gain as f32, bits).1;
+                let as_double = float_to_int((f64::from(peak) * gain) as f32, bits).1
+                    || float_to_int((-f64::from(peak) * gain) as f32, bits).1;
+                if as_float || as_double {
+                    clipped.push((bits, peak, db, as_float, as_double));
+                }
+                let exact = 20.0 * (f64::from(top) / f64::from(peak)).log10();
+                if db > exact || db < exact - 0.02 {
+                    far.push((bits, peak, db, exact));
+                }
+            }
+        }
+        assert!(
+            clipped.is_empty() && far.is_empty(),
+            "of {swept} peaks, {} clip with the gain said, as (bits, peak, dB, as a float, as a \
+             double): {:?}; {} are said a gain past the largest or two hundredths below it, as \
+             (bits, peak, dB, the gain to the largest float kept): {:?}",
+            clipped.len(),
+            &clipped[..clipped.len().min(12)],
+            far.len(),
+            &far[..far.len().min(6)]
+        );
+    }
+
+    /// The files of a split output are named by the labels, before the
+    /// extension or after a name without one, and never twice the same.
+    #[test]
+    fn a_mono_file_is_named_by_its_label() {
+        assert_eq!(
+            mono_file(Path::new("film.wav"), "L"),
+            Path::new("film.L.wav")
+        );
+        assert_eq!(
+            mono_file(Path::new("dir/film"), "Ltf"),
+            Path::new("dir/film.Ltf")
+        );
+        assert_eq!(
+            mono_file(Path::new("a.b.caf"), "obj3"),
+            Path::new("a.b.obj3.caf")
+        );
+        let names: Vec<String> = ["L", "R", "L", "a/b", ""].map(String::from).to_vec();
+        assert_eq!(
+            file_labels(&names, 7),
+            ["L", "R", "L-3", "a_b", "ch5", "ch6", "ch7"]
+        );
+    }
+
+    /// No two channels are given one file, whatever the labels a caller of
+    /// the library gives: one that already ends in the number another is
+    /// given, one that is made the same by what a file name cannot hold, one
+    /// that differs from another in case alone (one file where a file
+    /// system does not tell case apart), and a label of `chN`.
+    #[test]
+    fn no_two_channels_are_given_one_file() {
+        let labels = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|&n| n.to_string()).collect();
+            file_labels(&names, names.len())
+        };
+        assert_eq!(labels(&["L-3", "L", "L"]), ["L-3", "L", "L-3-3"]);
+        assert_eq!(labels(&["L", "L", "L-2"]), ["L", "L-2", "L-2-3"]);
+        assert_eq!(labels(&["a b", "a_b", "a?b"]), ["a_b", "a_b-2", "a_b-3"]);
+        assert_eq!(
+            labels(&["L", "l", "LFE", "lfe"]),
+            ["L", "l-2", "LFE", "lfe-4"]
+        );
+        assert_eq!(labels(&["ch2", ""]), ["ch2", "ch2-2"]);
+        for names in [
+            &["L-3", "L", "L", "", "l", "ch4", "a/b", "a_b"][..],
+            &["", "", "", "-2", "-3"],
+        ] {
+            let got = labels(names);
+            for (k, a) in got.iter().enumerate() {
+                assert!(!a.is_empty(), "{names:?}: {got:?}");
+                for b in &got[k + 1..] {
+                    assert!(!a.eq_ignore_ascii_case(b), "{names:?}: {got:?}");
+                }
+            }
+        }
+    }
+
+    /// A mono file carries the bit its channel has in the mask of the
+    /// whole output, and none where that mask is not a full one.
+    #[test]
+    fn a_mono_file_carries_its_channels_bit() {
+        let mask = 0x2D63F; // 7.1.4
+        let bits: Vec<u32> = (0..12).map(|k| mono_mask(&[], mask, 12, k)).collect();
+        assert_eq!(
+            bits,
+            [
+                0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x200, 0x400, 0x1000, 0x4000, 0x8000, 0x20000
+            ]
+        );
+        assert_eq!(mono_mask(&[], 0, 10, 3), 0);
+        assert_eq!(
+            mono_mask(&[], 0x3F, 8, 0),
+            0,
+            "a mask that names fewer channels"
+        );
+    }
+
+    /// Where the decode gives each channel its bit, a mono file carries it
+    /// although the whole output has none (9.1.6: the top middle and wide
+    /// pairs have no bit, so the mask of the whole is 0); a channel without
+    /// one, and a value that is no single bit, gives 0.
+    #[test]
+    fn a_mono_file_carries_its_own_bit_where_the_whole_has_none() {
+        // L R C LFE Lrs Rrs Lss Rss Lw Rw Ltf Rtf Ltm Rtm Ltb Rtb
+        let masks = [
+            0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x200, 0x400, 0, 0, 0x1000, 0x4000, 0, 0, 0x8000,
+            0x20000,
+        ];
+        let bits: Vec<u32> = (0..16).map(|k| mono_mask(&masks, 0, 16, k)).collect();
+        assert_eq!(bits, masks);
+        assert_eq!(
+            mono_mask(&[0x3, 0x4], 0, 2, 0),
+            0,
+            "two bits are no channel"
+        );
+        // masks of another number of channels are not this output's
+        assert_eq!(mono_mask(&[0x1], 0x3, 2, 1), 0x2);
+    }
+
+    /// A split output warns of the files that carry no bit, and of no other:
+    /// the channels whose mono mask is 0, in the order written.
+    #[test]
+    fn a_split_output_names_the_files_without_a_bit() {
+        let names: Vec<String> = ["L", "R", "Lw", "Rw", "LFE", "obj1"]
+            .map(String::from)
+            .to_vec();
+        let masks = [0x1, 0x2, 0, 0, 0x8, 0x3];
+        let unassigned: Vec<&str> = (0..names.len())
+            .filter(|&k| mono_mask(&masks, 0, names.len(), k) == 0)
+            .map(|k| names[k].as_str())
+            .collect();
+        assert_eq!(unassigned, ["Lw", "Rw", "obj1"]);
+        assert_eq!(
+            split_mask_warning(&names, &masks).as_deref(),
+            Some(
+                "WAVE has no channel mask bit for Lw, Rw, obj1; writing an unassigned mask in \
+                 their files"
+            )
+        );
+        assert_eq!(split_mask_warning(&names[..2], &masks[..2]), None);
+    }
+
+    fn spec(channels: u16, mask: u32, sample: WavSample) -> WavSpec {
+        WavSpec {
+            channels,
+            rate: 48_000,
+            mask,
+            sample,
+        }
+    }
+
+    /// A split output writes the file of each channel when the first frame
+    /// says how many there are, each one channel of the samples, in the
+    /// sample format asked for; a header for each.
+    #[test]
+    fn a_split_output_writes_a_file_of_each_channel() {
+        let dir = temp("split");
+        let name = dir.join("out.wav");
+        let form = PcmForm {
+            container: Container::Wav,
+            sample: Some(WavSample::Int32),
+            split: true,
+        };
+        let mut file = PcmFile::create_as(&name, form).unwrap();
+        assert!(!name.exists(), "nothing before the first frame");
+        file.channel_names(&["L".into(), "R".into(), "C".into()], &[]);
+        file.begin(spec(3, 0x7, WavSample::Int24)).unwrap();
+        file.write(&s24_bytes(&[1, 2, 3, 4, 5, 6])).unwrap();
+        file.write(&s24_bytes(&[7, 8, 9])).unwrap();
+        file.finish().unwrap();
+        let paths = file.paths().to_vec();
+        assert_eq!(
+            paths,
+            ["out.L.wav", "out.R.wav", "out.C.wav"].map(|n| dir.join(n))
+        );
+        for (k, path) in paths.iter().enumerate() {
+            let b = std::fs::read(path).unwrap();
+            let hl = crate::decode::WAV_HEADER_LEN as usize;
+            assert_eq!(u16::from_le_bytes([b[58], b[59]]), 1, "mono");
+            assert_eq!(u16::from_le_bytes([b[70], b[71]]), 32, "bits");
+            assert_eq!(
+                u32::from_le_bytes(b[76..80].try_into().unwrap()),
+                1 << k,
+                "the channel's bit"
+            );
+            let data: Vec<i32> = b[hl..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| s32le(b))
+                .collect();
+            let k = k as i32;
+            assert_eq!(data, [(1 + k) << 8, (4 + k) << 8, (7 + k) << 8]);
+        }
+        assert_eq!(file.said()[0].matches("out.").count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An output that holds nothing leaves no file, split or not.
+    #[test]
+    fn nothing_takes_every_file_back() {
+        let dir = temp("nothing");
+        let one = dir.join("one.w64");
+        let mut file = PcmFile::create_as(&one, PcmForm::of(Container::W64)).unwrap();
+        assert!(one.exists());
+        file.nothing();
+        assert!(!one.exists());
+        let name = dir.join("two.caf");
+        let mut split = PcmFile::create_as(
+            &name,
+            PcmForm {
+                split: true,
+                ..PcmForm::of(Container::Caf)
+            },
+        )
+        .unwrap();
+        split.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
+        split.begin(spec(2, 0x3, WavSample::Float32)).unwrap();
+        assert!(dir.join("two.L.caf").exists());
+        split.nothing();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A Wave64 file: the `riff` GUID and the file's size, `wave`, an
+    /// extensible `fmt ` of 64 bytes, and the `data` chunk with its size
+    /// counting its header, padded to eight bytes; closed when dropped.
+    #[test]
+    fn a_wave64_file_says_its_sizes_in_sixty_four_bits() {
+        let dir = temp("w64");
+        let path = dir.join("t.w64");
+        {
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::W64)).unwrap();
+            file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
+            file.write(&s24_bytes(&[1, -1, 2, -2, 3, -3])).unwrap();
+            // dropped without finish
+        }
+        let b = std::fs::read(&path).unwrap();
+        let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        assert_eq!(b[..16], W64_RIFF);
+        assert_eq!(u64_at(16), b.len() as u64);
+        assert_eq!(b[24..40], w64_guid(b"wave"));
+        assert_eq!(b[40..56], w64_guid(b"fmt "));
+        assert_eq!(u64_at(56), 64);
+        assert_eq!(u16::from_le_bytes([b[64], b[65]]), 0xFFFE);
+        assert_eq!(u16::from_le_bytes([b[66], b[67]]), 2);
+        assert_eq!(b[104..120], w64_guid(b"data"));
+        assert_eq!(u64_at(120), 24 + 18);
+        assert_eq!(&b[128..146], &s24_bytes(&[1, -1, 2, -2, 3, -3])[..]);
+        assert_eq!(b.len(), 128 + 24, "padded to eight bytes");
+        assert_eq!(W64_HEADER_LEN, 128);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A CAF file of a decode: little-endian samples of the format written,
+    /// the layout of the mask, and the size patched on close.
+    #[test]
+    fn a_caf_file_of_a_decode_holds_the_samples_written() {
+        let dir = temp("caf");
+        let path = dir.join("t.caf");
+        let mut file = PcmFile::create_as(
+            &path,
+            PcmForm {
+                sample: Some(WavSample::Float32),
+                ..PcmForm::of(Container::Caf)
+            },
+        )
+        .unwrap();
+        file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
+        file.write(&s24_bytes(&[MIN24, 0x40_0000])).unwrap();
+        file.finish().unwrap();
+        let b = std::fs::read(&path).unwrap();
+        let be32 = |at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!(be32(32), 3, "little-endian float");
+        assert_eq!(be32(48), 32);
+        assert_eq!(&b[52..56], b"chan");
+        assert_eq!(be32(68), 0x3);
+        assert_eq!(i64::from_be_bytes(b[80..88].try_into().unwrap()), 4 + 8);
+        assert_eq!(f32le(&b[92..96]), -1.0);
+        assert_eq!(f32le(&b[96..100]), 0.5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A form that asks for nothing writes the bytes it is handed: the
+    /// file of `create` is the file it always was.
+    #[test]
+    fn a_plain_form_writes_the_bytes_handed_to_it() {
+        let dir = temp("plain");
+        let path = dir.join("t.pcm");
+        let mut file = PcmFile::create(&path, false).unwrap();
+        file.begin(spec(2, 0x3, WavSample::Float32)).unwrap();
+        file.write(&[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        file.finish().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(file.clipping().is_none());
+        assert!(file.said().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod past_four_gibibytes {
+    use super::*;
+
+    /// Past 4 GiB a Wave64 and a CAF file say their sizes in 64 bits: 4.5 GiB
+    /// of samples written as a decode writes them, the sizes read back, and
+    /// each file deleted as soon as it is read. Slow and large, so run by
+    /// hand: `cargo test --release -p oadec-engine --lib -- --ignored past_four`.
+    #[test]
+    #[ignore = "writes 4.5 GiB to each of two files"]
+    fn wave64_and_caf_say_sizes_past_four_gibibytes() {
+        use std::io::Read as _;
+        let dir = std::env::temp_dir().join(format!("oadec-output-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 24-bit stereo, six bytes a frame: 768 blocks of 6 MiB
+        let block: Vec<u8> = (0..6u32 << 20).map(|i| (i % 251) as u8).collect();
+        let blocks = 768u64;
+        let data = blocks * block.len() as u64;
+        assert!(data > 1 << 32);
+        for container in [Container::W64, Container::Caf] {
+            let path = dir.join(format!("big.{}", container.name()));
+            let mut file = PcmFile::create_as(&path, PcmForm::of(container)).unwrap();
+            file.begin(WavSpec {
+                channels: 2,
+                rate: 48_000,
+                mask: 0x3,
+                sample: WavSample::Int24,
+            })
+            .unwrap();
+            for _ in 0..blocks {
+                file.write(&block).unwrap();
+            }
+            file.finish().unwrap();
+            let len = std::fs::metadata(&path).unwrap().len();
+            let mut head = vec![0; 256];
+            std::fs::File::open(&path)
+                .unwrap()
+                .read_exact(&mut head)
+                .unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let u64_le = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap());
+            match container {
+                Container::W64 => {
+                    assert_eq!(u64_le(16), len, "riff: the size of the file");
+                    assert_eq!(head[104..120], w64_guid(b"data"));
+                    assert_eq!(u64_le(120), 24 + data, "data: header and samples");
+                    assert_eq!(len, W64_HEADER_LEN + data, "no pad: 6 MiB blocks");
+                }
+                Container::Caf => {
+                    // caff, desc (12 + 32), chan (12 + 12), then data
+                    assert_eq!(&head[..4], b"caff");
+                    assert_eq!(&head[76..80], b"data");
+                    let size = i64::from_be_bytes(head[80..88].try_into().unwrap());
+                    assert_eq!(size, 4 + data as i64, "edit count and samples");
+                    assert_eq!(len, 88 + 4 + data);
+                }
+                Container::Pcm | Container::Wav => unreachable!(),
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

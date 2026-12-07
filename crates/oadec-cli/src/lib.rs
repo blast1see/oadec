@@ -44,7 +44,7 @@ use clap::{Parser, Subcommand};
 use crate::args::TrimModeArg;
 use crate::args::{
     FormatArg, InterpolationArg, IsfArg, JocCompatArg, JocLowBandArg, LayoutChangeArg, OnErrorArg,
-    OrderArg, PresentationArg, WarpArg,
+    OrderArg, PresentationArg, SampleFormatArg, WarpArg,
 };
 use crate::compare::RefFormat;
 use crate::every::ProgrammeArg;
@@ -53,6 +53,7 @@ use oadec_engine::damf::{TRIM_MODE_IS_DAMF, TrimMode};
 use oadec_engine::decode::{Format, OnError, Order};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
+use oadec_engine::output::PcmForm;
 use oadec_engine::render::Target;
 use oadec_engine::source::{STDIN_NAME, Source};
 use oadec_engine::stream::LayoutChange;
@@ -213,12 +214,32 @@ enum Command {
         /// Output container.
         #[arg(long, value_enum, default_value_t = FormatArg::Wav)]
         format: FormatArg,
+        /// Samples: the sample format written, little-endian in every
+        /// container: s24 or s32 (integers) or f32 (IEEE floats). The
+        /// decode's own when absent: 24-bit integers of a TrueHD stream,
+        /// 32-bit floats of an AC-3 family stream and of --render. Integers
+        /// become wider integers or floats exactly; floats become integers
+        /// scaled by 2^(bits-1), rounded to the nearest (ties to even), and
+        /// clipped at full scale, which is counted and warned about with the
+        /// gain that would have avoided it (docs/output.md). An object
+        /// output refuses it.
+        #[arg(long, value_enum, value_name = "FORMAT")]
+        sample_format: Option<SampleFormatArg>,
+        /// Samples: a mono file of each channel instead of one file of every
+        /// channel, each named by the channel's label before the extension:
+        /// OUT.L.wav, OUT.R.wav, OUT.C.wav, ... (OUT.obj1.wav, ... for the
+        /// objects of a TrueHD presentation 3), with the channel's own bit of
+        /// the mask. To files only; an object output, -o - and
+        /// --on-layout-change split refuse it (docs/output.md).
+        #[arg(long)]
+        split_mono: bool,
         /// Render the object programme to a loudspeaker layout as it is
         /// decoded, instead of writing it: 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
         /// 7.1.2, 7.1.4 or 9.1.6; or binaural, for headphones: a virtual
         /// 7.1.4 folded to the two ears through the HRIR set of --hrir. The
         /// output is 32-bit float samples in the layout's channel order, or
-        /// left and right (--format wav or pcm); 5.1 and 2.0 are the
+        /// left and right (--format wav, pcm, caf or w64; --sample-format
+        /// for integers, --split-mono for a file of each); 5.1 and 2.0 are the
         /// downmixes the stream's warp mode names, or --warp-mode. The
         /// loudspeakers are the panner targets of ETSI TS 103 448 annex A,
         /// bed channels go to them as its table 6 says, and objects behind
@@ -241,8 +262,8 @@ enum Command {
         /// Atmos renderer (docs/render.md).
         #[arg(long, value_name = "DB|off", value_parser = args::LfeArg::parse, allow_hyphen_values = true)]
         binaural_lfe: Option<args::LfeArg>,
-        /// PCM/WAV: channel order of the samples; `interchange` when absent.
-        /// An object output has the order of its format.
+        /// PCM/WAV/CAF/W64: channel order of the samples; `interchange` when
+        /// absent. An object output has the order of its format.
         #[arg(long, value_enum)]
         order: Option<OrderArg>,
         /// Keep access units flagged as duplicates at seamless branches.
@@ -284,8 +305,9 @@ enum Command {
         /// DAMF/ADM: intermediate-spatial-format (ISF) objects, which neither
         /// format can place: refuse the decode (`error`, and what is done
         /// when this is absent), or write the output without them and declare
-        /// the loss (`drop`, exit 4). A PCM or WAVE output needs no policy:
-        /// it decodes the ISF channels and labels them M1, M2, ... (MULZ).
+        /// the loss (`drop`, exit 4). A sample output (PCM, WAVE, CAF,
+        /// Wave64) needs no policy: it decodes the ISF channels and labels
+        /// them M1, M2, ... (MULZ).
         /// There is no `objects`: no public source gives the ring elevations
         /// or channel positions an object output would need.
         #[arg(long, value_enum)]
@@ -405,9 +427,9 @@ enum Command {
         /// unchanged.
         #[arg(long, hide = true, value_name = "DIR")]
         joc_tap: Option<PathBuf>,
-        /// PCM/WAV: what to do when the channels or the sampling frequency
-        /// change in the middle of the stream. stop: end the output at the
-        /// unit that changed (exit 7), which is what a decode to standard
+        /// PCM/WAV/CAF/W64: what to do when the channels or the sampling
+        /// frequency change in the middle of the stream. stop: end the output
+        /// at the unit that changed (exit 7), which is what a decode to standard
         /// output does when this is absent, since a receiver of headerless
         /// samples cannot be told their width changed. fixed: keep the layout
         /// of the first frame group, with silence in the channels a group does
@@ -415,13 +437,13 @@ enum Command {
         /// when this is absent; a TrueHD stream refuses it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
-        /// PCM/WAV: the report of the decode as JSON, instead of the summary
-        /// in text: on standard output, or on standard error when the samples
-        /// go to standard output (-o -).
+        /// PCM/WAV/CAF/W64: the report of the decode as JSON, instead of the
+        /// summary in text: on standard output, or on standard error when the
+        /// samples go to standard output (-o -).
         #[arg(long)]
         json: bool,
-        /// PCM/WAV: write the JSON report of the decode to FILE, `-` for
-        /// standard output, which -o - refuses.
+        /// PCM/WAV/CAF/W64: write the JSON report of the decode to FILE, `-`
+        /// for standard output, which -o - refuses.
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
         /// Measurement of a decode that reads or writes a pipe: write how the
@@ -438,7 +460,7 @@ enum Command {
         /// --programme N writes; to samples in a file only.
         #[arg(long, value_name = "N|all")]
         programme: Option<ProgrammeArg>,
-        /// AC-3/E-AC-3 to wav or pcm, EXPERIMENTAL: decorrelate the coupled
+        /// AC-3/E-AC-3 to samples, EXPERIMENTAL: decorrelate the coupled
         /// channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 (a 3/2 core and
         /// a dependent substream of the side and rear pairs), by a rule
         /// measured on Dolby's decoder; a decode with it is not claimed to
@@ -642,7 +664,7 @@ enum Command {
 
 /// What `-p all` with an object output is told.
 const EVERY_IS_SAMPLES: &str = "-p all writes every presentation of a TrueHD stream as samples, \
-     a file each; an object output is of presentation 3: ask for --format pcm or wav";
+     a file each; an object output is of presentation 3: ask for --format pcm, wav, caf or w64";
 
 /// What `-p all` to standard output, or with a report of a stream decode, is
 /// told.
@@ -659,6 +681,11 @@ const EVERY_CONCEALS: &str = "-p all conceals an access unit it cannot read, as 
 const EVERY_TAKES_LITTLE: &str = "-p all decodes a TrueHD stream to samples: it takes --format, \
      --order and --keep-duplicates, and none of the options of an object output or of an AC-3 \
      family decode";
+
+/// What `--sample-format` or `--split-mono` with an object output is told.
+const SAMPLE_FORM_IS_SAMPLES: &str = "--sample-format and --split-mono shape a decode to \
+     samples: they apply to --format pcm, wav, caf or w64 and to --render; an object output \
+     writes the samples its format names";
 
 /// What `--warp-mode` with a sample output is told.
 const WARP_IS_OBJECTS: &str =
@@ -841,6 +868,8 @@ where
             output,
             presentation,
             format,
+            sample_format,
+            split_mono,
             order,
             render,
             hrir,
@@ -949,6 +978,8 @@ where
                     hrir,
                     lfe_db: binaural_lfe.map(|l| l.0),
                     format,
+                    sample_format,
+                    split_mono,
                     presentation,
                     every: every || every_programme,
                     object_options: given_for_objects || trim_mode.is_some(),
@@ -985,6 +1016,15 @@ where
                     },
                 );
             }
+            // the form of the samples written, where samples are written
+            let form = Format::from(format).container().map(|container| PcmForm {
+                container,
+                sample: sample_format.map(Into::into),
+                split: split_mono,
+            });
+            if form.is_none() && (sample_format.is_some() || split_mono) {
+                break 'decode Err(anyhow::anyhow!(SAMPLE_FORM_IS_SAMPLES));
+            }
             if every_programme {
                 // Every programme is a file of its own, written in one pass
                 // over a stream read once, from a file or a pipe.
@@ -1007,7 +1047,7 @@ where
                 let asked = every::Asked {
                     file,
                     output,
-                    wave: format == FormatArg::Wav,
+                    form: form.expect("an object output is refused above"),
                     pcm: api::PcmOptions {
                         order: order.map_or(Order::Interchange, Order::from),
                         core_only,
@@ -1065,7 +1105,7 @@ where
                     let asked = every::Asked {
                         file,
                         output,
-                        wave: format == FormatArg::Wav,
+                        form: form.expect("an object output is refused above"),
                         pcm: api::PcmOptions {
                             order,
                             keep_duplicates,
@@ -1101,7 +1141,7 @@ where
                                 decode::run_every(
                                     &source,
                                     &output,
-                                    Format::from(format),
+                                    form.expect("an object output is refused above"),
                                     order,
                                     keep_duplicates,
                                     err,
@@ -1128,6 +1168,7 @@ where
                 stdout_is_terminal: to_stdout && std::io::stdout().is_terminal(),
                 on_layout_change,
                 pipeline_stats: pipeline_stats.is_some(),
+                split_mono,
             }) {
                 break 'decode Err(e);
             }
@@ -1153,7 +1194,7 @@ where
                 || report.is_some()
                 || pipeline_stats.is_some()
                 || on_layout_change.is_some();
-            if streamed && matches!(format, Format::Pcm | Format::Wav) {
+            if let (true, Some(form)) = (streamed, form) {
                 // What does not depend on the stream is refused before it is
                 // read, in the order the checks below make; what depends on
                 // it is refused by the decode once it has told the codec, in
@@ -1190,7 +1231,7 @@ where
                 let asked = samples::Asked {
                     file,
                     output,
-                    wave: format == Format::Wav,
+                    form,
                     pcm: api::PcmOptions {
                         presentation,
                         order,
@@ -1427,6 +1468,8 @@ where
                                 programme,
                                 decorrelate,
                                 aht_coupling_fill,
+                                sample_format: sample_format.map(Into::into),
+                                split_mono,
                             },
                             out,
                             err,
@@ -1477,6 +1520,8 @@ where
                                 keep_duplicates,
                                 start,
                                 on_error: on_error.unwrap_or(OnError::Conceal),
+                                sample_format: sample_format.map(Into::into),
+                                split_mono,
                             },
                             err,
                         )

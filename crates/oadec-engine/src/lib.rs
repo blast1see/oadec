@@ -62,6 +62,7 @@ pub mod info;
 pub mod input;
 pub mod integrity;
 pub mod oamd;
+pub mod output;
 pub mod pipeline;
 pub mod protection;
 pub mod render;

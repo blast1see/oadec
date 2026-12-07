@@ -29,9 +29,16 @@ approximate.
   `9.1.6`; and `binaural`, for headphones ([below](#binaural-headphones)).
 - **Output**: 32-bit IEEE float samples, interleaved in the layout's channel
   order: a `WAVE_FORMAT_EXTENSIBLE` file with `--format wav` (the default,
-  RF64 past 4 GiB), headerless little-endian samples with `--format pcm`. A
-  render is not clipped: a sample above full scale stays in the file, and the
-  run says how many there were.
+  RF64 past 4 GiB), headerless little-endian samples with `--format pcm`, a
+  CAF or Wave64 file with `--format caf` or `w64`. A float render is not
+  clipped: a sample above full scale stays in the file, and the run says how
+  many there were. `--sample-format s24` or `s32` writes integers instead, by
+  the rule of [`output.md`](output.md): a sample at +1.0 or above, or below
+  -1.0, is clipped (-1.0 itself is the smallest integer, and kept), and the
+  run counts what it clipped and says the gain that would have avoided it, on
+  stderr, never silently; the exit code is not changed.
+  `--split-mono` writes a mono file of each loudspeaker, named by it
+  (`film.Ltf.wav`), with its own speaker bit (below).
 - **Options that apply**: those of the object decode of the stream:
   `--keep-duplicates` and `--on-error` for TrueHD; `--no-dither`, `--no-tpnp`,
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
@@ -107,7 +114,19 @@ annex A and Dolby's consumer renderer have them, and have no bit.
 
 A mask of zero is the format's way of saying the assignment is not stated,
 the rule `decode` follows for every WAVE file (`decode::wave_channel_mask`);
-the run says so.
+the run says so. A binaural render is `0x3`, the front pair. A CAF file
+states the same mask as its channel bitmap, and a mask of zero as discrete
+channels in order; a Wave64 file has the same `fmt ` as WAVE.
+
+With `--split-mono` the file of each loudspeaker has the loudspeaker's own
+bit, from the table above (`0x1000` for Ltf, `0x10` for Lrs), and the top
+middle and wide loudspeakers, which have none, a mask of 0; so the files of
+a render to 7.1.2 or 9.1.6 state every loudspeaker that has a bit, where the
+file of every channel can state none. The run says which files have no bit.
+
+These masks were checked against the WAVE speaker bits when the containers
+of round 10 were added, and none was wrong: what changed is that the CAF,
+Wave64 and mono files carry them too.
 
 ## What the renderer does, and from which document
 

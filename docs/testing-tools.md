@@ -248,7 +248,7 @@ hands the engine stdout and stderr, and turns a verdict into an exit code.
 | `api::info(&source)` | `info` | the report; `json()` is what `--json` prints |
 | `api::verify(&source, &options)` | `verify` | the report, and `clean()`: exit code 0, where anything else is 7 |
 | `api::oamd(&source)`, `api::emdf(&source)` | `oamd`, `emdf` | the report and `clean()` |
-| `api::decode_pcm(&source, &options, &mut sink, &mut remarks)` | `decode --format pcm` and `wav` | the samples, in the sink; `findings()?.verdict()` is the exit code |
+| `api::decode_pcm(&source, &options, &mut sink, &mut remarks)` | `decode --format pcm`, `wav`, `caf` and `w64` | the samples, in the sink; `findings()?.verdict()` is the exit code |
 | `api::decode_objects(&source, base, &options, &mut remarks)` | `decode --format damf` and `adm` | the files, at `base`; `findings()?.verdict()` is the exit code |
 
 A stream is a `Source`: `Source::file(path)`, or `Source::memory(name,
