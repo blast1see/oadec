@@ -165,6 +165,9 @@ what its default outputs change is under Changed.
 
 - `oadec au` of an AC-3 or E-AC-3 file prints its frame where it said the
   file held no access unit.
+- A render whose file cannot be made says `creating <path>: <error>`, as a
+  decode to samples does, where it said `<path>: <error>`: the two write
+  through one writer. The exit code is the same.
 - **Faster decoding, the same output to the bit.** TrueHD reads its Huffman
   codes through a 64-bit buffer, runs the prediction filters of a block one
   sample across every channel at a time and the rematrixing of the
