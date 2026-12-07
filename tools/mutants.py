@@ -10,6 +10,12 @@ comparison against another decoder can judge it.
     python tools/mutants.py
     python tools/mutants.py --out mutants.json
     python tools/mutants.py --check
+    python tools/mutants.py --release --timeout 3600
+
+The suite is run as `cargo test --workspace` and is given 30 minutes; on a
+machine busy with other work the unoptimised suite can take longer than
+that, and `--release` and `--timeout` (seconds) change the two. Neither
+changes what a mutation is or which tests judge it.
 
 The tree must be clean: every mutation is undone with `git checkout --`, and
 the run refuses to start otherwise. Each entry is a bug someone could write,
@@ -5224,7 +5230,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'if false && self.bytes > self.cap {'),
     ('r10-p4-units-held-to-the-end-dropped',
      'crates/oadec-engine/src/damf.rs',
-     '        if let Some(h) = hold.take() {\n            let mut given = Some((None, false));\n            for u in &h.units {\n                on_unit(u, given.take())?;\n            }\n        }\n',
+     '            if let Some(h) = hold.take() {\n                let mut given = Some((None, false));\n                for u in &h.units {\n                    on_unit(u, given.take())?;\n                }\n            }\n',
      ''),
     ('r10-p4-checks-of-a-stream-read-once-given-no-unit',
      'crates/oadec-engine/src/verify.rs',
@@ -5247,6 +5253,71 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm && first.is_none() {',
      'if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {'),
+    # round 10, P7: the speed work, each a way it could change the output
+    ('r10-p7-filters-again-from-the-history-they-left',
+     'crates/oadec-truehd/src/decoder.rs',
+     '        self.fir_hist = fir_before;\n        self.iir_hist = iir_before;\n',
+     ''),
+    ('r10-p7-filters-again-over-the-rows-they-left',
+     'crates/oadec-truehd/src/decoder.rs',
+     '        self.recorrelated[n0..=last].copy_from_slice(&self.rows_before[n0..=last]);\n',
+     ''),
+    ('r10-p7-noise-channels-rematrixed-in-pairs',
+     'crates/oadec-truehd/src/decoder.rs',
+     '        let pairs = pairs && sd.sync_word != SYNC_A && sd.sync_word != SYNC_B;',
+     '        let pairs = pairs && sd.sync_word != SYNC_A;'),
+    ('r10-p7-second-of-a-pair-takes-the-first-dither',
+     'crates/oadec-truehd/src/decoder.rs',
+     'dither_table[at(n + 1) & table_mask]',
+     'dither_table[at(n) & table_mask]'),
+    ('r10-p7-last-matrix-channel-moves-nothing',
+     'crates/oadec-truehd/src/decoder.rs',
+     '*moves = deltas[..=max_matrix_chan]',
+     '*moves = deltas[..max_matrix_chan]'),
+    ('r10-p7-huffman-buffer-filled-late',
+     'crates/oadec-truehd/src/block.rs',
+     '                if have < 40 {\n                    acc |= load(next) >> have;',
+     '                if have < 16 {\n                    acc |= load(next) >> have;'),
+    ('r10-p7-huffman-lsbs-one-short',
+     'crates/oadec-truehd/src/block.rs',
+     '>> (63 - c.lsb_bits)) as i64;',
+     '>> (63 - c.lsb_bits)) as i64 >> 1;'),
+    ('r10-p7-huffman-buffer-runs-to-the-end',
+     'crates/oadec-truehd/src/block.rs',
+     'const FAST_LOOKAHEAD: usize = 104;',
+     'const FAST_LOOKAHEAD: usize = 8;'),
+    ('r10-p7-24-bit-samples-packed-big-endian',
+     'crates/oadec-engine/src/decode.rs',
+     '*bytes = [low, middle, high];',
+     '*bytes = [high, middle, low];'),
+    ('r10-p7-half-a-step-rounds-down',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'i32::from(lost >= 0.5)',
+     'i32::from(lost > 0.5)'),
+    ('r10-p7-minus-half-a-step-rounds-up',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'i32::from(lost <= -0.5)',
+     'i32::from(lost < -0.5)'),
+    ('r10-p7-helper-objects-queued-as-the-first-ones',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'self.object_element[mid + k]',
+     'self.object_element[k]'),
+    ('r10-p7-helper-banks-in-front',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        self.synthesis.append(&mut job.banks);\n',
+     '        job.banks.append(&mut self.synthesis);\n        self.synthesis.append(&mut job.banks);\n'),
+    ('r10-p7-second-matrix-steps-from-the-first-frame',
+     'crates/oadec-joc/src/lib.rs',
+     'let second = steps(&dq[0], &dq[1], nch);',
+     'let second = steps(&prev, &dq[1], nch);'),
+    ('r10-p7-said-after-the-failed-write',
+     'crates/oadec-engine/src/behind.rs',
+     'let upto = failed.as_ref().map_or(batch.ops.len(), |(at, _)| *at);',
+     'let upto = batch.ops.len();'),
+    ('r10-p7-a-failed-write-goes-unsaid',
+     'crates/oadec-engine/src/behind.rs',
+     '            self.failed = true;\n            return Err(e.into());',
+     '            self.failed = true;\n            drop(e);'),
 ]
 
 
@@ -5357,8 +5428,8 @@ EXPECTED_SURVIVORS: dict[str, str] = {
 }
 
 
-def run(cmd, env=None):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env=env)
+def run(cmd, env=None, timeout=1800):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
 
 
 # The tests write under the temporary directory, and a test that fails leaves
@@ -5372,8 +5443,8 @@ SCRATCH = os.path.abspath(os.path.join('target', 'mutants-tmp'))
 def suite():
     shutil.rmtree(SCRATCH, ignore_errors=True)
     os.makedirs(SCRATCH)
-    return run(['cargo', 'test', '--workspace', '--locked'],
-               dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH))
+    return run(['cargo', 'test', '--workspace', '--locked'] + (['--release'] if _args.release else []),
+               dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH), _args.timeout)
 
 
 def clean():
@@ -5385,6 +5456,9 @@ _ap.add_argument('--out')
 _ap.add_argument('--only', help='run the mutations whose name matches this regular expression')
 _ap.add_argument('--check', action='store_true',
                  help='only check that the text every mutation changes is still in its file')
+_ap.add_argument('--release', action='store_true', help='run the suite optimised')
+_ap.add_argument('--timeout', type=int, default=1800,
+                 help='seconds a run of the suite may take (default 1800)')
 _args = _ap.parse_args()
 
 selected = [m for m in MUTANTS if not _args.only or re.search(_args.only, m[0])]

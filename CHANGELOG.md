@@ -42,6 +42,19 @@ Semantic Versioning.
 - `oadec_engine::api::BUFFER_AND_DISC_ARE_TRUEHD` is
   `BUFFER_IS_TRUEHD`, for `--trace-fifo`, and `DISC_OF_AC3_IS_BD`, for a
   disc of `--require-disc` other than `bd`.
+- **Faster decoding, the same output to the bit.** TrueHD reads its Huffman
+  codes through a 64-bit buffer, runs the prediction filters of a block one
+  sample across every channel at a time and the rematrixing of the
+  substream that carries the objects two samples at a time, and packs 24-bit samples into a buffer sized
+  once. A DAMF or ADM output is written on a thread of its own, 32 access
+  units or 8 frames behind the decode; what the decode says is still said in
+  the order it was said, and the first failed write still ends the run. A JOC
+  decode with four objects or more makes half of their synthesis on a second
+  thread. Where a block's filters leave the range of the stream, the block is
+  filtered again channel by channel, as before. `tools/bench.py --compare`
+  runs one untimed warm-up and changes the order of the binaries every run;
+  `tools/mutants.py` takes `--release` and `--timeout` for a busy machine.
+
 ### Fixed
 
 - **TrueHD: a major sync that declares another object programme starts the

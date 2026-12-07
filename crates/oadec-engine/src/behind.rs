@@ -1,0 +1,577 @@
+//! The object sink on a thread of its own.
+//!
+//! A DAMF set or an ADM file is written by [`Sink`], and the writing (the
+//! samples packed into bytes, the bytes handed to the system) took an eighth
+//! of a decode of a TrueHD stream's object presentation, on the thread that
+//! decodes. [`Behind`] takes the sink to a thread of its own and hands it
+//! what the decode would have written, in the order it would have written it,
+//! a batch of units at a time.
+//!
+//! What the decode says while it runs is held in the same batches, in its
+//! place among the writes, and said on the decoding thread once the writer
+//! has done every write before it. So a write that fails is followed by
+//! nothing the decode said after it, as before: the run ends on the write's
+//! error, after the lines said before the write and none said after. Every
+//! write call the decode made is said again as one write call, flushes too.
+//!
+//! The batches go round: a few are made at the start, each comes back from
+//! the writer once it is written and is filled again. The decode runs at most
+//! that many batches ahead of the writer, which bounds the memory, and the
+//! two threads meet once a batch instead of once a unit. No channel is
+//! bounded, so neither thread can wait on a send while the other waits on
+//! one too.
+
+use std::io::{self, Write};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+
+use anyhow::Result;
+use oadec_spatial::Event;
+
+use crate::damf::Sink;
+
+/// What [`Behind`] writes to: a [`Sink`], or in the tests one that keeps
+/// what it was given.
+pub(crate) trait Target: Send + 'static {
+    fn write_frames<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a [i32]>,
+        elements: usize,
+    ) -> io::Result<()>;
+    fn push_event(&mut self, event: &Event) -> io::Result<()>;
+}
+
+impl Target for Sink {
+    fn write_frames<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a [i32]>,
+        elements: usize,
+    ) -> io::Result<()> {
+        Sink::write_frames(self, rows, elements)
+    }
+
+    fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        Sink::push_event(self, event)
+    }
+}
+
+/// Batches in circulation: the decode runs at most this many ahead.
+const BATCHES: usize = 4;
+
+/// What the decode did, in order.
+enum Op {
+    /// `rows` frames of `elements` samples, the samples up to `end` in
+    /// [`Batch::samples`] from where the frames before them end.
+    Frames {
+        elements: usize,
+        rows: usize,
+        end: usize,
+    },
+    /// A metadata event.
+    Event(Box<Event>),
+    /// One write call of what the decode said, the text up to `end` in
+    /// [`Batch::text`] from where the call before it ends.
+    Said { end: usize },
+    /// A flush of what the decode said.
+    Flushed,
+}
+
+/// Units of a decode, as they went by.
+#[derive(Default)]
+struct Batch {
+    ops: Vec<Op>,
+    samples: Vec<i32>,
+    text: Vec<u8>,
+    units: usize,
+}
+
+impl Batch {
+    fn clear(&mut self) {
+        self.ops.clear();
+        self.samples.clear();
+        self.text.clear();
+        self.units = 0;
+    }
+}
+
+/// A batch back from the writer, with the op it failed on and why.
+struct Done {
+    batch: Batch,
+    failed: Option<(usize, io::Error)>,
+}
+
+/// A [`Sink`] written on a thread of its own.
+pub(crate) struct Behind<S: Target = Sink> {
+    batch: Batch,
+    spare: Vec<Batch>,
+    to_writer: Option<Sender<Batch>>,
+    from_writer: Receiver<Done>,
+    /// Batches sent and not back yet.
+    out: usize,
+    thread: Option<JoinHandle<S>>,
+    /// Units a batch takes before it is sent.
+    units: usize,
+    /// The writer has failed and the error was handed out: nothing it sends
+    /// back after it is said.
+    failed: bool,
+}
+
+impl<S: Target> Behind<S> {
+    /// Starts the writer, which sends a batch on once it holds `units` units.
+    pub(crate) fn start(sink: S, units: usize) -> Self {
+        let (to_writer, batches) = channel::<Batch>();
+        let (written, from_writer) = channel::<Done>();
+        let thread = std::thread::spawn(move || write(sink, &batches, &written));
+        Self {
+            batch: Batch::default(),
+            spare: (1..BATCHES).map(|_| Batch::default()).collect(),
+            to_writer: Some(to_writer),
+            from_writer,
+            out: 0,
+            thread: Some(thread),
+            units: units.max(1),
+            failed: false,
+        }
+    }
+
+    /// Where what the decode says goes until the writer has done the writes
+    /// before it.
+    pub(crate) fn remarks(&mut self) -> Said<'_> {
+        Said(&mut self.batch)
+    }
+
+    /// Writes frames, as [`Sink::write_frames`]; every row holds `elements`
+    /// samples.
+    pub(crate) fn write_frames<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a [i32]>,
+        elements: usize,
+    ) {
+        let mut n = 0;
+        for row in rows {
+            debug_assert_eq!(row.len(), elements);
+            self.batch.samples.extend_from_slice(row);
+            n += 1;
+        }
+        self.batch.ops.push(Op::Frames {
+            elements,
+            rows: n,
+            end: self.batch.samples.len(),
+        });
+    }
+
+    /// Writes an event, as [`Sink::push_event`].
+    pub(crate) fn push_event(&mut self, event: &Event) {
+        self.batch.ops.push(Op::Event(Box::new(event.clone())));
+    }
+
+    /// Ends a unit: the batch is sent once it holds its units.
+    ///
+    /// # Errors
+    /// What the writer failed with, once it is back; what saying the lines
+    /// before it failed with.
+    pub(crate) fn end_unit(&mut self, remarks: &mut dyn Write) -> Result<()> {
+        self.batch.units += 1;
+        if self.batch.units >= self.units {
+            self.send(remarks)?;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, remarks: &mut dyn Write) -> Result<()> {
+        // the batches already written first, so that what was said is said
+        // without waiting
+        while let Ok(done) = self.from_writer.try_recv() {
+            self.out -= 1;
+            self.settle(done, remarks)?;
+        }
+        let fresh = match self.spare.pop() {
+            Some(batch) => batch,
+            None => {
+                let done = self.recv();
+                self.settle(done, remarks)?;
+                self.spare.pop().expect("a batch came back")
+            }
+        };
+        let full = std::mem::replace(&mut self.batch, fresh);
+        let sent = self
+            .to_writer
+            .as_ref()
+            .expect("the writer is there until it is joined")
+            .send(full);
+        if sent.is_err() {
+            // the writer is gone only by a panic, which the join hands on
+            self.join_thread();
+            unreachable!("a writer that hangs up without a panic has every batch back");
+        }
+        self.out += 1;
+        Ok(())
+    }
+
+    fn recv(&mut self) -> Done {
+        match self.from_writer.recv() {
+            Ok(done) => {
+                self.out -= 1;
+                done
+            }
+            Err(_) => {
+                self.join_thread();
+                unreachable!("a writer that hangs up without a panic has every batch back")
+            }
+        }
+    }
+
+    /// Says what a batch back from the writer holds up to the op the writer
+    /// failed on, and hands the batch round again.
+    fn settle(&mut self, done: Done, remarks: &mut dyn Write) -> Result<()> {
+        let Done { mut batch, failed } = done;
+        if !self.failed {
+            let upto = failed.as_ref().map_or(batch.ops.len(), |(at, _)| *at);
+            let mut start = 0;
+            for op in &batch.ops[..upto] {
+                match op {
+                    Op::Said { end } => {
+                        remarks.write_all(&batch.text[start..*end])?;
+                        start = *end;
+                    }
+                    Op::Flushed => remarks.flush()?,
+                    Op::Frames { .. } | Op::Event(_) => {}
+                }
+            }
+        }
+        batch.clear();
+        self.spare.push(batch);
+        if let Some((_, e)) = failed
+            && !self.failed
+        {
+            self.failed = true;
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    /// Sends what is left, waits for the writer to write it, says what the
+    /// decode said, and gives the sink back.
+    ///
+    /// # Errors
+    /// What the writer failed with, if that was not handed out already:
+    /// a failed write comes before anything the decode failed on after it.
+    /// The sink is dropped then, which closes its files.
+    pub(crate) fn join(mut self, remarks: &mut dyn Write) -> Result<S> {
+        let mut error = None;
+        if !self.failed && (self.batch.units > 0 || !self.batch.ops.is_empty()) {
+            self.batch.units = self.units;
+            if let Err(e) = self.send(remarks) {
+                error = Some(e);
+            }
+        }
+        drop(self.to_writer.take());
+        while self.out > 0 {
+            let done = self.recv();
+            if let Err(e) = self.settle(done, remarks)
+                && error.is_none()
+            {
+                error = Some(e);
+            }
+        }
+        let sink = self.join_thread();
+        match error {
+            Some(e) => Err(e),
+            None => Ok(sink),
+        }
+    }
+
+    fn join_thread(&mut self) -> S {
+        self.thread
+            .take()
+            .expect("the writer is joined once")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+}
+
+impl<S: Target> Drop for Behind<S> {
+    fn drop(&mut self) {
+        // dropped without a join only while a panic unwinds: let the writer
+        // finish what it has and close the files, as a dropped sink does
+        drop(self.to_writer.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What the decode says, held in its place among the writes.
+pub(crate) struct Said<'a>(&'a mut Batch);
+
+impl Write for Said<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.text.extend_from_slice(buf);
+        self.0.ops.push(Op::Said {
+            end: self.0.text.len(),
+        });
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.ops.push(Op::Flushed);
+        Ok(())
+    }
+}
+
+/// The writer: does every batch's writes in order until one fails, then
+/// sends the batches back unwritten.
+fn write<S: Target>(mut sink: S, batches: &Receiver<Batch>, written: &Sender<Done>) -> S {
+    let mut failed = false;
+    for batch in batches {
+        let mut failure = None;
+        if !failed {
+            let mut start = 0;
+            for (at, op) in batch.ops.iter().enumerate() {
+                let result = match op {
+                    &Op::Frames {
+                        elements,
+                        rows,
+                        end,
+                    } => {
+                        let samples = &batch.samples[start..end];
+                        start = end;
+                        if elements == 0 {
+                            sink.write_frames(std::iter::repeat_n(&samples[..0], rows), 0)
+                        } else {
+                            sink.write_frames(samples.chunks_exact(elements), elements)
+                        }
+                    }
+                    Op::Event(event) => sink.push_event(event),
+                    Op::Said { .. } | Op::Flushed => Ok(()),
+                };
+                if let Err(e) = result {
+                    failure = Some((at, e));
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if written
+            .send(Done {
+                batch,
+                failed: failure,
+            })
+            .is_err()
+        {
+            break;
+        }
+    }
+    sink
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oadec_emdf::oamd::Gain;
+    use oadec_spatial::program::{BedState, ElementState};
+    use std::sync::{Arc, Mutex};
+
+    /// A target that keeps a line for every call and fails the `fail_at`-th.
+    struct Kept {
+        log: Arc<Mutex<Vec<String>>>,
+        calls: usize,
+        fail_at: usize,
+    }
+
+    impl Kept {
+        fn call(&mut self, line: String) -> io::Result<()> {
+            self.log.lock().unwrap().push(line);
+            self.calls += 1;
+            if self.calls == self.fail_at {
+                Err(io::Error::other(format!("call {} failed", self.calls)))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl Target for Kept {
+        fn write_frames<'a>(
+            &mut self,
+            rows: impl Iterator<Item = &'a [i32]>,
+            elements: usize,
+        ) -> io::Result<()> {
+            let rows: Vec<&[i32]> = rows.collect();
+            self.call(format!("frames {elements} {rows:?}"))
+        }
+
+        fn push_event(&mut self, event: &Event) -> io::Result<()> {
+            self.call(format!("event {} {}", event.id, event.sample_pos))
+        }
+    }
+
+    /// Keeps every write call and flush as a line of its own.
+    #[derive(Default)]
+    struct Heard(Vec<String>);
+
+    impl Write for Heard {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.push(String::from_utf8_lossy(buf).into_owned());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.push("<flush>".into());
+            Ok(())
+        }
+    }
+
+    enum Step {
+        Say(String),
+        Flush,
+        Frames(usize, Vec<i32>),
+        Event(u32),
+        /// The decode fails here.
+        Fail,
+        EndUnit,
+    }
+
+    fn event(id: u32) -> Event {
+        Event {
+            id,
+            sample_pos: u64::from(id) * 7,
+            state: ElementState::Bed(BedState {
+                active: true,
+                importance: 1.0,
+                gain: Gain::Db(0),
+                ramp: 0,
+                trim_bypass: false,
+            }),
+            previous: None,
+        }
+    }
+
+    /// What the decode loop did before: every call in place, the first error
+    /// ends it.
+    fn at_once(steps: &[Step], fail_at: usize) -> (Vec<String>, Vec<String>, String) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut sink = Kept {
+            log: Arc::clone(&log),
+            calls: 0,
+            fail_at,
+        };
+        let mut heard = Heard::default();
+        let result = (|| -> Result<()> {
+            for step in steps {
+                match step {
+                    Step::Say(text) => write!(heard, "{text}")?,
+                    Step::Flush => heard.flush()?,
+                    Step::Frames(elements, samples) => {
+                        if *elements == 0 {
+                            sink.write_frames(std::iter::repeat_n(&samples[..0], 3), 0)?;
+                        } else {
+                            sink.write_frames(samples.chunks_exact(*elements), *elements)?;
+                        }
+                    }
+                    Step::Event(id) => sink.push_event(&event(*id))?,
+                    Step::Fail => anyhow::bail!("the decode failed"),
+                    Step::EndUnit => {}
+                }
+            }
+            Ok(())
+        })();
+        let log = log.lock().unwrap().clone();
+        (heard.0, log, format!("{result:?}"))
+    }
+
+    /// The same through [`Behind`], as the object outputs drive it.
+    fn behind(steps: &[Step], fail_at: usize, units: usize) -> (Vec<String>, Vec<String>, String) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = Kept {
+            log: Arc::clone(&log),
+            calls: 0,
+            fail_at,
+        };
+        let mut heard = Heard::default();
+        let mut w = Behind::start(sink, units);
+        let pass = (|| -> Result<()> {
+            for step in steps {
+                match step {
+                    Step::Say(text) => write!(w.remarks(), "{text}")?,
+                    Step::Flush => w.remarks().flush()?,
+                    Step::Frames(elements, samples) => {
+                        if *elements == 0 {
+                            w.write_frames(std::iter::repeat_n(&samples[..0], 3), 0);
+                        } else {
+                            w.write_frames(samples.chunks_exact(*elements), *elements);
+                        }
+                    }
+                    Step::Event(id) => w.push_event(&event(*id)),
+                    Step::Fail => anyhow::bail!("the decode failed"),
+                    Step::EndUnit => w.end_unit(&mut heard)?,
+                }
+            }
+            Ok(())
+        })();
+        let result = match w.join(&mut heard) {
+            Err(e) => Err(e),
+            Ok(_) => pass,
+        };
+        let log = log.lock().unwrap().clone();
+        (heard.0, log, format!("{result:?}"))
+    }
+
+    /// Whatever fails where, the writer behind the decode says the same
+    /// lines with the same write calls, makes the same calls of the sink,
+    /// and ends on the same error as the decode that wrote in place: a write
+    /// that failed before a decode error comes first, and nothing said after
+    /// a failed write is said.
+    #[test]
+    fn the_writer_behind_does_and_says_what_the_decode_did() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut failures = [0usize; 3];
+        for trial in 0..3000 {
+            let mut steps = Vec::new();
+            let units = 1 + next(120) as usize;
+            for unit in 0..units {
+                for _ in 0..next(6) {
+                    steps.push(match next(9) {
+                        0..=2 => Step::Say(format!("unit {unit} line {}\n", next(1000))),
+                        3 => Step::Flush,
+                        4 | 5 => {
+                            let elements = next(4) as usize;
+                            let rows = 1 + next(3) as usize;
+                            let n = elements * rows;
+                            Step::Frames(elements, (0..n).map(|_| next(100) as i32).collect())
+                        }
+                        6 | 7 => Step::Event(next(50) as u32),
+                        _ if next(40) == 0 => Step::Fail,
+                        _ => Step::Say(String::new()),
+                    });
+                }
+                steps.push(Step::EndUnit);
+            }
+            let calls = steps
+                .iter()
+                .filter(|s| matches!(s, Step::Frames(..) | Step::Event(_)))
+                .count();
+            let fail_at = if trial % 3 == 0 {
+                usize::MAX
+            } else {
+                1 + next(calls as u64 + 2) as usize
+            };
+            let batch = 1 + next(5) as usize;
+            let want = at_once(&steps, fail_at);
+            let got = behind(&steps, fail_at, batch);
+            assert_eq!(got, want, "trial {trial}");
+            failures[match want.2.as_str() {
+                "Ok(())" => 0,
+                e if e.contains("call") => 1,
+                _ => 2,
+            }] += 1;
+        }
+        assert!(failures.iter().all(|&n| n > 300), "{failures:?}");
+    }
+}

@@ -20,6 +20,7 @@ use oadec_truehd::{
 };
 use serde_json::json;
 
+use crate::behind::Behind;
 use crate::decode::{ConfigStop, Format, Order, Session, format_duration, print_summary};
 use crate::input;
 use crate::integrity::Verdict;
@@ -906,6 +907,9 @@ impl Written {
     }
 }
 
+/// Access units the writer of the object output is handed at a time.
+const UNITS_PER_BATCH: usize = 32;
+
 /// Runs the object output; `base` is the output path without extension.
 pub fn run(source: &Source, base: &Path, opts: &Options, err: &mut dyn Write) -> Result<Verdict> {
     let written = write(source, base, opts, err)?;
@@ -950,7 +954,7 @@ pub fn write(
     let on_error = opts.on_error.unwrap_or(crate::decode::OnError::Conceal);
     session.on_error(on_error);
     let mut timeline = Timeline::new(opts.all_events);
-    let mut sink: Option<Sink> = None;
+    let mut sink: Option<Behind> = None;
     let mut config: Option<StreamConfig> = None;
     let mut emitted: u64 = 0;
     let mut payload_errors: u64 = 0;
@@ -1030,20 +1034,24 @@ pub fn write(
             } else {
                 None
             };
-            sink = Some(open_truehd_sink(
-                dir,
-                &name,
-                &program,
-                rate,
-                opts,
-                first.as_ref(),
-                &mut timeline,
-            )?);
+            // written on a thread of its own, a batch of units at a time
+            sink = Some(Behind::start(
+                open_truehd_sink(
+                    dir,
+                    &name,
+                    &program,
+                    rate,
+                    opts,
+                    first.as_ref(),
+                    &mut timeline,
+                )?,
+                UNITS_PER_BATCH,
+            ));
             program_from_sync = Some(program);
         }
         let w = sink.as_mut().expect("sink created above");
 
-        let frame = match session.decode(unit, remarks) {
+        let frame = match session.decode(unit, &mut w.remarks()) {
             Ok(Some(frame)) => frame,
             Ok(None) => return Ok(()), // duplicate: its audio and metadata are dropped
             Err(e) => {
@@ -1064,7 +1072,7 @@ pub fn write(
             w.write_frames(
                 std::iter::repeat_n(&zeros[..frame.channels], frame.lead_silence),
                 frame.channels,
-            )?;
+            );
             emitted += frame.lead_silence as u64;
         }
 
@@ -1088,7 +1096,7 @@ pub fn write(
                         {
                             program_mismatch = true;
                             writeln!(
-                                remarks,
+                                w.remarks(),
                                 "warning: access unit {unit_index}: the OAMD program ({} bed channels, {} objects) differs from the major sync ({} bed channels, {} objects)",
                                 Program::from_oamd(&oamd).bed_channels().len(),
                                 oamd.program.dynamic_objects,
@@ -1097,17 +1105,8 @@ pub fn write(
                             )?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
-                        let mut io_error = None;
-                        let result = timeline.push(&oamd, emitted, offset, |event| {
-                            if io_error.is_none()
-                                && let Err(e) = w.push_event(event)
-                            {
-                                io_error = Some(e);
-                            }
-                        });
-                        if let Some(e) = io_error {
-                            return Err(e.into());
-                        }
+                        let result =
+                            timeline.push(&oamd, emitted, offset, |event| w.push_event(event));
                         if let Err(e) = result {
                             payload_errors += 1;
                             if first_payload_error.is_none() {
@@ -1132,61 +1131,73 @@ pub fn write(
         w.write_frames(
             frame.pcm.iter().map(|row| &row[..frame.channels]),
             frame.channels,
-        )?;
+        );
         emitted += frame.pcm.len() as u64;
-        Ok(())
+        w.end_unit(remarks)
     };
 
-    let (pass, check) = if streamed {
-        let looked = opts.warp == Some(Warp::Stream)
-            || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
-        let mut hold = looked.then(|| Hold::new(HOLD_BYTES));
-        let mut walk = |unit: &oadec_truehd::Unit| -> Result<()> {
-            let Some(h) = hold.as_mut() else {
-                return on_unit(unit, None);
+    let passed = if streamed {
+        let mut run = || -> Result<_> {
+            let looked = opts.warp == Some(Warp::Stream)
+                || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
+            let mut hold = looked.then(|| Hold::new(HOLD_BYTES));
+            let mut walk = |unit: &oadec_truehd::Unit| -> Result<()> {
+                let Some(h) = hold.as_mut() else {
+                    return on_unit(unit, None);
+                };
+                if let Held::Over { first, capped } = h.take(unit) {
+                    let units = std::mem::take(&mut h.units);
+                    hold = None;
+                    let mut given = Some((first, capped));
+                    for u in &units {
+                        on_unit(u, given.take())?;
+                    }
+                }
+                Ok(())
             };
-            if let Held::Over { first, capped } = h.take(unit) {
-                let units = std::mem::take(&mut h.units);
-                hold = None;
-                let mut given = Some((first, capped));
-                for u in &units {
+            let mut checking = crate::verify::CheckingThread::spawn(source.name());
+            let reader = source
+                .open()
+                .with_context(|| format!("opening {}", source.name()))?;
+            let once = crate::pipeline::Once::new(reader)
+                .map_err(|e| crate::pipeline::read_error(source.name(), e))?
+                .framed_as(crate::pipeline::Codec::TrueHd);
+            let end = crate::pipeline::Pass::run(
+                once,
+                source.name(),
+                source.watcher(),
+                &mut [&mut checking, &mut crate::pipeline::OnUnit(&mut walk)],
+            )?;
+            // a stream that ended while it was held: no whole payload in all
+            // of it, which is what a pass over a file of it finds
+            if let Some(h) = hold.take() {
+                let mut given = Some((None, false));
+                for u in &h.units {
                     on_unit(u, given.take())?;
                 }
             }
-            Ok(())
+            Ok((
+                crate::pipeline::truehd_summary(&end),
+                Checked::Done(Box::new(checking.verdict())),
+            ))
         };
-        let mut checking = crate::verify::CheckingThread::spawn(source.name());
-        let reader = source
-            .open()
-            .with_context(|| format!("opening {}", source.name()))?;
-        let once = crate::pipeline::Once::new(reader)
-            .map_err(|e| crate::pipeline::read_error(source.name(), e))?
-            .framed_as(crate::pipeline::Codec::TrueHd);
-        let end = crate::pipeline::Pass::run(
-            once,
-            source.name(),
-            source.watcher(),
-            &mut [&mut checking, &mut crate::pipeline::OnUnit(&mut walk)],
-        )?;
-        // a stream that ended while it was held: no whole payload in all of
-        // it, which is what a pass over a file of it finds
-        if let Some(h) = hold.take() {
-            let mut given = Some((None, false));
-            for u in &h.units {
-                on_unit(u, given.take())?;
-            }
-        }
-        (
-            crate::pipeline::truehd_summary(&end),
-            Checked::Done(Box::new(checking.verdict())),
-        )
+        run()
     } else {
-        let pass = input::for_each_unit(source, |unit| on_unit(&unit, None))?;
-        (
-            pass,
-            Checked::Thread(check.expect("a stream read again has its checks on a thread")),
-        )
+        input::for_each_unit(source, |unit| on_unit(&unit, None)).map(|pass| {
+            (
+                pass,
+                Checked::Thread(check.expect("a stream read again has its checks on a thread")),
+            )
+        })
     };
+    // the writes the writer still holds come before whatever the pass
+    // failed on after them
+    let sink = match sink.map(|w| w.join(remarks)) {
+        Some(Err(e)) => return Err(e),
+        Some(Ok(sink)) => Some(sink),
+        None => None,
+    };
+    let (pass, check) = passed?;
 
     let Some(sink) = sink else {
         bail!("no access units found");

@@ -228,6 +228,21 @@ fn data_point(info: &JocObject, dp: usize, nch: usize) -> [[f64; BANDS]; MAX_CHA
     m
 }
 
+/// `to - from` for the first `nch` channels, zero for the rest.
+fn steps(
+    from: &[[f64; BANDS]; MAX_CHANNELS],
+    to: &[[f64; BANDS]; MAX_CHANNELS],
+    nch: usize,
+) -> [[f64; BANDS]; MAX_CHANNELS] {
+    let mut out = [[0.0; BANDS]; MAX_CHANNELS];
+    for ((o, f), t) in out.iter_mut().zip(from).zip(to).take(nch) {
+        for ((o, f), t) in o.iter_mut().zip(f).zip(t) {
+            *o = t - f;
+        }
+    }
+    out
+}
+
 /// Object reconstruction state: the previous frame's matrices.
 #[derive(Debug, Clone)]
 pub struct JocDecoder {
@@ -438,29 +453,37 @@ impl JocDecoder {
         let n = num_ts as f64;
         match info.slope {
             Slope::Smooth => {
+                // The steps between the points are taken once, not once a
+                // time slot, and the two halves of a two-point slope run as
+                // two loops instead of a branch on every value: each value is
+                // the same sum of the same products as before.
+                let first = steps(&prev, &dq[0], nch);
                 if info.num_dpoints == 1 {
                     for ts in 0..num_ts {
                         let f = (ts as f64 + 1.0) / n;
                         for ch in 0..nch {
                             for sb in 0..BANDS {
-                                let delta = dq[0][ch][sb] - prev[ch][sb];
-                                interp[ts][ch][sb] = prev[ch][sb] + f * delta;
+                                interp[ts][ch][sb] = prev[ch][sb] + f * first[ch][sb];
                             }
                         }
                     }
                 } else {
                     let ts_2 = num_ts / 2;
-                    for ts in 0..num_ts {
+                    for ts in 0..ts_2.min(num_ts) {
+                        let k = ts as f64 + 1.0;
                         for ch in 0..nch {
                             for sb in 0..BANDS {
-                                interp[ts][ch][sb] = if ts < ts_2 {
-                                    let delta = dq[0][ch][sb] - prev[ch][sb];
-                                    prev[ch][sb] + (ts as f64 + 1.0) * delta / ts_2 as f64
-                                } else {
-                                    let delta = dq[1][ch][sb] - dq[0][ch][sb];
-                                    dq[0][ch][sb]
-                                        + (ts - ts_2 + 1) as f64 * delta / (num_ts - ts_2) as f64
-                                };
+                                interp[ts][ch][sb] = prev[ch][sb] + k * first[ch][sb] / ts_2 as f64;
+                            }
+                        }
+                    }
+                    let second = steps(&dq[0], &dq[1], nch);
+                    for ts in ts_2..num_ts {
+                        let k = (ts - ts_2 + 1) as f64;
+                        for ch in 0..nch {
+                            for sb in 0..BANDS {
+                                interp[ts][ch][sb] =
+                                    dq[0][ch][sb] + k * second[ch][sb] / (num_ts - ts_2) as f64;
                             }
                         }
                     }

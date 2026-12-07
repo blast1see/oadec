@@ -43,7 +43,7 @@ const fn decode_bits(bits: u32, book: u8) -> Option<(i32, u32)> {
 /// `(value, length)` for every nine-bit prefix of every book; length 0 marks an
 /// invalid prefix. A table lookup replaces the data-dependent branches of
 /// [`decode_bits`] in the sample loop.
-const TABLE: [[(i8, u8); 512]; 3] = {
+static TABLE: [[(i8, u8); 512]; 3] = {
     let mut table = [[(0i8, 0u8); 512]; 3];
     let mut book = 1;
     while book <= 3 {
@@ -58,6 +58,13 @@ const TABLE: [[(i8, u8); 512]; 3] = {
     }
     table
 };
+
+/// The table of `book` (1..=3): `(value, length)` for every nine-bit
+/// prefix, length 0 for a prefix that is not a code.
+#[must_use]
+pub fn book(book: u8) -> &'static [(i8, u8); 512] {
+    &TABLE[usize::from(book.wrapping_sub(1)) % 3]
+}
 
 /// Decodes the code at the top of a left-aligned 64-bit `window` for `book`
 /// (1..=3); returns the value and the code length, or `None` when the nine top

@@ -1169,13 +1169,22 @@ enum Output {
 /// Appends `pcm` to `buf` as interleaved 24-bit little-endian samples in
 /// output order (`order[k]` is the channel written at position `k`); returns
 /// how many samples were outside the 24-bit range and were written saturated.
+///
+/// The bytes are sized once and filled in place, three at a time, instead of
+/// growing the buffer by three bytes a sample.
 fn pack_24le(pcm: &[[i32; 16]], order: &[usize], buf: &mut Vec<u8>) -> u64 {
+    if order.is_empty() {
+        return 0;
+    }
+    let start = buf.len();
+    buf.resize(start + pcm.len() * order.len() * 3, 0);
     let mut clipped = 0;
-    for row in pcm {
-        for &ch in order {
+    for (out, row) in buf[start..].chunks_exact_mut(order.len() * 3).zip(pcm) {
+        for (bytes, &ch) in out.as_chunks_mut::<3>().0.iter_mut().zip(order) {
             let (v, saturated) = oadec_spatial::clamp_i24(row[ch]);
             clipped += u64::from(saturated);
-            buf.extend_from_slice(&v.to_le_bytes()[..3]);
+            let [low, middle, high, _] = v.to_le_bytes();
+            *bytes = [low, middle, high];
         }
     }
     clipped
@@ -1822,6 +1831,48 @@ mod tests {
             ]
         );
         assert_eq!(clipped, 2);
+    }
+
+    /// The packer that sizes its bytes once writes what one that grew them a
+    /// sample at a time wrote, after what the buffer already held, for every
+    /// order and none.
+    #[test]
+    fn the_24_bit_packer_appends_as_it_grew() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for trial in 0..500 {
+            let rows: Vec<[i32; 16]> = (0..(next() % 9))
+                .map(|_| {
+                    core::array::from_fn(|_| match next() % 4 {
+                        0 => next() as i32,
+                        _ => (next() % (1 << 24)) as i32 - (1 << 23),
+                    })
+                })
+                .collect();
+            let order: Vec<usize> = (0..(next() % 17)).map(|_| (next() % 16) as usize).collect();
+            let head: Vec<u8> = (0..(next() % 7)).map(|_| next() as u8).collect();
+            let mut want = head.clone();
+            let mut want_clipped = 0;
+            for row in &rows {
+                for &ch in &order {
+                    let (v, saturated) = oadec_spatial::clamp_i24(row[ch]);
+                    want_clipped += u64::from(saturated);
+                    want.extend_from_slice(&v.to_le_bytes()[..3]);
+                }
+            }
+            let mut buf = head;
+            assert_eq!(
+                pack_24le(&rows, &order, &mut buf),
+                want_clipped,
+                "trial {trial}"
+            );
+            assert_eq!(buf, want, "trial {trial}");
+        }
     }
 
     /// A WAVE output dropped before `finish` -- an error, or a decode that
