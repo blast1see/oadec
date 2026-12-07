@@ -256,6 +256,10 @@ what its default outputs change is under Changed.
   while the decoder held a frame, as when a dependent substream appears,
   was taken by the held frame too, which was then left plain and counted as
   such. The default decode is unchanged.
+- **`tools/mutants.py` runs nothing when it is imported.** The run, and the
+  change of directory before it, are in `main()`, which only running the
+  file calls; importing the module to read its lists started a run of the
+  suite. Its options and output are unchanged.
 
 ### Documentation
 

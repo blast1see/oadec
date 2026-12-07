@@ -46,7 +46,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-os.chdir(Path(__file__).resolve().parent.parent)
+ROOT = Path(__file__).resolve().parent.parent
 
 MUTANTS = [
     # (a name, the file, the text to find, what to put instead)
@@ -4652,6 +4652,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      'oamd.elements.iter().all(|e| e.size_ok)',
      'true'),
+    # The name is round 8's; the line it changes is now the one `open_sink_for`
+    # both codecs open their object output with (round 10, P13).
     ('round 8: the TrueHD sink not told the warp mode of its first payload',
      'crates/oadec-engine/src/damf.rs',
      '        first.and_then(declared_warp),\n        first.and_then(declared_trim),',
@@ -6227,109 +6229,117 @@ def run(cmd, env=None, timeout=1800):
 # hundred, so the suite is given a temporary directory of its own under
 # `target`, emptied before every run of it and when the pass is over: nothing
 # is left where a later run of the suite would find it.
-SCRATCH = os.path.abspath(os.path.join('target', 'mutants-tmp'))
+SCRATCH = os.path.join(ROOT, 'target', 'mutants-tmp')
 
 
-def suite():
+def suite(args):
     shutil.rmtree(SCRATCH, ignore_errors=True)
     os.makedirs(SCRATCH)
-    return run(['cargo', 'test', '--workspace', '--locked'] + (['--release'] if _args.release else []),
-               dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH), _args.timeout)
+    return run(['cargo', 'test', '--workspace', '--locked'] + (['--release'] if args.release else []),
+               dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH), args.timeout)
 
 
 def clean():
     return not run(['git', 'status', '--porcelain']).stdout.strip()
 
 
-_ap = argparse.ArgumentParser(description=(__doc__ or '').split('\n\n')[0])
-_ap.add_argument('--out')
-_ap.add_argument('--only', help='run the mutations whose name matches this regular expression')
-_ap.add_argument('--check', action='store_true',
-                 help='only check that the text every mutation changes is still in its file')
-_ap.add_argument('--release', action='store_true', help='run the suite optimised')
-_ap.add_argument('--timeout', type=int, default=1800,
-                 help='seconds a run of the suite may take (default 1800)')
-_args = _ap.parse_args()
+def main():
+    os.chdir(ROOT)
+    ap = argparse.ArgumentParser(description=(__doc__ or '').split('\n\n')[0])
+    ap.add_argument('--out')
+    ap.add_argument('--only', help='run the mutations whose name matches this regular expression')
+    ap.add_argument('--check', action='store_true',
+                    help='only check that the text every mutation changes is still in its file')
+    ap.add_argument('--release', action='store_true', help='run the suite optimised')
+    ap.add_argument('--timeout', type=int, default=1800,
+                    help='seconds a run of the suite may take (default 1800)')
+    args = ap.parse_args()
 
-selected = [m for m in MUTANTS if not _args.only or re.search(_args.only, m[0])]
-names = [m[0] for m in MUTANTS]
-duplicates = sorted({n for n in names if names.count(n) > 1})
-back = sorted(set(names) & {m[0] for m in RETIRED})
-unknown = sorted(set(EXPECTED_SURVIVORS) - set(names))
-missing = [(name, path) for name, path, old, _ in selected
-           if old not in open(path, encoding='utf-8').read()]
-for name in duplicates:
-    print(f'  two mutations share the name: {name}')
-for name in back:
-    print(f'  retired, but in MUTANTS again: {name}')
-for name in unknown:
-    print(f'  expected to survive, but no mutation has the name: {name}')
-for name, path in missing:
-    print(f'  MISSING  {name}: the text is not in {path}')
-if duplicates or back or unknown or missing:
-    print(f'\n{len(selected)} mutations, {len(missing)} cannot be applied; nothing was run')
-    sys.exit(1)
-if _args.check:
-    print(f'{len(selected)} mutations, the text of every one is in its file')
-    sys.exit(0)
+    selected = [m for m in MUTANTS if not args.only or re.search(args.only, m[0])]
+    names = [m[0] for m in MUTANTS]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    back = sorted(set(names) & {m[0] for m in RETIRED})
+    unknown = sorted(set(EXPECTED_SURVIVORS) - set(names))
+    missing = [(name, path) for name, path, old, _ in selected
+               if old not in open(path, encoding='utf-8').read()]
+    for name in duplicates:
+        print(f'  two mutations share the name: {name}')
+    for name in back:
+        print(f'  retired, but in MUTANTS again: {name}')
+    for name in unknown:
+        print(f'  expected to survive, but no mutation has the name: {name}')
+    for name, path in missing:
+        print(f'  MISSING  {name}: the text is not in {path}')
+    if duplicates or back or unknown or missing:
+        print(f'\n{len(selected)} mutations, {len(missing)} cannot be applied; nothing was run')
+        return 1
+    if args.check:
+        print(f'{len(selected)} mutations, the text of every one is in its file')
+        return 0
 
-if not clean():
-    print('the tree is not clean; refusing to mutate it')
-    sys.exit(2)
+    if not clean():
+        print('the tree is not clean; refusing to mutate it')
+        return 2
 
-base = suite()
-if base.returncode != 0:
-    print('the suite does not pass before any mutation')
-    sys.exit(2)
-print('baseline green\n')
+    base = suite(args)
+    if base.returncode != 0:
+        print('the suite does not pass before any mutation')
+        return 2
+    print('baseline green\n')
 
-rows = []
+    rows = []
 
-for name, path, old, new in selected:
-    src = open(path, encoding='utf-8').read()
-    open(path, 'w', encoding='utf-8', newline='').write(src.replace(old, new, 1))
-    r = suite()
-    # A mutation the compiler refuses fails the run before a test has run:
-    # that is a mutation written wrong, and says nothing of the suite.
-    built = 'could not compile' not in r.stderr
-    # What the build said where it failed. A mutation written wrong and a
-    # build that failed for a reason of its own -- a linker that could not
-    # write its file, say -- read the same until this is looked at.
-    said = ([ln.strip() for ln in r.stderr.splitlines() if ln.lstrip().startswith('error')][:4]
-            if not built else [])
-    caught = r.returncode != 0 and built
-    failing = sorted({ln.split()[1] for ln in r.stdout.splitlines()
-                      if ln.startswith('test ') and ln.rstrip().endswith('FAILED')})
-    subprocess.run(['git', 'checkout', '--', path], check=True)
-    rows.append({'mutation': name, 'applied': True, 'built': built, 'caught': caught,
-                 'failing_tests': failing[:6], 'failing_count': len(failing), 'build_says': said})
-    expected = name in EXPECTED_SURVIVORS
-    rows[-1]['expected_to_survive'] = expected
-    mark = ('NO BUILD' if not built else
-            'caught' if caught else ('survived' if expected else 'SURVIVED'))
-    print(f'  {mark:9s} {name}'
-          f'{"  by " + ", ".join(failing[:3]) if failing else ""}'
-          f'{f" (+{len(failing) - 3} more)" if len(failing) > 3 else ""}', flush=True)
-    for ln in said:
-        print(f'            {ln[:200]}', flush=True)
+    for name, path, old, new in selected:
+        src = open(path, encoding='utf-8').read()
+        open(path, 'w', encoding='utf-8', newline='').write(src.replace(old, new, 1))
+        r = suite(args)
+        # A mutation the compiler refuses fails the run before a test has run:
+        # that is a mutation written wrong, and says nothing of the suite.
+        built = 'could not compile' not in r.stderr
+        # What the build said where it failed. A mutation written wrong and a
+        # build that failed for a reason of its own -- a linker that could not
+        # write its file, say -- read the same until this is looked at.
+        said = ([ln.strip() for ln in r.stderr.splitlines() if ln.lstrip().startswith('error')][:4]
+                if not built else [])
+        caught = r.returncode != 0 and built
+        failing = sorted({ln.split()[1] for ln in r.stdout.splitlines()
+                          if ln.startswith('test ') and ln.rstrip().endswith('FAILED')})
+        subprocess.run(['git', 'checkout', '--', path], check=True)
+        rows.append({'mutation': name, 'applied': True, 'built': built, 'caught': caught,
+                     'failing_tests': failing[:6], 'failing_count': len(failing), 'build_says': said})
+        expected = name in EXPECTED_SURVIVORS
+        rows[-1]['expected_to_survive'] = expected
+        mark = ('NO BUILD' if not built else
+                'caught' if caught else ('survived' if expected else 'SURVIVED'))
+        print(f'  {mark:9s} {name}'
+              f'{"  by " + ", ".join(failing[:3]) if failing else ""}'
+              f'{f" (+{len(failing) - 3} more)" if len(failing) > 3 else ""}', flush=True)
+        for ln in said:
+            print(f'            {ln[:200]}', flush=True)
 
-if _args.out:
-    json.dump(rows, open(_args.out, 'w'), indent=1)
-unbuilt = [r for r in rows if not r['built']]
-survived = [r for r in rows if not r['caught'] and r['built']]
-holes = [r for r in survived if not r['expected_to_survive']]
-stale = [r for r in rows if r['caught'] and r['expected_to_survive']]
-print(f'\n{len(rows)} mutations, {len(survived)} survived, {len(holes)} of them unexpected')
-for r in unbuilt:
-    print('  does not build:', r['mutation'], '-- write it so that it compiles, or run it again '
-          'where what the build said is not about its text')
-for r in survived:
-    why = EXPECTED_SURVIVORS.get(r['mutation'])
-    print('  survived:', r['mutation'], f'(expected: {why})' if why else '(a hole in the suite)')
-for r in stale:
-    print('  caught, though expected to survive:', r['mutation'],
-          '-- take it out of EXPECTED_SURVIVORS')
-shutil.rmtree(SCRATCH, ignore_errors=True)
-assert clean(), 'the tree was left dirty'
-print('tree clean')
-sys.exit(1 if holes or stale or unbuilt else 0)
+    if args.out:
+        json.dump(rows, open(args.out, 'w'), indent=1)
+    unbuilt = [r for r in rows if not r['built']]
+    survived = [r for r in rows if not r['caught'] and r['built']]
+    holes = [r for r in survived if not r['expected_to_survive']]
+    stale = [r for r in rows if r['caught'] and r['expected_to_survive']]
+    print(f'\n{len(rows)} mutations, {len(survived)} survived, {len(holes)} of them unexpected')
+    for r in unbuilt:
+        print('  does not build:', r['mutation'], '-- write it so that it compiles, or run it again '
+              'where what the build said is not about its text')
+    for r in survived:
+        why = EXPECTED_SURVIVORS.get(r['mutation'])
+        print('  survived:', r['mutation'], f'(expected: {why})' if why else '(a hole in the suite)')
+    for r in stale:
+        print('  caught, though expected to survive:', r['mutation'],
+              '-- take it out of EXPECTED_SURVIVORS')
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    assert clean(), 'the tree was left dirty'
+    print('tree clean')
+    return 1 if holes or stale or unbuilt else 0
+
+
+# Imported, the module runs nothing (round 10): a run takes the suite once,
+# and once more for every mutation, and starts only when the file is run.
+if __name__ == '__main__':
+    sys.exit(main())
