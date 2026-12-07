@@ -127,6 +127,12 @@ mask of a mono file is the channel's own speaker bit, and 0 where WAVE has
 none (an object, a wide or top middle loudspeaker, the second LFE). A mono
 file carries its bit even where the file of every channel has a mask of 0
 because another channel has none, as in a render to 7.1.2 or 9.1.6.
+The run warns of the files without a bit by their channels, as a render's
+note does (`warning: WAVE has no channel mask bit for obj1, obj2; writing an
+unassigned mask in their files`), and of nothing where every file has its
+bit: the mask of 0 of the whole output, for a channel without a bit or for
+`--order stream`, is not written. Headerless files state no channel, and
+are warned of nothing.
 
 **What it costs.** Each file buffers a megabyte before it writes; nothing of
 the stream is held whole. Each sample is copied to its channel's buffer on

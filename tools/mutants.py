@@ -5951,6 +5951,67 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/lib.rs',
      '                sample: sample_format.map(Into::into),',
      '                sample: None,'),
+    # round 10, P11 (K76): a split output is warned of its files, the ones
+    # without a bit named and no other; without --split-mono the warnings
+    # are what they were
+    ('r10-p11-split-warned-of-the-whole-mask',
+     'crates/oadec-engine/src/decode.rs',
+     '        if split {\n'
+     '            crate::output::split_mask_warning(&self.names(), &self.masks())',
+     '        if false {\n'
+     '            crate::output::split_mask_warning(&self.names(), &self.masks())'),
+    ('r10-p11-whole-warned-of-the-files',
+     'crates/oadec-engine/src/decode.rs',
+     '            self.mask_warning.map(str::to_string)',
+     '            crate::output::split_mask_warning(&self.names(), &self.masks())'),
+    ('r10-p11-split-file-not-said',
+     'crates/oadec-engine/src/output.rs',
+     '    fn splits(&self) -> bool {\n'
+     '        self.form.split\n',
+     '    fn splits(&self) -> bool {\n'
+     '        false\n'),
+    ('r10-p11-every-presentation-split-warned-of-the-whole',
+     'crates/oadec-engine/src/decode.rs',
+     'frame.mask_warning_of(form.split)',
+     'frame.mask_warning_of(false)'),
+    ('r10-p11-a-file-with-two-bits-not-named',
+     'crates/oadec-engine/src/output.rs',
+     '        .filter(|&(_, mask)| mask.count_ones() != 1)',
+     '        .filter(|&(_, mask)| *mask == 0)'),
+    ('r10-p11-headerless-split-warned',
+     'crates/oadec-engine/src/eac3.rs',
+     '    if !states {\n'
+     '        return None;\n'
+     '    }\n',
+     ''),
+    ('r10-p11-eac3-file-split-not-told',
+     'crates/oadec-engine/src/eac3.rs',
+     'mask_warning(&ordered, warning, sink.splits(), sink.states_the_channels());',
+     'mask_warning(&ordered, warning, false, sink.states_the_channels());'),
+    ('r10-p11-streamed-truehd-split-not-told',
+     'crates/oadec-engine/src/stream.rs',
+     '            split: options.split,\n'
+     '            opts: decode::Options {',
+     '            split: false,\n'
+     '            opts: decode::Options {'),
+    ('r10-p11-streamed-eac3-split-not-told',
+     'crates/oadec-engine/src/stream.rs',
+     '                split: options.split,\n'
+     '                opened: None,',
+     '                split: false,\n'
+     '                opened: None,'),
+    ('r10-p11-streamed-eac3-split-taken-for-headerless',
+     'crates/oadec-engine/src/stream.rs',
+     'if let Some(warning) = eac3::mask_warning(&ordered, warning, self.split, self.wave) {',
+     'if let Some(warning) = eac3::mask_warning(&ordered, warning, self.split, true) {'),
+    ('r10-p11-split-not-asked-of-the-stream',
+     'crates/oadec-cli/src/samples.rs',
+     '        split: asked.form.split,',
+     '        split: false,'),
+    ('r10-p11-split-not-asked-of-every-member',
+     'crates/oadec-cli/src/every.rs',
+     '        split: asked.form.split,',
+     '        split: false,'),
 ]
 
 

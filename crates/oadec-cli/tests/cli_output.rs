@@ -847,6 +847,259 @@ fn caf_and_wave64_hold_the_samples_of_pcm() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The warning of presentation 3, whose objects WAVE has no bit for.
+const OBJECTS: &str = "WAVE has no channel mask bit for obj1, obj2, obj3, obj4, obj5, obj6, \
+                       obj7, obj8, obj9, obj10, obj11; writing an unassigned mask";
+
+/// The warning of presentation 2 written in the order of the stream.
+const ORDER: &str = "the channels are not written in WAVE channel mask order (--order stream); \
+                     writing an unassigned mask";
+
+/// The warning of the E-AC-3 programme with the wide pair ([`wide_eac3`]).
+const WIDE: &str = "WAVE has no channel mask bit for Lw, Rw; writing an unassigned mask";
+
+/// What a run said on stderr, word for word: the speed, which no two runs
+/// share, left out, and the folder of the output taken off its files.
+fn said(o: &Output, dir: &Path) -> String {
+    let folder = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+    stderr(o)
+        .lines()
+        .filter(|l| !l.starts_with("speed: "))
+        .map(|l| format!("{}\n", l.replace(&folder, "")))
+        .collect()
+}
+
+/// The warnings a run gave, in order.
+fn warnings(o: &Output) -> Vec<String> {
+    stderr(o)
+        .lines()
+        .filter(|l| l.starts_with("warning: "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The 7.1 E-AC-3 fixture with the wide pair where its dependent substream
+/// carried the rear surrounds (`chanmap` 0x1820: Ls Rs Lw Rw), the checksums
+/// made good again, written into `dir`: a programme with two channels WAVE
+/// has no speaker bit for.
+fn wide_eac3(dir: &Path) -> PathBuf {
+    use oadec_eac3::{Bsi, FrameHeader, StreamType};
+    const CHANMAP: u16 = 0x1820;
+    let bit = |b: &[u8], n: usize| (b[n / 8] >> (7 - n % 8)) & 1 == 1;
+    let stream = std::fs::read(eac3_fixture("eac3-71-tones.ec3")).unwrap();
+    let mut wide = Vec::with_capacity(stream.len());
+    let mut at = 0;
+    while at < stream.len() {
+        let header = FrameHeader::parse(&stream[at..]).expect("a whole stream of frames");
+        let mut bytes = stream[at..at + header.frame_bytes].to_vec();
+        at += header.frame_bytes;
+        if header.stream_type == StreamType::Dependent {
+            // syncinfo and bsi up to dialnorm take 50 bits; then compre and
+            // compr, and chanmape, which this fixture sets
+            let mut k = 51 + if bit(&bytes, 50) { 8 } else { 0 };
+            assert!(bit(&bytes, k), "chanmape");
+            k += 1;
+            for n in 0..16 {
+                let (byte, mask) = ((k + n) / 8, 0x80u8 >> ((k + n) % 8));
+                if CHANMAP & (0x8000 >> n) == 0 {
+                    bytes[byte] &= !mask;
+                } else {
+                    bytes[byte] |= mask;
+                }
+            }
+            oadec_eac3::repair::fix_crcs(&mut bytes).expect("a whole frame");
+            let bsi = Bsi::parse(&bytes, &header).expect("the bsi");
+            assert_eq!(bsi.chanmap, Some(CHANMAP));
+        }
+        wide.extend_from_slice(&bytes);
+    }
+    let path = dir.join("wide.ec3");
+    std::fs::write(&path, wide).unwrap();
+    path
+}
+
+/// Without `--split-mono` a decode says what it always said, to the byte:
+/// the warning of a mask of 0 for the objects of presentation 3, for the
+/// order of `--order stream` and for an E-AC-3 programme with the wide pair,
+/// on every path that warns of one: a file, every presentation and
+/// programme, the decode read as it arrives, each container. An E-AC-3
+/// decode to headerless samples warns as it always has.
+#[test]
+fn without_split_mono_the_mask_warnings_are_what_they_were() {
+    let dir = temp("said-whole");
+    let mlp = fixture("authored-scene.mlp");
+    let wide = wide_eac3(&dir);
+    let (mlp, wide) = (s(&mlp), s(&wide));
+    let wav = dir.join("a.wav");
+    let (caf, pcm) = (dir.join("a.caf"), dir.join("a.pcm"));
+    // a file, and every presentation: all they say
+    let o = oadec(&["decode", mlp, "-p", "3", "-o", s(&wav)]);
+    ok(&o);
+    assert_eq!(
+        said(&o, &dir),
+        format!(
+            "warning: {OBJECTS}\n\
+             decoded 2400 access units, 96000 samples x 12 channels (0:00:02.000), 0 dropped \
+             duplicates\n\
+             lossless checks: 21 performed, 0 failed; max_bits violations: 0; segment \
+             problems: 0\n\
+             channels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11\n\
+             done\n"
+        )
+    );
+    let o = oadec(&[
+        "decode",
+        mlp,
+        "-p",
+        "all",
+        "--order",
+        "stream",
+        "-o",
+        s(&wav),
+    ]);
+    ok(&o);
+    let mut want =
+        format!("warning: presentation 2: {ORDER}\nwarning: presentation 3: {OBJECTS}\n");
+    for (p, channels, labels) in [
+        (0, 2, "L R"),
+        (1, 6, "L R C LFE Ls Rs"),
+        (2, 8, "L R C LFE Ls Rs Lb Rb"),
+        (
+            3,
+            12,
+            "LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11",
+        ),
+    ] {
+        want += &format!(
+            "presentation {p}: a.p{p}.wav\n\
+             decoded 2400 access units, 96000 samples x {channels} channels (0:00:02.000), 0 \
+             dropped duplicates\n\
+             lossless checks: 21 performed, 0 failed; max_bits violations: 0; segment \
+             problems: 0\n\
+             channels: {labels}\n"
+        );
+    }
+    want += "done\n";
+    assert_eq!(said(&o, &dir), want);
+    // the other paths: their warnings, word for word
+    let objects = vec![format!("warning: {OBJECTS}")];
+    let order = vec![format!("warning: {ORDER}")];
+    let every = vec![
+        format!("warning: presentation 2: {ORDER}"),
+        format!("warning: presentation 3: {OBJECTS}"),
+    ];
+    let wide_said = vec![format!("warning: {WIDE}")];
+    for (input, args, out, want) in [
+        (mlp, &["-p", "3", "--json"][..], &wav, &objects),
+        (mlp, &["-p", "3", "--format", "caf"], &caf, &objects),
+        (mlp, &["-p", "2", "--order", "stream"], &wav, &order),
+        (
+            mlp,
+            &["-p", "2", "--order", "stream", "--json"],
+            &wav,
+            &order,
+        ),
+        (
+            mlp,
+            &["-p", "all", "--order", "stream", "--json"],
+            &wav,
+            &every,
+        ),
+        (wide, &[], &wav, &wide_said),
+        (wide, &["--json"], &wav, &wide_said),
+        (wide, &["--format", "pcm"], &pcm, &wide_said),
+        (
+            wide,
+            &["--programme", "all", "--json"],
+            &wav,
+            &vec![format!("warning: programme 0: {WIDE}")],
+        ),
+    ] {
+        let o = oadec(&[&["decode", input, "-o", s(out)][..], args].concat());
+        ok(&o);
+        assert_eq!(&warnings(&o), want, "{args:?}: {}", stderr(&o));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With `--split-mono` the warning is of the files. A mono file carries its
+/// channel's own bit, so one that has it is warned of nothing, whatever the
+/// mask of the whole would have been (`--order stream`); the channels WAVE
+/// has no bit for are named, their files carrying an unassigned mask, in the
+/// words of the render's note. Headerless files state no channel and are
+/// warned of nothing.
+#[test]
+fn a_split_output_is_warned_of_the_files_without_a_bit() {
+    let dir = temp("said-split");
+    let mlp = fixture("authored-scene.mlp");
+    let wide = wide_eac3(&dir);
+    let (mlp, wide) = (s(&mlp), s(&wide));
+    let wav = dir.join("a.wav");
+    let (caf, w64, pcm) = (dir.join("a.caf"), dir.join("a.w64"), dir.join("a.pcm"));
+    let in_their_files = |w: &str| format!("{w} in their files");
+    let objects = vec![format!("warning: {}", in_their_files(OBJECTS))];
+    let every = vec![format!(
+        "warning: presentation 3: {}",
+        in_their_files(OBJECTS)
+    )];
+    let wide_said = vec![format!("warning: {}", in_their_files(WIDE))];
+    let none: Vec<String> = Vec::new();
+    for (input, args, out, want) in [
+        (mlp, &["-p", "3"][..], &wav, &objects),
+        (mlp, &["-p", "3", "--json"], &wav, &objects),
+        (mlp, &["-p", "3", "--format", "caf"], &caf, &objects),
+        (mlp, &["-p", "3", "--format", "pcm"], &pcm, &none),
+        (mlp, &["-p", "3", "--format", "pcm", "--json"], &pcm, &none),
+        (mlp, &["-p", "2", "--order", "stream"], &wav, &none),
+        (
+            mlp,
+            &["-p", "2", "--order", "stream", "--json"],
+            &wav,
+            &none,
+        ),
+        (mlp, &["-p", "all", "--order", "stream"], &wav, &every),
+        (
+            mlp,
+            &["-p", "all", "--order", "stream", "--json"],
+            &wav,
+            &every,
+        ),
+        (wide, &[], &wav, &wide_said),
+        (wide, &["--json"], &wav, &wide_said),
+        (wide, &["--format", "w64"], &w64, &wide_said),
+        (wide, &["--format", "pcm"], &pcm, &none),
+        (wide, &["--format", "pcm", "--json"], &pcm, &none),
+        (
+            wide,
+            &["--programme", "all", "--json"],
+            &wav,
+            &vec![format!("warning: programme 0: {}", in_their_files(WIDE))],
+        ),
+    ] {
+        let o = oadec(&[&["decode", input, "-o", s(out), "--split-mono"][..], args].concat());
+        ok(&o);
+        assert_eq!(&warnings(&o), want, "{args:?}: {}", stderr(&o));
+        if out == &pcm {
+            continue;
+        }
+        // what is said is what the files carry: no bit in a file named, its
+        // own in every other
+        for file in split_files(&o).concat() {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            let label = name.rsplit('.').nth(1).unwrap();
+            let named = want.iter().any(|w| {
+                w.split_once(" for ")
+                    .and_then(|(_, rest)| rest.split_once(';'))
+                    .is_some_and(|(unnamed, _)| unnamed.split(", ").any(|u| u == label))
+            });
+            let mask = read(&file).mask;
+            assert_eq!(mask == 0, named, "{name}: mask {mask:#x}");
+            assert!(mask.count_ones() <= 1, "{name}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What cannot be done is refused before anything is written (exit 2): a
 /// file of each channel, CAF and Wave64 to standard output; the forms of
 /// samples with an object output; a split output beside parts of layouts.

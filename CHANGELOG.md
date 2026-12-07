@@ -34,8 +34,11 @@ what its default outputs change is under Changed.
   `Format`; `stream::StreamEvent::Opened` has the `names` and the `masks`
   of the channels; `decode::Frame` has their `labels`; and
   `decode::PcmSink` has a provided `channel_names`, which a sink that
-  writes one file of every channel need not write. `PcmFile` is now
-  `output::PcmFile`, still at `decode::PcmFile` and `api::PcmFile`.
+  writes one file of every channel need not write, and a provided `splits`
+  (`false`), which such a sink says `true` to, to be warned of its files;
+  `stream::StreamOptions` takes `split` (`false` in `StreamOptions::new`),
+  which code that builds it with every field named must name. `PcmFile` is
+  now `output::PcmFile`, still at `decode::PcmFile` and `api::PcmFile`.
 
 ### Added
 
@@ -61,7 +64,10 @@ what its default outputs change is under Changed.
   the run prints before the extension (`film.L.wav`, `film.obj3.wav`,
   `film.Ltf.wav`), each with the channel's own speaker bit in its mask, also
   where the file of every channel can state none (a render to 7.1.2 or
-  9.1.6), written as the samples are decoded. It applies to every
+  9.1.6), written as the samples are decoded. The run warns of the files
+  that carry no bit, by their channels (`... writing an unassigned mask in
+  their files`), and of none where every file has its bit; without
+  `--split-mono` the warnings are what they were. It applies to every
   container, sample format and path of a decode to samples, `-p all`,
   `--programme all` and `--render` among them; `-o -`, the object outputs
   and `--on-layout-change split` refuse it ([`docs/output.md`](docs/output.md)).

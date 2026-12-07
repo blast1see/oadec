@@ -167,6 +167,28 @@ pub(crate) fn mono_mask(masks: &[u32], mask: u32, channels: usize, k: usize) -> 
     bits.isolate_lowest_one()
 }
 
+/// What a decode split into a file of each channel warns of: the channels,
+/// `names` in the order written, whose speaker bit in `masks`
+/// ([`PcmSink::channel_names`]) is none, so that their files carry an
+/// unassigned mask ([`mono_mask`]), in the words of a render's note; `None`
+/// where every file carries its bit. The mask of the whole output, and the
+/// order it is written in, say nothing of the files.
+#[must_use]
+pub fn split_mask_warning(names: &[String], masks: &[u32]) -> Option<String> {
+    let unnamed: Vec<&str> = names
+        .iter()
+        .zip(masks)
+        .filter(|&(_, mask)| mask.count_ones() != 1)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    (!unnamed.is_empty()).then(|| {
+        format!(
+            "WAVE has no channel mask bit for {}; writing an unassigned mask in their files",
+            unnamed.join(", ")
+        )
+    })
+}
+
 /// A float in [-1, 1) as a `bits`-bit integer, by the rule of the module:
 /// scaled, rounded with ties to even, clipped. The flag says it was clipped.
 /// A NaN, which no decode makes, is 0.
@@ -659,6 +681,10 @@ impl PcmSink for PcmFile {
         self.form.container.states_the_channels()
     }
 
+    fn splits(&self) -> bool {
+        self.form.split
+    }
+
     fn channel_names(&mut self, names: &[String], masks: &[u32]) {
         if !self.begun {
             self.names = names.to_vec();
@@ -962,6 +988,29 @@ mod tests {
         );
         // masks of another number of channels are not this output's
         assert_eq!(mono_mask(&[0x1], 0x3, 2, 1), 0x2);
+    }
+
+    /// A split output warns of the files that carry no bit, and of no other:
+    /// the channels whose mono mask is 0, in the order written.
+    #[test]
+    fn a_split_output_names_the_files_without_a_bit() {
+        let names: Vec<String> = ["L", "R", "Lw", "Rw", "LFE", "obj1"]
+            .map(String::from)
+            .to_vec();
+        let masks = [0x1, 0x2, 0, 0, 0x8, 0x3];
+        let unassigned: Vec<&str> = (0..names.len())
+            .filter(|&k| mono_mask(&masks, 0, names.len(), k) == 0)
+            .map(|k| names[k].as_str())
+            .collect();
+        assert_eq!(unassigned, ["Lw", "Rw", "obj1"]);
+        assert_eq!(
+            split_mask_warning(&names, &masks).as_deref(),
+            Some(
+                "WAVE has no channel mask bit for Lw, Rw, obj1; writing an unassigned mask in \
+                 their files"
+            )
+        );
+        assert_eq!(split_mask_warning(&names[..2], &masks[..2]), None);
     }
 
     fn spec(channels: u16, mask: u32, sample: WavSample) -> WavSpec {

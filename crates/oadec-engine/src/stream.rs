@@ -148,6 +148,10 @@ pub struct StreamOptions {
     /// The samples go into a WAVE stream or file, which names its channels:
     /// a TrueHD channel its mask has no bit for is warned about.
     pub wave: bool,
+    /// The samples go into a file of each channel (`--split-mono`), each
+    /// with its channel's own speaker bit: what is warned of is the channels
+    /// whose files have none, and not the mask of the whole.
+    pub split: bool,
     /// Who is told how far the decode has read; nobody where `None`.
     pub watcher: Option<Arc<dyn Watcher>>,
     /// The length of the stream where it is known, for the watcher.
@@ -165,6 +169,7 @@ impl StreamOptions {
             pcm: PcmOptions::default(),
             on_layout_change: Some(LayoutChange::Stop),
             wave: false,
+            split: false,
             watcher: None,
             size: None,
         }
@@ -806,6 +811,7 @@ fn remarks(said: &[u8], into: &mut Vec<StreamEvent>) {
 #[derive(Debug, Default)]
 struct Kept {
     wave: bool,
+    split: bool,
     spec: Option<WavSpec>,
     bytes: Vec<u8>,
     names: Vec<String>,
@@ -815,6 +821,10 @@ struct Kept {
 impl decode::PcmSink for Kept {
     fn states_the_channels(&self) -> bool {
         self.wave
+    }
+
+    fn splits(&self) -> bool {
+        self.split
     }
 
     fn channel_names(&mut self, names: &[String], masks: &[u32]) {
@@ -993,6 +1003,8 @@ struct TrueHd {
     every: bool,
     /// The samples go into a WAVE stream or file, which names its channels.
     wave: bool,
+    /// The samples go into a file of each channel.
+    split: bool,
     /// The members, once the first unit has said which they are.
     lanes: Vec<ThdLane>,
     checks: Checks,
@@ -1128,6 +1140,7 @@ impl TrueHd {
             follow: options.on_layout_change == Some(LayoutChange::Split),
             every,
             wave: options.wave,
+            split: options.split,
             opts: decode::Options {
                 presentation: pcm.presentation,
                 format: decode::Format::Pcm,
@@ -1196,6 +1209,7 @@ impl TrueHd {
                 opened: None,
                 kept: Kept {
                     wave: self.wave,
+                    split: self.split,
                     ..Kept::default()
                 },
                 said: Vec::new(),
@@ -1429,6 +1443,10 @@ struct Groups {
     core_only: bool,
     order_kind: decode::Order,
     policy: LayoutChange,
+    /// The samples go into a WAVE stream or file, which names its channels,
+    /// and into a file of each channel ([`StreamOptions`]).
+    wave: bool,
+    split: bool,
     opened: Option<(Layout, u32)>,
     order: Vec<usize>,
     /// The channels the output began with, or began anew with at a split,
@@ -1481,7 +1499,7 @@ impl Groups {
             self.order = eac3::output_order(&chans, self.order_kind);
             let ordered: Vec<_> = self.order.iter().map(|&i| chans[i]).collect();
             let (mask, warning) = eac3::channel_mask(&ordered);
-            if let Some(warning) = warning {
+            if let Some(warning) = eac3::mask_warning(&ordered, warning, self.split, self.wave) {
                 self.event(StreamEvent::Remark(warning));
             }
             let layout = Layout {
@@ -1510,7 +1528,8 @@ impl Groups {
                 self.order = eac3::output_order(&chans, self.order_kind);
                 let ordered: Vec<_> = self.order.iter().map(|&i| chans[i]).collect();
                 let (mask, warning) = eac3::channel_mask(&ordered);
-                if let Some(warning) = warning {
+                if let Some(warning) = eac3::mask_warning(&ordered, warning, self.split, self.wave)
+                {
                     self.event(StreamEvent::Remark(warning));
                 }
                 let layout = Layout {
@@ -1631,6 +1650,8 @@ impl Ac3Lane {
                 core_only: pcm.core_only,
                 order_kind: pcm.order,
                 policy: options.on_layout_change.unwrap_or(LayoutChange::Fixed),
+                wave: options.wave,
+                split: options.split,
                 opened: None,
                 order: Vec::new(),
                 channels: Vec::new(),

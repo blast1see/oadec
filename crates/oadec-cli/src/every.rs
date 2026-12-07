@@ -228,6 +228,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         // one to a file does
         on_layout_change: None,
         wave: asked.form.container.states_the_channels(),
+        split: asked.form.split,
         watcher: Some(watcher),
         size,
     };

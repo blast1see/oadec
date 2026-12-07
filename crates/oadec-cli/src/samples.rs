@@ -333,6 +333,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             .on_layout_change
             .or(to_stdout.then_some(LayoutChange::Stop)),
         wave: asked.form.container.states_the_channels(),
+        split: asked.form.split,
         watcher: Some(watcher),
         size,
     };

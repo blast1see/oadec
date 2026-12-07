@@ -173,6 +173,19 @@ impl Frame<'_> {
             })
             .collect()
     }
+
+    /// What an output of the frame warns of before its samples: why its
+    /// mask is zero, where it is; or, `split` into a file of each channel,
+    /// the channels whose files carry no speaker bit
+    /// ([`crate::output::split_mask_warning`]).
+    #[must_use]
+    pub fn mask_warning_of(&self, split: bool) -> Option<String> {
+        if split {
+            crate::output::split_mask_warning(&self.names(), &self.masks())
+        } else {
+            self.mask_warning.map(str::to_string)
+        }
+    }
 }
 
 /// What a decode makes of each access unit its decoder decoded: the silence
@@ -1138,6 +1151,13 @@ pub trait PcmSink {
     /// WAVE file does and headerless samples do not.
     fn states_the_channels(&self) -> bool;
 
+    /// Whether the output is a file of each channel (`--split-mono`), each
+    /// with its channel's own speaker bit: what is warned of is then the
+    /// channels whose files have none, and not the mask of the whole.
+    fn splits(&self) -> bool {
+        false
+    }
+
     /// The names of the channels in the order they are written, the labels
     /// the summary prints, and the WAVE speaker bit of each as a mask, zero
     /// where WAVE has none; said before `begin`, and again before a `begin`
@@ -1401,7 +1421,7 @@ impl Delivery {
         if !self.output_started {
             self.output_started = true;
             if sink.states_the_channels()
-                && let Some(warning) = frame.mask_warning
+                && let Some(warning) = frame.mask_warning_of(sink.splits())
             {
                 writeln!(remarks, "warning: {warning}")?;
             }
@@ -1675,7 +1695,7 @@ pub fn run_every(
             };
             if !w.started {
                 w.started = true;
-                if wav && let Some(warning) = frame.mask_warning {
+                if wav && let Some(warning) = frame.mask_warning_of(form.split) {
                     writeln!(err, "warning: presentation {}: {warning}", w.presentation)?;
                 }
                 PcmSink::channel_names(&mut w.file, &frame.names(), &frame.masks());
