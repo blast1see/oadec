@@ -819,7 +819,10 @@ pub(crate) struct SinkSummary {
     pub(crate) frames: u64,
     pub(crate) channels: usize,
     pub(crate) events: u64,
-    pub(crate) paths: Vec<PathBuf>,
+    /// What the summary line names the output by: its last file, or the
+    /// pattern of a render's mono files, which is no file (the files a
+    /// refused stream takes away are the writer's own, [`Sink::discard`]).
+    pub(crate) shown: PathBuf,
     pub(crate) note: String,
     pub(crate) losses: LossLedger,
     /// What an ADM file has more of than the profile allows, as stderr says
@@ -955,7 +958,7 @@ impl Sink {
             let paths = match &w {
                 Writer::Damf(w) => w.paths().to_vec(),
                 Writer::Adm(w) => vec![w.path().to_path_buf()],
-                Writer::Render(w) => vec![w.path().to_path_buf()],
+                Writer::Render(w) => w.paths().to_vec(),
             };
             // what closing them says no longer matters: they go
             let _ = Self::close(w, 0, None);
@@ -988,13 +991,13 @@ impl Sink {
         let (skipped, said) = left_out.map_or((0, Vec::new()), |(n, line)| (n, vec![line]));
         match w {
             Writer::Damf(w) => {
-                let paths = w.paths().to_vec();
+                let shown = w.paths().last().cloned().unwrap_or_default();
                 let s = w.finish()?;
                 Ok(SinkSummary {
                     frames: s.frames,
                     channels: s.channels,
                     events: s.events,
-                    paths,
+                    shown,
                     note: String::new(),
                     losses: s.losses,
                     profile: Vec::new(),
@@ -1008,7 +1011,7 @@ impl Sink {
                     frames: s.frames,
                     channels: s.channels,
                     events: events - skipped,
-                    paths: vec![path],
+                    shown: path,
                     note: format!(
                         ", {} object blocks, {} bytes{}",
                         s.blocks,
@@ -1021,13 +1024,13 @@ impl Sink {
                 })
             }
             Writer::Render(w) => {
-                let path = w.path().to_path_buf();
+                let shown = w.path().to_path_buf();
                 let s = (*w).finish()?;
                 Ok(SinkSummary {
                     frames: s.frames,
                     channels: s.channels,
                     events: s.events,
-                    paths: vec![path],
+                    shown,
                     note: format!(
                         "{}{}",
                         s.files
@@ -1185,10 +1188,7 @@ impl Written {
             format_duration(
                 self.sink.frames as f64 / f64::from(self.session.sampling_frequency.max(1))
             ),
-            self.sink
-                .paths
-                .last()
-                .map_or_else(String::new, |p| p.display().to_string()),
+            self.sink.shown.display(),
             self.sink.note
         )?;
         print_said(&self.sink, err)?;
@@ -1629,7 +1629,7 @@ mod tests {
             frames: 0,
             channels: 0,
             events: 0,
-            paths: Vec::new(),
+            shown: PathBuf::new(),
             note: String::new(),
             losses: LossLedger::default(),
             profile: vec![line.to_string()],

@@ -5903,6 +5903,14 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '                w.note_payload(o, crate::damf::payload_start(base, offset, o));',
      '                w.note_payload(o, crate::damf::payload_start(base, offset, o) + 256);'),
+    # round 10, P13 (2b, G8c B1): a render refused after it opened its files
+    # takes every one of them away, the mono files of --split-mono as well,
+    # not the pattern the summary names them by. Killer: cli_object_columns'
+    # first payload after the first second, judged where it comes.
+    ('r10-p13-render-discard-takes-the-pattern',
+     'crates/oadec-engine/src/damf.rs',
+     '                Writer::Render(w) => w.paths().to_vec(),',
+     '                Writer::Render(w) => vec![w.path().to_path_buf()],'),
     # round 10, P8: the trims of TS 103 448 clause 5.3 and the panner targets
     # of its annex A. Killers: trim::tests, renderer::tests of the trims,
     # layout::tests of the targets, the engine's render tests, cli_trim_mode's

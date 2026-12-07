@@ -260,7 +260,8 @@ what its default outputs change is under Changed.
   part. Where the first payload comes in the first second of the stream,
   the refusal comes before anything is written; where it comes later, which
   the pass that reads it ahead does not reach, the refusal comes where the
-  decode meets it, and the files begun are removed. Up to 0.12.0 it was
+  decode meets it, and the files begun are removed (a render's as well,
+  every mono file of `--split-mono` among them). Up to 0.12.0 it was
   written with a warning,
   the audio in the columns of the major sync and the metadata by the ids of
   the payload, so the metadata of an element went with the audio of

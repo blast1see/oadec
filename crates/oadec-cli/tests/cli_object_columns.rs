@@ -439,7 +439,9 @@ fn a_first_payload_that_is_not_whole_is_judged_before_anything_is_written() {
 /// units at most. A stream whose first payload comes later is judged when
 /// the decode reaches it: one that moves the elements is refused there and
 /// the files begun are taken away, so nothing is left written; one that
-/// agrees is written.
+/// agrees is written. So for a render as for DAMF and ADM, and for the mono
+/// files of a render with `--split-mono`, every one of them, whatever the
+/// container (round 10, G8c B1).
 #[test]
 fn a_first_payload_after_the_first_second_is_judged_where_it_comes() {
     let dir = temp("late");
@@ -447,31 +449,69 @@ fn a_first_payload_after_the_first_second_is_judged_where_it_comes() {
     let late = 1300;
     let moved = without_metadata_before(&with_major_sync_bit(&stream, 229, false), late);
     let agrees = without_metadata_before(&stream, late);
+    // the name of the output, its options, and the mono files it makes
+    let outputs: [(&str, &[&str], usize); 7] = [
+        ("damf", &["--format", "damf"], 0),
+        ("adm", &["--format", "adm"], 0),
+        ("render.wav", &["--render", "7.1.4"], 0),
+        ("wav-split.wav", &["--render", "7.1.4", "--split-mono"], 12),
+        (
+            "caf-split.caf",
+            &["--render", "5.1", "--split-mono", "--format", "caf"],
+            6,
+        ),
+        (
+            "w64-split.w64",
+            &[
+                "--render",
+                "2.0",
+                "--split-mono",
+                "--format",
+                "w64",
+                "--sample-format",
+                "s24",
+            ],
+            2,
+        ),
+        ("pcm-split.pcm", &["--render", "5.1", "--split-mono"], 6),
+    ];
     for (tag, bytes) in [("moved", &moved), ("agrees", &agrees)] {
         let input = dir.join(format!("{tag}.mlp"));
         std::fs::write(&input, bytes).unwrap();
         let out = dir.join(format!("out-{tag}"));
         std::fs::create_dir_all(&out).unwrap();
-        for format in ["damf", "adm"] {
-            let o = oadec(&[
+        for (name, options, mono) in outputs {
+            let target = out.join(name);
+            let mut args = vec![
                 "decode",
                 input.to_str().unwrap(),
-                "--format",
-                format,
                 "-o",
-                out.join(format).to_str().unwrap(),
-            ]);
+                target.to_str().unwrap(),
+            ];
+            args.extend(options);
+            if name.ends_with(".pcm") {
+                args.extend(["--format", "pcm"]);
+            }
+            let o = oadec(&args);
             let said = stderr(&o);
+            let stem = name.split('.').next().unwrap();
+            let made: Vec<String> = files(&out)
+                .into_iter()
+                .filter(|f| f.starts_with(&format!("{stem}.")))
+                .collect();
             if tag == "moved" {
-                assert_eq!(o.status.code(), Some(2), "{tag} {format}: {said}");
+                assert_eq!(o.status.code(), Some(2), "{tag} {name}: {said}");
                 assert!(
                     said.contains("in column 0 of the audio"),
-                    "{tag} {format}: {said}"
+                    "{tag} {name}: {said}"
                 );
-                assert_eq!(files(&out), Vec::<String>::new(), "{tag} {format}");
+                assert_eq!(files(&out), Vec::<String>::new(), "{tag} {name}");
             } else {
-                assert_ne!(o.status.code(), Some(2), "{tag} {format}: {said}");
-                assert!(!files(&out).is_empty(), "{tag} {format}");
+                assert_ne!(o.status.code(), Some(2), "{tag} {name}: {said}");
+                assert!(!made.is_empty(), "{tag} {name}");
+                if mono > 0 {
+                    assert_eq!(made.len(), mono, "{tag} {name}: {made:?}");
+                }
             }
         }
     }

@@ -421,8 +421,16 @@ impl RenderWriter {
         self.out.write(&self.bytes)
     }
 
+    /// The name the summary gives the output: its file, or the pattern of
+    /// its mono files (`name.*.wav`), which is no file.
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The files the render made: its file, or the mono file of each
+    /// channel; what a refused stream takes away.
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        self.out.paths()
     }
 
     /// Closes the file and says what was rendered.

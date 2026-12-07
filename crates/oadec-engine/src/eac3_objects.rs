@@ -1669,10 +1669,7 @@ impl Written {
             summary.frames,
             summary.channels,
             format_duration(summary.frames as f64 / f64::from(rate.max(1))),
-            summary
-                .paths
-                .last()
-                .map_or_else(String::new, |p| p.display().to_string()),
+            summary.shown.display(),
             summary.note
         )?;
         crate::damf::print_said(summary, err)?;
