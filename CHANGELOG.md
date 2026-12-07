@@ -189,8 +189,23 @@ Semantic Versioning.
   its own (the `timing.invalid_branch` message and the four fields of a
   branch in `--json`). An interval of 0 fails the data rate, so the branch
   is invalid as before and no verdict changes.
+- **`--decorrelate` with `--ecpl-spec`: a frame held back for enhanced
+  coupling keeps the decorrelation it was given under.** A change of scope
+  while the decoder held a frame, as when a dependent substream appears,
+  was taken by the held frame too, which was then left plain and counted as
+  such. The default decode is unchanged.
 
 ### Documentation
+
+- `--decorrelate`: what was measured of where it differs from Dolby's
+  decoder. The order of transient pre-noise processing and the
+  decorrelation was measured against Dolby's on two 3/2 streams and is
+  kept; the 33 dB of the stream with bursts lies in the first four blocks
+  after a burst; two 7.1 streams coupled in both substreams, made for the
+  check, stand at 83 to 92 dB in the front pair and 45 to 51 dB in the side
+  and rear pairs; a concealed frame and a frame of fewer than six blocks are
+  still not measured (`docs/eac3.md`). Forty groups of one of them are a new
+  test fixture, `eac3-71-coupled.ec3`.
 
 - What differs from truehdd 0.7.1 by choice: a copy presentation decoded by
   itself, the text of a DAMF `pos`, `scBedConfiguration`, an object output

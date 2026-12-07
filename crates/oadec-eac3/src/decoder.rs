@@ -45,6 +45,9 @@ pub struct Decoded {
     pub breaches: Vec<crate::Breach>,
 }
 
+/// A mode and a scope of the decorrelation ([`Decoder::set_decorrelation`]).
+type Told = (Decorrelation, ProgrammeScope);
+
 /// Decodes a sequence of syncframes of one substream.
 #[derive(Debug)]
 pub struct Decoder {
@@ -56,9 +59,10 @@ pub struct Decoder {
     /// Enhanced coupling synthesis, which needs the following block.
     ecpl: ecpl::Synth,
     /// A parsed frame whose last block still needs the next frame's first
-    /// enhanced coupling block (clause E.3.5.5.1), and whether it is silence
-    /// standing in for a frame that would not decode.
-    hold: Option<(Frame, bool)>,
+    /// enhanced coupling block (clause E.3.5.5.1), whether it is silence
+    /// standing in for a frame that would not decode, and the decorrelation
+    /// it was taken under.
+    hold: Option<(Frame, bool, Told)>,
     /// Set by the first frame that uses enhanced coupling and never cleared
     /// except by `reset`: once the decoder holds a frame it must hold every
     /// frame, so that `decode` yields at most one frame per call.
@@ -67,9 +71,14 @@ pub struct Decoder {
     /// reach into frames that are not decoded yet (clause E.3.7).
     post: tpnp::Post<Decoded>,
     /// The experimental decorrelation of the coupled channels, off unless
-    /// [`Decoder::set_decorrelation`] turns it on (`crate::decorr`).
+    /// [`Decoder::set_decorrelation`] turns it on (`crate::decorr`): the
+    /// mode and scope of the frame rendered last.
     decorrelation: Decorrelation,
     scope: ProgrammeScope,
+    /// The mode and scope [`Decoder::set_decorrelation`] gave last, which
+    /// every frame taken from then on is rendered with. A frame held back
+    /// for enhanced coupling keeps the one it was taken under.
+    told: Told,
     decorrelator: Decorrelator,
     /// What the decorrelation did to the frame rendered last.
     decorrelation_status: Status,
@@ -104,6 +113,7 @@ impl Decoder {
             post: tpnp::Post::new(),
             decorrelation: Decorrelation::Off,
             scope: ProgrammeScope::Unknown,
+            told: (Decorrelation::Off, ProgrammeScope::Unknown),
             decorrelator: Decorrelator::new(),
             decorrelation_status: Status::NotApplied(NotApplied::Off),
             ecpl_model: ecpl::Model::Off,
@@ -154,7 +164,20 @@ impl Decoder {
     /// dependent substream of a 7.1 programme ([`ProgrammeScope::SevenOne`]).
     /// A decode with it is not claimed to equal Dolby's. Any change of mode
     /// or scope brings every state of the decorrelation back to its start.
+    ///
+    /// The mode and scope hold for the frames given to the decoder from now
+    /// on. A frame the decoder holds back for enhanced coupling
+    /// ([`Self::holds_a_frame`]) is rendered with what was said when it was
+    /// given, and the change takes effect after it.
     pub fn set_decorrelation(&mut self, mode: Decorrelation, scope: ProgrammeScope) {
+        self.told = (mode, scope);
+        if self.hold.is_none() {
+            self.apply(mode, scope);
+        }
+    }
+
+    /// Makes `mode` and `scope` those of the frames rendered from now on.
+    fn apply(&mut self, mode: Decorrelation, scope: ProgrammeScope) {
         if (mode, scope) != (self.decorrelation, self.scope) {
             self.decorrelator.reset();
         }
@@ -181,7 +204,7 @@ impl Decoder {
     /// [`Decorrelation::Off`] for a decoder never told one.
     #[must_use]
     pub fn decorrelation(&self) -> Decorrelation {
-        self.decorrelation
+        self.told.0
     }
 
     /// Whether the decoder holds a decoded frame back for enhanced coupling
@@ -330,20 +353,21 @@ impl Decoder {
     /// Takes one frame in, decoded or standing in for one, and hands out
     /// the frame that is now final.
     fn take(&mut self, frame: Frame, concealed: bool) -> Result<Option<Decoded>> {
+        let told = self.told;
         let ready = if self.holding {
             let next = first_ecpl(&frame);
             self.hold
-                .replace((frame, concealed))
-                .map(|(held, was)| (held, next, was))
+                .replace((frame, concealed, told))
+                .map(|(held, was, then)| (held, next, was, then))
         } else if frame.blocks.iter().any(|b| b.ecpl.is_some()) {
             self.holding = true;
-            self.hold = Some((frame, concealed));
+            self.hold = Some((frame, concealed, told));
             None
         } else {
-            Some((frame, None, concealed))
+            Some((frame, None, concealed, told))
         };
-        if let Some((frame, next, concealed)) = ready {
-            self.render(frame, next, concealed)?;
+        if let Some((frame, next, concealed, then)) = ready {
+            self.render(frame, next, concealed, then)?;
         }
         Ok(self.release(false))
     }
@@ -353,8 +377,8 @@ impl Decoder {
     /// is lost: both the enhanced coupling lookahead and the transient
     /// pre-noise buffer drain through it.
     pub fn flush(&mut self) -> Result<Option<Decoded>> {
-        if let Some((held, concealed)) = self.hold.take() {
-            self.render(held, None, concealed)?;
+        if let Some((held, concealed, then)) = self.hold.take() {
+            self.render(held, None, concealed, then)?;
         }
         Ok(self.release(true))
     }
@@ -370,7 +394,15 @@ impl Decoder {
     /// frame. `next` is the following frame's first enhanced coupling block,
     /// which the frame's last block needs; `None` means zero (clause
     /// E.3.5.5.1: a neighbour without enhanced coupling contributes nothing).
-    fn render(&mut self, mut frame: Frame, next: Option<[f64; N]>, concealed: bool) -> Result<()> {
+    fn render(
+        &mut self,
+        mut frame: Frame,
+        next: Option<[f64; N]>,
+        concealed: bool,
+        (mode, scope): Told,
+    ) -> Result<()> {
+        // the decorrelation the frame was taken under
+        self.apply(mode, scope);
         let nch = frame.header.nchans();
         let layout = (frame.header.acmod, frame.header.lfeon);
         if self.layout != Some(layout) {

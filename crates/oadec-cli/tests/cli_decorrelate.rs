@@ -227,6 +227,50 @@ fn a_seven_one_programme_is_taken() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The channels of a WAVE file of 32-bit floats, each as the bits of its
+/// samples.
+fn channels_of(wave: &[u8]) -> Vec<Vec<u32>> {
+    let (channels, data) = wave_samples(wave);
+    let mut out = vec![Vec::new(); channels];
+    for (i, s) in data.as_chunks::<4>().0.iter().enumerate() {
+        out[i % channels].push(u32::from_le_bytes(*s));
+    }
+    out
+}
+
+/// A 7.1 programme coupled in both substreams is decorrelated in both:
+/// every frame of each is said to be, the front pair, the side pair and the
+/// rear pair change and the centre and the LFE do not. The core alone
+/// (`--core-only`) keeps the programme's scope, so its front pair is the
+/// programme's, bit for bit.
+#[test]
+fn a_seven_one_programme_coupled_in_both_substreams_is_decorrelated() {
+    let dir = temp("seven-one-coupled");
+    let path = fixture("eac3-71-coupled.ec3");
+    let (_, without) = decode(&path, &[], &dir, "plain");
+    let (run, report, with) = reported(&path, &["--decorrelate"], &dir, "with");
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    let frames = 2 * report["units"].as_u64().unwrap();
+    assert_eq!(frames, 80);
+    assert_eq!(decorrelation(&report), [(true, None, frames)]);
+    let (plain, decorrelated) = (channels_of(&without), channels_of(&with));
+    assert_eq!(plain.len(), 8);
+    for (ch, (a, b)) in plain.iter().zip(&decorrelated).enumerate() {
+        assert_eq!(a.len(), b.len(), "channel {ch}");
+        // WAVE order: L R C LFE, then the rear and the side pairs
+        assert_eq!(a == b, ch == 2 || ch == 3, "channel {ch}");
+    }
+    let (_, core) = decode(&path, &["--decorrelate", "--core-only"], &dir, "core");
+    let core = channels_of(&core);
+    assert_eq!(core.len(), 6);
+    assert_eq!(
+        core[..2],
+        decorrelated[..2],
+        "the front pair of the core alone"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A stereo programme and the 5.1 core of an object programme, each its
 /// independent substream alone and coupled, come out decorrelated, and
 /// every frame is said to be.
