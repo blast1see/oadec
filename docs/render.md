@@ -70,12 +70,16 @@ approximate.
   audio is laid out as the major sync says, an element a column, and the
   events find their element by id, as the DAMF writer writes them. Where the
   two agree column for column and the metadata has more elements at the end,
-  the render goes on as the DAMF writer does: the events of the elements
-  beyond the audio are left out (they have no column), and the run says how
-  many and of which ids. Where an element moves to another column (the major
+  the render goes on as DAMF and ADM do: the events of the elements beyond
+  the audio are left out (they have no column), and the run says how many
+  and of which ids. Where an element moves to another column (the major
   sync says no LFE and the metadata has one), an event would reach the audio
-  of another element: the render is refused before anything is written
-  (exit 2).
+  of another element: the render is refused (exit 2), as DAMF and ADM
+  refuse such a stream. Where the first payload comes in the first second,
+  the refusal comes before anything is written; where it comes later, the
+  refusal comes where the decode meets it, and the file begun is removed
+  (`docs/oamd.md`). The events counted are those that
+  reach an element, as DAMF and ADM count those they write.
 - **E-AC-3 whose sampling frequency changes part way**: a render is of one
   rate (a WAVE header, the responses of a binaural set), so it ends at the
   first frame group of the new rate, in every layout, as a TrueHD decode ends

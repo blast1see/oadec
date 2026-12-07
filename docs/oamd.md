@@ -276,6 +276,34 @@ So `oadec` names the ISF channels and gives their samples, and puts them nowhere
   `ISF 16ch_intermediate_spatial_format 0 (reserved)`, and DAMF and ADM refuse
   it with that name. A major sync whose bed, ISF channels and dynamic objects
   do not come to `16ch_channel_count` is refused by DAMF and ADM by name.
+* The audio of a DAMF or ADM output is laid out as the major sync says, an
+  element a column, and the metadata finds its element by id. A first Object
+  Audio Metadata payload whose elements stand in other columns than the
+  major sync's (the major sync says no LFE, and the payload has one before
+  its objects) would put the metadata of an element on the audio of
+  another: the stream is refused (exit 2), the run naming the first column
+  at which the two part. Up to 0.12.0 it was written with a warning. Where
+  the first payload comes in the first second of the stream (1200 access
+  units), the refusal comes before anything is written. Where it comes
+  later, the refusal comes where the decode meets it, and the files already
+  begun are removed: nothing is left written. The first payload, whole or
+  not, is read ahead as the decode reads it: the pass decodes the units, so
+  it stops where the decode stops (a change of the configuration, of the
+  channel count or of the channel assignment) and never judges a payload
+  after such a change against the major sync before it. The search for the
+  first whole payload, whose warp mode and trim configurations
+  `--warp-mode stream` and `--trim-mode stream` (the defaults) name, is not
+  held to that second: past it the pass parses the units without decoding
+  them, to the end of a file, and stops at a change to another layout, as
+  it did up to 0.12.0. A stream read from standard input is read ahead from
+  the units held for its decode, which takes them after the pass, and is
+  judged as a file of it is; the whole payload is looked for in its first
+  64 MiB (`docs/streaming.md`). A payload that agrees with the major sync column
+  for column, with more elements or fewer after them, is written, with the
+  warning that the two differ. The events of an element after the major
+  sync's have no column: they are counted and left out, as a render leaves
+  them out, and the run says how many and of which ids (exit as before). Up
+  to 0.12.0 DAMF wrote them for an id its header does not have.
 
 The streams `crates/oadec-cli/tests/cli_isf.rs` writes with `oadec-synth`
 (SR7.3.0.0 alone and with C, LFE and two objects, SR9.5.0.0 with LFE and an

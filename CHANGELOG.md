@@ -164,9 +164,11 @@ what its default outputs change is under Changed.
   peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of
   `verify` run on a thread of their own over the units of the same pass; the
   files, the loss report, what is said and the exit code are those of the
-  decode of the file. Under `--warp-mode stream` or `--trim-mode stream` a
-  TrueHD stream holds at most its first 64 MiB while it looks for its first
-  whole payload. A file is decoded as before. An ADM BWF file still cannot go
+  decode of the file. A TrueHD stream holds the units it reads ahead for its
+  first payloads and decodes them after it, under every option: its first
+  second, for the payload whose columns are judged, and under `--warp-mode
+  stream` or `--trim-mode stream`, the defaults, at most its first 64 MiB
+  while it looks for its first whole payload. A file is decoded as before. An ADM BWF file still cannot go
   to standard output: Dolby's tools refuse the only form a one-pass writer can
   make (`docs/streaming.md`).
 - **`decode --joc-compat` defaults to `dolby`; a change of the default
@@ -202,6 +204,31 @@ what its default outputs change is under Changed.
   events over 28 scenes were 256 apart before), and the objects' audio of the
   two decodes is aligned at lag 0. The audio, PCM output, TrueHD and what
   `info` and `verify` report do not change (`docs/joc.md`).
+
+- **A TrueHD stream whose first Object Audio Metadata places its elements
+  in other columns than its major sync is refused by `--format damf` and
+  `adm` (exit 2)**, and the run names the first column at which the two
+  part. Where the first payload comes in the first second of the stream,
+  the refusal comes before anything is written; where it comes later, which
+  the pass that reads it ahead does not reach, the refusal comes where the
+  decode meets it, and the files begun are removed. Up to 0.12.0 it was
+  written with a warning,
+  the audio in the columns of the major sync and the metadata by the ids of
+  the payload, so the metadata of an element went with the audio of
+  another (a major sync that says no LFE over a payload with an LFE before
+  its objects put the first object's metadata on the LFE's audio). This is
+  a change of the default output, and only of such streams: none of the 127
+  streams of the measurement corpus, and no log of a library run, shows
+  the warning. Where the payload agrees with the major sync column for
+  column and has more elements after them, the events of those elements,
+  which have no column of audio, are left out of DAMF and ADM, counted, and
+  the run says how many and of which ids; DAMF wrote them before, for an id
+  its header does not have, and ADM dropped them without a word. The
+  `metadata:` line of DAMF, ADM and a render counts the events that reach
+  an element, those left out apart. The exit code does not change. Every
+  other stream, the 127 among them, is written to the byte as before. A
+  stream read from standard input is refused as a file of it is: the units
+  the pass ahead reads are held and decoded after it (`docs/oamd.md`).
 
 ### Fixed
 

@@ -252,16 +252,22 @@ written from the pipe were the bytes of those written from the file, and so
 was the loss report.
 
 **What is held.** Nothing of the stream is held but the units being decoded,
-with one exception. With `--warp-mode stream` or `--trim-mode stream`, the
-defaults since round 10, a TrueHD stream's header is written from its first whole payload, the first
-whose elements all fit their declared sizes (`docs/oamd.md`), and the header
-is written when the files open. A file is read ahead for that payload; a
-stream read once holds its units until the payload has come, and at most the
-first 64 MiB of the stream. When no whole payload is in them, the files are
-opened with the default mode and no trim configurations, after the note
-`no whole Object Audio Metadata payload in the first 64 MiB of a stream read
-as it arrives`; the decode of the file would have looked further, and only
-then can the two differ.
+with one exception: the object output of a TrueHD stream reads its first
+payloads before its files open (`docs/oamd.md`). Its first payload, whose
+columns are judged against the major sync, is looked for in the first
+second of the stream (1200 access units); with `--warp-mode stream` or
+`--trim-mode stream`, the defaults since round 10, its first whole payload
+too, the first whose elements all fit their declared sizes, from which the
+header is written when the files open. A file is read ahead for them in a
+pass of its own, for the whole payload to the end of the file. A stream read
+once holds the units that pass reads and the decode takes them after it, so
+nothing of the stream is read twice and nothing is lost: the first second at
+most, and while it looks for the whole payload at most the first 64 MiB of
+the stream. When no whole payload is in them, the files are opened with the
+default mode and no trim configurations, after the note `no whole Object
+Audio Metadata payload in the first 64 MiB of a stream read as it arrives`;
+the decode of the file would have looked further, and only then can the two
+differ.
 
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
 the stream, so with it standard input is still taken whole.

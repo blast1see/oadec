@@ -1,6 +1,7 @@
 //! `oadec decode --format damf|adm`: the object presentation and its metadata
 //! as a Dolby Atmos Master Format set or an ADM BWF file.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use oadec_emdf::container::{self, PAYLOAD_ID_OAMD};
 use oadec_emdf::oamd::{BedChannel, Oamd, TRIM_CONFIGS, TrimConfig};
+use oadec_render::{Element, ElementSpec, program_elements};
 use oadec_spatial::program::ISF_TYPES;
 use oadec_spatial::{
     AdmError, AdmOptions, AdmWriter, DamfError, DamfOptions, DamfWriter, Event, Interpolation,
@@ -194,7 +196,7 @@ pub(crate) fn open_sink_for(
 }
 
 /// Opens the output of a TrueHD stream whose first whole payload is
-/// `first` (see [`first_truehd_payload`]; `None` when it has none or the
+/// `first` (see [`read_ahead`]; `None` when it has none or the
 /// options do not ask for it): its warp mode and its trim configurations,
 /// as the E-AC-3 output takes them from its first payload. Dolby's TrueHD
 /// encoder writes both into every payload (M8.3 and M9.20); round 10 took a
@@ -232,7 +234,9 @@ fn is_whole(oamd: &Oamd) -> bool {
 }
 
 /// The first of `payloads`, Object Audio Metadata payloads in stream order,
-/// that parses and is whole ([`is_whole`]).
+/// that parses and is whole ([`is_whole`]), as the pass ahead takes it
+/// ([`read_ahead`]).
+#[cfg(test)]
 fn first_whole<'a>(payloads: impl IntoIterator<Item = &'a [u8]>) -> Option<Oamd> {
     payloads
         .into_iter()
@@ -240,68 +244,231 @@ fn first_whole<'a>(payloads: impl IntoIterator<Item = &'a [u8]>) -> Option<Oamd>
         .find(is_whole)
 }
 
-/// What stops [`first_truehd_payload`]'s pass: the payload it was after, or
-/// `None` at a change of configuration the decode stops at too.
+/// An element as a run names it.
+fn element_name(e: &ElementSpec) -> String {
+    match (e.kind, e.id) {
+        (Element::Bed(ch), _) => format!("bed channel {ch:?}"),
+        (Element::Object, Some(id)) => format!("object {id}"),
+        (Element::Object, None) => "an object".to_string(),
+        (Element::Silent, _) => "an intermediate-spatial-format object".to_string(),
+    }
+}
+
+/// Whether the elements of `first`, the programme of the first Object Audio
+/// Metadata of a TrueHD stream, are those of `sync`, the programme of its
+/// major sync, at the same columns.
+///
+/// The audio of an object output, and of a render, is laid out as the major
+/// sync says, a column an element, and the events find their element by id.
+/// Where the two agree column for column, and `first` has more elements or
+/// fewer at the end, every event finds the audio of its element, or none.
+/// Where an element moves, the metadata of an element would go with the
+/// audio of another: the stream is refused, by DAMF and ADM as by a render
+/// (`render`), before anything is written.
+///
+/// # Errors
+/// The first column at which the two programmes place different elements
+/// ([`Moved`]).
+pub(crate) fn same_columns(sync: &Program, first: &Program, render: bool) -> Result<()> {
+    let (a, b) = (program_elements(sync), program_elements(first));
+    if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
+        return Err(Moved(format!(
+            "{}the major sync puts {} in column {i} of the audio and the first Object Audio Metadata puts {} there ({} elements and {}); {}",
+            if render { "render: " } else { "" },
+            element_name(&a[i]),
+            element_name(&b[i]),
+            a.len(),
+            b.len(),
+            if render {
+                "the events would reach the audio of other elements, so the stream is not rendered"
+            } else {
+                "the metadata of an element would be written for the audio of another, so nothing is written"
+            }
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// The refusal of [`same_columns`]. A pass that meets it after the output
+/// opened takes the output away ([`Sink::discard`]).
 #[derive(Debug)]
-struct Found(Option<Oamd>);
+struct Moved(String);
 
-impl fmt::Display for Found {
+impl fmt::Display for Moved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self.0 {
-            Some(_) => "the first whole payload",
-            None => "no whole payload before a change of configuration",
-        })
+        f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for Found {}
+impl std::error::Error for Moved {}
 
-/// The first whole Object Audio Metadata payload of a TrueHD stream
-/// ([`first_whole`]), read in a pass of its own that stops there, so that
-/// the output, which opens at the first access unit, can name what it
-/// declares. A unit that does not parse is passed over, as the decode
-/// conceals it, and the pass ends where the decode does, at a change to
-/// another layout. `None` when there is no whole payload before that.
-fn first_truehd_payload(source: &Source) -> Option<Oamd> {
-    let mut config: Option<StreamConfig> = None;
-    let pass = input::for_each_unit(source, |unit| {
-        let Ok((au, cfg)) = AccessUnit::parse(&unit.bytes, config.as_ref()) else {
-            return Ok(());
+/// How many access units the pass that reads the first payloads ahead
+/// ([`AheadPass`]) decodes at most: a second of a TrueHD stream, which has
+/// 1200 access units a second at 48 and 96 kHz. Dolby's encoder writes a
+/// payload in the first access unit and in about every 38th after it
+/// (round 10, V7: the 127 streams of the corpus, 18 of the library), so a
+/// stream with metadata shows its first long before. One whose first comes
+/// later is judged where the decode meets it ([`write`]); the pass, which
+/// decodes what it reads to stop where the decode stops, costs a second of
+/// decoding at most, however long the stream and whether or not it has any.
+const AHEAD_UNITS: u64 = 1200;
+
+/// The read buffer of that pass over a file. The payloads it is after ride
+/// in the first access units; the buffer of a whole pass (4 MiB) would be
+/// filled for a few kilobytes.
+const AHEAD_CHUNK: usize = 64 << 10;
+
+/// The first payloads of a TrueHD stream, read before the output opens.
+#[derive(Debug, Default)]
+struct Ahead {
+    /// The first payload that parses, whole or not: the one the timeline
+    /// takes the programme of, and the one [`same_columns`] judges.
+    first: Option<Oamd>,
+    /// The first whole one ([`is_whole`]), whose warp mode and trim
+    /// configurations the output declares ([`wants_whole`]).
+    whole: Option<Oamd>,
+    /// The access units the pass read.
+    units: u64,
+    /// The look for the whole one gave up at [`HOLD_BYTES`] of a stream
+    /// read once ([`Hold`]).
+    capped: bool,
+}
+
+/// Whether the output declares what the first whole payload does: its warp
+/// mode under `--warp-mode stream`, and in a DAMF set its trim
+/// configurations under `--trim-mode stream` (both the default since round
+/// 10).
+fn wants_whole(opts: &Options) -> bool {
+    opts.warp == Some(Warp::Stream) || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm)
+}
+
+/// What stops [`read_ahead`]'s pass before the end of the stream.
+#[derive(Debug)]
+struct Enough;
+
+impl fmt::Display for Enough {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the pass ahead has read what it reads")
+    }
+}
+
+impl std::error::Error for Enough {}
+
+/// The pass that reads the first payloads of a TrueHD stream ([`Ahead`])
+/// before the output opens, a unit at a time, so that the output, which
+/// opens at the first access unit, is refused before it opens where the
+/// first moves an element ([`same_columns`]), and can name what the first
+/// whole one declares. Over a file it reads in a pass of its own
+/// ([`read_ahead`]); over a stream read once it reads the units the decode
+/// is held back from ([`Hold`]), which the decode then takes: the same units
+/// in the same way, so the same payloads.
+///
+/// The pass reads the units as the decode does: it decodes them, in a
+/// session of its own set as the decode's, so it stops where the decode
+/// stops (a change of the configuration, of the channel count or of the
+/// channel assignment, or a unit it will not conceal); it passes over the
+/// metadata of a unit the decode drops as a repeat; and it reads the
+/// payloads of a unit once the unit is decoded, as the decode does. It
+/// stops at the first payload (where the first whole one is wanted, at the
+/// first whole one), and after [`AHEAD_UNITS`] units. Past those, the look
+/// for the first whole payload alone goes on where it is wanted: to the end
+/// of a file, as the pass of 0.12.0 did, and to [`HOLD_BYTES`] of a stream
+/// read once; it parses the units without decoding them and stops at a
+/// change to another layout. The first payload is not taken there; the
+/// column check judges it where the decode meets it.
+struct AheadPass {
+    /// The first whole payload is wanted ([`wants_whole`]).
+    whole_too: bool,
+    session: Session,
+    config: Option<StreamConfig>,
+    ahead: Ahead,
+}
+
+impl AheadPass {
+    fn new(opts: &Options, whole_too: bool) -> Self {
+        let mut session = Session::new(3, opts.keep_duplicates, Order::Stream);
+        session.on_error(opts.on_error.unwrap_or(crate::decode::OnError::Conceal));
+        Self {
+            whole_too,
+            session,
+            config: None,
+            ahead: Ahead::default(),
+        }
+    }
+
+    /// Reads `unit`, the next of the stream; `false` once the pass has read
+    /// what it reads, which the units after it are not.
+    fn take(&mut self, unit: &oadec_truehd::Unit) -> bool {
+        let past = self.ahead.units >= AHEAD_UNITS;
+        self.ahead.units += 1;
+        let au = match AccessUnit::parse(&unit.bytes, self.config.as_ref()) {
+            Ok((au, cfg)) => {
+                if past
+                    && self
+                        .config
+                        .as_ref()
+                        .is_some_and(|c| c.incompatible_with(&cfg).is_some())
+                {
+                    return false;
+                }
+                self.config = Some(cfg);
+                Some(au)
+            }
+            Err(_) => None,
         };
-        if config
-            .as_ref()
-            .is_some_and(|c| c.incompatible_with(&cfg).is_some())
+        if !past {
+            match self.session.decode(unit, &mut io::sink()) {
+                Ok(Some(_)) => {}
+                Ok(None) => return self.reads_on(),
+                Err(_) => return false,
+            }
+        }
+        if let Some(extra) = au.as_ref().and_then(|au| au.extra.as_ref())
+            && let ExtraKind::Evolution { frame: evo, .. } = &extra.kind
+            && !evo.is_empty()
+            && let Ok(c) = container::parse_evolution(evo)
         {
-            return Err(Found(None).into());
+            for p in c.payloads.iter().filter(|p| p.id == PAYLOAD_ID_OAMD) {
+                if let Ok(oamd) = Oamd::parse(&p.data) {
+                    if self.ahead.whole.is_none() && is_whole(&oamd) {
+                        self.ahead.whole = Some(oamd.clone());
+                    }
+                    if self.ahead.first.is_none() && !past {
+                        self.ahead.first = Some(oamd);
+                    }
+                }
+            }
         }
-        config = Some(cfg);
-        if let Some(first) = first_of_unit(&au) {
-            return Err(Found(Some(first)).into());
+        self.reads_on()
+    }
+
+    /// Whether the pass reads another unit: within [`AHEAD_UNITS`], until
+    /// the first payload and the first whole one where it is wanted; past
+    /// them, until the first whole one where it is wanted.
+    fn reads_on(&self) -> bool {
+        let wanting = self.whole_too && self.ahead.whole.is_none();
+        if self.ahead.units >= AHEAD_UNITS {
+            wanting
+        } else {
+            self.ahead.first.is_none() || wanting
         }
-        Ok(())
-    });
-    pass.err()
-        .and_then(|e| e.downcast::<Found>().ok())
-        .and_then(|found| found.0)
+    }
 }
 
-/// The first whole Object Audio Metadata payload ([`first_whole`]) of the
-/// Evolution frame of one access unit, if it has one.
-fn first_of_unit(au: &AccessUnit) -> Option<Oamd> {
-    let extra = au.extra.as_ref()?;
-    let ExtraKind::Evolution { frame: evo, .. } = &extra.kind else {
-        return None;
-    };
-    if evo.is_empty() {
-        return None;
-    }
-    let c = container::parse_evolution(evo).ok()?;
-    first_whole(
-        c.payloads
-            .iter()
-            .filter(|p| p.id == PAYLOAD_ID_OAMD)
-            .map(|p| &p.data[..]),
-    )
+/// The first payloads of a file of a TrueHD stream ([`AheadPass`]), read in
+/// a pass of its own; `whole_too`: the first whole one is wanted
+/// ([`wants_whole`]).
+fn read_ahead(source: &Source, opts: &Options, whole_too: bool) -> Ahead {
+    let mut pass = AheadPass::new(opts, whole_too);
+    let _ = input::for_each_unit_with(source, AHEAD_CHUNK, |unit| {
+        if pass.take(&unit) {
+            Ok(())
+        } else {
+            Err(Enough.into())
+        }
+    });
+    pass.ahead
 }
 
 /// Why `--warp-mode stream` has no mode to keep for a TrueHD stream whose
@@ -617,7 +784,19 @@ pub(crate) fn program_from_major_sync(ms: &MajorSync) -> Result<Program> {
 /// hold. An ADM file used to be left with a RIFF size and a `data` size of
 /// zero, and the CAF audio of a DAMF set with the size of a file still being
 /// streamed.
-pub(crate) struct Sink(Option<Writer>);
+///
+/// The audio of a DAMF or ADM output has a column for each element of the
+/// programme it was opened with, and an event finds its element by id. An
+/// event of an element the programme does not have (a TrueHD stream whose
+/// metadata has more elements than its major sync) has no column: it is
+/// counted and left out, as a render leaves it out, and the run says how
+/// many.
+pub(crate) struct Sink {
+    writer: Option<Writer>,
+    ids: BTreeSet<u32>,
+    left_out: u64,
+    left_out_ids: BTreeSet<u32>,
+}
 
 enum Writer {
     Damf(DamfWriter),
@@ -627,9 +806,9 @@ enum Writer {
 
 impl Drop for Sink {
     fn drop(&mut self) {
-        if let Some(w) = self.0.take() {
+        if let Some(w) = self.writer.take() {
             // nothing to report an error to; the run is already failing
-            let _ = Sink::close(w, 0);
+            let _ = Sink::close(w, 0, None);
         }
     }
 }
@@ -652,6 +831,18 @@ pub(crate) struct SinkSummary {
 }
 
 impl Sink {
+    fn new(writer: Writer, program: &Program) -> Self {
+        Self {
+            writer: Some(writer),
+            ids: program_elements(program)
+                .iter()
+                .filter_map(|e| e.id)
+                .collect(),
+            left_out: 0,
+            left_out_ids: BTreeSet::new(),
+        }
+    }
+
     pub(crate) fn create(
         dir: &Path,
         name: &str,
@@ -663,7 +854,7 @@ impl Sink {
     ) -> Result<Self> {
         if let Some(to) = &opts.render {
             let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
-            return Ok(Self(Some(Writer::Render(Box::new(w)))));
+            return Ok(Self::new(Writer::Render(Box::new(w)), program));
         }
         if opts.adm {
             let mut options = AdmOptions {
@@ -679,7 +870,7 @@ impl Sink {
             }
             let path = dir.join(format!("{name}.wav"));
             match AdmWriter::create(&path, program, rate, &options) {
-                Ok(w) => Ok(Self(Some(Writer::Adm(w)))),
+                Ok(w) => Ok(Self::new(Writer::Adm(w), program)),
                 Err(AdmError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
@@ -698,7 +889,7 @@ impl Sink {
                 ..DamfOptions::default()
             };
             match DamfWriter::create(dir, name, program, rate, &options) {
-                Ok(w) => Ok(Self(Some(Writer::Damf(w)))),
+                Ok(w) => Ok(Self::new(Writer::Damf(w), program)),
                 Err(DamfError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
@@ -708,7 +899,7 @@ impl Sink {
     }
 
     fn writer(&mut self) -> &mut Writer {
-        self.0
+        self.writer
             .as_mut()
             .expect("a sink is open until it is finished")
     }
@@ -716,7 +907,7 @@ impl Sink {
     /// Whether the sink is a render, which takes the payloads
     /// ([`Sink::note_payload`]).
     pub(crate) fn is_render(&self) -> bool {
-        matches!(self.0, Some(Writer::Render(_)))
+        matches!(self.writer, Some(Writer::Render(_)))
     }
 
     /// Tells a render the trims of a payload the timeline has taken, from
@@ -729,6 +920,12 @@ impl Sink {
     }
 
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        // a render counts the events it has no element for itself
+        if !matches!(self.writer, Some(Writer::Render(_))) && !self.ids.contains(&event.id) {
+            self.left_out += 1;
+            self.left_out_ids.insert(event.id);
+            return Ok(());
+        }
         match self.writer() {
             Writer::Damf(w) => w.push_event(event),
             Writer::Adm(w) => {
@@ -751,12 +948,44 @@ impl Sink {
         }
     }
 
-    pub(crate) fn finish(mut self, events: u64) -> Result<SinkSummary> {
-        let w = self.0.take().expect("a sink is finished once");
-        Self::close(w, events)
+    /// Closes the files of the sink and takes them away: a stream refused
+    /// after the output opened leaves nothing written.
+    pub(crate) fn discard(mut self) {
+        if let Some(w) = self.writer.take() {
+            let paths = match &w {
+                Writer::Damf(w) => w.paths().to_vec(),
+                Writer::Adm(w) => vec![w.path().to_path_buf()],
+                Writer::Render(w) => vec![w.path().to_path_buf()],
+            };
+            // what closing them says no longer matters: they go
+            let _ = Self::close(w, 0, None);
+            for path in paths {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
-    fn close(w: Writer, events: u64) -> Result<SinkSummary> {
+    pub(crate) fn finish(mut self, events: u64) -> Result<SinkSummary> {
+        let w = self.writer.take().expect("a sink is finished once");
+        let left_out = (self.left_out > 0).then(|| {
+            let ids: Vec<String> = self.left_out_ids.iter().map(u32::to_string).collect();
+            (
+                self.left_out,
+                format!(
+                    "warning: {} events of elements the programme of the audio does not have (id {}) \
+                     were left out: no column of the audio is theirs",
+                    self.left_out,
+                    ids.join(", ")
+                ),
+            )
+        });
+        Self::close(w, events, left_out)
+    }
+
+    /// `left_out`: how many events of elements the audio has no column of
+    /// were left out, and the line that says so.
+    fn close(w: Writer, events: u64, left_out: Option<(u64, String)>) -> Result<SinkSummary> {
+        let (skipped, said) = left_out.map_or((0, Vec::new()), |(n, line)| (n, vec![line]));
         match w {
             Writer::Damf(w) => {
                 let paths = w.paths().to_vec();
@@ -769,7 +998,7 @@ impl Sink {
                     note: String::new(),
                     losses: s.losses,
                     profile: Vec::new(),
-                    said: Vec::new(),
+                    said,
                 })
             }
             Writer::Adm(w) => {
@@ -778,7 +1007,7 @@ impl Sink {
                 Ok(SinkSummary {
                     frames: s.frames,
                     channels: s.channels,
-                    events,
+                    events: events - skipped,
                     paths: vec![path],
                     note: format!(
                         ", {} object blocks, {} bytes{}",
@@ -788,7 +1017,7 @@ impl Sink {
                     ),
                     losses: s.losses,
                     profile: s.profile,
-                    said: Vec::new(),
+                    said,
                 })
             }
             Writer::Render(w) => {
@@ -849,39 +1078,40 @@ impl Checked {
 }
 
 /// How much of a stream read once, as it arrives, the object output of a
-/// TrueHD stream holds back under `--warp-mode stream` or `--trim-mode
-/// stream` (the default since round 10) while it looks for the first whole
-/// payload, which a decode of a
-/// file reads in a pass of its own (`first_truehd_payload`) before the output
-/// opens.
+/// TrueHD stream holds back while the pass ahead reads it ([`AheadPass`]),
+/// which over a file reads in a pass of its own ([`read_ahead`]) before the
+/// output opens. The first payload is in the first second; the first whole
+/// one, wanted under `--warp-mode stream` or `--trim-mode stream` (the
+/// default since round 10), is looked for to here, and a stream whose first
+/// whole payload comes later is written as one without (a note says so).
 const HOLD_BYTES: usize = 64 << 20;
 
 /// What [`Hold::take`] says of the unit it was given.
 enum Held {
-    /// Still looking: the unit is held.
+    /// The pass ahead reads on: the unit is held.
     Waiting,
-    /// The look is over: what `first_truehd_payload` gives a file of the
-    /// same bytes, unless `capped`.
-    Over { first: Option<Oamd>, capped: bool },
+    /// The pass ahead is over: what it gives a file of the same bytes,
+    /// unless `capped`.
+    Over(Ahead),
 }
 
-/// The units of a TrueHD stream read once, held until the first whole
-/// payload says what the output names: what `first_truehd_payload` looks
-/// for, looked for in the same way, unit by unit.
+/// The units of a TrueHD stream read once, held while the pass ahead reads
+/// them ([`AheadPass`]), and then given to the decode, which reads them
+/// after it: a stream read once is not read again.
 struct Hold {
     units: Vec<oadec_truehd::Unit>,
     bytes: usize,
-    config: Option<StreamConfig>,
+    pass: AheadPass,
     /// How many bytes of units it holds before it gives up.
     cap: usize,
 }
 
 impl Hold {
-    fn new(cap: usize) -> Self {
+    fn new(pass: AheadPass, cap: usize) -> Self {
         Self {
             units: Vec::new(),
             bytes: 0,
-            config: None,
+            pass,
             cap,
         }
     }
@@ -889,30 +1119,13 @@ impl Hold {
     fn take(&mut self, unit: &oadec_truehd::Unit) -> Held {
         self.units.push(unit.clone());
         self.bytes += unit.bytes.len();
-        if let Ok((au, cfg)) = AccessUnit::parse(&unit.bytes, self.config.as_ref()) {
-            if self
-                .config
-                .as_ref()
-                .is_some_and(|c| c.incompatible_with(&cfg).is_some())
-            {
-                return Held::Over {
-                    first: None,
-                    capped: false,
-                };
-            }
-            self.config = Some(cfg);
-            if let Some(first) = first_of_unit(&au) {
-                return Held::Over {
-                    first: Some(first),
-                    capped: false,
-                };
-            }
+        if !self.pass.take(unit) {
+            return Held::Over(std::mem::take(&mut self.pass.ahead));
         }
         if self.bytes > self.cap {
-            return Held::Over {
-                first: None,
-                capped: true,
-            };
+            let mut ahead = std::mem::take(&mut self.pass.ahead);
+            ahead.capped = true;
+            return Held::Over(ahead);
         }
         Held::Waiting
     }
@@ -1101,13 +1314,10 @@ pub fn write(
 
     let mut stopped: Option<ConfigStop> = None;
 
-    // `given` is the first whole payload where the caller has looked for it
-    // already (a stream read once, held until it was found), with whether
-    // the look gave up at `HOLD_BYTES`; `None` has it read in a pass of its
-    // own when the output opens.
-    let mut on_unit = |unit: &oadec_truehd::Unit,
-                       given: Option<(Option<Oamd>, bool)>|
-     -> Result<()> {
+    // `given` is what the pass ahead read where the caller ran it already
+    // (a stream read once, held while it read); `None` has it read in a
+    // pass of its own when the output opens.
+    let mut on_unit = |unit: &oadec_truehd::Unit, given: Option<Ahead>| -> Result<()> {
         if stopped.is_some() {
             // the rest is still framed, so the verdict covers the whole file
             return Ok(());
@@ -1141,48 +1351,42 @@ pub fn write(
             // warp mode in every payload (round 8, M9.20: all four modes, 63
             // payloads of 63) and the trim configurations too (round 7, M8.3).
             // Under `--warp-mode stream` the mode is that of the first whole
-            // payload, read in a pass of its own, and under `--trim-mode
-            // stream` its trim configurations (round 10); the payloads before
-            // it, if any, are counted against them as every later one is.
-            let looked = opts.warp == Some(Warp::Stream)
-                || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
-            let first = if looked {
-                let first = match given {
-                    Some((first, capped)) => {
-                        if capped {
-                            writeln!(
-                                remarks,
-                                "note: no whole Object Audio Metadata payload in the first {} MiB of a stream read as it arrives",
-                                HOLD_BYTES >> 20
-                            )?;
-                        }
-                        first
-                    }
-                    None => first_truehd_payload(source),
-                };
-                if asked_warp == Some(Warp::Stream)
-                    && let Some(why) = truehd_warp_note(first.as_ref())
-                {
-                    note_no_warp_mode_for(opts, why, remarks)?;
-                }
-                if asked_trim == Some(TrimMode::Stream) && !opts.adm && first.is_none() {
-                    note_no_trim(
-                        "no Object Audio Metadata payload of this stream fits its declared size",
-                        remarks,
-                    )?;
-                }
-                first
-            } else {
-                None
+            // payload, and under `--trim-mode stream` its trim configurations
+            // (round 10); the payloads before it, if any, are counted against
+            // them as every later one is. The pass ahead reads it, and the
+            // first payload: over a file in a pass of its own, over a stream
+            // read once from the units held for the decode (`given`).
+            let looked = wants_whole(opts);
+            let ahead = match given {
+                Some(ahead) => ahead,
+                None => read_ahead(source, opts, looked),
             };
-            // A render places events on the audio of the major sync's
-            // programme: it is refused, before anything is written, where the
-            // first payload moves an element to another column.
-            if opts.render.is_some()
-                && let Some(o) = first.as_ref()
-            {
-                crate::render::same_columns(&program, &Program::from_oamd(o))?;
+            if ahead.capped {
+                writeln!(
+                    remarks,
+                    "note: no whole Object Audio Metadata payload in the first {} MiB of a stream read as it arrives",
+                    HOLD_BYTES >> 20
+                )?;
             }
+            if asked_warp == Some(Warp::Stream)
+                && let Some(why) = truehd_warp_note(ahead.whole.as_ref())
+            {
+                note_no_warp_mode_for(opts, why, remarks)?;
+            }
+            if asked_trim == Some(TrimMode::Stream) && !opts.adm && ahead.whole.is_none() {
+                note_no_trim(
+                    "no Object Audio Metadata payload of this stream fits its declared size",
+                    remarks,
+                )?;
+            }
+            // The events go to the audio of the major sync's programme: the
+            // stream is refused, before anything is written, where the first
+            // payload moves an element to another column. One the pass does
+            // not reach is judged below, where it comes.
+            if let Some(o) = ahead.first.as_ref() {
+                same_columns(&program, &Program::from_oamd(o), opts.render.is_some())?;
+            }
+            let first = ahead.whole.filter(|_| looked);
             // written on a thread of its own, a batch of units at a time
             sink = Some(Behind::start(
                 open_truehd_sink(
@@ -1253,13 +1457,13 @@ pub fn write(
                                 ps.dynamic_objects
                             )?;
                         }
-                        // the payload the timeline takes the programme of, if
-                        // the pass before did not read it
-                        if opts.render.is_some()
-                            && timeline.program.is_none()
+                        // the payload the timeline takes the programme of,
+                        // if the pass ahead did not reach it: a refusal here
+                        // takes away what was written (below)
+                        if timeline.program.is_none()
                             && let Some(ps) = &program_from_sync
                         {
-                            crate::render::same_columns(ps, &Program::from_oamd(&oamd))?;
+                            same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
                         let result =
@@ -1298,17 +1502,21 @@ pub fn write(
 
     let passed = if streamed {
         let mut run = || -> Result<_> {
-            let looked = opts.warp == Some(Warp::Stream)
-                || (opts.trim_mode == Some(TrimMode::Stream) && !opts.adm);
-            let mut hold = looked.then(|| Hold::new(HOLD_BYTES));
+            // A stream read once is read once: the pass ahead reads the
+            // units the decode is held back from, and the decode takes them
+            // after it (round 10, R2).
+            let mut hold = Some(Hold::new(
+                AheadPass::new(opts, wants_whole(opts)),
+                HOLD_BYTES,
+            ));
             let mut walk = |unit: &oadec_truehd::Unit| -> Result<()> {
                 let Some(h) = hold.as_mut() else {
                     return on_unit(unit, None);
                 };
-                if let Held::Over { first, capped } = h.take(unit) {
+                if let Held::Over(ahead) = h.take(unit) {
                     let units = std::mem::take(&mut h.units);
                     hold = None;
-                    let mut given = Some((first, capped));
+                    let mut given = Some(ahead);
                     for u in &units {
                         on_unit(u, given.take())?;
                     }
@@ -1328,10 +1536,10 @@ pub fn write(
                 source.watcher(),
                 &mut [&mut checking, &mut crate::pipeline::OnUnit(&mut walk)],
             )?;
-            // a stream that ended while it was held: no whole payload in all
-            // of it, which is what a pass over a file of it finds
+            // a stream that ended while it was held: what the pass ahead
+            // read of all of it, which is what it reads of a file of it
             if let Some(h) = hold.take() {
-                let mut given = Some((None, false));
+                let mut given = Some(h.pass.ahead);
                 for u in &h.units {
                     on_unit(u, given.take())?;
                 }
@@ -1357,7 +1565,19 @@ pub fn write(
         Some(Ok(sink)) => Some(sink),
         None => None,
     };
-    let (pass, check) = passed?;
+    // a stream refused where its first payload comes, after the output
+    // opened, leaves nothing written
+    let (pass, check) = match passed {
+        Ok(passed) => passed,
+        Err(e) => {
+            if e.is::<Moved>()
+                && let Some(s) = sink
+            {
+                s.discard();
+            }
+            return Err(e);
+        }
+    };
 
     let Some(sink) = sink else {
         bail!("no access units found");
@@ -1883,7 +2103,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The pass that looks for the first whole payload ends where the decode
+    /// The pass that looks for the first payload ends where the decode
     /// ends: at a major sync of another layout. What comes after it is not
     /// in the output, so its warp mode is not this output's.
     #[test]
@@ -1894,10 +2114,82 @@ mod tests {
             std::env::temp_dir().join(format!("oadec-first-payload-{}.thd", std::process::id()));
         let objects = read("authored-scene.mlp");
         std::fs::write(&path, &objects).unwrap();
-        assert!(first_truehd_payload(&Source::file(&path)).is_some());
+        let ahead = read_ahead_of(&Source::file(&path), &sink_options(false));
+        assert!(ahead.first.is_some() && ahead.whole.is_some());
         std::fs::write(&path, [read("truehd-51-88k.thd"), objects].concat()).unwrap();
-        assert!(first_truehd_payload(&Source::file(&path)).is_none());
+        let ahead = read_ahead_of(&Source::file(&path), &sink_options(false));
+        assert!(ahead.first.is_none() && ahead.whole.is_none());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The pass ahead reads no further than it needs: one access unit where
+    /// the first carries a payload, and [`AHEAD_UNITS`] where none of them
+    /// does, however long the stream; under `--warp-mode stream`, the whole
+    /// stream where none does.
+    #[test]
+    fn the_pass_ahead_reads_a_second_at_most() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-cli/tests/fixtures");
+        let stream = std::fs::read(fixtures.join("authored-scene.mlp")).unwrap();
+        let ahead = read_ahead_of(&Source::memory("s", stream.clone()), &sink_options(false));
+        assert_eq!(ahead.units, 1);
+        assert!(ahead.first.is_some());
+        // the same stream with the extra data of every unit, where the
+        // metadata rides, made padding
+        let mut bare = stream.clone();
+        let mut x = oadec_truehd::Extractor::new();
+        x.push(&stream);
+        let mut config = None;
+        let mut units = 0;
+        while let Some(u) = x.next_unit().unwrap() {
+            let (au, cfg) = AccessUnit::parse(&u.bytes, config.as_ref()).unwrap();
+            config = Some(cfg);
+            let at = usize::try_from(u.offset).unwrap();
+            bare[at + au.segments_end()..at + u.bytes.len()].fill(0);
+            units += 1;
+        }
+        assert!(units > AHEAD_UNITS);
+        let ahead = read_ahead_of(&Source::memory("s", bare.clone()), &sink_options(false));
+        assert_eq!(ahead.units, AHEAD_UNITS);
+        assert!(ahead.first.is_none());
+        // under --warp-mode stream, the search for a whole payload alone
+        // goes on, to the end
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        let ahead = read_ahead_of(&Source::memory("s", bare.clone()), &warp);
+        assert_eq!(ahead.units, units);
+        assert!(ahead.first.is_none() && ahead.whole.is_none());
+        // and under --trim-mode stream of a DAMF set (round 10)
+        let trim = Options {
+            trim_mode: Some(TrimMode::Stream),
+            ..sink_options(false)
+        };
+        assert_eq!(
+            read_ahead_of(&Source::memory("s", bare), &trim).units,
+            units
+        );
+    }
+
+    /// What the pass ahead reads of `source` under `opts`.
+    fn read_ahead_of(source: &Source, opts: &Options) -> Ahead {
+        read_ahead(source, opts, wants_whole(opts))
+    }
+
+    /// `stream` with the extra data of every unit, where the metadata
+    /// rides, made padding.
+    fn without_metadata(stream: &[u8]) -> Vec<u8> {
+        let mut bare = stream.to_vec();
+        let mut x = oadec_truehd::Extractor::new();
+        x.push(stream);
+        let mut config = None;
+        while let Some(u) = x.next_unit().unwrap() {
+            let (au, cfg) = AccessUnit::parse(&u.bytes, config.as_ref()).unwrap();
+            config = Some(cfg);
+            let at = usize::try_from(u.offset).unwrap();
+            bare[at + au.segments_end()..at + u.bytes.len()].fill(0);
+        }
+        bare
     }
 
     /// `--trim-mode stream`: a sink opened for a first payload whose trim
@@ -2150,15 +2442,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The units of the fixture `name`, as a walk over its file hands them out.
-    fn units_of(name: &str) -> Vec<oadec_truehd::Unit> {
-        let source = Source::file(
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../oadec-cli/tests/fixtures")
-                .join(name),
-        );
+    /// The units of `stream`, as a walk over it hands them out.
+    fn units_in(stream: Vec<u8>) -> Vec<oadec_truehd::Unit> {
         let mut units = Vec::new();
-        input::for_each_unit(&source, |unit| {
+        input::for_each_unit(&Source::memory("s", stream), |unit| {
             units.push(unit);
             Ok(())
         })
@@ -2166,56 +2453,88 @@ mod tests {
         units
     }
 
-    /// Round 10: a stream read once holds its units until it finds the
-    /// payload a pass over its file finds first, and the same one.
+    /// The bytes of the fixture `name`.
+    fn fixture_bytes(name: &str) -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oadec-cli/tests/fixtures")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// Round 10 (R2): a stream read once holds its units while the pass
+    /// ahead reads them, and the pass reads what it reads of a file of the
+    /// same bytes, as many units: of a stream with metadata, and of one
+    /// without, which it reads for a second, and to the end where the first
+    /// whole payload is wanted. Every unit it read is held, to be decoded.
     #[test]
-    fn the_hold_finds_the_first_payload_a_pass_over_the_file_finds() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../oadec-cli/tests/fixtures/authored-scene.mlp");
-        let expected = first_truehd_payload(&Source::file(&path)).expect("a whole payload");
-        let mut hold = Hold::new(HOLD_BYTES);
-        let mut found = None;
-        for (i, unit) in units_of("authored-scene.mlp").iter().enumerate() {
-            match hold.take(unit) {
-                Held::Waiting => {}
-                Held::Over { first, capped } => {
-                    assert!(!capped);
-                    found = Some((i, first));
+    fn the_hold_reads_what_a_pass_over_the_file_reads() {
+        let stream = fixture_bytes("authored-scene.mlp");
+        let bare = without_metadata(&stream);
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        for (name, bytes, opts) in [
+            ("metadata", &stream, &sink_options(false)),
+            ("metadata, warp", &stream, &warp),
+            ("none", &bare, &sink_options(false)),
+            ("none, warp", &bare, &warp),
+        ] {
+            let expected = read_ahead_of(&Source::memory("s", bytes.clone()), opts);
+            let units = units_in(bytes.clone());
+            let mut hold = Hold::new(AheadPass::new(opts, wants_whole(opts)), HOLD_BYTES);
+            let mut over = None;
+            for unit in &units {
+                if let Held::Over(ahead) = hold.take(unit) {
+                    over = Some(ahead);
                     break;
                 }
             }
+            // a pass that reads to the end is over where the stream ends
+            let got = over.unwrap_or_else(|| std::mem::take(&mut hold.pass.ahead));
+            assert_eq!(got.first, expected.first, "{name}");
+            assert_eq!(got.whole, expected.whole, "{name}");
+            assert_eq!(got.units, expected.units, "{name}");
+            assert!(!got.capped, "{name}");
+            assert_eq!(hold.units.len() as u64, got.units, "{name}");
+            assert_eq!(
+                hold.bytes,
+                hold.units.iter().map(|u| u.bytes.len()).sum::<usize>(),
+                "{name}"
+            );
         }
-        let (at, first) = found.expect("the look ended");
-        assert_eq!(first.as_ref(), Some(&expected));
-        // every unit up to and with the one it was found in is held, to be decoded
-        assert_eq!(hold.units.len(), at + 1);
-        assert_eq!(
-            hold.bytes,
-            hold.units.iter().map(|u| u.bytes.len()).sum::<usize>()
-        );
     }
 
-    /// A stream with no payload is held until the cap, and then given up
-    /// on, said as such; under the cap it is held to its end.
+    /// Where the first whole payload is wanted and none comes, a stream read
+    /// once is held to the cap, and then given up on, said as such; under
+    /// the cap it is held to its end.
     #[test]
     fn the_hold_gives_up_past_its_cap() {
-        let units = units_of("truehd-20-44k.thd");
+        let units = units_in(without_metadata(&fixture_bytes("authored-scene.mlp")));
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
         let total: usize = units.iter().map(|u| u.bytes.len()).sum();
-        let mut hold = Hold::new(total);
+        let mut hold = Hold::new(AheadPass::new(&warp, true), total);
         assert!(units.iter().all(|u| matches!(hold.take(u), Held::Waiting)));
         assert_eq!(hold.units.len(), units.len());
         let cap = units[0].bytes.len() + units[1].bytes.len();
-        let mut hold = Hold::new(cap);
+        let mut hold = Hold::new(AheadPass::new(&warp, true), cap);
         let ended: Vec<bool> = units
             .iter()
             .take(3)
             .map(|u| {
                 matches!(
                     hold.take(u),
-                    Held::Over {
+                    Held::Over(Ahead {
                         first: None,
-                        capped: true
-                    }
+                        whole: None,
+                        capped: true,
+                        ..
+                    })
                 )
             })
             .collect();
