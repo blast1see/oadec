@@ -187,7 +187,7 @@ pub(crate) fn open_sink_for(
 }
 
 /// Opens the output of a TrueHD stream whose first whole payload is
-/// `first` (see [`first_truehd_payload`]; `None` when it has none or the
+/// `first` (see [`read_ahead`]; `None` when it has none or the
 /// options do not ask for it): its warp mode, and no trim configurations,
 /// which the TrueHD output does not keep (Dolby's TrueHD encoder writes
 /// both, M8.3 and M9.20; no measurement has taken a TrueHD stream's trims
@@ -222,29 +222,15 @@ fn is_whole(oamd: &Oamd) -> bool {
 }
 
 /// The first of `payloads`, Object Audio Metadata payloads in stream order,
-/// that parses and is whole ([`is_whole`]).
+/// that parses and is whole ([`is_whole`]), as the pass ahead takes it
+/// ([`read_ahead`]).
+#[cfg(test)]
 fn first_whole<'a>(payloads: impl IntoIterator<Item = &'a [u8]>) -> Option<Oamd> {
     payloads
         .into_iter()
         .filter_map(|p| Oamd::parse(p).ok())
         .find(is_whole)
 }
-
-/// What stops [`first_truehd_payload`]'s pass: the payload it was after, or
-/// `None` at a change of configuration the decode stops at too.
-#[derive(Debug)]
-struct Found(Option<Oamd>);
-
-impl fmt::Display for Found {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self.0 {
-            Some(_) => "the first whole payload",
-            None => "no whole payload before a change of configuration",
-        })
-    }
-}
-
-impl std::error::Error for Found {}
 
 /// An element as a run names it.
 fn element_name(e: &ElementSpec) -> String {
@@ -269,11 +255,12 @@ fn element_name(e: &ElementSpec) -> String {
 /// (`render`), before anything is written.
 ///
 /// # Errors
-/// The first column at which the two programmes place different elements.
+/// The first column at which the two programmes place different elements
+/// ([`Moved`]).
 pub(crate) fn same_columns(sync: &Program, first: &Program, render: bool) -> Result<()> {
     let (a, b) = (program_elements(sync), program_elements(first));
     if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
-        bail!(
+        return Err(Moved(format!(
             "{}the major sync puts {} in column {i} of the audio and the first Object Audio Metadata puts {} there ({} elements and {}); {}",
             if render { "render: " } else { "" },
             element_name(&a[i]),
@@ -285,48 +272,124 @@ pub(crate) fn same_columns(sync: &Program, first: &Program, render: bool) -> Res
             } else {
                 "the metadata of an element would be written for the audio of another, so nothing is written"
             }
-        );
+        ))
+        .into());
     }
     Ok(())
 }
 
-/// The first whole Object Audio Metadata payload of a TrueHD stream
-/// ([`first_whole`]), read in a pass of its own that stops there, so that
-/// the output, which opens at the first access unit, can name what it
-/// declares. A unit that does not parse is passed over, as the decode
-/// conceals it, and the pass ends where the decode does, at a change to
-/// another layout. `None` when there is no whole payload before that.
-fn first_truehd_payload(source: &Source) -> Option<Oamd> {
+/// The refusal of [`same_columns`]. A pass that meets it after the output
+/// opened takes the output away ([`Sink::discard`]).
+#[derive(Debug)]
+struct Moved(String);
+
+impl fmt::Display for Moved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Moved {}
+
+/// How many access units the pass that reads the first payloads ahead
+/// ([`read_ahead`]) reads at most: a second of a TrueHD stream, which has
+/// 1200 access units a second at 48 and 96 kHz. Dolby's encoder writes a
+/// payload in the first access unit and in about every 38th after it
+/// (round 10, V7: the 127 streams of the corpus, 18 of the library), so a
+/// stream with metadata shows its first long before. One whose first comes
+/// later is judged where the decode meets it ([`write`]); the pass, which
+/// decodes what it reads to stop where the decode stops, costs a second of
+/// decoding at most, however long the stream and whether or not it has any.
+const AHEAD_UNITS: u64 = 1200;
+
+/// The read buffer of that pass. The payloads it is after ride in the first
+/// access units; the buffer of a whole pass (4 MiB) would be filled for a
+/// few kilobytes.
+const AHEAD_CHUNK: usize = 64 << 10;
+
+/// The first payloads of a TrueHD stream, read before the output opens.
+#[derive(Debug, Default)]
+struct Ahead {
+    /// The first payload that parses, whole or not: the one the timeline
+    /// takes the programme of, and the one [`same_columns`] judges.
+    first: Option<Oamd>,
+    /// The first whole one ([`is_whole`]), whose warp mode the output
+    /// declares under `--warp-mode stream`.
+    whole: Option<Oamd>,
+    /// The access units the pass read.
+    units: u64,
+}
+
+/// What stops [`read_ahead`]'s pass before the end of the stream.
+#[derive(Debug)]
+struct Enough;
+
+impl fmt::Display for Enough {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the pass ahead has read what it reads")
+    }
+}
+
+impl std::error::Error for Enough {}
+
+/// The first payloads of a TrueHD stream ([`Ahead`]), read in a pass of
+/// its own so that the output, which opens at the first access unit, is
+/// refused before it opens where the first moves an element
+/// ([`same_columns`]), and can name the warp mode it declares.
+///
+/// The pass reads the units as the decode does: it decodes them, in a
+/// session of its own set as the decode's, so it stops where the decode
+/// stops (a change of the configuration, of the channel count or of the
+/// channel assignment, or a unit it will not conceal); it passes over the
+/// metadata of a unit the decode drops as a repeat; and it reads the
+/// payloads of a unit once the unit is decoded, as the decode does. It
+/// stops at the first payload (under `--warp-mode stream`, at the first
+/// whole one), and after [`AHEAD_UNITS`] units.
+fn read_ahead(source: &Source, opts: &Options) -> Ahead {
+    let whole_too = opts.warp == Some(Warp::Stream);
+    let mut session = Session::new(3, opts.keep_duplicates, Order::Stream);
+    session.on_error(opts.on_error.unwrap_or(crate::decode::OnError::Conceal));
     let mut config: Option<StreamConfig> = None;
-    let pass = input::for_each_unit(source, |unit| {
-        let Ok((au, cfg)) = AccessUnit::parse(&unit.bytes, config.as_ref()) else {
-            return Ok(());
-        };
-        if config
-            .as_ref()
-            .is_some_and(|c| c.incompatible_with(&cfg).is_some())
-        {
-            return Err(Found(None).into());
+    let mut ahead = Ahead::default();
+    let _ = input::for_each_unit_with(source, AHEAD_CHUNK, |unit| {
+        if ahead.units == AHEAD_UNITS {
+            return Err(Enough.into());
         }
-        config = Some(cfg);
-        if let Some(extra) = &au.extra
+        ahead.units += 1;
+        let au = match AccessUnit::parse(&unit.bytes, config.as_ref()) {
+            Ok((au, cfg)) => {
+                config = Some(cfg);
+                Some(au)
+            }
+            Err(_) => None,
+        };
+        match session.decode(&unit, &mut io::sink()) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(()),
+            Err(_) => return Err(Enough.into()),
+        }
+        if let Some(extra) = au.as_ref().and_then(|au| au.extra.as_ref())
             && let ExtraKind::Evolution { frame: evo, .. } = &extra.kind
             && !evo.is_empty()
             && let Ok(c) = container::parse_evolution(evo)
-            && let Some(first) = first_whole(
-                c.payloads
-                    .iter()
-                    .filter(|p| p.id == PAYLOAD_ID_OAMD)
-                    .map(|p| &p.data[..]),
-            )
         {
-            return Err(Found(Some(first)).into());
+            for p in c.payloads.iter().filter(|p| p.id == PAYLOAD_ID_OAMD) {
+                if let Ok(oamd) = Oamd::parse(&p.data) {
+                    if ahead.whole.is_none() && is_whole(&oamd) {
+                        ahead.whole = Some(oamd.clone());
+                    }
+                    if ahead.first.is_none() {
+                        ahead.first = Some(oamd);
+                    }
+                }
+            }
+        }
+        if ahead.first.is_some() && (ahead.whole.is_some() || !whole_too) {
+            return Err(Enough.into());
         }
         Ok(())
     });
-    pass.err()
-        .and_then(|e| e.downcast::<Found>().ok())
-        .and_then(|found| found.0)
+    ahead
 }
 
 /// Why `--warp-mode stream` has no mode to keep for a TrueHD stream whose
@@ -772,6 +835,23 @@ impl Sink {
         }
     }
 
+    /// Closes the files of the sink and takes them away: a stream refused
+    /// after the output opened leaves nothing written.
+    pub(crate) fn discard(mut self) {
+        if let Some(w) = self.writer.take() {
+            let paths = match &w {
+                Writer::Damf(w) => w.paths().to_vec(),
+                Writer::Adm(w) => vec![w.path().to_path_buf()],
+                Writer::Render(w) => vec![w.path().to_path_buf()],
+            };
+            // what closing them says no longer matters: they go
+            let _ = Self::close(w, 0, None);
+            for path in paths {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
     pub(crate) fn finish(mut self, events: u64) -> Result<SinkSummary> {
         let w = self.writer.take().expect("a sink is finished once");
         let left_out = (self.left_out > 0).then(|| {
@@ -1076,19 +1156,20 @@ pub fn write(
             // any, are counted against it as every later one is. The trim
             // configurations are not kept: the note says so and the timeline
             // counts them.
-            let first = first_truehd_payload(source);
+            let ahead = read_ahead(source, opts);
             if opts.warp == Some(Warp::Stream)
-                && let Some(why) = truehd_warp_note(first.as_ref())
+                && let Some(why) = truehd_warp_note(ahead.whole.as_ref())
             {
                 note_no_warp_mode_for(opts, why, remarks)?;
             }
             // The events go to the audio of the major sync's programme: the
             // stream is refused, before anything is written, where the first
-            // payload moves an element to another column.
-            if let Some(o) = first.as_ref() {
+            // payload moves an element to another column. One the pass does
+            // not reach is judged below, where it comes.
+            if let Some(o) = ahead.first.as_ref() {
                 same_columns(&program, &Program::from_oamd(o), opts.render.is_some())?;
             }
-            let first = first.filter(|_| opts.warp == Some(Warp::Stream));
+            let first = ahead.whole.filter(|_| opts.warp == Some(Warp::Stream));
             if opts.trim_mode == Some(TrimMode::Stream) && !opts.adm {
                 note_no_trim(
                     "the TrueHD object output reads the warp mode alone of a payload, under --warp-mode stream",
@@ -1161,8 +1242,9 @@ pub fn write(
                                 ps.dynamic_objects
                             )?;
                         }
-                        // the payload the timeline takes the programme of, if
-                        // the pass before did not read it
+                        // the payload the timeline takes the programme of,
+                        // if the pass ahead did not reach it: a refusal here
+                        // takes away what was written (below)
                         if timeline.program.is_none()
                             && let Some(ps) = &program_from_sync
                         {
@@ -1207,7 +1289,20 @@ pub fn write(
         )?;
         emitted += frame.pcm.len() as u64;
         Ok(())
-    })?;
+    });
+    // a stream refused where its first payload comes, after the output
+    // opened, leaves nothing written
+    let pass = match pass {
+        Ok(pass) => pass,
+        Err(e) => {
+            if e.is::<Moved>()
+                && let Some(s) = sink.take()
+            {
+                s.discard();
+            }
+            return Err(e);
+        }
+    };
 
     let Some(sink) = sink else {
         bail!("no access units found");
@@ -1733,7 +1828,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The pass that looks for the first whole payload ends where the decode
+    /// The pass that looks for the first payload ends where the decode
     /// ends: at a major sync of another layout. What comes after it is not
     /// in the output, so its warp mode is not this output's.
     #[test]
@@ -1744,10 +1839,42 @@ mod tests {
             std::env::temp_dir().join(format!("oadec-first-payload-{}.thd", std::process::id()));
         let objects = read("authored-scene.mlp");
         std::fs::write(&path, &objects).unwrap();
-        assert!(first_truehd_payload(&Source::file(&path)).is_some());
+        let ahead = read_ahead(&Source::file(&path), &sink_options(false));
+        assert!(ahead.first.is_some() && ahead.whole.is_some());
         std::fs::write(&path, [read("truehd-51-88k.thd"), objects].concat()).unwrap();
-        assert!(first_truehd_payload(&Source::file(&path)).is_none());
+        let ahead = read_ahead(&Source::file(&path), &sink_options(false));
+        assert!(ahead.first.is_none() && ahead.whole.is_none());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The pass ahead reads no further than it needs: one access unit where
+    /// the first carries a payload, and [`AHEAD_UNITS`] where none of them
+    /// does, however long the stream.
+    #[test]
+    fn the_pass_ahead_reads_a_second_at_most() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-cli/tests/fixtures");
+        let stream = std::fs::read(fixtures.join("authored-scene.mlp")).unwrap();
+        let ahead = read_ahead(&Source::memory("s", stream.clone()), &sink_options(false));
+        assert_eq!(ahead.units, 1);
+        assert!(ahead.first.is_some());
+        // the same stream with the extra data of every unit, where the
+        // metadata rides, made padding
+        let mut bare = stream.clone();
+        let mut x = oadec_truehd::Extractor::new();
+        x.push(&stream);
+        let mut config = None;
+        let mut units = 0;
+        while let Some(u) = x.next_unit().unwrap() {
+            let (au, cfg) = AccessUnit::parse(&u.bytes, config.as_ref()).unwrap();
+            config = Some(cfg);
+            let at = usize::try_from(u.offset).unwrap();
+            bare[at + au.segments_end()..at + u.bytes.len()].fill(0);
+            units += 1;
+        }
+        assert!(units > AHEAD_UNITS);
+        let ahead = read_ahead(&Source::memory("s", bare), &sink_options(false));
+        assert_eq!(ahead.units, AHEAD_UNITS);
+        assert!(ahead.first.is_none());
     }
 
     /// `--trim-mode stream`: a sink opened for a first payload whose trim

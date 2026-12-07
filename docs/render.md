@@ -72,7 +72,10 @@ approximate.
   and of which ids. Where an element moves to another column (the major
   sync says no LFE and the metadata has one), an event would reach the audio
   of another element: the render is refused before anything is written
-  (exit 2), as DAMF and ADM refuse such a stream (`docs/oamd.md`).
+  (exit 2), as DAMF and ADM refuse such a stream; one whose first payload
+  comes after the first second is refused where it comes, and the file
+  begun is taken away (`docs/oamd.md`). The events counted are those that
+  reach an element, as DAMF and ADM count those they write.
 - **E-AC-3 whose sampling frequency changes part way**: a render is of one
   rate (a WAVE header, the responses of a binaural set), so it ends at the
   first frame group of the new rate, in every layout, as a TrueHD decode ends

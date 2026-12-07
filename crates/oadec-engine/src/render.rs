@@ -277,18 +277,22 @@ impl RenderWriter {
         })
     }
 
-    /// Queues an event. One of an element the output has no audio of (an id
-    /// the programme does not have) is counted and left out, as it has
-    /// nothing to place.
+    /// Queues an event, counted as one that reaches an element, as DAMF and
+    /// ADM count the events they write. One of an element the output has no
+    /// audio of (an id the programme does not have) is counted apart and
+    /// left out, as it has nothing to place.
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
-        self.events += 1;
         match self.renderer.push_event(event) {
             Err(RenderError::UnknownId(id)) => {
                 self.left_out += 1;
                 self.left_out_ids.insert(id);
                 Ok(())
             }
-            other => other.map_err(io::Error::other),
+            other => {
+                other.map_err(io::Error::other)?;
+                self.events += 1;
+                Ok(())
+            }
         }
     }
 

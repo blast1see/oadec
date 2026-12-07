@@ -46,7 +46,10 @@ Semantic Versioning.
 - **A TrueHD stream whose first Object Audio Metadata places its elements
   in other columns than its major sync is refused by `--format damf` and
   `adm` (exit 2)**, before anything is written, and the run names the first
-  column at which the two part. Up to 0.12.0 it was written with a warning,
+  column at which the two part (a first payload after the first second of
+  the stream, which the pass that reads it ahead does not reach, is refused
+  where it comes, and the files begun are taken away). Up to 0.12.0 it was
+  written with a warning,
   the audio in the columns of the major sync and the metadata by the ids of
   the payload, so the metadata of an element went with the audio of
   another (a major sync that says no LFE over a payload with an LFE before
@@ -57,8 +60,9 @@ Semantic Versioning.
   column and has more elements after them, the events of those elements,
   which have no column of audio, are left out of DAMF and ADM, counted, and
   the run says how many and of which ids; DAMF wrote them before, for an id
-  its header does not have, and ADM dropped them without a word. The exit
-  code does not change. Every other stream, the 127 among them, is written
+  its header does not have, and ADM dropped them without a word. The
+  `metadata:` line of DAMF, ADM and a render counts the events that reach
+  an element, those left out apart. The exit code does not change. Every other stream, the 127 among them, is written
   to the byte as before (`docs/oamd.md`).
 
 ## [0.12.0] - 2026-12-05

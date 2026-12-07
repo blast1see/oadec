@@ -283,7 +283,14 @@ So `oadec` names the ISF channels and gives their samples, and puts them nowhere
   its objects) would put the metadata of an element on the audio of
   another: the stream is refused before anything is written (exit 2), the
   run naming the first column at which the two part. Up to 0.12.0 it was
-  written with a warning. A payload that agrees with the major sync column
+  written with a warning. The first payload, whole or not, is read ahead
+  as the decode reads it: the pass decodes the units, so it stops where
+  the decode stops (a change of the configuration, of the channel count or
+  of the channel assignment) and never judges a payload after such a
+  change against the major sync before it, and it reads one second of the
+  stream at most (1200 access units). A first payload later than that is
+  judged where the decode meets it, and a refusal there takes away the
+  files already begun: nothing is left written. A payload that agrees with the major sync column
   for column, with more elements or fewer after them, is written, with the
   warning that the two differ. The events of an element after the major
   sync's have no column: they are counted and left out, as a render leaves

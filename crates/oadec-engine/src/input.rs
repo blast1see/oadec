@@ -26,6 +26,16 @@ pub struct PassSummary {
 /// Calls `on_unit` for every access unit of `source`.
 pub fn for_each_unit(
     source: &Source,
+    on_unit: impl FnMut(Unit) -> Result<()>,
+) -> Result<PassSummary> {
+    for_each_unit_with(source, CHUNK, on_unit)
+}
+
+/// [`for_each_unit`] with a read buffer of `chunk` bytes: a pass that stops
+/// in the first access units reads little more than it needs.
+pub fn for_each_unit_with(
+    source: &Source,
+    chunk: usize,
     mut on_unit: impl FnMut(Unit) -> Result<()>,
 ) -> Result<PassSummary> {
     let mut file = source
@@ -35,7 +45,7 @@ pub fn for_each_unit(
     // Told to whoever watches the source; a walk draws nothing of its own.
     let mut progress = source.walk("reading", file_bytes);
     let mut extractor = Extractor::new();
-    let mut buf = vec![0u8; CHUNK];
+    let mut buf = vec![0u8; chunk];
     loop {
         let n = file
             .read(&mut buf)

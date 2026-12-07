@@ -227,3 +227,266 @@ fn programmes_that_agree_column_for_column_are_written() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The access units of `stream`: where each starts, where its extra data
+/// starts (the end of its last segment) and where it ends.
+fn units(stream: &[u8]) -> Vec<(usize, usize, usize)> {
+    let mut x = oadec_truehd::Extractor::new();
+    x.push(stream);
+    let mut found = Vec::new();
+    while let Some(u) = x.next_unit().unwrap() {
+        found.push(u);
+    }
+    found.extend(x.finish().unwrap().0);
+    let mut config = None;
+    found
+        .iter()
+        .map(|u| {
+            let (au, cfg) = oadec_truehd::AccessUnit::parse(&u.bytes, config.as_ref()).unwrap();
+            config = Some(cfg);
+            let at = usize::try_from(u.offset).unwrap();
+            (at, at + au.segments_end(), at + u.bytes.len())
+        })
+        .collect()
+}
+
+/// `stream` with the extra data of its first `n` access units, where the
+/// Object Audio Metadata rides, made padding: those units carry none.
+fn without_metadata_before(stream: &[u8], n: usize) -> Vec<u8> {
+    let mut d = stream.to_vec();
+    for &(_, extra, end) in units(stream).iter().take(n) {
+        d[extra..end].fill(0);
+    }
+    d
+}
+
+/// The index of the first access unit at or after `from` that opens with a
+/// major sync.
+fn major_sync_at_or_after(stream: &[u8], from: usize) -> usize {
+    units(stream)
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|(_, (at, _, _))| stream[*at + 4..*at + 8] == [0xF8, 0x72, 0x6F, 0xBA])
+        .map(|(i, _)| i)
+        .unwrap()
+}
+
+/// A stream that changes the assignment of its sixteen channels part way,
+/// before its first Object Audio Metadata: its major syncs say no LFE up to
+/// access unit `c`, and the payloads, which have one, come only from there.
+/// The decode stops at `c` (exit 7) as at every change of the channels; the
+/// pass that reads the first payload ahead stops there too, and does not
+/// judge the payload after the change against the major sync before it.
+#[test]
+fn the_first_payload_after_a_change_of_the_channels_is_not_judged() {
+    let dir = temp("changed");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let c = major_sync_at_or_after(&stream, 600);
+    let at = units(&stream)[c].0;
+    let mut changed = with_major_sync_bit(&stream[..at], 229, false);
+    changed.extend_from_slice(&stream[at..]);
+    let changed = without_metadata_before(&changed, c);
+    let input = dir.join("changed.mlp");
+    std::fs::write(&input, &changed).unwrap();
+    for format in ["damf", "adm"] {
+        let o = oadec(&[
+            "decode",
+            input.to_str().unwrap(),
+            "--format",
+            format,
+            "-o",
+            dir.join(format).to_str().unwrap(),
+        ]);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(7), "{format}: {said}");
+        assert!(
+            said.contains(&format!("stopped at access unit {c} ")),
+            "{format}: {said}"
+        );
+        assert!(
+            !said.contains("of the audio and the first"),
+            "{format}: {said}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `payload` with one bit turned that leaves it parsing, of the same
+/// programme, and not whole (an element whose declared size is not its
+/// own, as encoders write some): the bit, counted from the payload's start.
+fn bit_that_breaks_the_size(payload: &[u8]) -> Option<usize> {
+    let whole = oadec_emdf::oamd::Oamd::parse(payload).unwrap();
+    (0..payload.len() * 8).find(|&bit| {
+        let mut p = payload.to_vec();
+        p[bit / 8] ^= 0x80 >> (bit % 8);
+        oadec_emdf::oamd::Oamd::parse(&p).is_ok_and(|o| {
+            format!("{:?}", o.program) == format!("{:?}", whole.program)
+                && o.elements.len() == whole.elements.len()
+                && o.elements.iter().any(|e| !e.size_ok)
+        })
+    })
+}
+
+/// The bits of `bytes`, the first bit first.
+fn bits(bytes: &[u8]) -> Vec<bool> {
+    bytes
+        .iter()
+        .flat_map(|&b| (0..8).map(move |i| b & (0x80 >> i) != 0))
+        .collect()
+}
+
+/// `stream` with every Object Audio Metadata payload made one that is not
+/// whole ([`bit_that_breaks_the_size`]), the parity of its extra data mended.
+fn without_whole_payloads(stream: &[u8]) -> Vec<u8> {
+    let mut d = stream.to_vec();
+    let mut broken = 0;
+    for &(_, extra, end) in &units(stream) {
+        // a unit without extra data carries no payload
+        let Ok(block) = oadec_truehd::ExtraData::parse(
+            &stream[extra..end],
+            oadec_truehd::sync::FLAG_EVOLUTION_IN_EXTRA_DATA,
+        ) else {
+            continue;
+        };
+        let Some(frame) = block.evolution_frame() else {
+            continue;
+        };
+        let parity_at = extra + 2 + usize::from(block.length_words) * 2 - 1;
+        let container = oadec_emdf::container::parse_evolution(frame).unwrap();
+        for p in container
+            .payloads
+            .iter()
+            .filter(|p| p.id == oadec_emdf::PAYLOAD_ID_OAMD)
+        {
+            // a payload need not start on a byte of the frame, which starts
+            // after the two header words of the block
+            let (frame_bits, payload_bits) = (bits(frame), bits(&p.data));
+            let from = (0..=frame_bits.len() - payload_bits.len())
+                .find(|&o| frame_bits[o..o + payload_bits.len()] == payload_bits[..])
+                .expect("the payload in its frame");
+            let bit = bit_that_breaks_the_size(&p.data).expect("a bit that breaks the size");
+            let at = (extra + 4) * 8 + from + bit;
+            let mask = 0x80u8 >> (at % 8);
+            d[at / 8] ^= mask;
+            d[parity_at] ^= mask;
+            broken += 1;
+        }
+    }
+    assert!(broken > 0);
+    d
+}
+
+/// The first payload is judged as it is read, whole or not: a stream whose
+/// payloads all have an element of another size than declared, and whose
+/// major sync moves the elements (bit 229), is refused before anything is
+/// written, as one of whole payloads is.
+#[test]
+fn a_first_payload_that_is_not_whole_is_judged_before_anything_is_written() {
+    let dir = temp("not-whole");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let moved = without_whole_payloads(&with_major_sync_bit(&stream, 229, false));
+    let input = dir.join("moved.mlp");
+    std::fs::write(&input, &moved).unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    for format in ["damf", "adm"] {
+        let o = oadec(&[
+            "decode",
+            input.to_str().unwrap(),
+            "--format",
+            format,
+            "-o",
+            out.join(format).to_str().unwrap(),
+        ]);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(2), "{format}: {said}");
+        assert!(
+            said.contains("in column 0 of the audio"),
+            "{format}: {said}"
+        );
+        assert_eq!(files(&out), Vec::<String>::new(), "{format}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pass that reads the first payload ahead reads one second of access
+/// units at most. A stream whose first payload comes later is judged when
+/// the decode reaches it: one that moves the elements is refused there and
+/// the files begun are taken away, so nothing is left written; one that
+/// agrees is written.
+#[test]
+fn a_first_payload_after_the_first_second_is_judged_where_it_comes() {
+    let dir = temp("late");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let late = 1300;
+    let moved = without_metadata_before(&with_major_sync_bit(&stream, 229, false), late);
+    let agrees = without_metadata_before(&stream, late);
+    for (tag, bytes) in [("moved", &moved), ("agrees", &agrees)] {
+        let input = dir.join(format!("{tag}.mlp"));
+        std::fs::write(&input, bytes).unwrap();
+        let out = dir.join(format!("out-{tag}"));
+        std::fs::create_dir_all(&out).unwrap();
+        for format in ["damf", "adm"] {
+            let o = oadec(&[
+                "decode",
+                input.to_str().unwrap(),
+                "--format",
+                format,
+                "-o",
+                out.join(format).to_str().unwrap(),
+            ]);
+            let said = stderr(&o);
+            if tag == "moved" {
+                assert_eq!(o.status.code(), Some(2), "{tag} {format}: {said}");
+                assert!(
+                    said.contains("in column 0 of the audio"),
+                    "{tag} {format}: {said}"
+                );
+                assert_eq!(files(&out), Vec::<String>::new(), "{tag} {format}");
+            } else {
+                assert_ne!(o.status.code(), Some(2), "{tag} {format}: {said}");
+                assert!(!files(&out).is_empty(), "{tag} {format}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// DAMF, ADM and a render count the events alike: those that reach an
+/// element of the audio. The events of the metadata's last object, which the
+/// major sync of an object fewer (bit 227) has no column for, are not counted.
+#[test]
+fn the_object_outputs_and_the_render_count_the_events_alike() {
+    let dir = temp("count");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let fewer = dir.join("fewer.mlp");
+    std::fs::write(&fewer, with_major_sync_bit(&stream, 227, false)).unwrap();
+    for (input, tag, events) in [
+        (fixture("authored-scene.mlp"), "same", 36),
+        (fewer, "fewer", 34),
+    ] {
+        for (args, out) in [
+            (["--format", "damf"], "d"),
+            (["--format", "adm"], "a"),
+            (["--render", "7.1.4"], "r.wav"),
+        ] {
+            let base = dir.join(format!("{tag}-{out}"));
+            let mut call = vec![
+                "decode",
+                input.to_str().unwrap(),
+                "-o",
+                base.to_str().unwrap(),
+            ];
+            call.extend(args);
+            let o = oadec(&call);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(0), "{tag} {args:?}: {said}");
+            assert!(
+                said.contains(&format!(", {events} events (")),
+                "{tag} {args:?}: {said}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
