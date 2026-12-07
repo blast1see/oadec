@@ -59,6 +59,9 @@ oadec rules   segment.parity                      # what a rule checks, its defa
 oadec au      film.thd --index 1500               # one access unit, field by field, where a finding points
 oadec au      film.ec3 --index 1500               # one AC-3/E-AC-3 frame: its fields, blocks and what it breaks
 oadec decode  film.thd -p 2 -o film-7.1.wav       # a channel presentation as WAVE; damage becomes silence in place
+oadec decode  film.thd -p 2 --split-mono -o film.wav   # a mono file of each channel: film.L.wav, film.R.wav, ...
+oadec decode  film.ec3 --sample-format s24 -o film.wav # 24-bit integers instead of the decode's floats
+oadec decode  film.thd -p 2 --format w64 -o film.w64   # Wave64 (or caf): 64-bit sizes, for programs without RF64
 oadec decode  film.thd -p 2 --start 90 -o cut.wav # from 90 s, at the next major sync
 oadec decode  film.thd -p all -o film.wav         # every presentation in one pass: film.p0.wav, film.p1.wav, ...
 oadec decode  film.thd -p 2 --on-layout-change split -o film.wav   # a new file where the stream changes
@@ -83,7 +86,13 @@ ffmpeg -i film.mkv -map 0:a:0 -c copy -f truehd - | oadec decode - --format wav 
 ```
 
 `film.thd` is a raw TrueHD elementary stream, for example extracted with
-mkvextract. Where a command reads a stream, `-` is standard input, so a track
+mkvextract. A decode to samples writes headerless PCM, WAVE (RF64 past
+4 GiB), CAF or Wave64; in the sample format the decode makes (24-bit integers
+of TrueHD, 32-bit floats of AC-3, E-AC-3 and a render) or the one
+`--sample-format` names; as one file, or a mono file of each channel named by
+its label. [`docs/output.md`](docs/output.md) lists every output, its channel
+masks, how the mono files are named, the one rule that turns floats into
+integers, and which programs were measured to read each. Where a command reads a stream, `-` is standard input, so a track
 can go from its container to a verdict without a file in between. `decode
 --format pcm` and `wav` read it once, as it arrives, and `-o -` writes the
 samples to standard output unit by unit, and `info`, `verify`, `emdf`, `oamd`

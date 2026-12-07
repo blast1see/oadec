@@ -10,7 +10,9 @@
 
 Every command uses the same codes, and 4 belongs to the object outputs alone
 (below); the render of the object programme (`decode --render`) writes no
-object file and has no declared loss to exit 4 on. Every command that delivers audio or metadata decides between 0 and 7
+object file and has no declared loss to exit 4 on. Nor is a sample that
+`--sample-format` clips to integers one: the run says how many and what gain
+avoids them ([`output.md`](output.md)), and exits as it would have. Every command that delivers audio or metadata decides between 0 and 7
 with the same list of faults that `verify` uses; `emdf` and `oamd`, which walk
 only the metadata they report, run the checks of `verify` over the stream
 beside their walk and take its verdict with their own, and every TrueHD

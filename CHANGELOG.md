@@ -25,8 +25,46 @@ what its default outputs change is under Changed.
   `damf::TrimMode::None` (`--warp-mode none`, `--trim-mode none`), and
   `JocCompat::DolbyUnmuted` (`--joc-compat dolby-unmuted`). A `match` on
   them outside the workspace must take the new one.
+- **The outputs of a decode to samples** (`--format caf|w64`,
+  `--sample-format`, `--split-mono`; Added): `decode::Format` has `Caf` and
+  `W64`, and `decode::WavSample` has `Int32`, which a `match` outside the
+  workspace must take; `decode::Options` and `eac3::DecodeOptions` take
+  `sample_format` and `split_mono` (`None` and `false` for what they wrote
+  before); `decode::run_every` takes an `output::PcmForm` where it took a
+  `Format`; `stream::StreamEvent::Opened` has the `names` and the `masks`
+  of the channels; `decode::Frame` has their `labels`; and
+  `decode::PcmSink` has a provided `channel_names`, which a sink that
+  writes one file of every channel need not write. `PcmFile` is now
+  `output::PcmFile`, still at `decode::PcmFile` and `api::PcmFile`.
 
 ### Added
+
+- **`decode --format caf` and `--format w64`**: the samples in a Core Audio
+  Format file (`desc`, a `chan` chunk with the channel mask of the WAVE file
+  as its bitmap, 64-bit sizes) or a Sony Wave64 file (WAVE's extensible
+  `fmt ` under GUIDs, 64-bit sizes), each holding exactly the samples of
+  `--format pcm`, for programs that read no RF64 and files past 4 GiB that
+  are to stay one file. To a file only: `-o -` with either is refused. The
+  CAF file is written by the writer of the DAMF set's audio, whose own file
+  is unchanged ([`docs/output.md`](docs/output.md)).
+- **`decode --sample-format s24|s32|f32`**: the sample format written,
+  instead of the decode's own (24-bit integers of TrueHD, 32-bit floats of
+  AC-3, E-AC-3 and `--render`), in every container, to a file and to
+  standard output. Integers widen exactly (`s24` to `s32` by eight bits,
+  to `f32` divided by 2^23); floats become integers scaled by 2^(bits-1),
+  rounded to the nearest with ties to even, and clipped at full scale. A
+  clip is never silent: the run says on stderr how many samples were
+  clipped, the peak and the gain that would have avoided it, and the JSON
+  report has them in `clipped`; the exit code is not changed. A render to
+  integers is the float render by this rule.
+- **`decode --split-mono`**: a mono file of each channel, named by the label
+  the run prints before the extension (`film.L.wav`, `film.obj3.wav`,
+  `film.Ltf.wav`), each with the channel's own speaker bit in its mask, also
+  where the file of every channel can state none (a render to 7.1.2 or
+  9.1.6), written as the samples are decoded. It applies to every
+  container, sample format and path of a decode to samples, `-p all`,
+  `--programme all` and `--render` among them; `-o -`, the object outputs
+  and `--on-layout-change split` refuse it ([`docs/output.md`](docs/output.md)).
 
 - **`verify` of an AC-3 or E-AC-3 stream names what a frame breaks of the
   constraints TS 102 366 puts on an encoder**, each under a rule of its own
@@ -249,6 +287,12 @@ what its default outputs change is under Changed.
   configurations in all 63 payloads (`docs/oamd.md`). Without the option
   nothing changes; with it, a TrueHD stream without a trim element is written
   as before and no longer has a note said of it.
+- **`docs/output.md`** lists every output of a decode to samples: the four
+  containers and what each states, the sample formats and the rule between
+  them, how the mono files are named and masked, and which programs were
+  measured to read each. `docs/render.md` gives the masks of a render in
+  CAF, Wave64 and mono files; they were checked against the WAVE speaker
+  bits, and none of the masks the render writes was wrong.
 
 ## [0.12.0] - 2026-12-05
 
