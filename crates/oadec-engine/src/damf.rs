@@ -211,6 +211,13 @@ fn open_truehd_sink(
     )
 }
 
+/// Where a payload's first update is, from the sample its container is
+/// given at: its object element's `sample_offset` (the timeline's offset).
+pub(crate) fn payload_offset(oamd: &Oamd) -> u64 {
+    oamd.object_element()
+        .map_or(0, |o| u64::from(o.timing.sample_offset))
+}
+
 /// Whether every element of `oamd` fits the size it declares. An encoder
 /// writes the first payload of a segment with another payload's size, and
 /// `Oamd::parse` reads it anyway (`ElementMd::size_ok`); a stream's
@@ -673,12 +680,12 @@ impl Sink {
             .expect("a sink is open until it is finished")
     }
 
-    /// Tells a render the trims of a payload, before its events: they are
-    /// the trims of those events. The object outputs carry the trim element
+    /// Tells a render the trims of a payload the timeline has taken, from
+    /// `at`, its first sample. The object outputs carry the trim element
     /// through the timeline and take nothing here.
-    pub(crate) fn note_payload(&mut self, oamd: &Oamd) {
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
         if let Writer::Render(w) = self.writer() {
-            w.note_payload(oamd);
+            w.note_payload(oamd, at);
         }
     }
 
@@ -1092,7 +1099,6 @@ pub fn write(
                             crate::render::same_columns(ps, &Program::from_oamd(&oamd))?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
-                        w.note_payload(&oamd);
                         let mut io_error = None;
                         let result = timeline.push(&oamd, emitted, offset, |event| {
                             if io_error.is_none()
@@ -1103,6 +1109,9 @@ pub fn write(
                         });
                         if let Some(e) = io_error {
                             return Err(e.into());
+                        }
+                        if result.is_ok() {
+                            w.note_payload(&oamd, emitted + offset + payload_offset(&oamd));
                         }
                         if let Err(e) = result {
                             payload_errors += 1;

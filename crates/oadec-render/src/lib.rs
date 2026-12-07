@@ -5,10 +5,11 @@
 //! uses it. The panning law is the Cartesian (allocentric) path of
 //! ITU-R BS.2127-1: the point source panner of clause 7.3.10, which is the
 //! panner of ETSI TS 103 448 clause 5.2.2 too, over the panner targets of
-//! TS 103 448 annex A ([`layout`]); elements are trimmed as TS 103 448
-//! clause 5.3 says ([`trim`]); bed channels follow
-//! clause 8 (DirectSpeakers) with the positions ETSI TS 103 420 annex B gives
-//! them ([`direct`]); timing and ramps follow clauses 7.2 and 6.4.1
+//! TS 103 448 annex A ([`layout`]); objects are trimmed as TS 103 448
+//! clause 5.3 says ([`trim`]); bed channels follow TS 103 448 table 6, or
+//! on a layout it does not have BS.2127-1 clause 8 (DirectSpeakers) with
+//! the positions ETSI TS 103 420 annex B gives them ([`direct`]); timing and
+//! ramps follow BS.2127-1 clauses 7.2 and 6.4.1
 //! ([`renderer`]). The OAMD position reaches the panner through TS 103 420
 //! table B.3, which is what the programme model's positions already are.
 //!

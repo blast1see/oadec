@@ -331,10 +331,12 @@ impl RenderWriter {
         })
     }
 
-    /// Takes the trims of a payload's trim element for the events after it;
-    /// a payload without one keeps the trims before it. What the layout
-    /// leaves out of them is counted, once per change.
-    pub(crate) fn note_payload(&mut self, oamd: &Oamd) {
+    /// Takes the trims of a payload's trim element from `at`, the payload's
+    /// first sample, for every object, its events pushed already included;
+    /// a payload without one keeps the trims before it. Called once the
+    /// timeline has taken the payload. What the layout leaves out of them is
+    /// counted, once per change.
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
         let Some(element) = oamd.trim_element() else {
             return;
         };
@@ -342,15 +344,13 @@ impl RenderWriter {
         if &trims == self.renderer.trims() {
             return;
         }
-        if let Some(t) = self.renderer.layout_trim() {
-            self.trim_changes += 1;
-            let left = t.unapplied(&trims, self.renderer.layout().name == "2.0");
-            if !left.is_empty() {
-                self.trims_unapplied += 1;
-                self.unapplied.extend(left);
-            }
+        self.trim_changes += 1;
+        let left = self.renderer.unapplied(&trims);
+        if !left.is_empty() {
+            self.trims_unapplied += 1;
+            self.unapplied.extend(left);
         }
-        self.renderer.set_trims(trims);
+        self.renderer.set_trims(trims, at);
     }
 
     /// Queues an event. One of an element the output has no audio of (an id
@@ -1032,41 +1032,63 @@ second line"
         }
     }
 
-    /// The trims of a payload reach the events after it: those of the 5.1's
-    /// configuration (here the automatic trim), then none. A 2.0 takes the
-    /// 5.1's and says, once a change, that it leaves the stereo
-    /// configuration's own out.
+    /// The trims of a payload reach every object from the payload's first
+    /// sample, through the timeline as a decode pushes them: an object that
+    /// stays where it is has no event after its first, and takes them all
+    /// the same (round 10, review B1). A payload's trims take effect once the
+    /// timeline has taken it.
     #[test]
-    fn the_trims_of_a_payload_reach_its_events() {
+    fn the_trims_of_a_payload_reach_every_object_from_its_start() {
         use crate::oamd::vectors as V;
-        use oadec_emdf::oamd::Element as Carried;
-        let program = Program {
-            beds: vec![],
-            isf_index: None,
-            isf_objects: 0,
-            dynamic_objects: 1,
-        };
+        use oadec_emdf::oamd::{Element as Carried, TrimConfig, TrimElement};
+        use oadec_spatial::program::Timeline;
         let dir = std::env::temp_dir().join(format!("oadec-render-trim-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // configuration 0 trims its surround by 3 dB, the others are automatic
-        let stereo = Oamd::parse(&V::trim_surround(6)).unwrap();
-        let mut off = stereo.clone();
-        for e in &mut off.elements {
-            if let Carried::Trim(t) = &mut e.element {
-                t.global_trim_mode = 1;
-                t.configs.clear();
+        // mode 2: configuration 0 trims its surround by 3 dB, the others are
+        // automatic
+        let custom = Oamd::parse(&V::trim_surround(6)).unwrap();
+        let with = |f: &dyn Fn(&mut TrimElement)| {
+            let mut p = custom.clone();
+            for e in &mut p.elements {
+                if let Carried::Trim(t) = &mut e.element {
+                    f(t);
+                }
             }
-        }
-        let render = |name: &str| {
+            p
+        };
+        let auto = with(&|t| {
+            t.global_trim_mode = 0;
+            t.configs.clear();
+        });
+        let off = with(&|t| {
+            t.global_trim_mode = 1;
+            t.configs.clear();
+        });
+        let nine = with(&|t| {
+            t.configs[1] = TrimConfig {
+                surround_db: Some(-9.0),
+                ..TrimConfig::default()
+            };
+        });
+        let program = Program::from_oamd(&custom);
+        const N: u64 = 1536;
+        let render = |name: &str, tag: &str, payloads: &[&Oamd]| {
             let to = RenderTo::speakers(oadec_render::layout(name).unwrap(), false);
-            let path = dir.join(format!("{name}.pcm"));
+            let path = dir.join(format!("{name}-{tag}.pcm"));
             let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
-            for (i, p) in [&stereo, &stereo, &off].into_iter().enumerate() {
-                w.note_payload(p);
-                w.push_event(&object_event(i as u64, [0.0, -1.0, 0.0], 0))
+            let mut timeline = Timeline::new(false);
+            let mut events = 0;
+            for (i, p) in payloads.iter().enumerate() {
+                let base = i as u64 * N;
+                timeline
+                    .push(p, base, 0, |e| {
+                        events += 1;
+                        w.push_event(e).unwrap();
+                    })
                     .unwrap();
+                w.note_payload(p, base + crate::damf::payload_offset(p));
             }
-            let rows = [[4_194_304i32]; 3];
+            let rows = vec![[4_194_304i32]; (payloads.len() as u64 * N) as usize];
             w.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
             let done = w.finish().unwrap();
             let samples: Vec<f32> = std::fs::read(&path)
@@ -1076,19 +1098,26 @@ second line"
                 .iter()
                 .map(|b| f32::from_le_bytes(*b))
                 .collect();
-            (samples, done.said)
+            (samples, done.said, events)
         };
-        let h = std::f32::consts::FRAC_1_SQRT_2 * 0.5;
-        let t = 10f32.powf(-3.0 / 20.0);
-        let (five, said) = render("5.1");
-        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
-        assert!(near(five[4], h * t) && near(five[5], h * t), "{five:?}");
-        assert!(near(five[10], h * t), "{five:?}");
-        assert!(near(five[16], h) && near(five[17], h), "{five:?}");
+        let (switched, said, events) = render("5.1", "switched", &[&auto, &auto, &nine, &nine]);
+        assert_eq!(events, 1, "the object does not move");
         assert!(!said.iter().any(|l| l.contains("trims")), "{said:?}");
-        let (two, said) = render("2.0");
-        // Lo = Ls at -3 dB
-        assert!(near(two[0], h * t * t) && near(two[4], h * t), "{two:?}");
+        let (all_nine, _, _) = render("5.1", "nine", &[&nine; 4]);
+        let (all_auto, _, _) = render("5.1", "auto", &[&auto; 4]);
+        // frames of 6 channels: the change at 2N ramps over the object's
+        // ramp, N; from 3N on the object is where nine's trims put it
+        let frames = |v: &[f32], a: u64, b: u64| v[(6 * a) as usize..(6 * b) as usize].to_vec();
+        assert_eq!(frames(&switched, 0, 2 * N), frames(&all_auto, 0, 2 * N));
+        assert_eq!(
+            frames(&switched, 3 * N, 4 * N),
+            frames(&all_nine, 3 * N, 4 * N)
+        );
+        assert_ne!(
+            frames(&all_nine, 3 * N, 4 * N),
+            frames(&all_auto, 3 * N, 4 * N)
+        );
+        let (_, said, _) = render("2.0", "said", &[&custom, &custom, &off]);
         let line = said.iter().find(|l| l.contains("trims")).expect("said");
         assert!(
             line.contains("1 of 2 changes")

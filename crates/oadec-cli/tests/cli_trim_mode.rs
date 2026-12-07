@@ -143,16 +143,26 @@ fn bytes_of(bits: &[bool]) -> Vec<u8> {
 /// surround trim alone, table 34) and `trim_surround` code 6 (-3 dB, table
 /// 36), the other eight `b_default_trim`; `b_disable_trim_per_obj` 0.
 fn custom_trim(warp: u8) -> Vec<bool> {
+    surround_trim(warp, 0, 6)
+}
+
+/// `trim_element()` of `warp_mode` `warp` and `global_trim_mode` 2 whose
+/// configuration `config` gives `trim_surround` code `code` alone (table
+/// 36), the other eight `b_default_trim`; `b_disable_trim_per_obj` 0.
+fn surround_trim(warp: u8, config: usize, code: u64) -> Vec<bool> {
     let mut b = Vec::new();
     push(&mut b, 2, u64::from(warp)); // warp_mode
     push(&mut b, 2, 0); // reserved
     push(&mut b, 2, 2); // global_trim_mode: custom
-    push(&mut b, 1, 0); // b_default_trim
-    push(&mut b, 1, 0); // b_disable_trim
-    push(&mut b, 5, 0b00010); // trim_balance_presence[]
-    push(&mut b, 4, 6); // trim_surround
-    for _ in 1..9 {
-        push(&mut b, 1, 1); // b_default_trim
+    for k in 0..9 {
+        if k == config {
+            push(&mut b, 1, 0); // b_default_trim
+            push(&mut b, 1, 0); // b_disable_trim
+            push(&mut b, 5, 0b00010); // trim_balance_presence[]
+            push(&mut b, 4, code); // trim_surround
+        } else {
+            push(&mut b, 1, 1); // b_default_trim
+        }
     }
     push(&mut b, 1, 0); // b_disable_trim_per_obj
     b
@@ -196,6 +206,12 @@ fn variable_bits_len(value: usize) -> usize {
 /// parser read; where the first element begins is the payload less them,
 /// and each element's id and size are read back there to show it.
 fn with_custom_trim(payload: &[u8]) -> Vec<u8> {
+    with_trim(payload, &custom_trim)
+}
+
+/// `payload` with its trim element made the one `body` writes for the
+/// payload's `warp_mode`, as [`with_custom_trim`] does.
+fn with_trim(payload: &[u8], body: &dyn Fn(u8) -> Vec<bool>) -> Vec<u8> {
     let parsed = Oamd::parse(payload).expect("an OAMD payload");
     let warp = parsed.trim_element().expect("a trim element").warp_mode;
     let bits = bits_of(payload);
@@ -220,7 +236,7 @@ fn with_custom_trim(payload: &[u8]) -> Vec<u8> {
         assert_eq!((id, size + 1), (e.id, e.size_bytes), "the element at {at}");
         let end = inside + 8 * e.size_bytes;
         if e.id == 2 {
-            let body = custom_trim(warp);
+            let body = body(warp);
             let inner = alternate + 1 + body.len();
             let size = inner.div_ceil(8);
             assert!(size <= 16, "one group of oa_element_size_bits");
@@ -488,8 +504,9 @@ fn trim_mode_is_refused_by_a_streamed_decode_to_samples() {
 
 /// `--render` takes the trims a stream carries (round 10): the 5.1 applies
 /// them and has lost nothing; the 2.0, trimmed as its 5.1, says that it
-/// leaves the stereo configuration's surround trim out, once; the 7.1.4 is
-/// not trimmed and says nothing of them.
+/// leaves the stereo configuration's surround trim out, once; the 7.1.4
+/// takes configuration 8's, the automatic trim here (none), and says
+/// nothing of them.
 #[test]
 fn a_render_takes_the_trims_of_the_stream() {
     let dir = temp("render");
@@ -518,5 +535,79 @@ fn a_render_takes_the_trims_of_the_stream() {
             );
         }
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A change of trims part way through a stream reaches every object at the
+/// payload that carries it, those that do not move as well (round 10, review
+/// B1): the JOC fixture with the automatic trim in its first half and the
+/// 5.1's surround trimmed by 9 dB from its second, rendered to 5.1, is the
+/// automatic render before the change and the -9 dB render once the objects'
+/// ramps after it are over, sample for sample.
+#[test]
+fn a_change_of_trims_part_way_reaches_every_object() {
+    let dir = temp("switch");
+    let stream = carrier::fixture(carrier::FIXTURE_512);
+    let oamd = payloads_of(&stream, PAYLOAD_ID_OAMD);
+    let joc = payloads_of(&stream, PAYLOAD_ID_JOC);
+    // table 36: code 10 is -9 dB
+    let nine: Vec<Vec<u8>> = oamd
+        .iter()
+        .map(|p| with_trim(p, &|warp| surround_trim(warp, 1, 10)))
+        .collect();
+    let half = oamd.len() / 2;
+    let render = |tag: &str, from: usize| -> Vec<f32> {
+        let bytes = carrier::with_containers(&stream, |g| {
+            let p = if g >= from { &nine[g] } else { &oamd[g] };
+            Some(carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, p),
+                (PAYLOAD_ID_JOC, &joc[g]),
+            ]))
+        })
+        .expect("the payloads go back");
+        let input = dir.join(format!("{tag}.ec3"));
+        std::fs::write(&input, bytes).unwrap();
+        let out = dir.join(format!("{tag}.pcm"));
+        let o = oadec(&[
+            "decode",
+            input.to_str().unwrap(),
+            "--render",
+            "5.1",
+            "--format",
+            "pcm",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        std::fs::read(&out)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect()
+    };
+    let auto = render("auto", oamd.len());
+    let all_nine = render("nine", 0);
+    let switched = render("switched", half);
+    assert_eq!(auto.len(), switched.len());
+    let frames = auto.len() / 6;
+    let (head, tail) = (6 * (frames * 2 / 5), 6 * (frames * 3 / 4));
+    let differ = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+    assert!(
+        differ(&auto[tail..], &all_nine[tail..]) > 1e-3,
+        "the trims tell"
+    );
+    assert_eq!(differ(&switched[..head], &auto[..head]), 0.0);
+    assert!(
+        differ(&switched[tail..], &all_nine[tail..]) < 1e-6,
+        "{}",
+        differ(&switched[tail..], &all_nine[tail..])
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

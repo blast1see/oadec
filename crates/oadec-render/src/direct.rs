@@ -1,6 +1,18 @@
-//! Bed channels: the DirectSpeakers path of ITU-R BS.2127-1 clause 8 for the
-//! ADM a bed channel becomes under ETSI TS 103 420 annex B (clause B.2.1.4:
-//! `typeDefinition` DirectSpeakers, Cartesian, the position of table B.10).
+//! Bed channels.
+//!
+//! [`BedMode::SpeakerAnchored`], the renderer's reading: a bed channel is a
+//! position by channel, which ETSI TS 103 448 V1.1.1 clause 5.2.5 routes by
+//! its table 6 on the layouts of its table A.1 (2.0, 5.1, 7.1, 7.1.4, 7.1.2,
+//! 5.1.4, 5.1.2): to the loudspeaker of its role, or at fixed gains to one
+//! or two others; m is √½, and g is m when the bed has both back channels
+//! (Lb, Rb) and 1 when it does not, so that a 5.1 adds a bed's side and back
+//! pairs into its surrounds at −3 dB each. On another layout (9.1.6) it is
+//! [`BedMode::Cartesian`].
+//!
+//! [`BedMode::Cartesian`]: the DirectSpeakers path of ITU-R BS.2127-1 clause
+//! 8 for the ADM a bed channel becomes under ETSI TS 103 420 annex B (clause
+//! B.2.1.4: `typeDefinition` DirectSpeakers, Cartesian, the position of
+//! table B.10).
 //!
 //! The table B.10 labels (`RC_L`, ...) are neither BS.2051 labels nor common
 //! definitions, so neither the mapping rules (clause 8.1) nor label matching
@@ -32,9 +44,12 @@ const BOUNDS_EPSILON: f64 = 1e-5;
 /// How a bed channel finds its loudspeakers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BedMode {
+    /// TS 103 448 table 6 on the layouts of its table A.1, else
+    /// [`Self::Cartesian`].
+    #[default]
+    SpeakerAnchored,
     /// TS 103 420 annex B as written: no mapping rules, no label matching;
     /// the loudspeaker at the nominal position, else the point panner.
-    #[default]
     Cartesian,
     /// BS.2051 labels and the mapping rules of BS.2127-1 table 16 first.
     MappingRules,
@@ -163,10 +178,171 @@ fn apply_mapping_rules(layout: &Layout, label: &str) -> Option<Vec<f64>> {
     None
 }
 
-/// The gain of every output of `layout` for bed channel `channel` under
-/// `mode`.
+/// A factor of TS 103 448 table 6.
+#[derive(Clone, Copy)]
+enum Factor {
+    One,
+    /// m, √½.
+    M,
+    /// g: m with a back pair in the bed, else 1.
+    G,
+    /// g·m.
+    Gm,
+    Half,
+}
+
+/// Table 6 for the left-hand channels and the centre, as the loudspeakers of
+/// oadec's layouts name them, for `output_speaker_config` `config` (table
+/// A.1); a right-hand channel is its mirror. `None` for the LFE channels.
+fn table_6(config: usize, channel: BedChannel) -> Option<&'static [(&'static str, Factor)]> {
+    use BedChannel as B;
+    use Factor::{G, Gm, Half, M, One};
+    // the rows whose route differs from column to column
+    let (ls, lb, tfl, tsl, tbl): (&[(&str, Factor)], &[_], &[_], &[_], &[_]) = match config {
+        // 2.0: L R
+        0 => (
+            &[("L", Gm)],
+            &[("L", Half)],
+            &[("L", Half)],
+            &[("L", Half)],
+            &[("L", Half)],
+        ),
+        // 5.1: L R C Ls Rs
+        1 => (
+            &[("Ls", G)],
+            &[("Ls", M)],
+            &[("Ls", M)],
+            &[("Ls", M)],
+            &[("Ls", M)],
+        ),
+        // 7.1: L R C Lss Rss Lb Rb
+        2 => (
+            &[("Lss", One)],
+            &[("Lrs", One)],
+            &[("Lss", M)],
+            &[("Lss", M)],
+            &[("Lss", M)],
+        ),
+        // 3/4/4: 7.1 and Tfl Tfr Tbl Tbr
+        3 => (
+            &[("Lss", One)],
+            &[("Lrs", One)],
+            &[("Ltf", One)],
+            &[("Ltf", M), ("Ltb", M)],
+            &[("Ltb", One)],
+        ),
+        // 3/4/2: 7.1 and Tl Tr
+        4 => (
+            &[("Lss", One)],
+            &[("Lrs", One)],
+            &[("Ltm", M)],
+            &[("Ltm", One)],
+            &[("Ltm", M)],
+        ),
+        // 3/2/4: 5.1 and Tfl Tfr Tbl Tbr
+        5 => (
+            &[("Ls", G)],
+            &[("Ls", M)],
+            &[("Ltf", One)],
+            &[("Ltf", M), ("Ltb", M)],
+            &[("Ltb", One)],
+        ),
+        // 3/2/2: 5.1 and Tl Tr
+        6 => (
+            &[("Ls", G)],
+            &[("Ls", M)],
+            &[("Ltm", M)],
+            &[("Ltm", One)],
+            &[("Ltm", M)],
+        ),
+        _ => return None,
+    };
+    Some(match channel {
+        B::L | B::R => &[("L", One)],
+        B::C if config == 0 => &[("L", M), ("R", M)],
+        B::C => &[("C", One)],
+        B::Ls | B::Rs => ls,
+        B::Lb | B::Rb => lb,
+        B::Tfl | B::Tfr => tfl,
+        B::Tsl | B::Tsr => tsl,
+        B::Tbl | B::Tbr => tbl,
+        B::Lw | B::Rw if config == 0 => &[("L", Half)],
+        B::Lw | B::Rw => &[("L", M)],
+        B::LFE | B::LFE2 => return None,
+    })
+}
+
+/// The `output_speaker_config` of TS 103 448 table A.1 of `layout`, if it
+/// has one.
+fn table_a1(layout: &Layout) -> Option<usize> {
+    Some(match layout.name {
+        "2.0" => 0,
+        "5.1" => 1,
+        "7.1" => 2,
+        "7.1.4" => 3,
+        "7.1.2" => 4,
+        "5.1.4" => 5,
+        "5.1.2" => 6,
+        _ => return None,
+    })
+}
+
+/// The gains of TS 103 448 table 6 for bed channel `channel` on `layout`,
+/// with g of a bed that has both back channels (`back_pair`) or not; `None`
+/// on a layout table A.1 does not have, and for an LFE channel.
 #[must_use]
-pub fn bed_gains_with(layout: &Layout, channel: BedChannel, mode: BedMode) -> Vec<f64> {
+pub fn speaker_anchored_gains(
+    layout: &Layout,
+    channel: BedChannel,
+    back_pair: bool,
+) -> Option<Vec<f64>> {
+    let routes = table_6(table_a1(layout)?, channel)?;
+    let right = matches!(
+        channel,
+        BedChannel::R
+            | BedChannel::Rs
+            | BedChannel::Rb
+            | BedChannel::Tfr
+            | BedChannel::Tsr
+            | BedChannel::Tbr
+            | BedChannel::Rw
+    );
+    let g = if back_pair { H } else { 1.0 };
+    let mut gains = vec![0.0; layout.channels()];
+    for &(name, factor) in routes {
+        let name = match name.strip_prefix('L') {
+            Some(rest) if right => format!("R{rest}"),
+            _ => name.to_string(),
+        };
+        let i = layout
+            .index(&name)
+            .expect("table 6 names a loudspeaker of the layout");
+        gains[i] += match factor {
+            Factor::One => 1.0,
+            Factor::M => H,
+            Factor::G => g,
+            Factor::Gm => g * H,
+            Factor::Half => 0.5,
+        };
+    }
+    Some(gains)
+}
+
+/// The gain of every output of `layout` for bed channel `channel` under
+/// `mode`; `back_pair`, whether the bed has both back channels, is for
+/// [`BedMode::SpeakerAnchored`].
+#[must_use]
+pub fn bed_gains_with(
+    layout: &Layout,
+    channel: BedChannel,
+    mode: BedMode,
+    back_pair: bool,
+) -> Vec<f64> {
+    if mode == BedMode::SpeakerAnchored
+        && let Some(g) = speaker_anchored_gains(layout, channel, back_pair)
+    {
+        return g;
+    }
     if mode == BedMode::MappingRules {
         let label = bed_label(channel);
         if let Some(g) = apply_mapping_rules(layout, label) {
@@ -335,12 +511,12 @@ mod tests {
     fn mapping_rules_fold_with_fixed_gains() {
         let m = |l: &str, ch, out: &str| {
             let lay = layout(l).unwrap();
-            bed_gains_with(lay, ch, BedMode::MappingRules)[lay.index(out).unwrap()]
+            bed_gains_with(lay, ch, BedMode::MappingRules, false)[lay.index(out).unwrap()]
         };
         let h = std::f64::consts::FRAC_1_SQRT_2;
         assert!((m("2.0", BedChannel::Ls, "L") - h).abs() < 1e-12);
         // whole vectors: nothing else sounds
-        let v = |l: &str, ch| bed_gains_with(layout(l).unwrap(), ch, BedMode::MappingRules);
+        let v = |l: &str, ch| bed_gains_with(layout(l).unwrap(), ch, BedMode::MappingRules, false);
         let close = |a: Vec<f64>, b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12);
         assert!(close(v("2.0", BedChannel::Ls), &[h, 0.0]));
         let (two, one) = ((2.0f64 / 3.0).sqrt(), (1.0f64 / 3.0).sqrt());
@@ -373,7 +549,7 @@ mod tests {
         // loudspeaker), never adds it, and LFE stays apart
         for l in &LAYOUTS {
             for ch in ALL {
-                let g = bed_gains_with(l, ch, BedMode::MappingRules);
+                let g = bed_gains_with(l, ch, BedMode::MappingRules, false);
                 let power: f64 = g.iter().map(|v| v * v).sum();
                 assert!(power <= 1.0 + 1e-12, "{} {ch:?}: {power}", l.name);
                 // and every channel sounds somewhere, but an LFE without an

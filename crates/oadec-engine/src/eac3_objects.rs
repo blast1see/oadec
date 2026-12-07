@@ -1736,7 +1736,6 @@ pub fn write_with(
                 let short = DECODER_DELAY as u64 - frame_start;
                 (0, u64::from(*smploffst).saturating_sub(short))
             };
-            w.note_payload(o);
             let mut io_error = None;
             let result = timeline.push(o, base, offset, |event| {
                 if io_error.is_none()
@@ -1748,7 +1747,9 @@ pub fn write_with(
             if let Some(e) = io_error {
                 return Err(e.into());
             }
-            if result.is_err() {
+            if result.is_ok() {
+                w.note_payload(o, base + offset + crate::damf::payload_offset(o));
+            } else {
                 tally.payload_errors += 1;
             }
         }

@@ -107,11 +107,11 @@ the run says so.
 
 | Part | Source |
 |---|---|
-| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 at a quarter of the room in from the walls (x = ∓0.5, y = ±0.5), the top middle pair of 5.1.2 and 7.1.2 at x = ∓0.5, y = 0, the surrounds of 5.1.2 and 5.1.4 at the sides. The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do |
+| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 at a quarter of the room in from the walls (x = ∓0.5, y = ±0.5), the top middle pair of 5.1.2 and 7.1.2 at x = ∓0.5, y = 0, the surrounds of 5.1.2 and 5.1.4 at the sides. The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; bed channels do not take that path (below) |
 | 9.1.6, which neither BS.2051 nor annex A defines | the positions of ITU-R BS.2127-1 clause 11.2, with the top middle and wide pairs where ETSI TS 103 420 annex B (table B.10) puts the bed channels of the same role |
 | Objects | the Cartesian point source panner of ITU-R BS.2127-1 clause 7.3.10, which is the point source panner of TS 103 448 clause 5.2.2 (the same steps and tolerance), the object's gain and its trim applied |
-| Trims | TS 103 448 clause 5.3: the automatic trim of pseudocode 16 or the stream's own of pseudocode 17, on every layout but 7.1.4 and 9.1.6 ([Trims](#trims)) |
-| Bed channels | BS.2127-1 clause 8 (DirectSpeakers), at the positions of TS 103 420 annex B; LFE beds to the LFE |
+| Trims | TS 103 448 clause 5.3, of objects: the automatic trim of pseudocode 16 or the stream's own of pseudocode 17 ([Trims](#trims)) |
+| Bed channels | TS 103 448 clause 5.2.5, table 6, on the layouts of its table A.1: each to the loudspeaker of its role, or at fixed gains (√½, and ½ on 2.0) to one or two others; the 5.1 of a downmix by table 6's 5.1 and its 2.0 as that 5.1's Lo/Ro; not trimmed (clause 5.3.2). From the text: not measured with Dolby, because in our chain Dolby's encoder turns a bed into objects. On 9.1.6, which table A.1 does not have, BS.2127-1 clause 8 (DirectSpeakers) at the positions of TS 103 420 annex B. LFE beds to the LFE |
 | Timing | BS.2127-1 clauses 6.4.1 and 7.2: an element is silent until its first event, which takes effect at once; a later event moves the gains linearly over its ramp (`ramp_duration`, TS 103 420 clause 5.3.2) |
 | 5.1 | the option of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2) the programme's `warp_mode` names: "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it, the back half of the room to the surrounds), "Lo/Ro" and "Dolby Pro Logic IIx" (rendered to 7.1 and folded as the guide gives) |
 | 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
@@ -138,25 +138,31 @@ between documented readings and nothing else.
 
 ### Trims
 
-A layout with fewer loudspeakers than the programme was mixed for plays what
-is behind the front and above ear level quieter: the trim of ETSI TS 103 448
-V1.1.1 clause 5.3. In its coordinates (Y 0 at the front wall to 1 at the
-back, |Z| 0 at ear level to 1 at the ceiling; X plays no part):
+A layout with fewer loudspeakers than the programme was mixed for plays the
+objects behind the front and away from ear level quieter: the trim of ETSI
+TS 103 448 V1.1.1 clause 5.3. In its coordinates (X 0 at the left wall to 1
+at the right, Y 0 at the front wall to 1 at the back, Z 0 at ear level, 1 at
+the ceiling and −1 at the floor; the object's position clipped to the room,
+Z from the floor, though the panner takes nothing below ear level):
 
 - **Automatic trim** (pseudocode 16), what a stream asks for unless it says
   otherwise: `max_trim · min(1, gY + gZ)` dB, with gY = min(1, Y/0.6) and
   gZ = clamp((|Z| − 0.2)/0.8), so the whole of it from Y = 0.6 back or at the
-  ceiling. `max_trim = min(0, −4.5 + 3·min(1, mid/4) + 1.5·min(1, top/4))`
+  ceiling (or the floor); X plays no part. `max_trim = min(0, −4.5 + 3·min(1, mid/4) + 1.5·min(1, top/4))`
   from the layout's middle (ear-level, behind the front wall) and top
   loudspeakers, as table A.1 counts them.
 - **The stream's own trims** (pseudocode 17), when its trim element says so
   (`global_trim_mode` 2 of ETSI TS 103 420 clause 5.5.12): for the layout's
   trim configuration, its surround trim in full from Y = 0.5 back and
-  linearly in front of it, plus its height trim times |Z|. A configuration
-  marked default takes the automatic trim, one marked disabled none, and a
-  value it does not give is 0 dB. `global_trim_mode` 1 turns every trim off.
-  A trim element holds until the next one; its trims are those of the events
-  after it.
+  linearly in front of it, plus its height trim times |Z|, and on a 2.0 of
+  its own (configuration 0) its centre trim near the front centre. A
+  configuration marked default takes the automatic trim, one marked disabled
+  none, and a value it does not give is 0 dB. `global_trim_mode` 1 turns
+  every trim off.
+- **When.** A trim element holds until the next one. Its trims reach every
+  object at the first sample of the payload that carries it, an object that
+  does not move as well as one that does; one without an event there moves
+  to its new level over the ramp its own metadata gives.
 
 | Layout | Middle, top | Trim configuration | Largest automatic trim |
 |---|---|---|---|
@@ -166,7 +172,7 @@ back, |Z| 0 at ear level to 1 at the ceiling; X plays no part):
 | 5.1.2 | 2, 2 | 4 | −2.25 dB |
 | 7.1.2 | 4, 2 | 5 | −0.75 dB |
 | 5.1.4 | 2, 4 | 7 | −1.5 dB |
-| 7.1.4, 9.1.6 | 4 or more, more than 2 | 8 | none: not trimmed |
+| 7.1.4 (and the virtual 7.1.4 of binaural), 9.1.6 | 4 or more, more than 2 | 8 | none: the stream's own trims of configuration 8 alone |
 
 - **Which configuration.** The trim configuration of a layout is table 7 of
   TS 103 448 (the row of its middle loudspeakers, the column of its top
@@ -175,24 +181,26 @@ back, |Z| 0 at ear level to 1 at the ceiling; X plays no part):
   of nine from the bitstream and pseudocode 17 indexes them by table 7's
   configuration, so the stream's configuration k is table 7's k. Dolby's
   encoder was measured to write the nine trim settings of a master in that
-  order, which is also the order oadec's DAMF output names them in.
+  order, which is also the order oadec's DAMF output names them in. 9.1.6 is
+  not in table A.1; its counts put it in configuration 8.
 - **2.0** is the Lo/Ro of the 5.1, as the Dolby Atmos Renderer user's guide
   (v5.5, clauses 11.1 and 11.2) makes normal stereo: it takes the 5.1's trim,
   not the −4.5 dB of a direct stereo render, and the stream's stereo
-  configuration (0, with its centre trim) is not used. The run says so when
-  the stream gives one.
-- **Beds are trimmed** by the position of their channel (TS 103 420 annex B),
-  and the LFE is not. This is the measured behaviour of Dolby's consumer
-  renderer: TS 103 448 exempts what is positioned by channel from the trim
-  (its trim gain is 1 there), but `dlboar` rendered a TrueHD bed master to
-  5.1 and 7.1 with the side, back and top channels trimmed by the formula
-  above (within 0.01 dB) and the LFE untrimmed.
+  configuration (0, with its centre trim) is not used.
+- **Bed channels are not trimmed**: TS 103 448 clause 5.3.2 gives a position
+  by channel a trim gain of 1. An earlier version of this page said Dolby's
+  consumer renderer trims beds; the bed master it was measured on had been
+  encoded with its bed channels as objects (all but the LFE), so that
+  measurement was of objects at the bed positions, and says nothing of beds.
 - **What is not applied**: the balance fields of a trim configuration (TS
   103 448 has no rule for them), and an object's own `b_disable_trim`, which
   Dolby's encoders were not seen to carry. The run says how many changes of
-  the stream's trims carried something it did not apply.
-- **Measured** against Dolby on 2.0, 5.1 and 7.1 (below); 5.1.2, 5.1.4 and
-  7.1.2 follow from the text and were not measured.
+  the stream's trims carried a balance of the layout's configuration, and,
+  on the 2.0 of a downmix, a stereo configuration not left to the automatic
+  trim; it says nothing of an object's own `b_disable_trim`.
+- **Measured** against Dolby on 2.0, 5.1 and 7.1 (below), on objects; 5.1.2,
+  5.1.4 and 7.1.2, configuration 8, the centre trim and the timing of a
+  change follow from the text and were not measured.
 
 ### Other presentations of the same stream
 
@@ -212,9 +220,10 @@ back, |Z| 0 at ear level to 1 at the ceiling; X plays no part):
 
 `oadec-render` also has readings that are not the default, kept for
 measurement and not reachable from the command line: 5.1 and 2.0 panned
-directly to their own loudspeakers (BS.2127-1), bed channels by the
-BS.2127-1 mapping rules of table 16, and a ramp that moves the position
-instead of the gains.
+directly to their own loudspeakers (BS.2127-1; the 2.0 then takes the
+stereo configuration's trims), bed channels by BS.2127-1 clause 8 at the
+positions of TS 103 420 annex B or by its mapping rules of table 16, and a
+ramp that moves the position instead of the gains.
 
 ## Binaural (headphones)
 
@@ -327,20 +336,23 @@ is not met. **Not measured**: no stream that would show it was measured.
 | Points above ear level, inside the room (for example (0.5, 0.5, 0.25)) | approximate: 9 of 10 slices meet; at (0.5, 0.5, 0.25) Dolby's render puts a little on three top loudspeakers that this one leaves silent (71 dB and more below full scale) | 2.0 meets; 5.1: 9 of 10, the 10th at 58.6 dB, on a difference 92 dB below full scale |
 | Gain ramps, TrueHD | approximate: linear in gain; the slowest and fastest ramp slices are below the threshold, the circle meets it | approximate, as for 7.1.4 |
 | Gain ramps, E-AC-3 JOC | not judged: the reference chain applied the metadata about 1504 samples late (below) | not judged |
-| Beds of 7.1.2 (as the encoder carried them) | meets | meets |
+| Beds of 7.1.2, which the encoder carried as objects at the bed positions | meets | meets |
 | Warp mode `warping` | (not used) | as the points above, which are rendered with it |
 | Warp mode `normal` | (not used) | not measured since the trim was added; before it, the geometry agreed |
 | Warp mode `lo-ro` | (not used) | approximate: on one E-AC-3 stream that declares it, six static objects, the channel ratios of the guide's 7.1 fold agree to 0.01 dB (measured before the trim was added); read as warping, an object half way to the back is 0.5 dB off in its ratios |
 | Warp mode `pro-logic-iix` | (not used) | not measured: no stream declaring it was measured |
-| Automatic trim | (not trimmed) | see below |
-| The stream's own trims | (not trimmed) | not measured: no stream that carries them was measured; tested on synthetic metadata |
+| Automatic trim | (none to apply) | see below |
+| The stream's own trims | not measured | not measured: no stream that carries them was measured; tested on synthetic metadata |
+| Bed channels as beds | not measured: our chain's encoder turns a bed into objects | not measured |
 | Size, zones, snap, divergence, screen | not rendered | not rendered |
 
 The automatic trim was measured on two masters of a test signal, one of ten
 bed channels and one of an object moved through eight positions, encoded by
 Dolby's encoders, with thresholds sealed beforehand (0.05 dB for a bed
 channel, 0.15 dB for an object, as the level relative to the front left and
-each channel's share):
+each channel's share). The encoders carried the bed master as an LFE bed and
+objects at the other nine bed positions, so its "bed channels" below are
+objects, and the LFE:
 
 - **7.1, against the 7.1 presentation Dolby's TrueHD encoder rendered**:
   beds within 0.007 dB. Objects within 0.04 dB in level; the share of a

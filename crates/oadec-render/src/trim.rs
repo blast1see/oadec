@@ -1,4 +1,4 @@
-//! Trims: the level an element loses on a layout with fewer loudspeakers
+//! Trims: the level an object loses on a layout with fewer loudspeakers
 //! than the programme was mixed for, by where it is in the room.
 //!
 //! The rule is ETSI TS 103 448 V1.1.1 clause 5.3: the automatic trim of
@@ -7,27 +7,29 @@
 //! of its middle loudspeakers and the column of its top loudspeakers in
 //! table 7, the numbering of the trim configurations of ETSI TS 103 420
 //! clause 5.5.12; its largest automatic trim follows from the same counts
-//! (table A.1).
+//! (table A.1). A layout of configuration 8 (four or more middle
+//! loudspeakers and more than two top ones: 7.1.4, and 9.1.6 by its counts)
+//! has no automatic trim, but takes the trims a programme gives that
+//! configuration.
 //!
-//! The trim is computed in the coordinates of TS 103 448: Y 0 at the front
-//! wall to 1 at the back, |Z| 0 at ear level to 1 at the ceiling; the
-//! renderer's y (1 front .. −1 back) is Y = (1 − y)/2 and its z is |Z|. X
-//! plays no part.
+//! The trim is computed in the coordinates of TS 103 448: X 0 at the left
+//! wall to 1 at the right, Y 0 at the front wall to 1 at the back, Z −1 at
+//! the floor to 1 at the ceiling; the renderer's x and y (−1 .. 1, y 1 at
+//! the front) are X = (x + 1)/2 and Y = (1 − y)/2, and its z is Z. The
+//! position is the object's, clipped to the room with Z from −1 (the
+//! panner takes nothing below ear level, the trim does).
 //!
-//! 2.0 is the Lo/Ro of the 5.1 ([`crate::SmallLayout`]): it takes the 5.1's
-//! trim (configuration 1), not the stereo one, and the stereo
-//! configuration's values (configuration 0, with its centre trim) are not
-//! used. A layout of configuration 8 (four or more middle loudspeakers and
-//! more than two top ones, 7.1.4 and 9.1.6) is the layout the programme is
-//! mixed for and is not trimmed.
+//! A bed channel is not trimmed: clause 5.3.2 gives a position by channel a
+//! trim of 1.
+//!
+//! The 2.0 of a downmix is the Lo/Ro of the 5.1 ([`crate::SmallLayout`]):
+//! it takes the 5.1's trim (configuration 1), and the stereo configuration's
+//! (configuration 0) is not used. A 2.0 panned on its own two loudspeakers
+//! ([`crate::SmallLayout::Direct`]) is configuration 0, centre trim and all.
 
 use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig, TrimElement};
 
 use crate::layout::{Layout, layout};
-
-/// The configuration of a layout that is not trimmed (table 7: four or more
-/// middle loudspeakers, more than two top ones).
-const UNTRIMMED: usize = 8;
 
 /// The trims a programme asks for, as the last trim element gave them
 /// (TS 103 420 clause 5.5.12 `global_trim_mode`).
@@ -39,19 +41,21 @@ pub enum Trims {
     Automatic,
     /// No trim (mode 1).
     Off,
-    /// A choice per trim configuration (mode 2), [`TRIM_CONFIGS`] of them.
-    PerConfiguration(Vec<TrimConfig>),
+    /// A choice per trim configuration (mode 2).
+    PerConfiguration(Box<[TrimConfig; TRIM_CONFIGS]>),
 }
 
 impl Trims {
-    /// The trims a trim element asks for.
+    /// The trims a trim element asks for. Its per-object `b_disable_trim`
+    /// is not read here.
     #[must_use]
     pub fn from_element(element: &TrimElement) -> Self {
         match element.global_trim_mode {
             1 => Self::Off,
-            2 if element.configs.len() == TRIM_CONFIGS => {
-                Self::PerConfiguration(element.configs.clone())
-            }
+            2 => match <[TrimConfig; TRIM_CONFIGS]>::try_from(element.configs.clone()) {
+                Ok(configs) => Self::PerConfiguration(Box::new(configs)),
+                Err(_) => Self::Automatic,
+            },
             _ => Self::Automatic,
         }
     }
@@ -104,28 +108,26 @@ fn max_trim(mid: usize, top: usize) -> f64 {
     (-4.5 + 3.0 * part(mid) + 1.5 * part(top)).min(0.0)
 }
 
+/// The stereo configuration, the only one with a centre trim.
+const STEREO: usize = 0;
+
 impl LayoutTrim {
-    /// How `layout` is trimmed, or `None` when it is not (configuration 8).
-    /// 2.0 is trimmed as the 5.1 it is folded from.
+    /// How `layout` itself is trimmed. The renderer trims the 2.0 of a
+    /// downmix as the 5.1 it is folded from.
     #[must_use]
-    pub fn of(layout: &Layout) -> Option<Self> {
-        let counted = if layout.name == "2.0" {
-            crate::layout::layout("5.1").expect("a layout")
-        } else {
-            layout
-        };
-        let (mid, top) = counts(counted);
-        let configuration = configuration(mid, top);
-        (configuration != UNTRIMMED).then(|| Self {
-            configuration,
+    pub fn of(layout: &Layout) -> Self {
+        let (mid, top) = counts(layout);
+        Self {
+            configuration: configuration(mid, top),
             max_db: max_trim(mid, top),
-        })
+        }
     }
 
-    /// The trim in dB of an element at the renderer position `pos` (before
-    /// any warp), under `trims`.
+    /// The trim in dB of an object at the renderer position `pos` (before
+    /// any warp, z from −1), under `trims`.
     #[must_use]
     pub fn db(&self, trims: &Trims, pos: [f64; 3]) -> f64 {
+        let x = ((pos[0] + 1.0) / 2.0).clamp(0.0, 1.0);
         let y = ((1.0 - pos[1]) / 2.0).clamp(0.0, 1.0);
         let z = pos[2].abs().min(1.0);
         match trims {
@@ -138,16 +140,22 @@ impl LayoutTrim {
                 } else if c.disable_trim {
                     0.0
                 } else {
-                    // pseudocode 17; a field not given is no trim, and the
-                    // centre trim is of the stereo configuration alone
-                    let surround = f64::from(c.surround_db.unwrap_or(0.0));
-                    let height = f64::from(c.height_db.unwrap_or(0.0));
+                    // pseudocode 17; a field not given is no trim
+                    let value = |v: Option<f32>| f64::from(v.unwrap_or(0.0));
+                    let surround = value(c.surround_db);
                     let trim_y = if y >= 0.5 {
                         surround
                     } else {
                         surround * 2.0 * y
                     };
-                    trim_y + height * z
+                    let trim_c = if self.configuration == STEREO {
+                        let (siz, tran) = (0.05, 0.1);
+                        let away = ((x - 0.5).abs() - siz).max(y - siz).max(z - siz);
+                        (1.0 - (away / tran).clamp(0.0, 1.0)) * value(c.centre_db)
+                    } else {
+                        0.0
+                    };
+                    trim_c + trim_y + value(c.height_db) * z
                 }
             }
         }
@@ -162,10 +170,12 @@ impl LayoutTrim {
     }
 
     /// What of `trims` this layout does not apply: the balances of its
-    /// configuration (TS 103 448 has no rule for them) and, on 2.0, the
-    /// values of the stereo configuration. Empty when nothing is left out.
+    /// configuration (TS 103 448 has no rule for them) and, when the layout
+    /// is the 2.0 of a downmix (`folded_stereo`), the stereo configuration
+    /// whenever the programme does not leave it to the automatic trim.
+    /// Empty when nothing is left out.
     #[must_use]
-    pub fn unapplied(&self, trims: &Trims, stereo: bool) -> Vec<&'static str> {
+    pub fn unapplied(&self, trims: &Trims, folded_stereo: bool) -> Vec<&'static str> {
         let Trims::PerConfiguration(configs) = trims else {
             return Vec::new();
         };
@@ -177,8 +187,7 @@ impl LayoutTrim {
         {
             left.push("a balance");
         }
-        let s = &configs[0];
-        if stereo && !s.default_trim && *s != TrimConfig::default() {
+        if folded_stereo && !configs[STEREO].default_trim {
             left.push("the trims of the stereo configuration");
         }
         left
@@ -189,7 +198,7 @@ impl LayoutTrim {
 /// `name`, for documents and tests.
 #[must_use]
 pub fn layout_trim(name: &str) -> Option<LayoutTrim> {
-    layout(name).and_then(LayoutTrim::of)
+    layout(name).map(LayoutTrim::of)
 }
 
 #[cfg(test)]
@@ -208,19 +217,19 @@ mod tests {
     #[test]
     fn layouts_have_the_configuration_and_trim_of_table_a1() {
         for (name, configuration, max_db) in [
-            ("2.0", 1, -3.0),
+            ("2.0", 0, -4.5),
             ("5.1", 1, -3.0),
             ("7.1", 2, -1.5),
             ("5.1.2", 4, -2.25),
             ("7.1.2", 5, -0.75),
             ("5.1.4", 7, -1.5),
+            ("7.1.4", 8, 0.0),
+            ("9.1.6", 8, 0.0),
         ] {
             let t = layout_trim(name).unwrap();
             assert_eq!(t.configuration, configuration, "{name}");
             assert!((t.max_db - max_db).abs() < 1e-12, "{name} {}", t.max_db);
         }
-        assert_eq!(layout_trim("7.1.4"), None);
-        assert_eq!(layout_trim("9.1.6"), None);
         // the formula itself, where no layout of the renderer is
         assert!((max_trim(0, 0) + 4.5).abs() < 1e-12);
         assert!((max_trim(4, 3) + 0.375).abs() < 1e-12);
@@ -263,9 +272,9 @@ mod tests {
     #[test]
     fn the_trims_of_a_programme_follow_pseudocode_17() {
         let t = layout_trim("5.1.2").unwrap();
-        let mut configs = vec![TrimConfig::default(); TRIM_CONFIGS];
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
         configs[4] = config(Some(-6.0), Some(-2.0));
-        let custom = Trims::PerConfiguration(configs.clone());
+        let custom = Trims::PerConfiguration(Box::new(configs));
         assert_eq!(t.db(&custom, [0.0, 1.0, 0.0]), 0.0);
         assert!((t.db(&custom, [0.0, 0.0, 0.0]) + 6.0).abs() < 1e-12);
         assert!((t.db(&custom, [0.0, 0.5, 0.0]) + 3.0).abs() < 1e-12);
@@ -279,7 +288,7 @@ mod tests {
             default_trim: true,
             ..TrimConfig::default()
         };
-        let auto = Trims::PerConfiguration(configs.clone());
+        let auto = Trims::PerConfiguration(Box::new(configs));
         let p = [0.3, 0.4, 0.5];
         assert_eq!(t.db(&auto, p), t.db(&Trims::Automatic, p));
         configs[4] = TrimConfig {
@@ -287,29 +296,86 @@ mod tests {
             surround_db: Some(-6.0),
             ..TrimConfig::default()
         };
-        assert_eq!(t.db(&Trims::PerConfiguration(configs), p), 0.0);
+        assert_eq!(t.db(&Trims::PerConfiguration(Box::new(configs)), p), 0.0);
         assert_eq!(t.db(&Trims::Off, p), 0.0);
     }
 
-    /// 2.0 takes the configuration of the 5.1, not the stereo one.
+    /// The 2.0 of a downmix takes the configuration of the 5.1 and says
+    /// that it leaves the stereo one out, whenever the programme gives that
+    /// one anything but the automatic trim (0 dB too); a 2.0 of its own is
+    /// the stereo configuration.
     #[test]
-    fn stereo_is_trimmed_as_its_51() {
-        let mut configs = vec![TrimConfig::default(); TRIM_CONFIGS];
+    fn a_folded_stereo_is_trimmed_as_its_51() {
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
         configs[0] = config(Some(-9.0), None);
         configs[1] = config(Some(-3.0), None);
-        let trims = Trims::PerConfiguration(configs);
+        let trims = Trims::PerConfiguration(Box::new(configs));
+        let five = layout_trim("5.1").unwrap();
+        assert!((five.db(&trims, [0.0, -1.0, 0.0]) + 3.0).abs() < 1e-12);
+        let left = ["the trims of the stereo configuration"];
+        assert_eq!(five.unapplied(&trims, true), left);
+        assert!(five.unapplied(&trims, false).is_empty());
+        let direct = layout_trim("2.0").unwrap();
+        assert!((direct.db(&trims, [0.0, -1.0, 0.0]) + 9.0).abs() < 1e-12);
+        // no value is 0 dB, which is not the automatic trim either
+        configs[0] = TrimConfig::default();
+        let zero = Trims::PerConfiguration(Box::new(configs));
+        assert_eq!(five.unapplied(&zero, true), left);
+        configs[0].default_trim = true;
+        let auto = Trims::PerConfiguration(Box::new(configs));
+        assert!(five.unapplied(&auto, true).is_empty());
+    }
+
+    /// Configuration 8 has no automatic trim but takes the programme's
+    /// trims, and its balance is said to be left out.
+    #[test]
+    fn configuration_8_takes_the_programmes_trims() {
+        let t = layout_trim("7.1.4").unwrap();
+        let back = [0.0, -1.0, 1.0];
+        assert_eq!(t.db(&Trims::Automatic, back), 0.0);
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[8] = TrimConfig {
+            balance_listener: Some(oadec_emdf::oamd::Balance {
+                sign: 1,
+                amount: 0.5,
+            }),
+            ..config(Some(-3.0), Some(-2.0))
+        };
+        let trims = Trims::PerConfiguration(Box::new(configs));
+        assert!((t.db(&trims, back) + 5.0).abs() < 1e-12);
+        assert_eq!(t.unapplied(&trims, false), ["a balance"]);
+    }
+
+    /// |Z| from the floor: an object below ear level is trimmed as high as
+    /// it is low.
+    #[test]
+    fn the_height_share_counts_below_ear_level() {
+        let t = layout_trim("5.1").unwrap();
+        let low = [0.0, 1.0, -1.0];
+        assert!((t.db(&Trims::Automatic, low) + 3.0).abs() < 1e-12);
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[1] = config(None, Some(-6.0));
+        let trims = Trims::PerConfiguration(Box::new(configs));
+        assert!((t.db(&trims, low) + 6.0).abs() < 1e-12);
+        assert!((t.db(&trims, [0.0, 1.0, -0.5]) + 3.0).abs() < 1e-12);
+    }
+
+    /// Pseudocode 17's centre trim, of the stereo configuration alone: whole
+    /// within 0.05 of the front centre at ear level, none from 0.15 away.
+    #[test]
+    fn the_centre_trim_is_of_the_front_centre() {
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[0].centre_db = Some(-6.0);
+        configs[1].centre_db = Some(-6.0);
+        let trims = Trims::PerConfiguration(Box::new(configs));
         let stereo = layout_trim("2.0").unwrap();
-        assert!((stereo.db(&trims, [0.0, -1.0, 0.0]) + 3.0).abs() < 1e-12);
-        assert_eq!(
-            stereo.unapplied(&trims, true),
-            ["the trims of the stereo configuration"]
-        );
-        assert!(
-            layout_trim("5.1")
-                .unwrap()
-                .unapplied(&trims, false)
-                .is_empty()
-        );
+        assert!((stereo.db(&trims, [0.0, 1.0, 0.0]) + 6.0).abs() < 1e-12);
+        // X = 0.55 + 0.05: half way out of the transition
+        assert!((stereo.db(&trims, [0.2, 1.0, 0.0]) + 3.0).abs() < 1e-9);
+        assert_eq!(stereo.db(&trims, [0.3, 1.0, 0.0]), 0.0);
+        assert_eq!(stereo.db(&trims, [0.0, 0.7, 0.0]), 0.0);
+        assert_eq!(stereo.db(&trims, [0.0, 1.0, 0.3]), 0.0);
+        assert_eq!(layout_trim("5.1").unwrap().db(&trims, [0.0, 1.0, 0.0]), 0.0);
     }
 
     /// The modes of a trim element.
@@ -325,17 +391,22 @@ mod tests {
         assert_eq!(Trims::from_element(&element(0, vec![])), Trims::Automatic);
         assert_eq!(Trims::from_element(&element(1, vec![])), Trims::Off);
         assert_eq!(Trims::from_element(&element(3, vec![])), Trims::Automatic);
-        let configs = vec![config(Some(-3.0), None); TRIM_CONFIGS];
+        let configs = [config(Some(-3.0), None); TRIM_CONFIGS];
         assert_eq!(
-            Trims::from_element(&element(2, configs.clone())),
-            Trims::PerConfiguration(configs)
+            Trims::from_element(&element(2, configs.to_vec())),
+            Trims::PerConfiguration(Box::new(configs))
+        );
+        // a set of another length (none the parser makes) is not read
+        assert_eq!(
+            Trims::from_element(&element(2, configs[..3].to_vec())),
+            Trims::Automatic
         );
     }
 
     /// A balance of the layout's configuration is said to be left out.
     #[test]
     fn a_balance_is_not_applied() {
-        let mut configs = vec![TrimConfig::default(); TRIM_CONFIGS];
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
         configs[2] = TrimConfig {
             balance_listener: Some(oadec_emdf::oamd::Balance {
                 sign: 1,
@@ -343,7 +414,7 @@ mod tests {
             }),
             ..TrimConfig::default()
         };
-        let trims = Trims::PerConfiguration(configs);
+        let trims = Trims::PerConfiguration(Box::new(configs));
         assert_eq!(
             layout_trim("7.1").unwrap().unapplied(&trims, false),
             ["a balance"]

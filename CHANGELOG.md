@@ -33,11 +33,14 @@ Semantic Versioning.
 - **`oadec-render`, the experimental object renderer crate** behind it: beds
   and point objects with the Cartesian point source panner of ITU-R
   BS.2127-1 (the panner of ETSI TS 103 448 clause 5.2.2) over the panner
-  targets of TS 103 448 annex A, bed channels by its DirectSpeakers rules
-  with the positions of ETSI TS 103 420 annex B, object gain, and ramps as
-  linear gain interpolation. Every layout but 7.1.4 and 9.1.6 trims objects
-  and bed channels (not the LFE) as TS 103 448 clause 5.3 says: the
-  automatic trim, or the trims the stream carries. 5.1 and 2.0 follow the
+  targets of TS 103 448 annex A, bed channels by its table 6 (and on 9.1.6,
+  which its tables do not have, by the DirectSpeakers rules of BS.2127-1
+  with the positions of ETSI TS 103 420 annex B), object gain, and ramps as
+  linear gain interpolation. Objects are trimmed as TS 103 448 clause 5.3
+  says, bed channels are not: the automatic trim, or the trims the stream
+  carries, which take effect for every object at the start of the payload
+  that carries them; 7.1.4 and 9.1.6 have no automatic trim but take the
+  stream's trims of their configuration. 5.1 and 2.0 follow the
   Dolby Atmos Renderer user's guide: the 5.1 downmix a programme's warp mode
   names (direct render, room balance with the warp of ETSI TS 103 420 table
   32, Lo/Ro or Pro Logic IIx from 7.1), and 2.0 as the Lo/Ro of that 5.1,
