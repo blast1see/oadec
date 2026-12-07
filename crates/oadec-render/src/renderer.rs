@@ -1278,6 +1278,14 @@ mod tests {
                 &run(&mut r, &[0.0, 0.0, 1.0]),
                 &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
             ));
+            // the back channel by the 5.1's column, not through the 7.1 a
+            // Lo/Ro or Pro Logic IIx downmix folds from
+            let mut r = with_small("5.1", SmallLayout::Downmix(mode), &elements);
+            r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+            assert!(near(
+                &run(&mut r, &[1.0, 0.0, 0.0]),
+                &[0.0, 0.0, 0.0, 0.0, H, 0.0]
+            ));
         }
         let pair = [
             spec(Element::Bed(BedChannel::Ls)),
@@ -1557,6 +1565,11 @@ mod tests {
             }
             assert!(near(&run(&mut r, &input), &want), "{name} {input:?}");
         }
+        // a 2.0 panned directly: the centre to both at -3 dB
+        let centre = [spec(Element::Bed(BedChannel::C))];
+        let mut r = with_small("2.0", SmallLayout::Direct, &centre);
+        r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+        assert!(near(&run(&mut r, &[1.0]), &[H, H]));
     }
 
     /// The trims a programme gives take effect at their sample for every
