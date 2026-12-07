@@ -1484,18 +1484,19 @@ impl Written {
 }
 
 /// Runs the object output for an E-AC-3 JOC stream; `base` is the output path
-/// without extension.
+/// without extension. The objects follow [`JocCompat::default()`], unsaid,
+/// as the command line's default does.
 pub fn run(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
-    run_with(source, base, opts, JocCompat::Standard, err)
+    run_as(source, base, opts, JocCompat::default(), false, err)
 }
 
-/// [`run`], the JOC objects following `compat` (`--joc-compat`).
-/// [`JocCompat::Standard`] is [`run`] to the byte.
+/// [`run`], the JOC objects following `compat` (`--joc-compat`), which is
+/// said on `err` ([`compat_line`]).
 pub fn run_with(
     source: &crate::source::Source,
     base: &Path,
@@ -1526,21 +1527,23 @@ pub fn run_as(
 /// Decodes the objects of an E-AC-3 JOC stream into a DAMF set or an ADM BWF
 /// file at `base`, the output path without extension, and prints nothing.
 /// What the decode has to say while it runs goes to `remarks`, a line at a
-/// time.
+/// time. The objects follow [`JocCompat::default()`], unsaid, as the command
+/// line's default does.
 pub fn write(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
-    write_with(source, base, opts, JocCompat::Standard, remarks)
+    write_as(source, base, opts, JocCompat::default(), false, remarks)
 }
 
 /// [`write`], the JOC objects following `compat` (`--joc-compat`): where the
 /// first frame starts from, what a splice of the sequence counter does and
-/// what a gap in it does. [`JocCompat::Standard`] is [`write`] to the byte;
-/// another mode says so on `remarks` ([`compat_line`]) once the first frame has passed
-/// its checks and the objects have a pipeline, before the `program:` line.
+/// what a gap in it does. [`write`] is [`write_as`] under the default mode,
+/// unsaid; this says a mode other than [`JocCompat::Standard`] on `remarks`
+/// ([`compat_line`]) once the first frame has passed its checks and the
+/// objects have a pipeline, before the `program:` line.
 pub fn write_with(
     source: &crate::source::Source,
     base: &Path,

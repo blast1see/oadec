@@ -1211,10 +1211,81 @@ fn dolby_compat_low_band_carries_across_a_splice() {
     );
 }
 
+/// Round 10, K62: the library's default is the command line's, `dolby`, and
+/// is not said. `JocCompat::default()` is `Dolby`; `api::decode_objects` is
+/// `api::decode_objects_with` under `JocCompat::Dolby` to the byte, files
+/// and loss report, and says nothing of the mode, on the JOC fixture spliced
+/// to itself and on a TrueHD stream; `eac3_objects::write` is `write_with`
+/// under `Dolby` too, without its line.
+#[test]
+fn the_library_default_is_dolby_and_unsaid() {
+    use oadec_engine::api::{self, JocCompat as ApiCompat, ObjectOptions};
+    use oadec_engine::eac3_objects::{write, write_with};
+    assert_eq!(ApiCompat::default(), ApiCompat::Dolby);
+    let root = std::env::temp_dir().join(format!("oadec-joc-api-default-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let files = |base: &std::path::Path| -> Vec<Vec<u8>> {
+        ["atmos", "atmos.metadata", "atmos.audio", "loss.json"]
+            .iter()
+            .map(|ext| std::fs::read(base.with_extension(ext)).unwrap_or_default())
+            .collect()
+    };
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../oadec-cli/tests/fixtures");
+    let once = std::fs::read(fixtures.join("authored-scene.ec3")).unwrap();
+    let twice = Source::memory("twice", [once.as_slice(), once.as_slice()].concat());
+    let thd = Source::file(&fixtures.join("authored-scene.mlp"));
+    for (what, source) in [("JOC", &twice), ("TrueHD", &thd)] {
+        let run = |name: &str, compat: Option<ApiCompat>| {
+            let out = root.join(what).join(name).join("out");
+            let opts = ObjectOptions {
+                loss_report: Some(out.with_extension("loss.json")),
+                ..ObjectOptions::default()
+            };
+            let mut remarks = Vec::new();
+            match compat {
+                None => api::decode_objects(source, &out, &opts, &mut remarks),
+                Some(c) => api::decode_objects_with(source, &out, &opts, c, &mut remarks),
+            }
+            .expect("the objects decode");
+            (files(&out), String::from_utf8(remarks).unwrap())
+        };
+        let (plain, plain_said) = run("plain", None);
+        let (dolby, dolby_said) = run("dolby", Some(ApiCompat::Dolby));
+        let (_, standard_said) = run("standard", Some(ApiCompat::Standard));
+        assert!(
+            plain == dolby,
+            "{what}: decode_objects is Dolby to the byte"
+        );
+        assert!(!plain_said.contains("joc compat"), "{what}: {plain_said}");
+        assert_eq!(plain_said, standard_said, "{what}: the remarks");
+        assert!(dolby_said.contains("joc compat"), "{what}: {dolby_said}");
+    }
+    let opts = ObjectOptions::default();
+    let base = |name: &str| root.join("engine").join(name).join("out");
+    let mut said = Vec::new();
+    write(&twice, &base("plain"), &opts, &mut said).expect("the objects decode");
+    write_with(
+        &twice,
+        &base("dolby"),
+        &opts,
+        ApiCompat::Dolby,
+        &mut std::io::sink(),
+    )
+    .expect("the objects decode");
+    assert!(
+        files(&base("plain")) == files(&base("dolby")),
+        "write is Dolby"
+    );
+    assert!(!String::from_utf8(said).unwrap().contains("joc compat"));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// Finding B7 of the round 8 review: the library chooses the mode as the
 /// command line does. `api::decode_objects_with` under
-/// `JocCompat::Standard` is `api::decode_objects` to the byte; under
-/// `JocCompat::Dolby` it is `eac3_objects::write_with` under the same mode,
+/// `JocCompat::Dolby` is `api::decode_objects` to the byte (round 10: the
+/// default) and `eac3_objects::write_with` under the same mode,
 /// says so in its remarks, and changes the object audio of a spliced stream
 /// and not its metadata. A TrueHD stream has no JOC: it says so in one line
 /// and changes nothing.
@@ -1250,11 +1321,12 @@ fn the_library_decodes_the_objects_under_either_compat() {
         .expect("the objects decode");
         (files(&out), String::from_utf8(remarks).unwrap())
     };
-    let (plain, plain_said) = run("plain", None);
-    let (standard, standard_said) = run("standard", Some(ApiCompat::Standard));
-    assert!(plain == standard, "Standard is decode_objects to the byte");
-    assert_eq!(plain_said, standard_said);
+    let (default, default_said) = run("plain", None);
+    let (plain, plain_said) = run("standard", Some(ApiCompat::Standard));
+    assert!(!plain_said.contains("joc compat"), "{plain_said}");
+    assert_eq!(default_said, plain_said);
     let (dolby, dolby_said) = run("dolby", Some(ApiCompat::Dolby));
+    assert!(default == dolby, "Dolby is decode_objects to the byte");
     assert_eq!(
         dolby_said.matches(JOC_COMPAT_DOLBY).count(),
         1,

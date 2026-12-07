@@ -166,8 +166,9 @@ pub enum GapRule {
 /// prints a rule or prints none: the first frame of a stream, a splice of
 /// the sequence counter and a gap in it.
 ///
-/// [`JocCompat::Standard`] is what clause 6.6.5 prints and the decode does.
-/// [`JocCompat::Dolby`] follows Dolby's object decoder (Reference Player 4.3,
+/// [`JocCompat::Standard`] is what clause 6.6.5 prints, and the decode of
+/// oadec 0.12.0 and earlier. [`JocCompat::Dolby`], the default since round
+/// 10, follows Dolby's object decoder (Reference Player 4.3,
 /// one Dolby build only): the first frame starts from its own matrix
 /// (measured, round 7, M7.1b), every zero of the counter after the first
 /// frame mutes its frame and keeps its matrix (a run of zeros measured,
@@ -182,10 +183,10 @@ pub enum GapRule {
 /// leaves at a splice (round 10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JocCompat {
-    /// Clause 6.6.5 as printed. The decode.
-    #[default]
+    /// Clause 6.6.5 as printed: the decode of 0.12.0 and earlier.
     Standard,
-    /// Dolby's decoder, as far as it was measured.
+    /// Dolby's decoder, as far as it was measured. The default.
+    #[default]
     Dolby,
     /// Dolby's first frame and gap, the standard's splice: nothing muted.
     DolbyUnmuted,
@@ -1096,7 +1097,7 @@ mod tests {
     /// `JocCompat::Dolby` is its three rules and nothing else.
     #[test]
     fn each_compat_names_its_three_rules() {
-        assert_eq!(JocCompat::default(), JocCompat::Standard);
+        assert_eq!(JocCompat::default(), JocCompat::Dolby);
         let standard = JocCompat::Standard;
         assert_eq!(standard.first_frame(), FirstFrame::default());
         assert_eq!(standard.splice(), SpliceRule::default());

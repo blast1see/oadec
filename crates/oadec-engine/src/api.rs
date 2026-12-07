@@ -728,13 +728,18 @@ impl Objects {
 /// decode cannot go on, when the files cannot be written, and when an option
 /// is given that the stream has no use for: the JOC measurement overrides for
 /// a TrueHD stream, `on_error` for an E-AC-3 one.
+///
+/// The JOC objects of an E-AC-3 stream follow [`JocCompat::default()`],
+/// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and,
+/// like it, say nothing of the mode (round 10). The decode of 0.12.0 is
+/// [`decode_objects_with`] under [`JocCompat::Standard`].
 pub fn decode_objects(
     source: &Source,
     base: &Path,
     options: &ObjectOptions,
     remarks: &mut dyn Write,
 ) -> Result<Objects> {
-    decode_objects_with(source, base, options, JocCompat::Standard, remarks)
+    decode_objects_as(source, base, options, JocCompat::default(), false, remarks)
 }
 
 /// [`decode_objects`], the JOC objects of an E-AC-3 stream following
@@ -751,6 +756,19 @@ pub fn decode_objects_with(
     base: &Path,
     options: &ObjectOptions,
     compat: JocCompat,
+    remarks: &mut dyn Write,
+) -> Result<Objects> {
+    decode_objects_as(source, base, options, compat, true, remarks)
+}
+
+/// [`decode_objects_with`], saying what the mode says ([`eac3_objects::compat_line`],
+/// [`eac3_objects::nothing_to_do_line`]) only where `said`.
+fn decode_objects_as(
+    source: &Source,
+    base: &Path,
+    options: &ObjectOptions,
+    compat: JocCompat,
+    said: bool,
     remarks: &mut dyn Write,
 ) -> Result<Objects> {
     damf::check_interpolation(options.interpolation, options.dolby_origin_tag)?;
@@ -790,13 +808,14 @@ pub fn decode_objects_with(
         return Err(refusal(JOC_READINGS_ARE_EAC3_OBJECTS));
     }
     Ok(if ac3 {
-        Objects::Ac3(Box::new(eac3_objects::write_with(
-            source, base, options, compat, remarks,
+        Objects::Ac3(Box::new(eac3_objects::write_as(
+            source, base, options, compat, said, remarks,
         )?))
     } else {
         // said once the decode has begun: a stream that cannot be read, or
         // has no object presentation, is refused without it
-        let mut remarks = eac3_objects::JocCompatRemarks::new(compat, remarks);
+        let told = if said { compat } else { JocCompat::Standard };
+        let mut remarks = eac3_objects::JocCompatRemarks::new(told, remarks);
         let written = damf::write(source, base, options, &mut remarks)?;
         remarks.finish()?;
         Objects::TrueHd(Box::new(written))

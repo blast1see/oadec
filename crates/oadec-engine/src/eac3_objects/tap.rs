@@ -113,7 +113,9 @@ pub fn tap_args(args: &mut Vec<String>) -> Result<(TapOptions, bool), String> {
         "dolby-unmuted" => Some(JocCompat::DolbyUnmuted),
         _ => None,
     })?
-    .unwrap_or_default();
+    // a measurement is told what it measures: without --joc-compat the
+    // standard's rules, whatever the decode's default (round 10)
+    .unwrap_or(JocCompat::Standard);
     let splice = take(args, "--splice", |v| match v {
         "reset-ramp" => Some(SpliceRule::ResetRamp),
         "mute-keep-own" => Some(SpliceRule::MuteKeepOwn),

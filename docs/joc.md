@@ -591,9 +591,12 @@ that the decoder relies on. Clause numbers refer to that document.
   read what the stream is, says neither line. `standard` is the decode of
   0.12.0 to the byte, loss report included: it says nothing of itself and
   writes no `policy`. The library takes the mode through
-  `api::decode_objects_with`; `api::decode_objects` and `JocCompat::default()`
-  stay `standard`, so that a program built on the library decodes as it did
-  until it asks for a mode. The measuring example `examples/joc_tap.rs`
+  `api::decode_objects_with`. `JocCompat::default()` is `dolby`, and
+  `api::decode_objects` (with `calls::decode_objects`, `eac3_objects::run`
+  and `eac3_objects::write`) decodes as `dolby` and says nothing of it, as
+  the command line does; a program that wants the decode of 0.12.0 asks for
+  `JocCompat::Standard`. The measuring tap (`TapOptions::default()`) keeps
+  the standard's three rules: a measurement is told what it measures. The measuring example `examples/joc_tap.rs`
   takes `--joc-compat` and, one rule at a time, `--splice
   reset-ramp|mute-keep-own` and `--gap ignore|reset-ramp`, and records in its
   dump what each frame codes of each object; `tools/joc_discontinuity.py`

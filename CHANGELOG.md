@@ -47,8 +47,16 @@ Semantic Versioning.
   were. The default says nothing of itself on stderr, and a TrueHD stream or
   a decode to samples says nothing of it either. **The decode of 0.12.0 is
   `--joc-compat standard`**, which stays: it is TS 103 420 clause 6.6.5 as
-  printed. The library's `api::decode_objects` keeps `standard`
-  (`docs/joc.md`).
+  printed (`docs/joc.md`).
+- **Library: `JocCompat::default()` is `Dolby`, and `api::decode_objects`
+  decodes as `dolby`; a change of the API's behaviour.** The library's
+  default is the command line's: `api::decode_objects`,
+  `calls::decode_objects`, `eac3_objects::run` and `eac3_objects::write`
+  decode the objects of an E-AC-3 JOC stream as `--joc-compat dolby` does,
+  loss report included, and say nothing of the mode in their remarks. **The
+  decode of 0.12.0 is `api::decode_objects_with(…, JocCompat::Standard, …)`**
+  (or `eac3_objects::write_with`). `TapOptions::default()`, the measuring
+  tap's, keeps the standard's rules.
 - **The object metadata of an E-AC-3 JOC stream is timed 256 samples later
   in DAMF and ADM.** An event is `smploffst` samples past the first sample of
   its syncframe (TS 102 366 clause H.2.2.3.2; TS 103 420 clause 5.3.2 adds

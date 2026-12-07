@@ -4202,8 +4202,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
     ('round 8: WP1c the library decodes the objects as standard whatever it is told',
      'crates/oadec-engine/src/api.rs',
-     '            source, base, options, compat, remarks,',
-     '            source, base, options, JocCompat::Standard, remarks,'),
+     '            source, base, options, compat, said, remarks,',
+     '            source, base, options, JocCompat::Standard, said, remarks,'),
     # caught by lib oadec-engine::nothing_to_do_is_said_ahead_of_the_decodes_first_word
     ('round 8: WP1d --joc-compat dolby with nothing to act on never says so',
      'crates/oadec-engine/src/eac3_objects.rs',
@@ -4257,7 +4257,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
     ('round 8: WP1d the library says nothing of dolby on TrueHD objects',
      'crates/oadec-engine/src/api.rs',
-     '        let mut remarks = eac3_objects::JocCompatRemarks::new(compat, remarks);',
+     '        let mut remarks = eac3_objects::JocCompatRemarks::new(told, remarks);',
      '        let mut remarks = eac3_objects::JocCompatRemarks::new(JocCompat::Standard, remarks);'),
     # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
     ('round 8: WP1d the library says dolby changes nothing before a TrueHD refusal',
@@ -5053,6 +5053,42 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '            if let Some(line) = compat_line(compat).filter(|_| said) {',
      '            if let Some(line) = compat_line(compat) {'),
+    # round 10, K62: the library's default is dolby, unsaid
+    # caught by joc_configs::the_library_default_is_dolby_and_unsaid
+    ('r10-i6-library-default-standard',
+     'crates/oadec-joc/src/lib.rs',
+     "    Standard,\n    /// Dolby's decoder, as far as it was measured. The default.\n    #[default]\n    Dolby,",
+     "    #[default]\n    Standard,\n    /// Dolby's decoder, as far as it was measured. The default.\n    Dolby,"),
+    # caught by joc_configs::the_library_default_is_dolby_and_unsaid
+    ('r10-i6-library-decode-objects-standard',
+     'crates/oadec-engine/src/api.rs',
+     '    decode_objects_as(source, base, options, JocCompat::default(), false, remarks)',
+     '    decode_objects_as(source, base, options, JocCompat::Standard, false, remarks)'),
+    # caught by joc_configs::the_library_default_is_dolby_and_unsaid
+    ('r10-i6-library-default-said',
+     'crates/oadec-engine/src/api.rs',
+     '    decode_objects_as(source, base, options, JocCompat::default(), false, remarks)',
+     '    decode_objects_as(source, base, options, JocCompat::default(), true, remarks)'),
+    # caught by joc_configs::the_library_default_is_dolby_and_unsaid
+    ('r10-i6-library-truehd-default-said',
+     'crates/oadec-engine/src/api.rs',
+     '        let told = if said { compat } else { JocCompat::Standard };',
+     '        let told = compat;'),
+    # caught by joc_configs::the_library_default_is_dolby_and_unsaid
+    ('r10-i6-engine-write-standard',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '    write_as(source, base, opts, JocCompat::default(), false, remarks)',
+     '    write_as(source, base, opts, JocCompat::Standard, false, remarks)'),
+    # caught by joc_tap::the_tap_example_reads_its_switches
+    ('r10-i6-tap-default-follows-the-decode',
+     'crates/oadec-engine/src/eac3_objects/tap.rs',
+     '    .unwrap_or(JocCompat::Standard);',
+     '    .unwrap_or_default();'),
+    # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
+    ('r10-i6-library-given-mode-unsaid',
+     'crates/oadec-engine/src/api.rs',
+     '    decode_objects_as(source, base, options, compat, true, remarks)',
+     '    decode_objects_as(source, base, options, compat, false, remarks)'),
     # caught by cli_eac3::joc_compat_dolby_is_said_and_changes_only_the_object_audio
     ('r10-i6-given-mode-unsaid',
      'crates/oadec-cli/src/lib.rs',
