@@ -1092,7 +1092,7 @@ enum Held {
     Waiting,
     /// The pass ahead is over: what it gives a file of the same bytes,
     /// unless `capped`.
-    Over(Ahead),
+    Over(Box<Ahead>),
 }
 
 /// The units of a TrueHD stream read once, held while the pass ahead reads
@@ -1120,12 +1120,12 @@ impl Hold {
         self.units.push(unit.clone());
         self.bytes += unit.bytes.len();
         if !self.pass.take(unit) {
-            return Held::Over(std::mem::take(&mut self.pass.ahead));
+            return Held::Over(Box::new(std::mem::take(&mut self.pass.ahead)));
         }
         if self.bytes > self.cap {
             let mut ahead = std::mem::take(&mut self.pass.ahead);
             ahead.capped = true;
-            return Held::Over(ahead);
+            return Held::Over(Box::new(ahead));
         }
         Held::Waiting
     }
@@ -1516,7 +1516,7 @@ pub fn write(
                 if let Held::Over(ahead) = h.take(unit) {
                     let units = std::mem::take(&mut h.units);
                     hold = None;
-                    let mut given = Some(ahead);
+                    let mut given = Some(*ahead);
                     for u in &units {
                         on_unit(u, given.take())?;
                     }
@@ -2488,7 +2488,7 @@ mod tests {
             let mut over = None;
             for unit in &units {
                 if let Held::Over(ahead) = hold.take(unit) {
-                    over = Some(ahead);
+                    over = Some(*ahead);
                     break;
                 }
             }
@@ -2529,12 +2529,7 @@ mod tests {
             .map(|u| {
                 matches!(
                     hold.take(u),
-                    Held::Over(Ahead {
-                        first: None,
-                        whole: None,
-                        capped: true,
-                        ..
-                    })
+                    Held::Over(a) if a.first.is_none() && a.whole.is_none() && a.capped
                 )
             })
             .collect();
