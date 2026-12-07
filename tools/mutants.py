@@ -5603,12 +5603,9 @@ RETIRED = [
 # subband accounted for it.
 EXPECTED_SURVIVORS: dict[str, str] = {
     'r10-p8t-damf-payload-unnoted':
-        'no TrueHD stream carries a trim element (the TrueHD encoder of Dolby writes none, '
-        'and none of the corpus has one), and no TrueHD fixture can carry one: the '
-        'TrueHD hook hands the trims as the E-AC-3 hook does, which the trim tests hold',
+        'no TrueHD stream or fixture carries a trim element (the encoder writes none)',
     'r10-p8t-damf-refused-payload-noted':
-        'as r10-p8t-damf-payload-unnoted: a refused TrueHD payload with trims is '
-        'nowhere to be had; the E-AC-3 hook takes the same order',
+        'no TrueHD stream or fixture carries a trim element (the encoder writes none)',
     'a call that lists a payload in full as it walks':
         'the call hands the walk a sink that drops what is written, so a payload '
         'listed in full changes nothing a caller can see',
