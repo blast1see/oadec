@@ -852,3 +852,35 @@ fn a_render_takes_joc_compat_as_a_decode_does() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--warp-mode none` names no warp mode in an object file, which a render
+/// does not write: with `--render` it is refused before the stream is read,
+/// at every layout, in words that say what to give instead.
+#[test]
+fn a_render_refuses_warp_mode_none() {
+    let dir = temp("warp-none");
+    let out = dir.join("r.wav");
+    let hrir = write_hrir(&dir, 48_000);
+    for input in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(input);
+        let input = input.to_str().unwrap();
+        for (layout, extra) in [
+            ("5.1", vec![]),
+            ("2.0", vec![]),
+            ("7.1.4", vec![]),
+            ("binaural", vec!["--hrir", hrir.to_str().unwrap()]),
+        ] {
+            let mut args = vec!["--warp-mode", "none"];
+            args.extend(&extra);
+            let o = render(input, layout, &out, &args);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(2), "{layout}: {said}");
+            assert!(
+                said.contains("--warp-mode none names no warp mode in an object file"),
+                "{layout}: {said}"
+            );
+            assert!(!out.exists(), "{layout}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -5790,6 +5790,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/lib.rs',
      'render::decode(asked, joc_compat, joc_compat_given, err)',
      'render::decode(asked, joc_compat, None, err)'),
+    ('r10-p13-render-takes-warp-mode-none',
+     'crates/oadec-cli/src/render.rs',
+     '(self.warp == Some(Warp::None), RENDER_HAS_NO_WARP_NONE),',
+     '(false, RENDER_HAS_NO_WARP_NONE),'),
 ]
 
 

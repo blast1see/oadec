@@ -40,7 +40,9 @@ approximate.
   `--programme all`, the options of an object file (`--no-bed-conform`,
   `--all-events`, `--dolby-origin-tag`, `--loss-report`, `--isf`,
   `--adm-allow-non-profile-rate`, `--fps`, `--adm-interpolation`,
-  `--trim-mode`), `--order`, the reports and stream options of a decode of
+  `--trim-mode`), `--order`, `--warp-mode none` (which names no mode in an
+  object file) and any `--warp-mode` of a layout other than 5.1 and 2.0, the
+  reports and stream options of a decode of
   channels (`--json`, `--report`, `--pipeline-stats`, `--on-layout-change`,
   `--start`), `--core-only`, `--decorrelate`, `--programme` and `--joc-tap`.
 - **What it says**: the summary of the object decode, with the line of what

@@ -47,6 +47,12 @@ pub(crate) const RENDER_TAKES_NO_OBJECT_OPTIONS: &str = "--render writes no obje
 pub(crate) const RENDER_HAS_ITS_ORDER: &str = "--render writes the channels of the layout in \
      its own order (docs/render.md): leave out --order";
 
+/// What `--warp-mode none` with a render is told: `none` names no mode in
+/// an object file, and a render writes no object file (round 10).
+pub(crate) const RENDER_HAS_NO_WARP_NONE: &str = "--warp-mode none names no warp mode in an \
+     object file, and --render writes none: leave --warp-mode out for the stream's warp mode, \
+     or name a mode for a render to 5.1 or 2.0";
+
 /// What `--warp-mode` with a render to a layout that is not downmixed is
 /// told.
 pub(crate) const WARP_IS_SMALL_RENDER: &str = "--warp-mode with --render picks the downmix of a \
@@ -142,6 +148,7 @@ impl Asked {
             ),
             (self.object_options, RENDER_TAKES_NO_OBJECT_OPTIONS),
             (self.order, RENDER_HAS_ITS_ORDER),
+            (self.warp == Some(Warp::None), RENDER_HAS_NO_WARP_NONE),
             (self.warp.is_some() && !small, WARP_IS_SMALL_RENDER),
             (self.sample_options, RENDER_HAS_NO_REPORT),
             (self.channel_options, RENDER_IS_PROGRAMME_0),
