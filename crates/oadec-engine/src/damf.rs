@@ -1,6 +1,7 @@
 //! `oadec decode --format damf|adm`: the object presentation and its metadata
 //! as a Dolby Atmos Master Format set or an ADM BWF file.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
@@ -549,6 +550,17 @@ fn read_ahead(source: &Source, opts: &Options, whole_too: bool) -> Ahead {
 
 /// Why `--warp-mode stream` has no mode to keep for a TrueHD stream whose
 /// first whole payload is `first`; `None` when it has one.
+/// What an object output that splits stops at where the decode follows a
+/// change to a presentation whose major sync declares a programme no set
+/// can be laid out by ([`ConfigStop`]; review R2).
+const PROGRAMME_UNREADABLE: &str = "the programme of the object presentation";
+
+/// Why a set says nothing of the first whole payload of its part where it
+/// opens at a change the decode found in a later block of a unit, which no
+/// pass ahead looks for (review B2).
+const OPENED_UNREAD: &str =
+    "the set begins at a change found in a later block of a unit, which no pass ahead reads";
+
 fn truehd_warp_note(first: Option<&Oamd>) -> Option<&'static str> {
     match first {
         None => Some("no Object Audio Metadata payload of this stream fits its declared size"),
@@ -1584,14 +1596,19 @@ fn open_set(
                 )?;
             }
         }
+        // a set that opens at a change the decode alone found has had no
+        // pass ahead read it: it says that, and not that no payload fits
+        let unread = (ahead.units == 0).then_some(OPENED_UNREAD);
         if place.asked_warp == Some(Warp::Stream)
-            && let Some(why) = truehd_warp_note(ahead.whole.as_ref())
+            && let Some(why) = unread.or_else(|| truehd_warp_note(ahead.whole.as_ref()))
         {
             note_no_warp_mode_for(opts, why, out)?;
         }
         if place.asked_trim == Some(TrimMode::Stream) && !opts.adm && ahead.whole.is_none() {
             note_no_trim(
-                "no Object Audio Metadata payload of this stream fits its declared size",
+                unread.unwrap_or(
+                    "no Object Audio Metadata payload of this stream fits its declared size",
+                ),
                 out,
             )?;
         }
@@ -1649,10 +1666,14 @@ struct Feed<'o> {
     watch: Option<Watch>,
     whole_too: bool,
     opts: &'o Options,
+    /// Set by the decode where it followed a change the watch did not see
+    /// ahead of it: the channel count of a restart header in a later block
+    /// of a unit (review B2). The watch then takes the count of the next
+    /// restart header it reads as the one in force, as the decode does,
+    /// and does not read it as another change.
+    unseen: &'o Cell<bool>,
 }
 
-/// What the object decode does with a unit: given what the pass ahead read
-/// where the set opens at it, and whether it begins a set after the first.
 /// A [`Hold`] of a pass ahead, made on the heap: the pass is large, and
 /// the frames of the feed are on the stack of every unit's decode.
 #[inline(never)]
@@ -1660,9 +1681,29 @@ fn held(opts: &Options, whole_too: bool) -> Box<Hold> {
     Box::new(Hold::new(AheadPass::new(opts, whole_too), HOLD_BYTES))
 }
 
+/// What the object decode does with a unit: given what the pass ahead read
+/// where the set opens at it, and whether it begins a set after the first.
 type OnUnit<'a> = dyn FnMut(&oadec_truehd::Unit, Option<Box<Ahead>>, bool) -> Result<()> + 'a;
 
 impl Feed<'_> {
+    /// Gives `unit` to the decode, and puts the watch right where the
+    /// decode followed a change it did not see.
+    fn give(
+        &mut self,
+        unit: &oadec_truehd::Unit,
+        ahead: Option<Box<Ahead>>,
+        begins: bool,
+        on_unit: &mut OnUnit<'_>,
+    ) -> Result<()> {
+        let done = on_unit(unit, ahead, begins);
+        if self.unseen.take()
+            && let Some(w) = self.watch.as_mut()
+        {
+            w.channels.count = None;
+        }
+        done
+    }
+
     fn take(&mut self, unit: &oadec_truehd::Unit, on_unit: &mut OnUnit<'_>) -> Result<()> {
         if let Some((h, _)) = self.hold.as_mut() {
             if let Held::Over(ahead) = h.take(unit) {
@@ -1683,7 +1724,7 @@ impl Feed<'_> {
             self.hold = Some((h, true));
             return Ok(());
         }
-        on_unit(unit, None, false)
+        self.give(unit, None, false, on_unit)
     }
 
     /// Gives `units`, held, to the decode: the first with what the pass
@@ -1704,7 +1745,7 @@ impl Feed<'_> {
                     if !begins && let Some(w) = self.watch.as_mut() {
                         w.changed_by(&u.bytes);
                     }
-                    on_unit(u, Some(ahead), begins)?;
+                    self.give(u, Some(ahead), begins, on_unit)?;
                 }
                 None => self.take(u, on_unit)?,
             }
@@ -1798,6 +1839,8 @@ pub fn write(
     // being written, and what is known of the stream between them.
     let mut sets = Sets::new(opts.all_events);
     let mut last_sync: Option<MajorSync> = None;
+    // a change the decode followed that the watch did not see ([`Feed`])
+    let unseen = Cell::new(false);
 
     // `given` is what the pass ahead read where the caller ran it already
     // (a stream read once, held while it read, or the units from a change
@@ -1918,6 +1961,7 @@ pub fn write(
         // channels of a later block): the set ends here all the same, and
         // the next one opens without a pass ahead
         if opts.split && frame.changed && !opened_now {
+            unseen.set(true);
             if let Some(w) = sink.take() {
                 sets.close(w, unit_index, unit.offset, &mut timeline, remarks)?;
                 (emitted, program_mismatch) = (0, false);
@@ -1927,7 +1971,29 @@ pub fn write(
                 .and_then(|au| au.major_sync.as_ref())
                 .or(last_sync.as_ref())
             {
-                Some(ms) => program_from_major_sync(ms)?,
+                Some(ms) => match program_from_major_sync(ms) {
+                    Ok(program) => program,
+                    // The decode has the presentation, and its major sync
+                    // declares a programme no set can be laid out by: the
+                    // output ends at the change, as it does without split
+                    // (review R2). No set begins there, so none is said to.
+                    Err(e) => {
+                        writeln!(
+                            remarks,
+                            "note: access unit {unit_index}: {e:#}; the output ends at the change"
+                        )?;
+                        sets.between = false;
+                        if sets.splits.last().is_some_and(|s| s.unit == unit_index) {
+                            sets.splits.pop();
+                        }
+                        stopped = Some(ConfigStop {
+                            unit: unit_index,
+                            offset: unit.offset,
+                            what: PROGRAMME_UNREADABLE,
+                        });
+                        return Ok(());
+                    }
+                },
                 None => bail!("the stream does not start with a major sync"),
             };
             sink = Some(open_set(
@@ -2045,6 +2111,7 @@ pub fn write(
         watch: opts.split.then(Watch::default),
         whole_too: wants_whole(opts),
         opts,
+        unseen: &unseen,
     };
     let passed = if streamed {
         let mut run = || -> Result<_> {
@@ -3254,13 +3321,71 @@ mod tests {
             ..Options::default()
         };
         let base = |side: &str| dir.join(side).join("out");
-        write(&Source::file(&path), &base("file"), &opts, &mut Vec::new()).unwrap();
+        let mut said_file = Vec::new();
+        write(&Source::file(&path), &base("file"), &opts, &mut said_file).unwrap();
         let once = Source::once(crate::source::STDIN_NAME, std::io::Cursor::new(bare)).unwrap();
-        write(&once, &base("once"), &opts, &mut Vec::new()).unwrap();
+        let mut said_once = Vec::new();
+        write(&once, &base("once"), &opts, &mut said_once).unwrap();
         let audio = |side: &str| std::fs::read(dir.join(side).join("out.atmos.audio")).unwrap();
         assert_eq!(audio("file").len(), audio("once").len());
         assert!(audio("file") == audio("once") && audio("file").len() > 1 << 20);
+        // what the pass read of the units held is what it reads of the file:
+        // no whole payload in it, said in the same words
+        let (said_file, said_once) = (
+            String::from_utf8(said_file).unwrap(),
+            String::from_utf8(said_once).unwrap(),
+        );
+        assert!(said_file.contains("fits its declared size"), "{said_file}");
+        assert_eq!(said_file, said_once);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review B2: where the decode follows a change of the channel count the
+    /// watch did not see ahead of it (a restart header in a later block of a
+    /// unit), the watch takes the count of the next restart header it reads
+    /// as the one in force, as the decode does, and that header begins no
+    /// set. The count the watch is given before the change stands in for the
+    /// stream's before it; the fixture's restart headers declare the one
+    /// after. Where the decode found nothing, the same header is a change.
+    #[test]
+    fn a_change_the_decode_found_alone_moves_the_watch_on() {
+        let units = units_in(fixture_bytes("authored-scene.mlp"));
+        let opts = Options {
+            split: true,
+            ..sink_options(false)
+        };
+        for found in [false, true] {
+            let unseen = Cell::new(false);
+            let mut feed = Feed {
+                hold: None,
+                watch: Some(Watch::default()),
+                whole_too: false,
+                opts: &opts,
+                unseen: &unseen,
+            };
+            let mut begun = Vec::new();
+            {
+                let mut on_unit =
+                    |_: &oadec_truehd::Unit, _: Option<Box<Ahead>>, begins: bool| -> Result<()> {
+                        begun.push(begins);
+                        if found && begun.len() == 2 {
+                            unseen.set(true);
+                        }
+                        Ok(())
+                    };
+                feed.take(&units[0], &mut on_unit).unwrap();
+                let w = feed.watch.as_mut().unwrap();
+                let count = w.channels.count.expect("the first unit declares one");
+                w.channels.count = Some(count + 1);
+                for u in &units[1..200] {
+                    feed.take(u, &mut on_unit).unwrap();
+                }
+                feed.end(&mut on_unit).unwrap();
+            }
+            assert_eq!(begun.len(), 200, "found {found}");
+            assert_eq!(begun.contains(&true), !found, "found {found}");
+            assert!(!unseen.get());
+        }
     }
 
     /// A stream read once that ends while its units are held, with no whole

@@ -11,6 +11,9 @@ Semantic Versioning.
 - **`oadec_engine::damf::Options` takes `split`**, for `--on-layout-change
   split` of an object output (`false` in `Options::default()`). Code outside
   the workspace that builds it with every field named must name it.
+- **A new variant of a public enum**: `oadec_truehd::RuleId::TimingGap`
+  (the rule `timing.gap`, Added). A `match` on it outside the workspace must
+  take the new one.
 
 ### Added
 
@@ -19,26 +22,30 @@ Semantic Versioning.
   as the parts of a sample output are (`OUT.atmos`, `OUT.002.atmos`, ...;
   `OUT.wav`, `OUT.002.wav`, ... for ADM). Each set is what a decode of its
   part alone writes, its events timed from its own start, with a loss report
-  of its own under `--loss-report` (`losses.json`, `losses.002.json`, ...).
-  A stretch without the presentation ends a set, and the change that brings
-  it back begins the next. A stream read as it arrives splits as a file
-  does. A change the decode followed is not a fault by itself. The object
+  of its own under `--loss-report` (`losses.json`, `losses.002.json`, ...),
+  but for three cases the documentation names (a later set's first whole
+  payload is looked for in its first 64 MiB). A stretch without the
+  presentation ends a set, and the change that brings it back begins the
+  next; a change to a programme no set can be laid out by ends the output,
+  exit 7, as without the option. A stream read as it arrives splits as a
+  file does. A change the decode followed is not a fault by itself. The object
   output of an E-AC-3 programme and `--render` refuse it (exit 2); without
   the option the output ends at the change, as before
   ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
-- **Rule `timing.gap`** (warning): a TrueHD timing jump at which the input
-  clock moves on by more than 75 ms and the output clock forward, so the
-  timeline the stream codes has a gap no access unit fills; the magnitude is
-  the gap in samples. It is named whether or not the jump is a valid seamless
-  branch, and `timing.invalid_branch` is judged as before
-  ([`docs/truehd.md`](docs/truehd.md#seamless-branches)).
+- **Rule `timing.gap`** (warning): a TrueHD timing jump that is not a valid
+  seamless branch, at which the input clock moves on by more than 75 ms and
+  the output clock forward, so the timeline the stream codes has a gap no
+  access unit fills; the magnitude is the gap in samples. A valid branch is
+  not asked: two 16-bit clocks that go back together read as two that move
+  on, as a stream laid after a part of itself shows. `timing.invalid_branch`
+  is judged as before ([`docs/truehd.md`](docs/truehd.md#seamless-branches)).
 
 ### Changed
 
 - The reports of `verify` and of a decode name `timing.gap` where a stream
   has such a gap: a warning line, and the rule in `--json`. Exit codes do not
-  change (a warning fails only `--fail-on warning`). None of the 127
-  reference streams has one.
+  change under any `--fail-on`: the jump it is named at is an invalid branch,
+  an error already. None of the 127 reference streams has one.
 
 ### Fixed
 

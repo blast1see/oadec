@@ -19,8 +19,8 @@ use oadec_engine::api::Source;
 use oadec_engine::damf::{self, Options, Warp};
 use oadec_synth::bits::BitWriter;
 use oadec_synth::oamd::{
-    BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Ramp, SampleOffset,
-    Timing, put_variable_bits,
+    BasicInfo, BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Program,
+    Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock, Timing, put_variable_bits,
 };
 use oadec_synth::recipe::Made;
 use oadec_synth::signal::noise;
@@ -103,9 +103,32 @@ fn declared_objects(unit: &[u8]) -> usize {
     usize::from(extra.dynamic_objects())
 }
 
-/// A payload of `objects` dynamic objects and nothing else, every one of
-/// them inactive in its one block: an object element the programme takes.
-fn payload(objects: usize) -> Vec<u8> {
+/// What a payload of [`payload_of`] carries besides its objects.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Nothing: every object inactive in its one block, an object element
+    /// the programme takes.
+    Plain,
+    /// Its first object active, with additional table data, which an object
+    /// output drops and counts (`additional-table-data-dropped`).
+    Table,
+    /// An LFE before its objects, where the major sync declares objects
+    /// alone: the first column moves to another element.
+    Lfe,
+}
+
+/// A payload of `objects` dynamic objects, as `kind` says.
+fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
+    let mut blocks = vec![vec![InfoBlock::inactive()]; objects];
+    if let Kind::Table = kind {
+        blocks[0] = vec![InfoBlock {
+            additional: Some(SizedBlock {
+                data: RawBits::bytes(&[0xA5]),
+                size: None,
+            }),
+            ..InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)
+        }];
+    }
     let element = ObjectElement {
         timing: Timing {
             sample_offset: SampleOffset::Zero,
@@ -115,10 +138,14 @@ fn payload(objects: usize) -> Vec<u8> {
             }],
         },
         reserved: None,
-        objects: vec![vec![InfoBlock::inactive()]; objects],
+        objects: blocks,
+    };
+    let program = Program::DynamicOnly {
+        lfe_present: matches!(kind, Kind::Lfe),
     };
     Payload {
         elements: vec![ElementMd::new(ElementBody::Object(element))],
+        program,
         ..Payload::dynamic(objects)
     }
     .write()
@@ -171,6 +198,15 @@ fn extra_data(frame: &[u8]) -> Vec<u8> {
 /// force declares, or of `objects(k)` where that gives a count for unit
 /// `k`; every checksum written again.
 fn with_payloads(units: &[Vec<u8>], objects: impl Fn(usize) -> Option<usize>) -> Vec<Vec<u8>> {
+    with_payloads_of(units, objects, Kind::Plain)
+}
+
+/// [`with_payloads`], each payload as `kind` says ([`payload_of`]).
+fn with_payloads_of(
+    units: &[Vec<u8>],
+    objects: impl Fn(usize) -> Option<usize>,
+    kind: Kind,
+) -> Vec<Vec<u8>> {
     let mut declared = 0;
     let carried: Vec<Vec<u8>> = units
         .iter()
@@ -184,7 +220,7 @@ fn with_payloads(units: &[Vec<u8>], objects: impl Fn(usize) -> Option<usize>) ->
                     .copy_from_slice(&(flags | EVOLUTION).to_be_bytes());
             }
             let n = objects(k).unwrap_or(declared);
-            unit.extend_from_slice(&extra_data(&evolution_frame(&payload(n))));
+            unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind))));
             let words = (unit.len() / 2) as u16;
             assert!(words < 0x1000, "unit {k} is too long");
             let head = u16::from_be_bytes([unit[0], unit[1]]) & 0xF000;
@@ -333,11 +369,95 @@ fn each_programme_is_a_set_of_its_own() {
         ..Options::default()
     };
     write(&dir, "adm-a", &twelve.concat(), &adm, false);
+    write(&dir, "adm-b", &ten.concat(), &adm, false);
     let (said, code) = write(&dir, "adm", &both, &Options { split: true, ..adm }, false);
     assert_eq!(code, 0, "{said}");
     let wav = |n: &str| read(&dir.join(format!("{n}.wav")));
-    assert!(wav("adm").len() == wav("adm-a").len(), "the first file");
-    assert!(dir.join("adm.002.wav").exists());
+    assert!(wav("adm") == wav("adm-a"), "the first file");
+    assert!(wav("adm.002") == wav("adm-b"), "the second file");
+    assert!(!dir.join("adm.003.wav").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The loss report of each set is the one its part alone writes: its own
+/// counts, its samples counted from the start of the set. Each part has
+/// additional table data in its first object, which an object output drops
+/// and counts where it first comes.
+#[test]
+fn each_set_has_the_loss_report_of_its_part() {
+    let dir = temp("losses");
+    let twelve = units(&with_objects(4, 1, PART).stream().expect("it writes"));
+    let ten = units(&with_objects(2, 101, PART).stream().expect("it writes"));
+    let twelve = with_payloads_of(&twelve, |_| None, Kind::Table).concat();
+    let ten = with_payloads_of(&ten, |_| None, Kind::Table).concat();
+    let report = |name: &str| Options {
+        loss_report: Some(dir.join(format!("{name}.json"))),
+        ..Options::default()
+    };
+    write(&dir, "a", &twelve, &report("a"), false);
+    write(&dir, "b", &ten, &report("b"), false);
+    let alone = |name: &str| read(&dir.join(format!("{name}.json")));
+    assert!(
+        String::from_utf8(alone("a"))
+            .unwrap()
+            .contains("additional-table-data-dropped"),
+        "a part has a loss to count"
+    );
+    let both = [twelve, ten].concat();
+    for once in [false, true] {
+        let name = if once { "once" } else { "file" };
+        let split = Options {
+            split: true,
+            ..report(name)
+        };
+        let (said, _) = write(&dir, name, &both, &split, once);
+        assert!(alone(name) == alone("a"), "{name}: the first set's\n{said}");
+        assert!(
+            alone(&format!("{name}.002")) == alone("b"),
+            "{name}: the second set's\n{said}"
+        );
+        assert!(!dir.join(format!("{name}.003.json")).exists(), "{name}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A set after the first whose first payload moves an element to another
+/// column refuses the stream, as the first set's does: nothing is left
+/// written, the sets before it taken away too (exit 2).
+#[test]
+fn a_later_set_that_moves_an_element_takes_the_sets_before_it_away() {
+    let dir = temp("discard");
+    let twelve = units(&with_objects(4, 1, PART).stream().expect("it writes"));
+    let ten = units(&with_objects(2, 101, PART).stream().expect("it writes"));
+    let both = [
+        with_payloads(&twelve, |_| None).concat(),
+        with_payloads_of(&ten, |_| None, Kind::Lfe).concat(),
+    ]
+    .concat();
+    let split = Options {
+        split: true,
+        ..Options::default()
+    };
+    for once in [false, true] {
+        let name = if once { "once" } else { "file" };
+        let source = if once {
+            Source::once(name, std::io::Cursor::new(both.clone())).unwrap()
+        } else {
+            let path = dir.join(format!("{name}.thd"));
+            std::fs::write(&path, &both).unwrap();
+            Source::file(&path)
+        };
+        let e = damf::write(&source, &dir.join(name), &split, &mut Vec::new())
+            .err()
+            .unwrap_or_else(|| panic!("{name}: refused"));
+        assert!(format!("{e:#}").contains("in column 0"), "{name}: {e:#}");
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|f| f.starts_with(&format!("{name}.")) && !f.ends_with(".thd"))
+            .collect();
+        assert!(left.is_empty(), "{name}: {left:?}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -400,6 +520,47 @@ fn the_look_for_a_whole_payload_ends_at_a_change_of_the_channels() {
         lines[1].starts_with("set split.002: note: ") && lines[1].contains("declares no warp mode"),
         "{said}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Review R2: a change to a presentation the decode has, whose major sync
+/// declares a programme no set can be laid out by (its `16ch_channel_count`
+/// says one channel more than its objects come to), ends the output at the
+/// change under split as it does without: the first set as the first part
+/// alone writes it, a note that says why, no set after it and no split said,
+/// and exit 7, over a file and over a stream read once.
+#[test]
+fn a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output() {
+    let dir = temp("unreadable");
+    let twelve = units(&with_objects(4, 1, PART).stream().expect("it writes"));
+    let mut made = with_objects(2, 101, PART);
+    let sixteen = made.layout.sixteen.as_mut().unwrap();
+    sixteen.channel_count = Some(sixteen.dynamic_object_count + 1);
+    let ten = units(&made.stream().expect("it writes"));
+    let twelve = with_payloads(&twelve, |_| None);
+    let both = [twelve.concat(), with_payloads(&ten, |_| None).concat()].concat();
+    write(&dir, "a", &twelve.concat(), &Options::default(), false);
+    let split = Options {
+        split: true,
+        ..Options::default()
+    };
+    for once in [false, true] {
+        let name = if once { "once" } else { "file" };
+        let (said, code) = write(&dir, name, &both, &split, once);
+        assert_eq!(code, 7, "{name}: {said}");
+        assert!(
+            said.contains(&format!("note: access unit {PART}: the 16-channel presentation declares 11 channels (16ch_channel_count)"))
+                && said.contains("; the output ends at the change"),
+            "{name}: {said}"
+        );
+        assert!(
+            said.contains(&format!("stopped at access unit {PART}")),
+            "{name}: {said}"
+        );
+        assert!(!said.contains("split at"), "{name}: {said}");
+        assert_eq!(set_bytes(&dir, name), set_bytes(&dir, "a"), "{name}");
+        assert!(!dir.join(format!("{name}.002.atmos")).exists(), "{name}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

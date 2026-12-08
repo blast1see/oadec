@@ -5345,8 +5345,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '    let asked_trim = opts.trim_mode;\n'),
     ('r10-p4-truehd-default-says-the-stream-named-no-warp-mode',
      'crates/oadec-engine/src/damf.rs',
-     '        if place.asked_warp == Some(Warp::Stream)\n            && let Some(why) = truehd_warp_note(ahead.whole.as_ref())',
-     '        if opts.warp == Some(Warp::Stream)\n            && let Some(why) = truehd_warp_note(ahead.whole.as_ref())'),
+     '        if place.asked_warp == Some(Warp::Stream)\n            && let Some(why) = unread.or_else(|| truehd_warp_note(ahead.whole.as_ref()))',
+     '        if opts.warp == Some(Warp::Stream)\n            && let Some(why) = unread.or_else(|| truehd_warp_note(ahead.whole.as_ref()))'),
     # --- round 10, I6: `--joc-compat dolby-unmuted` -----------------------------
     ('r10-i6-unmuted-splice-muted',
      'crates/oadec-joc/src/lib.rs',
@@ -6373,16 +6373,30 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # Killer: timing::tests::a_gap_is_both_clocks_moving_on (the boundaries).
     ('r11-p3-gap-input-at-75ms',
      'crates/oadec-truehd/src/timing.rs',
-     '(self.interval > self.config.samples_per_75ms() && delta > 0 && delta < 0x8000)',
-     '(self.interval >= self.config.samples_per_75ms() && delta > 0 && delta < 0x8000)'),
+     '        (self.interval > self.config.samples_per_75ms()\n',
+     '        (self.interval >= self.config.samples_per_75ms()\n'),
     ('r11-p3-gap-output-ran-on',
      'crates/oadec-truehd/src/timing.rs',
-     '(self.interval > self.config.samples_per_75ms() && delta > 0 && delta < 0x8000)',
-     '(self.interval > self.config.samples_per_75ms() && delta < 0x8000)'),
+     '            && delta > 0\n',
+     ''),
     ('r11-p3-gap-output-back',
      'crates/oadec-truehd/src/timing.rs',
-     '(self.interval > self.config.samples_per_75ms() && delta > 0 && delta < 0x8000)',
-     '(self.interval > self.config.samples_per_75ms() && delta > 0 && delta <= 0x8000)'),
+     '            && delta < 0x8000)',
+     '            && delta <= 0x8000)'),
+    # Review B1: an input clock that goes back is no gap. Killer:
+    # timing::tests::a_gap_is_both_clocks_moving_on (0x8000 and 0x9000).
+    ('r11-p3-gap-input-back',
+     'crates/oadec-truehd/src/timing.rs',
+     '            && self.interval < 0x8000\n',
+     ''),
+    # Review B1: a valid branch is not asked for a gap, as two clocks gone
+    # back together read as two that moved on. Killers: truehd_gap (units
+    # left out at a valid branch, clocks that go back a second, the fixture
+    # laid after a part of itself), timing::tests (28 400 / 28 360).
+    ('r11-p3-gap-at-a-valid-branch',
+     'crates/oadec-truehd/src/timing.rs',
+     '                self.unit_gap = if branch.is_valid() {\n                    None\n                } else {\n                    self.gap_at(r.output_delta)\n                };',
+     '                self.unit_gap = self.gap_at(r.output_delta);'),
     # Killer: truehd_gap (the rule named at the unit of the jump).
     ('r11-p3-gap-unnamed',
      'crates/oadec-engine/src/scan.rs',
@@ -6438,6 +6452,37 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      '    if opts.split && opts.render.is_some() {',
      '    if false && opts.render.is_some() {'),
+    # Review B2: after a change the decode followed and the watch did not see
+    # (a restart header in a later block), the watch takes the next count as
+    # the one in force. Killer:
+    # damf::tests::a_change_the_decode_found_alone_moves_the_watch_on.
+    ('r11-p3-unseen-change-leaves-the-watch-stale',
+     'crates/oadec-engine/src/damf.rs',
+     '            w.channels.count = None;\n',
+     '            let _ = w;\n'),
+    # Review R2: a change to a programme no set can be laid out by ends the
+    # output there, exit 7, and no split is said. Killer: truehd_object_split::
+    # a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output.
+    ('r11-p3-unreadable-programme-not-stopped',
+     'crates/oadec-engine/src/damf.rs',
+     '                        stopped = Some(ConfigStop {\n                            unit: unit_index,\n                            offset: unit.offset,\n                            what: PROGRAMME_UNREADABLE,\n                        });\n                        return Ok(());',
+     '                        return Err(e);'),
+    ('r11-p3-unreadable-split-still-said',
+     'crates/oadec-engine/src/damf.rs',
+     '                        if sets.splits.last().is_some_and(|s| s.unit == unit_index) {\n                            sets.splits.pop();\n                        }\n',
+     ''),
+    # Review R4: each set has a loss report of its own, and a refusal at a
+    # later set takes the sets before it away. Killers: truehd_object_split::
+    # each_set_has_the_loss_report_of_its_part, and
+    # a_later_set_that_moves_an_element_takes_the_sets_before_it_away.
+    ('r11-p3-every-set-reports-the-last-ledger',
+     'crates/oadec-engine/src/damf.rs',
+     '        let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);',
+     '        let ledgers = self.earlier.iter().map(|_| &self.losses).chain([&self.losses]);'),
+    ('r11-p3-later-refusal-leaves-the-sets-before',
+     'crates/oadec-engine/src/damf.rs',
+     '                sets.discard();\n            }\n            return Err(e);',
+     '            }\n            return Err(e);'),
 ]
 
 
@@ -6570,11 +6615,6 @@ EXPECTED_SURVIVORS: dict[str, str] = {
     'a call that lists a payload in full as it walks':
         'the call hands the walk a sink that drops what is written, so a payload '
         'listed in full changes nothing a caller can see',
-    'r10-p13-hold-gives-back-nothing-it-read-at-the-end':
-        'the pass ahead ends at a first payload that moves an element and at the '
-        'first whole one where it is wanted, so a stream held to its end has no '
-        'whole payload and a first payload that agrees with the major sync: the '
-        'set opens the same with what the pass read and with nothing',
     'p4: the in-flight list of a departed substream not cleared':
         'every frame given to a decoder comes out of its decode or its flush, and each '
         'one taken out pops its entry, so the list is empty after a full flush: the '
