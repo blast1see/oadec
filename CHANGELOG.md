@@ -328,6 +328,10 @@ reports under Fixed.
   change of directory before it, are in `main()`, which only running the
   file calls; importing the module to read its lists started a run of the
   suite. Its options and output are unchanged.
+- **serde_json 1.0.157**, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+  in its parser; the three lock files took 1.0.154. Its serializer is
+  unchanged: over the 127 streams of the corpus the binary before and the
+  binary after give the same exit codes, reports and bytes.
 
 ### Documentation
 
