@@ -382,14 +382,20 @@ fn each_programme_is_a_set_of_its_own() {
 /// The loss report of each set is the one its part alone writes: its own
 /// counts, its samples counted from the start of the set. Each part has
 /// additional table data in its first object, which an object output drops
-/// and counts where it first comes.
+/// and counts where it first comes: the first part from its start, the
+/// second from its middle on.
 #[test]
 fn each_set_has_the_loss_report_of_its_part() {
     let dir = temp("losses");
     let twelve = units(&with_objects(4, 1, PART).stream().expect("it writes"));
     let ten = units(&with_objects(2, 101, PART).stream().expect("it writes"));
     let twelve = with_payloads_of(&twelve, |_| None, Kind::Table).concat();
-    let ten = with_payloads_of(&ten, |_| None, Kind::Table).concat();
+    let (plain, table) = ten.split_at(PART / 2);
+    let ten = [
+        with_payloads_of(plain, |_| None, Kind::Plain).concat(),
+        with_payloads_of(table, |_| None, Kind::Table).concat(),
+    ]
+    .concat();
     let report = |name: &str| Options {
         loss_report: Some(dir.join(format!("{name}.json"))),
         ..Options::default()
@@ -397,12 +403,17 @@ fn each_set_has_the_loss_report_of_its_part() {
     write(&dir, "a", &twelve, &report("a"), false);
     write(&dir, "b", &ten, &report("b"), false);
     let alone = |name: &str| read(&dir.join(format!("{name}.json")));
-    assert!(
-        String::from_utf8(alone("a"))
-            .unwrap()
-            .contains("additional-table-data-dropped"),
-        "a part has a loss to count"
-    );
+    for name in ["a", "b"] {
+        assert!(
+            String::from_utf8(alone(name))
+                .unwrap()
+                .contains("additional-table-data-dropped"),
+            "{name}: a part has a loss to count"
+        );
+    }
+    // The second part loses from its middle on, the first from its start,
+    // so a set given the other's report is told apart from its own.
+    assert!(alone("a") != alone("b"), "the parts lose differently");
     let both = [twelve, ten].concat();
     for once in [false, true] {
         let name = if once { "once" } else { "file" };
