@@ -128,23 +128,45 @@ fn r11_p4_the_time_reference_is_where_the_decode_began() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The first access units of a TrueHD stream at 176.4 kHz, as many as
+/// leave samples (160 a unit) whose count at 192 kHz is past a half: an
+/// access unit's length is the low 12 bits of its first two bytes, in
+/// 16-bit words.
+fn units_rounding_up(stream: &[u8]) -> Vec<u8> {
+    let mut ends = Vec::new();
+    let mut at = 0;
+    while at + 2 <= stream.len() {
+        let words = usize::from(u16::from_be_bytes([stream[at], stream[at + 1]]) & 0xFFF);
+        assert!(words > 0, "an access unit at {at}");
+        at += 2 * words;
+        ends.push(at.min(stream.len()));
+    }
+    let k = (1..ends.len())
+        .rev()
+        .find(|&k| (k as u64 * 160 * 192_000 % 176_400) * 2 >= 176_400)
+        .expect("a count that rounds up");
+    stream[..ends[k - 1]].to_vec()
+}
+
 /// Each part of a split output begins where the part before it ends, at
-/// its own rate: a TrueHD stream from 44.1 kHz to 88.2 kHz, an E-AC-3
-/// stream at 48 kHz throughout; each mono file of a part with the part's
+/// its own rate: a TrueHD stream from 44.1 kHz to 88.2 kHz, one from
+/// 176.4 kHz to 192 kHz (a count that does not carry over whole, so
+/// rounded), an E-AC-3 stream at 48 kHz throughout; each mono file of a part with the part's
 /// reference.
 #[test]
 fn r11_p4_each_part_of_a_split_output_begins_where_the_one_before_ends() {
     let dir = temp("split");
     for (case, a, b) in [
         ("thd", "truehd-20-44k.thd", "truehd-51-88k.thd"),
+        ("rate", "truehd-20-176k.thd", "truehd-20-192k.thd"),
         ("ec3", "eac3-20-coupled.ec3", "eac3-71-tones.ec3"),
     ] {
         let both = dir.join(format!("{case}.in"));
-        let bytes = [
-            std::fs::read(fixture(a)).unwrap(),
-            std::fs::read(fixture(b)).unwrap(),
-        ]
-        .concat();
+        let mut first = std::fs::read(fixture(a)).unwrap();
+        if case == "rate" {
+            first = units_rounding_up(&first);
+        }
+        let bytes = [first, std::fs::read(fixture(b)).unwrap()].concat();
         std::fs::write(&both, bytes).unwrap();
         let out = dir.join(format!("{case}.wav"));
         let ran = oadec(&[
@@ -179,8 +201,15 @@ fn r11_p4_each_part_of_a_split_output_begins_where_the_one_before_ends() {
             let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
             let bytes = u64::from(u16::from_le_bytes([fmt[14], fmt[15]])) / 8;
             if rate_before != 0 && rate != rate_before {
-                want =
-                    (want * u64::from(rate) + u64::from(rate_before) / 2) / u64::from(rate_before);
+                let exact = want * u64::from(rate);
+                want = (exact + u64::from(rate_before) / 2) / u64::from(rate_before);
+                if case == "rate" {
+                    let left = exact % u64::from(rate_before);
+                    assert!(
+                        left * 2 >= u64::from(rate_before),
+                        "the case rounds up, so a count cut down is caught: {left}"
+                    );
+                }
             }
             let got = time_reference(chunk(&c, b"bext"));
             assert_eq!(got, want, "{case}: {}", part.display());
