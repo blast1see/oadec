@@ -46,9 +46,9 @@ Changes to the library's public items. The command line is not among them.
 - **`oadec_engine::damf::Options` takes `split`**, for `--on-layout-change
   split` of an object output (`false` in `Options::default()`). Code outside
   the workspace that builds it with every field named must name it.
-- **A new variant of a public enum**: `oadec_truehd::RuleId::TimingGap`
-  (the rule `timing.gap`, Added). A `match` on it outside the workspace must
-  take the new one.
+- **`oadec_truehd::RuleId` has a new variant, `TimingGap`** (the rule
+  `timing.gap`, Added). A `match` on it outside the workspace must take the
+  new one.
 
 ### Added
 
@@ -165,7 +165,10 @@ Changes to the library's public items. The command line is not among them.
   9.9 MiB where it took 2 524 MiB, and the file written is the bytes
   of the render of the file. A render to 5.1 or 2.0 looks for the stream's
   warp mode in the first 64 MiB of a stream read once, as an object output
-  does (`docs/streaming.md`, *A render from standard input*).
+  does (`docs/streaming.md`, *A render from standard input*). Read once, a
+  render takes about a quarter more processor time than 0.13.0's from a pipe
+  (the checks of `verify` run beside the decode, as they do for an object
+  output read once), and no more wall time.
 - **A decode of an AC-3 or E-AC-3 stream to headerless samples (`--format
   pcm`) no longer warns of the channel mask.** Such a file has no mask; the
   warning that a WAVE output gives a channel without a bit ("writing an
