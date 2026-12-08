@@ -380,6 +380,14 @@ fn a_split_output_splits_each_part_by_its_own_labels() {
                     label.is_some_and(|l| !l.contains('.') && l.parse::<u32>().is_err()),
                     "{case}: {name}"
                 );
+                // a label of the part's own layout, not the number a file
+                // of a channel without a name takes
+                assert!(
+                    label.is_some_and(|l| !l
+                        .strip_prefix("ch")
+                        .is_some_and(|n| n.parse::<u32>().is_ok())),
+                    "{case}: {name} is not named by its layout"
+                );
                 let one = std::fs::read(file).unwrap();
                 let (one_channels, one_rate, one_data) = wave(&one);
                 assert_eq!((one_channels, one_rate), (1, rate), "{name}");
