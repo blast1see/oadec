@@ -1206,8 +1206,11 @@ above 5.1 or of Dolby Digital is no secondary audio, and nothing else is:
 A/52 Annex G or Annex F. One library track, three blocks a frame, sets
 `convsync` on every sixth frame, at one access unit in three: an ATSC
 stream may (a PES payload of three access units), and a CMAF track may not,
-so `cmaf` names it and `atsc` does not. Without the option every report and
-exit code is what it was
+so `cmaf` names it and `atsc` does not. Its head, cut where no sample
+begins, also has syncframes before the first, which `cmaf` names too; every
+other stream and head begins at a sample. Without the option every report
+and exit code is what it was, and the rate `--require-disc bd` reads is
+too: the sum of F.6.2.2 changes none of the corpus
 (`audit/evidence/round-11-2026-12/p5-eac3-profiles.json`).
 
 ## Delta bit allocation, on frames written for it

@@ -26,7 +26,7 @@
   },
   "the_library_heads": {
    "seconds_read": 60,
-   "read_by": "the first build; profile.atsc of it is the false alarm below, which the build of the change no longer gives",
+   "read_by": "the build after review; the false alarm below was of the first build",
    "streams": 275,
    "frames": 512432,
    "default_report_and_exit_as_v0_13_0": 275,
@@ -38,14 +38,14 @@
    },
    "streams_that_fail": {
     "disc.bd_secondary": 194,
-    "profile.atsc": 1,
+    "profile.atsc": 0,
     "profile.cmaf": 1
    },
    "reasons": {
     "disc.bd_secondary: N kbit/s in frame N, above the N kbit/s of Figure N-N": 194,
     "disc.bd_secondary: N channels, above the N of Figure N-N": 6,
-    "profile.atsc: access unit N opens at syncframe N with convsync N, where G.N.N and J.N.N.N have it N": 1,
-    "profile.cmaf: access unit N opens at syncframe N with convsync N, where G.N.N and J.N.N.N have it N": 1
+    "profile.cmaf: N syncframes before the first sample opens, where J.N.N.N has the track begin with independent substream N and convsync N": 1,
+    "profile.cmaf: access unit N opens at syncframe N with convsync N, where J.N.N.N has it N": 1
    }
   },
   "false_alarm_found_and_removed": {
@@ -68,12 +68,25 @@
   },
   "what_fails_is_what_the_clauses_say": {
    "disc.bd_secondary": "every stream named is above 256 kbit/s, above 5.1, or Dolby Digital; Figure 3-5 has none of them",
-   "profile.cmaf": "the same track: J.1.4.1 asks convsync of the first syncframe of every sample, and the track has it on one sample in three"
+   "profile.cmaf": "the same track: J.1.4.1 asks convsync of the first syncframe of every sample, and the track has it on one sample in three; cut at no sample, its head also begins with syncframes before the first"
+  },
+  "the_start_of_a_track": {
+   "what": "Added after review: syncframes before the first sample (a dependent one, or one of independent substream 0 without six blocks or convsync) are a fault under profile.cmaf (J.1.4.1); profile.atsc forgives them. The heads are cut by ffmpeg, so a head that begins inside a sample is expected, and named as cut, not as a false alarm.",
+   "streams_of_the_corpus_named": 0,
+   "library_heads_named": 1,
+   "of_them_named_before_for_another_reason": 1
+  },
+  "the_rate_of_a_frame": {
+   "what": "The rate of disc.bd_primary and of the profiles sums the rate of each syncframe from its own block count (TS 102 366 F.6.2.2). `verify --json` and `verify --json --require-disc bd` of the build and of v0.13.0 over the 127 streams, without their times (seconds, elapsed, realtime_factor).",
+   "streams": 127,
+   "ac3_and_eac3_as_v0_13_0_both_ways": 80,
+   "ac3_and_eac3_that_differ": 0,
+   "truehd_exit_and_diagnostics_as_v0_13_0": 47
   }
  },
  "not_checked": {
-  "ATSC A/53 Part 5": "the rest of what ATSC asks of an AC-3 or E-AC-3 stream (rates, services); not at hand",
-  "ISO/IEC 23000-19 (CMAF)": "the container and its boxes; Annex J of TS 102 366 carries what it asks of the elementary stream",
+  "ATSC A/53 Part 6": "its constraints on E-AC-3 (and on AC-3); not at hand. AC-3 streams are not judged by profile.atsc: Annex G of A/52 is of E-AC-3",
+  "ISO/IEC 23000-19 (CMAF)": "not checked; J.1.4.1 refers to it for the track format, of which only what Annex J of TS 102 366 says is checked",
   "DASH-IF IOP": "signalling in the manifest; nothing of the elementary stream"
  }
 }
