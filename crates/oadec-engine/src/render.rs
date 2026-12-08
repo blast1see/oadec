@@ -40,6 +40,14 @@ pub struct RenderTo {
 }
 
 impl RenderTo {
+    /// Whether the render follows a warp mode: a downmix to 5.1 or 2.0. A
+    /// layout rendered as it is, the virtual 7.1.4 of a binaural render
+    /// among them, has no use for one.
+    #[must_use]
+    pub fn follows_warp(&self) -> bool {
+        downmixes(self.layout)
+    }
+
     /// A render to the loudspeakers of `layout`.
     #[must_use]
     pub const fn speakers(layout: &'static Layout, form: PcmForm) -> Self {

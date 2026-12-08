@@ -585,7 +585,11 @@ pub struct Options {
     /// ADM: how interpolation lengths are written.
     pub interpolation: Interpolation,
     /// The warp mode the output names. `None`, the default, is
-    /// [`Warp::Stream`] (round 10; [`Warp::None`] before).
+    /// [`Warp::Stream`] (round 10; [`Warp::None`] before), but in a render
+    /// to a layout that has no use for one ([`RenderTo::follows_warp`],
+    /// round 11), which then reads none.
+    ///
+    /// [`RenderTo::follows_warp`]: crate::render::RenderTo::follows_warp
     pub warp: Option<Warp>,
     /// DAMF: the trim configurations the set writes. `None`, the default,
     /// is [`TrimMode::Stream`] (round 10; [`TrimMode::None`] before, and
@@ -606,10 +610,19 @@ impl Options {
     /// were asked for (round 10, of every codec). An ADM BWF file has no
     /// place for the configurations, and a render is no DAMF set: it takes
     /// no `--trim-mode` and applies the stream's trims itself
-    /// ([`Sink::note_payload`]).
+    /// ([`Sink::note_payload`]). A render to a layout rendered as it is
+    /// (7.1.4, binaural) uses no warp mode, and asks for none (round 11):
+    /// the decode then neither reads ahead for the first whole payload nor
+    /// counts the stream's mode, which the render would forget
+    /// (`render::forget_unused`).
     pub(crate) fn with_stream_defaults(&self) -> Self {
         let mut o = self.clone();
-        o.warp.get_or_insert(Warp::Stream);
+        if o.render
+            .as_ref()
+            .is_none_or(crate::render::RenderTo::follows_warp)
+        {
+            o.warp.get_or_insert(Warp::Stream);
+        }
         if !o.adm && o.render.is_none() {
             o.trim_mode.get_or_insert(TrimMode::Stream);
         }
@@ -2320,27 +2333,52 @@ mod tests {
 
     /// The trim configurations an object output keeps by default are of a
     /// DAMF set: an ADM file and a render are given none (a render applies
-    /// the stream's trims itself and takes no `--trim-mode`), and all three
-    /// take the stream's warp mode.
+    /// the stream's trims itself and takes no `--trim-mode`). The stream's
+    /// warp mode is taken by the three where they use one: by a DAMF set,
+    /// an ADM file and the downmixes of 5.1 and 2.0, and not by a render to
+    /// a layout rendered as it is, 7.1.4 or binaural (round 11).
     #[test]
     fn the_stream_defaults_keep_the_trim_configurations_for_a_damf_set_only() {
-        let five = crate::render::RenderTo::speakers(
-            oadec_render::layout("5.1").unwrap(),
+        let speakers = |name: &str| {
+            crate::render::RenderTo::speakers(
+                oadec_render::layout(name).unwrap(),
+                crate::output::PcmForm::of(crate::output::Container::Pcm),
+            )
+        };
+        // what decides is the layout, and a binaural render's is this one
+        let binaural = crate::render::RenderTo::speakers(
+            crate::render::virtual_layout(),
             crate::output::PcmForm::of(crate::output::Container::Pcm),
         );
-        for (adm, render, trim) in [
-            (false, None, Some(TrimMode::Stream)),
-            (true, None, None),
-            (false, Some(five), None),
+        for (adm, render, trim, warp) in [
+            (false, None, Some(TrimMode::Stream), Some(Warp::Stream)),
+            (true, None, None, Some(Warp::Stream)),
+            (false, Some(speakers("5.1")), None, Some(Warp::Stream)),
+            (false, Some(speakers("2.0")), None, Some(Warp::Stream)),
+            (false, Some(speakers("7.1.4")), None, None),
+            (false, Some(speakers("9.1.6")), None, None),
+            (false, Some(binaural), None, None),
         ] {
+            let at = format!("adm {adm}, {:?}", render.as_ref().map(|r| r.layout.name));
             let o = Options {
                 adm,
                 render,
                 ..Options::default()
             }
             .with_stream_defaults();
-            assert_eq!(o.trim_mode, trim, "adm {adm}");
-            assert_eq!(o.warp, Some(Warp::Stream), "adm {adm}");
+            assert_eq!(o.trim_mode, trim, "{at}");
+            assert_eq!(o.warp, warp, "{at}");
+            // what the pass ahead of a TrueHD stream looks for
+            assert_eq!(wants_whole(&o), warp.is_some(), "{at}");
+            // a mode given is kept, by every output
+            for given in [Warp::Normal, Warp::Stream] {
+                let o = Options {
+                    warp: Some(given),
+                    ..o.clone()
+                }
+                .with_stream_defaults();
+                assert_eq!(o.warp, Some(given), "{at}");
+            }
         }
     }
 

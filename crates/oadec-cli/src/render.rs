@@ -182,6 +182,17 @@ impl Asked {
     }
 }
 
+/// The warp mode a render is decoded with: `given`, the one the command
+/// line gives (a render to 5.1 or 2.0 alone takes one), or the stream's,
+/// where `to` downmixes and follows it. The other layouts are rendered
+/// directly and ask for none (round 11): the decode then neither reads
+/// ahead for the first whole payload, nor counts the stream's mode, nor
+/// says it has none. A mode asked for, `stream` too, says so where the
+/// stream declares none, as the stream's is said of a downmix.
+fn warp_of(given: Option<Warp>, to: &RenderTo) -> Option<Warp> {
+    given.or_else(|| to.follows_warp().then_some(Warp::Stream))
+}
+
 /// Runs the render the command line asks for. The JOC objects follow
 /// `compat`; `given` is the mode the command line gave, which alone is said,
 /// as in a decode to objects (round 10).
@@ -209,6 +220,7 @@ pub(crate) fn decode(
         ),
         _ => RenderTo::speakers(asked.layout(), form),
     };
+    let warp = warp_of(asked.warp, &to);
     let source = crate::stream_named(&asked.file)?;
     let ac3 = eac3::is_eac3(&source).unwrap_or(false);
     let refused = if ac3 {
@@ -231,11 +243,7 @@ pub(crate) fn decode(
     }
     let options = damf::Options {
         keep_duplicates: asked.keep_duplicates,
-        // the downmix of 5.1 and 2.0 follows the stream's warp mode unless
-        // one is given. The other layouts are rendered directly, and read
-        // the stream's mode too, so that the loss lines count a mode only
-        // where a later payload changes it, as for the downmix.
-        warp: Some(asked.warp.unwrap_or(Warp::Stream)),
+        warp,
         clip_gain: !asked.no_clip_gain,
         flat_quadrature: asked.flat_quadrature,
         sparse_as_printed: asked.sparse_as_printed,
@@ -277,5 +285,33 @@ pub(crate) fn decode(
         crate::joc_compat_does_nothing(given, err, |err| {
             damf::run(&source, &asked.output, &options, err)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oadec_engine::output::Container;
+
+    /// A downmix follows the stream's warp mode unless one is given; a
+    /// layout rendered as it is, a binaural render's among them, asks for
+    /// none (round 11), and a mode given to it is refused before this.
+    #[test]
+    fn only_a_downmix_asks_for_a_warp_mode() {
+        let form = PcmForm::of(Container::Wav);
+        let speakers = |name: &str| {
+            RenderTo::speakers(oadec_engine::render::layout_named(name).unwrap(), form)
+        };
+        for name in ["5.1", "2.0"] {
+            assert_eq!(warp_of(None, &speakers(name)), Some(Warp::Stream), "{name}");
+            for given in [Warp::Stream, Warp::Normal, Warp::LoRo] {
+                assert_eq!(warp_of(Some(given), &speakers(name)), Some(given), "{name}");
+            }
+        }
+        for name in ["7.1.4", "9.1.6", "7.1", "5.1.2"] {
+            assert_eq!(warp_of(None, &speakers(name)), None, "{name}");
+        }
+        let virtual_714 = RenderTo::speakers(oadec_engine::render::virtual_layout(), form);
+        assert_eq!(warp_of(None, &virtual_714), None);
     }
 }
