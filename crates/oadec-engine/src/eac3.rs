@@ -8832,6 +8832,14 @@ mod r11_profile {
             "{:?}",
             report.pass.profile.coded
         );
+        // and every syncframe the walk reads, in access units of both
+        // substreams
+        let p = &report.pass;
+        assert_eq!(p.profile.syncframes, p.independent + p.dependent);
+        assert_eq!(
+            p.profile.first_set,
+            Some(vec![(StreamType::Independent as u8, 0), dependent])
+        );
     }
 
     #[test]
