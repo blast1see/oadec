@@ -396,7 +396,10 @@ fn a_truehd_object_output_is_split_into_sets() {
         said.contains(joined) && !said.contains("config.changed"),
         "{said}"
     );
-    assert!(said.contains("split at access unit"), "{said}");
+    assert!(
+        said.contains("split at access unit 2400 (byte 546456): the presentation is not in"),
+        "{said}"
+    );
     assert_eq!(damf_set(&file), damf_set(&alone), "the first set");
     assert_eq!(
         damf_set(&dir.join("file.002")),

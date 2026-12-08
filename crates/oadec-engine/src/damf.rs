@@ -1485,13 +1485,14 @@ impl Sets {
     }
 
     /// Closes the set `w` writes at access unit `unit` (`byte`), which is
-    /// not in it, and starts `timeline` again for the next.
+    /// not in it, and starts `timeline` again for the next. Whether the
+    /// presentation is gone from there is known once the next set fails to
+    /// open ([`Split::gone`]).
     fn close(
         &mut self,
         w: Behind,
         unit: u64,
         byte: u64,
-        gone: bool,
         timeline: &mut Timeline,
         remarks: &mut dyn Write,
     ) -> Result<()> {
@@ -1499,8 +1500,11 @@ impl Sets {
         self.files.extend(sink.files());
         let done = self.finish(sink, timeline)?;
         self.done.push(done);
-        self.splits.push(Split { unit, byte, gone });
-        self.between = gone;
+        self.splits.push(Split {
+            unit,
+            byte,
+            gone: false,
+        });
         Ok(())
     }
 
@@ -1832,7 +1836,7 @@ pub fn write(
             last_sync = Some(ms.clone());
         }
         if begins && let Some(w) = sink.take() {
-            sets.close(w, unit_index, unit.offset, false, &mut timeline, remarks)?;
+            sets.close(w, unit_index, unit.offset, &mut timeline, remarks)?;
             (emitted, program_from_sync, program_mismatch) = (0, None, false);
         }
         // between two sets: nothing is written until a change brings the
@@ -1894,15 +1898,10 @@ pub fn write(
         let frame = match decoded {
             Ok(Some(frame)) => frame,
             Ok(None) => {
-                // a change took the presentation away: the set ends here, and
-                // the change that brings it back begins the next
-                if opts.split
-                    && session.gone
-                    && let Some(w) = sink.take()
-                {
-                    sets.close(w, unit_index, unit.offset, true, &mut timeline, remarks)?;
-                    (emitted, program_from_sync, program_mismatch) = (0, None, false);
-                }
+                // A change that takes the presentation away is one of the
+                // configuration, which the watch saw ahead of the decode:
+                // the set ended before this unit, and the change that brings
+                // the presentation back begins the next.
                 return Ok(()); // duplicate: its audio and metadata are dropped
             }
             Err(e) => {
@@ -1920,7 +1919,7 @@ pub fn write(
         // the next one opens without a pass ahead
         if opts.split && frame.changed && !opened_now {
             if let Some(w) = sink.take() {
-                sets.close(w, unit_index, unit.offset, false, &mut timeline, remarks)?;
+                sets.close(w, unit_index, unit.offset, &mut timeline, remarks)?;
                 (emitted, program_mismatch) = (0, false);
             }
             let program = match au
