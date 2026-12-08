@@ -1633,6 +1633,20 @@ struct Written {
     stopped: Option<ConfigStop>,
 }
 
+/// A write that fails ends the run, and takes back the files of every
+/// presentation with its own (docs/output.md): where one of `files` failed
+/// to write, every one of them is taken back. A pass that fails on its
+/// stream keeps them. Says whether it took them back.
+fn take_back_if_one_failed(files: &mut [&mut PcmFile]) -> bool {
+    let failed = files.iter().any(|f| f.failed());
+    if failed {
+        for file in files {
+            PcmSink::nothing(*file);
+        }
+    }
+    failed
+}
+
 /// `decode -p all`: every presentation the stream carries, decoded in one
 /// pass ([`oadec_truehd::MultiDecoder`]), each to a file of its own named by
 /// [`presentation_file`]. A presentation that is a copy of another is not
@@ -1795,25 +1809,16 @@ pub fn run_every(
         }
         Ok(())
     });
-    // a write that fails ends the run, and takes back the files of every
-    // presentation with its own (docs/output.md)
-    let take_back = |every: &mut Vec<Written>| {
-        for w in every {
-            PcmSink::nothing(&mut w.file);
-        }
-    };
     let pass = match pass {
         Ok(pass) => pass,
         Err(e) => {
-            if every.iter().any(|w| w.file.failed()) {
-                take_back(&mut every);
-            }
+            take_back_if_one_failed(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
             return Err(e);
         }
     };
     for k in 0..every.len() {
         if let Err(e) = PcmSink::finish(&mut every[k].file) {
-            take_back(&mut every);
+            take_back_if_one_failed(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
             return Err(e.into());
         }
     }
@@ -2091,6 +2096,44 @@ mod tests {
         assert_eq!(b.len() as u64, WAV_HEADER_LEN + 3 + 1);
         assert_eq!(u32_at(&b, 4), b.len() as u64 - 8, "RIFF size");
         assert_eq!(u32_at(&b, WAV_DATA_SIZE_POS), 3, "data size");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `-p all`: where one presentation's file fails to write, the files
+    /// of every presentation go; where none did, all are kept.
+    #[test]
+    fn r11_p4_one_presentation_that_fails_to_write_takes_back_every_one() {
+        let dir = std::env::temp_dir().join(format!("oadec-every-fails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        for failing in [false, true] {
+            let first = dir.join("x.p0.wav");
+            let second = if failing {
+                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
+            } else {
+                dir.join("x.p1.wav")
+            };
+            let form = crate::output::PcmForm::of(crate::output::Container::Wav);
+            let mut a = PcmFile::create_as(&first, form).unwrap();
+            let mut b = PcmFile::create_as(&second, form).unwrap();
+            for f in [&mut a, &mut b] {
+                PcmSink::begin(f, spec).unwrap();
+                PcmSink::write(f, &[1, 2, 3]).unwrap();
+            }
+            assert_eq!(PcmSink::finish(&mut b).is_err(), failing);
+            assert_eq!(take_back_if_one_failed(&mut [&mut a, &mut b]), failing);
+            drop((a, b));
+            assert_eq!(first.exists(), !failing, "the other presentation");
+            assert_eq!(second.exists(), !failing, "the one that failed");
+            let _ = std::fs::remove_file(&first);
+            let _ = std::fs::remove_file(&second);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

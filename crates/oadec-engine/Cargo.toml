@@ -26,6 +26,8 @@ serde_json.workspace = true
 # The AC-3 stream a test of the calls reads: no fixture is one.
 [dev-dependencies]
 oadec-synth.workspace = true
+# a DAMF or ADM output whose write fails, in the tests of the sink
+oadec-spatial = { workspace = true, features = ["fails-to-write"] }
 
 [lints]
 workspace = true

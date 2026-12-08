@@ -91,6 +91,23 @@ pub fn patch_riff_sizes<W: std::io::Write + std::io::Seek>(
     Ok(long_form)
 }
 
+/// Makes the audio file of a DAMF set, or an ADM file. Built with the
+/// feature `fails-to-write`, which only tests ask for, a file whose name
+/// holds `fails-to-write` is opened for reading once it is made, so that
+/// writing it fails as a full disk makes it fail: at the write it comes at.
+pub(crate) fn create_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::create(path)?;
+    #[cfg(feature = "fails-to-write")]
+    if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().contains("fails-to-write"))
+    {
+        drop(file);
+        return std::fs::File::open(path);
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

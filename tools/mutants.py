@@ -6379,8 +6379,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        self.made.clear();\n'),
     ('r11-p4-every-presentation-kept-when-one-fails',
      'crates/oadec-engine/src/decode.rs',
-     '            if every.iter().any(|w| w.file.failed()) {',
-     '            if every.iter().all(|w| w.file.failed()) {'),
+     '    let failed = files.iter().any(|f| f.failed());',
+     '    let failed = files.iter().all(|f| f.failed());'),
     ('r11-p4-a-render-whose-close-fails-keeps-its-files',
      'crates/oadec-engine/src/damf.rs',
      '        Self::close(w, events, left_out).inspect_err(|_| {\n            for path in paths {\n                let _ = std::fs::remove_file(path);\n            }\n        })\n',
@@ -6571,6 +6571,10 @@ RETIRED = [
 # survived, is held by the tests of the lag since the operator on the lowest
 # subband accounted for it.
 EXPECTED_SURVIVORS: dict[str, str] = {
+    'r11-p4-an-object-tail-that-fails-keeps-its-files':
+        'a sink dropped closes its files, and a file whose write failed fails '
+        'its close too, which takes the files back as a discard does: no test '
+        'tells the two apart, nor can one aim a failure at the tail',
     'r10-p8t-damf-refused-payload-noted':
         'no TrueHD stream or fixture carries a trim element in a payload the '
         'timeline refuses',

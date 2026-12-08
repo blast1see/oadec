@@ -84,7 +84,7 @@ pub struct CafWriter {
 impl CafWriter {
     /// Creates the audio file of a DAMF set and writes its header.
     pub fn create(path: &Path, sample_rate: u32, channels: usize) -> io::Result<Self> {
-        let file = File::create(path)?;
+        let file = crate::create_file(path)?;
         Self::start(
             BufWriter::with_capacity(4 << 20, file),
             &CafFormat::damf(sample_rate, channels as u32),

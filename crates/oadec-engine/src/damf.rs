@@ -2506,6 +2506,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A DAMF set or an ADM file whose write fails, or whose closing does,
+    /// leaves none of its files: the files fail as the system fails them,
+    /// at a write once the buffer is full or at the close; whether the sink
+    /// is finished, discarded or dropped.
+    #[test]
+    fn r11_p4_a_damf_or_adm_output_whose_write_fails_leaves_no_file() {
+        let dir = std::env::temp_dir().join(format!("oadec-sink-objfails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        for adm in [false, true] {
+            for frames in [10, 1_000_000] {
+                for end in ["finish", "drop"] {
+                    let opts = sink_options(adm);
+                    let name = crate::output::FAILS_TO_WRITE;
+                    let mut sink =
+                        Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                    let rows = vec![[1000i32, -1000]; frames];
+                    let wrote = sink.write_frames(rows.iter().map(|r| &r[..]), 2);
+                    match (wrote.is_ok(), end) {
+                        (true, "finish") => assert!(sink.finish(0).is_err()),
+                        (true, _) => drop(sink),
+                        (false, _) => sink.discard(),
+                    }
+                    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+                    assert!(left.is_empty(), "adm {adm} {frames} {end}: {left:?}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A sink dropped before `finish` -- an error, or a decode that stopped
     /// part way -- finishes its files, so they describe the samples they hold.
     /// An ADM file used to be left with a RIFF size and a `data` size of zero

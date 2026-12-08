@@ -13,6 +13,12 @@ publish = false
 oadec-emdf.workspace = true
 thiserror.workspace = true
 
+[features]
+# For tests only: a file of a DAMF set's audio or of an ADM output whose
+# name holds `fails-to-write` is opened for reading once it is made, so
+# that writing it fails ([`create_file`]). The engine's tests ask for it.
+fails-to-write = []
+
 [dev-dependencies]
 oadec-synth.workspace = true
 
