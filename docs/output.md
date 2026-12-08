@@ -33,6 +33,11 @@ of channels, which names none of them. The DAMF set's audio file is CAF as
 well, written by the same writer, in its own form (big-endian 24-bit
 integers, no `chan`); it is unchanged.
 
+Where a channel has no bit in the mask (an object, a wide loudspeaker), a
+WAVE, CAF or Wave64 output warns that it writes an unassigned mask. Headerless
+samples (`--format pcm`) carry no mask and are warned of nothing, from a TrueHD
+stream and, since round 11, from an AC-3 or E-AC-3 stream too.
+
 ## Sample formats: `--sample-format`
 
 When it is absent, a decode writes the samples it makes:

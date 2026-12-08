@@ -370,6 +370,62 @@ fn the_buffer_and_disc_options_are_refused_on_eac3_and_the_rule_options_taken() 
     assert!(!fifo.exists());
 }
 
+/// `--require-profile` holds a stream of the AC-3 family to a delivery and
+/// fails the run (exit 7) with one finding of the profile's rule where it
+/// does not fit; it says nothing unless asked, and a TrueHD stream refuses
+/// it (exit 2).
+#[test]
+fn a_required_profile_is_part_of_the_verdict_of_an_eac3_stream() {
+    let ec3 = fixture("authored-scene.ec3");
+    let ec3 = ec3.to_str().unwrap();
+    let plain = oadec(&["verify", "--json", ec3]);
+    assert_eq!(plain.status.code(), Some(0));
+    // whole access units, one programme of constant parameters at 48 kHz
+    for profiles in ["atsc", "cmaf", "atsc,cmaf"] {
+        let out = oadec(&["verify", "--require-profile", profiles, ec3]);
+        assert_eq!(out.status.code(), Some(0), "{profiles}");
+    }
+    // 448 kbit/s, above the 256 of Blu-ray Disc's secondary audio
+    let out = oadec(&[
+        "verify",
+        "--json",
+        "--require-profile",
+        "bd-secondary,cmaf",
+        ec3,
+    ]);
+    assert_eq!(out.status.code(), Some(7));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    let findings = report["diagnostics"]["findings"].as_array().unwrap();
+    let said: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| (f["rule"].as_str().unwrap(), f["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [(
+            "disc.bd_secondary",
+            "BD secondary audio no: 448 kbit/s in frame 0, above the 256 kbit/s of Figure 3-5"
+        )]
+    );
+    // the same read from the standard input
+    let piped = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(["verify", "--require-profile", "bd-secondary", "-"])
+        .stdin(std::fs::File::open(ec3).unwrap())
+        .output()
+        .expect("run oadec");
+    assert_eq!(piped.status.code(), Some(7));
+    let mlp = fixture("authored-scene.mlp");
+    let out = oadec(&["verify", "--require-profile", "cmaf", mlp.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains("a TrueHD stream has --require-disc"),
+        "{said}"
+    );
+    let out = oadec(&["verify", "--require-profile", "dvd", ec3]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
 /// Every run says how the stream fits each disc format; `--require-disc`
 /// makes a format's fit part of the verdict, as one finding that names it.
 #[test]

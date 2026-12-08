@@ -299,6 +299,7 @@ for a measurement that is a wrong number under a right name.
 | `--reference-format` (`compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, whose reference is 32-bit float |
 | `--worst` (`compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream, whose comparison is exact and lists its mismatches (`--report`) |
 | `--require-disc bd` (`verify`) | either family | -- |
+| `--require-profile` (`verify`) | an AC-3 or E-AC-3 stream | a TrueHD stream |
 | `--require-disc hddvd`, `dvda`, `--trace-fifo`, `--census` (`verify`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 
 With an object output a presentation names the object programme of either
@@ -347,6 +348,11 @@ nothing. Of an AC-3 or E-AC-3 stream it takes `bd` alone, the bounds Figure
 3-4 of the BDA white paper puts on a primary audio stream, and files what
 breaks them under `disc.bd_primary`, an error; nothing is said of the fit
 unless it is asked ([`eac3.md`](eac3.md#what-a-frame-breaks-of-the-constraints-on-an-encoder)).
+`--require-profile` does the same for the deliveries of such a stream other
+than a disc's primary audio: `bd-secondary` (`disc.bd_secondary`), `atsc`
+(`profile.atsc`) and `cmaf` (`profile.cmaf`), each an error filed once where
+the stream does not fit, so it exits 7; a TrueHD stream refuses the option
+([`eac3.md`](eac3.md#delivery-profiles)).
 `--trace-fifo` is about a TrueHD stream and is refused on any other. The
 other commands keep the default: a decode is given no threshold.
 

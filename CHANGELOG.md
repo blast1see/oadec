@@ -8,11 +8,42 @@ Semantic Versioning.
 
 ### Breaking
 
+Changes to the library's public items. The command line is not among them.
+
 - **`oadec_render::BedMode` has a new variant, `Object`, and it is the
   default** (`RenderOptions::default()`): a bed channel rendered as an
   object at its nominal position and trimmed there, where that was measured
   (below). Code outside the workspace that matches on `BedMode` needs an
   arm for it; `BedMode::SpeakerAnchored` is the default of 0.13.0.
+- **`oadec_engine::eac3::ReportOptions` takes `require_profile`**, a
+  `Profiles` set for `verify --require-profile` (`Profiles::NONE` in
+  `ReportOptions::default()`), and **`oadec_engine::api::VerifyOptions` takes
+  `require_profile`**, a `Vec<Profile>` (empty by default). Code outside the
+  workspace that builds either with every field named must name it.
+- **`oadec_eac3::RuleId` has three new variants**, `DiscBdSecondary`,
+  `ProfileAtsc` and `ProfileCmaf`, and `RuleId::ALL` is three longer. The
+  enum is not `#[non_exhaustive]`: a `match` outside the workspace must take
+  the new ones, and code that names the length of `ALL` must change it.
+
+### Added
+
+- **`verify --require-profile bd-secondary,atsc,cmaf`** holds an AC-3 or
+  E-AC-3 stream to a delivery and fails the run (exit 7) with one finding
+  where it does not fit, each an error that only a run that asks for it
+  files. `bd-secondary` (`disc.bd_secondary`) is the secondary audio of a
+  Blu-ray Disc, Figure 3-5 of the BDA white paper: Dolby Digital Plus to
+  256 kbit/s and 5.1, at 48 kHz. `atsc` (`profile.atsc`) is the access unit
+  of ATSC A/52:2018 Annex G, 3.3: six blocks of every substream, beginning
+  with independent substream 0 of stream type 0, counted from a first frame
+  with `convsync` set where a frame has fewer than six; an AC-3 stream is
+  not judged by it. `cmaf` (`profile.cmaf`) is a CMAF track of ETSI TS 102
+  366 Annex J: those samples, from the first syncframe on, each opening with
+  `convsync` set, the parameters Annex F and J.1.5.1 keep constant,
+  independent substream 0 and at most dependent substream 0 with the `bsid`
+  of J.1.5.2, 48 kHz and 3024 kbit/s at most. A TrueHD stream refuses the
+  option (exit 2). Without it nothing `verify` says changes.
+- `oadec rules`, its `--json` and `--markdown`, and
+  `docs/conformance-rules.md` list the three new rules.
 
 ### Changed
 
@@ -54,7 +85,6 @@ Semantic Versioning.
   library the new `BedMode::Object` is the default and
   `BedMode::SpeakerAnchored` is the old reading, kept for measurement;
   `direct::measured_as_object` and `direct::object_gains` are new.
-
 - **A render to a layout that is not downmixed asks for no warp mode.**
   `--render 7.1.4`, `9.1.6` and the other layouts rendered as they are,
   `binaural` among them, have no use for a warp mode, and the decode under
@@ -73,6 +103,23 @@ Semantic Versioning.
   of the render of the file. A render to 5.1 or 2.0 looks for the stream's
   warp mode in the first 64 MiB of a stream read once, as an object output
   does (`docs/streaming.md`, *A render from standard input*).
+- **A decode of an AC-3 or E-AC-3 stream to headerless samples (`--format
+  pcm`) no longer warns of the channel mask.** Such a file has no mask; the
+  warning that a WAVE output gives a channel without a bit ("writing an
+  unassigned mask") said nothing true of it. A TrueHD decode never gave it.
+  Only standard error changes, and only for a programme with a channel WAVE
+  has no bit for; the samples and the exit code are the same.
+
+### Fixed
+
+- **The rate `verify --require-disc bd` judges an E-AC-3 stream by is that
+  of TS 102 366 F.6.2.2**: the rate of each syncframe from its own block
+  count, summed over a frame. It took the bytes of a frame over the blocks
+  of the syncframe that opens it, and so put a stream whose substreams have
+  different block counts above its rate: 100 bytes of independent substream
+  0 in one block beside 200 of independent substream 1 in six read 450
+  kbit/s, where they are 200. A stream whose syncframes
+  have one block count reads what it did; none of the corpus changes.
 
 ## [0.13.0] - 2026-12-08
 
