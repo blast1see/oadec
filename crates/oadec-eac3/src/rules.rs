@@ -29,11 +29,18 @@ pub const TS_103_420: &str = "ETSI TS 103 420 V1.2.1";
 pub const BDA: &str =
     "BDA, White Paper BD-ROM Audio Visual Application Format Specifications, version 2.5 (2011)";
 
+/// ATSC A/52:2018 (Digital Audio Compression, AC-3 and E-AC-3), whose
+/// Annex G carries E-AC-3 in an MPEG-2 transport stream for ATSC.
+pub const A52: &str = "ATSC A/52:2018";
+
 const MATRIX: &str = "docs/audit/conformance-matrix.md";
 const PARITY: &str = "docs/audit/evidence/engine-round-2026-11/22-verdict-parity.json";
 const CENSUS: &str = "docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json";
 /// What the rules round 10 adds find in the streams of a library: nothing.
 const R10_CENSUS: &str = "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json";
+/// What the profiles round 11 adds find in the streams at hand and in the
+/// heads of a library's tracks, and why each that fails one fails it.
+const R11_PROFILES: &str = "docs/audit/evidence/round-11-2026-12/p5-eac3-profiles.json";
 
 oadec_diag::catalog! {
     /// A check `verify` makes on a stream of the AC-3 family.
@@ -489,6 +496,34 @@ oadec_diag::catalog! {
         summary: "verify --require-disc bd: the stream is no primary audio stream of a Blu-ray Disc, which takes Dolby Digital to 640 kbit/s and 5.1 and Dolby Digital Plus to 4.736 Mbit/s and 7.1, at 48 kHz",
         provenance: [spec(BDA, "3.4.1, Figure 3-4"), measured(R10_CENSUS)],
     },
+    /// `verify --require-profile bd-secondary`: a stream Blu-ray Disc does
+    /// not take as secondary audio (round 11).
+    DiscBdSecondary {
+        id: "disc.bd_secondary",
+        severity: Error,
+        legacy: None,
+        summary: "verify --require-profile bd-secondary: the stream is no secondary audio stream of a Blu-ray Disc, which takes Dolby Digital Plus to 256 kbit/s and 5.1, at 48 kHz, and no Dolby Digital",
+        provenance: [spec(BDA, "3.4.2, Figure 3-5"), measured(R11_PROFILES)],
+    },
+    /// `verify --require-profile atsc`: an E-AC-3 stream an ATSC transport
+    /// stream cannot carry in access units as Annex G of A/52 builds them
+    /// (round 11).
+    ProfileAtsc {
+        id: "profile.atsc",
+        severity: Error,
+        legacy: None,
+        summary: "verify --require-profile atsc: the stream breaks what A/52 Annex G asks of an E-AC-3 access unit: six blocks of every substream present, beginning with independent substream 0, counted, in frames of fewer than six blocks, from a first that begins with convsync set",
+        provenance: [spec(A52, "Annex G, 3.3"), measured(R11_PROFILES)],
+    },
+    /// `verify --require-profile cmaf`: a stream a CMAF track of the Core
+    /// Audio Media Profile cannot carry (round 11).
+    ProfileCmaf {
+        id: "profile.cmaf",
+        severity: Error,
+        legacy: None,
+        summary: "verify --require-profile cmaf: the stream breaks a constraint TS 102 366 Annex J puts on a CMAF track of the Core Audio Media Profile: samples of six blocks of every substream, each opening with convsync set where frames have fewer, parameters that stay constant, one independent and at most one dependent substream, 48 kHz, 3024 kbit/s at most",
+        provenance: [spec(TS_102_366, "J.1.4.1, J.1.5, J.3, F.1"), measured(R11_PROFILES)],
+    },
 }
 
 impl RuleId {
@@ -530,6 +565,9 @@ impl RuleId {
                 | Self::EmdfPayloadConfig
                 | Self::BsiComplexityIndex
                 | Self::DiscBdPrimary
+                | Self::DiscBdSecondary
+                | Self::ProfileAtsc
+                | Self::ProfileCmaf
         ) && self.info().severity >= oadec_diag::Severity::Error
     }
 }
@@ -628,6 +666,9 @@ mod tests {
                 "substream.alignment",
                 "emdf.payload_frequency",
                 "disc.bd_primary",
+                "disc.bd_secondary",
+                "profile.atsc",
+                "profile.cmaf",
             ]
         );
     }
@@ -667,10 +708,12 @@ mod tests {
     /// does not use (`audfrm.unused_flag`), which changes nothing decoded.
     /// And one is an error that only a run asks for, as the TrueHD rule of
     /// a disc is: a stream no Blu-ray Disc takes as primary audio, under
-    /// `--require-disc bd` (`disc.bd_primary`).
+    /// `--require-disc bd` (`disc.bd_primary`). Round 11 adds three more of
+    /// that kind, each asked for by `--require-profile`: Blu-ray Disc's
+    /// secondary audio, an ATSC access unit and a CMAF track.
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const EXCEPTIONS: [(&str, Severity); 20] = [
+        const EXCEPTIONS: [(&str, Severity); 23] = [
             ("oamd.version", Severity::Warning),
             ("oamd.reserved_value", Severity::Warning),
             ("oamd.unknown_element", Severity::Warning),
@@ -691,6 +734,9 @@ mod tests {
             ("substream.alignment", Severity::Warning),
             ("emdf.payload_frequency", Severity::Warning),
             ("disc.bd_primary", Severity::Error),
+            ("disc.bd_secondary", Severity::Error),
+            ("profile.atsc", Severity::Error),
+            ("profile.cmaf", Severity::Error),
         ];
         let mut excepted = Vec::new();
         for rule in RuleId::ALL {
@@ -728,8 +774,11 @@ mod tests {
                 "substream.alignment",
                 "emdf.payload_frequency",
                 "disc.bd_primary",
+                "disc.bd_secondary",
+                "profile.atsc",
+                "profile.cmaf",
             ],
-            "the exceptions are these twenty, and all are in the catalog"
+            "the exceptions are these twenty-three, and all are in the catalog"
         );
     }
 
@@ -795,6 +844,9 @@ mod tests {
                 "substream.alignment",
                 "emdf.payload_frequency",
                 "disc.bd_primary",
+                "disc.bd_secondary",
+                "profile.atsc",
+                "profile.cmaf",
             ]
         );
         for rule in RuleId::ALL {

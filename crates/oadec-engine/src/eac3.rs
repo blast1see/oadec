@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use oadec_diag::{Location, Provenance, Severity};
 use oadec_eac3::{
     ChannelLoc, Coverage, Decoder, Eac3Error, FrameHeader, Options, ProgramConfig, ProgramDecoder,
-    ProgramFrame, RuleId, Syntax, find_sync,
+    ProgramFrame, RuleId, SubstreamKey, Syntax, find_sync,
 };
 use oadec_emdf::container::{self, ContainerError, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, Slope, SparseReading};
@@ -1546,6 +1546,8 @@ pub(crate) struct Pass {
     order: SubstreamOrder,
     /// The rate, channels and sample rate a disc is judged by.
     disc: DiscFit,
+    /// What the profiles of `--require-profile` are judged by.
+    profile: ProfileFit,
     independent: u64,
     dependent: u64,
     substreams: BTreeMap<(u8, u8), u64>,
@@ -1944,6 +1946,466 @@ impl DiscFit {
     }
 }
 
+/// A delivery a stream of the family can be held to, beyond the disc of
+/// `--require-disc`: `verify --require-profile`. Each is judged only when a
+/// run asks, and files one finding of its rule when the stream does not fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Profile {
+    /// Secondary audio of a Blu-ray Disc: BDA white paper, section 3.4.2,
+    /// Figure 3-5 (`disc.bd_secondary`).
+    BdSecondary,
+    /// The access units of ATSC A/52:2018 Annex G, section 3.3
+    /// (`profile.atsc`).
+    Atsc,
+    /// A CMAF or DASH track: ETSI TS 102 366 Annex J, with the access units
+    /// and the constant parameters of Annex F (`profile.cmaf`).
+    Cmaf,
+}
+
+impl Profile {
+    /// Every profile, in the order a report gives them.
+    pub const ALL: [Self; 3] = [Self::BdSecondary, Self::Atsc, Self::Cmaf];
+
+    /// The name the command line takes.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::BdSecondary => "bd-secondary",
+            Self::Atsc => "atsc",
+            Self::Cmaf => "cmaf",
+        }
+    }
+
+    /// The name a finding prints.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::BdSecondary => "BD secondary audio",
+            Self::Atsc => "ATSC",
+            Self::Cmaf => "CMAF",
+        }
+    }
+
+    /// The profile the command line names `id`.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.id() == id)
+    }
+
+    /// The rule a stream that does not fit is filed under.
+    const fn rule(self) -> RuleId {
+        match self {
+            Self::BdSecondary => RuleId::DiscBdSecondary,
+            Self::Atsc => RuleId::ProfileAtsc,
+            Self::Cmaf => RuleId::ProfileCmaf,
+        }
+    }
+}
+
+/// The profiles a run asks the stream to fit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Profiles(u8);
+
+impl Profiles {
+    /// No profile.
+    pub const NONE: Self = Self(0);
+
+    /// These profiles and `profile`.
+    #[must_use]
+    pub const fn with(self, profile: Profile) -> Self {
+        Self(self.0 | 1 << profile as u8)
+    }
+
+    /// Whether `profile` is one of these.
+    #[must_use]
+    pub const fn has(self, profile: Profile) -> bool {
+        self.0 & 1 << profile as u8 != 0
+    }
+
+    /// Whether there is none.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl FromIterator<Profile> for Profiles {
+    fn from_iter<I: IntoIterator<Item = Profile>>(profiles: I) -> Self {
+        profiles.into_iter().fold(Self::NONE, Self::with)
+    }
+}
+
+/// Reasons of one kind each, the first of every kind: a stream that breaks
+/// a clause in every frame says so once.
+type Reasons = Vec<(&'static str, String)>;
+
+/// Adds the reason of `kind` that `why` says, unless one of that kind is in.
+fn note(reasons: &mut Reasons, kind: &'static str, why: impl FnOnce() -> String) {
+    if !reasons.iter().any(|(k, _)| *k == kind) {
+        reasons.push((kind, why()));
+    }
+}
+
+/// What the profiles of [`Profile`] ask of a stream of the family, and what
+/// of it the stream has. Followed on every run, a few comparisons a
+/// syncframe and a parse of the `bsi` of a syncframe of independent
+/// substream 0 with fewer than six blocks, and judged only when a run asks
+/// (`verify --require-profile`).
+///
+/// An access unit (A/52 Annex G 3.3; TS 102 366 F.2 and J.1.4.1) is six
+/// blocks of every substream, beginning with independent substream 0. With
+/// fewer than six blocks a syncframe, the first opens at a syncframe with
+/// `convsync` set, and the next where the one before has its six blocks:
+/// A/52 asks `convsync` of the first syncframe of a PES payload, which may
+/// hold several access units, and J.1.4.1 of the first of every sample, so
+/// only a CMAF track needs it of each. Syncframes before the first access
+/// unit opens are not in one, and an access unit the stream ends in is not
+/// judged.
+#[derive(Debug, Default)]
+struct ProfileFit {
+    /// Syncframes seen, counted from 0.
+    syncframes: u64,
+    /// The access unit open: its number from 0, and the blocks of each
+    /// substream in it so far, independent substream 0 first.
+    unit: Option<(u64, Vec<(SubstreamKey, u8)>)>,
+    /// The substreams of the first access unit closed, in key order.
+    first_set: Option<Vec<SubstreamKey>>,
+    /// The header fields Annex F and J.1.5.1 keep constant, of the first
+    /// syncframe of each substream: bsid, acmod, lfeon, the sample rate and
+    /// frmsizecod (`u32::MAX` for none).
+    params: Vec<(SubstreamKey, [u32; 5])>,
+    /// bsmod (where a syncframe carries it) and chanmap of each substream
+    /// of the programme, as first decoded.
+    coded: Vec<(SubstreamKey, Option<u8>, Option<u16>)>,
+    /// The blocks of the syncframe of independent substream 0 last seen.
+    blocks0: Option<u8>,
+    /// Dependent substream 0 is in the stream.
+    dependent0: bool,
+    /// Why the access units are not those of A/52 and of Annex F and J.
+    unit_why: Reasons,
+    /// Why the stream is no CMAF track, of the rest of Annex F and J.
+    cmaf_why: Reasons,
+    /// Runs that asked for a profile and the stream did not fit it, by
+    /// profile.
+    misses: [u64; 3],
+}
+
+impl ProfileFit {
+    /// The highest rate of Figure 3-5 for secondary audio of a Blu-ray Disc,
+    /// in bit/s, and the most channels, 5.1.
+    const BD_SECONDARY: (u64, usize) = (256_000, 6);
+    /// The highest rate of J.3, in bit/s.
+    const CMAF_BPS: u64 = 3_024_000;
+
+    /// A syncframe, its bytes and its header.
+    fn frame(&mut self, bytes: &[u8], header: &FrameHeader) {
+        use oadec_eac3::StreamType;
+        let n = self.syncframes;
+        self.syncframes += 1;
+        let key = (header.stream_type as u8, header.substream_id);
+        let opens = header.syntax == Syntax::Ac3
+            || (header.stream_type != StreamType::Dependent && header.substream_id == 0);
+        self.header(n, key, opens, header);
+        if opens {
+            let have = self.unit.as_ref().map(|(_, parts)| parts[0].1);
+            if have.is_none_or(|have| have >= 6) {
+                let synced = header.blocks >= 6
+                    || oadec_eac3::Bsi::parse(bytes, header)
+                        .is_ok_and(|bsi| bsi.convsync == Some(true));
+                let next = match self.unit.take() {
+                    Some((number, parts)) => {
+                        self.judge(number, &parts);
+                        number + 1
+                    }
+                    None => 0,
+                };
+                if synced || have.is_some() {
+                    // A/52 asks convsync of the first syncframe of a PES
+                    // payload, which may hold several access units and which
+                    // a stream does not show; J.1.4.1 asks it of every
+                    // sample
+                    if !synced {
+                        note(&mut self.cmaf_why, "convsync", || {
+                            format!(
+                                "access unit {next} opens at syncframe {n} with convsync 0, \
+                                 where J.1.4.1 has it 1"
+                            )
+                        });
+                    }
+                    self.unit = Some((next, vec![(key, header.blocks)]));
+                }
+                return;
+            }
+        }
+        if let Some((_, parts)) = &mut self.unit {
+            match parts.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, blocks)) => *blocks = blocks.saturating_add(header.blocks),
+                None => parts.push((key, header.blocks)),
+            }
+        }
+    }
+
+    /// What Annex J asks of the header of syncframe `n`, of substream `key`.
+    fn header(&mut self, n: u64, key: SubstreamKey, opens: bool, header: &FrameHeader) {
+        use oadec_eac3::StreamType;
+        let why = &mut self.cmaf_why;
+        if header.stream_type == StreamType::Converted {
+            note(why, "strmtyp", || {
+                format!("syncframe {n} is of stream type 2, which J.1.5.2.1 does not allow")
+            });
+        } else if header.substream_id != 0 {
+            note(why, "substreams", || {
+                format!(
+                    "{} in syncframe {n}, where J.1.5.2.1 has independent substream 0 \
+                     and at most dependent substream 0",
+                    substream(key)
+                )
+            });
+        } else if header.stream_type == StreamType::Dependent {
+            self.dependent0 = true;
+        }
+        if header.acmod == 0 {
+            note(why, "acmod", || {
+                format!("acmod 0 in syncframe {n}, which J.1.5.1 does not allow")
+            });
+        }
+        if opens {
+            self.blocks0 = Some(header.blocks);
+        } else if let Some(blocks0) = self.blocks0
+            && blocks0 != header.blocks
+        {
+            note(why, "numblkscod", || {
+                format!(
+                    "{} blocks of {} in syncframe {n} and {blocks0} of independent \
+                     substream 0, where J.1.5.2.1 has one numblkscod",
+                    header.blocks,
+                    substream(key)
+                )
+            });
+        }
+        let now = [
+            u32::from(header.bsid),
+            u32::from(header.acmod),
+            u32::from(header.lfeon),
+            header.sample_rate,
+            header.frmsizecod.map_or(u32::MAX, u32::from),
+        ];
+        match self.params.iter().find(|(k, _)| *k == key) {
+            None => self.params.push((key, now)),
+            Some((_, was)) => {
+                const NAMES: [&str; 5] =
+                    ["bsid", "acmod", "lfeon", "the sample rate", "frmsizecod"];
+                if let Some(i) = (0..5).find(|&i| was[i] != now[i]) {
+                    let was = was[i];
+                    note(why, "constant", || {
+                        format!(
+                            "{} of {} goes from {was} to {} in syncframe {n}, where F.1 and \
+                             J.1.5.1 keep it",
+                            NAMES[i],
+                            substream(key),
+                            now[i]
+                        )
+                    });
+                }
+            }
+        }
+    }
+
+    /// The access unit `number`, closed: the blocks of each substream in it.
+    fn judge(&mut self, number: u64, parts: &[(SubstreamKey, u8)]) {
+        for &(key, blocks) in parts {
+            if blocks != 6 {
+                note(&mut self.unit_why, "blocks", || {
+                    format!(
+                        "access unit {number} has {blocks} blocks of {}, where G.3.3 and F.2 \
+                         have six of every substream",
+                        substream(key)
+                    )
+                });
+            }
+        }
+        let mut set: Vec<SubstreamKey> = parts.iter().map(|(key, _)| *key).collect();
+        set.sort_unstable();
+        match &self.first_set {
+            None => self.first_set = Some(set),
+            Some(first) if *first != set => note(&mut self.cmaf_why, "set", || {
+                format!(
+                    "access unit {number} has {} substreams and the first one {}, where F.1 \
+                     keeps their number",
+                    set.len(),
+                    first.len()
+                )
+            }),
+            Some(_) => {}
+        }
+    }
+
+    /// bsmod and chanmap of the substreams of a decoded programme frame,
+    /// which J.1.5.1 keeps constant.
+    fn coded(&mut self, frame: &ProgramFrame) {
+        for part in &frame.parts {
+            let d = &part.decoded;
+            if d.concealed {
+                continue;
+            }
+            let bsmod =
+                (d.header.syntax == Syntax::Ac3 || d.bsi.info_metadata).then_some(d.bsi.bsmod);
+            self.carried(part.key, frame.index, bsmod, d.bsi.chanmap);
+        }
+    }
+
+    /// bsmod and chanmap of substream `key` in programme frame `index`,
+    /// where the frame carries them.
+    fn carried(&mut self, key: SubstreamKey, index: u64, bsmod: Option<u8>, chanmap: Option<u16>) {
+        let Some((_, was_bsmod, was_chanmap)) = self.coded.iter_mut().find(|(k, ..)| *k == key)
+        else {
+            self.coded.push((key, bsmod, chanmap));
+            return;
+        };
+        for (name, was, now) in [
+            ("bsmod", was_bsmod.map(u16::from), bsmod.map(u16::from)),
+            ("chanmap", *was_chanmap, chanmap),
+        ] {
+            if let (Some(was), Some(now)) = (was, now)
+                && was != now
+            {
+                note(&mut self.cmaf_why, "coded", || {
+                    format!(
+                        "{name} of {} goes from {was} to {now} in frame {index}, where J.1.5.1 \
+                         keeps it",
+                        substream(key)
+                    )
+                });
+            }
+        }
+        // a field no frame carried yet is taken from the first that does
+        if was_bsmod.is_none() {
+            *was_bsmod = bsmod;
+        }
+        if was_chanmap.is_none() {
+            *was_chanmap = chanmap;
+        }
+    }
+
+    /// Why the stream does not fit `profile`, if it does not: nothing when
+    /// it does.
+    fn misfit(&self, profile: Profile, disc: &DiscFit) -> Vec<String> {
+        let mut why = Vec::new();
+        let units = |why: &mut Vec<String>| {
+            if self.first_set.is_none() && self.unit.is_none() && self.syncframes > 0 {
+                why.push(
+                    "no access unit opens: no syncframe of independent substream 0 has six \
+                     blocks or convsync 1"
+                        .to_string(),
+                );
+            }
+            why.extend(self.unit_why.iter().map(|(_, w)| w.clone()));
+        };
+        let rate = |why: &mut Vec<String>, most_bps: u64, clause: &str| {
+            if let Some((bps, frame)) = disc.peak
+                && bps > most_bps
+            {
+                why.push(format!(
+                    "{} kbit/s in frame {frame}, above the {} kbit/s of {clause}",
+                    bps / 1000,
+                    most_bps / 1000
+                ));
+            }
+            if let Some((rate, frame)) = disc.other_rate {
+                why.push(format!(
+                    "a sample rate of {rate} Hz in frame {frame}, where {clause} has 48000 Hz"
+                ));
+            }
+        };
+        match profile {
+            Profile::BdSecondary => {
+                let (most_bps, most_channels) = Self::BD_SECONDARY;
+                if !disc.plus {
+                    why.push("Dolby Digital, where Figure 3-5 has Dolby Digital Plus".to_string());
+                }
+                rate(&mut why, most_bps, "Figure 3-5");
+                if disc.channels > most_channels {
+                    why.push(format!(
+                        "{} channels, above the {most_channels} of Figure 3-5",
+                        disc.channels
+                    ));
+                }
+            }
+            Profile::Atsc => units(&mut why),
+            Profile::Cmaf => {
+                units(&mut why);
+                why.extend(self.cmaf_why.iter().map(|(_, w)| w.clone()));
+                if disc.plus {
+                    let bsid = |key: SubstreamKey| {
+                        self.params
+                            .iter()
+                            .find(|(k, _)| *k == key)
+                            .map(|(_, params)| params[0])
+                    };
+                    let independent = (oadec_eac3::StreamType::Independent as u8, 0);
+                    let dependent = (oadec_eac3::StreamType::Dependent as u8, 0);
+                    if let Some(bsid) = bsid(independent) {
+                        let (allowed, alone): (&[u32], _) = if self.dependent0 {
+                            (&[6, 8, 16], "with dependent substream 0")
+                        } else {
+                            (&[16], "alone")
+                        };
+                        if !allowed.contains(&bsid) {
+                            why.push(format!(
+                                "bsid {bsid} of independent substream 0 {alone}, where \
+                                 J.1.5.2.2 has {}",
+                                allowed
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ));
+                        }
+                    }
+                    if let Some(bsid) = bsid(dependent)
+                        && bsid != 16
+                    {
+                        why.push(format!(
+                            "bsid {bsid} of dependent substream 0, where J.1.5.2.3 has 16"
+                        ));
+                    }
+                }
+                rate(&mut why, Self::CMAF_BPS, "J.3");
+            }
+        }
+        why
+    }
+
+    /// Files a finding under the rule of each profile of `asked` that the
+    /// stream does not fit.
+    fn require(&mut self, asked: Profiles, disc: &mut DiscFit, diag: &mut Diag) {
+        disc.close();
+        for profile in Profile::ALL {
+            if !asked.has(profile) {
+                continue;
+            }
+            let why = self.misfit(profile, disc);
+            if why.is_empty() {
+                continue;
+            }
+            self.misses[profile as usize] += 1;
+            diag.add(profile.rule(), Location::default(), 1, || {
+                format!("{} no: {}", profile.name(), why.join("; "))
+            });
+        }
+    }
+}
+
+/// A substream by its key, as a reason names it.
+fn substream((stream_type, id): SubstreamKey) -> String {
+    let kind = match stream_type {
+        0 => "independent",
+        1 => "dependent",
+        _ => "converted",
+    };
+    format!("{kind} substream {id}")
+}
+
 /// Decodes the programme carried by independent substream 0 and the dependent
 /// substreams that follow it, and collects statistics; `on_pcm` receives the
 /// merged frame groups in order.
@@ -2086,6 +2548,7 @@ impl Walk {
             .order
             .frame(header, Location::byte(offset), &mut self.diag);
         self.p.disc.frame(header);
+        self.p.profile.frame(bytes, header);
         let p = &mut self.p;
         let key = (header.stream_type as u8, header.substream_id);
         *p.substreams.entry(key).or_default() += 1;
@@ -2283,7 +2746,7 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 56] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 59] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
     // a breach of the independent substream and of the dependent ones
@@ -2378,6 +2841,18 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 56] {
         (RuleId::SubstreamAlignment, p.order.misaligned),
         (RuleId::EmdfPayloadFrequency, e.payload_repeats),
         (RuleId::DiscBdPrimary, p.disc.misses),
+        (
+            RuleId::DiscBdSecondary,
+            p.profile.misses[Profile::BdSecondary as usize],
+        ),
+        (
+            RuleId::ProfileAtsc,
+            p.profile.misses[Profile::Atsc as usize],
+        ),
+        (
+            RuleId::ProfileCmaf,
+            p.profile.misses[Profile::Cmaf as usize],
+        ),
     ]
 }
 
@@ -2409,6 +2884,7 @@ fn account(
     let d = frame.core();
     p.frames += 1;
     p.disc.channels = p.disc.channels.max(frame.layout.channels.len());
+    p.profile.coded(frame);
     for part in frame.parts.iter().skip(1) {
         account_sub(p.subs.entry(part.key).or_default(), index, part, diag);
     }
@@ -2626,6 +3102,8 @@ fn is_clean(p: &Pass, sync_errors: u64, skipped: u64) -> bool {
         && p.complexity_mismatches == 0
         // a disc the run asked for and the stream does not fit
         && p.disc.misses == 0
+        // a profile the run asked for and the stream does not fit
+        && p.profile.misses.iter().all(|&misses| misses == 0)
         // A dependent substream that was seen and whose channels did not reach
         // the output means the programme was truncated, whatever the frames
         // that did decode looked like. A second programme is legal and is not
@@ -3559,6 +4037,10 @@ pub struct ReportOptions {
     /// Fail the run unless the stream is a primary audio stream of a
     /// Blu-ray Disc (`verify --require-disc bd`, `disc.bd_primary`).
     pub require_bd: bool,
+    /// The profiles the stream must fit for the run to pass
+    /// (`verify --require-profile`; `disc.bd_secondary`, `profile.atsc`,
+    /// `profile.cmaf`).
+    pub require_profile: Profiles,
 }
 
 impl Default for ReportOptions {
@@ -3569,6 +4051,7 @@ impl Default for ReportOptions {
             decode: false,
             programme: None,
             require_bd: false,
+            require_profile: Profiles::NONE,
         }
     }
 }
@@ -3688,6 +4171,10 @@ fn report_of(
     }
     if options.require_bd {
         p.disc.require(&mut p.diag);
+    }
+    if !options.require_profile.is_empty() {
+        p.profile
+            .require(options.require_profile, &mut p.disc, &mut p.diag);
     }
     Ok(Report {
         name: name.to_string(),
@@ -5301,7 +5788,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 54] = [
+        let table: [(RuleId, Raise); 57] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -5427,6 +5914,15 @@ mod tests {
                 p.emdf.payload_repeats += 1
             }),
             (RuleId::DiscBdPrimary, |p| p.disc.misses += 1),
+            (RuleId::DiscBdSecondary, |p| {
+                p.profile.misses[Profile::BdSecondary as usize] += 1;
+            }),
+            (RuleId::ProfileAtsc, |p| {
+                p.profile.misses[Profile::Atsc as usize] += 1
+            }),
+            (RuleId::ProfileCmaf, |p| {
+                p.profile.misses[Profile::Cmaf as usize] += 1
+            }),
         ];
         assert_eq!(disagreement(&Pass::default(), 0, 0), None);
         let mut held = vec![RuleId::FrameSync, RuleId::FrameSkipped];
@@ -7887,5 +8383,465 @@ mod r10_disc {
         let more: Vec<_> = asked.iter().filter(|r| !said.contains(r)).collect();
         assert_eq!(more, [&("disc.bd_primary".to_string(), 1)]);
         assert!(!failed);
+    }
+}
+
+/// `verify --require-profile` of a stream of the family: the secondary audio
+/// of a Blu-ray Disc (`disc.bd_secondary`), the access units of ATSC A/52
+/// Annex G (`profile.atsc`) and a CMAF track of TS 102 366 Annex J
+/// (`profile.cmaf`).
+#[cfg(test)]
+mod r11_profile {
+    use super::*;
+    use crate::api::{Profile, VerifyOptions};
+    use oadec_eac3::StreamType;
+
+    /// A syncframe and its header.
+    type Syncframe = (Vec<u8>, FrameHeader);
+
+    /// A syncframe of independent substream 0 of `bytes` bytes, stereo,
+    /// bsid 16, of `blocks` blocks (1, 2, 3 or 6), with convsync `sync`
+    /// where it has fewer than six: its header and `bsi`, the rest zeros.
+    fn opener(blocks: u8, sync: bool, bytes: usize) -> Syncframe {
+        let numblkscod = match blocks {
+            1 => 0,
+            2 => 1,
+            3 => 2,
+            _ => 3,
+        };
+        let frmsiz = (bytes / 2 - 1) as u32;
+        // syncword, strmtyp, substreamid, frmsiz, fscod, numblkscod, acmod,
+        // lfeon, bsid, dialnorm, compre, mixmdate, infomdate
+        let mut fields = vec![
+            (0x0B77, 16),
+            (0, 2),
+            (0, 3),
+            (frmsiz, 11),
+            (0, 2),
+            (numblkscod, 2),
+            (2, 3),
+            (0, 1),
+            (16, 5),
+            (31, 5),
+            (0, 1),
+            (0, 1),
+            (0, 1),
+        ];
+        if blocks != 6 {
+            fields.push((u32::from(sync), 1));
+        }
+        fields.push((0, 1)); // addbsie
+        let mut frame = vec![0u8; bytes];
+        let mut at = 0;
+        for (value, width) in fields {
+            for i in (0..width).rev() {
+                if value >> i & 1 == 1 {
+                    frame[at / 8] |= 0x80 >> (at % 8);
+                }
+                at += 1;
+            }
+        }
+        let header = FrameHeader::parse(&frame).expect("the header");
+        assert_eq!((header.blocks, header.frame_bytes), (blocks, bytes));
+        (frame, header)
+    }
+
+    /// A syncframe of the substream `kind` and `id` of `blocks` blocks.
+    fn other(kind: StreamType, id: u8, blocks: u8) -> Syncframe {
+        let (frame, header) = opener(blocks, false, 200);
+        let header = FrameHeader {
+            stream_type: kind,
+            substream_id: id,
+            ..header
+        };
+        (frame, header)
+    }
+
+    fn dependent(blocks: u8) -> Syncframe {
+        other(StreamType::Dependent, 0, blocks)
+    }
+
+    /// `units` access units of independent and dependent substream 0 of
+    /// `blocks` blocks a syncframe, convsync set where each opens.
+    fn units(blocks: u8, units: usize) -> Vec<Syncframe> {
+        let mut frames = Vec::new();
+        for _ in 0..units {
+            for i in 0..6 / blocks {
+                frames.push(opener(blocks, i == 0, 200));
+                frames.push(dependent(blocks));
+            }
+        }
+        frames
+    }
+
+    /// What the frames, `channels` to the programme, make of a run that
+    /// asks for `profile`: the findings and the counter.
+    fn judged(frames: &[Syncframe], profile: Profile, channels: usize) -> (Vec<String>, u64) {
+        let mut fit = ProfileFit::default();
+        let mut disc = DiscFit::default();
+        for (bytes, header) in frames {
+            disc.frame(header);
+            fit.frame(bytes, header);
+        }
+        disc.channels = channels;
+        let mut diag = Diag::default();
+        fit.require(Profiles::NONE.with(profile), &mut disc, &mut diag);
+        let said = diag
+            .iter()
+            .flat_map(|(rule, t)| {
+                assert_eq!(rule, profile.rule());
+                t.listed.iter().map(|f| f.message.clone())
+            })
+            .collect();
+        (said, fit.misses[profile as usize])
+    }
+
+    /// The one finding of a run that asks for `profile`.
+    fn said(frames: &[Syncframe], profile: Profile) -> String {
+        let (said, misses) = judged(frames, profile, 2);
+        assert_eq!((said.len(), misses), (1, 1), "{said:?}");
+        said[0].clone()
+    }
+
+    #[test]
+    fn profiles_are_named_on_the_command_line() {
+        for profile in Profile::ALL {
+            assert_eq!(Profile::from_id(profile.id()), Some(profile));
+        }
+        assert_eq!(Profile::from_id("bd"), None);
+        let asked: Profiles = [Profile::Atsc, Profile::Cmaf].into_iter().collect();
+        assert!(!asked.has(Profile::BdSecondary) && asked.has(Profile::Atsc));
+        assert!(asked.has(Profile::Cmaf) && Profiles::NONE.is_empty());
+    }
+
+    #[test]
+    fn six_blocks_of_every_substream_are_an_access_unit() {
+        for blocks in [1, 2, 3, 6] {
+            let frames = units(blocks, 3);
+            for profile in [Profile::Atsc, Profile::Cmaf] {
+                assert_eq!(
+                    judged(&frames, profile, 2),
+                    (vec![], 0),
+                    "{blocks} {profile:?}"
+                );
+            }
+        }
+        // syncframes before the first convsync are in no access unit, and
+        // the access unit the stream ends in is not judged
+        let mut frames = vec![opener(2, false, 200), dependent(2)];
+        frames.extend(units(2, 2));
+        frames.extend([opener(2, true, 200), dependent(2)]);
+        for profile in [Profile::Atsc, Profile::Cmaf] {
+            assert_eq!(judged(&frames, profile, 2), (vec![], 0), "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn an_access_unit_opens_with_convsync() {
+        let mut frames = units(2, 3);
+        // the second access unit opens at syncframe 6: a CMAF sample opens
+        // with convsync, and an ATSC access unit need not, a PES payload
+        // holding more than one
+        frames[6] = opener(2, false, 200);
+        assert_eq!(judged(&frames, Profile::Atsc, 2), (vec![], 0));
+        assert_eq!(
+            said(&frames, Profile::Cmaf),
+            "CMAF no: access unit 1 opens at syncframe 6 with convsync 0, where J.1.4.1 has it 1"
+        );
+        // convsync at every third access unit, as the PES payloads of three
+        // would have it: the units are counted on from the first
+        let mut thirds = units(2, 6);
+        for (i, frame) in thirds.iter_mut().enumerate() {
+            if i % 2 == 0 && i % 18 != 0 {
+                *frame = opener(2, false, 200);
+            }
+        }
+        assert_eq!(judged(&thirds, Profile::Atsc, 2), (vec![], 0));
+        let mut short = thirds.clone();
+        // a dependent frame lost in access unit 4
+        short.remove(25);
+        assert!(
+            said(&short, Profile::Atsc)
+                .starts_with("ATSC no: access unit 4 has 4 blocks of dependent substream 0"),
+            "{}",
+            said(&short, Profile::Atsc)
+        );
+        // not one syncframe opens an access unit
+        let never: Vec<_> = (0..9).map(|_| opener(2, false, 200)).collect();
+        assert_eq!(
+            said(&never, Profile::Atsc),
+            "ATSC no: no access unit opens: no syncframe of independent substream 0 has six \
+             blocks or convsync 1"
+        );
+    }
+
+    #[test]
+    fn every_substream_has_six_blocks_in_an_access_unit() {
+        let mut frames = units(2, 3);
+        // the dependent substream of the first access unit has four
+        frames.remove(5);
+        assert_eq!(
+            said(&frames, Profile::Atsc),
+            "ATSC no: access unit 0 has 4 blocks of dependent substream 0, where G.3.3 and F.2 \
+             have six of every substream"
+        );
+    }
+
+    #[test]
+    fn a_cmaf_track_is_one_programme_of_constant_parameters() {
+        let cmaf = |frames: &[Syncframe]| said(frames, Profile::Cmaf);
+        let base = units(6, 3);
+        let with = |at: usize, frame: Syncframe| {
+            let mut frames = base.clone();
+            frames.insert(at, frame);
+            frames
+        };
+        let changed = |at: usize, change: &dyn Fn(&mut FrameHeader)| {
+            let mut frames = base.clone();
+            change(&mut frames[at].1);
+            frames
+        };
+        // J.1.5.2.1: stream type 2, and substreams other than 0
+        assert!(
+            cmaf(&changed(2, &|h| h.stream_type = StreamType::Converted)).starts_with(
+                "CMAF no: syncframe 2 is of stream type 2, which J.1.5.2.1 does not allow"
+            )
+        );
+        assert!(
+            cmaf(&with(2, other(StreamType::Dependent, 1, 6))).starts_with(
+                "CMAF no: dependent substream 1 in syncframe 2, where J.1.5.2.1 has \
+                 independent substream 0 and at most dependent substream 0"
+            )
+        );
+        // J.1.5.1: acmod 0
+        assert!(
+            cmaf(&changed(3, &|h| h.acmod = 0))
+                .starts_with("CMAF no: acmod 0 in syncframe 3, which J.1.5.1 does not allow")
+        );
+        // J.1.5.2.1: one numblkscod
+        assert!(cmaf(&changed(3, &|h| h.blocks = 3)).contains(
+            "3 blocks of dependent substream 0 in syncframe 3 and 6 of independent \
+                 substream 0, where J.1.5.2.1 has one numblkscod"
+        ));
+        // F.1 and J.1.5.1: the parameters of a substream are constant
+        assert_eq!(
+            cmaf(&changed(4, &|h| h.lfeon = true)),
+            "CMAF no: lfeon of independent substream 0 goes from 0 to 1 in syncframe 4, \
+             where F.1 and J.1.5.1 keep it"
+        );
+        // F.1: so is the number of substreams
+        let mut fewer = base.clone();
+        fewer.remove(3);
+        assert_eq!(
+            cmaf(&fewer),
+            "CMAF no: access unit 1 has 1 substreams and the first one 2, where F.1 keeps \
+             their number"
+        );
+        // J.1.5.2.2 and J.1.5.2.3: bsid
+        assert_eq!(
+            cmaf(
+                &base
+                    .iter()
+                    .cloned()
+                    .map(|(frame, header)| match header.stream_type {
+                        StreamType::Dependent => (frame, FrameHeader { bsid: 8, ..header }),
+                        _ => (frame, header),
+                    })
+                    .collect::<Vec<_>>()
+            ),
+            "CMAF no: bsid 8 of dependent substream 0, where J.1.5.2.3 has 16"
+        );
+        let alone: Vec<_> = (0..4)
+            .map(|_| {
+                let (frame, header) = opener(6, false, 200);
+                (frame, FrameHeader { bsid: 6, ..header })
+            })
+            .collect();
+        assert_eq!(
+            cmaf(&alone),
+            "CMAF no: bsid 6 of independent substream 0 alone, where J.1.5.2.2 has 16"
+        );
+        // an AC-3 core is independent substream 0 with a dependent one
+        let core: Vec<_> = base
+            .iter()
+            .cloned()
+            .map(|(frame, header)| match header.stream_type {
+                StreamType::Independent => (
+                    frame,
+                    FrameHeader {
+                        syntax: Syntax::Ac3,
+                        bsid: 8,
+                        ..header
+                    },
+                ),
+                _ => (frame, header),
+            })
+            .collect();
+        assert_eq!(judged(&core, Profile::Cmaf, 2), (vec![], 0));
+        // J.3: 48 kHz, to 3024 kbit/s
+        let fast = changed(2, &|h| h.frame_bytes = 12_288 - 200);
+        assert_eq!(
+            cmaf(&fast),
+            "CMAF no: 3072 kbit/s in frame 1, above the 3024 kbit/s of J.3"
+        );
+        let slow: Vec<_> = base
+            .iter()
+            .cloned()
+            .map(|(frame, header)| {
+                (
+                    frame,
+                    FrameHeader {
+                        sample_rate: 44_100,
+                        ..header
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            cmaf(&slow),
+            "CMAF no: a sample rate of 44100 Hz in frame 0, where J.3 has 48000 Hz"
+        );
+    }
+
+    #[test]
+    fn bsmod_and_chanmap_are_constant_where_carried() {
+        assert_eq!(judged(&units(6, 3), Profile::BdSecondary, 6), (vec![], 0));
+        let mut fit = ProfileFit::default();
+        let dependent = (StreamType::Dependent as u8, 0);
+        fit.carried(dependent, 0, None, Some(0x0200));
+        // a frame that carries no bsmod changes nothing
+        fit.carried(dependent, 1, Some(1), Some(0x0200));
+        fit.carried(dependent, 2, None, Some(0x0200));
+        fit.carried(dependent, 3, Some(1), Some(0x0200));
+        assert!(fit.cmaf_why.is_empty(), "{:?}", fit.cmaf_why);
+        fit.carried(dependent, 4, Some(1), Some(0x0400));
+        fit.carried(dependent, 5, Some(2), Some(0x0400));
+        let why: Vec<_> = fit.cmaf_why.iter().map(|(_, w)| w.as_str()).collect();
+        assert_eq!(
+            why,
+            [
+                "chanmap of dependent substream 0 goes from 512 to 1024 in frame 4, where J.1.5.1 \
+              keeps it"
+            ]
+        );
+    }
+
+    #[test]
+    fn bd_secondary_audio_is_dolby_digital_plus_to_256_kbit_s_and_5_1() {
+        let at =
+            |bytes: usize| -> Vec<Syncframe> { (0..3).map(|_| opener(6, false, bytes)).collect() };
+        // 1024 bytes over 1536 samples at 48 kHz is 256 kbit/s
+        assert_eq!(judged(&at(1024), Profile::BdSecondary, 6), (vec![], 0));
+        assert_eq!(
+            judged(&at(1026), Profile::BdSecondary, 7).0,
+            [
+                "BD secondary audio no: 256 kbit/s in frame 0, above the 256 kbit/s of Figure \
+                 3-5; 7 channels, above the 6 of Figure 3-5"
+            ]
+        );
+        let ac3: Vec<_> = at(1024)
+            .into_iter()
+            .map(|(frame, header)| {
+                (
+                    frame,
+                    FrameHeader {
+                        syntax: Syntax::Ac3,
+                        sample_rate: 44_100,
+                        ..header
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            judged(&ac3, Profile::BdSecondary, 2).0,
+            [
+                "BD secondary audio no: Dolby Digital, where Figure 3-5 has Dolby Digital Plus; \
+                 a sample rate of 44100 Hz in frame 0, where Figure 3-5 has 48000 Hz"
+            ]
+        );
+    }
+
+    fn fixture(name: &str) -> Source {
+        let path = format!(
+            "{}/../oadec-eac3/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        Source::memory(name, std::fs::read(path).expect("the fixture"))
+    }
+
+    /// The rules a run that asks for `profiles` files, with their counts,
+    /// and its verdict.
+    fn verify(source: &Source, profiles: &[Profile]) -> Result<(Vec<(String, u64)>, bool)> {
+        let options = VerifyOptions {
+            require_profile: profiles.to_vec(),
+            ..VerifyOptions::default()
+        };
+        let verified = crate::api::verify(source, &options)?;
+        let json = verified.json().expect("the JSON").expect("a frame decoded");
+        let rules = json["diagnostics"]["rules"].as_array().expect("rules");
+        let found = rules
+            .iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap_or("").to_string(),
+                    r["count"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect();
+        Ok((found, verified.clean()))
+    }
+
+    #[test]
+    fn a_run_asks_for_a_profile_and_has_it_or_not() {
+        for name in [
+            "ac3-20-coupled.ac3",
+            "eac3-20-coupled.ec3",
+            "eac3-71-coupled.ec3",
+            "eac3-71-tones.ec3",
+        ] {
+            let source = fixture(name);
+            let (said, clean) = verify(&source, &[]).expect("a report");
+            assert!(clean, "{name}: {said:?}");
+            for profile in Profile::ALL {
+                let (asked, fits) = verify(&source, &[profile]).expect("a report");
+                let more: Vec<_> = asked.iter().filter(|r| !said.contains(r)).collect();
+                // the access units and the track of every fixture are whole;
+                // an AC-3 stream and 7.1 are no secondary audio of a disc
+                let misfit = profile == Profile::BdSecondary
+                    && (name.starts_with("ac3") || name.contains("71"));
+                if misfit {
+                    assert_eq!(more, [&("disc.bd_secondary".to_string(), 1)], "{name}");
+                } else {
+                    assert_eq!(more, Vec::<&(String, u64)>::new(), "{name} {profile:?}");
+                }
+                assert_eq!(fits, !misfit, "{name} {profile:?}");
+            }
+        }
+        // what a decoded frame carries of its substreams is followed: the
+        // dependent substream of 7.1 and its channel map
+        let report = report_with(&fixture("eac3-71-tones.ec3"), &ReportOptions::default())
+            .expect("a report");
+        let dependent = (StreamType::Dependent as u8, 0);
+        assert!(
+            report
+                .pass
+                .profile
+                .coded
+                .iter()
+                .any(|(key, _, chanmap)| *key == dependent && chanmap.is_some()),
+            "{:?}",
+            report.pass.profile.coded
+        );
+    }
+
+    #[test]
+    fn a_truehd_stream_refuses_a_profile() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-cli/tests/fixtures/authored-scene.mlp"
+        );
+        let source = Source::memory("a stream", std::fs::read(path).expect("the fixture"));
+        let refused = verify(&source, &[Profile::Cmaf]).expect_err("refused");
+        assert_eq!(format!("{refused:#}"), crate::api::PROFILE_IS_AC3);
     }
 }

@@ -6,6 +6,33 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_engine::eac3::ReportOptions` takes `require_profile`**, a
+  `Profiles` set for `verify --require-profile` (`Profiles::NONE` in
+  `ReportOptions::default()`), and **`oadec_engine::api::VerifyOptions` takes
+  `require_profile`**, a `Vec<Profile>` (empty by default). Code outside the
+  workspace that builds either with every field named must name it.
+
+### Added
+
+- **`verify --require-profile bd-secondary,atsc,cmaf`** holds an AC-3 or
+  E-AC-3 stream to a delivery and fails the run (exit 7) with one finding
+  where it does not fit, each an error that only a run that asks for it
+  files. `bd-secondary` (`disc.bd_secondary`) is the secondary audio of a
+  Blu-ray Disc, Figure 3-5 of the BDA white paper: Dolby Digital Plus to
+  256 kbit/s and 5.1, at 48 kHz. `atsc` (`profile.atsc`) is the access unit
+  of ATSC A/52:2018 Annex G, 3.3: six blocks of every substream, beginning
+  with independent substream 0, counted from a first frame with `convsync`
+  set where a frame has fewer than six. `cmaf` (`profile.cmaf`) is a CMAF
+  track of ETSI TS 102 366 Annex J: those samples, each opening with
+  `convsync` set, the parameters Annex F and J.1.5.1 keep constant,
+  independent substream 0 and at most dependent substream 0 with the `bsid`
+  of J.1.5.2, 48 kHz and 3024 kbit/s at most. A TrueHD stream refuses the
+  option (exit 2). Without it nothing `verify` says changes.
+
 ### Changed
 
 - **A decode of an AC-3 or E-AC-3 stream to headerless samples (`--format

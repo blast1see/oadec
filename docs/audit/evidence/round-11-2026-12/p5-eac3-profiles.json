@@ -1,0 +1,79 @@
+{
+ "question": "Do the profiles of `verify --require-profile` (secondary audio of a Blu-ray Disc, the access units of ATSC A/52 Annex G, a CMAF track of TS 102 366 Annex J) say of real streams only what their clauses say, and does adding them change anything `verify` says without the option?",
+ "method": "`verify --json` of the build and of v0.13.0, and `verify --json --require-profile bd-secondary,atsc,cmaf` of the build, over the 127 streams of the corpus read whole and over the first 60 seconds of every E-AC-3 track of a library, cut with `ffmpeg -c copy`; files holding a stream sealed for another exam were not opened. Every reason a profile gave was set beside its clause, and the one access-unit reason beside the convsync bit of each frame. The streams are media and are not in the repository.",
+ "result": {
+  "the_corpus": {
+   "streams": 127,
+   "frames": 139272,
+   "default_report_and_exit_as_v0_13_0": 80,
+   "other_rules_as_without_the_profiles": 80,
+   "refused_as_truehd": 47,
+   "streams_by_syntax": {
+    "AC-3": 25,
+    "E-AC-3": 55,
+    "TrueHD": 47
+   },
+   "streams_that_fail": {
+    "disc.bd_secondary": 69,
+    "profile.atsc": 0,
+    "profile.cmaf": 0
+   },
+   "reasons": {
+    "disc.bd_secondary: N kbit/s in frame N, above the N kbit/s of Figure N-N": 57,
+    "disc.bd_secondary: Dolby Digital, where Figure N-N has Dolby Digital Plus": 16,
+    "disc.bd_secondary: N channels, above the N of Figure N-N": 13
+   }
+  },
+  "the_library_heads": {
+   "seconds_read": 60,
+   "read_by": "the first build; profile.atsc of it is the false alarm below, which the build of the change no longer gives",
+   "streams": 275,
+   "frames": 512432,
+   "default_report_and_exit_as_v0_13_0": 275,
+   "other_rules_as_without_the_profiles": 275,
+   "refused_as_truehd": 0,
+   "streams_by_syntax": {
+    "AC-3": 5,
+    "E-AC-3": 270
+   },
+   "streams_that_fail": {
+    "disc.bd_secondary": 194,
+    "profile.atsc": 1,
+    "profile.cmaf": 1
+   },
+   "reasons": {
+    "disc.bd_secondary: N kbit/s in frame N, above the N kbit/s of Figure N-N": 194,
+    "disc.bd_secondary: N channels, above the N of Figure N-N": 6,
+    "profile.atsc: access unit N opens at syncframe N with convsync N, where G.N.N and J.N.N.N have it N": 1,
+    "profile.cmaf: access unit N opens at syncframe N with convsync N, where G.N.N and J.N.N.N have it N": 1
+   }
+  },
+  "false_alarm_found_and_removed": {
+   "what": "The first build read A/52 Annex G as asking convsync of the first syncframe of every access unit. Annex G asks it of the first syncframe of a PES payload, which may hold several access units. One library track of three blocks a frame sets convsync on every sixth frame, every third access unit, and was named under profile.atsc; the profile now counts the access units from the first frame with convsync and asks it of no other.",
+   "tracks": 1,
+   "after": {
+    "atsc": {
+     "exit": 0,
+     "findings": []
+    },
+    "cmaf": {
+     "exit": 7,
+     "findings": [
+      "CMAF no: access unit 1 opens at syncframe 7 with convsync 0, where J.1.4.1 has it 1"
+     ]
+    },
+    "convsync_set": "625 of 3750 syncframes, every sixth: one access unit in three opens with it",
+    "seconds_read": 60
+   }
+  },
+  "what_fails_is_what_the_clauses_say": {
+   "disc.bd_secondary": "every stream named is above 256 kbit/s, above 5.1, or Dolby Digital; Figure 3-5 has none of them",
+   "profile.cmaf": "the same track: J.1.4.1 asks convsync of the first syncframe of every sample, and the track has it on one sample in three"
+  }
+ },
+ "not_checked": {
+  "ATSC A/53 Part 5": "the rest of what ATSC asks of an AC-3 or E-AC-3 stream (rates, services); not at hand",
+  "ISO/IEC 23000-19 (CMAF)": "the container and its boxes; Annex J of TS 102 366 carries what it asks of the elementary stream",
+  "DASH-IF IOP": "signalling in the manifest; nothing of the elementary stream"
+ }
+}

@@ -1039,7 +1039,12 @@ fn without_split_mono_the_mask_warnings_are_what_they_were() {
         (wide, &["--json"], &wav, &wide_said),
         (wide, &["--format", "pcm"], &pcm, &no_warning),
         (wide, &["--format", "pcm", "--json"], &pcm, &no_warning),
-        (wide, &["--programme", "all", "--format", "pcm"], &pcm, &no_warning),
+        (
+            wide,
+            &["--programme", "all", "--format", "pcm"],
+            &pcm,
+            &no_warning,
+        ),
         (mlp, &["-p", "3", "--format", "pcm"], &pcm, &no_warning),
         (
             wide,
