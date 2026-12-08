@@ -119,7 +119,7 @@ pub(crate) fn note_no_warp_mode_for(
 ) -> io::Result<()> {
     match &opts.render {
         None => note_no_warp_mode(why, remarks),
-        Some(to) if matches!(to.layout.name, "2.0" | "5.1") => writeln!(
+        Some(to) if to.follows_warp() => writeln!(
             remarks,
             "note: {why}, so the render reads it as warping; give --warp-mode a mode to choose"
         ),

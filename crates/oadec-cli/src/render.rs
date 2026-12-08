@@ -138,7 +138,9 @@ impl Asked {
     /// What the command line asks for that a render cannot do, in the words
     /// it is refused in, before the stream is read.
     fn refused(&self) -> Option<&'static str> {
-        let small = matches!(self.layout().name, "2.0" | "5.1");
+        // the layouts whose render follows a warp mode, by the rule the
+        // render itself follows (`RenderTo::follows_warp`)
+        let small = oadec_engine::render::downmixes(self.layout());
         [
             (
                 Format::from(self.format).container().is_none(),
@@ -189,6 +191,13 @@ impl Asked {
 /// ahead for the first whole payload, nor counts the stream's mode, nor
 /// says it has none. A mode asked for, `stream` too, says so where the
 /// stream declares none, as the stream's is said of a downmix.
+///
+/// The engine fills in the same default where none is asked for
+/// (`damf::Options::with_stream_defaults`), and this repeats it on purpose:
+/// the engine says that a stream declares no warp mode only where a mode
+/// was asked for, `stream` included, so that a library caller that leaves
+/// it out hears nothing. A render to 5.1 or 2.0 from the command line has
+/// always said it, and asks for `stream` here to go on saying it.
 fn warp_of(given: Option<Warp>, to: &RenderTo) -> Option<Warp> {
     given.or_else(|| to.follows_warp().then_some(Warp::Stream))
 }

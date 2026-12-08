@@ -5583,9 +5583,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      '                if opts.render.is_some() {\n                    e.context(crate::render::NO_OBJECTS)',
      '                if opts.render.is_none() {\n                    e.context(crate::render::NO_OBJECTS)'),
+    # its text moved in round 11 (K14, I1): the render's own rule
     ('r10-p8-c-warp-note-every-layout',
      'crates/oadec-engine/src/damf.rs',
-     '        Some(to) if matches!(to.layout.name, "2.0" | "5.1") => writeln!(',
+     '        Some(to) if to.follows_warp() => writeln!(',
      '        Some(_) => writeln!('),
     ('r10-p8-c-surround-without-bit',
      'crates/oadec-render/src/layout.rs',
@@ -6388,6 +6389,16 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/render.rs',
      '    given.or_else(|| to.follows_warp().then_some(Warp::Stream))',
      '    given.or(Some(Warp::Stream))'),
+    # round 11, P1 (K14, I1): the command line and the engine take which
+    # renders follow a warp mode from the render's own rule
+    ('r11-p1-cli-takes-warp-mode-with-every-layout',
+     'crates/oadec-cli/src/render.rs',
+     '        let small = oadec_engine::render::downmixes(self.layout());',
+     '        let small = true;'),
+    ('r11-p1-no-warp-note-of-a-downmix',
+     'crates/oadec-engine/src/damf.rs',
+     '        Some(to) if to.follows_warp() => writeln!(',
+     '        Some(to) if !to.follows_warp() => writeln!('),
     # round 11, P1 (K81-3): a render reads standard input once, as it
     # arrives, and does not take it into memory whole
     ('r11-p1-render-takes-standard-input-whole',
