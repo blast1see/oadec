@@ -86,13 +86,6 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
              standard output is one stream: name a file"
         );
     }
-    if asked.split_mono && asked.on_layout_change == Some(LayoutChange::Split) {
-        anyhow::bail!(
-            "--split-mono and --on-layout-change split both make files of the output's name, \
-             and a layout that follows a change may name its channels differently: ask for one \
-             of them"
-        );
-    }
     if asked.to_stdout && asked.on_layout_change == Some(LayoutChange::Split) {
         anyhow::bail!(
             "--on-layout-change split writes each layout to a file of its own (out.wav, \
@@ -237,8 +230,8 @@ mod tests {
             on_layout_change: Some(LayoutChange::Split),
             ..split
         };
-        let refused = check(&parts).expect_err("refused");
-        assert!(refused.to_string().contains("ask for one"), "{refused}");
+        // a file of each channel of each part
+        assert!(check(&parts).is_ok());
     }
 
     /// No test can hand the binary a terminal through a pipe, so the

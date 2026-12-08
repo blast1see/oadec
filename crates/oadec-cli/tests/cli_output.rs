@@ -1238,7 +1238,7 @@ fn a_failed_write_takes_back_the_files_of_what_it_ends() {
 
 /// What cannot be done is refused before anything is written (exit 2): a
 /// file of each channel, CAF and Wave64 to standard output; the forms of
-/// samples with an object output; a split output beside parts of layouts.
+/// samples with an object output.
 #[test]
 fn what_the_forms_cannot_do_is_refused() {
     let dir = temp("refused");
@@ -1275,18 +1275,6 @@ fn what_the_forms_cannot_do_is_refused() {
                 "s32",
             ],
             "--sample-format and --split-mono shape a decode to samples",
-        ),
-        (
-            vec![
-                "decode",
-                thd,
-                "-o",
-                o,
-                "--split-mono",
-                "--on-layout-change",
-                "split",
-            ],
-            "ask for one of them",
         ),
         (
             vec!["decode", thd, "-o", o, "--sample-format", "s16"],

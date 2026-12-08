@@ -6,6 +6,22 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- **`stream::StreamEvent::ConfigChange` has `new_names` and `new_masks`**:
+  the names and the WAVE speaker bits of the channels after the change, as
+  `Opened` has them, empty where `new` is `None`. Code outside the
+  workspace that builds the variant must name them; a pattern without `..`
+  must take them.
+
+### Added
+
+- **`--split-mono` with `--on-layout-change split`**: each part of a
+  stream whose layout changes is split by the labels of its own layout, the
+  part's name first and the label after it (`film.L.wav`, then
+  `film.002.L.wav`, ...). The two were refused together, since a layout
+  after a change can name its channels otherwise (`docs/output.md`).
+
 ### Changed
 
 - **A write that fails takes back every file of what it ends** (exit 2, as

@@ -125,11 +125,23 @@ time, in capitals or not, takes its position after a `-` (`L-3`), as often as
 it takes to differ from every name before it, so that no two files are one,
 also where the file system does not tell `L` from `l`.
 With `-p all` or `--programme all`, the member's file is split:
-`film.p2.L.wav`, `film.g0.L.wav`. The output named is not itself made.
+`film.p2.L.wav`, `film.g0.L.wav`. With `--on-layout-change split`, each part
+is split, by the labels of its own layout: the part's name first, as the
+parts are named without `--split-mono`, then the channel's label, so that a
+stream that goes from 2.0 to 5.1 writes
+
+```text
+oadec decode film.thd --on-layout-change split --split-mono -o film.wav
+    film.L.wav film.R.wav
+    film.002.L.wav film.002.R.wav film.002.C.wav film.002.LFE.wav ...
+```
+
+The output named is not itself made.
 
 The run lists the files after its summary, in the order of the channels
-(`split into 8 mono files: film.L.wav film.R.wav ...`); the JSON report of
-`--json` and `--report` lists them as its `parts`, with `split_mono` true.
+(`split into 8 mono files: film.L.wav film.R.wav ...`), a line for each part
+of a split layout; the JSON report of `--json` and `--report` lists them as
+its `parts`, part after part, with `split_mono` true.
 
 **Masks.** Each file of a WAVE, CAF or Wave64 output states its channel: the
 mask of a mono file is the channel's own speaker bit, and 0 where WAVE has
@@ -149,9 +161,10 @@ the way: on the one-minute streams measured in round 10, a split decode took
 13 to 24% longer than the same decode to one file, a split 7.1.4 render 9%.
 A WAVE file of one channel becomes RF64 on its own when it passes 4 GiB.
 
-**Refused** (exit 2): `-o -`, since standard output is one stream;
-`--on-layout-change split`, which makes files of the output's name too, for a
-layout whose channels may be named otherwise; and the object outputs.
+**Refused** (exit 2): `-o -`, since standard output is one stream; and the
+object outputs. Up to 0.13.0 `--on-layout-change split` was refused with it
+too, since the channels of a layout after a change could be named otherwise;
+each part is now named by its own.
 
 ## When writing fails
 

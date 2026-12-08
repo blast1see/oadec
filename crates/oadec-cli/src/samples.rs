@@ -145,12 +145,19 @@ impl Parts {
         Ok(())
     }
 
-    /// The next part begins, shaped as `spec`.
-    fn next(&mut self, spec: oadec_engine::api::WavSpec) -> Result<()> {
+    /// The next part begins, shaped as `spec`, its channels named `names`
+    /// and marked `masks`: what the files of a split part are named by.
+    fn next(
+        &mut self,
+        spec: oadec_engine::api::WavSpec,
+        names: &[String],
+        masks: &[u32],
+    ) -> Result<()> {
         self.close()?;
         self.opened += 1;
         let name = part_name(&self.name, self.opened);
         let mut file = PcmFile::create_as(&name, self.form).inspect_err(|_| self.failed = true)?;
+        file.channel_names(names, masks);
         let begun = file.begin(spec);
         self.file = Some(file);
         Ok(begun?)
@@ -280,11 +287,15 @@ impl StreamSink for Sink<'_> {
                 policy: LayoutChange::Split,
                 new,
                 new_rate,
+                new_names,
+                new_masks,
                 ..
             } => {
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
-                        (Some(layout), Some(rate)) => parts.next(layout.spec(*rate))?,
+                        (Some(layout), Some(rate)) => {
+                            parts.next(layout.spec(*rate), new_names, new_masks)?;
+                        }
                         _ => parts.close()?,
                     }
                 }
@@ -515,6 +526,7 @@ pub(crate) fn report(
                 old_rate,
                 new,
                 new_rate,
+                ..
             } => json!({
                 "event": "config_change",
                 "unit": unit,

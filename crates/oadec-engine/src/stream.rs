@@ -270,6 +270,14 @@ pub enum StreamEvent {
         new: Option<Layout>,
         /// The sampling frequency after it, where the decode knows it.
         new_rate: Option<u32>,
+        /// The names of the channels after it, in the order written, where
+        /// the decode knows them (as [`StreamEvent::Opened`] has them):
+        /// what the files of a split output of the part after a change
+        /// are named by. Empty where `new` is `None`.
+        new_names: Vec<String>,
+        /// The WAVE speaker bit of each channel after it, as
+        /// [`StreamEvent::Opened`] has them; empty where `new` is `None`.
+        new_masks: Vec<u32>,
     },
     /// Something found wrong.
     Finding(Finding),
@@ -1087,6 +1095,8 @@ impl ThdLane {
                 old_rate,
                 new: None,
                 new_rate: None,
+                new_names: Vec::new(),
+                new_masks: Vec::new(),
             });
         }
         if let (Taken::Changed | Taken::Gone, Some((old, old_rate))) = (taken, self.opened) {
@@ -1117,6 +1127,16 @@ impl ThdLane {
                 old_rate,
                 new: new.map(|(layout, _)| layout),
                 new_rate: new.map(|(_, rate)| rate),
+                new_names: if new.is_some() {
+                    self.kept.names.clone()
+                } else {
+                    Vec::new()
+                },
+                new_masks: if new.is_some() {
+                    self.kept.masks.clone()
+                } else {
+                    Vec::new()
+                },
             });
             if let Some(new) = new {
                 self.opened = Some(new);
@@ -1546,6 +1566,8 @@ impl Groups {
                     old_rate,
                     new: Some(layout),
                     new_rate: Some(rate),
+                    new_names: ordered.iter().map(|c| c.name().to_string()).collect(),
+                    new_masks: ordered.iter().map(|c| c.wave_mask()).collect(),
                 });
                 self.opened = Some((layout, rate));
                 self.channels.clone_from(&chans);
@@ -1563,6 +1585,8 @@ impl Groups {
                     old_rate,
                     new: None,
                     new_rate: Some(rate),
+                    new_names: Vec::new(),
+                    new_masks: Vec::new(),
                 });
                 if self.policy == LayoutChange::Stop && self.stopped.is_none() {
                     self.stopped = Some((frame.index, byte_offset));

@@ -229,8 +229,9 @@ enum Command {
         /// channel, each named by the channel's label before the extension:
         /// OUT.L.wav, OUT.R.wav, OUT.C.wav, ... (OUT.obj1.wav, ... for the
         /// objects of a TrueHD presentation 3), with the channel's own bit of
-        /// the mask. To files only; an object output, -o - and
-        /// --on-layout-change split refuse it (docs/output.md).
+        /// the mask. To files only; an object output and -o - refuse it.
+        /// With --on-layout-change split, each part is split:
+        /// OUT.L.wav, ..., then OUT.002.L.wav, ... (docs/output.md).
         #[arg(long)]
         split_mono: bool,
         /// Render the object programme to a loudspeaker layout as it is
