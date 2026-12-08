@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release -p oadec-render --example render_damf -- \
 //!     <base> <layout> <out.wav> [--audio-f32 <raw> <channels>] \
-//!     [--bed table6|cartesian|rules] [--ramp gain|position] \
+//!     [--bed object|table6|cartesian|rules] [--ramp gain|position] \
 //!     [--small direct|stream|normal|warping|loro|pliix]
 //! ```
 //!
@@ -337,7 +337,7 @@ fn main() -> Result<()> {
     if args.len() < 3 {
         return Err(
             "usage: render_damf <base> <layout> <out.wav> [--audio-f32 <raw> <channels>] \
-                    [--bed table6|cartesian|rules] [--ramp gain|position] \
+                    [--bed object|table6|cartesian|rules] [--ramp gain|position] \
                     [--small direct|stream|normal|warping|loro|pliix]"
                 .into(),
         );
@@ -367,6 +367,7 @@ fn main() -> Result<()> {
             }
             "--bed" => {
                 options.bed = match value(i + 1)? {
+                    "object" => BedMode::Object,
                     "table6" => BedMode::SpeakerAnchored,
                     "cartesian" => BedMode::Cartesian,
                     "rules" => BedMode::MappingRules,

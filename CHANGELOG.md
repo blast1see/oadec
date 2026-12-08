@@ -6,6 +6,14 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- **`oadec_render::BedMode` has a new variant, `Object`, and it is the
+  default** (`RenderOptions::default()`): a bed channel rendered as an
+  object at its nominal position and trimmed there, where that was measured
+  (below). Code outside the workspace that matches on `BedMode` needs an
+  arm for it; `BedMode::SpeakerAnchored` is the default of 0.13.0.
+
 ### Changed
 
 - **`--render`: a stream's own trims give way to height as Dolby's render
@@ -21,6 +29,22 @@ Semantic Versioning.
   for objects above or below ear level and behind the front wall. A stream
   with the automatic trim, or none, renders as before, and so does every
   decode without `--render`.
+- **`--render`: bed channels are rendered as objects at their positions
+  and trimmed there**, as Dolby's consumer renderer was measured to do on
+  2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4 (every share within
+  0.006 dB, against a rule sealed before the measurement), where ETSI TS
+  103 448 routes them by its table 6 and leaves them untrimmed. On 5.1 and
+  2.0 they take the 5.1 of room balance whatever the stream's warp mode.
+  It holds for L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr on those
+  layouts (and binaural); Tsl, Tsr, Lw, Rw and every channel on 9.1.6 were
+  not measured and keep the old path, and the LFE goes to the LFE
+  (`docs/render.md`, *Bed channels*). What changes: the render of a stream
+  with a bed channel other than the LFE, on every layout but 7.1.4 (where
+  each of those channels still plays whole on its own loudspeaker, unless
+  the stream gives configuration 8 trims of its own) and 9.1.6. In the
+  library the new `BedMode::Object` is the default and
+  `BedMode::SpeakerAnchored` is the old reading, kept for measurement;
+  `direct::measured_as_object` and `direct::object_gains` are new.
 
 - **A render to a layout that is not downmixed asks for no warp mode.**
   `--render 7.1.4`, `9.1.6` and the other layouts rendered as they are,

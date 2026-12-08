@@ -1,6 +1,23 @@
 //! Bed channels.
 //!
-//! [`BedMode::SpeakerAnchored`], the renderer's reading: a bed channel is a
+//! [`BedMode::Object`], the renderer's reading: a bed channel is rendered
+//! as an object at its nominal position (TS 103 420 table B.10), trimmed as
+//! an object there, which is what Dolby's consumer renderer was measured to
+//! do (round 11, packages P2 and P2b: two beds encoded to E-AC-3 JOC by
+//! Dolby's encoder, with the automatic trim and with trims of their own, on
+//! 2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4, every share within 0.006
+//! dB). ETSI TS 103 448 V1.1.1 says otherwise: its clause 5.2.5 routes a bed
+//! channel by table 6 and its clause 5.3.2 does not trim it. On the 5.1 and
+//! 2.0 of a downmix the object is placed by the 5.1 of room balance
+//! (warping), whatever the programme's warp mode: Dolby's render put the
+//! side bed channel whole on the surround of a programme whose mode was
+//! normal. It is so only where it was measured ([`measured_as_object`]): the
+//! channels L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr on the layouts of
+//! table A.1 of TS 103 448. The others (Tsl, Tsr, Lw and Rw, every channel
+//! on 9.1.6) take [`BedMode::SpeakerAnchored`], and the LFE channels go to
+//! the LFE.
+//!
+//! [`BedMode::SpeakerAnchored`], the reading of the text: a bed channel is a
 //! position by channel, which ETSI TS 103 448 V1.1.1 clause 5.2.5 routes by
 //! its table 6 on the layouts of its table A.1 (2.0, 5.1, 7.1, 7.1.4, 7.1.2,
 //! 5.1.4, 5.1.2): to the loudspeaker of its role, or at fixed gains to one
@@ -44,9 +61,13 @@ const BOUNDS_EPSILON: f64 = 1e-5;
 /// How a bed channel finds its loudspeakers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BedMode {
-    /// TS 103 448 table 6 on the layouts of its table A.1, else
-    /// [`Self::Cartesian`].
+    /// An object at the channel's nominal position, trimmed there, where
+    /// that was measured against Dolby's render ([`measured_as_object`]),
+    /// else [`Self::SpeakerAnchored`].
     #[default]
+    Object,
+    /// TS 103 448 table 6 on the layouts of its table A.1, else
+    /// [`Self::Cartesian`]; untrimmed (clause 5.3.2).
     SpeakerAnchored,
     /// TS 103 420 annex B as written: no mapping rules, no label matching;
     /// the loudspeaker at the nominal position, else the point panner.
@@ -272,6 +293,22 @@ fn table_6(config: usize, channel: BedChannel) -> Option<&'static [(&'static str
     })
 }
 
+/// Whether bed channel `channel` on `layout` is rendered as an object under
+/// [`BedMode::Object`]: one of the eleven channels whose render was
+/// measured against Dolby's (L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl, Tbr)
+/// on a layout of TS 103 448 table A.1 (2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4,
+/// 7.1.4). Not Tsl, Tsr, Lw, Rw, the LFE channels, nor any channel on 9.1.6:
+/// none of them was measured.
+#[must_use]
+pub fn measured_as_object(layout: &Layout, channel: BedChannel) -> bool {
+    use BedChannel as B;
+    table_a1(layout).is_some()
+        && matches!(
+            channel,
+            B::L | B::R | B::C | B::Ls | B::Rs | B::Lb | B::Rb | B::Tfl | B::Tfr | B::Tbl | B::Tbr
+        )
+}
+
 /// The `output_speaker_config` of TS 103 448 table A.1 of `layout`, if it
 /// has one.
 fn table_a1(layout: &Layout) -> Option<usize> {
@@ -330,6 +367,9 @@ pub fn speaker_anchored_gains(
 
 /// The gain of every output of `layout` for bed channel `channel` under
 /// `mode`; `back_pair`, whether the bed has both back channels, is for
+/// [`BedMode::SpeakerAnchored`]. [`BedMode::Object`] is the panner at the
+/// channel's nominal position where [`measured_as_object`] says so, before
+/// any trim and any downmix (the renderer places it, and trims it); else
 /// [`BedMode::SpeakerAnchored`].
 #[must_use]
 pub fn bed_gains_with(
@@ -338,7 +378,10 @@ pub fn bed_gains_with(
     mode: BedMode,
     back_pair: bool,
 ) -> Vec<f64> {
-    if mode == BedMode::SpeakerAnchored
+    if mode == BedMode::Object && measured_as_object(layout, channel) {
+        return object_gains(layout, bed_position(channel));
+    }
+    if matches!(mode, BedMode::SpeakerAnchored | BedMode::Object)
         && let Some(g) = speaker_anchored_gains(layout, channel, back_pair)
     {
         return g;
@@ -415,6 +458,14 @@ pub fn bed_gains(layout: &Layout, channel: BedChannel) -> Vec<f64> {
         gains[i] = 1.0;
         return gains;
     }
+    object_gains(layout, nominal)
+}
+
+/// The point panner's gains on the outputs of `layout` for a point at
+/// `position`, nothing on an LFE output.
+#[must_use]
+pub fn object_gains(layout: &Layout, position: [f64; 3]) -> Vec<f64> {
+    let mut gains = vec![0.0; layout.channels()];
     let (index, positions): (Vec<usize>, Vec<[f64; 3]>) = layout
         .speakers
         .iter()
@@ -422,7 +473,7 @@ pub fn bed_gains(layout: &Layout, channel: BedChannel) -> Vec<f64> {
         .filter(|(_, s)| !s.lfe)
         .map(|(i, s)| (i, s.position))
         .unzip();
-    for (i, g) in index.into_iter().zip(point_gains(&positions, nominal)) {
+    for (i, g) in index.into_iter().zip(point_gains(&positions, position)) {
         gains[i] = g;
     }
     gains
