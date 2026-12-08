@@ -58,7 +58,12 @@ fn cut(bytes: &[u8], offsets: &[usize]) -> Vec<Vec<u8>> {
 /// `objects` channels, whose major sync says that the 16-channel
 /// presentation is of dynamic objects, and how many.
 fn with_objects(objects: usize, seed: u64, units: usize) -> Made {
-    let mut layout = Layout::new(Family::TrueHd, 48_000, 2);
+    with_objects_at(48_000, objects, seed, units)
+}
+
+/// [`with_objects`] at sampling frequency `rate`.
+fn with_objects_at(rate: u32, objects: usize, seed: u64, units: usize) -> Made {
+    let mut layout = Layout::new(Family::TrueHd, rate, 2);
     layout.above = vec![Above::new(4), Above::new(2), Above::objects(objects)];
     let channels = 8 + objects;
     layout.sixteen = Some(Sixteen {
@@ -393,6 +398,39 @@ fn the_look_for_a_whole_payload_ends_at_a_change_of_the_channels() {
     assert!(lines[0].starts_with("note: ") && lines[0].contains("fits its declared size"));
     assert!(
         lines[1].starts_with("set split.002: note: ") && lines[1].contains("declares no warp mode"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The look for a whole payload past the first second ends at a change of
+/// the configuration as well, where the channels of the presentation stay
+/// as they were: here the sampling frequency alone changes, 48 to 44.1 kHz.
+/// The payload after it is not this output's.
+#[test]
+fn the_look_for_a_whole_payload_ends_at_a_change_of_the_configuration() {
+    let dir = temp("rate");
+    let first = units(&with_objects(4, 1, 1250).stream().expect("it writes"));
+    let second = units(
+        &with_objects_at(44_100, 4, 101, PART)
+            .stream()
+            .expect("it writes"),
+    );
+    let (a, b) = (sync_of(&first[0]).unwrap(), sync_of(&second[0]).unwrap());
+    let (a, b) = (
+        StreamConfig::from_major_sync(&a).unwrap(),
+        StreamConfig::from_major_sync(&b).unwrap(),
+    );
+    assert_eq!(a.incompatible_with(&b), Some("the sampling frequency"));
+    assert_eq!(declared_objects(&first[0]), declared_objects(&second[0]));
+    let both = [first.concat(), with_payloads(&second, |_| None).concat()].concat();
+    let warp = Options {
+        warp: Some(Warp::Stream),
+        ..Options::default()
+    };
+    let (said, _) = write(&dir, "rate", &both, &warp, false);
+    assert!(
+        said.contains("no Object Audio Metadata payload of this stream fits its declared size"),
         "{said}"
     );
     std::fs::remove_dir_all(&dir).ok();

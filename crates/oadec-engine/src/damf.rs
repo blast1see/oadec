@@ -3237,6 +3237,32 @@ mod tests {
         }
     }
 
+    /// A stream read once that ends while its units are held, its objects
+    /// declared and no payload in it to end the look for a whole one, has
+    /// every unit written at its end, as its file has (round 11: a stream
+    /// without objects is refused at its first unit and is never held).
+    #[test]
+    fn a_stream_held_to_its_end_is_written_whole() {
+        let dir = std::env::temp_dir().join(format!("oadec-held-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bare = without_metadata(&fixture_bytes("authored-scene.mlp"));
+        let path = dir.join("bare.thd");
+        std::fs::write(&path, &bare).unwrap();
+        let opts = Options {
+            warp: Some(Warp::Stream),
+            ..Options::default()
+        };
+        let base = |side: &str| dir.join(side).join("out");
+        write(&Source::file(&path), &base("file"), &opts, &mut Vec::new()).unwrap();
+        let once = Source::once(crate::source::STDIN_NAME, std::io::Cursor::new(bare)).unwrap();
+        write(&once, &base("once"), &opts, &mut Vec::new()).unwrap();
+        let audio = |side: &str| std::fs::read(dir.join(side).join("out.atmos.audio")).unwrap();
+        assert_eq!(audio("file").len(), audio("once").len());
+        assert!(audio("file") == audio("once") && audio("file").len() > 1 << 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A stream read once that ends while its units are held, with no whole
     /// payload in it, has them decoded at its end, as its file is: here a
     /// TrueHD stream without objects, refused by both in the same words.
