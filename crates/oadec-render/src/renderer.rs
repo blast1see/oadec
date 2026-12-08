@@ -124,8 +124,10 @@ pub enum SmallLayout {
     ///
     /// Bed channels rendered as objects ([`BedMode::Object`]) take the 5.1
     /// of [`WarpMode::Warping`] whatever the option, as Dolby's render was
-    /// measured to, and the 2.0 its Lo/Ro; those [`BedMode::SpeakerAnchored`]
-    /// routes go to the 5.1 by TS 103 448 table 6, whatever the option, and
+    /// measured to, and the 2.0 its Lo/Ro, but under
+    /// [`WarpMode::ProLogicIIx`], which was not measured with a bed: there
+    /// they go as [`BedMode::SpeakerAnchored`] has them. Those routes go to
+    /// the 5.1 by TS 103 448 table 6, whatever the option, and
     /// to the 2.0 by its Lo/Ro; under another [`BedMode`] they take the
     /// path of the objects. Other layouts are rendered as [`Self::Direct`].
     /// The trim is the 5.1's, of the element's position before the warp
@@ -345,19 +347,23 @@ const fn ramp_of(state: &ElementState) -> u32 {
 /// both back channels (`back_pair`) or not, before any trim, and where the
 /// channel is trimmed, if it is. Under [`BedMode::Object`], where
 /// [`measured_as_object`] says so, the panner at the channel's nominal
-/// position, on the 5.1 and 2.0 of a downmix (`fold`) through the 5.1 of
-/// room balance, trimmed there; under [`BedMode::SpeakerAnchored`], and
-/// [`BedMode::Object`] elsewhere, TS 103 448 table 6 of the output layout,
-/// or of the 5.1 of a downmix with the 2.0 its Lo/Ro, untrimmed; otherwise,
-/// and for the LFE, the layout the panner works in, folded.
+/// position, on the 5.1 and 2.0 of a downmix (`fold`, of the downmix
+/// `small`) through the 5.1 of room balance, trimmed there, but for the 5.1
+/// and 2.0 of a Pro Logic IIx programme, whose beds were not measured;
+/// under [`BedMode::SpeakerAnchored`], and [`BedMode::Object`] elsewhere,
+/// TS 103 448 table 6 of the output layout, or of the 5.1 of a downmix with
+/// the 2.0 its Lo/Ro, untrimmed; otherwise, and for the LFE, the layout the
+/// panner works in, folded.
 fn bed_row(
     layout: &Layout,
     fold: Option<&Fold>,
+    small: SmallLayout,
     channel: BedChannel,
     mode: BedMode,
     back_pair: bool,
 ) -> (Vec<f64>, Option<[f32; 3]>) {
-    if mode == BedMode::Object && measured_as_object(layout, channel) {
+    let measured_downmix = fold.is_none() || small != SmallLayout::Downmix(WarpMode::ProLogicIIx);
+    if mode == BedMode::Object && measured_as_object(layout, channel) && measured_downmix {
         let at = bed_position(channel);
         let balance = fold
             .map(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping)).expect("a downmix"));
@@ -519,7 +525,14 @@ impl Renderer {
             .iter()
             .map(|e| {
                 let (bed, bed_trim) = match e.kind {
-                    Element::Bed(ch) => bed_row(layout, fold.as_ref(), ch, options.bed, back_pair),
+                    Element::Bed(ch) => bed_row(
+                        layout,
+                        fold.as_ref(),
+                        options.small,
+                        ch,
+                        options.bed,
+                        back_pair,
+                    ),
                     _ => (Vec::new(), None),
                 };
                 Slot {
@@ -1883,8 +1896,8 @@ mod tests {
 
     /// What was not measured keeps the table 6 reading, untrimmed: the top
     /// side and wide channels, and every channel on 9.1.6 (BS.2127-1 clause
-    /// 8 there); the LFE goes to the LFE. Under the Pro Logic IIx downmix
-    /// the measured channels still take the 5.1 of room balance.
+    /// 8 there); the LFE goes to the LFE. Under the Lo/Ro downmix the
+    /// measured channels still take the 5.1 of room balance.
     #[test]
     fn beds_not_measured_keep_table_6() {
         let a = Trims::Automatic;
@@ -1927,7 +1940,64 @@ mod tests {
         }
         let lfe = bed_levels("5.1", BedChannel::LFE, &a, normal);
         assert!(lfe[3].abs() < 1e-6 && lfe.iter().filter(|g| **g > -100.0).count() == 1);
-        let back = bed_levels("5.1", BedChannel::Lb, &a, WarpMode::ProLogicIIx);
+        // under the Lo/Ro downmix the measured channels still take the 5.1 of
+        // room balance, trimmed
+        let back = bed_levels("5.1", BedChannel::Lb, &a, WarpMode::LoRo);
         assert!((back[4] + 3.0).abs() < 1e-4 && back[5] < -100.0, "{back:?}");
+    }
+
+    /// The beds of a Pro Logic IIx programme were not measured: on its 5.1
+    /// and 2.0 every bed channel goes as in oadec 0.13.0, by table 6 and
+    /// untrimmed, to the sample, whatever the trims.
+    #[test]
+    fn beds_of_a_pro_logic_iix_programme_keep_table_6() {
+        use BedChannel::{C, L, LFE, Lb, Ls, R, Rb, Rs, Tbl, Tbr, Tfl, Tfr};
+        let channels = [L, R, C, LFE, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl, Tbr];
+        let elements: Vec<ElementSpec> =
+            channels.iter().map(|&ch| spec(Element::Bed(ch))).collect();
+        let n = elements.len();
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[1].surround_db = Some(-6.0);
+        configs[1].height_db = Some(-9.0);
+        configs[2].surround_db = Some(-4.0);
+        let own = Trims::PerConfiguration(Box::new(configs));
+        let render = |name: &str, mode: BedMode, trims: &Trims| {
+            let mut r = Renderer::with_options(
+                layout(name).unwrap(),
+                &elements,
+                RenderOptions {
+                    bed: mode,
+                    small: SmallLayout::Downmix(WarpMode::ProLogicIIx),
+                    ..RenderOptions::default()
+                },
+            )
+            .unwrap();
+            r.set_trims(trims.clone(), 0);
+            for i in 0..n {
+                r.push(i, 0, &bed(Gain::Db(0), 0)).unwrap();
+            }
+            // one channel at a time
+            let input: Vec<f32> = (0..n * n)
+                .map(|k| if k / n == k % n { 1.0 } else { 0.0 })
+                .collect();
+            run(&mut r, &input)
+        };
+        for trims in [Trims::Automatic, own] {
+            for name in ["5.1", "2.0"] {
+                let table = render(name, BedMode::SpeakerAnchored, &trims);
+                assert_eq!(render(name, BedMode::Object, &trims), table, "{name}");
+                // the side channel shares the surround with the back pair at
+                // √½, by table 6, untrimmed
+                if name == "5.1" {
+                    assert!((f64::from(table[4 * 6 + 4]) - H).abs() < 1e-7, "{table:?}");
+                }
+            }
+            // the 5.1.2 of the same programme renders its beds as objects
+            assert_ne!(
+                render("5.1.2", BedMode::Object, &trims),
+                render("5.1.2", BedMode::SpeakerAnchored, &trims)
+            );
+        }
     }
 }

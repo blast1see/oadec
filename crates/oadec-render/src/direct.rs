@@ -14,8 +14,10 @@
 //! normal. It is so only where it was measured ([`measured_as_object`]): the
 //! channels L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr on the layouts of
 //! table A.1 of TS 103 448. The others (Tsl, Tsr, Lw and Rw, every channel
-//! on 9.1.6) take [`BedMode::SpeakerAnchored`], and the LFE channels go to
-//! the LFE.
+//! on 9.1.6) take [`BedMode::SpeakerAnchored`], and so do the beds of the
+//! 5.1 and 2.0 of a programme whose warp mode is Pro Logic IIx, which was
+//! not measured with a bed (the renderer sees to that); the LFE channels go
+//! to the LFE.
 //!
 //! [`BedMode::SpeakerAnchored`], the reading of the text: a bed channel is a
 //! position by channel, which ETSI TS 103 448 V1.1.1 clause 5.2.5 routes by

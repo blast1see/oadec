@@ -6408,8 +6408,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # objects at their nominal positions where that was measured
     ('r11-p2k-beds-by-table-6',
      'crates/oadec-render/src/renderer.rs',
-     '    if mode == BedMode::Object && measured_as_object(layout, channel) {',
-     '    if mode == BedMode::Object && measured_as_object(layout, channel) && false {'),
+     '    if mode == BedMode::Object && measured_as_object(layout, channel) && measured_downmix {',
+     '    if mode == BedMode::Object && measured_as_object(layout, channel) && measured_downmix && false {'),
     ('r11-p2k-beds-follow-the-stream-downmix',
      'crates/oadec-render/src/renderer.rs',
      '            .map(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping)).expect("a downmix"));',
@@ -6438,6 +6438,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-render/src/direct.rs',
      '    table_a1(layout).is_some()\n',
      '    (table_a1(layout).is_some() || layout.name == "9.1.6")\n'),
+    ('r11-p2k-pliix-beds-as-objects',
+     'crates/oadec-render/src/renderer.rs',
+     '    let measured_downmix = fold.is_none() || small != SmallLayout::Downmix(WarpMode::ProLogicIIx);\n',
+     '    let measured_downmix = fold.is_none() || small == small;\n'),
 ]
 
 

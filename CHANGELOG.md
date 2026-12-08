@@ -34,7 +34,8 @@ Semantic Versioning.
   2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4 (every share within
   0.006 dB, against a rule sealed before the measurement), where ETSI TS
   103 448 routes them by its table 6 and leaves them untrimmed. On 5.1 and
-  2.0 they take the 5.1 of room balance whatever the stream's warp mode.
+  2.0 they take the 5.1 of room balance whatever the stream's warp mode,
+  but Pro Logic IIx, whose beds were not measured and keep table 6 there.
   It holds for L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr on those
   layouts (and binaural); Tsl, Tsr, Lw, Rw and every channel on 9.1.6 were
   not measured and keep the old path, and the LFE goes to the LFE
