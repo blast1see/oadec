@@ -1908,6 +1908,23 @@ mod tests {
                 );
             }
         }
+        // a stream's trims of configuration 8 trim the back bed channel of
+        // 7.1.4, which was measured, and not that of 9.1.6, which was not
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[8].surround_db = Some(-6.0);
+        let eight = Trims::PerConfiguration(Box::new(configs));
+        let seven = layout("7.1.4").unwrap();
+        let back = bed_levels("7.1.4", BedChannel::Lb, &eight, normal);
+        assert!(
+            (back[seven.index("Lrs").unwrap()] + 6.0).abs() < 1e-4,
+            "{back:?}"
+        );
+        let got = bed_levels("9.1.6", BedChannel::Lb, &eight, normal);
+        let want = bed_gains(nine, BedChannel::Lb);
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - 20.0 * w.max(1e-10).log10()).abs() < 1e-4, "{got:?}");
+        }
         let lfe = bed_levels("5.1", BedChannel::LFE, &a, normal);
         assert!(lfe[3].abs() < 1e-6 && lfe.iter().filter(|g| **g > -100.0).count() == 1);
         let back = bed_levels("5.1", BedChannel::Lb, &a, WarpMode::ProLogicIIx);
