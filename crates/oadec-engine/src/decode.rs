@@ -933,6 +933,24 @@ pub const WAV_HEADER_LEN: u64 = 12 + 8 + oadec_spatial::DS64_LEN as u64 + 8 + 40
 /// Byte offset of the 32-bit size of the `data` chunk.
 pub const WAV_DATA_SIZE_POS: u64 = WAV_HEADER_LEN - 4;
 
+/// Bytes of the `fact` chunk of a WAVE file of floats, between `fmt ` and
+/// `data`: its header and the samples of each channel as 32 bits. A file of
+/// integers has none, and its header is [`WAV_HEADER_LEN`] long.
+pub const WAV_FACT_LEN: u64 = 12;
+
+/// The `fact` chunk of a WAVE file of floats: `dwSampleLength`, the samples
+/// of each channel, is `frames`, or `0xFFFFFFFF` where that is past 32 bits
+/// or not known.
+#[must_use]
+pub fn wave_fact_chunk(frames: u64) -> [u8; WAV_FACT_LEN as usize] {
+    let count = u32::try_from(frames).unwrap_or(u32::MAX);
+    let mut out = [0; WAV_FACT_LEN as usize];
+    out[..4].copy_from_slice(b"fact");
+    out[4..8].copy_from_slice(&4u32.to_le_bytes());
+    out[8..].copy_from_slice(&count.to_le_bytes());
+    out
+}
+
 /// Sample format of an output: what a decode makes, and what
 /// `--sample-format` asks to be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1028,6 +1046,8 @@ pub struct WavOut {
     spec: WavSpec,
     /// Bytes before the samples: the header, `data`'s size its last four.
     header_len: u64,
+    /// Where the count of the `fact` chunk is, in a file of floats.
+    fact_at: Option<u64>,
     data_len: u64,
     closed: bool,
 }
@@ -1086,6 +1106,11 @@ impl WavOut {
             header.extend_from_slice(&bext_chunk(time_reference));
         }
         header.extend_from_slice(&wave_fmt_chunk(spec));
+        let mut fact_at = None;
+        if spec.sample.is_float() {
+            fact_at = Some(header.len() as u64 + 8);
+            header.extend_from_slice(&wave_fact_chunk(0));
+        }
         header.extend_from_slice(b"data");
         header.extend_from_slice(&0u32.to_le_bytes());
         out.write_all(&header)?;
@@ -1093,6 +1118,7 @@ impl WavOut {
             out,
             spec,
             header_len: header.len() as u64,
+            fact_at,
             data_len: 0,
             closed: false,
         })
@@ -1127,6 +1153,13 @@ impl WavOut {
             self.data_len,
             frames,
         )?;
+        if let Some(at) = self.fact_at {
+            use std::io::Seek as _;
+            // RF64 keeps the count in `ds64`, and `fact`'s says to look there
+            let count = if long_form { u64::MAX } else { frames };
+            file.seek(std::io::SeekFrom::Start(at))?;
+            file.write_all(&wave_fact_chunk(count)[8..])?;
+        }
         file.flush()?;
         Ok(long_form)
     }

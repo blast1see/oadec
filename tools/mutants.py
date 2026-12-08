@@ -6445,6 +6445,26 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/lib.rs',
      'if bext && (format != FormatArg::Wav || output.as_os_str() == pipe::STDOUT)',
      'if bext && format != FormatArg::Wav'),
+    ('r11-p4-fact-count-left-zero',
+     'crates/oadec-engine/src/decode.rs',
+     '            file.write_all(&wave_fact_chunk(count)[8..])?;\n',
+     '            let _ = count;\n'),
+    ('r11-p4-rf64-fact-counts-its-samples',
+     'crates/oadec-engine/src/decode.rs',
+     '            let count = if long_form { u64::MAX } else { frames };',
+     '            let count = frames;'),
+    ('r11-p4-fact-in-a-file-of-integers',
+     'crates/oadec-engine/src/decode.rs',
+     '        if spec.sample.is_float() {\n            fact_at = Some(header.len() as u64 + 8);',
+     '        if true {\n            fact_at = Some(header.len() as u64 + 8);'),
+    ('r11-p4-w64-fact-count-left-zero',
+     'crates/oadec-engine/src/output.rs',
+     '            file.write_all(&frames.to_le_bytes())?;\n',
+     '            let _ = frames;\n'),
+    ('r11-p4-stream-header-without-fact',
+     'crates/oadec-engine/src/stream.rs',
+     '        out.extend_from_slice(&decode::wave_fact_chunk(u64::from(UNKNOWN_LENGTH)));\n',
+     ''),
 ]
 
 
@@ -6585,6 +6605,10 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'every frame given to a decoder comes out of its decode or its flush, and each '
         'one taken out pops its entry, so the list is empty after a full flush: the '
         'clear is defensive, for a frame lost inside a decoder (p4 report, R4)',
+    'r11-p4-rf64-fact-counts-its-samples':
+        'only a WAVE file of floats past 4 GiB is RF64, which no test of the suite '
+        'writes; the ignored test r11_p4_floats_past_four_gibibytes_say_their_count '
+        'judges it, run by hand (R11 P4 report)',
 }
 
 

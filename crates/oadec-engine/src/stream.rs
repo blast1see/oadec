@@ -2101,7 +2101,9 @@ fn read_through(
     Ok((decoder, high_water, read.load(Ordering::Relaxed)))
 }
 
-/// Bytes of the WAVE header a stream to standard output begins with.
+/// Bytes of the WAVE header a stream of integers to standard output begins
+/// with; a stream of floats has a `fact` chunk too,
+/// [`decode::WAV_FACT_LEN`] more.
 pub const STREAM_WAVE_HEADER_LEN: usize = 12 + 8 + 40 + 8;
 
 /// What the `RIFF` size and the `data` size of a WAVE stream hold: the
@@ -2110,8 +2112,9 @@ pub const STREAM_WAVE_HEADER_LEN: usize = 12 + 8 + 40 + 8;
 pub const UNKNOWN_LENGTH: u32 = 0xFFFF_FFFF;
 
 /// The header of a WAVE stream of samples shaped as `spec`: `RIFF`/`WAVE`, an
-/// extensible `fmt ` chunk as a WAVE file of the decode has, and a `data`
-/// chunk, both sizes [`UNKNOWN_LENGTH`]. There is no `JUNK` chunk to become
+/// extensible `fmt ` chunk as a WAVE file of the decode has, for floats a
+/// `fact` chunk whose count is [`UNKNOWN_LENGTH`] too, and a `data` chunk,
+/// both sizes [`UNKNOWN_LENGTH`]. There is no `JUNK` chunk to become
 /// `ds64` and no RF64: a stream is never gone back over. See
 /// `docs/streaming.md` for what receivers make of it.
 #[must_use]
@@ -2121,6 +2124,9 @@ pub fn stream_wave_header(spec: WavSpec) -> Vec<u8> {
     out.extend_from_slice(&UNKNOWN_LENGTH.to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(&decode::wave_fmt_chunk(spec));
+    if spec.sample.is_float() {
+        out.extend_from_slice(&decode::wave_fact_chunk(u64::from(UNKNOWN_LENGTH)));
+    }
     out.extend_from_slice(b"data");
     out.extend_from_slice(&UNKNOWN_LENGTH.to_le_bytes());
     out
@@ -2505,7 +2511,8 @@ mod tests {
             ),
         ] {
             let header = stream_wave_header(spec);
-            assert_eq!(header.len(), STREAM_WAVE_HEADER_LEN);
+            let fact = if spec.sample.is_float() { 12 } else { 0 };
+            assert_eq!(header.len(), STREAM_WAVE_HEADER_LEN + fact);
             assert_eq!(&header[0..4], b"RIFF");
             assert_eq!(le32(&header, 4), UNKNOWN_LENGTH);
             assert_eq!(&header[8..12], b"WAVE");
@@ -2522,8 +2529,13 @@ mod tests {
             assert_eq!(le16(&header, 38), bits);
             assert_eq!(le32(&header, 40), spec.mask);
             assert_eq!(header[44], subformat);
-            assert_eq!(&header[60..64], b"data");
-            assert_eq!(le32(&header, 64), UNKNOWN_LENGTH);
+            if fact > 0 {
+                assert_eq!(&header[60..64], b"fact");
+                assert_eq!(le32(&header, 64), 4);
+                assert_eq!(le32(&header, 68), UNKNOWN_LENGTH);
+            }
+            assert_eq!(&header[60 + fact..64 + fact], b"data");
+            assert_eq!(le32(&header, 64 + fact), UNKNOWN_LENGTH);
         }
     }
 

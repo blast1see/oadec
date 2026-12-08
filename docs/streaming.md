@@ -184,9 +184,11 @@ holds them: interleaved, little-endian, 24-bit integers for TrueHD and MLP,
 channel mask. The length of the stream is not known when the header goes out,
 and a pipe cannot be gone back over, so the `RIFF` size and the `data` size are
 both `0xFFFFFFFF`, which says "unknown length", and the `data` chunk runs to the
-end of the stream. There is no `JUNK` chunk to become `ds64` and no RF64. The
-header is 68 bytes; a WAVE file of the same decode has a longer one, and its
-samples are the same bytes.
+end of the stream. Samples that are floats have a `fact` chunk between `fmt `
+and `data`, as a WAVE file of floats has, whose count of samples is
+`0xFFFFFFFF` too ([`output.md`](output.md)). There is no `JUNK` chunk to
+become `ds64` and no RF64. The header is 68 bytes, 80 for floats; a WAVE file
+of the same decode has a longer one, and its samples are the same bytes.
 
 Not every program reads such a header. FFmpeg and SoX take the data chunk as
 running to the end of the stream; others stop at four gigabytes, refuse the

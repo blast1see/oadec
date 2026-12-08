@@ -408,33 +408,56 @@ fn w64_guid(fourcc: &[u8; 4]) -> [u8; 16] {
     g
 }
 
-/// Bytes of the header of a Wave64 file: the `riff` header with its size and
-/// `wave`, the `fmt ` chunk with an extensible format, and the header of the
-/// `data` chunk. A chunk's size counts its 24-byte header.
+/// Bytes of the header of a Wave64 file of integers: the `riff` header with
+/// its size and `wave`, the `fmt ` chunk with an extensible format, and the
+/// header of the `data` chunk. A chunk's size counts its 24-byte header.
 pub(crate) const W64_HEADER_LEN: u64 = 16 + 8 + 16 + 24 + 40 + 24;
+
+/// Bytes of the `fact` chunk of a Wave64 file of floats, between `fmt ` and
+/// `data`: its GUID, its size (which counts them) and the samples of each
+/// channel as 64 bits.
+pub(crate) const W64_FACT_LEN: u64 = 16 + 8 + 8;
 
 /// A Wave64 file being written: the header first with its sizes unknown,
 /// the samples, and the sizes when it is closed (or dropped, as a WAVE file
-/// is), every one of them 64 bits wide.
+/// is), every one of them 64 bits wide. A file of floats has a `fact`
+/// chunk, its count of samples written with the sizes.
 #[derive(Debug)]
 pub(crate) struct W64Out {
     out: BufWriter<File>,
+    spec: WavSpec,
+    /// Bytes before the samples: the header, `data`'s size its last eight.
+    header_len: u64,
+    /// Where the count of the `fact` chunk is, in a file of floats.
+    fact_at: Option<u64>,
     data_len: u64,
     closed: bool,
 }
 
 impl W64Out {
     pub(crate) fn create(mut out: BufWriter<File>, spec: WavSpec) -> io::Result<Self> {
-        out.write_all(&W64_RIFF)?;
-        out.write_all(&0u64.to_le_bytes())?;
-        out.write_all(&w64_guid(b"wave"))?;
-        out.write_all(&w64_guid(b"fmt "))?;
-        out.write_all(&(24u64 + 40).to_le_bytes())?;
-        out.write_all(&crate::decode::wave_fmt_body(spec))?;
-        out.write_all(&w64_guid(b"data"))?;
-        out.write_all(&24u64.to_le_bytes())?;
+        let mut header = Vec::with_capacity((W64_HEADER_LEN + W64_FACT_LEN) as usize);
+        header.extend_from_slice(&W64_RIFF);
+        header.extend_from_slice(&0u64.to_le_bytes());
+        header.extend_from_slice(&w64_guid(b"wave"));
+        header.extend_from_slice(&w64_guid(b"fmt "));
+        header.extend_from_slice(&(24u64 + 40).to_le_bytes());
+        header.extend_from_slice(&crate::decode::wave_fmt_body(spec));
+        let mut fact_at = None;
+        if spec.sample.is_float() {
+            header.extend_from_slice(&w64_guid(b"fact"));
+            header.extend_from_slice(&W64_FACT_LEN.to_le_bytes());
+            fact_at = Some(header.len() as u64);
+            header.extend_from_slice(&0u64.to_le_bytes());
+        }
+        header.extend_from_slice(&w64_guid(b"data"));
+        header.extend_from_slice(&24u64.to_le_bytes());
+        out.write_all(&header)?;
         Ok(Self {
             out,
+            spec,
+            header_len: header.len() as u64,
+            fact_at,
             data_len: 0,
             closed: false,
         })
@@ -458,9 +481,14 @@ impl W64Out {
         self.out.flush()?;
         let file = self.out.get_mut();
         file.seek(SeekFrom::Start(16))?;
-        file.write_all(&(W64_HEADER_LEN + self.data_len + pad).to_le_bytes())?;
-        file.seek(SeekFrom::Start(W64_HEADER_LEN - 8))?;
+        file.write_all(&(self.header_len + self.data_len + pad).to_le_bytes())?;
+        file.seek(SeekFrom::Start(self.header_len - 8))?;
         file.write_all(&(24 + self.data_len).to_le_bytes())?;
+        if let Some(at) = self.fact_at {
+            let frames = self.data_len / u64::from(self.spec.block_align().max(1));
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&frames.to_le_bytes())?;
+        }
         file.flush()
     }
 }
@@ -1599,6 +1627,104 @@ mod tests {
         assert_eq!(u32::from_le_bytes(b[hl - 4..hl].try_into().unwrap()), 6);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// The ids of the chunks of a WAVE file and the bodies, in order.
+    fn wave_chunks(b: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+        let mut at = 12;
+        let mut out = Vec::new();
+        while at + 8 <= b.len() {
+            let id: [u8; 4] = b[at..at + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+            out.push((id, b[at + 8..(at + 8 + size).min(b.len())].to_vec()));
+            at += 8 + size + size % 2;
+        }
+        out
+    }
+
+    /// A WAVE file of floats has a `fact` chunk between `fmt ` and `data`
+    /// that counts the samples of each channel, finished or dropped, one
+    /// file or split, with `bext` or without; a file of integers has none.
+    /// A Wave64 file of floats has one too, its count 64 bits wide.
+    #[test]
+    fn r11_p4_a_file_of_floats_counts_its_samples_in_fact() {
+        let dir = temp("fact");
+        let floats: Vec<u8> = (0..12)
+            .flat_map(|i| (i as f32 / 16.0).to_le_bytes())
+            .collect();
+        for sample in [WavSample::Float32, WavSample::Int24, WavSample::Int32] {
+            for (split, bext, finish) in [
+                (false, false, true),
+                (false, true, true),
+                (false, false, false),
+                (true, false, true),
+                (true, true, false),
+            ] {
+                let path = dir.join("f.wav");
+                let mut form = PcmForm::of(Container::Wav);
+                form.split = split;
+                form.bext = bext;
+                let mut file = PcmFile::create_as(&path, form).unwrap();
+                file.begin(spec(3, 0x7, sample)).unwrap();
+                let bytes = &floats[..12 * sample.bytes()];
+                file.write(bytes).unwrap();
+                if finish {
+                    file.finish().unwrap();
+                }
+                let paths = file.paths().to_vec();
+                drop(file);
+                let channels = if split { 1 } else { 3 };
+                let at = format!("{sample:?} split {split} bext {bext} finish {finish}");
+                for path in &paths {
+                    let b = std::fs::read(path).unwrap();
+                    let c = wave_chunks(&b);
+                    let ids: Vec<&[u8]> = c.iter().map(|(id, _)| &id[..]).collect();
+                    let mut want: Vec<&[u8]> = vec![b"JUNK"];
+                    if bext {
+                        want.push(b"bext");
+                    }
+                    want.push(b"fmt ");
+                    if sample.is_float() {
+                        want.push(b"fact");
+                    }
+                    want.push(b"data");
+                    assert_eq!(ids, want, "{at}");
+                    let data = &c.last().unwrap().1;
+                    let frames = data.len() / (channels * sample.bytes());
+                    assert_eq!(frames, 12 / 3, "{at}");
+                    if sample.is_float() {
+                        let fact = &c[ids.len() - 2].1;
+                        assert_eq!(fact[..], (frames as u32).to_le_bytes(), "{at}");
+                    }
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+            // Wave64
+            let path = dir.join("f.w64");
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::W64)).unwrap();
+            file.begin(spec(3, 0x7, sample)).unwrap();
+            file.write(&floats[..12 * sample.bytes()]).unwrap();
+            file.finish().unwrap();
+            drop(file);
+            let b = std::fs::read(&path).unwrap();
+            let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+            // riff (16 + 8), wave (16), fmt (24 + 40), then fact or data
+            let mut at = 104;
+            if sample.is_float() {
+                assert_eq!(b[at..at + 16], w64_guid(b"fact"), "{sample:?}");
+                assert_eq!(u64_at(at + 16), W64_FACT_LEN);
+                assert_eq!(u64_at(at + 24), 4, "frames");
+                at += W64_FACT_LEN as usize;
+            }
+            assert_eq!(b[at..at + 16], w64_guid(b"data"), "{sample:?}");
+            let data = 12 * sample.bytes() as u64;
+            assert_eq!(u64_at(at + 16), 24 + data);
+            let pad = (8 - data % 8) % 8;
+            assert_eq!(u64_at(16), b.len() as u64);
+            assert_eq!(b.len() as u64, at as u64 + 24 + data + pad);
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1659,6 +1785,69 @@ mod past_four_gibibytes {
                     assert_eq!(len, 88 + 4 + data);
                 }
                 Container::Pcm | Container::Wav => unreachable!(),
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A WAVE file of floats past 4 GiB becomes RF64: `ds64` counts the
+    /// samples of each channel, and `fact` says `0xFFFFFFFF`, to look
+    /// there; a Wave64 file of floats counts them in its `fact`. By hand:
+    /// `cargo test --release -p oadec-engine --lib -- --ignored past_four`.
+    #[test]
+    #[ignore = "writes 4.5 GiB to each of two files"]
+    fn r11_p4_floats_past_four_gibibytes_say_their_count() {
+        use std::io::Read as _;
+        let dir = std::env::temp_dir().join(format!("oadec-output-bigf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // float stereo, eight bytes a frame: 768 blocks of 6 MiB
+        let block: Vec<u8> = (0..6u32 << 20).map(|i| (i % 251) as u8 & 0x3F).collect();
+        let blocks = 768u64;
+        let data = blocks * block.len() as u64;
+        let frames = data / 8;
+        for container in [Container::Wav, Container::W64] {
+            let path = dir.join(format!("bigf.{}", container.name()));
+            let mut file = PcmFile::create_as(&path, PcmForm::of(container)).unwrap();
+            file.begin(WavSpec {
+                channels: 2,
+                rate: 48_000,
+                mask: 0x3,
+                sample: WavSample::Float32,
+            })
+            .unwrap();
+            for _ in 0..blocks {
+                file.write(&block).unwrap();
+            }
+            file.finish().unwrap();
+            let mut head = vec![0; 256];
+            std::fs::File::open(&path)
+                .unwrap()
+                .read_exact(&mut head)
+                .unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let u32_le = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
+            let u64_le = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap());
+            match container {
+                Container::Wav => {
+                    assert_eq!(&head[..4], b"RF64");
+                    assert_eq!(&head[12..16], b"ds64");
+                    assert_eq!(u64_le(28), data, "ds64: data size");
+                    assert_eq!(u64_le(36), frames, "ds64: sample count");
+                    // RF64, ds64 (8 + 28), fmt (8 + 40), then fact
+                    assert_eq!(&head[96..100], b"fact");
+                    assert_eq!(u32_le(100), 4);
+                    assert_eq!(u32_le(104), u32::MAX, "fact: see ds64");
+                    assert_eq!(&head[108..112], b"data");
+                    assert_eq!(u32_le(112), u32::MAX);
+                }
+                Container::W64 => {
+                    assert_eq!(head[104..120], w64_guid(b"fact"));
+                    assert_eq!(u64_le(128), frames, "fact: 64 bits");
+                    assert_eq!(head[136..152], w64_guid(b"data"));
+                    assert_eq!(u64_le(152), 24 + data);
+                }
+                Container::Pcm | Container::Caf => unreachable!(),
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();

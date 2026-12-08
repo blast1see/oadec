@@ -464,11 +464,16 @@ fn standard_output_takes_the_sample_format_asked_for() {
     assert_eq!(got, ints.iter().map(|v| v * 256).collect::<Vec<_>>());
     let o = oadec(&["decode", s(&input), "-o", "-", "--sample-format", "f32"]);
     ok(&o);
-    // the stream header: RIFF and data of unknown length, an extensible fmt
+    // the stream header: RIFF and data of unknown length, an extensible fmt,
+    // and for floats a fact chunk whose count is unknown too
     let b = &o.stdout;
     let (_, bits, float, _) = fmt_body(b, 20);
     assert_eq!((bits, float), (32, true));
-    let floats: Vec<f64> = b[68..]
+    assert_eq!(&b[60..64], b"fact");
+    assert_eq!(u32_le(b, 64), 4);
+    assert_eq!(u32_le(b, 68), u32::MAX);
+    assert_eq!(&b[72..76], b"data");
+    let floats: Vec<f64> = b[80..]
         .as_chunks::<4>()
         .0
         .iter()

@@ -13,12 +13,26 @@ are described in the [README](../README.md) and
 | `--format` | What is written | Sizes | To standard output (`-o -`) |
 |---|---|---|---|
 | `pcm` | Headerless samples, interleaved, little-endian | none | yes |
-| `wav` (the default) | `WAVE_FORMAT_EXTENSIBLE`: a 40-byte `fmt ` with the valid bits, the channel mask and the subtype (PCM or IEEE float), then `data` | 32-bit; a file past 4 GiB becomes RF64, its `JUNK` chunk the `ds64` | yes, with sizes of `0xFFFFFFFF` ([`streaming.md`](streaming.md)) |
+| `wav` (the default) | `WAVE_FORMAT_EXTENSIBLE`: a 40-byte `fmt ` with the valid bits, the channel mask and the subtype (PCM or IEEE float), for floats a `fact` chunk (below), then `data` | 32-bit; a file past 4 GiB becomes RF64, its `JUNK` chunk the `ds64` | yes, with sizes of `0xFFFFFFFF` ([`streaming.md`](streaming.md)) |
 | `caf` | Core Audio Format: `desc` (`lpcm`, little-endian, integer or float), `chan`, then `data` | 64-bit | no |
-| `w64` | Sony Wave64: the chunks of WAVE under GUIDs, the same extensible `fmt `, 8-byte alignment | 64-bit | no |
+| `w64` | Sony Wave64: the chunks of WAVE under GUIDs, the same extensible `fmt `, for floats a `fact` chunk, 8-byte alignment | 64-bit | no |
 
 The samples are the same bytes in every container: a `caf` or `w64` file
 holds exactly what `--format pcm` writes, after its header.
+
+A file of floats, WAVE or Wave64, has a `fact` chunk between `fmt ` and
+`data`, as the WAVE format asks of every format that is not integer PCM:
+the samples of each channel (`dwSampleLength`), written with the sizes when
+the file is closed, or dropped. In WAVE it is 12 bytes, a 32-bit count; in
+a file that becomes RF64 the count is `0xFFFFFFFF` and the samples are
+counted in `ds64` (`sampleCount`), as RF64 has it. In Wave64 it is 32
+bytes, its GUID (`fact` and the twelve bytes of the others), its size and a
+64-bit count. A WAVE stream to standard output has it too, its count
+`0xFFFFFFFF` like its sizes ([`streaming.md`](streaming.md)). Up to 0.13.0
+there was none: every E-AC-3 decode and every render written as `wav` or
+`w64` in the decode's own floats, or in `--sample-format f32`, now has 12
+bytes (32 in Wave64) more before its samples, and the samples are the same
+bytes. A file of integers is unchanged.
 
 CAF and Wave64 are for programs that read no RF64, or files that are past
 4 GiB and have to stay one file. Both state their sizes in the header, which

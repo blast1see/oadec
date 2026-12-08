@@ -39,6 +39,15 @@ Semantic Versioning.
 
 ### Changed
 
+- **A WAVE or Wave64 file of floats has a `fact` chunk** between `fmt ` and
+  `data`, as the WAVE format asks of every format that is not integer PCM:
+  the samples of each channel, written with the sizes. This changes the
+  default output of every E-AC-3 decode and every render to `wav` (12 bytes
+  more before the samples) and of every float `w64` (32 bytes more); the
+  samples are the same bytes. A file that becomes RF64 says `0xFFFFFFFF`
+  there and counts in `ds64`; a WAVE stream to standard output says
+  `0xFFFFFFFF` too (its header is 80 bytes for floats). Files of integers
+  are unchanged (`docs/output.md`).
 - **A write that fails takes back every file of what it ends** (exit 2, as
   before): the making of a file, a write or the closing of one, in every
   container, with `--split-mono` and `--on-layout-change split`, for DAMF,
