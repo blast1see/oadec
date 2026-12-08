@@ -110,7 +110,13 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
              caf or w64; an object output writes its ledger with --loss-report"
         );
     }
-    if objects.is_some() && asked.on_layout_change.is_some() {
+    // a TrueHD object output takes split (round 11), which writes a set of
+    // each configuration; it has no other way to go on past a change
+    if objects.is_some()
+        && asked
+            .on_layout_change
+            .is_some_and(|p| p != LayoutChange::Split)
+    {
         anyhow::bail!(LAYOUT_CHANGE_IS_SAMPLES);
     }
     if objects.is_some() && asked.pipeline_stats {

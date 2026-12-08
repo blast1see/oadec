@@ -43,6 +43,12 @@ Changes to the library's public items. The command line is not among them.
   `WAV_DATA_SIZE_POS` are the size of `fact`, and 68 bytes into a stream of
   floats is the `fact` chunk, not the samples. Code outside the workspace
   that reads an output by these constants must find `data` by its chunks.
+- **`oadec_engine::damf::Options` takes `split`**, for `--on-layout-change
+  split` of an object output (`false` in `Options::default()`). Code outside
+  the workspace that builds it with every field named must name it.
+- **A new variant of a public enum**: `oadec_truehd::RuleId::TimingGap`
+  (the rule `timing.gap`, Added). A `match` on it outside the workspace must
+  take the new one.
 
 ### Added
 
@@ -76,6 +82,31 @@ Changes to the library's public items. The command line is not among them.
   part's name first and the label after it (`film.L.wav`, then
   `film.002.L.wav`, ...). The two were refused together, since a layout
   after a change can name its channels otherwise (`docs/output.md`).
+- **`decode --format damf|adm --on-layout-change split` of a TrueHD
+  stream**: a set for each configuration of the object presentation, named
+  as the parts of a sample output are (`OUT.atmos`, `OUT.002.atmos`, ...;
+  `OUT.wav`, `OUT.002.wav`, ... for ADM). Each set is what a decode of its
+  part alone writes, its events timed from its own start, with a loss report
+  of its own under `--loss-report` (`losses.json`, `losses.002.json`, ...),
+  but for three cases the documentation names (a later set's first whole
+  payload is looked for in its first 64 MiB). A stretch without the
+  presentation ends a set, and the change that brings it back begins the
+  next; a change to a programme no set can be laid out by ends the output,
+  exit 7, as without the option. A stream read as it arrives splits as a
+  file does. A change the decode followed is not a fault by itself. The object
+  output of an E-AC-3 programme and `--render` refuse it (exit 2); without
+  the option the output ends at the change, as before
+  ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
+- **Rule `timing.gap`** (warning): a TrueHD timing jump that is not a valid
+  seamless branch, at which the input clock reads as moving on by more than
+  75 ms and the output clock forward: a gap in the timeline the stream codes
+  that no access unit fills, or both clocks gone back together by the rest
+  of their 16-bit range, which the stream does not tell apart. The message
+  gives both readings (`a gap of N samples (X ms), or the clocks went back M
+  samples (Y ms)`); the magnitude is the gap in samples. A valid branch is
+  not asked: a stream laid after a part of itself goes back there together,
+  and reads as a gap. `timing.invalid_branch` is judged as before
+  ([`docs/truehd.md`](docs/truehd.md#seamless-branches)).
 
 ### Changed
 
@@ -166,6 +197,10 @@ Changes to the library's public items. The command line is not among them.
   said on standard error (`warning: <file> could not be taken back after
   the failed write: <reason>`), the exit code unchanged. The rule and why:
   `docs/output.md`, *When writing fails*.
+- The reports of `verify` and of a decode name `timing.gap` where a stream
+  has such a jump: a warning line, and the rule in `--json`. Exit codes do not
+  change under any `--fail-on`: the jump it is named at is an invalid branch,
+  an error already. None of the 127 reference streams has one.
 
 ### Fixed
 
@@ -177,6 +212,14 @@ Changes to the library's public items. The command line is not among them.
   0 in one block beside 200 of independent substream 1 in six read 450
   kbit/s, where they are 200. A stream whose syncframes
   have one block count reads what it did; none of the corpus changes.
+- The pass ahead of a TrueHD object output, which past its first 1200
+  access units only parses while it looks for the first whole Object Audio
+  Metadata payload, now ends that look where the channels of the
+  presentation change under one configuration (their count at a restart
+  header, their assignment at a major sync), as the decode does. Before, it
+  read on and could take the warp mode and trim configurations of the output
+  from a payload of the part after the change, which the output never
+  reaches.
 
 ## [0.13.0] - 2026-12-08
 

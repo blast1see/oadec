@@ -303,8 +303,14 @@ impl Checking {
 
     /// The verdict, as [`join_stream_check`] gives it.
     pub(crate) fn verdict(self) -> Result<StreamCheck> {
+        self.verdict_of(false)
+    }
+
+    /// The verdict of a delivery that followed the changes of
+    /// configuration where `followed` ([`truehd_check_of`]).
+    pub(crate) fn verdict_of(self, followed: bool) -> Result<StreamCheck> {
         match self {
-            Self::TrueHd(scanning) => Ok(truehd_check(*scanning.scan)),
+            Self::TrueHd(scanning) => Ok(truehd_check_of(*scanning.scan, followed)),
             Self::Ac3(checking) => checking.verdict(),
         }
     }
@@ -525,8 +531,10 @@ enum Lent {
 const CHECKS_QUEUE: usize = 1024;
 
 impl CheckingThread {
-    /// The checks of a TrueHD stream that reports call `name`, started.
-    pub(crate) fn spawn(name: &str) -> Self {
+    /// The checks of a TrueHD stream that reports call `name`, started, for
+    /// a delivery that follows the changes of configuration where
+    /// `followed` ([`truehd_check_of`]).
+    pub(crate) fn spawn(name: &str, followed: bool) -> Self {
         let (to, from) = std::sync::mpsc::sync_channel::<Lent>(CHECKS_QUEUE);
         let mut checking = Checking::new(name, crate::pipeline::Codec::TrueHd);
         let thread = std::thread::spawn(move || {
@@ -550,7 +558,7 @@ impl CheckingThread {
                             return Err(e);
                         }
                         checking.finish(&end)?;
-                        return checking.verdict();
+                        return checking.verdict_of(followed);
                     }
                 }
             }
@@ -616,16 +624,27 @@ pub struct StreamChecking {
 
 /// Starts the checks of `verify` on a thread of their own.
 pub fn spawn_stream_check(source: &Source) -> StreamChecking {
-    spawn_under(source, Arc::new(AtomicBool::new(false)))
+    spawn_under(source, Arc::new(AtomicBool::new(false)), false)
+}
+
+/// [`spawn_stream_check`] for a delivery that follows the changes of
+/// configuration of a TrueHD stream where `followed` ([`truehd_check_of`]).
+pub(crate) fn spawn_stream_check_of(source: &Source, followed: bool) -> StreamChecking {
+    spawn_under(source, Arc::new(AtomicBool::new(false)), followed)
 }
 
 /// Starts the checks on a thread that gives the stream up once `given_up`
 /// is set.
-fn spawn_under(source: &Source, given_up: Arc<AtomicBool>) -> StreamChecking {
+fn spawn_under(source: &Source, given_up: Arc<AtomicBool>, followed: bool) -> StreamChecking {
     let source = source.clone();
     let flag = Arc::clone(&given_up);
     StreamChecking {
         thread: Some(std::thread::spawn(move || {
+            if followed && !crate::eac3::is_eac3(&source)? {
+                let go_on = || !flag.load(Ordering::Relaxed);
+                let scan = scan::scan_while(&source, Tally::DEFAULT_MAX_PER_RULE, false, &go_on)?;
+                return Ok(truehd_check_of(scan, true));
+            }
             stream_check(&source, &|| !flag.load(Ordering::Relaxed))
         })),
         given_up,
@@ -2043,7 +2062,7 @@ mod tests {
     #[test]
     fn a_check_on_its_thread_stops_when_its_flag_is_set() {
         for name in STREAMS {
-            let check = spawn_under(&fixture(name), Arc::new(AtomicBool::new(true)));
+            let check = spawn_under(&fixture(name), Arc::new(AtomicBool::new(true)), false);
             let error = join_stream_check(check).expect_err("given up");
             assert!(
                 format!("{error:#}").contains("given up"),

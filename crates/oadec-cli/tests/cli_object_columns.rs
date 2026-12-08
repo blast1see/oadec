@@ -678,7 +678,8 @@ fn defaults_and_none(format: &str) -> [&'static [&'static str]; 2] {
 /// from, under every option, and the decode takes them after it. A stream
 /// whose first payload moves an element is refused before anything is
 /// written, by the pass ahead, whole payloads or not (where none is whole,
-/// the pass holds the stream to its end under the defaults); one whose
+/// the pass ends at that first payload, as it does where one is: a whole
+/// payload would name nothing for a stream refused); one whose
 /// first payload comes after the first second is refused where the decode
 /// meets it, the files begun taken away: exit 2, nothing left. So for a
 /// render ([`RENDERS`]), which reads standard input once since round 11.

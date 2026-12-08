@@ -279,7 +279,9 @@ second of the stream (1200 access units); with `--warp-mode stream` or
 `--trim-mode stream`, the defaults since round 10, its first whole payload
 too, the first whose elements all fit their declared sizes, from which the
 header is written when the files open. A file is read ahead for them in a
-pass of its own, for the whole payload to the end of the file. A stream read
+pass of its own, for the whole payload to the end of the file. On a file
+without a whole payload in its first 1200 access units the pass ahead reads
+the rest of the file once. A stream read
 once holds the units that pass reads and the decode takes them after it, so
 nothing of the stream is read twice and nothing is lost: the first second at
 most, and while it looks for the whole payload at most the first 64 MiB of
@@ -358,7 +360,64 @@ silently. `--on-layout-change` says what is done:
 
 A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
-layout. An object output refuses the option.
+layout. An object output takes `split` alone, and of a TrueHD stream alone
+(below); `stop` and `fixed` with it, and `split` with the object output of an
+E-AC-3 programme or with `--render`, are refused (exit 2).
+
+### An object output that splits
+
+`--format damf` or `adm` of a TrueHD stream with `--on-layout-change split`
+(round 11) writes a set for each configuration of the object presentation,
+as `split` writes a part of samples: the first set is the one named,
+`OUT.atmos` and its two files (`OUT.wav` for ADM), the second `OUT.002.atmos`
+(`OUT.002.wav`), and so on. A set begins where the configuration changes, or
+the channels of the presentation under one configuration, and each is what a
+decode of its part of the stream alone writes: its header declares its own
+programme, its events are timed from its own start, and its warp mode and
+trim configurations are those of the first whole payload of its part. With
+`--loss-report FILE` each set has a ledger of its own, its counts and its
+samples from its own start: the first set's is `FILE`, and the others' are
+named as the sets are (`losses.002.json` after `losses.json`).
+
+Three sets are not quite what their part alone writes. A set after the first
+has its first whole payload looked for in the units held from its change, up
+to 64 MiB, over a file as over a stream read as it arrives; the part alone,
+as a file, would be read to its end for it. Where none is in them, the set
+opens with the default mode and no trim configurations, after the note `no
+whole Object Audio Metadata payload in the first 64 MiB of the set`. A set
+that begins at a change of the channel count only the decoding shows (a
+restart header in a later block of a unit) opens without a pass ahead, with
+the default mode and no trim configurations, and says so. And a set that
+begins at a unit without a major sync, where the channels change between
+two, is laid out by the last major sync before it; its part alone would not
+start with a major sync and would be refused.
+
+A change to a configuration without the presentation (a stretch of the
+stream that carries no objects) ends the set there, and the change that
+brings the presentation back begins the next one; nothing is written of the
+stretch between. Each split is said on standard error, with its access unit
+and byte offset, after the summary of the set it ends:
+
+```
+DAMF: 96000 frames x 21 channels (0:00:02.000) in out.atmos.audio
+split at access unit 2400 (byte 546456): the presentation is not in the configuration from there; the next set begins where a change brings it back
+DAMF: 96000 frames x 21 channels (0:00:02.000) in out.002.atmos.audio
+```
+
+The notes a later set opens with are prefixed with its name (`set
+out.002: note: ...`); what the decode says as it goes, of any set, is not.
+A change to a presentation the decode has but whose major sync declares a
+programme no set can be laid out by (its channel count and its bed and
+objects do not add up, or a reserved spatial format) ends the output there,
+as without the option: a note says why, no set begins, and the run exits 7
+(`stopped at access unit ...`, with the samples the sets wrote; the summary
+counts and names what was written, not the unit decoded at the change). A
+stream read as it arrives (`-` or a pipe) splits as a file does: the units from a change are held, up to 64 MiB, while a pass ahead
+reads the first payloads of the set they begin, as the first set's are, and
+the decode takes them after it. The verdict is the one `split` gives samples:
+a change the decode followed is not a fault by itself, and every other rule
+still counts ([`exit-codes.md`](exit-codes.md#a-decode-to-standard-output)).
+Without the option the object output ends at the change, as it always did.
 
 A TrueHD decoder that follows a change decodes the unit of the change once,
 with the new configuration, and starts every substream again there, as at

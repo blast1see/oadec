@@ -211,7 +211,8 @@ verdict when it followed the change, and every other rule still counts: a
 join of two streams that breaks the timing (`timing.invalid_branch`) is a
 fault, exit 7, whether or not the change was followed. `verify` itself is not
 told what a decode followed, and calls such a stream non-conformant as it
-always did.
+always did. An object output of a TrueHD stream that splits (round 11; a set
+for each configuration) is judged the same way.
 
 `decode -p all` writes every presentation to a file of its own, and
 `decode --programme all` every programme; each run exits with the code of
@@ -287,9 +288,10 @@ for a measurement that is a wrong number under a right name.
 | `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf`, `--warp-mode` | an object output (`--format damf` or `adm`) | a sample output |
 | `--dolby-origin-tag`, `--adm-allow-non-profile-rate`, `--adm-interpolation` | `--format adm` | `--format damf`, and a sample output |
 | `--fps` | `--format damf` | `--format adm`, and a sample output |
-| `--on-layout-change`, `--json`, `--report` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
+| `--json`, `--report` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
+| `--on-layout-change stop`, `fixed` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
 | `--on-layout-change fixed` | an AC-3 or E-AC-3 stream | a TrueHD stream, whose decoder has no layout to keep |
-| `--on-layout-change split` | a sample output to a file, with `--split-mono` too | `-o -` |
+| `--on-layout-change split` | a sample output to a file, with `--split-mono` too, and the object output of a TrueHD stream | `-o -`, `--render`, and the object output of an E-AC-3 programme |
 | `--sample-format`, `--split-mono` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`), and `--render` | an object output |
 | `--split-mono` | a sample output to a file, with `--on-layout-change split` too | `-o -` |
 | `--bext` (`decode`) | a WAVE file (`--format wav`, the default), and `--render` | `--format pcm`, `caf` or `w64`, an object output, and `-o -` |

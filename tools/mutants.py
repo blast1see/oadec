@@ -4527,8 +4527,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # (within the first second the decode ends the pass at the change)
     ('round 8: the first payload looked for past an incompatible change',
      'crates/oadec-engine/src/damf.rs',
-     '                        .is_some_and(|c| c.incompatible_with(&cfg).is_some())\n                {\n                    return false;',
-     '                        .is_some_and(|_| false)\n                {\n                    return false;'),
+     '                            .is_some_and(|c| c.incompatible_with(&cfg).is_some()))\n                {\n                    return false;',
+     '                            .is_some_and(|_| false))\n                {\n                    return false;'),
     # caught by damf trim_mode_stream_counts_against_a_first_payload_without_configurations
     ('round 8: no trim rule under a first payload without configurations',
      'crates/oadec-engine/src/damf.rs',
@@ -5233,8 +5233,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'if false && self.bytes > self.cap {'),
     ('r10-p4-units-held-to-the-end-dropped',
      'crates/oadec-engine/src/damf.rs',
-     '            if let Some(h) = hold.take() {\n                let mut given = Some(h.pass.ahead);\n                for u in &h.units {\n                    on_unit(u, given.take())?;\n                }\n            }\n',
-     ''),
+     '            self.replay(std::mem::take(&mut h.units), ahead, begins, on_unit)?;\n',
+     '            let _ = (ahead, begins);\n'),
     ('r10-p4-checks-of-a-stream-read-once-given-no-unit',
      'crates/oadec-engine/src/verify.rs',
      '            let _ = to.send(Lent::Unit(unit.index, truehd.clone()));',
@@ -5254,8 +5254,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '    opts.warp == Some(Warp::Stream)'),
     ('r10-p4-truehd-without-trims-said-to-have-lost-them',
      'crates/oadec-engine/src/damf.rs',
-     'if asked_trim == Some(TrimMode::Stream) && !opts.adm && ahead.whole.is_none() {',
-     'if asked_trim == Some(TrimMode::Stream) && !opts.adm {'),
+     'if place.asked_trim == Some(TrimMode::Stream) && !opts.adm && ahead.whole.is_none() {',
+     'if place.asked_trim == Some(TrimMode::Stream) && !opts.adm {'),
     # round 10, P7: the speed work, each a way it could change the output
     ('r10-p7-filters-again-from-the-history-they-left',
      'crates/oadec-truehd/src/decoder.rs',
@@ -5345,8 +5345,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '    let asked_trim = opts.trim_mode;\n'),
     ('r10-p4-truehd-default-says-the-stream-named-no-warp-mode',
      'crates/oadec-engine/src/damf.rs',
-     '            if asked_warp == Some(Warp::Stream)\n                && let Some(why) = truehd_warp_note(ahead.whole.as_ref())',
-     '            if opts.warp == Some(Warp::Stream)\n                && let Some(why) = truehd_warp_note(ahead.whole.as_ref())'),
+     '        if place.asked_warp == Some(Warp::Stream)\n            && let Some(why) = why\n',
+     '        if opts.warp == Some(Warp::Stream)\n            && let Some(why) = why\n'),
     # --- round 10, I6: `--joc-compat dolby-unmuted` -----------------------------
     ('r10-i6-unmuted-splice-muted',
      'crates/oadec-joc/src/lib.rs',
@@ -5581,8 +5581,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        container: oadec_engine::output::Container::Pcm,'),
     ('r10-p8-c-no-objects-unsaid',
      'crates/oadec-engine/src/damf.rs',
-     '                if opts.render.is_some() {\n                    e.context(crate::render::NO_OBJECTS)',
-     '                if opts.render.is_none() {\n                    e.context(crate::render::NO_OBJECTS)'),
+     '                    return Err(if opts.render.is_some() {\n                        e.context(crate::render::NO_OBJECTS)',
+     '                    return Err(if opts.render.is_none() {\n                        e.context(crate::render::NO_OBJECTS)'),
     # its text moved in round 11 (K14, I1): the render's own rule
     ('r10-p8-c-warp-note-every-layout',
      'crates/oadec-engine/src/damf.rs',
@@ -5741,14 +5741,14 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '.position(|(x, y)| x != y && false)'),
     ('r10-g8a-moved-element-found-after-the-file',
      'crates/oadec-engine/src/damf.rs',
-     '                same_columns(&program, &Program::from_oamd(o), opts.render.is_some())?;',
-     '                let _ = (&program, o);'),
+     '        same_columns(program, &Program::from_oamd(o), opts.render.is_some())?;',
+     '        let _ = (program, o);'),
     # round 10, V7: the object outputs of a TrueHD stream whose elements move
     # Killer: cli_object_columns
     ('r10-v7-object-output-moved-element-found-after-the-file',
      'crates/oadec-engine/src/damf.rs',
-     '            if let Some(o) = ahead.first.as_ref() {',
-     '            if let Some(o) = ahead.first.as_ref().filter(|_| opts.render.is_some()) {'),
+     '    if let Some(o) = ahead.first.as_ref() {',
+     '    if let Some(o) = ahead.first.as_ref().filter(|_| opts.render.is_some()) {'),
     # round 10, V7b: events of an element the audio has no column of
     # Killer: cli_object_columns
     ('r10-v7b-left-out-events-written',
@@ -5873,24 +5873,24 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # the hold.
     ('r10-p13-hold-only-where-the-whole-payload-is-wanted',
      'crates/oadec-engine/src/damf.rs',
-     '            let mut hold = Some(Hold::new(',
-     '            let mut hold = wants_whole(opts).then(|| Hold::new('),
+     '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '            feed.hold = feed.whole_too.then(|| (held(opts, feed.whole_too), false));'),
     ('r10-p13-hold-reads-no-whole-payload',
      'crates/oadec-engine/src/damf.rs',
-     '                AheadPass::new(opts, wants_whole(opts)),',
-     '                AheadPass::new(opts, false),'),
+     '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '            feed.hold = Some((held(opts, false), false));'),
     ('r10-p13-hold-gives-back-nothing-it-read-at-the-end',
      'crates/oadec-engine/src/damf.rs',
-     '                let mut given = Some(h.pass.ahead);',
-     '                let mut given = Some(Ahead::default());'),
+     '            let ahead = Box::new(std::mem::take(&mut h.pass.ahead));',
+     '            let ahead = Box::<Ahead>::default();'),
     ('r10-p13-hold-cap-unsaid',
      'crates/oadec-engine/src/damf.rs',
      '            ahead.capped = true;\n',
      ''),
     ('r10-p13-file-read-ahead-for-no-whole-payload',
      'crates/oadec-engine/src/damf.rs',
-     '                None => read_ahead(source, opts, looked),',
-     '                None => read_ahead(source, opts, false),'),
+     '        None => Box::new(read_ahead(source, opts, looked)),',
+     '        None => Box::new(read_ahead(source, opts, false)),'),
     # round 10, P13 (stage 2a): the line of --joc-compat with nothing to act on
     # names --render. Killer: cli_eac3's joc compat with nothing to act on.
     ('r10-p13-joc-compat-nothing-to-do-without-render',
@@ -6702,6 +6702,156 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/samples.rs',
      '        if !gone && !self.failed() {\n            let _ = self.close();',
      '        if false {\n            let _ = self.close();'),
+    # --- round 11, P3: timing.gap, the pass ahead, split of an object output ---
+    # Killer: timing::tests::a_gap_is_both_clocks_moving_on (the boundaries).
+    ('r11-p3-gap-input-at-75ms',
+     'crates/oadec-truehd/src/timing.rs',
+     '        (self.interval > self.config.samples_per_75ms()\n',
+     '        (self.interval >= self.config.samples_per_75ms()\n'),
+    ('r11-p3-gap-output-ran-on',
+     'crates/oadec-truehd/src/timing.rs',
+     '            && delta > 0\n',
+     ''),
+    ('r11-p3-gap-output-back',
+     'crates/oadec-truehd/src/timing.rs',
+     '            && delta < 0x8000)',
+     '            && delta <= 0x8000)'),
+    # Review B1: an input clock that goes back is no gap. Killer:
+    # timing::tests::a_gap_is_both_clocks_moving_on (0x8000 and 0x9000).
+    ('r11-p3-gap-input-back',
+     'crates/oadec-truehd/src/timing.rs',
+     '            && self.interval < 0x8000\n',
+     ''),
+    # Review B1: a valid branch is not asked for a gap, as two clocks gone
+    # back together read as two that moved on. Killers: truehd_gap (units
+    # left out at a valid branch, clocks that go back a second, the fixture
+    # laid after a part of itself), timing::tests (28 400 / 28 360).
+    ('r11-p3-gap-at-a-valid-branch',
+     'crates/oadec-truehd/src/timing.rs',
+     '                self.unit_gap = if branch.is_valid() {\n                    None\n                } else {\n                    self.gap_at(r.output_delta)\n                };',
+     '                self.unit_gap = self.gap_at(r.output_delta);'),
+    # Killer: truehd_gap (the rule named at the unit of the jump).
+    ('r11-p3-gap-unnamed',
+     'crates/oadec-engine/src/scan.rs',
+     '            if let Some(gap) = model.unit_gap()',
+     '            if let Some(gap) = model.unit_gap().filter(|_| false)'),
+    # Killer: truehd_object_split::the_look_for_a_whole_payload_ends_at_a_change_of_the_channels.
+    ('r11-p3-ahead-past-channel-change',
+     'crates/oadec-engine/src/damf.rs',
+     '                    && (changed\n                        || self',
+     '                    && (false\n                        || self'),
+    # Killer: cli_split::a_truehd_object_output_is_split_into_sets (a stretch
+    # without the presentation has no segment of it).
+    ('r11-p3-ahead-no-segment-guard',
+     'crates/oadec-engine/src/damf.rs',
+     '        if top < au.directory.len()\n            && let Some(rh) = bytes',
+     '        if let Some(rh) = bytes'),
+    # Killers: truehd_object_split::each_programme_is_a_set_of_its_own (a
+    # followed change is no fault, over a file and read once).
+    ('r11-p3-split-file-check-not-followed',
+     'crates/oadec-engine/src/damf.rs',
+     'crate::verify::spawn_stream_check_of(source, opts.split)',
+     'crate::verify::spawn_stream_check_of(source, false)'),
+    ('r11-p3-split-once-check-not-followed',
+     'crates/oadec-engine/src/damf.rs',
+     'crate::verify::CheckingThread::spawn(source.name(), opts.split)',
+     'crate::verify::CheckingThread::spawn(source.name(), false)'),
+    # Killer: the_look_for_a_whole_payload_ends_at_a_change_of_the_channels
+    # (the later set's pass ahead, and what it says).
+    ('r11-p3-watch-blind-to-channels',
+     'crates/oadec-engine/src/damf.rs',
+     '        other || channels',
+     '        other'),
+    ('r11-p3-later-set-notes-unnamed',
+     'crates/oadec-engine/src/damf.rs',
+     '        writeln!(remarks, "set {set_name}: {line}")?;',
+     '        writeln!(remarks, "{line}")?;'),
+    # Killer: cli_split::a_truehd_object_output_is_split_into_sets.
+    ('r11-p3-gone-split-told-as-a-change',
+     'crates/oadec-engine/src/damf.rs',
+     '                        split.gone = true;',
+     '                        split.gone = false;'),
+    ('r11-p3-split-not-asked',
+     'crates/oadec-cli/src/lib.rs',
+     '                        split: on_layout_change == Some(LayoutChange::Split),',
+     '                        split: false,'),
+    # Killers: cli_split::object_split_is_refused_where_it_has_no_sets_to_write,
+    # damf::tests::a_render_takes_no_split.
+    ('r11-p3-object-output-takes-stop',
+     'crates/oadec-cli/src/pipe.rs',
+     '.is_some_and(|p| p != LayoutChange::Split)',
+     '.is_some_and(|_| false)'),
+    ('r11-p3-render-takes-split',
+     'crates/oadec-engine/src/damf.rs',
+     '    if opts.split && opts.render.is_some() {',
+     '    if false && opts.render.is_some() {'),
+    # Review B2: after a change the decode followed and the watch did not see
+    # (a restart header in a later block), the watch takes the next count as
+    # the one in force. Killer:
+    # damf::tests::a_change_the_decode_found_alone_moves_the_watch_on.
+    ('r11-p3-unseen-change-leaves-the-watch-stale',
+     'crates/oadec-engine/src/damf.rs',
+     '            w.channels.count = None;\n',
+     '            let _ = w;\n'),
+    # Review R2: a change to a programme no set can be laid out by ends the
+    # output there, exit 7, and no split is said. Killer: truehd_object_split::
+    # a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output.
+    ('r11-p3-unreadable-programme-not-stopped',
+     'crates/oadec-engine/src/damf.rs',
+     '                        stopped = Some(ConfigStop {\n                            unit: unit_index,\n                            offset: unit.offset,\n                            what: PROGRAMME_UNREADABLE,\n                        });\n                        return Ok(());',
+     '                        return Err(e);'),
+    ('r11-p3-unreadable-split-still-said',
+     'crates/oadec-engine/src/damf.rs',
+     '                        if sets.splits.last().is_some_and(|s| s.unit == unit_index) {\n                            sets.splits.pop();\n                        }\n',
+     ''),
+    # Review R4: each set has a loss report of its own, and a refusal at a
+    # later set takes the sets before it away. Killers: truehd_object_split::
+    # each_set_has_the_loss_report_of_its_part, and
+    # a_later_set_that_moves_an_element_takes_the_sets_before_it_away.
+    ('r11-p3-every-set-reports-the-last-ledger',
+     'crates/oadec-engine/src/damf.rs',
+     '        let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);',
+     '        let ledgers = self.earlier.iter().map(|_| &self.losses).chain([&self.losses]);'),
+    ('r11-p3-later-refusal-leaves-the-sets-before',
+     'crates/oadec-engine/src/damf.rs',
+     '                sets.discard();\n            }\n            return Err(e);',
+     '            }\n            return Err(e);'),
+    # A second review, R3: the watch told of a change it did not see goes on
+    # watching (A), a set the decode alone opens tells it (B) and says it was
+    # not read ahead (C). The branch that opens such a set is one no written
+    # stream reaches; B and C live in the steps it takes. Killers:
+    # damf::tests::a_change_the_decode_found_alone_moves_the_watch_on (A) and
+    # damf::tests::a_set_the_decode_alone_opens_is_said_unread (B, C).
+    ('r11-p3-unseen-change-drops-the-watch',
+     'crates/oadec-engine/src/damf.rs',
+     '        if self.unseen.take()\n            && let Some(w) = self.watch.as_mut()\n        {\n            w.channels.count = None;\n        }\n',
+     '        if self.unseen.take() {\n            self.watch = None;\n        }\n'),
+    ('r11-p3-unread-set-leaves-the-watch-untold',
+     'crates/oadec-engine/src/damf.rs',
+     'fn unread_ahead(unseen: &Cell<bool>) -> Box<Ahead> {\n    unseen.set(true);\n',
+     'fn unread_ahead(unseen: &Cell<bool>) -> Box<Ahead> {\n    let _ = unseen;\n'),
+    ('r11-p3-unread-set-said-to-have-no-payload',
+     'crates/oadec-engine/src/damf.rs',
+     '    if ahead.unread {\n        Some(OPENED_UNREAD)',
+     '    if false {\n        Some(OPENED_UNREAD)'),
+    # A second review, R2: a decode that stops at a programme no set can be
+    # laid out by says what the sets wrote, and sums up the units written,
+    # not the one decoded at the change. Killer: truehd_object_split::
+    # a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output.
+    ('r11-p3-stop-counts-the-set-being-written',
+     'crates/oadec-engine/src/damf.rs',
+     '                self.sets().map(|s| s.frames).sum()\n',
+     '                self.emitted\n'),
+    ('r11-p3-stop-sums-up-the-unit-not-written',
+     'crates/oadec-engine/src/damf.rs',
+     '        session: summary.unwrap_or_else(|| session.summary()),',
+     '        session: session.summary(),'),
+    # A second review, R1: the message of a gap gives the reading back too.
+    # Killer: truehd_gap::clocks_that_go_back_at_a_jump_that_is_not_valid_read_both_ways.
+    ('r11-p3-gap-said-one-way',
+     'crates/oadec-engine/src/scan.rs',
+     '                let back = 0x1_0000 - gap;\n',
+     '                let back = gap;\n'),
 ]
 
 
