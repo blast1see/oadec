@@ -992,7 +992,7 @@ impl Sink {
             // what closing them says no longer matters: they go
             let _ = Self::close(w, 0, None);
             for path in paths {
-                let _ = std::fs::remove_file(path);
+                oadec_spatial::remove_taken_back(&path);
             }
         }
     }
@@ -1016,7 +1016,7 @@ impl Sink {
         let paths = Self::paths(&w);
         Self::close(w, events, left_out).inspect_err(|_| {
             for path in paths {
-                let _ = std::fs::remove_file(path);
+                oadec_spatial::remove_taken_back(&path);
             }
         })
     }

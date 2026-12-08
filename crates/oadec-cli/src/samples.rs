@@ -243,7 +243,7 @@ impl Parts {
             file.nothing();
         }
         for path in self.made.drain(..) {
-            let _ = std::fs::remove_file(path);
+            oadec_spatial::remove_taken_back(&path);
         }
     }
 

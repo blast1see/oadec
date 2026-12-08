@@ -339,7 +339,7 @@ impl DamfWriter {
             Ok(files) => files,
             Err(e) => {
                 for path in made {
-                    let _ = std::fs::remove_file(path);
+                    crate::remove_taken_back(path);
                 }
                 return Err(e.into());
             }

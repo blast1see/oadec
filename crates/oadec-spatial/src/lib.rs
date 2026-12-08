@@ -108,6 +108,28 @@ pub(crate) fn create_file(path: &std::path::Path) -> std::io::Result<std::fs::Fi
     Ok(file)
 }
 
+/// Removes a file of an output a failed write takes back
+/// (docs/output.md). A file that cannot be removed, which another program
+/// holds open, say, is said on standard error with the reason: it is not
+/// the decode, and nothing else would say it is still there. The run's
+/// exit code is that of the failure. A file already gone is nothing to say.
+pub fn remove_taken_back(path: &std::path::Path) {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("{}", not_taken_back(path, &e));
+        }
+        _ => {}
+    }
+}
+
+/// The line [`remove_taken_back`] says of a file it could not remove.
+fn not_taken_back(path: &std::path::Path, e: &std::io::Error) -> String {
+    format!(
+        "warning: {} could not be taken back after the failed write: {e}",
+        path.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

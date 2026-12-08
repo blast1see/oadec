@@ -67,7 +67,11 @@ Semantic Versioning.
   decode of its own, and only its files go. A file the run did not make is
   not touched (a DAMF set whose second file cannot be made used to leave
   the first). A decode that fails on its stream keeps what it decoded, as
-  before. The rule and why: `docs/output.md`, *When writing fails*.
+  before; where closing a file of it then fails, that is a failed write,
+  and every part and presentation goes. A file that cannot be removed is
+  said on standard error (`warning: <file> could not be taken back after
+  the failed write: <reason>`), the exit code unchanged. The rule and why:
+  `docs/output.md`, *When writing fails*.
 
 ## [0.13.0] - 2026-12-08
 

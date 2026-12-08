@@ -757,7 +757,7 @@ impl PcmFile {
         // closed before they are removed, which Windows needs
         self.outs.clear();
         for path in self.made.drain(..) {
-            let _ = std::fs::remove_file(path);
+            oadec_spatial::remove_taken_back(&path);
         }
     }
 

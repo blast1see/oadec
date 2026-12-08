@@ -6383,7 +6383,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '    let failed = files.iter().all(|f| f.failed());'),
     ('r11-p4-a-render-whose-close-fails-keeps-its-files',
      'crates/oadec-engine/src/damf.rs',
-     '        Self::close(w, events, left_out).inspect_err(|_| {\n            for path in paths {\n                let _ = std::fs::remove_file(path);\n            }\n        })\n',
+     '        Self::close(w, events, left_out).inspect_err(|_| {\n            for path in paths {\n                oadec_spatial::remove_taken_back(&path);\n            }\n        })\n',
      '        let _ = paths;\n        Self::close(w, events, left_out)\n'),
     ('r11-p4-a-failed-writer-thread-not-discarded',
      'crates/oadec-engine/src/behind.rs',
@@ -6395,7 +6395,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            drop(sink);\n'),
     ('r11-p4-a-damf-set-half-made-kept',
      'crates/oadec-spatial/src/damf.rs',
-     '                for path in made {\n                    let _ = std::fs::remove_file(path);\n                }\n',
+     '                for path in made {\n                    crate::remove_taken_back(path);\n                }\n',
      '                let _ = made;\n'),
     ('r11-p4-a-split-part-that-failed-kept',
      'crates/oadec-cli/src/samples.rs',
@@ -6473,6 +6473,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/decode.rs',
      '    if !files.iter().any(|f| f.failed()) {\n        for file in files.iter_mut() {',
      '    if false {\n        for file in files.iter_mut() {'),
+    ('r11-p4-a-file-not-taken-back-says-nothing',
+     'crates/oadec-spatial/src/lib.rs',
+     '            eprintln!("{}", not_taken_back(path, &e));',
+     '            let _ = not_taken_back(path, &e);'),
     ('r11-p4-a-part-failed-on-its-stream-not-closed',
      'crates/oadec-cli/src/samples.rs',
      '        if !gone && !self.failed() {\n            let _ = self.close();',
@@ -6604,9 +6608,14 @@ RETIRED = [
 # subband accounted for it.
 EXPECTED_SURVIVORS: dict[str, str] = {
     'r11-p4-an-object-tail-that-fails-keeps-its-files':
-        'a sink dropped closes its files, and a file whose write failed fails '
-        'its close too, which takes the files back as a discard does: no test '
-        'tells the two apart, nor can one aim a failure at the tail',
+        'a sink dropped closes its files, and where the write failed for good '
+        '(a full disk, a file that cannot be written, what the tests can make) '
+        'its close fails too, which takes the files back as a discard does, so '
+        'no test tells the two apart. They are not the same where the failure '
+        'passes before the close (a network drive back, space freed): the '
+        'dropped sink would close a set without its tail, and the discard is '
+        'what takes it back. No test can make a failure that passes, nor aim '
+        'one at the tail alone (R11 P4 report, R6)',
     'r10-p8t-damf-refused-payload-noted':
         'no TrueHD stream or fixture carries a trim element in a payload the '
         'timeline refuses',
