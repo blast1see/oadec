@@ -6469,6 +6469,47 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/api.rs',
      '    if !options.require_profile.is_empty() {\n        return Err(refusal(PROFILE_IS_AC3));',
      '    if false {\n        return Err(refusal(PROFILE_IS_AC3));'),
+    # round 11, P5 (K17): the review of the profiles. Two programmes, the
+    # start of a CMAF track, stream type 2 at an ATSC access unit, each
+    # constant field of J.1.5.1, and the rate of F.6.2.2
+    ('r11-p5-any-independent-opens',
+     'crates/oadec-engine/src/eac3.rs',
+     '        self.syncframes += 1;\n        let key = (header.stream_type as u8, header.substream_id);\n'
+     '        let opens = header.syntax == Syntax::Ac3\n'
+     '            || (header.stream_type != StreamType::Dependent && header.substream_id == 0);',
+     '        self.syncframes += 1;\n        let key = (header.stream_type as u8, header.substream_id);\n'
+     '        let opens = header.syntax == Syntax::Ac3\n'
+     '            || (header.stream_type != StreamType::Dependent);'),
+    ('r11-p5-cmaf-start-of-dependents-taken',
+     'crates/oadec-engine/src/eac3.rs',
+     '            None => self.before_first += 1,\n',
+     '            None => {}\n'),
+    ('r11-p5-cmaf-start-of-unsynced-taken',
+     'crates/oadec-engine/src/eac3.rs',
+     '                } else {\n                    self.before_first += 1;\n                }\n',
+     '                }\n'),
+    ('r11-p5-cmaf-start-forgiven',
+     'crates/oadec-engine/src/eac3.rs',
+     '                if self.before_first > 0 && (self.unit.is_some()',
+     '                if self.before_first > 0 && false && (self.unit.is_some()'),
+    ('r11-p5-atsc-unit-of-stream-type-2-taken',
+     'crates/oadec-engine/src/eac3.rs',
+     '                    if header.stream_type == StreamType::Converted {\n'
+     '                        note(&mut self.unit_why',
+     '                    if false {\n'
+     '                        note(&mut self.unit_why'),
+    ('r11-p5-sample-rate-not-kept-constant',
+     'crates/oadec-engine/src/eac3.rs',
+     '                if let Some(i) = (0..5).find(|&i| was[i] != now[i]) {',
+     '                if let Some(i) = (0..3).find(|&i| was[i] != now[i]) {'),
+    ('r11-p5-frmsizecod-not-kept-constant',
+     'crates/oadec-engine/src/eac3.rs',
+     '                if let Some(i) = (0..5).find(|&i| was[i] != now[i]) {',
+     '                if let Some(i) = (0..4).find(|&i| was[i] != now[i]) {'),
+    ('r11-p5-rate-of-six-blocks',
+     'crates/oadec-engine/src/eac3.rs',
+     '            let per_six = u64::from(6 / header.blocks.clamp(1, 6));',
+     '            let per_six = u64::from(6 / header.blocks.clamp(6, 6));'),
 ]
 
 

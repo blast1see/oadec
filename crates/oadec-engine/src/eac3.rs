@@ -1838,17 +1838,21 @@ impl SubstreamOrder {
 /// 3-4. Dolby Digital to 640 kbit/s and 5.1, Dolby Digital Plus to 4.736
 /// Mbit/s and 7.1, both at 48 kHz.
 ///
-/// The rate is the stream's, every substream of every programme in it: the
-/// bytes of the syncframes from one that opens a frame (an AC-3 syncframe,
-/// or independent substream 0) to the next, over the time the opening one
-/// decodes to. It is followed on every run, which costs a sum and a
-/// comparison a syncframe, and judged only when the run asks
-/// (`verify --require-disc bd`), as `disc.bd_primary`.
+/// The rate is the stream's, every substream of every programme in it, as
+/// TS 102 366 F.6.2.2 sums it: the rate of each syncframe, its bytes over the
+/// time its own blocks decode to, summed from a syncframe that opens a frame
+/// (an AC-3 syncframe, or independent substream 0) to the next. Where every
+/// syncframe has the blocks of the one that opens the frame, that is the
+/// bytes of the frame over the time the opening one decodes to. It is
+/// followed on every run, which costs a sum and a comparison a syncframe,
+/// and judged only when the run asks (`verify --require-disc bd`), as
+/// `disc.bd_primary`.
 #[derive(Debug, Default)]
 struct DiscFit {
-    /// The frame being summed: its bytes so far, and the sample rate and
-    /// block count of the syncframe that opened it.
-    open: Option<(u64, u32, u8)>,
+    /// The frame being summed: the rates of its syncframes so far, each in
+    /// bit/s times 6 * 256 (`Self::SCALE`), so that a syncframe of 1, 2, 3
+    /// or 6 blocks adds a whole number and the sum is divided once.
+    open: Option<u64>,
     /// The frames summed, counted from 0.
     frames: u64,
     /// The highest rate of a frame in bit/s, and the frame it is in.
@@ -1869,6 +1873,9 @@ impl DiscFit {
     /// have, in bit/s, and the most channels, 5.1 and 7.1.
     const AC3: (u64, usize) = (640_000, 6);
     const EAC3: (u64, usize) = (4_736_000, 8);
+    /// What the sum of [`Self::open`] is divided by: six blocks of 256
+    /// samples.
+    const SCALE: u64 = 6 * 256;
 
     fn frame(&mut self, header: &FrameHeader) {
         use oadec_eac3::StreamType;
@@ -1880,20 +1887,21 @@ impl DiscFit {
             if header.sample_rate != 48_000 && self.other_rate.is_none() {
                 self.other_rate = Some((header.sample_rate, self.frames));
             }
-            self.open = Some((0, header.sample_rate, header.blocks));
+            self.open = Some(0);
         }
-        if let Some((bytes, ..)) = &mut self.open {
-            *bytes += header.frame_bytes as u64;
+        if let Some(sum) = &mut self.open {
+            // bytes * 8 * rate / (blocks * 256), times SCALE
+            let per_six = u64::from(6 / header.blocks.clamp(1, 6));
+            *sum += header.frame_bytes as u64 * 8 * u64::from(header.sample_rate) * per_six;
         }
     }
 
     /// The frame being summed is complete.
     fn close(&mut self) {
-        let Some((bytes, rate, blocks)) = self.open.take() else {
+        let Some(sum) = self.open.take() else {
             return;
         };
-        let samples = u64::from(blocks) * 256;
-        let bps = bytes * 8 * u64::from(rate) / samples.max(1);
+        let bps = sum / Self::SCALE;
         if self.peak.is_none_or(|(peak, _)| bps > peak) {
             self.peak = Some((bps, self.frames));
         }
@@ -2059,12 +2067,14 @@ fn note(reasons: &mut Reasons, kind: &'static str, why: impl FnOnce() -> String)
 /// A/52 asks `convsync` of the first syncframe of a PES payload, which may
 /// hold several access units, and J.1.4.1 of the first of every sample, so
 /// only a CMAF track needs it of each. Syncframes before the first access
-/// unit opens are not in one, and an access unit the stream ends in is not
-/// judged.
+/// unit opens are not in one, which a CMAF track, beginning with its first
+/// sample, does not have; an access unit the stream ends in is not judged.
 #[derive(Debug, Default)]
 struct ProfileFit {
     /// Syncframes seen, counted from 0.
     syncframes: u64,
+    /// Syncframes before the first access unit opens.
+    before_first: u64,
     /// The access unit open: its number from 0, and the blocks of each
     /// substream in it so far, independent substream 0 first.
     unit: Option<(u64, Vec<(SubstreamKey, u8)>)>,
@@ -2120,6 +2130,16 @@ impl ProfileFit {
                     None => 0,
                 };
                 if synced || have.is_some() {
+                    // G.3.3 asks stream type 0 of the first syncframe of a
+                    // PES payload, which opens an access unit
+                    if header.stream_type == StreamType::Converted {
+                        note(&mut self.unit_why, "strmtyp", || {
+                            format!(
+                                "access unit {next} opens at syncframe {n} of stream type 2, \
+                                 where G.3.3 has stream type 0"
+                            )
+                        });
+                    }
                     // A/52 asks convsync of the first syncframe of a PES
                     // payload, which may hold several access units and which
                     // a stream does not show; J.1.4.1 asks it of every
@@ -2133,15 +2153,18 @@ impl ProfileFit {
                         });
                     }
                     self.unit = Some((next, vec![(key, header.blocks)]));
+                } else {
+                    self.before_first += 1;
                 }
                 return;
             }
         }
-        if let Some((_, parts)) = &mut self.unit {
-            match parts.iter_mut().find(|(k, _)| *k == key) {
+        match &mut self.unit {
+            Some((_, parts)) => match parts.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, blocks)) => *blocks = blocks.saturating_add(header.blocks),
                 None => parts.push((key, header.blocks)),
-            }
+            },
+            None => self.before_first += 1,
         }
     }
 
@@ -2334,6 +2357,16 @@ impl ProfileFit {
             Profile::Atsc => units(&mut why),
             Profile::Cmaf => {
                 units(&mut why);
+                // a track begins with its first sample: a stream that does
+                // not is cut from one, or no track
+                if self.before_first > 0 && (self.unit.is_some() || self.first_set.is_some()) {
+                    let before = self.before_first;
+                    why.push(format!(
+                        "{before} syncframe{} before the first sample opens, where J.1.4.1 has \
+                         the track begin with independent substream 0 and convsync 1",
+                        if before == 1 { "" } else { "s" }
+                    ));
+                }
                 why.extend(self.cmaf_why.iter().map(|(_, w)| w.clone()));
                 if disc.plus {
                     let bsid = |key: SubstreamKey| {
@@ -8527,13 +8560,82 @@ mod r11_profile {
             }
         }
         // syncframes before the first convsync are in no access unit, and
-        // the access unit the stream ends in is not judged
+        // the access unit the stream ends in is not judged; a CMAF track
+        // begins with its first sample
         let mut frames = vec![opener(2, false, 200), dependent(2)];
         frames.extend(units(2, 2));
         frames.extend([opener(2, true, 200), dependent(2)]);
-        for profile in [Profile::Atsc, Profile::Cmaf] {
-            assert_eq!(judged(&frames, profile, 2), (vec![], 0), "{profile:?}");
+        assert_eq!(judged(&frames, Profile::Atsc, 2), (vec![], 0));
+        assert_eq!(
+            said(&frames, Profile::Cmaf),
+            "CMAF no: 2 syncframes before the first sample opens, where J.1.4.1 has the track \
+             begin with independent substream 0 and convsync 1"
+        );
+        // so does a stream that begins with a dependent syncframe of six
+        let mut late = vec![dependent(6)];
+        late.extend(units(6, 2));
+        assert_eq!(judged(&late, Profile::Atsc, 2), (vec![], 0));
+        assert_eq!(
+            said(&late, Profile::Cmaf),
+            "CMAF no: 1 syncframe before the first sample opens, where J.1.4.1 has the track \
+             begin with independent substream 0 and convsync 1"
+        );
+    }
+
+    #[test]
+    fn independent_substream_1_is_in_the_access_unit_of_substream_0() {
+        // two programmes of three blocks a syncframe, convsync set where an
+        // access unit opens: independent substream 1 opens none
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            for i in 0..2 {
+                frames.push(opener(3, i == 0, 200));
+                frames.push(other(StreamType::Independent, 1, 3));
+            }
         }
+        assert_eq!(judged(&frames, Profile::Atsc, 2), (vec![], 0));
+        assert_eq!(judged(&frames, Profile::BdSecondary, 2), (vec![], 0));
+        assert_eq!(
+            said(&frames, Profile::Cmaf),
+            "CMAF no: independent substream 1 in syncframe 1, where J.1.5.2.1 has independent \
+             substream 0 and at most dependent substream 0"
+        );
+    }
+
+    #[test]
+    fn an_atsc_access_unit_opens_with_stream_type_0() {
+        let converted: Vec<_> = units(6, 3)
+            .into_iter()
+            .map(|(frame, header)| match header.stream_type {
+                StreamType::Independent => (
+                    frame,
+                    FrameHeader {
+                        stream_type: StreamType::Converted,
+                        ..header
+                    },
+                ),
+                _ => (frame, header),
+            })
+            .collect();
+        assert_eq!(
+            said(&converted, Profile::Atsc),
+            "ATSC no: access unit 0 opens at syncframe 0 of stream type 2, where G.3.3 has \
+             stream type 0"
+        );
+        // Annex G is of E-AC-3: an AC-3 stream is not judged by the profile
+        let ac3: Vec<_> = (0..4)
+            .map(|_| {
+                let (frame, header) = opener(6, false, 200);
+                (
+                    frame,
+                    FrameHeader {
+                        syntax: Syntax::Ac3,
+                        ..header
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(judged(&ac3, Profile::Atsc, 2), (vec![], 0));
     }
 
     #[test]
@@ -8603,9 +8705,8 @@ mod r11_profile {
         };
         // J.1.5.2.1: stream type 2, and substreams other than 0
         assert!(
-            cmaf(&changed(2, &|h| h.stream_type = StreamType::Converted)).starts_with(
-                "CMAF no: syncframe 2 is of stream type 2, which J.1.5.2.1 does not allow"
-            )
+            cmaf(&changed(2, &|h| h.stream_type = StreamType::Converted))
+                .contains("syncframe 2 is of stream type 2, which J.1.5.2.1 does not allow")
         );
         assert!(
             cmaf(&with(2, other(StreamType::Dependent, 1, 6))).starts_with(
@@ -8627,6 +8728,35 @@ mod r11_profile {
         assert_eq!(
             cmaf(&changed(4, &|h| h.lfeon = true)),
             "CMAF no: lfeon of independent substream 0 goes from 0 to 1 in syncframe 4, \
+             where F.1 and J.1.5.1 keep it"
+        );
+        // and the sample rate, mid-stream
+        assert_eq!(
+            cmaf(&changed(4, &|h| h.sample_rate = 44_100)),
+            "CMAF no: the sample rate of independent substream 0 goes from 48000 to 44100 in \
+             syncframe 4, where F.1 and J.1.5.1 keep it; a sample rate of 44100 Hz in frame 2, \
+             where J.3 has 48000 Hz"
+        );
+        // and frmsizecod of an AC-3 stream
+        let mut ac3: Vec<_> = (0..4)
+            .map(|_| {
+                let (frame, header) = opener(6, false, 200);
+                (
+                    frame,
+                    FrameHeader {
+                        syntax: Syntax::Ac3,
+                        bsid: 8,
+                        frmsizecod: Some(10),
+                        ..header
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(judged(&ac3, Profile::Cmaf, 2), (vec![], 0));
+        ac3[2].1.frmsizecod = Some(12);
+        assert_eq!(
+            cmaf(&ac3),
+            "CMAF no: frmsizecod of independent substream 0 goes from 10 to 12 in syncframe 2, \
              where F.1 and J.1.5.1 keep it"
         );
         // F.1: so is the number of substreams
@@ -8759,6 +8889,26 @@ mod r11_profile {
                  a sample rate of 44100 Hz in frame 0, where Figure 3-5 has 48000 Hz"
             ]
         );
+    }
+
+    #[test]
+    fn the_rate_of_a_frame_sums_the_rate_of_each_syncframe() {
+        // F.6.2.2: 100 bytes of one block at 48 kHz are 150 kbit/s, and 200
+        // bytes of six 50; the frame they are in is 200 kbit/s, not its
+        // 300 bytes over the one block of the syncframe that opens it
+        let (frame, header) = opener(1, true, 100);
+        let frames = [
+            (frame.clone(), header.clone()),
+            other(StreamType::Independent, 1, 6),
+            (frame, header),
+        ];
+        let mut disc = DiscFit::default();
+        for (_, header) in &frames {
+            disc.frame(header);
+        }
+        disc.close();
+        assert_eq!(disc.peak, Some((200_000, 0)));
+        assert_eq!(judged(&frames, Profile::BdSecondary, 2), (vec![], 0));
     }
 
     fn fixture(name: &str) -> Source {

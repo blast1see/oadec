@@ -512,7 +512,7 @@ oadec_diag::catalog! {
         id: "profile.atsc",
         severity: Error,
         legacy: None,
-        summary: "verify --require-profile atsc: the stream breaks what A/52 Annex G asks of an E-AC-3 access unit: six blocks of every substream present, beginning with independent substream 0, counted, in frames of fewer than six blocks, from a first that begins with convsync set",
+        summary: "verify --require-profile atsc: the stream breaks what A/52 Annex G asks of an E-AC-3 access unit: six blocks of every substream present, beginning with independent substream 0 of stream type 0, counted, in frames of fewer than six blocks, from a first that begins with convsync set",
         provenance: [spec(A52, "Annex G, 3.3"), measured(R11_PROFILES)],
     },
     /// `verify --require-profile cmaf`: a stream a CMAF track of the Core
@@ -521,7 +521,7 @@ oadec_diag::catalog! {
         id: "profile.cmaf",
         severity: Error,
         legacy: None,
-        summary: "verify --require-profile cmaf: the stream breaks a constraint TS 102 366 Annex J puts on a CMAF track of the Core Audio Media Profile: samples of six blocks of every substream, each opening with convsync set where frames have fewer, parameters that stay constant, one independent and at most one dependent substream, 48 kHz, 3024 kbit/s at most",
+        summary: "verify --require-profile cmaf: the stream breaks a constraint TS 102 366 Annex J puts on a CMAF track of the Core Audio Media Profile: a track that begins with its first sample, samples of six blocks of every substream, each opening with convsync set where frames have fewer, parameters that stay constant, one independent and at most one dependent substream, 48 kHz, 3024 kbit/s at most",
         provenance: [spec(TS_102_366, "J.1.4.1, J.1.5, J.3, F.1"), measured(R11_PROFILES)],
     },
 }
