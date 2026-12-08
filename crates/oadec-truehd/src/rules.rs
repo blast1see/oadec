@@ -262,7 +262,7 @@ oadec_diag::catalog! {
         id: "timing.gap",
         severity: Warning,
         legacy: None,
-        summary: "a timing jump that is not a valid seamless branch, at which both clocks move on, the input one by more than 75 ms, and the output timing comes later than the access units before it end: the timeline the stream codes has a gap no access unit fills, and the decode gives the units on either side of it one after the other (the magnitude is the gap in samples). A valid branch is not asked: its two 16-bit clocks read the same whether they moved on or went back together",
+        summary: "a timing jump that is not a valid seamless branch, at which both 16-bit clocks read as moving on, the input one by more than 75 ms, and the output timing as coming later than the access units before it end: a gap in the timeline the stream codes that no access unit fills, or both clocks gone back together by the rest of their range, which the stream does not tell apart (the magnitude is the reading forward, in samples; the message gives both). The decode gives the units on either side one after the other. A valid branch is not asked: its two clocks read the same either way",
         provenance: [spec(DOLBY_HL, "2.7")],
     },
     /// Major syncs too far apart.

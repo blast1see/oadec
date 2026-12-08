@@ -147,8 +147,11 @@ fn units_left_out_at_a_jump_that_is_not_valid_are_a_gap() {
     assert_eq!(named.magnitude, gap);
     assert_eq!(named.first.at.unit, Some(keep as u64));
     assert!(
-        named.first.message.contains(&format!("{gap} samples"))
-            && named.first.message.contains("jump"),
+        named.first.message.starts_with(&format!(
+            "a gap of {gap} samples ({:.1} ms), or the clocks went back {} samples (",
+            gap as f64 / 48.0,
+            65_536 - gap
+        )),
         "{}",
         named.first.message
     );
@@ -158,6 +161,44 @@ fn units_left_out_at_a_jump_that_is_not_valid_are_a_gap() {
             .get(RuleId::TimingInvalidBranch)
             .map(|r| r.count),
         Some(1)
+    );
+}
+
+/// A stream laid after a part of itself, both clocks going back about
+/// 40 000 samples together, with the input timing of the second part moved
+/// back 200 more, as in the jump above: the branch is invalid, and its 16
+/// bits read as both clocks moving on the rest of their range. The rule
+/// names that reading as it names a gap, and the message gives the other
+/// beside it, for the stream does not tell them apart (review R1 of the
+/// second review).
+#[test]
+fn clocks_that_go_back_at_a_jump_that_is_not_valid_read_both_ways() {
+    let units = plain_of(1300);
+    let from = sync_at_or_after(&units, 250);
+    let keep = 1250;
+    let joined: Vec<Vec<u8>> = units[..keep]
+        .iter()
+        .chain(&units[from..])
+        .cloned()
+        .collect();
+    let bytes = input_back(&joined, keep, 200);
+    let back = (keep - from) as u64 * SPA;
+    let scan = scan::scan_with(&Source::memory("back", bytes), 20).expect("scanned");
+    let t = &scan.timing_stats;
+    assert_eq!((t.valid_branches, t.invalid_branches), (0, 1), "{t:?}");
+    let named = scan
+        .diag
+        .tally
+        .get(RuleId::TimingGap)
+        .expect("the reading forward is named");
+    assert_eq!(named.magnitude, 65_536 - back);
+    assert!(
+        named.first.message.ends_with(&format!(
+            ", or the clocks went back {back} samples ({:.1} ms)",
+            back as f64 / 48.0
+        )),
+        "{}",
+        named.first.message
     );
 }
 

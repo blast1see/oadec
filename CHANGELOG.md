@@ -33,17 +33,20 @@ Semantic Versioning.
   the option the output ends at the change, as before
   ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
 - **Rule `timing.gap`** (warning): a TrueHD timing jump that is not a valid
-  seamless branch, at which the input clock moves on by more than 75 ms and
-  the output clock forward, so the timeline the stream codes has a gap no
-  access unit fills; the magnitude is the gap in samples. A valid branch is
-  not asked: two 16-bit clocks that go back together read as two that move
-  on, as a stream laid after a part of itself shows. `timing.invalid_branch`
-  is judged as before ([`docs/truehd.md`](docs/truehd.md#seamless-branches)).
+  seamless branch, at which the input clock reads as moving on by more than
+  75 ms and the output clock forward: a gap in the timeline the stream codes
+  that no access unit fills, or both clocks gone back together by the rest
+  of their 16-bit range, which the stream does not tell apart. The message
+  gives both readings (`a gap of N samples (X ms), or the clocks went back M
+  samples (Y ms)`); the magnitude is the gap in samples. A valid branch is
+  not asked: a stream laid after a part of itself goes back there together,
+  and reads as a gap. `timing.invalid_branch` is judged as before
+  ([`docs/truehd.md`](docs/truehd.md#seamless-branches)).
 
 ### Changed
 
 - The reports of `verify` and of a decode name `timing.gap` where a stream
-  has such a gap: a warning line, and the rule in `--json`. Exit codes do not
+  has such a jump: a warning line, and the rule in `--json`. Exit codes do not
   change under any `--fail-on`: the jump it is named at is an invalid branch,
   an error already. None of the 127 reference streams has one.
 

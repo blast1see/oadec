@@ -1303,7 +1303,9 @@ impl Scan {
                 });
             }
             // A gap is named at the unit of its jump, one that is not a valid
-            // branch, and judges nothing by default (round 11).
+            // branch, and judges nothing by default (round 11). The 16 bits
+            // of the clocks read the same had both gone back the rest of
+            // their range together, and the message says both readings.
             if let Some(gap) = model.unit_gap()
                 && let Some(b) = model.unit_branch()
             {
@@ -1315,13 +1317,15 @@ impl Scan {
                         ..Location::default()
                     }
                 };
-                let rate = model.config().sampling_frequency;
+                let rate = f64::from(model.config().sampling_frequency.max(1));
+                let back = 0x1_0000 - gap;
                 self.diag
                     .tally
                     .add(RuleId::TimingGap, at, u64::from(gap), || {
                         format!(
-                            "{gap} samples ({:.1} ms) between the units on either side of the jump",
-                            f64::from(gap) * 1000.0 / f64::from(rate.max(1)),
+                            "a gap of {gap} samples ({:.1} ms), or the clocks went back {back} samples ({:.1} ms)",
+                            f64::from(gap) * 1000.0 / rate,
+                            f64::from(back) * 1000.0 / rate,
                         )
                     });
             }

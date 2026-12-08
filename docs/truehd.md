@@ -888,14 +888,21 @@ on 65536 - D, and a stream laid after a part of itself does just that at a
 valid branch (going back 40 000 samples at 48 kHz reads as a gap of 25 536,
 532 ms). So a valid branch is not asked for a gap at all, units cut out
 included; the rule names the reading forward where the jump is
-`timing.invalid_branch` already, as at the one library track it was found
-on. That error fails the run under the default `--fail-on error` and under
-`--fail-on warning` alike, so the exit code of a stream does not change with
-the rule. Half the range of the clocks bounds what can be named: a gap of
-32 768 samples or more reads as a clock that went back, which is 683 ms at
-48 kHz, 341 ms at 96 kHz, 186 ms at 176.4 kHz and 171 ms at 192 kHz. A jump
-at a change of the configuration is not judged (the timing model starts over
-there), so a gap at one is not named either. The rule rests on section 2.7
+`timing.invalid_branch` already. There the reading is no surer: two clocks
+that went back together by the rest of their range read the same, and a
+stream laid after a part of itself with its input timing moved does that at
+an invalid branch. The message gives both readings, `a gap of N samples (X
+ms), or the clocks went back 65536 - N samples (Y ms)`, and the magnitude is
+N; which one is true takes a clock outside the elementary stream, such as
+the timestamps of the container it came in. The invalid branch fails the
+run under the default `--fail-on error` and under `--fail-on warning` alike,
+so the exit code of a stream does not change with the rule. Half the range
+of the clocks bounds what can be named: a gap of about 32 768 samples or
+more reads as a clock that went back (the bound moves with the input clock
+by the difference of the advances), which is about 683 ms at 48 kHz, 341 ms
+at 96 kHz, 186 ms at 176.4 kHz and 171 ms at 192 kHz. A jump at a change of
+the configuration is not judged (the timing model starts over there), so a
+gap at one is not named either. The rule rests on section 2.7
 alone, which gives each unit its time and says nothing of a gap between two
 of them; what a decoder does in one is not written down. This decoder gives
 the units on either side one after the other, as it does at every jump. The
