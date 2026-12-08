@@ -336,3 +336,142 @@ fn split_is_refused_where_it_has_no_files_to_write() {
     assert_eq!(ran.status.code(), Some(2));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `oadec decode -` of `bytes` given on standard input, with `args`.
+fn decode_stdin(bytes: &[u8], args: &[&str]) -> Output {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(["decode", "-"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run oadec");
+    let mut stdin = child.stdin.take().unwrap();
+    let bytes = bytes.to_vec();
+    let feeding = std::thread::spawn(move || {
+        let _ = stdin.write_all(&bytes);
+    });
+    let ran = child.wait_with_output().expect("ran");
+    feeding.join().unwrap();
+    ran
+}
+
+/// The files of DAMF set `base` but its header, which names them.
+fn damf_set(base: &Path) -> (Vec<u8>, Vec<u8>) {
+    let file = |ext: &str| {
+        let mut path = base.as_os_str().to_os_string();
+        path.push(ext);
+        std::fs::read(PathBuf::from(path)).expect("written")
+    };
+    (file(".atmos.audio"), file(".atmos.metadata"))
+}
+
+/// A TrueHD stream whose object presentation goes away and comes back
+/// (a stereo stream in the middle) is written to a DAMF set before the
+/// gap and one after it under split, each as the object part alone writes
+/// it, from a file and from standard input alike; the loss report is one
+/// a set. Without split the output ends where the presentation goes away.
+/// The followed change is no fault; the timing of the units laid end to
+/// end is (exit 7), the first problem either way.
+#[test]
+fn a_truehd_object_output_is_split_into_sets() {
+    let dir = temp("damf");
+    let scene = fixture("authored-scene.mlp");
+    let both = [scene.clone(), fixture("truehd-20-44k.thd"), scene.clone()].concat();
+    let alone = dir.join("alone");
+    let ran = decode(&dir, "alone", &scene, &["--format", "damf"], &alone);
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
+    let split = ["--format", "damf", "--on-layout-change", "split"];
+    let file = dir.join("file");
+    let losses = dir.join("losses.json");
+    let mut args = split.to_vec();
+    args.extend_from_slice(&["--loss-report", losses.to_str().unwrap()]);
+    let ran = decode(&dir, "both", &both, &args, &file);
+    let said = text(&ran.stderr);
+    let joined = "first problem: access unit 2511: timing jump";
+    assert_eq!(ran.status.code(), Some(7), "{said}");
+    assert!(
+        said.contains(joined) && !said.contains("config.changed"),
+        "{said}"
+    );
+    assert!(said.contains("split at access unit"), "{said}");
+    assert_eq!(damf_set(&file), damf_set(&alone), "the first set");
+    assert_eq!(
+        damf_set(&dir.join("file.002")),
+        damf_set(&alone),
+        "the second set"
+    );
+    assert!(!dir.join("file.003.atmos").exists());
+    assert!(losses.exists() && dir.join("losses.002.json").exists());
+    let piped = dir.join("piped");
+    let mut args = split.to_vec();
+    args.extend_from_slice(&["-o", piped.to_str().unwrap()]);
+    let ran = decode_stdin(&both, &args);
+    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+    assert!(text(&ran.stderr).contains(joined));
+    assert_eq!(
+        damf_set(&piped),
+        damf_set(&alone),
+        "the first set read once"
+    );
+    assert_eq!(damf_set(&dir.join("piped.002")), damf_set(&alone));
+    // ADM: a file a set
+    let adm = dir.join("adm");
+    let ran = decode(
+        &dir,
+        "both",
+        &both,
+        &["--format", "adm", "--on-layout-change", "split"],
+        &adm,
+    );
+    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+    assert!(dir.join("adm.wav").exists() && dir.join("adm.002.wav").exists());
+    // without split: one set, the first part's
+    let stop = dir.join("stop");
+    let ran = decode(&dir, "both", &both, &["--format", "damf"], &stop);
+    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+    assert!(!text(&ran.stderr).contains("split at"));
+    assert_eq!(damf_set(&stop), damf_set(&alone));
+    assert!(!dir.join("stop.002.atmos").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Split of an object output is for a TrueHD stream: the object output of
+/// an E-AC-3 programme and a render refuse it, and an object output still
+/// refuses stop and fixed.
+#[test]
+fn object_split_is_refused_where_it_has_no_sets_to_write() {
+    let dir = temp("damf-refused");
+    let out = dir.join("out");
+    for (stream, args, words) in [
+        (
+            "authored-scene.ec3",
+            vec!["--format", "damf", "--on-layout-change", "split"],
+            "the object output of an E-AC-3 programme takes no --on-layout-change",
+        ),
+        (
+            "authored-scene.mlp",
+            vec!["--render", "2.0", "--on-layout-change", "split"],
+            "--on-layout-change and --start are of a decode of channels",
+        ),
+        (
+            "authored-scene.mlp",
+            vec!["--format", "damf", "--on-layout-change", "stop"],
+            "--on-layout-change says what a decode to samples",
+        ),
+        (
+            "authored-scene.mlp",
+            vec!["--format", "adm", "--on-layout-change", "fixed"],
+            "--on-layout-change says what a decode to samples",
+        ),
+    ] {
+        let ran = decode(&dir, "in", &fixture(stream), &args, &out);
+        let said = text(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(2), "{stream} {args:?}: {said}");
+        assert!(said.contains(words), "{stream} {args:?}: {said}");
+    }
+    assert!(!dir.join("out.atmos").exists() && !dir.join("out.wav").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}

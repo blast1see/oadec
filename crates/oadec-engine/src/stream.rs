@@ -95,7 +95,7 @@ pub const FIXED_LAYOUT_IS_EAC3: &str = "--on-layout-change fixed keeps the layou
 /// What a policy for a change of layout with an object output is told.
 pub const LAYOUT_CHANGE_IS_SAMPLES: &str = "--on-layout-change says what a decode to samples \
      does when the channels or the sampling frequency change: it applies to --format pcm, wav, \
-     caf or w64";
+     caf or w64, and split to --format damf or adm of a TrueHD stream as well";
 
 /// What is done when the channels or the sampling frequency of a stream
 /// change in the middle of it.

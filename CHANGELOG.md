@@ -6,6 +6,51 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- **`oadec_engine::damf::Options` takes `split`**, for `--on-layout-change
+  split` of an object output (`false` in `Options::default()`). Code outside
+  the workspace that builds it with every field named must name it.
+
+### Added
+
+- **`decode --format damf|adm --on-layout-change split` of a TrueHD
+  stream**: a set for each configuration of the object presentation, named
+  as the parts of a sample output are (`OUT.atmos`, `OUT.002.atmos`, ...;
+  `OUT.wav`, `OUT.002.wav`, ... for ADM). Each set is what a decode of its
+  part alone writes, its events timed from its own start, with a loss report
+  of its own under `--loss-report` (`losses.json`, `losses.002.json`, ...).
+  A stretch without the presentation ends a set, and the change that brings
+  it back begins the next. A stream read as it arrives splits as a file
+  does. A change the decode followed is not a fault by itself. The object
+  output of an E-AC-3 programme and `--render` refuse it (exit 2); without
+  the option the output ends at the change, as before
+  ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
+- **Rule `timing.gap`** (warning): a TrueHD timing jump at which the input
+  clock moves on by more than 75 ms and the output clock forward, so the
+  timeline the stream codes has a gap no access unit fills; the magnitude is
+  the gap in samples. It is named whether or not the jump is a valid seamless
+  branch, and `timing.invalid_branch` is judged as before
+  ([`docs/truehd.md`](docs/truehd.md#seamless-branches)).
+
+### Changed
+
+- The reports of `verify` and of a decode name `timing.gap` where a stream
+  has such a gap: a warning line, and the rule in `--json`. Exit codes do not
+  change (a warning fails only `--fail-on warning`). None of the 127
+  reference streams has one.
+
+### Fixed
+
+- The pass ahead of a TrueHD object output, which past its first 1200
+  access units only parses while it looks for the first whole Object Audio
+  Metadata payload, now ends that look where the channels of the
+  presentation change under one configuration (their count at a restart
+  header, their assignment at a major sync), as the decode does. Before, it
+  read on and could take the warp mode and trim configurations of the output
+  from a payload of the part after the change, which the output never
+  reaches.
+
 ## [0.13.0] - 2026-12-08
 
 ### Breaking

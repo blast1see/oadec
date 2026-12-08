@@ -398,7 +398,7 @@ pub struct Session {
 
 /// The substream whose matrices make presentation `p` of `config`: the
 /// presentation itself, or the one it is a copy of.
-fn source_of(config: &oadec_truehd::StreamConfig, p: usize) -> usize {
+pub(crate) fn source_of(config: &oadec_truehd::StreamConfig, p: usize) -> usize {
     match config.presentations.kind(p) {
         oadec_truehd::PresentationKind::CopyOf(i) => i,
         _ => p,

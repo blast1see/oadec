@@ -1362,7 +1362,9 @@ where
                 } else if eac3::is_eac3(&source).unwrap_or(false)
                     && matches!(format, Format::Damf | Format::Adm)
                 {
-                    if core_only {
+                    if on_layout_change.is_some() {
+                        Err(anyhow::anyhow!(damf::SPLIT_IS_TRUEHD))
+                    } else if core_only {
                         // The object programme is the whole programme and the JOC
                         // downmix needs every channel of it, so the two cannot be
                         // asked for together.
@@ -1406,6 +1408,8 @@ where
                             // refused above for E-AC-3
                             on_error: None,
                             render: None,
+                            // refused below for E-AC-3
+                            split: false,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1503,6 +1507,7 @@ where
                         joc: JocOverrides::default(),
                         on_error,
                         render: None,
+                        split: on_layout_change == Some(LayoutChange::Split),
                     };
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)

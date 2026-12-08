@@ -312,7 +312,45 @@ silently. `--on-layout-change` says what is done:
 
 A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
-layout. An object output refuses the option.
+layout. An object output takes `split` alone, and of a TrueHD stream alone
+(below); `stop` and `fixed` with it, and `split` with the object output of an
+E-AC-3 programme or with `--render`, are refused (exit 2).
+
+### An object output that splits
+
+`--format damf` or `adm` of a TrueHD stream with `--on-layout-change split`
+(round 11) writes a set for each configuration of the object presentation,
+as `split` writes a part of samples: the first set is the one named,
+`OUT.atmos` and its two files (`OUT.wav` for ADM), the second `OUT.002.atmos`
+(`OUT.002.wav`), and so on. A set begins where the configuration changes, or
+the channels of the presentation under one configuration, and each is what a
+decode of its part of the stream alone writes: its header declares its own
+programme, its events are timed from its own start, and its warp mode and
+trim configurations are those of the first whole payload of its part. With
+`--loss-report FILE` each set has a ledger of its own: the first set's is
+`FILE`, and the others' are named as the sets are (`losses.002.json` after
+`losses.json`).
+
+A change to a configuration without the presentation (a stretch of the
+stream that carries no objects) ends the set there, and the change that
+brings the presentation back begins the next one; nothing is written of the
+stretch between. Each split is said on standard error, with its access unit
+and byte offset, after the summary of the set it ends:
+
+```
+DAMF: 96000 frames x 21 channels (0:00:02.000) in out.atmos.audio
+split at access unit 2400 (byte 546456): the presentation is not in the configuration from there; the next set begins where a change brings it back
+DAMF: 96000 frames x 21 channels (0:00:02.000) in out.002.atmos.audio
+```
+
+What the decode says of a later set is prefixed with its name (`set
+out.002: note: ...`). A stream read as it arrives (`-` or a pipe) splits as a
+file does: the units from a change are held, up to 64 MiB, while a pass ahead
+reads the first payloads of the set they begin, as the first set's are, and
+the decode takes them after it. The verdict is the one `split` gives samples:
+a change the decode followed is not a fault by itself, and every other rule
+still counts ([`exit-codes.md`](exit-codes.md#a-decode-to-standard-output)).
+Without the option the object output ends at the change, as it always did.
 
 A TrueHD decoder that follows a change decodes the unit of the change once,
 with the new configuration, and starts every substream again there, as at

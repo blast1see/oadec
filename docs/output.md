@@ -6,7 +6,11 @@ in the one asked for, as one file of every channel or as a mono file of each.
 The object outputs (`--format damf`, `--format adm`) are of another kind and
 are described in the [README](../README.md) and
 [`dolby-tools.md`](dolby-tools.md); none of what follows applies to them, and
-`--sample-format` and `--split-mono` with either are refused (exit 2).
+`--sample-format` and `--split-mono` with either are refused (exit 2). Of a
+TrueHD stream they take `--on-layout-change split`, which writes a set for
+each configuration (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`,
+`OUT.002.wav`, ... for ADM), named as the parts of a sample output are
+([`streaming.md`](streaming.md#an-object-output-that-splits)).
 
 ## Containers: `--format`
 
