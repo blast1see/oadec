@@ -2102,8 +2102,8 @@ fn read_through(
 }
 
 /// Bytes of the WAVE header a stream of integers to standard output begins
-/// with; a stream of floats has a `fact` chunk too,
-/// [`decode::WAV_FACT_LEN`] more.
+/// with. A stream of floats has a `fact` chunk too, [`decode::WAV_FACT_LEN`]
+/// more: its header is not this long, and its samples do not begin here.
 pub const STREAM_WAVE_HEADER_LEN: usize = 12 + 8 + 40 + 8;
 
 /// What the `RIFF` size and the `data` size of a WAVE stream hold: the

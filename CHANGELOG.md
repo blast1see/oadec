@@ -19,6 +19,14 @@ Semantic Versioning.
   the decode begins at. Code outside the workspace that builds them must
   name the field (`false` keeps the files as they were). `PcmSink` has
   `first_sample`, with a default that does nothing.
+- **`decode::WAV_HEADER_LEN`, `decode::WAV_DATA_SIZE_POS` and
+  `stream::STREAM_WAVE_HEADER_LEN` hold for files and streams of integers
+  without `bext` only**: a file or stream of floats has a `fact` chunk
+  (12 bytes, `decode::WAV_FACT_LEN`) before `data`, and `--bext` a `bext`
+  chunk (610 bytes) before `fmt `. In a file of floats the bytes at
+  `WAV_DATA_SIZE_POS` are the size of `fact`, and 68 bytes into a stream of
+  floats is the `fact` chunk, not the samples. Code outside the workspace
+  that reads an output by these constants must find `data` by its chunks.
 
 ### Added
 

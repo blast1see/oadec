@@ -925,12 +925,17 @@ impl Options {
     }
 }
 
-/// Bytes of the WAVE header `decode` writes: `RIFF`/`WAVE`, the `JUNK` chunk
-/// that becomes `ds64` past 4 GiB, a 40-byte extensible `fmt `, and the
-/// `data` chunk header.
+/// Bytes of the WAVE header `decode` writes for a file of integers without
+/// `bext`: `RIFF`/`WAVE`, the `JUNK` chunk that becomes `ds64` past 4 GiB, a
+/// 40-byte extensible `fmt `, and the `data` chunk header. A file of floats
+/// has a `fact` chunk before `data`, [`WAV_FACT_LEN`] more, and `--bext` a
+/// `bext` chunk before `fmt `, 8 + [`BEXT_LEN`] more.
 pub const WAV_HEADER_LEN: u64 = 12 + 8 + oadec_spatial::DS64_LEN as u64 + 8 + 40 + 8;
 
-/// Byte offset of the 32-bit size of the `data` chunk.
+/// Byte offset of the 32-bit size of the `data` chunk, in a file of
+/// integers without `bext` ([`WAV_HEADER_LEN`]). In every file it is the
+/// four bytes before the samples, which `fact` and `bext` push further on;
+/// in a file of floats the bytes here are the size of `fact`.
 pub const WAV_DATA_SIZE_POS: u64 = WAV_HEADER_LEN - 4;
 
 /// Bytes of the `fact` chunk of a WAVE file of floats, between `fmt ` and
