@@ -266,7 +266,9 @@ second of the stream (1200 access units); with `--warp-mode stream` or
 `--trim-mode stream`, the defaults since round 10, its first whole payload
 too, the first whose elements all fit their declared sizes, from which the
 header is written when the files open. A file is read ahead for them in a
-pass of its own, for the whole payload to the end of the file. A stream read
+pass of its own, for the whole payload to the end of the file. On a file
+without a whole payload in its first 1200 access units the pass ahead reads
+the rest of the file once. A stream read
 once holds the units that pass reads and the decode takes them after it, so
 nothing of the stream is read twice and nothing is lost: the first second at
 most, and while it looks for the whole payload at most the first 64 MiB of
