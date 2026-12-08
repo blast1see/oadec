@@ -1302,6 +1302,34 @@ impl Scan {
                     )
                 });
             }
+            // A gap is named at the unit of its jump, valid branch or not, and
+            // judges nothing by default (round 11).
+            if let Some(gap) = model.unit_gap()
+                && let Some(b) = model.unit_branch()
+            {
+                let at = if b.unit == index {
+                    at_unit
+                } else {
+                    Location {
+                        unit: Some(b.unit),
+                        ..Location::default()
+                    }
+                };
+                let rate = model.config().sampling_frequency;
+                self.diag
+                    .tally
+                    .add(RuleId::TimingGap, at, u64::from(gap), || {
+                        format!(
+                            "{gap} samples ({:.1} ms) between the units on either side of the {}",
+                            f64::from(gap) * 1000.0 / f64::from(rate.max(1)),
+                            if b.is_valid() {
+                                "seamless branch"
+                            } else {
+                                "jump"
+                            }
+                        )
+                    });
+            }
             if let Some(interval) = spacing
                 && !opens_a_bitstream(index, model.recent_branch_units())
             {

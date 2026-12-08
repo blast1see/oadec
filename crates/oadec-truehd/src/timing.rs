@@ -158,6 +158,11 @@ pub struct TimingModel {
     rate_changed: bool,
     /// That change, for the access unit being read.
     rate_changed_this_unit: bool,
+    /// The input timing interval of the access unit being read, from the
+    /// one before it (0 at the first unit).
+    interval: u32,
+    /// The gap judged in the access unit being read ([`TimingModel::unit_gap`]).
+    unit_gap: Option<u32>,
     /// The peak data rate the previous access unit's bytes were carried at,
     /// which is what the data-rate condition measures them against. It differs
     /// from the rate in force only in an access unit whose major sync changed
@@ -211,6 +216,8 @@ impl TimingModel {
             unit_branch: None,
             rate_changed: false,
             rate_changed_this_unit: false,
+            interval: 0,
+            unit_gap: None,
             branches: Vec::new(),
             valid: 0,
             invalid: 0,
@@ -281,12 +288,15 @@ impl TimingModel {
         self.judged_this_unit = false;
         self.valid_branch_this_unit = false;
         self.unit_branch = None;
+        self.unit_gap = None;
+        self.interval = 0;
         // The major sync of this access unit, if it carried one, was read
         // before the unit began.
         self.rate_changed_this_unit = std::mem::take(&mut self.rate_changed);
         self.input_jump = false;
         if self.has_prev {
             let interval = u32::from(input_timing.wrapping_sub(self.prev_input_timing));
+            self.interval = interval;
             let too_short = interval < spa >> 2;
             let under_fifo = interval < self.prev_fifo;
             // The previous access unit had to arrive during this interval, and
@@ -399,6 +409,7 @@ impl TimingModel {
                 }
                 self.recent = [Some(branch.unit), self.recent[0]];
                 self.unit_branch = Some(branch);
+                self.unit_gap = self.gap_at(r.output_delta);
             }
             self.judged_this_unit = true;
         }
@@ -411,6 +422,21 @@ impl TimingModel {
         // decoded, so presentations disagreed on the same access unit.
         r.branch = self.unit_branch;
         r
+    }
+
+    /// The gap of a jump whose restart header's output timing is `delta`
+    /// samples past the time the access units before it imply: both clocks
+    /// move on, the input one by more than 75 ms (the access units stopped
+    /// arriving for that long) and the output one forward, so the timeline
+    /// the stream codes has `delta` samples in it that no access unit
+    /// fills. An output timing that moves back (`delta` of 2^15 or more,
+    /// read as negative) is no gap. Dolby's description gives every access
+    /// unit its output time (section 2.7) and says nothing of a hole between
+    /// two of them, so this is named and judges nothing.
+    fn gap_at(&self, delta: Option<u16>) -> Option<u32> {
+        let delta = u32::from(delta?);
+        (self.interval > self.config.samples_per_75ms() && delta > 0 && delta < 0x8000)
+            .then_some(delta)
     }
 
     /// Ends the current access unit.
@@ -450,6 +476,18 @@ impl TimingModel {
     #[must_use]
     pub fn unit_branch(&self) -> Option<Branch> {
         self.unit_branch
+    }
+
+    /// The gap in the timeline the stream codes at the jump judged in the
+    /// access unit being read, in samples, or in the one just ended until the
+    /// next begins: both clocks moved on together, the input one by more than
+    /// 75 ms, and the output timing came that many samples later than the
+    /// units before it end. Whether the jump is a valid branch or not, the
+    /// decode gives the units on either side of the gap one after the other
+    /// and nothing for the gap itself.
+    #[must_use]
+    pub fn unit_gap(&self) -> Option<u32> {
+        self.unit_gap
     }
 
     /// The access units of the last two jumps seen, the latest first: where a
@@ -713,8 +751,54 @@ mod tests {
         );
         assert!(!b.is_valid());
         assert!(!m.valid_branch());
+        assert_eq!(m.unit_gap(), Some(8616), "both clocks move on 8616 samples");
         m.end_unit();
         assert_eq!((m.valid_branches(), m.invalid_branches()), (0, 1));
+        assert_eq!(m.unit_gap(), Some(8616), "named until the next unit begins");
+        assert!(!m.begin_unit(new_input.wrapping_add(40), 300));
+        assert_eq!(m.unit_gap(), None);
+    }
+
+    /// The model after 16 continuous units and one more whose input timing
+    /// is `interval` samples after the last one's and whose restart header's
+    /// output timing is `delta` samples past the time the units before imply.
+    fn jumped(interval: u16, delta: u16) -> TimingModel {
+        let mut m = TimingModel::new(cfg());
+        run_continuous(&mut m, 1000, 4000, 16);
+        let implied = 4000u16.wrapping_add(16 * 40);
+        m.begin_unit(1000u16.wrapping_add(15 * 40).wrapping_add(interval), 300);
+        let r = m.restart_header(0, implied.wrapping_add(delta));
+        assert_eq!(r.output_delta, Some(delta));
+        m
+    }
+
+    /// A gap needs both clocks to move on: the input one by more than 75 ms
+    /// (3600 samples at 48 kHz), the output one forward, by less than half
+    /// its period. It is named whether the branch is valid or not.
+    #[test]
+    fn a_gap_is_both_clocks_moving_on() {
+        let lim = cfg().samples_per_75ms() as u16;
+        assert_eq!(jumped(lim + 1, 1).unit_gap(), Some(1));
+        assert_eq!(
+            jumped(lim + 1, 0).unit_gap(),
+            None,
+            "the output clock ran on"
+        );
+        assert_eq!(jumped(lim, 500).unit_gap(), None, "input within 75 ms");
+        assert_eq!(jumped(40, 43).unit_gap(), None, "the input clock ran on");
+        assert_eq!(jumped(lim + 1, 0x7FFF).unit_gap(), Some(0x7FFF));
+        assert_eq!(jumped(lim + 1, 0x8000).unit_gap(), None, "output back");
+        assert_eq!(jumped(9000, 0xF000).unit_gap(), None, "output back");
+        // a seamless branch whose clocks both move on 28 360 samples, the
+        // advance kept: valid, and a gap
+        let m = jumped(28_400, 28_360);
+        assert!(m.valid_branch());
+        assert_eq!(m.unit_gap(), Some(28_360));
+        // no jump judged, no gap: the output jumps forward at a unit whose
+        // input timing ran on and no restart header follows a jump
+        let mut m = TimingModel::new(cfg());
+        run_continuous(&mut m, 1000, 4000, 16);
+        assert_eq!(m.unit_gap(), None);
     }
 
     /// The conditions an interval of 0 reports changed, the judgement did not:

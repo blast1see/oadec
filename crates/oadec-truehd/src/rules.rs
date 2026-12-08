@@ -257,6 +257,14 @@ oadec_diag::catalog! {
         summary: "a timing jump that is not a valid seamless branch; the stream restarts there",
         provenance: [spec(DOLBY_HL, "2.7"), measured(BRANCHES)],
     },
+    /// A timing jump that leaves a gap in the timeline the stream codes.
+    TimingGap {
+        id: "timing.gap",
+        severity: Warning,
+        legacy: None,
+        summary: "a timing jump at which both clocks move on, the input one by more than 75 ms, and the output timing comes later than the access units before it end: the timeline the stream codes has a gap no access unit fills, and the decode gives the units on either side of it one after the other (the magnitude is the gap in samples)",
+        provenance: [spec(DOLBY_HL, "2.7")],
+    },
     /// Major syncs too far apart.
     SyncMajorSyncInterval {
         id: "sync.major_sync_interval",

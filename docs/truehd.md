@@ -874,6 +874,23 @@ seamless branch; one that does not is `timing.invalid_branch`. Dolby's
 high-level description has no clause on a join: section 2.7 gives the buffer
 and a frame for each access unit, and says nothing of a jump.
 
+A jump at which both clocks move on, the input one by more than 75 ms (the longest
+interval the model lets two units of one stretch arrive apart, so the units
+stopped arriving for that long) and the output one forward, by less than half its range, is also `timing.gap`
+(round 11), a warning, with the output jump in samples as its magnitude:
+the timeline the stream codes has a gap there that no access unit fills, as
+where units were cut out of the stream between two major syncs. It is named
+whether or not the jump is a valid branch, and `timing.invalid_branch` is
+judged as before, so the exit code of a stream does not change with it. The
+rule rests on section 2.7 alone, which gives each unit its time and says
+nothing of a gap between two of them; what a decoder does in one is not
+written down. This decoder gives the units on either side one after the
+other, as it does at every jump. The output clock that goes back, or forward
+by half its range or more, is no gap (an overlap, which branches where only
+the output time jumps are, or a jump read the other way round); nor is a jump
+of the input clock alone. On the 127 reference streams the rule names
+nothing.
+
 A decode gives every access unit its frame at a jump, valid or not, the unit
 the jump is in included, and the output moves on one frame for each unit. The
 one unit left out is a duplicate: a unit whose restart header restates the
