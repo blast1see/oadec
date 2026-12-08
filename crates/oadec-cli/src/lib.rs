@@ -248,9 +248,10 @@ enum Command {
         /// stream's own trims as Dolby's renderer was measured to apply
         /// them). Bed channels are rendered as objects at their nominal
         /// positions and trimmed there, as Dolby's renderer was measured to,
-        /// where that was measured, and as table 6 says elsewhere. A stream
-        /// without an object programme is refused. Experimental: see docs/render.md for
-        /// what is measured.
+        /// where that was measured; elsewhere they are untrimmed, by table 6
+        /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
+        /// programme is refused. Experimental: see docs/render.md for what is
+        /// measured.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
         /// --render binaural: the head-related impulse responses to fold the

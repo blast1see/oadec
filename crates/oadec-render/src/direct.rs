@@ -14,10 +14,11 @@
 //! normal. It is so only where it was measured ([`measured_as_object`]): the
 //! channels L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr on the layouts of
 //! table A.1 of TS 103 448. The others (Tsl, Tsr, Lw and Rw, every channel
-//! on 9.1.6) take [`BedMode::SpeakerAnchored`], and so do the beds of the
-//! 5.1 and 2.0 of a programme whose warp mode is Pro Logic IIx, which was
-//! not measured with a bed (the renderer sees to that); the LFE channels go
-//! to the LFE.
+//! on 9.1.6) take [`BedMode::SpeakerAnchored`], and so do the beds of a 5.1
+//! and 2.0 rendered through the Pro Logic IIx downmix, which was not
+//! measured with a bed: the renderer sees to that by the downmix it uses,
+//! the stream's warp mode or the one asked for; the LFE channels go to the
+//! LFE.
 //!
 //! [`BedMode::SpeakerAnchored`], the reading of the text: a bed channel is a
 //! position by channel, which ETSI TS 103 448 V1.1.1 clause 5.2.5 routes by
@@ -370,9 +371,16 @@ pub fn speaker_anchored_gains(
 /// The gain of every output of `layout` for bed channel `channel` under
 /// `mode`; `back_pair`, whether the bed has both back channels, is for
 /// [`BedMode::SpeakerAnchored`]. [`BedMode::Object`] is the panner at the
-/// channel's nominal position where [`measured_as_object`] says so, before
-/// any trim and any downmix (the renderer places it, and trims it); else
+/// channel's nominal position where [`measured_as_object`] says so, on
+/// `layout` itself, before any trim and any downmix; else
 /// [`BedMode::SpeakerAnchored`].
+///
+/// On 5.1 and 2.0 these [`BedMode::Object`] gains are not what
+/// [`crate::Renderer`] plays: it places the channel through the downmix
+/// (the 5.1 of room balance, its 2.0 the Lo/Ro of that 5.1; table 6 under
+/// the Pro Logic IIx downmix) and trims it, and this function knows
+/// neither the downmix nor the trims. On the other layouts of table A.1
+/// they are the renderer's gains before the trim.
 #[must_use]
 pub fn bed_gains_with(
     layout: &Layout,

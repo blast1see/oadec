@@ -103,7 +103,12 @@ pub enum RampMode {
 pub enum SmallLayout {
     /// Experimental: panned to the layout's own loudspeakers (BS.2127-1),
     /// which no document gives as the way an Atmos programme reaches 5.1 or
-    /// 2.0; kept for measurement.
+    /// 2.0; kept for measurement. Bed channels rendered as objects
+    /// ([`BedMode::Object`]) count as measured here too, though Dolby's
+    /// render of beds was measured only through the 5.1 of room balance:
+    /// here they are panned on the 5.1 or 2.0 itself, unwarped, and the 2.0
+    /// trims them by its own configuration (0, with its centre trim), not
+    /// by the 5.1's.
     Direct,
     /// The 5.1 of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2)
     /// option `mode` names, the option a programme's `warp_mode` carries;
@@ -348,8 +353,8 @@ const fn ramp_of(state: &ElementState) -> u32 {
 /// channel is trimmed, if it is. Under [`BedMode::Object`], where
 /// [`measured_as_object`] says so, the panner at the channel's nominal
 /// position, on the 5.1 and 2.0 of a downmix (`fold`, of the downmix
-/// `small`) through the 5.1 of room balance, trimmed there, but for the 5.1
-/// and 2.0 of a Pro Logic IIx programme, whose beds were not measured;
+/// `small`) through the 5.1 of room balance, trimmed there, but where
+/// `small` is the Pro Logic IIx downmix, whose beds were not measured;
 /// under [`BedMode::SpeakerAnchored`], and [`BedMode::Object`] elsewhere,
 /// TS 103 448 table 6 of the output layout, or of the 5.1 of a downmix with
 /// the 2.0 its Lo/Ro, untrimmed; otherwise, and for the LFE, the layout the
@@ -1922,7 +1927,10 @@ mod tests {
             }
         }
         // a stream's trims of configuration 8 trim the back bed channel of
-        // 7.1.4, which was measured, and not that of 9.1.6, which was not
+        // 7.1.4 as they trim an object there: inferred from the object
+        // measurement, not measured on beds, which took a stream's own trims
+        // in configuration 1 alone (5.1 and 2.0); and not that of 9.1.6,
+        // whose beds keep table 6
         use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
         let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
         configs[8].surround_db = Some(-6.0);
@@ -1946,7 +1954,7 @@ mod tests {
         assert!((back[4] + 3.0).abs() < 1e-4 && back[5] < -100.0, "{back:?}");
     }
 
-    /// The beds of a Pro Logic IIx programme were not measured: on its 5.1
+    /// Beds were not measured under the Pro Logic IIx downmix: on its 5.1
     /// and 2.0 every bed channel goes as in oadec 0.13.0, by table 6 and
     /// untrimmed, to the sample, whatever the trims.
     #[test]

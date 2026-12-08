@@ -8,8 +8,8 @@
 //! its height trim, `surround·min(1, 2Y)·(1 − |Z|) + height·|Z|`, where
 //! pseudocode 17 adds the two (`surround·min(1, 2Y) + height·|Z|`). Dolby's
 //! render followed that form to within 0.006 dB on 5.1, 7.1, 5.1.2, 7.1.2,
-//! 5.1.4 and 7.1.4, at 76 points of the room each, and the text's sum by
-//! up to 7.5 dB. A layout's trim configuration (`trim_cfg`) is the row
+//! 5.1.4 and 7.1.4, at 38 points of the room under each of two sets of
+//! trims, and the text's sum by up to 7.5 dB. A layout's trim configuration (`trim_cfg`) is the row
 //! of its middle loudspeakers and the column of its top loudspeakers in
 //! table 7, the numbering of the trim configurations of ETSI TS 103 420
 //! clause 5.5.12; its largest automatic trim follows from the same counts
@@ -25,8 +25,10 @@
 //! position is the object's, clipped to the room with Z from −1 (the
 //! panner takes nothing below ear level, the trim does).
 //!
-//! A bed channel is not trimmed: clause 5.3.2 gives a position by channel a
-//! trim of 1.
+//! Clause 5.3.2 gives a position by channel a trim of 1; the renderer trims
+//! the bed channels it renders as objects as objects at their nominal
+//! positions, as Dolby's render was measured to ([`crate::direct`]), and
+//! leaves the others untrimmed.
 //!
 //! The 2.0 of a downmix is the Lo/Ro of the 5.1 ([`crate::SmallLayout`]):
 //! it takes the 5.1's trim (configuration 1), and the stereo configuration's

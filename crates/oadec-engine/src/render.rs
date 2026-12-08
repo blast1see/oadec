@@ -314,10 +314,10 @@ impl RenderWriter {
     }
 
     /// Takes the trims of a payload's trim element from `at`, the payload's
-    /// first sample, for every object, its events pushed already included;
-    /// a payload without one keeps the trims before it. Called once the
-    /// timeline has taken the payload. What the layout leaves out of them is
-    /// counted, once per change.
+    /// first sample, for every object and every bed channel rendered as one,
+    /// its events pushed already included; a payload without one keeps the
+    /// trims before it. Called once the timeline has taken the payload. What
+    /// the layout leaves out of them is counted, once per change.
     pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
         let Some(element) = oamd.trim_element() else {
             return;
@@ -1103,11 +1103,12 @@ second line"
         }
     }
 
-    /// The trims of a payload reach every object from the payload's first
-    /// sample, through the timeline as a decode pushes them: an object that
-    /// stays where it is has no event after its first, and takes them all
-    /// the same (round 10, review B1). A payload's trims take effect once the
-    /// timeline has taken it.
+    /// The trims of a payload reach every object (and every bed channel
+    /// rendered as one) from the payload's first sample, through the
+    /// timeline as a decode pushes them: an object that stays where it is
+    /// has no event after its first, and takes them all the same (round 10,
+    /// review B1). A payload's trims take effect once the timeline has taken
+    /// it.
     #[test]
     fn the_trims_of_a_payload_reach_every_object_from_its_start() {
         use crate::oamd::vectors as V;
