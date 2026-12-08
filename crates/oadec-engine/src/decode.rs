@@ -903,6 +903,9 @@ pub struct Options {
     pub sample_format: Option<WavSample>,
     /// A mono file of each channel (`--split-mono`).
     pub split_mono: bool,
+    /// A `bext` chunk in a WAVE file (`--bext`), its time reference the
+    /// first sample written ([`bext_chunk`]).
+    pub bext: bool,
 }
 
 impl Options {
@@ -917,17 +920,41 @@ impl Options {
                 .unwrap_or(crate::output::Container::Pcm),
             sample: self.sample_format,
             split: self.split_mono,
+            bext: self.bext,
         }
     }
 }
 
-/// Bytes of the WAVE header `decode` writes: `RIFF`/`WAVE`, the `JUNK` chunk
-/// that becomes `ds64` past 4 GiB, a 40-byte extensible `fmt `, and the
-/// `data` chunk header.
+/// Bytes of the WAVE header `decode` writes for a file of integers without
+/// `bext`: `RIFF`/`WAVE`, the `JUNK` chunk that becomes `ds64` past 4 GiB, a
+/// 40-byte extensible `fmt `, and the `data` chunk header. A file of floats
+/// has a `fact` chunk before `data`, [`WAV_FACT_LEN`] more, and `--bext` a
+/// `bext` chunk before `fmt `, 8 + [`BEXT_LEN`] more.
 pub const WAV_HEADER_LEN: u64 = 12 + 8 + oadec_spatial::DS64_LEN as u64 + 8 + 40 + 8;
 
-/// Byte offset of the 32-bit size of the `data` chunk.
+/// Byte offset of the 32-bit size of the `data` chunk, in a file of
+/// integers without `bext` ([`WAV_HEADER_LEN`]). In every file it is the
+/// four bytes before the samples, which `fact` and `bext` push further on;
+/// in a file of floats the bytes here are the size of `fact`.
 pub const WAV_DATA_SIZE_POS: u64 = WAV_HEADER_LEN - 4;
+
+/// Bytes of the `fact` chunk of a WAVE file of floats, between `fmt ` and
+/// `data`: its header and the samples of each channel as 32 bits. A file of
+/// integers has none, and its header is [`WAV_HEADER_LEN`] long.
+pub const WAV_FACT_LEN: u64 = 12;
+
+/// The `fact` chunk of a WAVE file of floats: `dwSampleLength`, the samples
+/// of each channel, is `frames`, or `0xFFFFFFFF` where that is past 32 bits
+/// or not known.
+#[must_use]
+pub fn wave_fact_chunk(frames: u64) -> [u8; WAV_FACT_LEN as usize] {
+    let count = u32::try_from(frames).unwrap_or(u32::MAX);
+    let mut out = [0; WAV_FACT_LEN as usize];
+    out[..4].copy_from_slice(b"fact");
+    out[4..8].copy_from_slice(&4u32.to_le_bytes());
+    out[8..].copy_from_slice(&count.to_le_bytes());
+    out
+}
 
 /// Sample format of an output: what a decode makes, and what
 /// `--sample-format` asks to be written.
@@ -1022,25 +1049,81 @@ pub(crate) fn wave_fmt_chunk(spec: WavSpec) -> Vec<u8> {
 pub struct WavOut {
     out: BufWriter<File>,
     spec: WavSpec,
+    /// Bytes before the samples: the header, `data`'s size its last four.
+    header_len: u64,
+    /// Where the count of the `fact` chunk is, in a file of floats.
+    fact_at: Option<u64>,
     data_len: u64,
     closed: bool,
 }
 
+/// Bytes of the body of the `bext` chunk oadec writes: EBU Tech 3285's
+/// fields up to the coding history, which is empty.
+pub const BEXT_LEN: u32 = 602;
+
+/// The `bext` chunk of EBU Tech 3285 (Broadcast Wave Format), version 1,
+/// with its header: the originator `oadec` and the time reference
+/// `time_reference`, the samples since the time of day 0 of the first
+/// sample of the file. The other fields are empty: the description, the
+/// originator's reference, the date and the time of origination (no clock
+/// is read, so a decode writes the same bytes on every run), the UMID (all
+/// zero: none), the reserved bytes, and the coding history.
+#[must_use]
+pub fn bext_chunk(time_reference: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + BEXT_LEN as usize);
+    out.extend_from_slice(b"bext");
+    out.extend_from_slice(&BEXT_LEN.to_le_bytes());
+    let mut body = [0u8; BEXT_LEN as usize];
+    // Description[256], then Originator[32]
+    body[256..256 + 5].copy_from_slice(b"oadec");
+    // OriginatorReference[32], OriginationDate[10], OriginationTime[8]
+    // stay empty; TimeReferenceLow and TimeReferenceHigh
+    body[338..346].copy_from_slice(&time_reference.to_le_bytes());
+    // Version
+    body[346..348].copy_from_slice(&1u16.to_le_bytes());
+    // UMID[64] and Reserved[190] stay zero; no CodingHistory
+    out.extend_from_slice(&body);
+    out
+}
+
 impl WavOut {
     /// Writes the header to `out`.
-    pub fn create(mut out: BufWriter<File>, spec: WavSpec) -> std::io::Result<Self> {
-        out.write_all(b"RIFF")?;
-        out.write_all(&0u32.to_le_bytes())?;
-        out.write_all(b"WAVE")?;
-        out.write_all(b"JUNK")?;
-        out.write_all(&oadec_spatial::DS64_LEN.to_le_bytes())?;
-        out.write_all(&[0; oadec_spatial::DS64_LEN as usize])?;
-        out.write_all(&wave_fmt_chunk(spec))?;
-        out.write_all(b"data")?;
-        out.write_all(&0u32.to_le_bytes())?;
+    pub fn create(out: BufWriter<File>, spec: WavSpec) -> std::io::Result<Self> {
+        Self::create_with(out, spec, None)
+    }
+
+    /// Writes the header to `out`, with a `bext` chunk of the time
+    /// reference `bext` where there is one ([`bext_chunk`]), after the
+    /// `JUNK` chunk that becomes `ds64` and before `fmt `.
+    pub fn create_with(
+        mut out: BufWriter<File>,
+        spec: WavSpec,
+        bext: Option<u64>,
+    ) -> std::io::Result<Self> {
+        let mut header = Vec::with_capacity(WAV_HEADER_LEN as usize + 8 + BEXT_LEN as usize);
+        header.extend_from_slice(b"RIFF");
+        header.extend_from_slice(&0u32.to_le_bytes());
+        header.extend_from_slice(b"WAVE");
+        header.extend_from_slice(b"JUNK");
+        header.extend_from_slice(&oadec_spatial::DS64_LEN.to_le_bytes());
+        header.extend_from_slice(&[0; oadec_spatial::DS64_LEN as usize]);
+        if let Some(time_reference) = bext {
+            header.extend_from_slice(&bext_chunk(time_reference));
+        }
+        header.extend_from_slice(&wave_fmt_chunk(spec));
+        let mut fact_at = None;
+        if spec.sample.is_float() {
+            fact_at = Some(header.len() as u64 + 8);
+            header.extend_from_slice(&wave_fact_chunk(0));
+        }
+        header.extend_from_slice(b"data");
+        header.extend_from_slice(&0u32.to_le_bytes());
+        out.write_all(&header)?;
         Ok(Self {
             out,
             spec,
+            header_len: header.len() as u64,
+            fact_at,
             data_len: 0,
             closed: false,
         })
@@ -1066,10 +1149,22 @@ impl WavOut {
         }
         self.out.flush()?;
         let frames = self.data_len / u64::from(self.spec.block_align().max(1));
-        let total = WAV_HEADER_LEN + self.data_len + pad;
+        let total = self.header_len + self.data_len + pad;
         let file = self.out.get_mut();
-        let long_form =
-            oadec_spatial::patch_riff_sizes(file, total, WAV_DATA_SIZE_POS, self.data_len, frames)?;
+        let long_form = oadec_spatial::patch_riff_sizes(
+            file,
+            total,
+            self.header_len - 4,
+            self.data_len,
+            frames,
+        )?;
+        if let Some(at) = self.fact_at {
+            use std::io::Seek as _;
+            // RF64 keeps the count in `ds64`, and `fact`'s says to look there
+            let count = if long_form { u64::MAX } else { frames };
+            file.seek(std::io::SeekFrom::Start(at))?;
+            file.write_all(&wave_fact_chunk(count)[8..])?;
+        }
         file.flush()?;
         Ok(long_form)
     }
@@ -1188,6 +1283,14 @@ pub trait PcmSink {
 
     /// The stream held nothing to decode: there is no output to keep.
     fn nothing(&mut self);
+
+    /// The first sample of the output is the sample `sample` of the stream,
+    /// counted from its first: where `--start` began the decode. Said
+    /// before `begin`, where it is not 0; a file that keeps a time
+    /// reference (`bext`) keeps it, the others have no use for it.
+    fn first_sample(&mut self, sample: u64) {
+        let _ = sample;
+    }
 }
 
 /// A file of samples, or a file of each channel: headerless, WAVE, CAF or
@@ -1418,36 +1521,37 @@ impl Delivery {
             }
             return Ok(Taken::Nothing);
         };
-        if !self.output_started {
-            self.output_started = true;
-            if sink.states_the_channels()
-                && let Some(warning) = frame.mask_warning_of(sink.splits())
-            {
-                writeln!(remarks, "warning: {warning}")?;
-            }
-            sink.channel_names(&frame.names(), &frame.masks());
-            sink.begin(WavSpec {
-                channels: frame.channels as u16,
-                rate: frame.sampling_frequency,
-                mask: frame.channel_mask,
-                sample: WavSample::Int24,
-            })?;
-        } else if frame.changed {
-            sink.channel_names(&frame.names(), &frame.masks());
-            sink.begin(WavSpec {
-                channels: frame.channels as u16,
-                rate: frame.sampling_frequency,
-                mask: frame.channel_mask,
-                sample: WavSample::Int24,
-            })?;
-        }
+        let first = !self.output_started;
         let changed = frame.changed;
-        self.gone_told = false;
+        let spec = WavSpec {
+            channels: frame.channels as u16,
+            rate: frame.sampling_frequency,
+            mask: frame.channel_mask,
+            sample: WavSample::Int24,
+        };
+        let warning = (first && sink.states_the_channels())
+            .then(|| frame.mask_warning_of(sink.splits()))
+            .flatten();
+        let named = (first || changed).then(|| (frame.names(), frame.masks()));
         let buf = &mut self.buf;
         buf.clear();
         buf.resize(frame.lead_silence * frame.order.len() * 3, 0);
         let clipped = pack_24le(frame.pcm, frame.order, buf);
         self.samples += (frame.lead_silence + frame.pcm.len()) as u64;
+        if first {
+            self.output_started = true;
+            if let Some(warning) = warning {
+                writeln!(remarks, "warning: {warning}")?;
+            }
+            if let Some(sample) = session.started_at_sample {
+                sink.first_sample(sample);
+            }
+        }
+        if let Some((names, masks)) = named {
+            sink.channel_names(&names, &masks);
+            sink.begin(spec)?;
+        }
+        self.gone_told = false;
         session.shaper.clipped += clipped;
         sink.write(buf)?;
         Ok(if changed {
@@ -1567,6 +1671,35 @@ struct Written {
     stopped: Option<ConfigStop>,
 }
 
+/// A write that fails ends the run, and takes back the files of every
+/// presentation with its own (docs/output.md): where one of `files` failed
+/// to write, every one of them is taken back. A pass that fails on its
+/// stream keeps them. Says whether it took them back.
+fn take_back_if_one_failed(files: &mut [&mut PcmFile]) -> bool {
+    let failed = files.iter().any(|f| f.failed());
+    if failed {
+        for file in files {
+            PcmSink::nothing(*file);
+        }
+    }
+    failed
+}
+
+/// The pass over the stream failed. Where a write failed, every file is
+/// taken back; where the stream failed, each file is closed with what it
+/// holds, and a close that fails is a failed write, which takes back the
+/// files of every presentation, those closed before it too.
+fn end_failed_pass(files: &mut [&mut PcmFile]) {
+    if !files.iter().any(|f| f.failed()) {
+        for file in files.iter_mut() {
+            if PcmSink::finish(*file).is_err() {
+                break;
+            }
+        }
+    }
+    take_back_if_one_failed(files);
+}
+
 /// `decode -p all`: every presentation the stream carries, decoded in one
 /// pass ([`oadec_truehd::MultiDecoder`]), each to a file of its own named by
 /// [`presentation_file`]. A presentation that is a copy of another is not
@@ -1614,9 +1747,20 @@ pub fn run_every(
                 let mut shaper = Shaper::new(order, OnError::Conceal);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
+                let file = match PcmFile::create_as(&path, form) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        // a file that cannot be made fails the output as a
+                        // write does: the others made before it go
+                        for w in &mut every {
+                            PcmSink::nothing(&mut w.file);
+                        }
+                        return Err(e);
+                    }
+                };
                 every.push(Written {
                     presentation: p,
-                    file: PcmFile::create_as(&path, form)?,
+                    file,
                     path,
                     shaper,
                     started: false,
@@ -1717,15 +1861,27 @@ pub fn run_every(
             w.shaper.clipped += clipped;
         }
         Ok(())
-    })?;
+    });
+    let pass = match pass {
+        Ok(pass) => pass,
+        Err(e) => {
+            end_failed_pass(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
+            return Err(e);
+        }
+    };
+    for k in 0..every.len() {
+        if let Err(e) = PcmSink::finish(&mut every[k].file) {
+            take_back_if_one_failed(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
+            return Err(e.into());
+        }
+    }
     let Some((multi, _)) = decoder else {
         return Err(crate::info::no_stream(source));
     };
     let stream = crate::verify::join_stream_check(check)?;
     let elapsed = started.elapsed().as_secs_f64();
     let mut worst = Verdict::Clean;
-    for mut w in every {
-        PcmSink::finish(&mut w.file)?;
+    for w in every {
         let stats = multi.stats(w.presentation);
         writeln!(err, "presentation {}: {}", w.presentation, w.path.display())?;
         if let Some(stop) = &w.stopped {
@@ -1993,6 +2149,215 @@ mod tests {
         assert_eq!(b.len() as u64, WAV_HEADER_LEN + 3 + 1);
         assert_eq!(u32_at(&b, 4), b.len() as u64 - 8, "RIFF size");
         assert_eq!(u32_at(&b, WAV_DATA_SIZE_POS), 3, "data size");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `-p all`: where one presentation's file fails to write, the files
+    /// of every presentation go; where none did, all are kept.
+    #[test]
+    fn r11_p4_one_presentation_that_fails_to_write_takes_back_every_one() {
+        let dir = std::env::temp_dir().join(format!("oadec-every-fails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        for failing in [false, true] {
+            let first = dir.join("x.p0.wav");
+            let second = if failing {
+                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
+            } else {
+                dir.join("x.p1.wav")
+            };
+            let form = crate::output::PcmForm::of(crate::output::Container::Wav);
+            let mut a = PcmFile::create_as(&first, form).unwrap();
+            let mut b = PcmFile::create_as(&second, form).unwrap();
+            for f in [&mut a, &mut b] {
+                PcmSink::begin(f, spec).unwrap();
+                PcmSink::write(f, &[1, 2, 3]).unwrap();
+            }
+            assert_eq!(PcmSink::finish(&mut b).is_err(), failing);
+            assert_eq!(take_back_if_one_failed(&mut [&mut a, &mut b]), failing);
+            drop((a, b));
+            assert_eq!(first.exists(), !failing, "the other presentation");
+            assert_eq!(second.exists(), !failing, "the one that failed");
+            let _ = std::fs::remove_file(&first);
+            let _ = std::fs::remove_file(&second);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A pass that fails on its stream closes the file of each
+    /// presentation with what it holds; where one of them cannot be closed,
+    /// that is a failed write, and the files of every presentation go, the
+    /// one closed before it too.
+    #[test]
+    fn r11_p4_a_close_that_fails_after_the_stream_did_takes_back_every_one() {
+        let dir = std::env::temp_dir().join(format!("oadec-every-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        for failing in [false, true] {
+            let first = dir.join("x.p0.wav");
+            let second = if failing {
+                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
+            } else {
+                dir.join("x.p1.wav")
+            };
+            let form = crate::output::PcmForm::of(crate::output::Container::Wav);
+            let mut a = PcmFile::create_as(&first, form).unwrap();
+            let mut b = PcmFile::create_as(&second, form).unwrap();
+            for f in [&mut a, &mut b] {
+                PcmSink::begin(f, spec).unwrap();
+                PcmSink::write(f, &[1, 2, 3]).unwrap();
+            }
+            end_failed_pass(&mut [&mut a, &mut b]);
+            assert_eq!(b.failed(), failing);
+            assert_eq!(first.exists(), !failing, "the presentation closed first");
+            assert_eq!(second.exists(), !failing, "the one whose close failed");
+            drop((a, b));
+            assert_eq!(first.exists(), !failing, "dropped");
+            if !failing {
+                // closed, with the sizes of what they hold
+                let bytes = std::fs::read(&first).unwrap();
+                let size_at = WAV_DATA_SIZE_POS as usize;
+                assert_eq!(bytes[size_at..size_at + 4], 3u32.to_le_bytes());
+            }
+            let _ = std::fs::remove_file(&first);
+            let _ = std::fs::remove_file(&second);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The `bext` chunk holds EBU Tech 3285's fields at their offsets:
+    /// the originator, the time reference split into its low and high
+    /// halves, and version 1; every other byte is zero.
+    #[test]
+    fn r11_p4_a_bext_chunk_holds_its_fields_at_their_offsets() {
+        let reference = 0x0001_0002_8000_0003_u64;
+        let c = bext_chunk(reference);
+        assert_eq!(c.len(), 8 + BEXT_LEN as usize);
+        assert_eq!(c[..4], *b"bext");
+        assert_eq!(u32::from_le_bytes(c[4..8].try_into().unwrap()), 602);
+        let body = &c[8..];
+        let at = |from: usize, to: usize| &body[from..to];
+        assert!(at(0, 256).iter().all(|&b| b == 0), "description");
+        assert_eq!(at(256, 261), b"oadec");
+        assert!(at(261, 288).iter().all(|&b| b == 0), "originator padding");
+        assert!(
+            at(288, 338).iter().all(|&b| b == 0),
+            "reference, date, time"
+        );
+        let low = u32::from_le_bytes(at(338, 342).try_into().unwrap());
+        let high = u32::from_le_bytes(at(342, 346).try_into().unwrap());
+        assert_eq!((low, high), (0x8000_0003, 0x0001_0002));
+        assert_eq!(u16::from_le_bytes(at(346, 348).try_into().unwrap()), 1);
+        assert!(at(348, 602).iter().all(|&b| b == 0), "UMID and reserved");
+    }
+
+    /// A WAVE output with `bext` puts it after `JUNK` and before `fmt `,
+    /// and declares its sizes where the longer header puts them, whether
+    /// it is finished or dropped; its samples are those of the file
+    /// without it.
+    #[test]
+    fn r11_p4_a_wav_output_with_bext_declares_its_sizes() {
+        let dir = std::env::temp_dir().join(format!("oadec-wavbext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        let samples = [1u8, 2, 3, 4, 5, 6];
+        let write = |name: &str, bext: Option<u64>, finish: bool| {
+            let path = dir.join(name);
+            let file = BufWriter::new(File::create(&path).unwrap());
+            let mut out = WavOut::create_with(file, spec, bext).unwrap();
+            out.write(&samples).unwrap();
+            if finish {
+                assert!(!out.finish().unwrap());
+            } else {
+                drop(out);
+            }
+            std::fs::read(&path).unwrap()
+        };
+        for finish in [true, false] {
+            let plain = write("plain.wav", None, finish);
+            let b = write("bext.wav", Some(96_000), finish);
+            let more = 8 + BEXT_LEN as usize;
+            assert_eq!(b.len(), plain.len() + more);
+            assert_eq!(u32_at(&b, 4) as usize, b.len() - 8, "RIFF size");
+            assert_eq!(b[12..16], *b"JUNK");
+            let at = 12 + 8 + oadec_spatial::DS64_LEN as usize;
+            assert_eq!(b[8..at], plain[8..at], "up to the end of JUNK");
+            assert_eq!(b[at..at + more], *bext_chunk(96_000));
+            assert_eq!(b[at + more..at + more + 4], *b"fmt ");
+            let size_at = WAV_DATA_SIZE_POS as usize + more;
+            assert_eq!(b[at + more..size_at], plain[at..WAV_DATA_SIZE_POS as usize]);
+            assert_eq!(u32_at(&b, size_at), 6, "data size");
+            assert_eq!(b[size_at + 4..], plain[WAV_DATA_SIZE_POS as usize + 4..]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A WAVE file of floats past 4 GiB closes as RF64: `ds64` holds its
+    /// sizes and its count, and `fact`'s count and `data`'s size say to
+    /// look there, with a `bext` chunk before `fmt ` or without one. The
+    /// file is told it holds 5 GiB of samples and holds a few: closing it
+    /// writes the header only.
+    #[test]
+    fn r11_p4_a_file_of_floats_closed_as_rf64_counts_in_ds64() {
+        let dir = std::env::temp_dir().join(format!("oadec-wavrf64-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        let spec = WavSpec {
+            channels: 2,
+            rate: 48_000,
+            mask: 3,
+            sample: WavSample::Float32,
+        };
+        let told = 5u64 << 30;
+        let frames = told / 8;
+        for bext in [None, Some(96_000)] {
+            let path = dir.join("long.wav");
+            let file = BufWriter::new(File::create(&path).unwrap());
+            let mut out = WavOut::create_with(file, spec, bext).unwrap();
+            out.write(&[0; 16]).unwrap();
+            let header_len = out.header_len as usize;
+            out.data_len = told;
+            assert!(out.finish().unwrap(), "RF64");
+            let b = std::fs::read(&path).unwrap();
+            assert_eq!(b.len(), header_len + 16, "the header only was written");
+            assert_eq!(b[..4], *b"RF64");
+            assert_eq!(u32_at(&b, 4), u32::MAX, "RIFF size");
+            assert_eq!(b[12..16], *b"ds64");
+            assert_eq!(u64_at(&b, 20), header_len as u64 + told - 8, "riffSize");
+            assert_eq!(u64_at(&b, 28), told, "dataSize");
+            assert_eq!(u64_at(&b, 36), frames, "sampleCount");
+            let more = bext.map_or(0, |_| 8 + BEXT_LEN as usize);
+            let at = 12 + 8 + oadec_spatial::DS64_LEN as usize;
+            if let Some(reference) = bext {
+                assert_eq!(b[at..at + more], *bext_chunk(reference));
+            }
+            let fact = at + more + 48;
+            assert_eq!(b[at + more..at + more + 4], *b"fmt ");
+            assert_eq!(b[fact..fact + 8], wave_fact_chunk(0)[..8]);
+            assert_eq!(u32_at(&b, fact + 8), u32::MAX, "fact: look in ds64");
+            assert_eq!(b[header_len - 8..header_len - 4], *b"data");
+            assert_eq!(u32_at(&b, header_len - 4), u32::MAX, "data size");
+            assert_eq!(header_len, WAV_HEADER_LEN as usize + 12 + more);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

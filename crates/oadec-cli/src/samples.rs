@@ -80,6 +80,24 @@ struct Parts {
     said: Vec<String>,
     /// What the conversion of every part clipped.
     clipped: Option<Clipping>,
+    /// Writing a part failed: the making of its file, a write, or its
+    /// closing.
+    failed: bool,
+    /// Where the part being written begins, as a sample of its rate
+    /// counted from the first of the stream: the time reference of its
+    /// `bext` chunk.
+    first: u64,
+    /// The rate of the part being written.
+    rate: u32,
+    /// Bytes of a sample of every channel, as the decode hands them over.
+    frame_bytes: usize,
+    /// Samples of the part being written, per channel.
+    written: u64,
+}
+
+/// Bytes of a sample of every channel of samples shaped as `spec`.
+fn frame_bytes(spec: oadec_engine::api::WavSpec) -> usize {
+    usize::from(spec.channels) * spec.sample.bytes()
 }
 
 /// The name of part `k`, counted from 1, of an output named `name`: the
@@ -115,13 +133,45 @@ impl Parts {
             made: Vec::new(),
             said: Vec::new(),
             clipped: None,
+            failed: false,
+            first: 0,
+            rate: 0,
+            frame_bytes: 0,
+            written: 0,
         })
+    }
+
+    /// The first part begins, shaped as `spec`, at the sample `first` of
+    /// the stream.
+    fn open(
+        &mut self,
+        spec: oadec_engine::api::WavSpec,
+        names: &[String],
+        masks: &[u32],
+        first: u64,
+    ) -> Result<()> {
+        (self.first, self.rate, self.frame_bytes) = (first, spec.rate, frame_bytes(spec));
+        let file = self.file()?;
+        file.channel_names(names, masks);
+        file.first_sample(first);
+        file.begin(spec)?;
+        Ok(())
+    }
+
+    /// Writes samples of the part being written.
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.file()?.write(bytes)?;
+        self.written += (bytes.len() / self.frame_bytes.max(1)) as u64;
+        Ok(())
     }
 
     /// The part being written ends.
     fn close(&mut self) -> Result<()> {
         if let Some(mut file) = self.file.take() {
-            file.finish()?;
+            if let Err(e) = file.finish() {
+                self.failed = true;
+                return Err(e.into());
+            }
             self.made.extend_from_slice(file.paths());
             if let Some(c) = file.clipping() {
                 self.clipped = Some(match self.clipped {
@@ -138,15 +188,63 @@ impl Parts {
         Ok(())
     }
 
-    /// The next part begins, shaped as `spec`.
-    fn next(&mut self, spec: oadec_engine::api::WavSpec) -> Result<()> {
+    /// The next part begins, shaped as `spec`, its channels named `names`
+    /// and marked `masks`: what the files of a split part are named by.
+    fn next(
+        &mut self,
+        spec: oadec_engine::api::WavSpec,
+        names: &[String],
+        masks: &[u32],
+    ) -> Result<()> {
         self.close()?;
         self.opened += 1;
         let name = part_name(&self.name, self.opened);
-        let mut file = PcmFile::create_as(&name, self.form)?;
-        file.begin(spec)?;
+        // where the samples before it end, at its rate: exact where the
+        // rate stays, rounded to the nearest sample where it changes
+        let end = u128::from(self.first + self.written);
+        let first = if self.rate == 0 || self.rate == spec.rate {
+            self.first + self.written
+        } else {
+            let (old, new) = (u128::from(self.rate), u128::from(spec.rate));
+            ((end * new + old / 2) / old) as u64
+        };
+        (self.first, self.rate, self.frame_bytes, self.written) =
+            (first, spec.rate, frame_bytes(spec), 0);
+        let mut file = PcmFile::create_as(&name, self.form).inspect_err(|_| self.failed = true)?;
+        file.channel_names(names, masks);
+        file.first_sample(first);
+        let begun = file.begin(spec);
         self.file = Some(file);
-        Ok(())
+        Ok(begun?)
+    }
+
+    /// Whether writing a part failed: then every part goes.
+    fn failed(&self) -> bool {
+        self.failed || self.file.as_ref().is_some_and(PcmFile::failed)
+    }
+
+    /// The decode failed. A refusal, and a stream that holds nothing
+    /// (`gone`), leave no file. Where a write failed, every part goes.
+    /// Where the stream failed, the part being written is closed with what
+    /// it holds; a close that fails is a failed write, and takes back every
+    /// part, those closed before too (docs/output.md).
+    fn end_failed(&mut self, gone: bool) {
+        if !gone && !self.failed() {
+            let _ = self.close();
+        }
+        if gone || self.failed() {
+            self.take_back();
+        }
+    }
+
+    /// Takes every part back, the one being written and those closed.
+    fn take_back(&mut self) {
+        if let Some(mut file) = self.file.take() {
+            file.nothing();
+        }
+        for path in self.made.drain(..) {
+            oadec_spatial::remove_taken_back(&path);
+        }
     }
 
     fn file(&mut self) -> Result<&mut PcmFile> {
@@ -227,6 +325,7 @@ impl StreamSink for Sink<'_> {
                 rate,
                 names,
                 masks,
+                first_sample,
             } => {
                 if let Some((fill, dither)) = self.aht_coupling_fill.take() {
                     crate::args::say_aht_coupling_fill(
@@ -238,11 +337,7 @@ impl StreamSink for Sink<'_> {
                 }
                 let spec = layout.spec(*rate);
                 match &mut self.target {
-                    Target::File(parts) => {
-                        let file = parts.file()?;
-                        file.channel_names(names, masks);
-                        file.begin(spec)?;
-                    }
+                    Target::File(parts) => parts.open(spec, names, masks, *first_sample)?,
                     Target::Stdout(out, converter) => {
                         let written = self.form.written(spec);
                         *converter = Converter::new(spec.sample, written.sample);
@@ -258,11 +353,15 @@ impl StreamSink for Sink<'_> {
                 policy: LayoutChange::Split,
                 new,
                 new_rate,
+                new_names,
+                new_masks,
                 ..
             } => {
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
-                        (Some(layout), Some(rate)) => parts.next(layout.spec(*rate))?,
+                        (Some(layout), Some(rate)) => {
+                            parts.next(layout.spec(*rate), new_names, new_masks)?;
+                        }
                         _ => parts.close()?,
                     }
                 }
@@ -275,7 +374,7 @@ impl StreamSink for Sink<'_> {
 
     fn pcm(&mut self, frame: PcmFrame<'_>) -> Result<()> {
         match &mut self.target {
-            Target::File(parts) => parts.file()?.write(frame.bytes)?,
+            Target::File(parts) => parts.write(frame.bytes)?,
             Target::Stdout(out, converter) => {
                 let bytes = match converter {
                     Some(c) => {
@@ -363,16 +462,14 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         Err(e) => {
             // A refusal, and a stream that holds none, leave no file: the
             // decode of a file refused before it made one, and took back
-            // the one it made of nothing.
+            // the one it made of nothing. A write that failed takes back
+            // every part (docs/output.md).
             let (gone, e) = match oadec_engine::Error::from(e) {
                 oadec_engine::Error::Refused(e) | oadec_engine::Error::NoStream(e) => (true, e),
                 oadec_engine::Error::Io(e) | oadec_engine::Error::Stream(e) => (false, e),
             };
-            if gone
-                && let Target::File(mut parts) = sink.target
-                && let Some(mut file) = parts.file.take()
-            {
-                file.nothing();
+            if let Target::File(parts) = &mut sink.target {
+                parts.end_failed(gone);
             }
             return Err(e);
         }
@@ -493,6 +590,7 @@ pub(crate) fn report(
                 old_rate,
                 new,
                 new_rate,
+                ..
             } => json!({
                 "event": "config_change",
                 "unit": unit,
@@ -572,6 +670,54 @@ mod tests {
         assert_eq!(name("take.one.wav", 3), Path::new("take.one.003.wav"));
         assert_eq!(name("out", 2), Path::new("out.002"));
         assert_eq!(name("dir/out", 1000), Path::new("dir/out.1000"));
+    }
+
+    /// A decode that fails on its stream closes the part being written with
+    /// what it holds, and keeps every part; where that close fails, it is a
+    /// failed write, and the part closed before goes too. A refusal leaves
+    /// no part.
+    #[test]
+    fn a_part_whose_close_fails_after_the_stream_did_takes_back_every_part() {
+        use oadec_engine::api::{WavSample, WavSpec};
+        use oadec_engine::output::Container;
+        let dir = std::env::temp_dir().join(format!("oadec-parts-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        let names = ["C".to_string()];
+        for (failing, gone) in [(false, false), (true, false), (false, true)] {
+            let first = dir.join("out.wav");
+            let mut parts = Parts::new(&first, PcmForm::of(Container::Wav)).unwrap();
+            parts.open(spec, &names, &[0x4], 0).unwrap();
+            parts.write(&[1, 2, 3]).unwrap();
+            if failing {
+                // the parts after the first are named by it
+                parts.name = dir.join("out.fails-to-write.wav");
+            }
+            parts.next(spec, &names, &[0x4]).unwrap();
+            parts.write(&[4, 5, 6]).unwrap();
+            let second = parts.file.as_ref().unwrap().paths()[0].clone();
+            parts.end_failed(gone);
+            drop(parts);
+            let kept = !failing && !gone;
+            let case = format!("failing {failing} gone {gone}");
+            assert_eq!(first.exists(), kept, "the first part, {case}");
+            assert_eq!(second.exists(), kept, "the second part, {case}");
+            if kept {
+                // closed, with the sizes of what it holds
+                let bytes = std::fs::read(&second).unwrap();
+                assert_eq!(bytes[bytes.len() - 8..bytes.len() - 4], 3u32.to_le_bytes());
+            }
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `clipped` has the samples always, the peak where there is one, and a

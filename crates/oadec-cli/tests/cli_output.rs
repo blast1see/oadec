@@ -467,11 +467,16 @@ fn standard_output_takes_the_sample_format_asked_for() {
     assert_eq!(got, ints.iter().map(|v| v * 256).collect::<Vec<_>>());
     let o = oadec(&["decode", s(&input), "-o", "-", "--sample-format", "f32"]);
     ok(&o);
-    // the stream header: RIFF and data of unknown length, an extensible fmt
+    // the stream header: RIFF and data of unknown length, an extensible fmt,
+    // and for floats a fact chunk whose count is unknown too
     let b = &o.stdout;
     let (_, bits, float, _) = fmt_body(b, 20);
     assert_eq!((bits, float), (32, true));
-    let floats: Vec<f64> = b[68..]
+    assert_eq!(&b[60..64], b"fact");
+    assert_eq!(u32_le(b, 64), 4);
+    assert_eq!(u32_le(b, 68), u32::MAX);
+    assert_eq!(&b[72..76], b"data");
+    let floats: Vec<f64> = b[80..]
         .as_chunks::<4>()
         .0
         .iter()
@@ -1195,9 +1200,125 @@ fn a_split_output_that_cannot_make_a_file_leaves_none() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The names in `dir` that begin with `prefix`, sorted.
+fn names_in(dir: &Path, prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A write that fails takes back every file of what it ends (exit 2): here
+/// the file of a member, of a part or of the set cannot be made, its name
+/// being a directory, which stands as it was. Every presentation (`-p all`):
+/// the files of the others, made and written, go with it. Read as it
+/// arrives (`--json`), each presentation is a decode of its own, and only
+/// the one that failed goes. A DAMF set goes whole.
+#[test]
+fn a_failed_write_takes_back_the_files_of_what_it_ends() {
+    let dir = temp("write-fails");
+    let thd = fixture("truehd-51-88k.thd");
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("all.wav")),
+    ]);
+    ok(&o);
+    let all = names_in(&dir, "all.");
+    assert!(all.len() >= 2, "{all:?}");
+    let last = all.last().unwrap().replacen("all.", "", 1);
+    for (case, extra, kept) in [("every", &[][..], 0), ("streamed", &["--json"][..], 1)] {
+        let wall = dir.join(format!("{case}.{last}"));
+        std::fs::create_dir_all(wall.join("inside")).unwrap();
+        let out = dir.join(format!("{case}.wav"));
+        let o = oadec(&[&["decode", s(&thd), "-p", "all", "-o", s(&out)][..], extra].concat());
+        assert_eq!(o.status.code(), Some(2), "{case}: {}", stderr(&o));
+        let left = names_in(&dir, &format!("{case}."));
+        assert_eq!(
+            left.len(),
+            1 + kept * (all.len() - 1),
+            "{case}: {left:?} {}",
+            stderr(&o)
+        );
+        assert!(left.contains(&format!("{case}.{last}")), "{case}");
+        assert!(wall.join("inside").is_dir(), "{case}");
+    }
+    // the objects of the scene as a DAMF set: the audio file cannot be made
+    let scene = fixture("authored-scene.ec3");
+    std::fs::create_dir_all(dir.join("set.atmos.audio").join("inside")).unwrap();
+    let o = oadec(&[
+        "decode",
+        s(&scene),
+        "--format",
+        "damf",
+        "-o",
+        s(&dir.join("set")),
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert_eq!(names_in(&dir, "set."), ["set.atmos.audio"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file the failed write takes back that cannot be removed, here one
+/// another program holds open without letting it be deleted, is said on
+/// standard error by its name and the reason; the run exits 2 as it would.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_taken_back_is_said() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = temp("not-taken-back");
+    let thd = fixture("truehd-51-88k.thd");
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("all.wav")),
+    ]);
+    ok(&o);
+    let all = names_in(&dir, "all.");
+    assert!(all.len() >= 2, "{all:?}");
+    let first = dir.join(all[0].replacen("all.", "held.", 1));
+    let last = all.last().unwrap().replacen("all.", "held.", 1);
+    std::fs::create_dir_all(dir.join(&last).join("inside")).unwrap();
+    // read and write shared, not delete
+    std::fs::write(&first, b"").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(&first)
+        .unwrap();
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("held.wav")),
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    let said = stderr(&o);
+    let line = said
+        .lines()
+        .find(|l| l.contains("could not be taken back"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(line.starts_with("warning: "), "{line}");
+    assert!(line.contains(&first.display().to_string()), "{line}");
+    assert!(first.exists());
+    drop(held);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What cannot be done is refused before anything is written (exit 2): a
 /// file of each channel, CAF and Wave64 to standard output; the forms of
-/// samples with an object output; a split output beside parts of layouts.
+/// samples with an object output.
 #[test]
 fn what_the_forms_cannot_do_is_refused() {
     let dir = temp("refused");
@@ -1234,18 +1355,6 @@ fn what_the_forms_cannot_do_is_refused() {
                 "s32",
             ],
             "--sample-format and --split-mono shape a decode to samples",
-        ),
-        (
-            vec![
-                "decode",
-                thd,
-                "-o",
-                o,
-                "--split-mono",
-                "--on-layout-change",
-                "split",
-            ],
-            "ask for one of them",
         ),
         (
             vec!["decode", thd, "-o", o, "--sample-format", "s16"],

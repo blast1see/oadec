@@ -68,6 +68,10 @@ pub struct PcmForm {
     /// A mono file for each channel, named by its label ([`mono_file`]),
     /// instead of one file of every channel.
     pub split: bool,
+    /// A `bext` chunk in each WAVE file ([`crate::decode::bext_chunk`]),
+    /// its time reference the first sample of the file
+    /// ([`PcmSink::first_sample`]); nothing in the other containers.
+    pub bext: bool,
 }
 
 impl PcmForm {
@@ -78,6 +82,7 @@ impl PcmForm {
             container,
             sample: None,
             split: false,
+            bext: false,
         }
     }
 
@@ -403,33 +408,56 @@ fn w64_guid(fourcc: &[u8; 4]) -> [u8; 16] {
     g
 }
 
-/// Bytes of the header of a Wave64 file: the `riff` header with its size and
-/// `wave`, the `fmt ` chunk with an extensible format, and the header of the
-/// `data` chunk. A chunk's size counts its 24-byte header.
+/// Bytes of the header of a Wave64 file of integers: the `riff` header with
+/// its size and `wave`, the `fmt ` chunk with an extensible format, and the
+/// header of the `data` chunk. A chunk's size counts its 24-byte header.
 pub(crate) const W64_HEADER_LEN: u64 = 16 + 8 + 16 + 24 + 40 + 24;
+
+/// Bytes of the `fact` chunk of a Wave64 file of floats, between `fmt ` and
+/// `data`: its GUID, its size (which counts them) and the samples of each
+/// channel as 64 bits.
+pub(crate) const W64_FACT_LEN: u64 = 16 + 8 + 8;
 
 /// A Wave64 file being written: the header first with its sizes unknown,
 /// the samples, and the sizes when it is closed (or dropped, as a WAVE file
-/// is), every one of them 64 bits wide.
+/// is), every one of them 64 bits wide. A file of floats has a `fact`
+/// chunk, its count of samples written with the sizes.
 #[derive(Debug)]
 pub(crate) struct W64Out {
     out: BufWriter<File>,
+    spec: WavSpec,
+    /// Bytes before the samples: the header, `data`'s size its last eight.
+    header_len: u64,
+    /// Where the count of the `fact` chunk is, in a file of floats.
+    fact_at: Option<u64>,
     data_len: u64,
     closed: bool,
 }
 
 impl W64Out {
     pub(crate) fn create(mut out: BufWriter<File>, spec: WavSpec) -> io::Result<Self> {
-        out.write_all(&W64_RIFF)?;
-        out.write_all(&0u64.to_le_bytes())?;
-        out.write_all(&w64_guid(b"wave"))?;
-        out.write_all(&w64_guid(b"fmt "))?;
-        out.write_all(&(24u64 + 40).to_le_bytes())?;
-        out.write_all(&crate::decode::wave_fmt_body(spec))?;
-        out.write_all(&w64_guid(b"data"))?;
-        out.write_all(&24u64.to_le_bytes())?;
+        let mut header = Vec::with_capacity((W64_HEADER_LEN + W64_FACT_LEN) as usize);
+        header.extend_from_slice(&W64_RIFF);
+        header.extend_from_slice(&0u64.to_le_bytes());
+        header.extend_from_slice(&w64_guid(b"wave"));
+        header.extend_from_slice(&w64_guid(b"fmt "));
+        header.extend_from_slice(&(24u64 + 40).to_le_bytes());
+        header.extend_from_slice(&crate::decode::wave_fmt_body(spec));
+        let mut fact_at = None;
+        if spec.sample.is_float() {
+            header.extend_from_slice(&w64_guid(b"fact"));
+            header.extend_from_slice(&W64_FACT_LEN.to_le_bytes());
+            fact_at = Some(header.len() as u64);
+            header.extend_from_slice(&0u64.to_le_bytes());
+        }
+        header.extend_from_slice(&w64_guid(b"data"));
+        header.extend_from_slice(&24u64.to_le_bytes());
+        out.write_all(&header)?;
         Ok(Self {
             out,
+            spec,
+            header_len: header.len() as u64,
+            fact_at,
             data_len: 0,
             closed: false,
         })
@@ -453,9 +481,14 @@ impl W64Out {
         self.out.flush()?;
         let file = self.out.get_mut();
         file.seek(SeekFrom::Start(16))?;
-        file.write_all(&(W64_HEADER_LEN + self.data_len + pad).to_le_bytes())?;
-        file.seek(SeekFrom::Start(W64_HEADER_LEN - 8))?;
+        file.write_all(&(self.header_len + self.data_len + pad).to_le_bytes())?;
+        file.seek(SeekFrom::Start(self.header_len - 8))?;
         file.write_all(&(24 + self.data_len).to_le_bytes())?;
+        if let Some(at) = self.fact_at {
+            let frames = self.data_len / u64::from(self.spec.block_align().max(1));
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&frames.to_le_bytes())?;
+        }
         file.flush()
     }
 }
@@ -517,11 +550,18 @@ enum Output {
 }
 
 impl Output {
-    /// The file with the header of `container` for samples shaped as `spec`.
-    fn begin(raw: BufWriter<File>, container: Container, spec: WavSpec) -> io::Result<Self> {
+    /// The file with the header of `container` for samples shaped as
+    /// `spec`, a WAVE file with a `bext` chunk of the time reference `bext`
+    /// where there is one.
+    fn begin(
+        raw: BufWriter<File>,
+        container: Container,
+        spec: WavSpec,
+        bext: Option<u64>,
+    ) -> io::Result<Self> {
         Ok(match container {
             Container::Pcm => Self::Raw(raw),
-            Container::Wav => Self::Wav(WavOut::create(raw, spec)?),
+            Container::Wav => Self::Wav(WavOut::create_with(raw, spec, bext)?),
             Container::Caf => Self::Caf(CafOut::create(raw, spec)?),
             Container::W64 => Self::W64(W64Out::create(raw, spec)?),
         })
@@ -545,6 +585,25 @@ impl Output {
             Self::W64(w) => w.finish().map(|()| false),
         }
     }
+}
+
+/// In the tests, a file of an output whose name holds this is opened for
+/// reading once it is made, so that writing it fails as a full disk makes
+/// it fail: the failure is the system's, at the write it comes at. The
+/// feature `fails-to-write`, test only, puts it in a build for the tests of
+/// the command.
+#[cfg(any(test, feature = "fails-to-write"))]
+pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
+
+/// Makes a file of an output.
+fn create_file(path: &Path) -> io::Result<File> {
+    let file = File::create(path)?;
+    #[cfg(any(test, feature = "fails-to-write"))]
+    if path.to_string_lossy().contains(FAILS_TO_WRITE) {
+        drop(file);
+        return File::open(path);
+    }
+    Ok(file)
 }
 
 /// Bytes a file buffers before it writes: one file of every channel takes
@@ -573,6 +632,12 @@ pub struct PcmFile {
     begun: bool,
     /// A WAVE file was closed as RF64.
     long_form: bool,
+    /// Writing the output failed, and every file of it was taken back
+    /// ([`PcmFile::failed`]).
+    failed: bool,
+    /// The sample of the stream the output begins at
+    /// ([`PcmSink::first_sample`]).
+    first_sample: u64,
     converted: Vec<u8>,
     lanes: Vec<Vec<u8>>,
 }
@@ -618,8 +683,7 @@ impl PcmFile {
         let mut outs = Vec::new();
         let mut made = Vec::new();
         if !form.split {
-            let file =
-                File::create(path).with_context(|| format!("creating {}", path.display()))?;
+            let file = create_file(path).with_context(|| format!("creating {}", path.display()))?;
             outs.push(Output::Raw(BufWriter::with_capacity(buffer, file)));
             made.push(path.to_path_buf());
         }
@@ -634,6 +698,8 @@ impl PcmFile {
             sample_bytes: 0,
             begun: false,
             long_form: false,
+            failed: false,
+            first_sample: 0,
             converted: Vec::new(),
             lanes: Vec::new(),
         })
@@ -656,6 +722,43 @@ impl PcmFile {
     #[must_use]
     pub const fn rf64(&self) -> bool {
         self.long_form
+    }
+
+    /// Whether writing the output failed: a write, the making of a file of
+    /// a split output, or the closing of a file. Every file of it was taken
+    /// back then, finished or not: a file a failed write leaves behind is
+    /// not the whole decode, and would be taken for it.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// `r`, after taking every file back where it is a failure.
+    fn failing<T>(&mut self, r: io::Result<T>) -> io::Result<T> {
+        if r.is_err() {
+            self.failed = true;
+            self.take_back();
+        }
+        r
+    }
+
+    /// The time reference of the `bext` chunk of a WAVE file, where one is
+    /// asked for.
+    const fn bext(&self) -> Option<u64> {
+        if self.form.bext && matches!(self.form.container, Container::Wav) {
+            Some(self.first_sample)
+        } else {
+            None
+        }
+    }
+
+    /// Closes the files, whatever closing them says, and removes them.
+    fn take_back(&mut self) {
+        // closed before they are removed, which Windows needs
+        self.outs.clear();
+        for path in self.made.drain(..) {
+            oadec_spatial::remove_taken_back(&path);
+        }
     }
 
     /// What a conversion from floats to integers clipped, where there was
@@ -689,28 +792,15 @@ impl PcmFile {
             .collect()
     }
 
-    /// Makes the file of each channel. A file that cannot be made takes back
-    /// the ones made before it, which hold nothing yet: the decode fails
-    /// there, and a file of it left behind would be taken for its output.
+    /// Makes the file of each channel. A file that cannot be made is a
+    /// failure of the output, which takes back the ones made before it
+    /// ([`PcmFile::failed`]).
     fn open_split(&mut self, spec: WavSpec) -> io::Result<()> {
-        let (outs, made) = (self.outs.len(), self.made.len());
-        let opened = self.open_each(spec);
-        if opened.is_err() {
-            // closed before they are removed, which Windows needs
-            self.outs.truncate(outs);
-            for path in self.made.drain(made..) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-        opened
-    }
-
-    fn open_each(&mut self, spec: WavSpec) -> io::Result<()> {
         let channels = usize::from(spec.channels);
         let labels = file_labels(&self.names, channels);
         for (k, label) in labels.iter().enumerate() {
             let path = mono_file(&self.path, label);
-            let file = File::create(&path)
+            let file = create_file(&path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             self.made.push(path);
             let raw = BufWriter::with_capacity(MONO_BUFFER, file);
@@ -719,8 +809,9 @@ impl PcmFile {
                 mask: mono_mask(&self.masks, spec.mask, channels, k),
                 ..spec
             };
+            let bext = self.bext();
             self.outs
-                .push(Output::begin(raw, self.form.container, mono)?);
+                .push(Output::begin(raw, self.form.container, mono, bext)?);
         }
         self.lanes = vec![Vec::new(); channels];
         Ok(())
@@ -752,23 +843,87 @@ impl PcmSink for PcmFile {
         let written = self.form.written(spec);
         self.converter = Converter::new(spec.sample, written.sample);
         self.sample_bytes = written.sample.bytes();
-        if self.form.split {
-            return self.open_split(written);
-        }
-        if let Some(Output::Raw(raw)) = self.outs.pop() {
-            self.outs
-                .push(Output::begin(raw, self.form.container, written)?);
-        }
-        Ok(())
+        let begun = if self.form.split {
+            self.open_split(written)
+        } else {
+            match self.outs.pop() {
+                Some(Output::Raw(raw)) => {
+                    Output::begin(raw, self.form.container, written, self.bext())
+                        .map(|out| self.outs.push(out))
+                }
+                other => {
+                    self.outs.extend(other);
+                    Ok(())
+                }
+            }
+        };
+        self.failing(begun)
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if !self.form.split && self.converter.is_none() {
-            return match self.outs.first_mut() {
+        let written = if self.failed {
+            Err(io::Error::other("the output was taken back"))
+        } else if !self.form.split && self.converter.is_none() {
+            match self.outs.first_mut() {
                 Some(out) => out.write(bytes),
                 None => unreachable!("the output stays open until the pass ends"),
-            };
+            }
+        } else {
+            self.write_shaped(bytes)
+        };
+        self.failing(written)
+    }
+
+    /// Closes the files. An output taken back ([`PcmFile::failed`]) has none
+    /// to close: finishing it fails, as writing to it does, so that no
+    /// caller takes it for a decode written.
+    fn finish(&mut self) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other("the output was taken back"));
         }
+        let mut closed = Ok(());
+        let mut outs = std::mem::take(&mut self.outs).into_iter();
+        for out in outs.by_ref() {
+            match out.finish() {
+                Ok(long) => self.long_form |= long,
+                Err(e) => {
+                    closed = Err(e);
+                    break;
+                }
+            }
+        }
+        // the files after a failed one are closed, and taken back with it
+        drop(outs);
+        self.failing(closed)
+    }
+
+    fn nothing(&mut self) {
+        self.take_back();
+    }
+
+    fn first_sample(&mut self, sample: u64) {
+        if !self.begun {
+            self.first_sample = sample;
+        }
+    }
+}
+
+impl Drop for PcmFile {
+    /// A file still open, of a decode that failed on something other than
+    /// writing it, is closed with the samples it holds, as it always was;
+    /// one whose closing fails is taken back with every other file of the
+    /// output, as a failed [`PcmSink::finish`] takes them.
+    fn drop(&mut self) {
+        if !self.outs.is_empty() {
+            let _ = PcmSink::finish(self);
+        }
+    }
+}
+
+impl PcmFile {
+    /// Writes the samples of a frame converted to the format asked for, to
+    /// the one file or split to the file of each channel.
+    fn write_shaped(&mut self, bytes: &[u8]) -> io::Result<()> {
         let bytes = match self.converter.as_mut() {
             Some(c) => {
                 self.converted.clear();
@@ -799,20 +954,6 @@ impl PcmSink for PcmFile {
             out.write(lane)?;
         }
         Ok(())
-    }
-
-    fn finish(&mut self) -> io::Result<()> {
-        for out in self.outs.drain(..) {
-            self.long_form |= out.finish()?;
-        }
-        Ok(())
-    }
-
-    fn nothing(&mut self) {
-        self.outs.clear();
-        for path in self.made.drain(..) {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
 
@@ -1226,6 +1367,7 @@ mod tests {
             container: Container::Wav,
             sample: Some(WavSample::Int32),
             split: true,
+            bext: false,
         };
         let mut file = PcmFile::create_as(&name, form).unwrap();
         assert!(!name.exists(), "nothing before the first frame");
@@ -1362,6 +1504,236 @@ mod tests {
         assert!(file.said().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Writes `bytes` of 24-bit stereo to an output of `form` at `path` and
+    /// finishes it; what failed, by step.
+    fn write_through(path: &Path, form: PcmForm, bytes: usize) -> (PcmFile, Option<&'static str>) {
+        let mut file = PcmFile::create_as(path, form).unwrap();
+        file.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
+        if file.begin(spec(2, 0x3, WavSample::Int24)).is_err() {
+            return (file, Some("begin"));
+        }
+        let block = vec![7u8; 6 << 10];
+        let mut left = bytes;
+        while left > 0 {
+            let n = left.min(block.len());
+            if file.write(&block[..n]).is_err() {
+                return (file, Some("write"));
+            }
+            left -= n;
+        }
+        let failed = file.finish().is_err().then_some("finish");
+        (file, failed)
+    }
+
+    /// A write that fails takes back every file of the output, whole or
+    /// split, in every container and sample format, where it fails: at a
+    /// write once the buffer is full, or at the close of a file the buffer
+    /// held whole. The same output on a file that writes is kept.
+    #[test]
+    fn a_failed_write_takes_back_every_file_of_the_output() {
+        let dir = temp("failed");
+        let forms = [
+            Container::Pcm,
+            Container::Wav,
+            Container::Caf,
+            Container::W64,
+        ]
+        .into_iter()
+        .flat_map(|container| {
+            [None, Some(WavSample::Float32), Some(WavSample::Int32)]
+                .into_iter()
+                .flat_map(move |sample| {
+                    [false, true].map(|split| PcmForm {
+                        container,
+                        sample,
+                        split,
+                        bext: container == Container::Wav,
+                    })
+                })
+        });
+        for form in forms {
+            for (bytes, at) in [(600, "finish"), (6 << 20, "write")] {
+                let name = format!("{FAILS_TO_WRITE}.{}", form.container.name());
+                let (file, failed) = write_through(&dir.join(&name), form, bytes);
+                assert_eq!(failed, Some(at), "{form:?} {bytes}");
+                assert!(file.failed(), "{form:?}");
+                assert!(file.paths().is_empty(), "{form:?}");
+                drop(file);
+                let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+                assert!(left.is_empty(), "{form:?} {bytes}: {left:?}");
+                // and kept where the system writes it
+                let (file, failed) = write_through(&dir.join("kept.out"), form, bytes);
+                assert_eq!(failed, None, "{form:?}");
+                assert!(!file.failed());
+                let kept = file.paths().to_vec();
+                assert_eq!(kept.len(), if form.split { 2 } else { 1 });
+                drop(file);
+                for path in kept {
+                    assert!(path.exists(), "{}", path.display());
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The file of one channel of a split output that fails takes back the
+    /// files of the others, which wrote: the output is the files together.
+    #[test]
+    fn one_failed_file_of_a_split_output_takes_back_the_others() {
+        let dir = temp("failed-one");
+        let form = PcmForm {
+            split: true,
+            ..PcmForm::of(Container::Wav)
+        };
+        let mut file = PcmFile::create_as(&dir.join("out.wav"), form).unwrap();
+        file.channel_names(&["L".into(), FAILS_TO_WRITE.into(), "C".into()], &[]);
+        file.begin(spec(3, 0x7, WavSample::Int24)).unwrap();
+        file.write(&[1; 9 * 100]).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        assert!(file.finish().is_err());
+        assert!(file.failed());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // nothing is written after it, and it is not finished as written
+        assert!(file.write(&[1; 9]).is_err());
+        assert!(file.finish().is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file of a split output that cannot be made takes back the ones
+    /// made before it; a decode that fails on something else keeps what it
+    /// wrote, closed with the samples it holds.
+    #[test]
+    fn a_file_that_cannot_be_made_takes_back_the_others_and_a_drop_keeps_them() {
+        let dir = temp("unmade");
+        std::fs::create_dir(dir.join("out.R.wav")).unwrap();
+        let form = PcmForm {
+            split: true,
+            ..PcmForm::of(Container::Wav)
+        };
+        let mut file = PcmFile::create_as(&dir.join("out.wav"), form).unwrap();
+        file.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
+        assert!(file.begin(spec(2, 0x3, WavSample::Int24)).is_err());
+        assert!(file.failed());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["out.R.wav"], "the directory alone");
+        std::fs::remove_dir(dir.join("out.R.wav")).unwrap();
+        // dropped open, as a decode that fails on its stream drops it
+        let path = dir.join("kept.wav");
+        {
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
+            file.write(&s24_bytes(&[1, 2])).unwrap();
+        }
+        let b = std::fs::read(&path).unwrap();
+        let hl = crate::decode::WAV_HEADER_LEN as usize;
+        assert_eq!(b.len(), hl + 6);
+        assert_eq!(u32::from_le_bytes(b[hl - 4..hl].try_into().unwrap()), 6);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The ids of the chunks of a WAVE file and the bodies, in order.
+    fn wave_chunks(b: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+        let mut at = 12;
+        let mut out = Vec::new();
+        while at + 8 <= b.len() {
+            let id: [u8; 4] = b[at..at + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+            out.push((id, b[at + 8..(at + 8 + size).min(b.len())].to_vec()));
+            at += 8 + size + size % 2;
+        }
+        out
+    }
+
+    /// A WAVE file of floats has a `fact` chunk between `fmt ` and `data`
+    /// that counts the samples of each channel, finished or dropped, one
+    /// file or split, with `bext` or without; a file of integers has none.
+    /// A Wave64 file of floats has one too, its count 64 bits wide.
+    #[test]
+    fn r11_p4_a_file_of_floats_counts_its_samples_in_fact() {
+        let dir = temp("fact");
+        let floats: Vec<u8> = (0..12)
+            .flat_map(|i| (i as f32 / 16.0).to_le_bytes())
+            .collect();
+        for sample in [WavSample::Float32, WavSample::Int24, WavSample::Int32] {
+            for (split, bext, finish) in [
+                (false, false, true),
+                (false, true, true),
+                (false, false, false),
+                (true, false, true),
+                (true, true, false),
+            ] {
+                let path = dir.join("f.wav");
+                let mut form = PcmForm::of(Container::Wav);
+                form.split = split;
+                form.bext = bext;
+                let mut file = PcmFile::create_as(&path, form).unwrap();
+                file.begin(spec(3, 0x7, sample)).unwrap();
+                let bytes = &floats[..12 * sample.bytes()];
+                file.write(bytes).unwrap();
+                if finish {
+                    file.finish().unwrap();
+                }
+                let paths = file.paths().to_vec();
+                drop(file);
+                let channels = if split { 1 } else { 3 };
+                let at = format!("{sample:?} split {split} bext {bext} finish {finish}");
+                for path in &paths {
+                    let b = std::fs::read(path).unwrap();
+                    let c = wave_chunks(&b);
+                    let ids: Vec<&[u8]> = c.iter().map(|(id, _)| &id[..]).collect();
+                    let mut want: Vec<&[u8]> = vec![b"JUNK"];
+                    if bext {
+                        want.push(b"bext");
+                    }
+                    want.push(b"fmt ");
+                    if sample.is_float() {
+                        want.push(b"fact");
+                    }
+                    want.push(b"data");
+                    assert_eq!(ids, want, "{at}");
+                    let data = &c.last().unwrap().1;
+                    let frames = data.len() / (channels * sample.bytes());
+                    assert_eq!(frames, 12 / 3, "{at}");
+                    if sample.is_float() {
+                        let fact = &c[ids.len() - 2].1;
+                        assert_eq!(fact[..], (frames as u32).to_le_bytes(), "{at}");
+                    }
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+            // Wave64
+            let path = dir.join("f.w64");
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::W64)).unwrap();
+            file.begin(spec(3, 0x7, sample)).unwrap();
+            file.write(&floats[..12 * sample.bytes()]).unwrap();
+            file.finish().unwrap();
+            drop(file);
+            let b = std::fs::read(&path).unwrap();
+            let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+            // riff (16 + 8), wave (16), fmt (24 + 40), then fact or data
+            let mut at = 104;
+            if sample.is_float() {
+                assert_eq!(b[at..at + 16], w64_guid(b"fact"), "{sample:?}");
+                assert_eq!(u64_at(at + 16), W64_FACT_LEN);
+                assert_eq!(u64_at(at + 24), 4, "frames");
+                at += W64_FACT_LEN as usize;
+            }
+            assert_eq!(b[at..at + 16], w64_guid(b"data"), "{sample:?}");
+            let data = 12 * sample.bytes() as u64;
+            assert_eq!(u64_at(at + 16), 24 + data);
+            let pad = (8 - data % 8) % 8;
+            assert_eq!(u64_at(16), b.len() as u64);
+            assert_eq!(b.len() as u64, at as u64 + 24 + data + pad);
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1422,6 +1794,69 @@ mod past_four_gibibytes {
                     assert_eq!(len, 88 + 4 + data);
                 }
                 Container::Pcm | Container::Wav => unreachable!(),
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A WAVE file of floats past 4 GiB becomes RF64: `ds64` counts the
+    /// samples of each channel, and `fact` says `0xFFFFFFFF`, to look
+    /// there; a Wave64 file of floats counts them in its `fact`. By hand:
+    /// `cargo test --release -p oadec-engine --lib -- --ignored past_four`.
+    #[test]
+    #[ignore = "writes 4.5 GiB to each of two files"]
+    fn r11_p4_floats_past_four_gibibytes_say_their_count() {
+        use std::io::Read as _;
+        let dir = std::env::temp_dir().join(format!("oadec-output-bigf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // float stereo, eight bytes a frame: 768 blocks of 6 MiB
+        let block: Vec<u8> = (0..6u32 << 20).map(|i| (i % 251) as u8 & 0x3F).collect();
+        let blocks = 768u64;
+        let data = blocks * block.len() as u64;
+        let frames = data / 8;
+        for container in [Container::Wav, Container::W64] {
+            let path = dir.join(format!("bigf.{}", container.name()));
+            let mut file = PcmFile::create_as(&path, PcmForm::of(container)).unwrap();
+            file.begin(WavSpec {
+                channels: 2,
+                rate: 48_000,
+                mask: 0x3,
+                sample: WavSample::Float32,
+            })
+            .unwrap();
+            for _ in 0..blocks {
+                file.write(&block).unwrap();
+            }
+            file.finish().unwrap();
+            let mut head = vec![0; 256];
+            std::fs::File::open(&path)
+                .unwrap()
+                .read_exact(&mut head)
+                .unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let u32_le = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
+            let u64_le = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap());
+            match container {
+                Container::Wav => {
+                    assert_eq!(&head[..4], b"RF64");
+                    assert_eq!(&head[12..16], b"ds64");
+                    assert_eq!(u64_le(28), data, "ds64: data size");
+                    assert_eq!(u64_le(36), frames, "ds64: sample count");
+                    // RF64, ds64 (8 + 28), fmt (8 + 40), then fact
+                    assert_eq!(&head[96..100], b"fact");
+                    assert_eq!(u32_le(100), 4);
+                    assert_eq!(u32_le(104), u32::MAX, "fact: see ds64");
+                    assert_eq!(&head[108..112], b"data");
+                    assert_eq!(u32_le(112), u32::MAX);
+                }
+                Container::W64 => {
+                    assert_eq!(head[104..120], w64_guid(b"fact"));
+                    assert_eq!(u64_le(128), frames, "fact: 64 bits");
+                    assert_eq!(head[136..152], w64_guid(b"data"));
+                    assert_eq!(u64_le(152), 24 + data);
+                }
+                Container::Pcm | Container::Caf => unreachable!(),
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();

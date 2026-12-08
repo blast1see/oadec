@@ -237,10 +237,21 @@ enum Command {
         /// channel, each named by the channel's label before the extension:
         /// OUT.L.wav, OUT.R.wav, OUT.C.wav, ... (OUT.obj1.wav, ... for the
         /// objects of a TrueHD presentation 3), with the channel's own bit of
-        /// the mask. To files only; an object output, -o - and
-        /// --on-layout-change split refuse it (docs/output.md).
+        /// the mask. To files only; an object output and -o - refuse it.
+        /// With --on-layout-change split, each part is split:
+        /// OUT.L.wav, ..., then OUT.002.L.wav, ... (docs/output.md).
         #[arg(long)]
         split_mono: bool,
+        /// Samples to a WAVE file: a bext chunk (EBU Tech 3285, Broadcast
+        /// Wave, version 1) in each file, its time reference the first
+        /// sample of the file: where --start began the decode, and for a
+        /// part of --on-layout-change split where the part begins; 0 for a
+        /// decode from the start. The originator is oadec, and the date,
+        /// the time and the other fields are empty (docs/output.md). Not
+        /// written unless asked for; --format pcm, caf, w64, an object
+        /// output and -o - refuse it.
+        #[arg(long)]
+        bext: bool,
         /// Render the object programme to a loudspeaker layout as it is
         /// decoded, instead of writing it: 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
         /// 7.1.2, 7.1.4 or 9.1.6; or binaural, for headphones: a virtual
@@ -699,6 +710,10 @@ const SAMPLE_FORM_IS_SAMPLES: &str = "--sample-format and --split-mono shape a d
      samples: they apply to --format pcm, wav, caf or w64 and to --render; an object output \
      writes the samples its format names";
 
+/// What `--bext` with anything but a WAVE file is told.
+const BEXT_IS_WAVE_FILES: &str = "--bext writes a chunk of a WAVE file: it applies to \
+     --format wav, the default, to a file (not -o -), and to --render";
+
 /// What `--warp-mode` with a sample output is told.
 const WARP_IS_OBJECTS: &str =
     "--warp-mode names a warp mode in an object output: it applies to --format damf or adm";
@@ -887,6 +902,7 @@ where
             format,
             sample_format,
             split_mono,
+            bext,
             order,
             render,
             hrir,
@@ -987,6 +1003,9 @@ where
             {
                 break 'decode Err(anyhow::anyhow!(render::HRIR_IS_BINAURAL));
             }
+            if bext && (format != FormatArg::Wav || output.as_os_str() == pipe::STDOUT) {
+                break 'decode Err(anyhow::anyhow!(BEXT_IS_WAVE_FILES));
+            }
             if let Some(target) = render {
                 let asked = render::Asked {
                     file,
@@ -997,6 +1016,7 @@ where
                     format,
                     sample_format,
                     split_mono,
+                    bext,
                     presentation,
                     every: every || every_programme,
                     object_options: given_for_objects || trim_mode.is_some(),
@@ -1038,6 +1058,7 @@ where
                 container,
                 sample: sample_format.map(Into::into),
                 split: split_mono,
+                bext,
             });
             if form.is_none() && (sample_format.is_some() || split_mono) {
                 break 'decode Err(anyhow::anyhow!(SAMPLE_FORM_IS_SAMPLES));
@@ -1487,6 +1508,7 @@ where
                                 aht_coupling_fill,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
+                                bext,
                             },
                             out,
                             err,
@@ -1539,6 +1561,7 @@ where
                                 on_error: on_error.unwrap_or(OnError::Conceal),
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
+                                bext,
                             },
                             err,
                         )

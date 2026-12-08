@@ -9,6 +9,14 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
+[features]
+# Test only, not part of the public API: a file of an output whose name
+# holds `fails-to-write` is opened for reading once it is made, so that
+# writing it fails (`output::create_file`). Only the command's
+# dev-dependencies ask for it, for its tests of a failed write; a release
+# build of the command (`cargo build --release -p oadec-cli`) never has it.
+fails-to-write = []
+
 [dependencies]
 oadec-bits.workspace = true
 oadec-diag.workspace = true
@@ -26,6 +34,9 @@ serde_json.workspace = true
 # The AC-3 stream a test of the calls reads: no fixture is one.
 [dev-dependencies]
 oadec-synth.workspace = true
+# a DAMF or ADM output whose write fails, in the tests of the sink; the
+# feature is test only, not part of the public API
+oadec-spatial = { workspace = true, features = ["fails-to-write"] }
 
 [lints]
 workspace = true

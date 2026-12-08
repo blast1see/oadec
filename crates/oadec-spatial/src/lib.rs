@@ -91,6 +91,45 @@ pub fn patch_riff_sizes<W: std::io::Write + std::io::Seek>(
     Ok(long_form)
 }
 
+/// Makes the audio file of a DAMF set, or an ADM file. Built with the
+/// feature `fails-to-write`, which only tests ask for, a file whose name
+/// holds `fails-to-write` is opened for reading once it is made, so that
+/// writing it fails as a full disk makes it fail: at the write it comes at.
+pub(crate) fn create_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::create(path)?;
+    #[cfg(feature = "fails-to-write")]
+    if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().contains("fails-to-write"))
+    {
+        drop(file);
+        return std::fs::File::open(path);
+    }
+    Ok(file)
+}
+
+/// Removes a file of an output a failed write takes back
+/// (docs/output.md). A file that cannot be removed, which another program
+/// holds open, say, is said on standard error with the reason: it is not
+/// the decode, and nothing else would say it is still there. The run's
+/// exit code is that of the failure. A file already gone is nothing to say.
+pub fn remove_taken_back(path: &std::path::Path) {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("{}", not_taken_back(path, &e));
+        }
+        _ => {}
+    }
+}
+
+/// The line [`remove_taken_back`] says of a file it could not remove.
+fn not_taken_back(path: &std::path::Path, e: &std::io::Error) -> String {
+    format!(
+        "warning: {} could not be taken back after the failed write: {e}",
+        path.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

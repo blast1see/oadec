@@ -31,6 +31,9 @@ serde_json.workspace = true
 [dev-dependencies]
 oadec-joc.workspace = true
 oadec-synth.workspace = true
+# a part of an output whose write fails, in the tests of the parts; the
+# feature is test only, not part of the public API
+oadec-engine = { workspace = true, features = ["fails-to-write"] }
 
 [lints]
 workspace = true

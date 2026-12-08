@@ -247,6 +247,10 @@ pub enum StreamEvent {
         /// The WAVE speaker bit of each channel as a mask, zero where WAVE
         /// has none: what each file of a split output is marked with.
         masks: Vec<u32>,
+        /// The sample of the stream the output begins at, counted from its
+        /// first: 0, or where `--start` began a TrueHD decode. What the time
+        /// reference of a `bext` chunk is ([`crate::decode::bext_chunk`]).
+        first_sample: u64,
     },
     /// The channels or the sampling frequency changed at a unit. With
     /// [`LayoutChange::Stop`] nothing of that unit or after it is written.
@@ -270,6 +274,14 @@ pub enum StreamEvent {
         new: Option<Layout>,
         /// The sampling frequency after it, where the decode knows it.
         new_rate: Option<u32>,
+        /// The names of the channels after it, in the order written, where
+        /// the decode knows them (as [`StreamEvent::Opened`] has them):
+        /// what the files of a split output of the part after a change
+        /// are named by. Empty where `new` is `None`.
+        new_names: Vec<String>,
+        /// The WAVE speaker bit of each channel after it, as
+        /// [`StreamEvent::Opened`] has them; empty where `new` is `None`.
+        new_masks: Vec<u32>,
     },
     /// Something found wrong.
     Finding(Finding),
@@ -816,6 +828,8 @@ struct Kept {
     bytes: Vec<u8>,
     names: Vec<String>,
     masks: Vec<u32>,
+    /// The sample of the stream the output begins at.
+    first_sample: u64,
 }
 
 impl decode::PcmSink for Kept {
@@ -847,6 +861,10 @@ impl decode::PcmSink for Kept {
     }
 
     fn nothing(&mut self) {}
+
+    fn first_sample(&mut self, sample: u64) {
+        self.first_sample = sample;
+    }
 }
 
 /// One access unit decoded and waiting for its checks.
@@ -1073,6 +1091,7 @@ impl ThdLane {
                 rate: spec.rate,
                 names: self.kept.names.clone(),
                 masks: self.kept.masks.clone(),
+                first_sample: self.kept.first_sample,
             });
         }
         if taken == Taken::Stopped
@@ -1087,6 +1106,8 @@ impl ThdLane {
                 old_rate,
                 new: None,
                 new_rate: None,
+                new_names: Vec::new(),
+                new_masks: Vec::new(),
             });
         }
         if let (Taken::Changed | Taken::Gone, Some((old, old_rate))) = (taken, self.opened) {
@@ -1117,6 +1138,16 @@ impl ThdLane {
                 old_rate,
                 new: new.map(|(layout, _)| layout),
                 new_rate: new.map(|(_, rate)| rate),
+                new_names: if new.is_some() {
+                    self.kept.names.clone()
+                } else {
+                    Vec::new()
+                },
+                new_masks: if new.is_some() {
+                    self.kept.masks.clone()
+                } else {
+                    Vec::new()
+                },
             });
             if let Some(new) = new {
                 self.opened = Some(new);
@@ -1150,6 +1181,7 @@ impl TrueHd {
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
                 sample_format: None,
                 split_mono: false,
+                bext: false,
             },
             lanes: Vec::new(),
             checks: Checks::spawn(&options.name, gate.clone()),
@@ -1518,6 +1550,7 @@ impl Groups {
                 rate,
                 names: ordered.iter().map(|c| c.name().to_string()).collect(),
                 masks: ordered.iter().map(|c| c.wave_mask()).collect(),
+                first_sample: 0,
             });
             (layout, rate)
         };
@@ -1546,6 +1579,8 @@ impl Groups {
                     old_rate,
                     new: Some(layout),
                     new_rate: Some(rate),
+                    new_names: ordered.iter().map(|c| c.name().to_string()).collect(),
+                    new_masks: ordered.iter().map(|c| c.wave_mask()).collect(),
                 });
                 self.opened = Some((layout, rate));
                 self.channels.clone_from(&chans);
@@ -1563,6 +1598,8 @@ impl Groups {
                     old_rate,
                     new: None,
                     new_rate: Some(rate),
+                    new_names: Vec::new(),
+                    new_masks: Vec::new(),
                 });
                 if self.policy == LayoutChange::Stop && self.stopped.is_none() {
                     self.stopped = Some((frame.index, byte_offset));
@@ -2064,7 +2101,9 @@ fn read_through(
     Ok((decoder, high_water, read.load(Ordering::Relaxed)))
 }
 
-/// Bytes of the WAVE header a stream to standard output begins with.
+/// Bytes of the WAVE header a stream of integers to standard output begins
+/// with. A stream of floats has a `fact` chunk too, [`decode::WAV_FACT_LEN`]
+/// more: its header is not this long, and its samples do not begin here.
 pub const STREAM_WAVE_HEADER_LEN: usize = 12 + 8 + 40 + 8;
 
 /// What the `RIFF` size and the `data` size of a WAVE stream hold: the
@@ -2073,8 +2112,9 @@ pub const STREAM_WAVE_HEADER_LEN: usize = 12 + 8 + 40 + 8;
 pub const UNKNOWN_LENGTH: u32 = 0xFFFF_FFFF;
 
 /// The header of a WAVE stream of samples shaped as `spec`: `RIFF`/`WAVE`, an
-/// extensible `fmt ` chunk as a WAVE file of the decode has, and a `data`
-/// chunk, both sizes [`UNKNOWN_LENGTH`]. There is no `JUNK` chunk to become
+/// extensible `fmt ` chunk as a WAVE file of the decode has, for floats a
+/// `fact` chunk whose count is [`UNKNOWN_LENGTH`] too, and a `data` chunk,
+/// both sizes [`UNKNOWN_LENGTH`]. There is no `JUNK` chunk to become
 /// `ds64` and no RF64: a stream is never gone back over. See
 /// `docs/streaming.md` for what receivers make of it.
 #[must_use]
@@ -2084,6 +2124,9 @@ pub fn stream_wave_header(spec: WavSpec) -> Vec<u8> {
     out.extend_from_slice(&UNKNOWN_LENGTH.to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(&decode::wave_fmt_chunk(spec));
+    if spec.sample.is_float() {
+        out.extend_from_slice(&decode::wave_fact_chunk(u64::from(UNKNOWN_LENGTH)));
+    }
     out.extend_from_slice(b"data");
     out.extend_from_slice(&UNKNOWN_LENGTH.to_le_bytes());
     out
@@ -2468,7 +2511,8 @@ mod tests {
             ),
         ] {
             let header = stream_wave_header(spec);
-            assert_eq!(header.len(), STREAM_WAVE_HEADER_LEN);
+            let fact = if spec.sample.is_float() { 12 } else { 0 };
+            assert_eq!(header.len(), STREAM_WAVE_HEADER_LEN + fact);
             assert_eq!(&header[0..4], b"RIFF");
             assert_eq!(le32(&header, 4), UNKNOWN_LENGTH);
             assert_eq!(&header[8..12], b"WAVE");
@@ -2485,8 +2529,13 @@ mod tests {
             assert_eq!(le16(&header, 38), bits);
             assert_eq!(le32(&header, 40), spec.mask);
             assert_eq!(header[44], subformat);
-            assert_eq!(&header[60..64], b"data");
-            assert_eq!(le32(&header, 64), UNKNOWN_LENGTH);
+            if fact > 0 {
+                assert_eq!(&header[60..64], b"fact");
+                assert_eq!(le32(&header, 64), 4);
+                assert_eq!(le32(&header, 68), UNKNOWN_LENGTH);
+            }
+            assert_eq!(&header[60 + fact..64 + fact], b"data");
+            assert_eq!(le32(&header, 64 + fact), UNKNOWN_LENGTH);
         }
     }
 
@@ -2788,6 +2837,7 @@ mod tests {
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                     sample_format: None,
                     split_mono: false,
+                    bext: false,
                 },
                 &mut programme,
                 &mut io::sink(),

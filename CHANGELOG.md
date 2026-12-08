@@ -24,6 +24,25 @@ Changes to the library's public items. The command line is not among them.
   `ProfileAtsc` and `ProfileCmaf`, and `RuleId::ALL` is three longer. The
   enum is not `#[non_exhaustive]`: a `match` outside the workspace must take
   the new ones, and code that names the length of `ALL` must change it.
+- **`stream::StreamEvent::ConfigChange` has `new_names` and `new_masks`**:
+  the names and the WAVE speaker bits of the channels after the change, as
+  `Opened` has them, empty where `new` is `None`. Code outside the
+  workspace that builds the variant must name them; a pattern without `..`
+  must take them.
+- **`--bext` reaches the engine through its options**: `output::PcmForm`,
+  `decode::Options` and `eac3::DecodeOptions` have `bext`, and
+  `stream::StreamEvent::Opened` has `first_sample`, the sample of the stream
+  the decode begins at. Code outside the workspace that builds them must
+  name the field (`false` keeps the files as they were). `PcmSink` has
+  `first_sample`, with a default that does nothing.
+- **`decode::WAV_HEADER_LEN`, `decode::WAV_DATA_SIZE_POS` and
+  `stream::STREAM_WAVE_HEADER_LEN` hold for files and streams of integers
+  without `bext` only**: a file or stream of floats has a `fact` chunk
+  (12 bytes, `decode::WAV_FACT_LEN`) before `data`, and `--bext` a `bext`
+  chunk (610 bytes) before `fmt `. In a file of floats the bytes at
+  `WAV_DATA_SIZE_POS` are the size of `fact`, and 68 bytes into a stream of
+  floats is the `fact` chunk, not the samples. Code outside the workspace
+  that reads an output by these constants must find `data` by its chunks.
 
 ### Added
 
@@ -44,6 +63,19 @@ Changes to the library's public items. The command line is not among them.
   option (exit 2). Without it nothing `verify` says changes.
 - `oadec rules`, its `--json` and `--markdown`, and
   `docs/conformance-rules.md` list the three new rules.
+- **`--bext`**: a `bext` chunk (EBU Tech 3285, version 1) in each WAVE file
+  of a decode to samples and of `--render`, between `JUNK` and `fmt `. Its
+  time reference is the sample of the stream the file begins at: where
+  `--start` began, and where each part of `--on-layout-change split`
+  begins; the originator is `oadec`, the description, the date, the time
+  and the UMID are empty, so a decode writes the same bytes on every run.
+  Refused with any other container and with `-o -` (exit 2). Without the
+  option the files are unchanged (`docs/output.md`).
+- **`--split-mono` with `--on-layout-change split`**: each part of a
+  stream whose layout changes is split by the labels of its own layout, the
+  part's name first and the label after it (`film.L.wav`, then
+  `film.002.L.wav`, ...). The two were refused together, since a layout
+  after a change can name its channels otherwise (`docs/output.md`).
 
 ### Changed
 
@@ -109,6 +141,31 @@ Changes to the library's public items. The command line is not among them.
   unassigned mask") said nothing true of it. A TrueHD decode never gave it.
   Only standard error changes, and only for a programme with a channel WAVE
   has no bit for; the samples and the exit code are the same.
+- **A WAVE or Wave64 file of floats has a `fact` chunk** between `fmt ` and
+  `data`, as the WAVE format asks of every format that is not integer PCM:
+  the samples of each channel, written with the sizes. This changes the
+  default output of every E-AC-3 decode and every render to `wav` (12 bytes
+  more before the samples) and of every float `w64` (32 bytes more); the
+  samples are the same bytes. A file that becomes RF64 says `0xFFFFFFFF`
+  there and counts in `ds64`; a WAVE stream to standard output says
+  `0xFFFFFFFF` too (its header is 80 bytes for floats). Files of integers
+  are unchanged (`docs/output.md`).
+- **A write that fails takes back every file of what it ends** (exit 2, as
+  before): the making of a file, a write or the closing of one, in every
+  container, with `--split-mono` and `--on-layout-change split`, for DAMF,
+  ADM and `--render`. The paths used to differ: a split output that could
+  not make a file took back the others, a refused stream its files, and
+  every other failure left what it had written, a file whose header said
+  what was handed over or nothing at all. Where `-p all` of a file fails,
+  every presentation goes; read as it arrives, a member that fails is a
+  decode of its own, and only its files go. A file the run did not make is
+  not touched (a DAMF set whose second file cannot be made used to leave
+  the first). A decode that fails on its stream keeps what it decoded, as
+  before; where closing a file of it then fails, that is a failed write,
+  and every part and presentation goes. A file that cannot be removed is
+  said on standard error (`warning: <file> could not be taken back after
+  the failed write: <reason>`), the exit code unchanged. The rule and why:
+  `docs/output.md`, *When writing fails*.
 
 ### Fixed
 

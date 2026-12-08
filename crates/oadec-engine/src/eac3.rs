@@ -4464,6 +4464,8 @@ pub struct DecodeOptions {
     pub sample_format: Option<crate::decode::WavSample>,
     /// A mono file of each channel (`--split-mono`).
     pub split_mono: bool,
+    /// A `bext` chunk in a WAVE file (`--bext`), of time reference 0.
+    pub bext: bool,
 }
 
 /// `oadec decode` for AC-3 family streams: 32-bit float samples, or the
@@ -4484,6 +4486,7 @@ pub fn decode(
             container,
             sample: opts.sample_format,
             split: opts.split_mono,
+            bext: opts.bext,
         },
     )?;
     let report = match decode_into(source, opts, &mut file, err) {
@@ -7892,6 +7895,7 @@ mod r7_core_only {
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
             sample_format: None,
             split_mono: false,
+            bext: false,
         }
     }
 
@@ -8014,6 +8018,7 @@ mod r8_aht_coupling_fill {
             aht_coupling_fill: fill,
             sample_format: None,
             split_mono: false,
+            bext: false,
         }
     }
 

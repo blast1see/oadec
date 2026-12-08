@@ -13,12 +13,26 @@ are described in the [README](../README.md) and
 | `--format` | What is written | Sizes | To standard output (`-o -`) |
 |---|---|---|---|
 | `pcm` | Headerless samples, interleaved, little-endian | none | yes |
-| `wav` (the default) | `WAVE_FORMAT_EXTENSIBLE`: a 40-byte `fmt ` with the valid bits, the channel mask and the subtype (PCM or IEEE float), then `data` | 32-bit; a file past 4 GiB becomes RF64, its `JUNK` chunk the `ds64` | yes, with sizes of `0xFFFFFFFF` ([`streaming.md`](streaming.md)) |
+| `wav` (the default) | `WAVE_FORMAT_EXTENSIBLE`: a 40-byte `fmt ` with the valid bits, the channel mask and the subtype (PCM or IEEE float), for floats a `fact` chunk (below), then `data` | 32-bit; a file past 4 GiB becomes RF64, its `JUNK` chunk the `ds64` | yes, with sizes of `0xFFFFFFFF` ([`streaming.md`](streaming.md)) |
 | `caf` | Core Audio Format: `desc` (`lpcm`, little-endian, integer or float), `chan`, then `data` | 64-bit | no |
-| `w64` | Sony Wave64: the chunks of WAVE under GUIDs, the same extensible `fmt `, 8-byte alignment | 64-bit | no |
+| `w64` | Sony Wave64: the chunks of WAVE under GUIDs, the same extensible `fmt `, for floats a `fact` chunk, 8-byte alignment | 64-bit | no |
 
 The samples are the same bytes in every container: a `caf` or `w64` file
 holds exactly what `--format pcm` writes, after its header.
+
+A file of floats, WAVE or Wave64, has a `fact` chunk between `fmt ` and
+`data`, as the WAVE format asks of every format that is not integer PCM:
+the samples of each channel (`dwSampleLength`), written with the sizes when
+the file is closed, or dropped. In WAVE it is 12 bytes, a 32-bit count; in
+a file that becomes RF64 the count is `0xFFFFFFFF` and the samples are
+counted in `ds64` (`sampleCount`), as RF64 has it. In Wave64 it is 32
+bytes, its GUID (`fact` and the twelve bytes of the others), its size and a
+64-bit count. A WAVE stream to standard output has it too, its count
+`0xFFFFFFFF` like its sizes ([`streaming.md`](streaming.md)). Up to 0.13.0
+there was none: every E-AC-3 decode and every render written as `wav` or
+`w64` in the decode's own floats, or in `--sample-format f32`, now has 12
+bytes (32 in Wave64) more before its samples, and the samples are the same
+bytes. A file of integers is unchanged.
 
 CAF and Wave64 are for programs that read no RF64, or files that are past
 4 GiB and have to stay one file. Both state their sizes in the header, which
@@ -130,11 +144,23 @@ time, in capitals or not, takes its position after a `-` (`L-3`), as often as
 it takes to differ from every name before it, so that no two files are one,
 also where the file system does not tell `L` from `l`.
 With `-p all` or `--programme all`, the member's file is split:
-`film.p2.L.wav`, `film.g0.L.wav`. The output named is not itself made.
+`film.p2.L.wav`, `film.g0.L.wav`. With `--on-layout-change split`, each part
+is split, by the labels of its own layout: the part's name first, as the
+parts are named without `--split-mono`, then the channel's label, so that a
+stream that goes from 2.0 to 5.1 writes
+
+```text
+oadec decode film.thd --on-layout-change split --split-mono -o film.wav
+    film.L.wav film.R.wav
+    film.002.L.wav film.002.R.wav film.002.C.wav film.002.LFE.wav ...
+```
+
+The output named is not itself made.
 
 The run lists the files after its summary, in the order of the channels
-(`split into 8 mono files: film.L.wav film.R.wav ...`); the JSON report of
-`--json` and `--report` lists them as its `parts`, with `split_mono` true.
+(`split into 8 mono files: film.L.wav film.R.wav ...`), a line for each part
+of a split layout; the JSON report of `--json` and `--report` lists them as
+its `parts`, part after part, with `split_mono` true.
 
 **Masks.** Each file of a WAVE, CAF or Wave64 output states its channel: the
 mask of a mono file is the channel's own speaker bit, and 0 where WAVE has
@@ -154,9 +180,126 @@ the way: on the one-minute streams measured in round 10, a split decode took
 13 to 24% longer than the same decode to one file, a split 7.1.4 render 9%.
 A WAVE file of one channel becomes RF64 on its own when it passes 4 GiB.
 
-**Refused** (exit 2): `-o -`, since standard output is one stream;
-`--on-layout-change split`, which makes files of the output's name too, for a
-layout whose channels may be named otherwise; and the object outputs.
+**Refused** (exit 2): `-o -`, since standard output is one stream; and the
+object outputs. Up to 0.13.0 `--on-layout-change split` was refused with it
+too, since the channels of a layout after a change could be named otherwise;
+each part is now named by its own.
+
+## A `bext` chunk: `--bext`
+
+`--bext` puts a `bext` chunk, the Broadcast Wave Format's of EBU Tech 3285,
+in each WAVE file the decode writes: the one file, each mono file of
+`--split-mono`, each part of `--on-layout-change split`, the file of each
+presentation of `-p all`, and the WAVE file of `--render`. Without it the
+files are what they were before the option, byte for byte.
+
+The chunk is version 1, 602 bytes: the fields of Tech 3285 up to the coding
+history, which is empty. What oadec writes in each:
+
+| Field | Bytes | Written |
+|---|---|---|
+| `Description` | 256 | empty (zero) |
+| `Originator` | 32 | `oadec`, the rest zero |
+| `OriginatorReference` | 32 | empty |
+| `OriginationDate`, `OriginationTime` | 10, 8 | empty |
+| `TimeReferenceLow`, `TimeReferenceHigh` | 4, 4 | the time reference (below), a 64-bit count split in two |
+| `Version` | 2 | 1 |
+| `UMID` | 64 | zero: none |
+| `Reserved` | 190 | zero |
+| `CodingHistory` | 0 | none |
+
+Version 1, not 2: version 2 adds loudness fields, which oadec does not
+measure, and whose value for "not measured" the version 2 text sets; an
+empty field of version 1 says nothing it does not know. The date and time
+are left empty because no clock is read: a decode writes the same bytes on
+every run, with `--bext` as without it.
+
+**The time reference** is the sample of the stream the file begins at,
+counted from the first sample of the stream at the file's sampling
+frequency. A decode from the start writes 0. A TrueHD decode with `--start`
+writes the sample it starts at, the one its line `starting at sample N` on
+standard error names: the first major sync at or after the time asked for.
+A part of `--on-layout-change split` begins where the part before it ends:
+the samples of the parts before it, at their rate, are its reference; where
+the sampling frequency changes, that count is carried over to the new rate,
+rounded to the nearest sample. The count is of the samples written, so a
+stretch of the stream the decode did not write (one it dropped as damaged,
+or a presentation that was gone) is not in it. `--render` takes no
+`--start` and writes 0. EBU Tech 3285 counts the time reference from
+midnight; oadec counts from the stream's first sample, so a program that
+shows it as a time of day shows a decode from the start at 00:00:00, and a
+file that begins later at the time into the stream it begins at.
+
+**Where it goes**: after the `JUNK` chunk that a file past 4 GiB turns into
+`ds64`, before `fmt `. The `fmt ` and `data` chunks are those of the file
+without it, `data` 610 bytes further on; a file that becomes RF64 does so as
+one without the chunk would, its `ds64` first as RF64 asks.
+
+**Refused** (exit 2): any container but WAVE (`--format pcm`, `caf`,
+`w64`), the object outputs (`--format damf`, `adm`; the ADM file keeps
+the chunks of its own, `axml` and `chna`, as before), and `-o -`, whose
+WAVE header is the stream's ([`streaming.md`](streaming.md)).
+
+## When writing fails
+
+A write that fails takes back every file of what it ends, finished or not,
+and the run says why in the line of its error (exit 2). Writing is the making
+of a file, every write to it, and its closing, where the sizes go into the
+header; it fails where the system refuses one of them: a full disk, a drive
+gone, a name that is a directory or is not allowed. The rule holds in every
+container (`pcm`, `wav` and the RF64 a `wav` becomes, `caf`, `w64`), with
+`--split-mono` and `--on-layout-change split`, for the object outputs
+(DAMF, ADM) and for `--render`. What a failure ends, and so takes back:
+
+| Output | Ended by a failed write, and taken back |
+|---|---|
+| one file | the file |
+| `--split-mono` | the file of every channel |
+| `--on-layout-change split` | every part, the ones closed before too |
+| `-p all` of a file | the file of every presentation |
+| `-p all` or `--programme all` read as it arrives (`--json`, `--report`, a pipe) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
+| DAMF | the three files of the set |
+| ADM | the file |
+| `--render` | the file, or the file of every loudspeaker |
+
+**Why.** A file a failed write leaves behind is not the decode, and nothing
+in it says so: the samples in the buffer when the write failed never reached
+it, a header written at the close says what was handed over and not what is
+on the disk, or says nothing where the close failed too. A program that reads
+it reads a shorter decode, or a broken one, as the decode. The run cannot
+mend it, since what failed is the writing; and the commonest failure, a full
+disk, is one the space of the files given back helps. A refused stream, and
+one that holds nothing, leave no file already: of the errors the run itself
+sees, a failed write was the one way left that a run ended on an error left a
+file of samples it could not stand behind. A run stopped from outside (Ctrl+C,
+a process killed, the power gone) sees nothing and takes nothing back: what
+it wrote stays, under a header whose sizes are those it went out with, 0 in
+a WAVE file.
+
+**What it does not take.** A file the run did not make is not taken back:
+where a DAMF set's second file cannot be made, an audio file of the same name
+there before stays. A file the run made over one of the same name is not that
+file any more: making it emptied the one that was there, as it always did, so
+a failed write over the output of an earlier run leaves neither. Nor does a
+decode that fails on its stream take its files back: one that cannot read
+its input to the end, or cannot go on decoding it, has written what it
+decoded, sample for sample, and closes its files on that with their sizes
+(exit 2, or 7 where the run delivers what came before a change of
+configuration, [`exit-codes.md`](exit-codes.md)). Where one of them cannot be
+closed, that is a failed write, and the table above holds: every part, every
+presentation goes. Standard output (`-o -`) is one stream that is gone once
+written: a write that fails there ends the run, as a receiver that closes it
+does ([`streaming.md`](streaming.md)).
+
+**A file that cannot be removed** (another program holds it open without
+letting it be deleted, say) stays where it is, and the run says so on
+standard error, a line for each such file, before the line of its error:
+
+```text
+warning: film.wav could not be taken back after the failed write: <the system's reason>
+```
+
+The exit code is that of the failure (2).
 
 ## Which programs read them
 

@@ -301,6 +301,125 @@ fn an_eac3_programme_is_split_where_its_channels_change() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// With `--split-mono`, each part is split by the labels of its own layout,
+/// the part's name first and the label after it (`m.L.wav`, then
+/// `m.002.L.wav`): each file the channel of the part it is of, with its
+/// rate, on a TrueHD stream that goes from 2.0 to 5.1 and on an E-AC-3
+/// programme that goes from 2.0 to 7.1. The report lists the files part
+/// after part.
+#[test]
+fn a_split_output_splits_each_part_by_its_own_labels() {
+    let dir = temp("mono");
+    for (case, a, b, bytes) in [
+        ("thd", "truehd-20-44k.thd", "truehd-51-88k.thd", 3),
+        ("ec3", "eac3-20-coupled.ec3", "eac3-71-tones.ec3", 4),
+    ] {
+        let both = [fixture(a), fixture(b)].concat();
+        let whole = dir.join(format!("{case}.w.wav"));
+        let ran = decode(&dir, case, &both, &["--on-layout-change", "split"], &whole);
+        assert!(
+            matches!(ran.status.code(), Some(0 | 7)),
+            "{case}: {}",
+            text(&ran.stderr)
+        );
+        let report_path = dir.join(format!("{case}.json"));
+        let mono = dir.join(format!("{case}.m.wav"));
+        let ran = decode(
+            &dir,
+            case,
+            &both,
+            &[
+                "--on-layout-change",
+                "split",
+                "--split-mono",
+                "--report",
+                report_path.to_str().unwrap(),
+            ],
+            &mono,
+        );
+        assert!(
+            matches!(ran.status.code(), Some(0 | 7)),
+            "{case}: {}",
+            text(&ran.stderr)
+        );
+        assert!(!mono.exists(), "the output named is not made");
+        let said = report(&report_path);
+        assert_eq!(said["split_mono"], true);
+        let files: Vec<PathBuf> = said["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| PathBuf::from(p.as_str().unwrap()))
+            .collect();
+        // every part of the decode without --split-mono, in order
+        let wholes: Vec<PathBuf> = std::iter::once(whole.clone())
+            .chain(
+                (2..)
+                    .map(|k| dir.join(format!("{case}.w.{k:03}.wav")))
+                    .take_while(|p| p.exists()),
+            )
+            .collect();
+        assert!(wholes.len() >= 2, "{case}");
+        let mut seen = 0;
+        for (k, part) in wholes.iter().enumerate() {
+            let bytes_of_part = std::fs::read(part).unwrap();
+            let (channels, rate, data) = wave(&bytes_of_part);
+            let prefix = if k == 0 {
+                format!("{case}.m.")
+            } else {
+                format!("{case}.m.{:03}.", k + 1)
+            };
+            let mine: Vec<&PathBuf> = files[seen..seen + usize::from(channels)].iter().collect();
+            seen += usize::from(channels);
+            for (c, file) in mine.iter().enumerate() {
+                let name = file.file_name().unwrap().to_str().unwrap();
+                let label = name
+                    .strip_prefix(&prefix)
+                    .and_then(|l| l.strip_suffix(".wav"));
+                assert!(
+                    label.is_some_and(|l| !l.contains('.') && l.parse::<u32>().is_err()),
+                    "{case}: {name}"
+                );
+                // a label of the part's own layout, not the number a file
+                // of a channel without a name takes
+                assert!(
+                    label.is_some_and(|l| !l
+                        .strip_prefix("ch")
+                        .is_some_and(|n| n.parse::<u32>().is_ok())),
+                    "{case}: {name} is not named by its layout"
+                );
+                let one = std::fs::read(file).unwrap();
+                let (one_channels, one_rate, one_data) = wave(&one);
+                assert_eq!((one_channels, one_rate), (1, rate), "{name}");
+                let want: Vec<u8> = data
+                    .chunks_exact(bytes * usize::from(channels))
+                    .flat_map(|f| f[c * bytes..(c + 1) * bytes].to_vec())
+                    .collect();
+                assert!(one_data == want.as_slice(), "{name}");
+            }
+        }
+        assert_eq!(seen, files.len(), "{case}: {files:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A part that cannot be made fails the write of the decode, which takes
+/// back every part, the first one written and closed too (exit 2); what
+/// stood in the way stays.
+#[test]
+fn a_part_that_cannot_be_made_takes_back_the_parts_before_it() {
+    let dir = temp("unmade");
+    let (a, b) = (fixture("truehd-20-44k.thd"), fixture("truehd-51-88k.thd"));
+    let both = [a, b].concat();
+    std::fs::create_dir_all(dir.join("out.002.wav").join("inside")).unwrap();
+    let out = dir.join("out.wav");
+    let ran = decode(&dir, "both", &both, &["--on-layout-change", "split"], &out);
+    assert_eq!(ran.status.code(), Some(2), "{}", text(&ran.stderr));
+    assert!(!out.exists(), "the first part goes");
+    assert!(dir.join("out.002.wav").join("inside").is_dir());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Split cannot go to standard output, and an object output takes no
 /// layout policy.
 #[test]

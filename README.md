@@ -63,6 +63,7 @@ oadec decode  film.thd -p 2 --split-mono -o film.wav   # a mono file of each cha
 oadec decode  film.ec3 --sample-format s24 -o film.wav # 24-bit integers instead of the decode's floats
 oadec decode  film.thd -p 2 --format w64 -o film.w64   # Wave64 (or caf): 64-bit sizes, for programs without RF64
 oadec decode  film.thd -p 2 --start 90 -o cut.wav # from 90 s, at the next major sync
+oadec decode  film.thd -p 2 --start 90 --bext -o cut.wav # and a bext chunk saying the sample it starts at
 oadec decode  film.thd -p all -o film.wav         # every presentation in one pass: film.p0.wav, film.p1.wav, ...
 oadec decode  film.thd -p 2 --on-layout-change split -o film.wav   # a new file where the stream changes
 oadec decode  film.thd --format damf -o out/film  # objects + metadata as a DAMF set
