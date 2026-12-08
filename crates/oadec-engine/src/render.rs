@@ -40,6 +40,14 @@ pub struct RenderTo {
 }
 
 impl RenderTo {
+    /// Whether the render follows a warp mode: a downmix to 5.1 or 2.0. A
+    /// layout rendered as it is, the virtual 7.1.4 of a binaural render
+    /// among them, has no use for one.
+    #[must_use]
+    pub fn follows_warp(&self) -> bool {
+        downmixes(self.layout)
+    }
+
     /// A render to the loudspeakers of `layout`.
     #[must_use]
     pub const fn speakers(layout: &'static Layout, form: PcmForm) -> Self {
@@ -134,8 +142,12 @@ pub const NO_OBJECTS: &str = "--render renders an object programme (TrueHD prese
      --format wav or pcm";
 
 /// Whether a render to `layout` is a downmix of 5.1 or 2.0, the layouts
-/// whose render follows the warp mode (`SmallLayout::for_warp_mode`).
-fn downmixes(layout: &Layout) -> bool {
+/// whose render follows the warp mode (`SmallLayout::for_warp_mode`): the
+/// rule [`RenderTo::follows_warp`] gives, for a caller that has the layout
+/// and no render yet, as a command line that refuses `--warp-mode` with the
+/// other layouts before it makes one.
+#[must_use]
+pub fn downmixes(layout: &Layout) -> bool {
     matches!(layout.name, "2.0" | "5.1")
 }
 

@@ -41,7 +41,8 @@ damaged.
 | `decode --format pcm`, `wav`, `caf`, `w64` | read as a stream, once |
 | `info`, `verify` (with and without `--decode`), `emdf`, `oamd`, `au` | read once, as it comes (below) |
 | `decode --format damf`, `decode --format adm` | read once, as a stream, since round 10 (*Object outputs from standard input*, below) |
-| `decode --render`, `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
+| `decode --render` | read once, as a stream, since round 11 (*A render from standard input*, below) |
+| `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
 
 The commands of the last row read their stream more than once, and a pipe can
 be read once; they hold standard input in memory for as long as they run, as
@@ -283,6 +284,39 @@ audio and the events are the same too.
 
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
 the stream, so with it standard input is still taken whole.
+
+## A render from standard input
+
+*Round 11.* `decode --render LAYOUT -` reads standard input once, as it
+arrives, and writes the file a render of the file writes:
+
+```text
+mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o film-714.wav
+```
+
+A render is the object decode with the renderer behind it, and what is
+said above of an object output from standard input holds of it, with one
+difference, of the warp mode. A render to 5.1 or 2.0 follows the stream's
+warp mode, which it reads, as `--warp-mode stream` does, from the first
+whole payload, looked for in the first 64 MiB of a stream read once; where
+none is in them, the render reads the stream as warping after the note
+`no whole Object Audio Metadata payload in the first 64 MiB of a stream read
+as it arrives`, where the render of the file would have looked further and
+might have followed another mode, and only there can the two differ. A
+render to the other layouts uses no warp mode and looks for none: of a
+TrueHD stream it holds the first second at most, while it looks for the first
+payload. Before, standard input was taken into memory whole and then read
+as a file. The files written and the exit code are those of the render of
+the file; a test holds it on both object fixtures and every target, and on
+a stream longer than the memory a decode is allowed (`cli_output.rs`,
+`cli_stdin.rs`).
+
+Memory of a whole film, the peak of the private bytes of the process (round
+11): a TrueHD film of 2.6 GB rendered to 7.1.4 took 9.9 MiB from a
+pipe, where it took 2 524 MiB before, and 30.9 MiB from the file,
+whose checks read it a second time; to 5.1 it took 9.7 MiB from a pipe,
+2 524 MiB before, and 30.7 MiB from the file. The files written from
+the pipe were the bytes of those written from the file.
 
 ## A layout that changes
 

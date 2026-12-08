@@ -493,11 +493,13 @@ fn a_long_stream_piped_into_a_report_is_not_held_whole() {
 }
 
 /// Round 10: an object output reads standard input as it arrives, and
-/// holds no more of it than a report does. The stream is a scene followed
-/// by 80 MiB of bytes that form no unit: cheap to decode, and more than the
-/// bound, which a stream taken into memory whole (every object output until
-/// round 10) cannot stay within. The output is that of the file of the same
-/// bytes.
+/// holds no more of it than a report does; round 11: so does a render, to a
+/// layout rendered as it is and to a downmix, which reads ahead for the
+/// stream's warp mode. The stream is a scene followed by 80 MiB of bytes
+/// that form no unit: cheap to decode, and more than the bound, which a
+/// stream taken into memory whole (every object output until round 10,
+/// every render until round 11) cannot stay within. The output is that of
+/// the file of the same bytes.
 #[test]
 fn a_long_stream_piped_into_an_object_output_is_not_held_whole() {
     if !peak_measurable("a_long_stream_piped_into_an_object_output_is_not_held_whole") {
@@ -509,23 +511,33 @@ fn a_long_stream_piped_into_an_object_output_is_not_held_whole() {
     long.resize(scene.len() + (80 << 20), 0);
     let file = dir.join("long.mlp");
     std::fs::write(&file, &long).unwrap();
-    for format in ["damf", "adm"] {
-        let target = |side: &str| dir.join(side).join("out").to_str().unwrap().to_string();
+    for output in [
+        ["--format", "damf"],
+        ["--format", "adm"],
+        ["--render", "7.1.4"],
+        ["--render", "5.1"],
+    ] {
+        // an object output is named without its extension, a render with it
+        let name = if output[0] == "--render" {
+            "out.wav"
+        } else {
+            "out"
+        };
+        let target = |side: &str| dir.join(side).join(name).to_str().unwrap().to_string();
         let (pipe, peak) = piped_with_peak(
-            &["decode", "-", "--format", format, "-o", &target("pipe")],
+            &[&["decode", "-", "-o", &target("pipe")][..], &output].concat(),
             |to| {
                 let _ = to.write_all(&long);
             },
         );
-        let by_file = oadec(&[
-            "decode",
-            file.to_str().unwrap(),
-            "--format",
-            format,
-            "-o",
-            &target("file"),
-        ]);
-        let at = format!("{format} of a scene and 80 MiB after it");
+        let by_file = oadec(
+            &[
+                &["decode", file.to_str().unwrap(), "-o", &target("file")][..],
+                &output,
+            ]
+            .concat(),
+        );
+        let at = format!("{output:?} of a scene and 80 MiB after it");
         assert_eq!(pipe.status.code(), by_file.status.code(), "{at}");
         assert_eq!(pipe.status.code(), Some(7), "{at}: {}", text(&pipe.stderr));
         let mut written: Vec<String> = std::fs::read_dir(dir.join("file"))

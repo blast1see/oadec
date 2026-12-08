@@ -6,6 +6,27 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **A render to a layout that is not downmixed asks for no warp mode.**
+  `--render 7.1.4`, `9.1.6` and the other layouts rendered as they are,
+  `binaural` among them, have no use for a warp mode, and the decode under
+  them no longer asks for the stream's: it does not read ahead for the first
+  whole Object Audio Metadata payload, nor count the stream's mode only to
+  forget it. In the library, `damf::Options` with such a `render` and
+  `warp: None` no longer reads as `Warp::Stream`, and the new
+  `render::RenderTo::follows_warp` says which renders follow a mode (5.1
+  and 2.0). The renders of 5.1 and 2.0 still follow the stream's mode by
+  default, and `--warp-mode` is refused with the other layouts as before.
+  What a render writes and says is the same.
+- **`decode --render -` reads standard input once, as it arrives**, as
+  `--format damf` and `adm` have since round 10, and no longer takes it into
+  memory whole: a TrueHD film of 2.6 GB rendered to 7.1.4 from a pipe took
+  9.9 MiB where it took 2 524 MiB, and the file written is the bytes
+  of the render of the file. A render to 5.1 or 2.0 looks for the stream's
+  warp mode in the first 64 MiB of a stream read once, as an object output
+  does (`docs/streaming.md`, *A render from standard input*).
+
 ## [0.13.0] - 2026-12-08
 
 ### Breaking
