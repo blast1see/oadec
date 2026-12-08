@@ -220,7 +220,10 @@ the sampling frequency changes, that count is carried over to the new rate,
 rounded to the nearest sample. The count is of the samples written, so a
 stretch of the stream the decode did not write (one it dropped as damaged,
 or a presentation that was gone) is not in it. `--render` takes no
-`--start` and writes 0.
+`--start` and writes 0. EBU Tech 3285 counts the time reference from
+midnight; oadec counts from the stream's first sample, so a program that
+shows it as a time of day shows a decode from the start at 00:00:00, and a
+file that begins later at the time into the stream it begins at.
 
 **Where it goes**: after the `JUNK` chunk that a file past 4 GiB turns into
 `ds64`, before `fmt `. The `fmt ` and `data` chunks are those of the file
@@ -261,20 +264,37 @@ on the disk, or says nothing where the close failed too. A program that reads
 it reads a shorter decode, or a broken one, as the decode. The run cannot
 mend it, since what failed is the writing; and the commonest failure, a full
 disk, is one the space of the files given back helps. A refused stream, and
-one that holds nothing, leave no file already: a failed write is the one way
-left that a run ended on an error left a file of samples it could not stand
-behind.
+one that holds nothing, leave no file already: of the errors the run itself
+sees, a failed write was the one way left that a run ended on an error left a
+file of samples it could not stand behind. A run stopped from outside (Ctrl+C,
+a process killed, the power gone) sees nothing and takes nothing back: what
+it wrote stays, under a header whose sizes are those it went out with, 0 in
+a WAVE file.
 
-**What it does not take.** A file of another run is not touched: a file is
-taken back only if the run made it, so where a DAMF set's second file cannot
-be made, an audio file of the same name there before stays. Nor does a
+**What it does not take.** A file the run did not make is not taken back:
+where a DAMF set's second file cannot be made, an audio file of the same name
+there before stays. A file the run made over one of the same name is not that
+file any more: making it emptied the one that was there, as it always did, so
+a failed write over the output of an earlier run leaves neither. Nor does a
 decode that fails on its stream take its files back: one that cannot read
 its input to the end, or cannot go on decoding it, has written what it
 decoded, sample for sample, and closes its files on that with their sizes
 (exit 2, or 7 where the run delivers what came before a change of
-configuration, [`exit-codes.md`](exit-codes.md)). Standard output (`-o -`)
-is one stream that is gone once written: a write that fails there ends the
-run, as a receiver that closes it does ([`streaming.md`](streaming.md)).
+configuration, [`exit-codes.md`](exit-codes.md)). Where one of them cannot be
+closed, that is a failed write, and the table above holds: every part, every
+presentation goes. Standard output (`-o -`) is one stream that is gone once
+written: a write that fails there ends the run, as a receiver that closes it
+does ([`streaming.md`](streaming.md)).
+
+**A file that cannot be removed** (another program holds it open without
+letting it be deleted, say) stays where it is, and the run says so on
+standard error, a line for each such file, before the line of its error:
+
+```text
+warning: film.wav could not be taken back after the failed write: <the system's reason>
+```
+
+The exit code is that of the failure (2).
 
 ## Which programs read them
 

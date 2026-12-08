@@ -190,6 +190,16 @@ and `data`, as a WAVE file of floats has, whose count of samples is
 become `ds64` and no RF64. The header is 68 bytes, 80 for floats; a WAVE file
 of the same decode has a longer one, and its samples are the same bytes.
 
+The `0xFFFFFFFF` in `fact` is not a value the WAVE format sets aside for
+"unknown" (RF64's `fact` says it, for a count kept in `ds64`); it is the
+count a stream cannot know, said as the sizes say it. Read back in round 11
+with FFmpeg and SoX 14.4.2, both read every sample of such a stream of
+floats, FFmpeg exactly and SoX as it reads any file of floats
+([`output.md`](output.md)); neither took the count at its word. A reader
+that does takes the stream for about 4.29 × 10⁹ samples of each channel, as
+it would take the `data` size, so it is no worse off than with the header
+of 68 bytes.
+
 Not every program reads such a header. FFmpeg and SoX take the data chunk as
 running to the end of the stream; others stop at four gigabytes, refuse the
 file, or take the size at its word. Nothing is promised of any player or
