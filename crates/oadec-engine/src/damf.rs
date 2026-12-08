@@ -2331,6 +2331,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// That a stream declares no warp mode is said by an object output, and
+    /// by a render where it follows one (5.1, 2.0) that it reads the stream
+    /// as warping; a render to a layout rendered as it is (7.1.4, 9.1.6,
+    /// binaural) has no use for a mode and says nothing of it. The command
+    /// line asks such a render for no mode since round 11, so only a caller
+    /// of the library that asks for `stream` reaches the last case.
+    #[test]
+    fn only_an_output_that_uses_a_warp_mode_says_the_stream_has_none() {
+        let said = |render: Option<&str>| {
+            let opts = Options {
+                render: render.map(|name| {
+                    crate::render::RenderTo::speakers(
+                        if name == "binaural" {
+                            crate::render::virtual_layout()
+                        } else {
+                            oadec_render::layout(name).unwrap()
+                        },
+                        crate::output::PcmForm::of(crate::output::Container::Pcm),
+                    )
+                }),
+                ..Options::default()
+            };
+            let mut out = Vec::new();
+            note_no_warp_mode_for(&opts, "why", &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(said(None).contains("an encoder will assume warping"));
+        for name in ["5.1", "2.0"] {
+            assert_eq!(
+                said(Some(name)),
+                "note: why, so the render reads it as warping; give --warp-mode a mode to choose\n",
+                "{name}"
+            );
+        }
+        for name in ["7.1.4", "9.1.6", "binaural"] {
+            assert_eq!(said(Some(name)), "", "{name}");
+        }
+    }
+
     /// The trim configurations an object output keeps by default are of a
     /// DAMF set: an ADM file and a render are given none (a render applies
     /// the stream's trims itself and takes no `--trim-mode`). The stream's
