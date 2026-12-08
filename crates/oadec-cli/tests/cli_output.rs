@@ -1171,6 +1171,71 @@ fn a_split_output_that_cannot_make_a_file_leaves_none() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The names in `dir` that begin with `prefix`, sorted.
+fn names_in(dir: &Path, prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A write that fails takes back every file of what it ends (exit 2): here
+/// the file of a member, of a part or of the set cannot be made, its name
+/// being a directory, which stands as it was. Every presentation (`-p all`):
+/// the files of the others, made and written, go with it. Read as it
+/// arrives (`--json`), each presentation is a decode of its own, and only
+/// the one that failed goes. A DAMF set goes whole.
+#[test]
+fn a_failed_write_takes_back_the_files_of_what_it_ends() {
+    let dir = temp("write-fails");
+    let thd = fixture("truehd-51-88k.thd");
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("all.wav")),
+    ]);
+    ok(&o);
+    let all = names_in(&dir, "all.");
+    assert!(all.len() >= 2, "{all:?}");
+    let last = all.last().unwrap().replacen("all.", "", 1);
+    for (case, extra, kept) in [("every", &[][..], 0), ("streamed", &["--json"][..], 1)] {
+        let wall = dir.join(format!("{case}.{last}"));
+        std::fs::create_dir_all(wall.join("inside")).unwrap();
+        let out = dir.join(format!("{case}.wav"));
+        let o = oadec(&[&["decode", s(&thd), "-p", "all", "-o", s(&out)][..], extra].concat());
+        assert_eq!(o.status.code(), Some(2), "{case}: {}", stderr(&o));
+        let left = names_in(&dir, &format!("{case}."));
+        assert_eq!(
+            left.len(),
+            1 + kept * (all.len() - 1),
+            "{case}: {left:?} {}",
+            stderr(&o)
+        );
+        assert!(left.contains(&format!("{case}.{last}")), "{case}");
+        assert!(wall.join("inside").is_dir(), "{case}");
+    }
+    // the objects of the scene as a DAMF set: the audio file cannot be made
+    let scene = fixture("authored-scene.ec3");
+    std::fs::create_dir_all(dir.join("set.atmos.audio").join("inside")).unwrap();
+    let o = oadec(&[
+        "decode",
+        s(&scene),
+        "--format",
+        "damf",
+        "-o",
+        s(&dir.join("set")),
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert_eq!(names_in(&dir, "set."), ["set.atmos.audio"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What cannot be done is refused before anything is written (exit 2): a
 /// file of each channel, CAF and Wave64 to standard output; the forms of
 /// samples with an object output; a split output beside parts of layouts.

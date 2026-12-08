@@ -838,8 +838,9 @@ enum Writer {
 impl Drop for Sink {
     fn drop(&mut self) {
         if let Some(w) = self.writer.take() {
-            // nothing to report an error to; the run is already failing
-            let _ = Sink::close(w, 0, None);
+            // nothing to report an error to; the run is already failing.
+            // Files whose closing fails go, as a failed finish takes them
+            let _ = Sink::close_or_take_back(w, 0, None);
         }
     }
 }
@@ -983,20 +984,41 @@ impl Sink {
     }
 
     /// Closes the files of the sink and takes them away: a stream refused
-    /// after the output opened leaves nothing written.
+    /// after the output opened leaves nothing written, and neither does a
+    /// write that failed (docs/output.md).
     pub(crate) fn discard(mut self) {
         if let Some(w) = self.writer.take() {
-            let paths = match &w {
-                Writer::Damf(w) => w.paths().to_vec(),
-                Writer::Adm(w) => vec![w.path().to_path_buf()],
-                Writer::Render(w) => w.paths().to_vec(),
-            };
+            let paths = Self::paths(&w);
             // what closing them says no longer matters: they go
             let _ = Self::close(w, 0, None);
             for path in paths {
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+
+    /// Every file the writer made.
+    fn paths(w: &Writer) -> Vec<PathBuf> {
+        match w {
+            Writer::Damf(w) => w.paths().to_vec(),
+            Writer::Adm(w) => vec![w.path().to_path_buf()],
+            Writer::Render(w) => w.paths().to_vec(),
+        }
+    }
+
+    /// [`Sink::close`], and where closing fails, the files taken away: a
+    /// file whose closing failed is not the decode.
+    fn close_or_take_back(
+        w: Writer,
+        events: u64,
+        left_out: Option<(u64, String)>,
+    ) -> Result<SinkSummary> {
+        let paths = Self::paths(&w);
+        Self::close(w, events, left_out).inspect_err(|_| {
+            for path in paths {
+                let _ = std::fs::remove_file(path);
+            }
+        })
     }
 
     pub(crate) fn finish(mut self, events: u64) -> Result<SinkSummary> {
@@ -1013,7 +1035,7 @@ impl Sink {
                 ),
             )
         });
-        Self::close(w, events, left_out)
+        Self::close_or_take_back(w, events, left_out)
     }
 
     /// `left_out`: how many events of elements the audio has no column of
@@ -1599,7 +1621,8 @@ pub fn write(
     // failed on after them
     let sink = match sink.map(|w| w.join(remarks)) {
         Some(Err(e)) => return Err(e),
-        Some(Ok(sink)) => Some(sink),
+        // a writer that failed took its files away (docs/output.md)
+        Some(Ok(sink)) => sink,
         None => None,
     };
     // a stream refused where its first payload comes, after the output
@@ -2435,6 +2458,51 @@ mod tests {
         assert!(!remarks.contains("trim configurations"), "{remarks}");
         assert_eq!(atmos.replace("stream.", "default."), default);
         assert_eq!(metadata, default_metadata);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A render whose write fails, or whose files fail to close, leaves no
+    /// file: the one file or the mono file of each loudspeaker, failing as
+    /// the system fails them, at a write once the buffer is full or at the
+    /// close; whether the sink is finished, discarded or dropped.
+    #[test]
+    fn a_render_whose_write_fails_leaves_no_file() {
+        let dir = std::env::temp_dir().join(format!("oadec-sink-fails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let layout = crate::render::layout_named("2.0").unwrap();
+        for split in [false, true] {
+            for frames in [10, 400_000] {
+                for end in ["finish", "drop"] {
+                    let mut opts = sink_options(false);
+                    opts.render = Some(crate::render::RenderTo::speakers(
+                        layout,
+                        crate::output::PcmForm {
+                            split,
+                            ..crate::output::PcmForm::of(crate::output::Container::Wav)
+                        },
+                    ));
+                    let name = crate::output::FAILS_TO_WRITE;
+                    let mut sink =
+                        Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                    let rows = vec![[1000i32, -1000]; frames];
+                    let wrote = sink.write_frames(rows.iter().map(|r| &r[..]), 2);
+                    match (wrote.is_ok(), end) {
+                        (true, "finish") => assert!(sink.finish(0).is_err()),
+                        (true, _) => drop(sink),
+                        (false, _) => sink.discard(),
+                    }
+                    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+                    assert!(left.is_empty(), "{split} {frames} {end}: {left:?}");
+                }
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

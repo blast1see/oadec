@@ -322,13 +322,28 @@ impl DamfWriter {
         for k in 0..program.dynamic_objects {
             atmos.push_str(&format!("      - ID: {}\n", FIRST_OBJECT_ID + k as u32));
         }
-        std::fs::write(&atmos_path, atmos)?;
-
-        let mut metadata = BufWriter::new(File::create(&metadata_path)?);
-        writeln!(metadata, "sampleRate: {sample_rate}")?;
-        writeln!(metadata, "events:")?;
-
-        let audio = CafWriter::create(&audio_path, sample_rate, channels)?;
+        // a file of the set that cannot be made takes back the ones made
+        // before it: a set without all three is none
+        let mut made: Vec<&Path> = Vec::new();
+        let files = (|| -> io::Result<_> {
+            std::fs::write(&atmos_path, atmos)?;
+            made.push(&atmos_path);
+            let mut metadata = BufWriter::new(File::create(&metadata_path)?);
+            made.push(&metadata_path);
+            writeln!(metadata, "sampleRate: {sample_rate}")?;
+            writeln!(metadata, "events:")?;
+            let audio = CafWriter::create(&audio_path, sample_rate, channels)?;
+            Ok((metadata, audio))
+        })();
+        let (metadata, audio) = match files {
+            Ok(files) => files,
+            Err(e) => {
+                for path in made {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(e.into());
+            }
+        };
         Ok(Self {
             audio,
             metadata,
@@ -652,6 +667,46 @@ mod tests {
         assert_eq!(
             delta, "    samplePos: 1536\n",
             "a depth-only change writes nothing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file of the set that cannot be made takes back the ones made before
+    /// it, and touches no file it did not make: the audio file's place is a
+    /// directory here, and the `.atmos` and metadata files go; with the
+    /// metadata's place taken, the `.atmos` file goes and the audio file of
+    /// another run, there before, stays.
+    #[test]
+    fn a_set_that_cannot_be_made_leaves_none_of_its_files() {
+        let dir = std::env::temp_dir().join(format!("oadec-damf-unmade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("t.atmos.audio")).unwrap();
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let names = |dir: &Path| {
+            let mut n: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            n.sort();
+            n
+        };
+        let made = DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default());
+        assert!(matches!(made, Err(DamfError::Io(_))));
+        assert_eq!(names(&dir), ["t.atmos.audio"]);
+        std::fs::remove_dir(dir.join("t.atmos.audio")).unwrap();
+        std::fs::create_dir(dir.join("u.atmos.metadata")).unwrap();
+        std::fs::write(dir.join("u.atmos.audio"), b"another run's").unwrap();
+        let made = DamfWriter::create(&dir, "u", &program, 48000, &DamfOptions::default());
+        assert!(made.is_err());
+        assert_eq!(names(&dir), ["u.atmos.audio", "u.atmos.metadata"]);
+        assert_eq!(
+            std::fs::read(dir.join("u.atmos.audio")).unwrap(),
+            b"another run's"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

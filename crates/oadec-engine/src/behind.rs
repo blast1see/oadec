@@ -48,6 +48,12 @@ pub(crate) trait Target: Send + 'static {
     fn takes_payloads(&self) -> bool {
         false
     }
+    /// Closes the files and takes them away: a write failed.
+    fn discard(self)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 impl Target for Sink {
@@ -69,6 +75,10 @@ impl Target for Sink {
 
     fn takes_payloads(&self) -> bool {
         self.is_render()
+    }
+
+    fn discard(self) {
+        Sink::discard(self);
     }
 }
 
@@ -287,13 +297,16 @@ impl<S: Target> Behind<S> {
     }
 
     /// Sends what is left, waits for the writer to write it, says what the
-    /// decode said, and gives the sink back.
+    /// decode said, and gives the sink back; `None` where the writer failed
+    /// and that was handed out already, the sink discarded.
     ///
     /// # Errors
     /// What the writer failed with, if that was not handed out already:
     /// a failed write comes before anything the decode failed on after it.
-    /// The sink is dropped then, which closes its files.
-    pub(crate) fn join(mut self, remarks: &mut dyn Write) -> Result<S> {
+    /// A sink whose writer failed is discarded, its files taken away
+    /// ([`Target::discard`], docs/output.md); one that is given up for
+    /// another error is dropped, which closes its files.
+    pub(crate) fn join(mut self, remarks: &mut dyn Write) -> Result<Option<S>> {
         let mut error = None;
         if !self.failed && (self.batch.units > 0 || !self.batch.ops.is_empty()) {
             self.batch.units = self.units;
@@ -311,9 +324,13 @@ impl<S: Target> Behind<S> {
             }
         }
         let sink = self.join_thread();
+        if self.failed {
+            sink.discard();
+            return error.map_or(Ok(None), Err);
+        }
         match error {
             Some(e) => Err(e),
-            None => Ok(sink),
+            None => Ok(Some(sink)),
         }
     }
 
@@ -417,6 +434,8 @@ mod tests {
         log: Arc<Mutex<Vec<String>>>,
         calls: usize,
         fail_at: usize,
+        /// The sink was discarded: its files would be taken away.
+        discarded: Arc<Mutex<bool>>,
     }
 
     impl Kept {
@@ -443,6 +462,10 @@ mod tests {
 
         fn push_event(&mut self, event: &Event) -> io::Result<()> {
             self.call(format!("event {} {}", event.id, event.sample_pos))
+        }
+
+        fn discard(self) {
+            *self.discarded.lock().unwrap() = true;
         }
     }
 
@@ -495,6 +518,7 @@ mod tests {
             log: Arc::clone(&log),
             calls: 0,
             fail_at,
+            discarded: Arc::default(),
         };
         let mut heard = Heard::default();
         let result = (|| -> Result<()> {
@@ -527,7 +551,9 @@ mod tests {
             log: Arc::clone(&log),
             calls: 0,
             fail_at,
+            discarded: Arc::default(),
         };
+        let discarded = Arc::clone(&sink.discarded);
         let mut heard = Heard::default();
         let mut w = Behind::start(sink, units);
         let pass = (|| -> Result<()> {
@@ -554,7 +580,15 @@ mod tests {
             Ok(_) => pass,
         };
         let log = log.lock().unwrap().clone();
-        (heard.0, log, format!("{result:?}"))
+        let result = format!("{result:?}");
+        // a sink whose write failed is discarded, its files taken away, and
+        // no other is
+        assert_eq!(
+            *discarded.lock().unwrap(),
+            result.contains("call"),
+            "{result}"
+        );
+        (heard.0, log, result)
     }
 
     /// Whatever fails where, the writer behind the decode says the same

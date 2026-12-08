@@ -80,6 +80,9 @@ struct Parts {
     said: Vec<String>,
     /// What the conversion of every part clipped.
     clipped: Option<Clipping>,
+    /// Writing a part failed: the making of its file, a write, or its
+    /// closing.
+    failed: bool,
 }
 
 /// The name of part `k`, counted from 1, of an output named `name`: the
@@ -115,13 +118,17 @@ impl Parts {
             made: Vec::new(),
             said: Vec::new(),
             clipped: None,
+            failed: false,
         })
     }
 
     /// The part being written ends.
     fn close(&mut self) -> Result<()> {
         if let Some(mut file) = self.file.take() {
-            file.finish()?;
+            if let Err(e) = file.finish() {
+                self.failed = true;
+                return Err(e.into());
+            }
             self.made.extend_from_slice(file.paths());
             if let Some(c) = file.clipping() {
                 self.clipped = Some(match self.clipped {
@@ -143,10 +150,25 @@ impl Parts {
         self.close()?;
         self.opened += 1;
         let name = part_name(&self.name, self.opened);
-        let mut file = PcmFile::create_as(&name, self.form)?;
-        file.begin(spec)?;
+        let mut file = PcmFile::create_as(&name, self.form).inspect_err(|_| self.failed = true)?;
+        let begun = file.begin(spec);
         self.file = Some(file);
-        Ok(())
+        Ok(begun?)
+    }
+
+    /// Whether writing a part failed: then every part goes.
+    fn failed(&self) -> bool {
+        self.failed || self.file.as_ref().is_some_and(PcmFile::failed)
+    }
+
+    /// Takes every part back, the one being written and those closed.
+    fn take_back(&mut self) {
+        if let Some(mut file) = self.file.take() {
+            file.nothing();
+        }
+        for path in self.made.drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn file(&mut self) -> Result<&mut PcmFile> {
@@ -363,16 +385,16 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         Err(e) => {
             // A refusal, and a stream that holds none, leave no file: the
             // decode of a file refused before it made one, and took back
-            // the one it made of nothing.
+            // the one it made of nothing. A write that failed takes back
+            // every part (docs/output.md).
             let (gone, e) = match oadec_engine::Error::from(e) {
                 oadec_engine::Error::Refused(e) | oadec_engine::Error::NoStream(e) => (true, e),
                 oadec_engine::Error::Io(e) | oadec_engine::Error::Stream(e) => (false, e),
             };
-            if gone
-                && let Target::File(mut parts) = sink.target
-                && let Some(mut file) = parts.file.take()
+            if let Target::File(mut parts) = sink.target
+                && (gone || parts.failed())
             {
-                file.nothing();
+                parts.take_back();
             }
             return Err(e);
         }

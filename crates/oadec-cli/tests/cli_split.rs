@@ -301,6 +301,23 @@ fn an_eac3_programme_is_split_where_its_channels_change() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A part that cannot be made fails the write of the decode, which takes
+/// back every part, the first one written and closed too (exit 2); what
+/// stood in the way stays.
+#[test]
+fn a_part_that_cannot_be_made_takes_back_the_parts_before_it() {
+    let dir = temp("unmade");
+    let (a, b) = (fixture("truehd-20-44k.thd"), fixture("truehd-51-88k.thd"));
+    let both = [a, b].concat();
+    std::fs::create_dir_all(dir.join("out.002.wav").join("inside")).unwrap();
+    let out = dir.join("out.wav");
+    let ran = decode(&dir, "both", &both, &["--on-layout-change", "split"], &out);
+    assert_eq!(ran.status.code(), Some(2), "{}", text(&ran.stderr));
+    assert!(!out.exists(), "the first part goes");
+    assert!(dir.join("out.002.wav").join("inside").is_dir());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Split cannot go to standard output, and an object output takes no
 /// layout policy.
 #[test]

@@ -6,6 +6,21 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **A write that fails takes back every file of what it ends** (exit 2, as
+  before): the making of a file, a write or the closing of one, in every
+  container, with `--split-mono` and `--on-layout-change split`, for DAMF,
+  ADM and `--render`. The paths used to differ: a split output that could
+  not make a file took back the others, a refused stream its files, and
+  every other failure left what it had written, a file whose header said
+  what was handed over or nothing at all. Where `-p all` of a file fails,
+  every presentation goes; read as it arrives, a member that fails is a
+  decode of its own, and only its files go. A file the run did not make is
+  not touched (a DAMF set whose second file cannot be made used to leave
+  the first). A decode that fails on its stream keeps what it decoded, as
+  before. The rule and why: `docs/output.md`, *When writing fails*.
+
 ## [0.13.0] - 2026-12-08
 
 ### Breaking

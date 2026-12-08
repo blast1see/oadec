@@ -547,6 +547,23 @@ impl Output {
     }
 }
 
+/// In the tests, a file of an output whose name holds this is opened for
+/// reading once it is made, so that writing it fails as a full disk makes
+/// it fail: the failure is the system's, at the write it comes at.
+#[cfg(test)]
+pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
+
+/// Makes a file of an output.
+fn create_file(path: &Path) -> io::Result<File> {
+    let file = File::create(path)?;
+    #[cfg(test)]
+    if path.to_string_lossy().contains(FAILS_TO_WRITE) {
+        drop(file);
+        return File::open(path);
+    }
+    Ok(file)
+}
+
 /// Bytes a file buffers before it writes: one file of every channel takes
 /// what it always took, each file of a split output a quarter of it.
 const BUFFER: usize = 4 << 20;
@@ -573,6 +590,9 @@ pub struct PcmFile {
     begun: bool,
     /// A WAVE file was closed as RF64.
     long_form: bool,
+    /// Writing the output failed, and every file of it was taken back
+    /// ([`PcmFile::failed`]).
+    failed: bool,
     converted: Vec<u8>,
     lanes: Vec<Vec<u8>>,
 }
@@ -618,8 +638,7 @@ impl PcmFile {
         let mut outs = Vec::new();
         let mut made = Vec::new();
         if !form.split {
-            let file =
-                File::create(path).with_context(|| format!("creating {}", path.display()))?;
+            let file = create_file(path).with_context(|| format!("creating {}", path.display()))?;
             outs.push(Output::Raw(BufWriter::with_capacity(buffer, file)));
             made.push(path.to_path_buf());
         }
@@ -634,6 +653,7 @@ impl PcmFile {
             sample_bytes: 0,
             begun: false,
             long_form: false,
+            failed: false,
             converted: Vec::new(),
             lanes: Vec::new(),
         })
@@ -656,6 +676,33 @@ impl PcmFile {
     #[must_use]
     pub const fn rf64(&self) -> bool {
         self.long_form
+    }
+
+    /// Whether writing the output failed: a write, the making of a file of
+    /// a split output, or the closing of a file. Every file of it was taken
+    /// back then, finished or not: a file a failed write leaves behind is
+    /// not the whole decode, and would be taken for it.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// `r`, after taking every file back where it is a failure.
+    fn failing<T>(&mut self, r: io::Result<T>) -> io::Result<T> {
+        if r.is_err() {
+            self.failed = true;
+            self.take_back();
+        }
+        r
+    }
+
+    /// Closes the files, whatever closing them says, and removes them.
+    fn take_back(&mut self) {
+        // closed before they are removed, which Windows needs
+        self.outs.clear();
+        for path in self.made.drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// What a conversion from floats to integers clipped, where there was
@@ -689,28 +736,15 @@ impl PcmFile {
             .collect()
     }
 
-    /// Makes the file of each channel. A file that cannot be made takes back
-    /// the ones made before it, which hold nothing yet: the decode fails
-    /// there, and a file of it left behind would be taken for its output.
+    /// Makes the file of each channel. A file that cannot be made is a
+    /// failure of the output, which takes back the ones made before it
+    /// ([`PcmFile::failed`]).
     fn open_split(&mut self, spec: WavSpec) -> io::Result<()> {
-        let (outs, made) = (self.outs.len(), self.made.len());
-        let opened = self.open_each(spec);
-        if opened.is_err() {
-            // closed before they are removed, which Windows needs
-            self.outs.truncate(outs);
-            for path in self.made.drain(made..) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-        opened
-    }
-
-    fn open_each(&mut self, spec: WavSpec) -> io::Result<()> {
         let channels = usize::from(spec.channels);
         let labels = file_labels(&self.names, channels);
         for (k, label) in labels.iter().enumerate() {
             let path = mono_file(&self.path, label);
-            let file = File::create(&path)
+            let file = create_file(&path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             self.made.push(path);
             let raw = BufWriter::with_capacity(MONO_BUFFER, file);
@@ -752,23 +786,74 @@ impl PcmSink for PcmFile {
         let written = self.form.written(spec);
         self.converter = Converter::new(spec.sample, written.sample);
         self.sample_bytes = written.sample.bytes();
-        if self.form.split {
-            return self.open_split(written);
-        }
-        if let Some(Output::Raw(raw)) = self.outs.pop() {
-            self.outs
-                .push(Output::begin(raw, self.form.container, written)?);
-        }
-        Ok(())
+        let begun = if self.form.split {
+            self.open_split(written)
+        } else {
+            match self.outs.pop() {
+                Some(Output::Raw(raw)) => {
+                    Output::begin(raw, self.form.container, written).map(|out| self.outs.push(out))
+                }
+                other => {
+                    self.outs.extend(other);
+                    Ok(())
+                }
+            }
+        };
+        self.failing(begun)
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if !self.form.split && self.converter.is_none() {
-            return match self.outs.first_mut() {
+        let written = if self.failed {
+            Err(io::Error::other("the output was taken back"))
+        } else if !self.form.split && self.converter.is_none() {
+            match self.outs.first_mut() {
                 Some(out) => out.write(bytes),
                 None => unreachable!("the output stays open until the pass ends"),
-            };
+            }
+        } else {
+            self.write_shaped(bytes)
+        };
+        self.failing(written)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        let mut closed = Ok(());
+        let mut outs = std::mem::take(&mut self.outs).into_iter();
+        for out in outs.by_ref() {
+            match out.finish() {
+                Ok(long) => self.long_form |= long,
+                Err(e) => {
+                    closed = Err(e);
+                    break;
+                }
+            }
         }
+        // the files after a failed one are closed, and taken back with it
+        drop(outs);
+        self.failing(closed)
+    }
+
+    fn nothing(&mut self) {
+        self.take_back();
+    }
+}
+
+impl Drop for PcmFile {
+    /// A file still open, of a decode that failed on something other than
+    /// writing it, is closed with the samples it holds, as it always was;
+    /// one whose closing fails is taken back with every other file of the
+    /// output, as a failed [`PcmSink::finish`] takes them.
+    fn drop(&mut self) {
+        if !self.outs.is_empty() {
+            let _ = PcmSink::finish(self);
+        }
+    }
+}
+
+impl PcmFile {
+    /// Writes the samples of a frame converted to the format asked for, to
+    /// the one file or split to the file of each channel.
+    fn write_shaped(&mut self, bytes: &[u8]) -> io::Result<()> {
         let bytes = match self.converter.as_mut() {
             Some(c) => {
                 self.converted.clear();
@@ -799,20 +884,6 @@ impl PcmSink for PcmFile {
             out.write(lane)?;
         }
         Ok(())
-    }
-
-    fn finish(&mut self) -> io::Result<()> {
-        for out in self.outs.drain(..) {
-            self.long_form |= out.finish()?;
-        }
-        Ok(())
-    }
-
-    fn nothing(&mut self) {
-        self.outs.clear();
-        for path in self.made.drain(..) {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
 
@@ -1360,6 +1431,136 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(file.clipping().is_none());
         assert!(file.said().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Writes `bytes` of 24-bit stereo to an output of `form` at `path` and
+    /// finishes it; what failed, by step.
+    fn write_through(path: &Path, form: PcmForm, bytes: usize) -> (PcmFile, Option<&'static str>) {
+        let mut file = PcmFile::create_as(path, form).unwrap();
+        file.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
+        if file.begin(spec(2, 0x3, WavSample::Int24)).is_err() {
+            return (file, Some("begin"));
+        }
+        let block = vec![7u8; 6 << 10];
+        let mut left = bytes;
+        while left > 0 {
+            let n = left.min(block.len());
+            if file.write(&block[..n]).is_err() {
+                return (file, Some("write"));
+            }
+            left -= n;
+        }
+        let failed = file.finish().is_err().then_some("finish");
+        (file, failed)
+    }
+
+    /// A write that fails takes back every file of the output, whole or
+    /// split, in every container and sample format, where it fails: at a
+    /// write once the buffer is full, or at the close of a file the buffer
+    /// held whole. The same output on a file that writes is kept.
+    #[test]
+    fn a_failed_write_takes_back_every_file_of_the_output() {
+        let dir = temp("failed");
+        let forms = [
+            Container::Pcm,
+            Container::Wav,
+            Container::Caf,
+            Container::W64,
+        ]
+        .into_iter()
+        .flat_map(|container| {
+            [None, Some(WavSample::Float32), Some(WavSample::Int32)]
+                .into_iter()
+                .flat_map(move |sample| {
+                    [false, true].map(|split| PcmForm {
+                        container,
+                        sample,
+                        split,
+                    })
+                })
+        });
+        for form in forms {
+            for (bytes, at) in [(600, "finish"), (6 << 20, "write")] {
+                let name = format!("{FAILS_TO_WRITE}.{}", form.container.name());
+                let (file, failed) = write_through(&dir.join(&name), form, bytes);
+                assert_eq!(failed, Some(at), "{form:?} {bytes}");
+                assert!(file.failed(), "{form:?}");
+                assert!(file.paths().is_empty(), "{form:?}");
+                drop(file);
+                let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+                assert!(left.is_empty(), "{form:?} {bytes}: {left:?}");
+                // and kept where the system writes it
+                let (file, failed) = write_through(&dir.join("kept.out"), form, bytes);
+                assert_eq!(failed, None, "{form:?}");
+                assert!(!file.failed());
+                let kept = file.paths().to_vec();
+                assert_eq!(kept.len(), if form.split { 2 } else { 1 });
+                drop(file);
+                for path in kept {
+                    assert!(path.exists(), "{}", path.display());
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The file of one channel of a split output that fails takes back the
+    /// files of the others, which wrote: the output is the files together.
+    #[test]
+    fn one_failed_file_of_a_split_output_takes_back_the_others() {
+        let dir = temp("failed-one");
+        let form = PcmForm {
+            split: true,
+            ..PcmForm::of(Container::Wav)
+        };
+        let mut file = PcmFile::create_as(&dir.join("out.wav"), form).unwrap();
+        file.channel_names(&["L".into(), FAILS_TO_WRITE.into(), "C".into()], &[]);
+        file.begin(spec(3, 0x7, WavSample::Int24)).unwrap();
+        file.write(&[1; 9 * 100]).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        assert!(file.finish().is_err());
+        assert!(file.failed());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // nothing is written after it
+        assert!(file.write(&[1; 9]).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file of a split output that cannot be made takes back the ones
+    /// made before it; a decode that fails on something else keeps what it
+    /// wrote, closed with the samples it holds.
+    #[test]
+    fn a_file_that_cannot_be_made_takes_back_the_others_and_a_drop_keeps_them() {
+        let dir = temp("unmade");
+        std::fs::create_dir(dir.join("out.R.wav")).unwrap();
+        let form = PcmForm {
+            split: true,
+            ..PcmForm::of(Container::Wav)
+        };
+        let mut file = PcmFile::create_as(&dir.join("out.wav"), form).unwrap();
+        file.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
+        assert!(file.begin(spec(2, 0x3, WavSample::Int24)).is_err());
+        assert!(file.failed());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["out.R.wav"], "the directory alone");
+        std::fs::remove_dir(dir.join("out.R.wav")).unwrap();
+        // dropped open, as a decode that fails on its stream drops it
+        let path = dir.join("kept.wav");
+        {
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
+            file.write(&s24_bytes(&[1, 2])).unwrap();
+        }
+        let b = std::fs::read(&path).unwrap();
+        let hl = crate::decode::WAV_HEADER_LEN as usize;
+        assert_eq!(b.len(), hl + 6);
+        assert_eq!(u32::from_le_bytes(b[hl - 4..hl].try_into().unwrap()), 6);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

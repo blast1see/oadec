@@ -1614,9 +1614,20 @@ pub fn run_every(
                 let mut shaper = Shaper::new(order, OnError::Conceal);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
+                let file = match PcmFile::create_as(&path, form) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        // a file that cannot be made fails the output as a
+                        // write does: the others made before it go
+                        for w in &mut every {
+                            PcmSink::nothing(&mut w.file);
+                        }
+                        return Err(e);
+                    }
+                };
                 every.push(Written {
                     presentation: p,
-                    file: PcmFile::create_as(&path, form)?,
+                    file,
                     path,
                     shaper,
                     started: false,
@@ -1717,15 +1728,36 @@ pub fn run_every(
             w.shaper.clipped += clipped;
         }
         Ok(())
-    })?;
+    });
+    // a write that fails ends the run, and takes back the files of every
+    // presentation with its own (docs/output.md)
+    let take_back = |every: &mut Vec<Written>| {
+        for w in every {
+            PcmSink::nothing(&mut w.file);
+        }
+    };
+    let pass = match pass {
+        Ok(pass) => pass,
+        Err(e) => {
+            if every.iter().any(|w| w.file.failed()) {
+                take_back(&mut every);
+            }
+            return Err(e);
+        }
+    };
+    for k in 0..every.len() {
+        if let Err(e) = PcmSink::finish(&mut every[k].file) {
+            take_back(&mut every);
+            return Err(e.into());
+        }
+    }
     let Some((multi, _)) = decoder else {
         return Err(crate::info::no_stream(source));
     };
     let stream = crate::verify::join_stream_check(check)?;
     let elapsed = started.elapsed().as_secs_f64();
     let mut worst = Verdict::Clean;
-    for mut w in every {
-        PcmSink::finish(&mut w.file)?;
+    for w in every {
         let stats = multi.stats(w.presentation);
         writeln!(err, "presentation {}: {}", w.presentation, w.path.display())?;
         if let Some(stop) = &w.stopped {
