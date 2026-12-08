@@ -128,6 +128,33 @@ fn r11_p4_the_time_reference_is_where_the_decode_began() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A split output's first part begins where `--start` began, as one file
+/// does: the decode read as it arrives tells the part where.
+#[test]
+fn r11_p4_a_split_output_begins_where_the_start_began() {
+    let dir = temp("split-start");
+    let out = dir.join("s.wav");
+    let ran = oadec(&[
+        "decode",
+        s(&fixture("authored-scene.mlp")),
+        "-p",
+        "2",
+        "--start",
+        "0.5",
+        "--on-layout-change",
+        "split",
+        "--bext",
+        "-o",
+        s(&out),
+    ]);
+    assert_eq!(ran.status.code(), Some(0), "{}", stderr(&ran));
+    let want = announced(&ran);
+    assert!(want > 0);
+    let c = chunks(&std::fs::read(&out).unwrap());
+    assert_eq!(time_reference(chunk(&c, b"bext")), want);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The first access units of a TrueHD stream at 176.4 kHz, as many as
 /// leave samples (160 a unit) whose count at 192 kHz is past a half: an
 /// access unit's length is the low 12 bits of its first two bytes, in
