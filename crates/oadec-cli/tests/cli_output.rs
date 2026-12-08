@@ -1276,7 +1276,8 @@ fn one_direction_hrir(dir: &Path) -> PathBuf {
 /// Every target, trimmed (5.1, 2.0, of a TrueHD stream that carries trims)
 /// or not (7.1.4, binaural), of TrueHD and of E-AC-3 JOC under a
 /// `--joc-compat`, read from a file and from standard input (which a render
-/// takes whole), writes the samples of its default render: CAF the floats
+/// reads once, as it arrives, since round 11), writes the samples of its
+/// default render: CAF the floats
 /// as they are, a split Wave64 file of 24-bit integers and headerless 32-bit
 /// integers by the one rule. Standard output and `--all-events` are refused
 /// with every form, before anything is written, as they are without one.

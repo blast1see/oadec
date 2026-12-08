@@ -221,7 +221,10 @@ pub(crate) fn decode(
         _ => RenderTo::speakers(asked.layout(), form),
     };
     let warp = warp_of(asked.warp, &to);
-    let source = crate::stream_named(&asked.file)?;
+    // the object decode under a render reads its stream once, as `--format
+    // damf` does: standard input is read as it arrives, not taken into
+    // memory whole (round 11)
+    let source = crate::stream_once(&asked.file)?;
     let ac3 = eac3::is_eac3(&source).unwrap_or(false);
     let refused = if ac3 {
         if asked.on_error.is_some() {

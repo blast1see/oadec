@@ -6388,6 +6388,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/render.rs',
      '    given.or_else(|| to.follows_warp().then_some(Warp::Stream))',
      '    given.or(Some(Warp::Stream))'),
+    # round 11, P1 (K81-3): a render reads standard input once, as it
+    # arrives, and does not take it into memory whole
+    ('r11-p1-render-takes-standard-input-whole',
+     'crates/oadec-cli/src/render.rs',
+     '    let source = crate::stream_once(&asked.file)?;',
+     '    let source = crate::stream_named(&asked.file)?;'),
 ]
 
 

@@ -19,6 +19,13 @@ Semantic Versioning.
   and 2.0). The renders of 5.1 and 2.0 still follow the stream's mode by
   default, and `--warp-mode` is refused with the other layouts as before.
   What a render writes and says is the same.
+- **`decode --render -` reads standard input once, as it arrives**, as
+  `--format damf` and `adm` have since round 10, and no longer takes it into
+  memory whole: a TrueHD film of 2.6 GB rendered to 7.1.4 from a pipe took
+  9.9 MiB where it took 2 524 MiB, and the file written is the bytes
+  of the render of the file. A render to 5.1 or 2.0 looks for the stream's
+  warp mode in the first 64 MiB of a stream read once, as an object output
+  does (`docs/streaming.md`, *A render from standard input*).
 
 ## [0.13.0] - 2026-12-08
 
