@@ -1250,7 +1250,14 @@ fn a_file_that_cannot_be_taken_back_is_said() {
     use std::os::windows::fs::OpenOptionsExt as _;
     let dir = temp("not-taken-back");
     let thd = fixture("truehd-51-88k.thd");
-    let o = oadec(&["decode", s(&thd), "-p", "all", "-o", s(&dir.join("all.wav"))]);
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("all.wav")),
+    ]);
     ok(&o);
     let all = names_in(&dir, "all.");
     assert!(all.len() >= 2, "{all:?}");
@@ -1264,7 +1271,14 @@ fn a_file_that_cannot_be_taken_back_is_said() {
         .share_mode(0x1 | 0x2)
         .open(&first)
         .unwrap();
-    let o = oadec(&["decode", s(&thd), "-p", "all", "-o", s(&dir.join("held.wav"))]);
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("held.wav")),
+    ]);
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     let said = stderr(&o);
     let line = said
