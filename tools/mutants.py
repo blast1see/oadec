@@ -6570,6 +6570,11 @@ EXPECTED_SURVIVORS: dict[str, str] = {
     'a call that lists a payload in full as it walks':
         'the call hands the walk a sink that drops what is written, so a payload '
         'listed in full changes nothing a caller can see',
+    'r10-p13-hold-gives-back-nothing-it-read-at-the-end':
+        'the pass ahead ends at a first payload that moves an element and at the '
+        'first whole one where it is wanted, so a stream held to its end has no '
+        'whole payload and a first payload that agrees with the major sync: the '
+        'set opens the same with what the pass read and with nothing',
     'p4: the in-flight list of a departed substream not cleared':
         'every frame given to a decoder comes out of its decode or its flush, and each '
         'one taken out pops its entry, so the list is empty after a full flush: the '
