@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/hrir.rs"]
+mod hrir;
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -402,36 +405,7 @@ fn write_hrir(dir: &Path, rate: u32) -> PathBuf {
             samples[(i * taps + delay) * 2 + e] = gain;
         }
     }
-    let data: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let mut b = Vec::new();
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(4 + 24 + 8 + data.len() as u32).to_le_bytes());
-    b.extend_from_slice(b"WAVEfmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    for v in [3u16, 2] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b.extend_from_slice(&rate.to_le_bytes());
-    b.extend_from_slice(&(rate * 8).to_le_bytes());
-    for v in [8u16, 32] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    b.extend_from_slice(&data);
-    let wav = dir.join("set.wav");
-    std::fs::write(&wav, b).unwrap();
-    let list: Vec<String> = directions
-        .iter()
-        .map(|d| format!("[{}, {}, {}]", d[0], d[1], d[2]))
-        .collect();
-    let json = format!(
-        "{{\"format\": \"oadec-hrir\", \"version\": 1, \"sample_rate\": {rate}, \"taps\": {taps}, \
-         \"directions\": [{}], \"source\": \"made by the test\", \"license\": \"none\"}}",
-        list.join(", ")
-    );
-    std::fs::write(dir.join("set.json"), json).unwrap();
-    wav
+    hrir::write(dir, "set", rate, taps, &directions, &samples)
 }
 
 /// A binaural render is the 7.1.4 render of the same stream folded to the

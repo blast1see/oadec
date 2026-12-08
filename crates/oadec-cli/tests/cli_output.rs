@@ -10,6 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/hrir.rs"]
+mod hrir;
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -1263,42 +1266,10 @@ fn oadec_fed(args: &[&str], input: &[u8]) -> Output {
 /// oadec's format (`docs/render.md`): every loudspeaker of the virtual 7.1.4
 /// takes it, which is all a binaural render needs to run.
 fn one_direction_hrir(dir: &Path) -> PathBuf {
-    let taps = 4u32;
-    let mut data = Vec::new();
-    for k in 0..taps {
-        let v: f32 = if k == 0 { 0.5 } else { 0.0 };
-        for _ in 0..2 {
-            data.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    let mut b = Vec::new();
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(4 + 24 + 8 + data.len() as u32).to_le_bytes());
-    b.extend_from_slice(b"WAVEfmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    for v in [3u16, 2] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b.extend_from_slice(&48_000u32.to_le_bytes());
-    b.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
-    for v in [8u16, 32] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    b.extend_from_slice(&data);
-    let wav = dir.join("one.wav");
-    std::fs::write(&wav, b).unwrap();
-    std::fs::write(
-        dir.join("one.json"),
-        format!(
-            "{{\"format\": \"oadec-hrir\", \"version\": 1, \"sample_rate\": 48000, \
-             \"taps\": {taps}, \"directions\": [[0, 0, 1.5]], \"source\": \"made by the test\", \
-             \"license\": \"none\"}}"
-        ),
-    )
-    .unwrap();
-    wav
+    let taps = 4;
+    let mut samples = vec![0f32; taps * 2];
+    samples[..2].fill(0.5);
+    hrir::write(dir, "one", 48_000, taps, &[[0.0, 0.0, 1.5]], &samples)
 }
 
 /// Round 10 (2b): the forms of a sample output with what a render takes.
