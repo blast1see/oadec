@@ -409,7 +409,13 @@ impl TimingModel {
                 }
                 self.recent = [Some(branch.unit), self.recent[0]];
                 self.unit_branch = Some(branch);
-                self.unit_gap = self.gap_at(r.output_delta);
+                // A valid branch is no gap: its clocks may as well have
+                // gone back together ([`Self::gap_at`]).
+                self.unit_gap = if branch.is_valid() {
+                    None
+                } else {
+                    self.gap_at(r.output_delta)
+                };
             }
             self.judged_this_unit = true;
         }
@@ -427,15 +433,25 @@ impl TimingModel {
     /// The gap of a jump whose restart header's output timing is `delta`
     /// samples past the time the access units before it imply: both clocks
     /// move on, the input one by more than 75 ms (the access units stopped
-    /// arriving for that long) and the output one forward, so the timeline
-    /// the stream codes has `delta` samples in it that no access unit
-    /// fills. An output timing that moves back (`delta` of 2^15 or more,
-    /// read as negative) is no gap. Dolby's description gives every access
-    /// unit its output time (section 2.7) and says nothing of a hole between
-    /// two of them, so this is named and judges nothing.
+    /// arriving for that long) and less than half its period, and the output
+    /// one forward, so the timeline the stream codes has `delta` samples in
+    /// it that no access unit fills. A clock that moves back (a difference
+    /// of 2^15 or more, read as negative) is no gap. Both clocks are 16 bits
+    /// and nothing wider in the stream says how far they went: two clocks
+    /// that go back `65536 - delta` samples together read as two that move
+    /// on `delta`, which a stream laid after a part of itself does at a
+    /// valid branch. So only a jump that is not a valid branch is asked for
+    /// its gap ([`Self::restart_header`]), where the reading forward is the
+    /// one the units cut out of a stream make (round 11, review B1). Dolby's
+    /// description gives every access unit its output time (section 2.7) and
+    /// says nothing of a hole between two of them, so this is named and
+    /// judges nothing.
     fn gap_at(&self, delta: Option<u16>) -> Option<u32> {
         let delta = u32::from(delta?);
-        (self.interval > self.config.samples_per_75ms() && delta > 0 && delta < 0x8000)
+        (self.interval > self.config.samples_per_75ms()
+            && self.interval < 0x8000
+            && delta > 0
+            && delta < 0x8000)
             .then_some(delta)
     }
 
@@ -482,9 +498,10 @@ impl TimingModel {
     /// access unit being read, in samples, or in the one just ended until the
     /// next begins: both clocks moved on together, the input one by more than
     /// 75 ms, and the output timing came that many samples later than the
-    /// units before it end. Whether the jump is a valid branch or not, the
-    /// decode gives the units on either side of the gap one after the other
-    /// and nothing for the gap itself.
+    /// units before it end; only at a jump that is not a valid branch, as a
+    /// valid one may be two clocks gone back together. The decode gives the
+    /// units on either side of the gap one after the other and nothing for
+    /// the gap itself.
     #[must_use]
     pub fn unit_gap(&self) -> Option<u32> {
         self.unit_gap
@@ -773,12 +790,20 @@ mod tests {
     }
 
     /// A gap needs both clocks to move on: the input one by more than 75 ms
-    /// (3600 samples at 48 kHz), the output one forward, by less than half
-    /// its period. It is named whether the branch is valid or not.
+    /// (3600 samples at 48 kHz), each by less than half its period, the
+    /// output one forward. It is named at a jump that is not a valid branch
+    /// alone: every jump below but the one said valid is invalid (its
+    /// advance moves on by more than three quarters of a unit).
     #[test]
     fn a_gap_is_both_clocks_moving_on() {
         let lim = cfg().samples_per_75ms() as u16;
+        assert!(!jumped(lim + 1, 1).valid_branch());
         assert_eq!(jumped(lim + 1, 1).unit_gap(), Some(1));
+        assert_eq!(jumped(0x7FFF, 1).unit_gap(), Some(1));
+        assert_eq!(jumped(0x8000, 1).unit_gap(), None, "input back");
+        let m = jumped(0x9000, 100);
+        assert!(!m.valid_branch());
+        assert_eq!(m.unit_gap(), None, "the input clock went back");
         assert_eq!(
             jumped(lim + 1, 0).unit_gap(),
             None,
@@ -789,11 +814,12 @@ mod tests {
         assert_eq!(jumped(lim + 1, 0x7FFF).unit_gap(), Some(0x7FFF));
         assert_eq!(jumped(lim + 1, 0x8000).unit_gap(), None, "output back");
         assert_eq!(jumped(9000, 0xF000).unit_gap(), None, "output back");
-        // a seamless branch whose clocks both move on 28 360 samples, the
-        // advance kept: valid, and a gap
+        // a seamless branch whose clocks both read 28 360 samples on, the
+        // advance kept: valid, and no gap, as both may have gone back
+        // 37 176 samples together, which reads the same in 16 bits
         let m = jumped(28_400, 28_360);
         assert!(m.valid_branch());
-        assert_eq!(m.unit_gap(), Some(28_360));
+        assert_eq!(m.unit_gap(), None);
         // no jump judged, no gap: the output jumps forward at a unit whose
         // input timing ran on and no restart header follows a jump
         let mut m = TimingModel::new(cfg());
