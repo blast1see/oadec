@@ -626,6 +626,7 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         // the sink is what decides the samples written, too
         sample_format: None,
         split_mono: false,
+        bext: false,
     }
 }
 
@@ -682,6 +683,7 @@ pub fn decode_pcm(
             on_error: options.on_error.unwrap_or(OnError::Conceal),
             sample_format: None,
             split_mono: false,
+            bext: false,
         },
         sink,
         remarks,

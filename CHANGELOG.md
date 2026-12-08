@@ -13,8 +13,23 @@ Semantic Versioning.
   `Opened` has them, empty where `new` is `None`. Code outside the
   workspace that builds the variant must name them; a pattern without `..`
   must take them.
+- **`--bext` reaches the engine through its options**: `output::PcmForm`,
+  `decode::Options` and `eac3::DecodeOptions` have `bext`, and
+  `stream::StreamEvent::Opened` has `first_sample`, the sample of the stream
+  the decode begins at. Code outside the workspace that builds them must
+  name the field (`false` keeps the files as they were). `PcmSink` has
+  `first_sample`, with a default that does nothing.
 
 ### Added
+
+- **`--bext`**: a `bext` chunk (EBU Tech 3285, version 1) in each WAVE file
+  of a decode to samples and of `--render`, between `JUNK` and `fmt `. Its
+  time reference is the sample of the stream the file begins at: where
+  `--start` began, and where each part of `--on-layout-change split`
+  begins; the originator is `oadec`, the description, the date, the time
+  and the UMID are empty, so a decode writes the same bytes on every run.
+  Refused with any other container and with `-o -` (exit 2). Without the
+  option the files are unchanged (`docs/output.md`).
 
 - **`--split-mono` with `--on-layout-change split`**: each part of a
   stream whose layout changes is split by the labels of its own layout, the

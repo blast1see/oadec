@@ -97,6 +97,8 @@ pub(crate) struct Asked {
     pub(crate) sample_format: Option<SampleFormatArg>,
     /// `--split-mono`.
     pub(crate) split_mono: bool,
+    /// A `bext` chunk in each WAVE file (`--bext`).
+    pub(crate) bext: bool,
     pub(crate) presentation: Option<usize>,
     /// `-p all` or `--programme all`.
     pub(crate) every: bool,
@@ -200,6 +202,7 @@ pub(crate) fn decode(
             .expect("an object format is refused above"),
         sample: asked.sample_format.map(Into::into),
         split: asked.split_mono,
+        bext: asked.bext,
     };
     let to = match (&asked.target, &asked.hrir) {
         (Target::Binaural, Some(path)) => RenderTo::binaural(

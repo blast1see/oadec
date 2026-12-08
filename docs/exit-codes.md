@@ -292,6 +292,7 @@ for a measurement that is a wrong number under a right name.
 | `--on-layout-change split` | a sample output to a file, with `--split-mono` too | `-o -` |
 | `--sample-format`, `--split-mono` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`), and `--render` | an object output |
 | `--split-mono` | a sample output to a file, with `--on-layout-change split` too | `-o -` |
+| `--bext` (`decode`) | a WAVE file (`--format wav`, the default), and `--render` | `--format pcm`, `caf` or `w64`, an object output, and `-o -` |
 | `--programme N` | an AC-3 or E-AC-3 stream, in `decode`, `compare`, `info` and `verify` | a TrueHD stream, an object output, and `-p all` |
 | `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output, and `-p all` |
 | `-p all` (`decode`) | a TrueHD stream to sample files, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `--on-error stop`, `--programme`, `--pipeline-stats` without a report, and an AC-3 or E-AC-3 stream |

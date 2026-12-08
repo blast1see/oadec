@@ -247,6 +247,10 @@ pub enum StreamEvent {
         /// The WAVE speaker bit of each channel as a mask, zero where WAVE
         /// has none: what each file of a split output is marked with.
         masks: Vec<u32>,
+        /// The sample of the stream the output begins at, counted from its
+        /// first: 0, or where `--start` began a TrueHD decode. What the time
+        /// reference of a `bext` chunk is ([`crate::decode::bext_chunk`]).
+        first_sample: u64,
     },
     /// The channels or the sampling frequency changed at a unit. With
     /// [`LayoutChange::Stop`] nothing of that unit or after it is written.
@@ -824,6 +828,8 @@ struct Kept {
     bytes: Vec<u8>,
     names: Vec<String>,
     masks: Vec<u32>,
+    /// The sample of the stream the output begins at.
+    first_sample: u64,
 }
 
 impl decode::PcmSink for Kept {
@@ -855,6 +861,10 @@ impl decode::PcmSink for Kept {
     }
 
     fn nothing(&mut self) {}
+
+    fn first_sample(&mut self, sample: u64) {
+        self.first_sample = sample;
+    }
 }
 
 /// One access unit decoded and waiting for its checks.
@@ -1081,6 +1091,7 @@ impl ThdLane {
                 rate: spec.rate,
                 names: self.kept.names.clone(),
                 masks: self.kept.masks.clone(),
+                first_sample: self.kept.first_sample,
             });
         }
         if taken == Taken::Stopped
@@ -1170,6 +1181,7 @@ impl TrueHd {
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
                 sample_format: None,
                 split_mono: false,
+                bext: false,
             },
             lanes: Vec::new(),
             checks: Checks::spawn(&options.name, gate.clone()),
@@ -1538,6 +1550,7 @@ impl Groups {
                 rate,
                 names: ordered.iter().map(|c| c.name().to_string()).collect(),
                 masks: ordered.iter().map(|c| c.wave_mask()).collect(),
+                first_sample: 0,
             });
             (layout, rate)
         };
@@ -2812,6 +2825,7 @@ mod tests {
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                     sample_format: None,
                     split_mono: false,
+                    bext: false,
                 },
                 &mut programme,
                 &mut io::sink(),

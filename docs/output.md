@@ -166,6 +166,58 @@ object outputs. Up to 0.13.0 `--on-layout-change split` was refused with it
 too, since the channels of a layout after a change could be named otherwise;
 each part is now named by its own.
 
+## A `bext` chunk: `--bext`
+
+`--bext` puts a `bext` chunk, the Broadcast Wave Format's of EBU Tech 3285,
+in each WAVE file the decode writes: the one file, each mono file of
+`--split-mono`, each part of `--on-layout-change split`, the file of each
+presentation of `-p all`, and the WAVE file of `--render`. Without it the
+files are what they were before the option, byte for byte.
+
+The chunk is version 1, 602 bytes: the fields of Tech 3285 up to the coding
+history, which is empty. What oadec writes in each:
+
+| Field | Bytes | Written |
+|---|---|---|
+| `Description` | 256 | empty (zero) |
+| `Originator` | 32 | `oadec`, the rest zero |
+| `OriginatorReference` | 32 | empty |
+| `OriginationDate`, `OriginationTime` | 10, 8 | empty |
+| `TimeReferenceLow`, `TimeReferenceHigh` | 4, 4 | the time reference (below), a 64-bit count split in two |
+| `Version` | 2 | 1 |
+| `UMID` | 64 | zero: none |
+| `Reserved` | 190 | zero |
+| `CodingHistory` | 0 | none |
+
+Version 1, not 2: version 2 adds loudness fields, which oadec does not
+measure, and whose value for "not measured" the version 2 text sets; an
+empty field of version 1 says nothing it does not know. The date and time
+are left empty because no clock is read: a decode writes the same bytes on
+every run, with `--bext` as without it.
+
+**The time reference** is the sample of the stream the file begins at,
+counted from the first sample of the stream at the file's sampling
+frequency. A decode from the start writes 0. A TrueHD decode with `--start`
+writes the sample it starts at, the one its line `starting at sample N` on
+standard error names: the first major sync at or after the time asked for.
+A part of `--on-layout-change split` begins where the part before it ends:
+the samples of the parts before it, at their rate, are its reference; where
+the sampling frequency changes, that count is carried over to the new rate,
+rounded to the nearest sample. The count is of the samples written, so a
+stretch of the stream the decode did not write (one it dropped as damaged,
+or a presentation that was gone) is not in it. `--render` takes no
+`--start` and writes 0.
+
+**Where it goes**: after the `JUNK` chunk that a file past 4 GiB turns into
+`ds64`, before `fmt `. The `fmt ` and `data` chunks are those of the file
+without it, `data` 610 bytes further on; a file that becomes RF64 does so as
+one without the chunk would, its `ds64` first as RF64 asks.
+
+**Refused** (exit 2): any container but WAVE (`--format pcm`, `caf`,
+`w64`), the object outputs (`--format damf`, `adm`; the ADM file keeps
+the chunks of its own, `axml` and `chna`, as before), and `-o -`, whose
+WAVE header is the stream's ([`streaming.md`](streaming.md)).
+
 ## When writing fails
 
 A write that fails takes back every file of what it ends, finished or not,

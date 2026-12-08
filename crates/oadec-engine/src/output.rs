@@ -68,6 +68,10 @@ pub struct PcmForm {
     /// A mono file for each channel, named by its label ([`mono_file`]),
     /// instead of one file of every channel.
     pub split: bool,
+    /// A `bext` chunk in each WAVE file ([`crate::decode::bext_chunk`]),
+    /// its time reference the first sample of the file
+    /// ([`PcmSink::first_sample`]); nothing in the other containers.
+    pub bext: bool,
 }
 
 impl PcmForm {
@@ -78,6 +82,7 @@ impl PcmForm {
             container,
             sample: None,
             split: false,
+            bext: false,
         }
     }
 
@@ -517,11 +522,18 @@ enum Output {
 }
 
 impl Output {
-    /// The file with the header of `container` for samples shaped as `spec`.
-    fn begin(raw: BufWriter<File>, container: Container, spec: WavSpec) -> io::Result<Self> {
+    /// The file with the header of `container` for samples shaped as
+    /// `spec`, a WAVE file with a `bext` chunk of the time reference `bext`
+    /// where there is one.
+    fn begin(
+        raw: BufWriter<File>,
+        container: Container,
+        spec: WavSpec,
+        bext: Option<u64>,
+    ) -> io::Result<Self> {
         Ok(match container {
             Container::Pcm => Self::Raw(raw),
-            Container::Wav => Self::Wav(WavOut::create(raw, spec)?),
+            Container::Wav => Self::Wav(WavOut::create_with(raw, spec, bext)?),
             Container::Caf => Self::Caf(CafOut::create(raw, spec)?),
             Container::W64 => Self::W64(W64Out::create(raw, spec)?),
         })
@@ -593,6 +605,9 @@ pub struct PcmFile {
     /// Writing the output failed, and every file of it was taken back
     /// ([`PcmFile::failed`]).
     failed: bool,
+    /// The sample of the stream the output begins at
+    /// ([`PcmSink::first_sample`]).
+    first_sample: u64,
     converted: Vec<u8>,
     lanes: Vec<Vec<u8>>,
 }
@@ -654,6 +669,7 @@ impl PcmFile {
             begun: false,
             long_form: false,
             failed: false,
+            first_sample: 0,
             converted: Vec::new(),
             lanes: Vec::new(),
         })
@@ -694,6 +710,16 @@ impl PcmFile {
             self.take_back();
         }
         r
+    }
+
+    /// The time reference of the `bext` chunk of a WAVE file, where one is
+    /// asked for.
+    const fn bext(&self) -> Option<u64> {
+        if self.form.bext && matches!(self.form.container, Container::Wav) {
+            Some(self.first_sample)
+        } else {
+            None
+        }
     }
 
     /// Closes the files, whatever closing them says, and removes them.
@@ -753,8 +779,9 @@ impl PcmFile {
                 mask: mono_mask(&self.masks, spec.mask, channels, k),
                 ..spec
             };
+            let bext = self.bext();
             self.outs
-                .push(Output::begin(raw, self.form.container, mono)?);
+                .push(Output::begin(raw, self.form.container, mono, bext)?);
         }
         self.lanes = vec![Vec::new(); channels];
         Ok(())
@@ -791,7 +818,8 @@ impl PcmSink for PcmFile {
         } else {
             match self.outs.pop() {
                 Some(Output::Raw(raw)) => {
-                    Output::begin(raw, self.form.container, written).map(|out| self.outs.push(out))
+                    Output::begin(raw, self.form.container, written, self.bext())
+                        .map(|out| self.outs.push(out))
                 }
                 other => {
                     self.outs.extend(other);
@@ -835,6 +863,12 @@ impl PcmSink for PcmFile {
 
     fn nothing(&mut self) {
         self.take_back();
+    }
+
+    fn first_sample(&mut self, sample: u64) {
+        if !self.begun {
+            self.first_sample = sample;
+        }
     }
 }
 
@@ -1297,6 +1331,7 @@ mod tests {
             container: Container::Wav,
             sample: Some(WavSample::Int32),
             split: true,
+            bext: false,
         };
         let mut file = PcmFile::create_as(&name, form).unwrap();
         assert!(!name.exists(), "nothing before the first frame");
@@ -1477,6 +1512,7 @@ mod tests {
                         container,
                         sample,
                         split,
+                        bext: container == Container::Wav,
                     })
                 })
         });

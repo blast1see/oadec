@@ -903,6 +903,9 @@ pub struct Options {
     pub sample_format: Option<WavSample>,
     /// A mono file of each channel (`--split-mono`).
     pub split_mono: bool,
+    /// A `bext` chunk in a WAVE file (`--bext`), its time reference the
+    /// first sample written ([`bext_chunk`]).
+    pub bext: bool,
 }
 
 impl Options {
@@ -917,6 +920,7 @@ impl Options {
                 .unwrap_or(crate::output::Container::Pcm),
             sample: self.sample_format,
             split: self.split_mono,
+            bext: self.bext,
         }
     }
 }
@@ -1022,25 +1026,73 @@ pub(crate) fn wave_fmt_chunk(spec: WavSpec) -> Vec<u8> {
 pub struct WavOut {
     out: BufWriter<File>,
     spec: WavSpec,
+    /// Bytes before the samples: the header, `data`'s size its last four.
+    header_len: u64,
     data_len: u64,
     closed: bool,
 }
 
+/// Bytes of the body of the `bext` chunk oadec writes: EBU Tech 3285's
+/// fields up to the coding history, which is empty.
+pub const BEXT_LEN: u32 = 602;
+
+/// The `bext` chunk of EBU Tech 3285 (Broadcast Wave Format), version 1,
+/// with its header: the originator `oadec` and the time reference
+/// `time_reference`, the samples since the time of day 0 of the first
+/// sample of the file. The other fields are empty: the description, the
+/// originator's reference, the date and the time of origination (no clock
+/// is read, so a decode writes the same bytes on every run), the UMID (all
+/// zero: none), the reserved bytes, and the coding history.
+#[must_use]
+pub fn bext_chunk(time_reference: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + BEXT_LEN as usize);
+    out.extend_from_slice(b"bext");
+    out.extend_from_slice(&BEXT_LEN.to_le_bytes());
+    let mut body = [0u8; BEXT_LEN as usize];
+    // Description[256], then Originator[32]
+    body[256..256 + 5].copy_from_slice(b"oadec");
+    // OriginatorReference[32], OriginationDate[10], OriginationTime[8]
+    // stay empty; TimeReferenceLow and TimeReferenceHigh
+    body[338..346].copy_from_slice(&time_reference.to_le_bytes());
+    // Version
+    body[346..348].copy_from_slice(&1u16.to_le_bytes());
+    // UMID[64] and Reserved[190] stay zero; no CodingHistory
+    out.extend_from_slice(&body);
+    out
+}
+
 impl WavOut {
     /// Writes the header to `out`.
-    pub fn create(mut out: BufWriter<File>, spec: WavSpec) -> std::io::Result<Self> {
-        out.write_all(b"RIFF")?;
-        out.write_all(&0u32.to_le_bytes())?;
-        out.write_all(b"WAVE")?;
-        out.write_all(b"JUNK")?;
-        out.write_all(&oadec_spatial::DS64_LEN.to_le_bytes())?;
-        out.write_all(&[0; oadec_spatial::DS64_LEN as usize])?;
-        out.write_all(&wave_fmt_chunk(spec))?;
-        out.write_all(b"data")?;
-        out.write_all(&0u32.to_le_bytes())?;
+    pub fn create(out: BufWriter<File>, spec: WavSpec) -> std::io::Result<Self> {
+        Self::create_with(out, spec, None)
+    }
+
+    /// Writes the header to `out`, with a `bext` chunk of the time
+    /// reference `bext` where there is one ([`bext_chunk`]), after the
+    /// `JUNK` chunk that becomes `ds64` and before `fmt `.
+    pub fn create_with(
+        mut out: BufWriter<File>,
+        spec: WavSpec,
+        bext: Option<u64>,
+    ) -> std::io::Result<Self> {
+        let mut header = Vec::with_capacity(WAV_HEADER_LEN as usize + 8 + BEXT_LEN as usize);
+        header.extend_from_slice(b"RIFF");
+        header.extend_from_slice(&0u32.to_le_bytes());
+        header.extend_from_slice(b"WAVE");
+        header.extend_from_slice(b"JUNK");
+        header.extend_from_slice(&oadec_spatial::DS64_LEN.to_le_bytes());
+        header.extend_from_slice(&[0; oadec_spatial::DS64_LEN as usize]);
+        if let Some(time_reference) = bext {
+            header.extend_from_slice(&bext_chunk(time_reference));
+        }
+        header.extend_from_slice(&wave_fmt_chunk(spec));
+        header.extend_from_slice(b"data");
+        header.extend_from_slice(&0u32.to_le_bytes());
+        out.write_all(&header)?;
         Ok(Self {
             out,
             spec,
+            header_len: header.len() as u64,
             data_len: 0,
             closed: false,
         })
@@ -1066,10 +1118,15 @@ impl WavOut {
         }
         self.out.flush()?;
         let frames = self.data_len / u64::from(self.spec.block_align().max(1));
-        let total = WAV_HEADER_LEN + self.data_len + pad;
+        let total = self.header_len + self.data_len + pad;
         let file = self.out.get_mut();
-        let long_form =
-            oadec_spatial::patch_riff_sizes(file, total, WAV_DATA_SIZE_POS, self.data_len, frames)?;
+        let long_form = oadec_spatial::patch_riff_sizes(
+            file,
+            total,
+            self.header_len - 4,
+            self.data_len,
+            frames,
+        )?;
         file.flush()?;
         Ok(long_form)
     }
@@ -1188,6 +1245,14 @@ pub trait PcmSink {
 
     /// The stream held nothing to decode: there is no output to keep.
     fn nothing(&mut self);
+
+    /// The first sample of the output is the sample `sample` of the stream,
+    /// counted from its first: where `--start` began the decode. Said
+    /// before `begin`, where it is not 0; a file that keeps a time
+    /// reference (`bext`) keeps it, the others have no use for it.
+    fn first_sample(&mut self, sample: u64) {
+        let _ = sample;
+    }
 }
 
 /// A file of samples, or a file of each channel: headerless, WAVE, CAF or
@@ -1418,36 +1483,37 @@ impl Delivery {
             }
             return Ok(Taken::Nothing);
         };
-        if !self.output_started {
-            self.output_started = true;
-            if sink.states_the_channels()
-                && let Some(warning) = frame.mask_warning_of(sink.splits())
-            {
-                writeln!(remarks, "warning: {warning}")?;
-            }
-            sink.channel_names(&frame.names(), &frame.masks());
-            sink.begin(WavSpec {
-                channels: frame.channels as u16,
-                rate: frame.sampling_frequency,
-                mask: frame.channel_mask,
-                sample: WavSample::Int24,
-            })?;
-        } else if frame.changed {
-            sink.channel_names(&frame.names(), &frame.masks());
-            sink.begin(WavSpec {
-                channels: frame.channels as u16,
-                rate: frame.sampling_frequency,
-                mask: frame.channel_mask,
-                sample: WavSample::Int24,
-            })?;
-        }
+        let first = !self.output_started;
         let changed = frame.changed;
-        self.gone_told = false;
+        let spec = WavSpec {
+            channels: frame.channels as u16,
+            rate: frame.sampling_frequency,
+            mask: frame.channel_mask,
+            sample: WavSample::Int24,
+        };
+        let warning = (first && sink.states_the_channels())
+            .then(|| frame.mask_warning_of(sink.splits()))
+            .flatten();
+        let named = (first || changed).then(|| (frame.names(), frame.masks()));
         let buf = &mut self.buf;
         buf.clear();
         buf.resize(frame.lead_silence * frame.order.len() * 3, 0);
         let clipped = pack_24le(frame.pcm, frame.order, buf);
         self.samples += (frame.lead_silence + frame.pcm.len()) as u64;
+        if first {
+            self.output_started = true;
+            if let Some(warning) = warning {
+                writeln!(remarks, "warning: {warning}")?;
+            }
+            if let Some(sample) = session.started_at_sample {
+                sink.first_sample(sample);
+            }
+        }
+        if let Some((names, masks)) = named {
+            sink.channel_names(&names, &masks);
+            sink.begin(spec)?;
+        }
+        self.gone_told = false;
         session.shaper.clipped += clipped;
         sink.write(buf)?;
         Ok(if changed {
@@ -2025,6 +2091,79 @@ mod tests {
         assert_eq!(b.len() as u64, WAV_HEADER_LEN + 3 + 1);
         assert_eq!(u32_at(&b, 4), b.len() as u64 - 8, "RIFF size");
         assert_eq!(u32_at(&b, WAV_DATA_SIZE_POS), 3, "data size");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The `bext` chunk holds EBU Tech 3285's fields at their offsets:
+    /// the originator, the time reference split into its low and high
+    /// halves, and version 1; every other byte is zero.
+    #[test]
+    fn r11_p4_a_bext_chunk_holds_its_fields_at_their_offsets() {
+        let reference = 0x0001_0002_8000_0003_u64;
+        let c = bext_chunk(reference);
+        assert_eq!(c.len(), 8 + BEXT_LEN as usize);
+        assert_eq!(c[..4], *b"bext");
+        assert_eq!(u32::from_le_bytes(c[4..8].try_into().unwrap()), 602);
+        let body = &c[8..];
+        let at = |from: usize, to: usize| &body[from..to];
+        assert!(at(0, 256).iter().all(|&b| b == 0), "description");
+        assert_eq!(at(256, 261), b"oadec");
+        assert!(at(261, 288).iter().all(|&b| b == 0), "originator padding");
+        assert!(
+            at(288, 338).iter().all(|&b| b == 0),
+            "reference, date, time"
+        );
+        let low = u32::from_le_bytes(at(338, 342).try_into().unwrap());
+        let high = u32::from_le_bytes(at(342, 346).try_into().unwrap());
+        assert_eq!((low, high), (0x8000_0003, 0x0001_0002));
+        assert_eq!(u16::from_le_bytes(at(346, 348).try_into().unwrap()), 1);
+        assert!(at(348, 602).iter().all(|&b| b == 0), "UMID and reserved");
+    }
+
+    /// A WAVE output with `bext` puts it after `JUNK` and before `fmt `,
+    /// and declares its sizes where the longer header puts them, whether
+    /// it is finished or dropped; its samples are those of the file
+    /// without it.
+    #[test]
+    fn r11_p4_a_wav_output_with_bext_declares_its_sizes() {
+        let dir = std::env::temp_dir().join(format!("oadec-wavbext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        let samples = [1u8, 2, 3, 4, 5, 6];
+        let write = |name: &str, bext: Option<u64>, finish: bool| {
+            let path = dir.join(name);
+            let file = BufWriter::new(File::create(&path).unwrap());
+            let mut out = WavOut::create_with(file, spec, bext).unwrap();
+            out.write(&samples).unwrap();
+            if finish {
+                assert!(!out.finish().unwrap());
+            } else {
+                drop(out);
+            }
+            std::fs::read(&path).unwrap()
+        };
+        for finish in [true, false] {
+            let plain = write("plain.wav", None, finish);
+            let b = write("bext.wav", Some(96_000), finish);
+            let more = 8 + BEXT_LEN as usize;
+            assert_eq!(b.len(), plain.len() + more);
+            assert_eq!(u32_at(&b, 4) as usize, b.len() - 8, "RIFF size");
+            assert_eq!(b[12..16], *b"JUNK");
+            let at = 12 + 8 + oadec_spatial::DS64_LEN as usize;
+            assert_eq!(b[8..at], plain[8..at], "up to the end of JUNK");
+            assert_eq!(b[at..at + more], *bext_chunk(96_000));
+            assert_eq!(b[at + more..at + more + 4], *b"fmt ");
+            let size_at = WAV_DATA_SIZE_POS as usize + more;
+            assert_eq!(b[at + more..size_at], plain[at..WAV_DATA_SIZE_POS as usize]);
+            assert_eq!(u32_at(&b, size_at), 6, "data size");
+            assert_eq!(b[size_at + 4..], plain[WAV_DATA_SIZE_POS as usize + 4..]);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

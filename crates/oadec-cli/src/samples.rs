@@ -83,6 +83,21 @@ struct Parts {
     /// Writing a part failed: the making of its file, a write, or its
     /// closing.
     failed: bool,
+    /// Where the part being written begins, as a sample of its rate
+    /// counted from the first of the stream: the time reference of its
+    /// `bext` chunk.
+    first: u64,
+    /// The rate of the part being written.
+    rate: u32,
+    /// Bytes of a sample of every channel, as the decode hands them over.
+    frame_bytes: usize,
+    /// Samples of the part being written, per channel.
+    written: u64,
+}
+
+/// Bytes of a sample of every channel of samples shaped as `spec`.
+fn frame_bytes(spec: oadec_engine::api::WavSpec) -> usize {
+    usize::from(spec.channels) * spec.sample.bytes()
 }
 
 /// The name of part `k`, counted from 1, of an output named `name`: the
@@ -119,7 +134,35 @@ impl Parts {
             said: Vec::new(),
             clipped: None,
             failed: false,
+            first: 0,
+            rate: 0,
+            frame_bytes: 0,
+            written: 0,
         })
+    }
+
+    /// The first part begins, shaped as `spec`, at the sample `first` of
+    /// the stream.
+    fn open(
+        &mut self,
+        spec: oadec_engine::api::WavSpec,
+        names: &[String],
+        masks: &[u32],
+        first: u64,
+    ) -> Result<()> {
+        (self.first, self.rate, self.frame_bytes) = (first, spec.rate, frame_bytes(spec));
+        let file = self.file()?;
+        file.channel_names(names, masks);
+        file.first_sample(first);
+        file.begin(spec)?;
+        Ok(())
+    }
+
+    /// Writes samples of the part being written.
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.file()?.write(bytes)?;
+        self.written += (bytes.len() / self.frame_bytes.max(1)) as u64;
+        Ok(())
     }
 
     /// The part being written ends.
@@ -156,8 +199,20 @@ impl Parts {
         self.close()?;
         self.opened += 1;
         let name = part_name(&self.name, self.opened);
+        // where the samples before it end, at its rate: exact where the
+        // rate stays, rounded to the nearest sample where it changes
+        let end = u128::from(self.first + self.written);
+        let first = if self.rate == 0 || self.rate == spec.rate {
+            self.first + self.written
+        } else {
+            let (old, new) = (u128::from(self.rate), u128::from(spec.rate));
+            ((end * new + old / 2) / old) as u64
+        };
+        (self.first, self.rate, self.frame_bytes, self.written) =
+            (first, spec.rate, frame_bytes(spec), 0);
         let mut file = PcmFile::create_as(&name, self.form).inspect_err(|_| self.failed = true)?;
         file.channel_names(names, masks);
+        file.first_sample(first);
         let begun = file.begin(spec);
         self.file = Some(file);
         Ok(begun?)
@@ -256,6 +311,7 @@ impl StreamSink for Sink<'_> {
                 rate,
                 names,
                 masks,
+                first_sample,
             } => {
                 if let Some((fill, dither)) = self.aht_coupling_fill.take() {
                     crate::args::say_aht_coupling_fill(
@@ -267,11 +323,7 @@ impl StreamSink for Sink<'_> {
                 }
                 let spec = layout.spec(*rate);
                 match &mut self.target {
-                    Target::File(parts) => {
-                        let file = parts.file()?;
-                        file.channel_names(names, masks);
-                        file.begin(spec)?;
-                    }
+                    Target::File(parts) => parts.open(spec, names, masks, *first_sample)?,
                     Target::Stdout(out, converter) => {
                         let written = self.form.written(spec);
                         *converter = Converter::new(spec.sample, written.sample);
@@ -308,7 +360,7 @@ impl StreamSink for Sink<'_> {
 
     fn pcm(&mut self, frame: PcmFrame<'_>) -> Result<()> {
         match &mut self.target {
-            Target::File(parts) => parts.file()?.write(frame.bytes)?,
+            Target::File(parts) => parts.write(frame.bytes)?,
             Target::Stdout(out, converter) => {
                 let bytes = match converter {
                     Some(c) => {
