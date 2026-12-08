@@ -994,9 +994,502 @@ exit 0
 }
 
 $ oadec au --index 0 --json tests/fixtures/authored-scene.ec3
-exit 2
-[stderr]
-error: the stream has 0 access units; there is no access unit 0
+exit 0
+[stdout]
+{
+  "bytes": 1792,
+  "frame": 0,
+  "offset": 0,
+  "seconds": "<masked>",
+  "syncframes": [
+    {
+      "acmod": 7,
+      "audio_blocks": [
+        {
+          "blksw": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "block": 0,
+          "chexpstr": [
+            3,
+            1,
+            3,
+            3,
+            3
+          ],
+          "coupling": {
+            "chincpl": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "cplbegf": 8,
+            "cplendf": 11,
+            "cplexpstr": 1,
+            "ecplinu": false,
+            "ncplbnd": 3,
+            "phsflginu": false
+          },
+          "cplinu": true,
+          "csnroffst": 32,
+          "deltbae": [
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "dithflag": [
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "end_bit": 3622,
+          "endmant": [
+            133,
+            133,
+            133,
+            133,
+            133
+          ],
+          "fgaincod": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "fsnroffst": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rematflg": [],
+          "skip_bytes": 0,
+          "spxinu": false
+        },
+        {
+          "blksw": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "block": 1,
+          "chexpstr": [
+            1,
+            0,
+            1,
+            1,
+            1
+          ],
+          "coupling": {
+            "chincpl": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "cplbegf": 8,
+            "cplendf": 11,
+            "cplexpstr": 0,
+            "ecplinu": false,
+            "ncplbnd": 3,
+            "phsflginu": false
+          },
+          "cplinu": true,
+          "csnroffst": 32,
+          "deltbae": [
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "dithflag": [
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "end_bit": 6128,
+          "endmant": [
+            133,
+            133,
+            133,
+            133,
+            133
+          ],
+          "fgaincod": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "fsnroffst": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rematflg": [],
+          "skip_bytes": 0,
+          "spxinu": false
+        },
+        {
+          "blksw": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "block": 2,
+          "chexpstr": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "coupling": {
+            "chincpl": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "cplbegf": 8,
+            "cplendf": 11,
+            "cplexpstr": 0,
+            "ecplinu": false,
+            "ncplbnd": 3,
+            "phsflginu": false
+          },
+          "cplinu": true,
+          "csnroffst": 32,
+          "deltbae": [
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "dithflag": [
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "end_bit": 10190,
+          "endmant": [
+            133,
+            133,
+            133,
+            133,
+            133
+          ],
+          "fgaincod": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "fsnroffst": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rematflg": [],
+          "skip_bytes": 355,
+          "spxinu": false
+        },
+        {
+          "blksw": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "block": 3,
+          "chexpstr": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "coupling": {
+            "chincpl": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "cplbegf": 8,
+            "cplendf": 11,
+            "cplexpstr": 0,
+            "ecplinu": false,
+            "ncplbnd": 3,
+            "phsflginu": false
+          },
+          "cplinu": true,
+          "csnroffst": 32,
+          "deltbae": [
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "dithflag": [
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "end_bit": 11429,
+          "endmant": [
+            133,
+            133,
+            133,
+            133,
+            133
+          ],
+          "fgaincod": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "fsnroffst": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rematflg": [],
+          "skip_bytes": 0,
+          "spxinu": false
+        },
+        {
+          "blksw": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "block": 4,
+          "chexpstr": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "coupling": {
+            "chincpl": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "cplbegf": 8,
+            "cplendf": 11,
+            "cplexpstr": 0,
+            "ecplinu": false,
+            "ncplbnd": 3,
+            "phsflginu": false
+          },
+          "cplinu": true,
+          "csnroffst": 32,
+          "deltbae": [
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "dithflag": [
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "end_bit": 12642,
+          "endmant": [
+            133,
+            133,
+            133,
+            133,
+            133
+          ],
+          "fgaincod": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "fsnroffst": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rematflg": [],
+          "skip_bytes": 0,
+          "spxinu": false
+        },
+        {
+          "blksw": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "block": 5,
+          "chexpstr": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "coupling": {
+            "chincpl": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "cplbegf": 8,
+            "cplendf": 11,
+            "cplexpstr": 0,
+            "ecplinu": false,
+            "ncplbnd": 3,
+            "phsflginu": false
+          },
+          "cplinu": true,
+          "csnroffst": 32,
+          "deltbae": [
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "dithflag": [
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "end_bit": 13855,
+          "endmant": [
+            133,
+            133,
+            133,
+            133,
+            133
+          ],
+          "fgaincod": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "fsnroffst": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "rematflg": [],
+          "skip_bytes": 0,
+          "spxinu": false
+        }
+      ],
+      "auxdata_bytes": 0,
+      "blocks": 6,
+      "breaches": [],
+      "bsi": {
+        "addbsi_bytes": 2,
+        "bsmod": 0,
+        "chanmap": null,
+        "cmixlev": null,
+        "compr": 255,
+        "compr2": null,
+        "dialnorm": 26,
+        "dialnorm2": null,
+        "dsurmod": null,
+        "end_bit": 113,
+        "infomdate": true,
+        "joc_extension": {
+          "complexity": 16,
+          "flag": true
+        },
+        "mixmdate": true,
+        "surmixlev": null
+      },
+      "bsid": 16,
+      "bytes": 1792,
+      "crc_ok": true,
+      "frmsizecod": null,
+      "lfeon": true,
+      "offset": 0,
+      "parse": {
+        "complete": true,
+        "end_bit": 13855,
+        "frame_bits": 14336
+      },
+      "sample_rate": 48000,
+      "stream_type": "independent",
+      "substream": 0,
+      "syntax": "E-AC-3",
+      "tail_overrun": false,
+      "tools": [
+        "coupling",
+        "dither",
+        "skip fields"
+      ]
+    }
+  ]
+}
 
 $ oadec decode tests/fixtures/authored-scene.ec3 --format pcm -o <out>/programme.pcm
 exit 0
@@ -1068,6 +1561,7 @@ presentations:
     scBedConfiguration: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     creationTool: oadec
     creationToolVersion: <masked>
+    warpMode: warping
     bedInstances:
       - channels:
           - channel: L
@@ -1389,55 +1883,55 @@ events:
     headTrackMode: undefined
     binauralRenderMode: undefined
   - ID: 15
-    samplePos: 19712
+    samplePos: 19968
     pos: [0, 1, 0]
   - ID: 11
-    samplePos: 22784
+    samplePos: 23040
     pos: [-0.70967746, 0, 0]
   - ID: 11
-    samplePos: 24320
+    samplePos: 24576
     pos: [-0.5483871, 0, 0]
   - ID: 11
-    samplePos: 25856
+    samplePos: 26112
     pos: [-0.516129, 0, 0]
   - ID: 15
-    samplePos: 25856
+    samplePos: 26112
     pos: [-1, 1, 0]
   - ID: 15
-    samplePos: 44288
+    samplePos: 44544
     pos: [0, 1, 0]
   - ID: 11
-    samplePos: 47360
+    samplePos: 47616
     pos: [-0.12903225, 0, 0]
   - ID: 11
-    samplePos: 48896
+    samplePos: 49152
     pos: [-0.032258093, 0, 0]
   - ID: 11
-    samplePos: 50432
+    samplePos: 50688
     pos: [0, 0, 0]
   - ID: 15
-    samplePos: 50432
+    samplePos: 50688
     pos: [-1, 1, 0]
   - ID: 15
-    samplePos: 67328
+    samplePos: 67584
     pos: [0, 1, 0]
   - ID: 11
-    samplePos: 70400
+    samplePos: 70656
     pos: [0.16129029, 0, 0]
   - ID: 11
-    samplePos: 71936
+    samplePos: 72192
     pos: [0.4193548, 0, 0]
   - ID: 11
-    samplePos: 73472
+    samplePos: 73728
     pos: [0.48387098, 0, 0]
   - ID: 15
-    samplePos: 73472
+    samplePos: 73728
     pos: [-1, 1, 0]
   - ID: 11
-    samplePos: 93440
+    samplePos: 93696
     pos: [0.6774193, 0, 0]
   - ID: 11
-    samplePos: 94976
+    samplePos: 95232
     pos: [0.9032258, 0, 0]
 [file] scene.atmos.audio: 7238468 bytes
 

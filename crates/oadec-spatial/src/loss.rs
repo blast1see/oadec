@@ -384,6 +384,16 @@ impl LossLedger {
         &self.ramp_sources
     }
 
+    /// Forgets every loss of `kind`, its examples and, of replaced ramps,
+    /// their source lengths: what an output does not use is not lost to it.
+    pub fn forget(&mut self, kind: LossKind) {
+        self.counts.remove(&kind);
+        self.examples.remove(&kind);
+        if kind == LossKind::RampReplaced {
+            self.ramp_sources.clear();
+        }
+    }
+
     /// Adds another ledger's counts, histogram and examples.
     pub fn merge(&mut self, other: &Self) {
         for (&kind, &n) in &other.counts {

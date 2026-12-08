@@ -11,6 +11,7 @@
 use oadec_bits::BitReader;
 
 use crate::bitalloc::{self, AllocParams, DeltaBa};
+use crate::breach::{Breach, BreachKind};
 use crate::bsi::Bsi;
 use crate::dither::Dither;
 use crate::error::{Eac3Error, Result};
@@ -467,6 +468,10 @@ pub struct Frame {
     /// `auxdatae` was set but `auxdatal` claimed more bits than lie between the
     /// audio blocks and the frame tail.
     pub auxdata_overrun: bool,
+    /// What the syntax breaks of the constraints the standard puts on an
+    /// encoder, in the order it was read; empty for a frame that breaks none
+    /// ([`crate::breach`]).
+    pub breaches: Vec<Breach>,
 }
 
 /// CRC-16 with the generator `x^16 + x^15 + x^2 + 1` of clause 6.10.1.
@@ -635,6 +640,20 @@ struct Parser<'a> {
     out_blocks: Vec<Block>,
     skip_fields: Vec<Vec<u8>>,
     skip_bits: Vec<usize>,
+    // ---- what the syntax breaks of the constraints (`crate::breach`) ----
+    breaches: Vec<Breach>,
+    /// The end mantissa each channel's exponents were last sent for, in
+    /// this frame.
+    exp_end: [Option<usize>; MAX_FBW],
+    /// The coupling range the coupling exponents were last sent for.
+    cpl_exp_range: Option<(usize, usize)>,
+    /// A block of this frame sent rematrixing flags (`nrematbd` holds
+    /// their number).
+    remat_sent: bool,
+    /// A block of this frame sent fast gain codes (E-AC-3 `fgaincode`).
+    fgaincode_sent: bool,
+    /// AC-3: where block 1 ended, and where the mantissas of block 5 began.
+    crc1_marks: (Option<usize>, Option<usize>),
 }
 
 fn nchgrps(expstr: u8, endmant: usize) -> usize {
@@ -754,6 +773,12 @@ impl<'a> Parser<'a> {
             out_blocks: Vec::with_capacity(usize::from(h.blocks)),
             skip_fields: Vec::with_capacity(usize::from(h.blocks)),
             skip_bits: Vec::with_capacity(usize::from(h.blocks)),
+            breaches: Vec::new(),
+            exp_end: [None; MAX_FBW],
+            cpl_exp_range: None,
+            remat_sent: false,
+            fgaincode_sent: false,
+            crc1_marks: (None, None),
         }
     }
 
@@ -765,11 +790,114 @@ impl<'a> Parser<'a> {
         Ok(self.r.read(n)?)
     }
 
+    /// What a delta bit allocation code breaks (clauses 4.4.3.48 and
+    /// 4.4.3.49): "reuse" (0) where nothing comes before it, `first` being
+    /// whether that is so for the channel; the reserved code (3) anywhere.
+    /// `ch` is `None` for the coupling channel.
+    fn check_delta(&mut self, blk: usize, ch: Option<usize>, code: u8, first: bool, bit: usize) {
+        let element = if ch.is_some() {
+            "deltbae"
+        } else {
+            "cpldeltbae"
+        };
+        if code == 0 && first {
+            self.breach(BreachKind::ParameterReuse, Some(blk), element, ch, bit);
+        } else if code == 3 {
+            self.breach(BreachKind::DeltaReserved, Some(blk), element, ch, bit);
+        }
+    }
+
+    /// Whether the delta bit allocation segments just read for channel `ch`
+    /// (`None`: the coupling channel), which begin at `bit`, stay inside
+    /// the fifty bands of the masking curve: clause 6.2.2.6 steps a band by
+    /// every offset and every length, and clause 6.10.2 (items 15 and 16)
+    /// names an expanded length past 50 an error.
+    fn check_delta_range(&mut self, blk: usize, ch: Option<usize>, bit: usize) {
+        let d = &self.dba[ch.unwrap_or(CPL)];
+        let end: usize = d
+            .offsets
+            .iter()
+            .zip(&d.lengths)
+            .map(|(&o, &l)| usize::from(o) + usize::from(l))
+            .sum();
+        if end > 50 {
+            let element = if ch.is_some() {
+                "delta bit allocation"
+            } else {
+                "coupling delta bit allocation"
+            };
+            self.breach(BreachKind::DeltaRange, Some(blk), element, ch, bit);
+        }
+    }
+
+    /// What the frame as a whole breaks, once its blocks are read: an
+    /// `frmfgaincode` that no block used (clause E.1.3.2.8), and, in AC-3,
+    /// the five eighths of clause 4.5, items 1 and 2. The frame's first
+    /// `5/8_framesize` words (Table 6.34: half the frame's words and an
+    /// eighth of them, each rounded down) hold the syncinfo, the bsi and
+    /// blocks 0 and 1; and the mantissas of block 5, the auxiliary data and
+    /// the error check take no more than the rest.
+    ///
+    /// The auxiliary data of item 2 can be read as every bit after block 5
+    /// (`auxbits`, whose length is what the blocks left) or as the data
+    /// `auxdatal` declares. Both readings are taken as valid, and the frame
+    /// breaks the item only where it breaks both, which is where it breaks
+    /// the second: block 5's mantissas to the end of the blocks
+    /// (`end_bit`), the declared data with `auxdatal` and `auxdatae`, and the
+    /// error check, over three eighths. `aux_declared` is the bits of the
+    /// declared data and of `auxdatal`, 0 with `auxdatae` clear.
+    fn check_frame(&mut self, end_bit: usize, aux_declared: usize) {
+        if self.eac3 && self.frmfgaincode && !self.fgaincode_sent {
+            let at = self.skipflde_bit.map_or(0, |b| b - 2);
+            self.breach(BreachKind::UnusedFrameFlag, None, "frmfgaincode", None, at);
+        }
+        if !self.eac3 {
+            let words = self.h.frame_bytes / 2;
+            let five_eighths = ((words >> 1) + (words >> 3)) * 16;
+            if let (Some(end), _) = self.crc1_marks
+                && end > five_eighths
+            {
+                let what = "blocks 0 and 1 end past the first five eighths of the frame";
+                self.breach(BreachKind::FiveEighths, None, what, None, end);
+            }
+            // auxdatae, the reserved bit of the CRC and crc2
+            const TAIL: usize = 1 + 17;
+            let three_eighths = (words * 16).saturating_sub(five_eighths);
+            if let (_, Some(start)) = self.crc1_marks
+                && end_bit.saturating_sub(start) + aux_declared + TAIL > three_eighths
+            {
+                let what = "the mantissas of block 5, the auxiliary data and the error check \
+                     take more than the last three eighths of the frame";
+                self.breach(BreachKind::FiveEighths, None, what, None, start);
+            }
+        }
+    }
+
+    /// Records that the syntax breaks a constraint of the standard here
+    /// (`crate::breach`).
+    fn breach(
+        &mut self,
+        kind: BreachKind,
+        block: Option<usize>,
+        element: &'static str,
+        channel: Option<usize>,
+        bit: usize,
+    ) {
+        self.breaches.push(Breach {
+            kind,
+            block: block.map(|b| b as u8),
+            element,
+            channel: channel.map(|c| c as u8),
+            bit,
+        });
+    }
+
     // ------------------------------------------------------------------
     // audio frame header (E-AC-3, clause E.1.2.3)
 
     fn parse_audfrm(&mut self) -> Result<()> {
         let h = self.h;
+        let start = self.r.position();
         if self.blocks == 6 {
             self.expstre = self.bit()?;
             self.ahte = self.bit()?;
@@ -778,6 +906,7 @@ impl<'a> Parser<'a> {
             self.ahte = false;
         }
         self.snroffststr = self.bits(2)? as u8;
+        let transproce_bit = self.r.position();
         let transproce = self.bit()?;
         self.blkswe = self.bit()?;
         self.dithflage = self.bit()?;
@@ -786,6 +915,7 @@ impl<'a> Parser<'a> {
         self.dbaflde = self.bit()?;
         self.skipflde_bit = Some(self.r.position());
         self.skipflde = self.bit()?;
+        let spxattene_bit = self.r.position();
         let spxattene = self.bit()?;
         // coupling strategy flags
         if h.acmod > 1 {
@@ -875,6 +1005,9 @@ impl<'a> Parser<'a> {
             if self.ahtinu.contains(&1) {
                 self.pre_mant = vec![vec![[0; N]; MAX_BLOCKS]; NCH];
                 self.aht_bare = vec![Vec::new(); NCH];
+            } else {
+                // clause E.1.3.2.2: no channel is coded with the transform
+                self.breach(BreachKind::UnusedFrameFlag, None, "ahte", None, start + 1);
             }
         }
         // frame SNR offsets
@@ -893,6 +1026,11 @@ impl<'a> Parser<'a> {
                     self.transproc[ch] = Some(Transient { loc, len });
                 }
             }
+            if self.transproc[..self.nf].iter().all(Option::is_none) {
+                // clause E.1.3.2.4
+                let at = transproce_bit;
+                self.breach(BreachKind::UnusedFrameFlag, None, "transproce", None, at);
+            }
         }
         // spectral extension attenuation
         if spxattene {
@@ -900,6 +1038,11 @@ impl<'a> Parser<'a> {
                 if self.bit()? {
                     self.spxatten[ch] = Some(self.bits(5)? as u8);
                 }
+            }
+            if self.spxatten[..self.nf].iter().all(Option::is_none) {
+                // clause E.1.3.2.11
+                let at = spxattene_bit;
+                self.breach(BreachKind::UnusedFrameFlag, None, "spxattene", None, at);
             }
         }
         // block start information
@@ -926,6 +1069,11 @@ impl<'a> Parser<'a> {
         let acmod = self.h.acmod;
         let nf = self.nf;
         let eac3 = self.eac3;
+        // what the block before left, for the checks of what a block reuses
+        // (`crate::breach`): whether it had coupling, and which channels
+        let block_bit = self.r.position();
+        let cpl_before = blk > 0 && self.cplinu[blk - 1];
+        let chincpl_before = self.chincpl;
 
         // block switch and dither flags
         if !eac3 || self.blkswe {
@@ -970,6 +1118,7 @@ impl<'a> Parser<'a> {
                             self.chinspx[ch] = self.bit()?;
                         }
                     }
+                    let spxstrtf_bit = self.r.position();
                     self.spxstrtf = self.bits(2)? as usize;
                     let spxbegf = self.bits(3)? as usize;
                     let spxendf = self.bits(3)? as usize;
@@ -983,6 +1132,30 @@ impl<'a> Parser<'a> {
                     } else {
                         spxendf * 2 + 3
                     };
+                    // clause E.2.6.4.1 copies from the bins between the copy
+                    // start and the extension's begin into the bins between
+                    // its begin and its end; the tables rise, so either is
+                    // empty when its codes do not
+                    if self.spxstrtf >= self.spx_begin {
+                        let at = spxstrtf_bit;
+                        self.breach(
+                            BreachKind::SpxRegion,
+                            Some(blk),
+                            "has no region to copy from",
+                            None,
+                            at,
+                        );
+                    }
+                    if self.spx_end <= self.spx_begin {
+                        let at = spxstrtf_bit + 2;
+                        self.breach(
+                            BreachKind::SpxRegion,
+                            Some(blk),
+                            "has no region to fill",
+                            None,
+                            at,
+                        );
+                    }
                     if self.bit()? {
                         for bnd in self.spx_begin + 1..self.spx_end {
                             self.spxbndstrc[bnd] = self.bit()?;
@@ -1053,7 +1226,17 @@ impl<'a> Parser<'a> {
         }
 
         // coupling strategy
+        let cplstre_bit = self.r.position();
         let cplstre = if eac3 { self.cplstre[blk] } else { self.bit()? };
+        if !eac3 && blk == 0 && !cplstre {
+            self.breach(
+                BreachKind::ParameterReuse,
+                Some(0),
+                "cplstre",
+                None,
+                cplstre_bit,
+            );
+        }
         if cplstre {
             let cplinu = if eac3 { self.cplinu[blk] } else { self.bit()? };
             self.cplinu[blk] = cplinu;
@@ -1061,6 +1244,7 @@ impl<'a> Parser<'a> {
                 self.coverage.coupling = true;
                 self.ecplinu_bit = if eac3 { Some(self.r.position()) } else { None };
                 self.ecplinu = if eac3 { self.bit()? } else { false };
+                let chincpl_bit = self.r.position();
                 if eac3 && acmod == 2 {
                     self.chincpl[0] = true;
                     self.chincpl[1] = true;
@@ -1068,6 +1252,27 @@ impl<'a> Parser<'a> {
                     for ch in 0..nf {
                         self.chincpl[ch] = self.bit()?;
                     }
+                }
+                // clause 4.5, item 5
+                let coupled = self.chincpl[..nf].iter().filter(|&&c| c).count();
+                if acmod < 2 {
+                    let what = "in a 1/0 or 1+1 frame";
+                    self.breach(
+                        BreachKind::CouplingChannels,
+                        Some(blk),
+                        what,
+                        None,
+                        chincpl_bit,
+                    );
+                } else if coupled < 2 {
+                    let what = "with fewer than two channels in it";
+                    self.breach(
+                        BreachKind::CouplingChannels,
+                        Some(blk),
+                        what,
+                        None,
+                        chincpl_bit,
+                    );
                 }
                 if !self.ecplinu {
                     if acmod == 2 {
@@ -1180,8 +1385,21 @@ impl<'a> Parser<'a> {
                 let mut any_new = false;
                 for ch in 0..nf {
                     if self.chincpl[ch] {
+                        let cplcoe_bit = self.r.position();
                         let cplcoe = if !eac3 {
-                            self.bit()?
+                            let cplcoe = self.bit()?;
+                            // clause 4.4.3.14: new coordinates in the first
+                            // block a channel is in coupling
+                            if !cplcoe && !(cpl_before && chincpl_before[ch]) {
+                                self.breach(
+                                    BreachKind::ParameterReuse,
+                                    Some(blk),
+                                    "cplcoe",
+                                    Some(ch),
+                                    cplcoe_bit,
+                                );
+                            }
+                            cplcoe
                         } else if self.firstcplcos[ch] {
                             self.firstcplcos[ch] = false;
                             true
@@ -1278,8 +1496,27 @@ impl<'a> Parser<'a> {
 
         // rematrixing (2/0 mode)
         if acmod == 2 {
+            let rematstr_bit = self.r.position();
             let rematstr = if eac3 && blk == 0 { true } else { self.bit()? };
+            if !rematstr {
+                if blk == 0 {
+                    // clause 4.4.3.19
+                    let at = rematstr_bit;
+                    self.breach(BreachKind::ParameterReuse, Some(0), "rematstr", None, at);
+                } else if self.remat_sent && self.rematrixing_bands(cplinu) != self.nrematbd {
+                    // clause 4.5, item 6
+                    let at = rematstr_bit;
+                    self.breach(
+                        BreachKind::ReuseAfterChange,
+                        Some(blk),
+                        "rematflg",
+                        None,
+                        at,
+                    );
+                }
+            }
             if rematstr {
+                self.remat_sent = true;
                 self.nrematbd = self.rematrixing_bands(cplinu);
                 for bnd in 0..self.nrematbd {
                     self.rematflg[bnd] = self.bit()?;
@@ -1290,7 +1527,9 @@ impl<'a> Parser<'a> {
             }
         }
 
-        // exponent strategies (AC-3 reads them per block)
+        // exponent strategies (AC-3 reads them per block; E-AC-3 read them in
+        // `audfrm`, and a breach of one is placed where the block begins)
+        let strategy_bit = if eac3 { block_bit } else { self.r.position() };
         if !eac3 {
             if cplinu {
                 self.cplexpstr[blk] = self.bits(2)? as u8;
@@ -1301,6 +1540,24 @@ impl<'a> Parser<'a> {
             if self.lfe {
                 self.lfeexpstr[blk] = self.bits(1)? as u8;
             }
+        }
+        // clauses 4.4.3.21 to 4.4.3.23: no reuse in block 0, nor for the
+        // coupling channel in the block coupling begins in
+        if blk == 0 {
+            for ch in 0..nf {
+                if self.chexpstr[0][ch] == EXP_REUSE {
+                    let at = strategy_bit;
+                    self.breach(BreachKind::ExponentReuse, Some(0), "chexpstr", Some(ch), at);
+                }
+            }
+            if self.lfe && self.lfeexpstr[0] == EXP_REUSE {
+                let at = strategy_bit;
+                self.breach(BreachKind::ExponentReuse, Some(0), "lfeexpstr", None, at);
+            }
+        }
+        if cplinu && self.cplexpstr[blk] == EXP_REUSE && !cpl_before {
+            let at = strategy_bit;
+            self.breach(BreachKind::ExponentReuse, Some(blk), "cplexpstr", None, at);
         }
         // channel bandwidth codes
         for ch in 0..nf {
@@ -1325,8 +1582,29 @@ impl<'a> Parser<'a> {
             };
         }
 
+        // clause 4.5, item 6: exponents are not reused for other bins
+        for ch in 0..nf {
+            if self.chexpstr[blk][ch] == EXP_REUSE {
+                if self.exp_end[ch].is_some_and(|end| end != self.endmant[ch]) {
+                    let at = strategy_bit;
+                    let what = "exponents";
+                    self.breach(BreachKind::ReuseAfterChange, Some(blk), what, Some(ch), at);
+                }
+            } else {
+                self.exp_end[ch] = Some(self.endmant[ch]);
+            }
+        }
+        if cplinu && cpl_before && self.cplexpstr[blk] == EXP_REUSE {
+            let range = (self.cplstrt, self.cplend);
+            if self.cpl_exp_range.is_some_and(|r| r != range) {
+                let at = strategy_bit;
+                let what = "coupling exponents";
+                self.breach(BreachKind::ReuseAfterChange, Some(blk), what, None, at);
+            }
+        }
         // exponents
         if cplinu && self.cplexpstr[blk] != EXP_REUSE {
+            self.cpl_exp_range = Some((self.cplstrt, self.cplend));
             let cplabsexp = (self.bits(4)? as i32) << 1;
             let ncplgrps = (self.cplend - self.cplstrt) / (3 * grpsize(self.cplexpstr[blk]));
             let exps = self.read_exponents(cplabsexp, ncplgrps, grpsize(self.cplexpstr[blk]))?;
@@ -1354,7 +1632,13 @@ impl<'a> Parser<'a> {
 
         // bit allocation parameters
         if !eac3 || self.bamode {
-            if self.bit()? {
+            let baie_bit = self.r.position();
+            let baie = self.bit()?;
+            if blk == 0 && !baie {
+                // clause 4.4.3.30
+                self.breach(BreachKind::ParameterReuse, Some(0), "baie", None, baie_bit);
+            }
+            if baie {
                 let sd = self.bits(2)? as u8;
                 let fd = self.bits(2)? as u8;
                 let sg = self.bits(2)? as u8;
@@ -1367,7 +1651,14 @@ impl<'a> Parser<'a> {
         }
         // SNR offsets and fast gains
         if !eac3 {
-            if self.bit()? {
+            let snroffste_bit = self.r.position();
+            let snroffste = self.bit()?;
+            if blk == 0 && !snroffste {
+                // clause 4.4.3.36
+                let at = snroffste_bit;
+                self.breach(BreachKind::ParameterReuse, Some(0), "snroffste", None, at);
+            }
+            if snroffste {
                 self.csnroffst = self.bits(6)? as u8;
                 if cplinu {
                     self.fsnroffst[CPL] = self.bits(4)? as u8;
@@ -1417,6 +1708,7 @@ impl<'a> Parser<'a> {
                 false
             };
             if fgaincode {
+                self.fgaincode_sent = true;
                 if cplinu {
                     self.fgaincod[CPL] = self.bits(3)? as u8;
                 }
@@ -1435,8 +1727,15 @@ impl<'a> Parser<'a> {
         }
         // coupling leak
         if cplinu {
+            let cplleake_bit = self.r.position();
             let cplleake = if !eac3 {
-                self.bit()?
+                let cplleake = self.bit()?;
+                if !cplleake && !cpl_before {
+                    // clause 4.4.3.44
+                    let at = cplleake_bit;
+                    self.breach(BreachKind::ParameterReuse, Some(blk), "cplleake", None, at);
+                }
+                cplleake
             } else if self.firstcplleak {
                 self.firstcplleak = false;
                 true
@@ -1452,19 +1751,27 @@ impl<'a> Parser<'a> {
         // segment reaches the masking curve
         if (!eac3 || self.dbaflde) && self.bit()? {
             if cplinu {
+                let at = self.r.position();
                 self.deltbae[CPL] = self.bits(2)? as u8;
                 self.dba_in_force[CPL] = delta_in_force(self.deltbae[CPL], self.dba_in_force[CPL]);
+                self.check_delta(blk, None, self.deltbae[CPL], !cpl_before, at);
             }
             for ch in 0..nf {
+                let at = self.r.position();
                 self.deltbae[ch] = self.bits(2)? as u8;
                 self.dba_in_force[ch] = delta_in_force(self.deltbae[ch], self.dba_in_force[ch]);
+                self.check_delta(blk, Some(ch), self.deltbae[ch], blk == 0, at);
             }
             if cplinu && self.deltbae[CPL] == 1 {
+                let at = self.r.position();
                 self.dba[CPL] = self.read_dba()?;
+                self.check_delta_range(blk, None, at);
             }
             for ch in 0..nf {
                 if self.deltbae[ch] == 1 {
+                    let at = self.r.position();
                     self.dba[ch] = self.read_dba()?;
+                    self.check_delta_range(blk, Some(ch), at);
                 }
             }
         }
@@ -1509,6 +1816,9 @@ impl<'a> Parser<'a> {
         }
 
         // ---- mantissas ----
+        if !eac3 && blk == 5 {
+            self.crc1_marks.1 = Some(self.r.position());
+        }
         let mut mant = Mantissas::default();
         // The coefficients as the block hands them out: the full-bandwidth
         // channels in coded order, then the LFE. They are decoded in place.
@@ -1612,6 +1922,9 @@ impl<'a> Parser<'a> {
         self.rematrix_and_extend(blk, cplinu, &mut coef, noise);
 
         // ---- collect ----
+        if !eac3 && blk == 1 {
+            self.crc1_marks.0 = Some(self.r.position());
+        }
         let info = self.opts.block_info.then(|| self.block_info(blk));
         let coupling = cplinu.then(|| self.coupling(nf));
         self.out_blocks.push(Block {
@@ -2427,6 +2740,9 @@ pub struct Partial {
     pub bit: usize,
     /// The block state at the moment of the failure.
     pub state: Option<BlockInfo>,
+    /// What the frame broke of the constraints of the standard before the
+    /// failure ([`Frame::breaches`]).
+    pub breaches: Vec<Breach>,
 }
 
 impl Frame {
@@ -2477,6 +2793,7 @@ impl Frame {
                 blocks,
                 bit,
                 state: None,
+                breaches: Vec::new(),
             })
         };
         let header = match FrameHeader::parse(bytes) {
@@ -2502,6 +2819,14 @@ impl Frame {
         }
         let mut p = Parser::new(frame, &header, opts);
         p.fill = fill;
+        // clause 4.4.2.8 (and 4.4.2.16 for `dialnorm2`)
+        if bsi.dialnorm == 0 {
+            let at = bsi.dialnorm_bits.0;
+            p.breach(BreachKind::DialnormReserved, None, "dialnorm", None, at);
+        }
+        if let (Some(0), Some(at)) = (bsi.dialnorm2, bsi.dialnorm_bits.1) {
+            p.breach(BreachKind::DialnormReserved, None, "dialnorm2", None, at);
+        }
         if let Err(e) = p.r.seek(bsi.end_bit) {
             return Err(fail(e.into(), Some(header), Some(bsi), Vec::new(), 0));
         }
@@ -2509,19 +2834,25 @@ impl Frame {
             && let Err(e) = p.parse_audfrm()
         {
             let bit = p.r.position();
-            return Err(fail(e, Some(header), Some(bsi), Vec::new(), bit));
+            let breaches = std::mem::take(&mut p.breaches);
+            let mut partial = fail(e, Some(header), Some(bsi), Vec::new(), bit);
+            partial.breaches = breaches;
+            return Err(partial);
         }
         for blk in 0..p.blocks {
             if let Err(e) = p.parse_audblk(blk, noise) {
                 let bit = p.r.position();
                 let state = p.block_info(blk);
                 let blocks = std::mem::take(&mut p.out_blocks);
+                let breaches = std::mem::take(&mut p.breaches);
                 let mut partial = fail(e, Some(header), Some(bsi), blocks, bit);
                 partial.state = Some(state);
+                partial.breaches = breaches;
                 return Err(partial);
             }
         }
         let end_bit = p.r.position();
+        p.check_frame(end_bit, declared_aux_bits(frame, end_bit));
         let Parser {
             out_blocks,
             skip_fields,
@@ -2530,6 +2861,7 @@ impl Frame {
             coverage,
             transproc,
             nf,
+            breaches,
             ..
         } = p;
         let transproc = if coverage.transient_pre_noise {
@@ -2547,7 +2879,9 @@ impl Frame {
         let tail_overrun = end_bit + 1 + 17 > frame.len() * 8;
         if end_bit > frame.len() * 8 {
             let e = Eac3Error::Syntax("audio blocks run past the end of the frame");
-            return Err(fail(e, Some(header), Some(bsi), out_blocks, end_bit));
+            let mut partial = fail(e, Some(header), Some(bsi), out_blocks, end_bit);
+            partial.breaches = breaches;
+            return Err(partial);
         }
         let (auxdata, auxdata_overrun) = read_auxdata(frame, end_bit);
         let crc = crc_ok(frame, &header);
@@ -2565,8 +2899,29 @@ impl Frame {
             tail_overrun,
             auxdata,
             auxdata_overrun,
+            breaches,
         })
     }
+}
+
+/// The bits of the auxiliary data a syncframe declares (clause 4.4.4): the
+/// `auxdatal` user bits and `auxdatal` itself, as far as they lie between
+/// the audio blocks, which end at `end_bit`, and the tail; 0 when `auxdatae`
+/// is clear.
+fn declared_aux_bits(frame: &[u8], end_bit: usize) -> usize {
+    let bits = frame.len() * 8;
+    if bits < 32 || end_bit + 32 > bits {
+        return 0;
+    }
+    let bit = |i: usize| (frame[i >> 3] >> (7 - (i & 7))) & 1;
+    if bit(bits - 18) == 0 {
+        return 0;
+    }
+    let mut len = 0usize;
+    for i in 0..14 {
+        len = (len << 1) | usize::from(bit(bits - 32 + i));
+    }
+    len.min(bits - 32 - end_bit) + 14
 }
 
 /// The auxiliary data user bits of a syncframe (clause 4.4.4).

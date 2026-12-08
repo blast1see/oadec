@@ -6,6 +6,371 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them:
+what its default outputs change is under Changed, and what was wrong in its
+reports under Fixed.
+
+- **`oadec_engine::eac3::ReportOptions` takes `require_bd`**, for `verify
+  --require-disc bd` of an AC-3 or E-AC-3 stream (`false` in
+  `ReportOptions::default()`). Code outside the workspace that builds it with
+  every field named must name it.
+- `oadec_engine::api::BUFFER_AND_DISC_ARE_TRUEHD` is
+  `BUFFER_IS_TRUEHD`, for `--trace-fifo`, and `DISC_OF_AC3_IS_BD`, for a
+  disc of `--require-disc` other than `bd`.
+- **`oadec_engine::damf::Options` takes `render`**, `None` for the object
+  output (`--render`; `None` in `Options::default()`). Code that builds it
+  with every field named must name it.
+- **New variants of public enums**: `damf::Warp::None` and
+  `damf::TrimMode::None` (`--warp-mode none`, `--trim-mode none`), and
+  `JocCompat::DolbyUnmuted` (`--joc-compat dolby-unmuted`). A `match` on
+  them outside the workspace must take the new one.
+- **The outputs of a decode to samples** (`--format caf|w64`,
+  `--sample-format`, `--split-mono`; Added): `decode::Format` has `Caf` and
+  `W64`, and `decode::WavSample` has `Int32`, which a `match` outside the
+  workspace must take; `decode::Options` and `eac3::DecodeOptions` take
+  `sample_format` and `split_mono` (`None` and `false` for what they wrote
+  before); `decode::run_every` takes an `output::PcmForm` where it took a
+  `Format`; `stream::StreamEvent::Opened` has the `names` and the `masks`
+  of the channels; `decode::Frame` has their `labels`; and
+  `decode::PcmSink` has a provided `channel_names`, which a sink that
+  writes one file of every channel need not write, and a provided `splits`
+  (`false`), which such a sink says `true` to, to be warned of its files;
+  `stream::StreamOptions` takes `split` (`false` in `StreamOptions::new`),
+  which code that builds it with every field named must name. `PcmFile` is
+  now `output::PcmFile`, still at `decode::PcmFile` and `api::PcmFile`.
+- **`oadec_engine::source::Reader` has `Once`**, the reader of a stream read
+  once, as it arrives (`Source::once`, `Source::stdin_once`), which a
+  `match` outside the workspace must take.
+- **What an E-AC-3 frame breaks is in its parse** (the constraints of TS 102
+  366 that `verify` checks; Added): `oadec_eac3::Frame`, `frame::Partial`
+  and `Decoded` have `breaches`, and `Bsi` has `dialnorm_bits`. Code outside
+  the workspace that builds one with every field named must name them.
+
+### Added
+
+- **`decode --format caf` and `--format w64`**: the samples in a Core Audio
+  Format file (`desc`, a `chan` chunk with the channel mask of the WAVE file
+  as its bitmap, 64-bit sizes) or a Sony Wave64 file (WAVE's extensible
+  `fmt ` under GUIDs, 64-bit sizes), each holding exactly the samples of
+  `--format pcm`, for programs that read no RF64 and files past 4 GiB that
+  are to stay one file. To a file only: `-o -` with either is refused. The
+  CAF file is written by the writer of the DAMF set's audio, whose own file
+  is unchanged ([`docs/output.md`](docs/output.md)).
+- **`decode --sample-format s24|s32|f32`**: the sample format written,
+  instead of the decode's own (24-bit integers of TrueHD, 32-bit floats of
+  AC-3, E-AC-3 and `--render`), in every container, to a file and to
+  standard output. Integers widen exactly (`s24` to `s32` by eight bits,
+  to `f32` divided by 2^23); floats become integers scaled by 2^(bits-1),
+  rounded to the nearest with ties to even, and clipped at full scale. A
+  clip is never silent: the run says on stderr how many samples were
+  clipped, the peak and the gain that would have avoided it, applied as a
+  32-bit factor or in double precision, and the JSON report has them in
+  `clipped` (the peak `null` where it is 0, the gain `null` where nothing
+  was clipped); the exit code is not changed. A render to integers is the
+  float render by this rule.
+- **`decode --split-mono`**: a mono file of each channel, named by the label
+  the run prints before the extension (`film.L.wav`, `film.obj3.wav`,
+  `film.Ltf.wav`), each with the channel's own speaker bit in its mask, also
+  where the file of every channel can state none (a render to 7.1.2 or
+  9.1.6), written as the samples are decoded. The run warns of the files
+  that carry no bit, by their channels (`... writing an unassigned mask in
+  their files`), and of none where every file has its bit; without
+  `--split-mono` the warnings are what they were. It applies to every
+  container, sample format and path of a decode to samples, `-p all`,
+  `--programme all` and `--render` among them; `-o -`, the object outputs
+  and `--on-layout-change split` refuse it ([`docs/output.md`](docs/output.md)).
+
+- **`verify` of an AC-3 or E-AC-3 stream names what a frame breaks of the
+  constraints TS 102 366 puts on an encoder**, each under a rule of its own
+  with the frame and the substream it is in: an exponent strategy or a
+  parameter of reuse where there is nothing to reuse
+  (`audblk.exponent_reuse`, `audblk.parameter_reuse`), a reuse after the
+  dimensions changed (`audblk.reuse_after_change`), coupling with fewer than
+  two channels (`audblk.coupling_channels`), spectral extension without a
+  region to copy or to fill (`audblk.spx_region`), a delta bit allocation
+  code of 3 or segments past the fifty bands (`audblk.delta_reserved`,
+  `audblk.delta_range`), a `dialnorm` of 0 (`bsi.dialnorm_reserved`), the
+  five eighths of an AC-3 frame (`frame.five_eighths`), substreams out of
+  their order or of another shape (`substream.order`,
+  `substream.alignment`), and an object payload twice in a frame
+  (`emdf.payload_frequency`). All are warnings, and an enable flag set for a
+  tool the frame does not use (`audfrm.unused_flag`) is information: none
+  changes an exit code by default. A census of 1226 AC-3 and E-AC-3
+  tracks found three frames that break one, all of `frame.five_eighths` and
+  written so by their encoders (`docs/eac3.md`).
+- **`verify --require-disc bd` takes an AC-3 or E-AC-3 stream**, and holds
+  it to the bounds Figure 3-4 of the BDA white paper puts on a primary audio
+  stream: Dolby Digital to 640 kbit/s and 5.1, Dolby Digital Plus to 4.736
+  Mbit/s and 7.1, at 48 kHz (`disc.bd_primary`, an error). `hddvd` and
+  `dvda` are still refused for the family.
+- **`oadec au` prints a frame of an AC-3 or E-AC-3 stream**: every syncframe
+  of the frame with its header, `bsi`, blocks, coding tools and what it
+  breaks, in text or `--json`.
+- **`decode --joc-compat dolby-unmuted`, an option.** The first frame and a
+  gap of the JOC sequence counter as `dolby` decodes them, a splice as
+  `standard` does: the history forgotten and the frame ramped from zero, with
+  none of the 20 ms of silence `dolby` leaves there as Dolby's decoder does.
+  Where nothing is spliced its objects are those of `dolby` to the byte. It
+  says so on stderr, names its rules in the loss report's `policy`, and says
+  that it changes nothing where it has nothing to act on. It is not the
+  default (`dolby` is, below; `docs/joc.md`). A second sealed exam of the first-frame rule
+  on 22 held-out broadcast titles found it supported: all 153 scorable
+  objects of 19 groups within the sealed limit under `dolby` and
+  `dolby-unmuted` alike, none under `standard`; no cut held a splice, so the
+  exam does not tell the two Dolby modes apart
+  (`docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`).
+- **`tools/joc_bands.py --format-floor`** gives, beside every ratio, the one
+  Dolby's own object decode has against itself rounded to 24 bits. With it
+  the distance of the JOC objects from Dolby's at 12 and 18 kHz (74.1 and
+  61.4 dB at the median over a library) is read for what it is: the 24-bit
+  rounding of the DAMF output against Dolby's 32-bit float, not a difference
+  of the decoders. Over 27 cuts the objects stand at that ceiling to 0.23 dB,
+  and before the rounding 124 to 136 dB from Dolby's, with a white remainder
+  at the floor of 32-bit float arithmetic in every band. Nothing of the
+  decode changes (`docs/joc.md`,
+  `docs/audit/evidence/round-10-2026-12/i6-high-bands.json`).
+- **`decode --render LAYOUT`, experimental**: the object programme of a
+  TrueHD Atmos or E-AC-3 JOC stream rendered to 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
+  7.1.2, 7.1.4 or 9.1.6 as it is decoded, in memory and a block at a time, to
+  a 32-bit float WAVE file (or raw samples with `--format pcm`) in the
+  layout's channel order with its WAVE channel mask. A stream without an
+  object programme is refused. What was measured against Dolby's renderer,
+  and where the render is only approximate, is in `docs/render.md`. A decode
+  without `--render` writes what it wrote before, to the byte.
+  The objects of an E-AC-3 stream follow `--joc-compat` as in a decode to
+  objects: `dolby` by default, and only a mode given is said.
+  `--warp-mode none` is refused, as is any `--warp-mode` of a layout other
+  than 5.1 and 2.0.
+  A render to 5.1 or 2.0 says under `render:` which of the trim
+  configurations the stream declares the layout does not apply; the DAMF
+  default that keeps them in the header is not a render's.
+- **`decode --render binaural --hrir SET.wav`, experimental**: the object
+  programme rendered for headphones. The renderer feeds a virtual 7.1.4 at
+  the directions of ITU-R BS.2051-3 (the top loudspeakers 30 degrees up),
+  and each loudspeaker is folded to the two ears through the head-related
+  impulse responses of the nearest measured direction of the set, by a
+  partitioned convolution in the frequency domain; the run says the
+  direction each loudspeaker took and how far off it is, and the peak. The
+  LFE reaches both ears through no response at +5.5 dB, the level of the
+  Dolby Atmos Renderer user's guide (`--binaural-lfe` gives another, or
+  `off`). Nothing is limited, resampled or interpolated, and there are no
+  distance modes and no room. oadec carries no set: `tools/sofa_to_hrir.py`
+  turns a SOFA file (for example SADIE II, Apache-2.0) into oadec's own two
+  files, a float WAVE file of the responses and a JSON file of their
+  directions (`docs/render.md`).
+- **`oadec-render`, the experimental object renderer crate** behind it: beds
+  and point objects with the Cartesian point source panner of ITU-R
+  BS.2127-1 (the panner of ETSI TS 103 448 clause 5.2.2) over the panner
+  targets of TS 103 448 annex A, bed channels by its table 6 (and on 9.1.6,
+  which its tables do not have, by the DirectSpeakers rules of BS.2127-1
+  with the positions of ETSI TS 103 420 annex B), object gain, and ramps as
+  linear gain interpolation. Objects are trimmed as TS 103 448 clause 5.3
+  says, bed channels are not: the automatic trim, or the trims the stream
+  carries, which take effect for every object at the start of the payload
+  that carries them; 7.1.4 and 9.1.6 have no automatic trim but take the
+  stream's trims of their configuration. 5.1 and 2.0 follow the
+  Dolby Atmos Renderer user's guide: the 5.1 downmix a programme's warp mode
+  names (direct render, room balance with the warp of ETSI TS 103 420 table
+  32, Lo/Ro or Pro Logic IIx from 7.1), and 2.0 as the Lo/Ro of that 5.1,
+  trimmed as the 5.1; panning to 5.1 and 2.0 directly is kept as an
+  experimental option. Size, zones, snap, divergence and screen are not
+  rendered.
+- **`decode --format damf --trim-mode stream` keeps a TrueHD stream's trim
+  configurations**, those of its first whole payload, as it keeps an E-AC-3
+  stream's; `stream` is the default of every codec since this release
+  (under Changed). A master with three configurations, encoded by Dolby's
+  TrueHD encoder, decoded and encoded again, gave the same configurations in
+  all 63 payloads (`docs/oamd.md`). A TrueHD stream without a trim element
+  is written as before.
+
+### Changed
+
+- `oadec au` of an AC-3 or E-AC-3 file prints its frame where it said the
+  file held no access unit.
+- A render whose file cannot be made says `creating <path>: <error>`, as a
+  decode to samples does, where it said `<path>: <error>`: the two write
+  through one writer. The exit code is the same.
+- **Faster decoding, the same output to the bit.** TrueHD reads its Huffman
+  codes through a 64-bit buffer, runs the prediction filters of a block one
+  sample across every channel at a time and the rematrixing of the
+  substream that carries the objects two samples at a time, and packs 24-bit samples into a buffer sized
+  once. A DAMF or ADM output is written on a thread of its own, 32 access
+  units or 8 frames behind the decode; what the decode says is still said in
+  the order it was said, and the first failed write still ends the run. A JOC
+  decode with four objects or more makes half of their synthesis on a second
+  thread. Where a block's filters leave the range of the stream, the block is
+  filtered again channel by channel, as before. `tools/bench.py --compare`
+  runs one untimed warm-up and changes the order of the binaries every run;
+  `tools/mutants.py` takes `--release` and `--timeout` for a busy machine.
+- **Default output change: object outputs keep the warp mode and the trim
+  configurations the stream declares.** Without `--warp-mode`, the DAMF
+  header's `warpMode` and the ADM BWF file's `dbmd` warp byte are the mode
+  the stream declares; without `--trim-mode`, the DAMF header writes the
+  configurations it declares as a `trimMode` block. Both come from the first
+  payload of an E-AC-3 stream and the first whole payload of a TrueHD one,
+  and both were opt-in (`stream`) since round 8: an output that named no
+  mode was encoded as warping, which most E-AC-3 streams do not declare (the
+  library census of round 10: 38 of 52 tracks lost their mode, 5 their
+  configurations), and the loss ledger counted `warp-mode-dropped` and
+  `trim-config-dropped`. No TrueHD stream of the library has a trim element,
+  which carries both, so none of their outputs changes. The new value `none`
+  of either option writes what 0.12.0 wrote: `--warp-mode none --trim-mode
+  none` gives its outputs byte for byte. Only the header and, in `dbmd`
+  segment 9, the warp byte and the segment's checksum change; the metadata
+  and the audio do not. A stream that declares warping now names it, which
+  encoders assumed before; one that declares no mode and no configurations
+  is written as before, and nothing is said of it unless `stream` is asked
+  for (`docs/oamd.md`). The library does the same: `damf::Options` with no
+  `warp` or `trim_mode`, as `Options::default()` builds it, writes the
+  stream's; `Warp::None` and `TrimMode::None` give 0.12.0's output.
+- **`decode --format damf|adm` reads standard input once, as it arrives.** It
+  took the whole stream into memory first: a TrueHD film of 2.6 GB to DAMF
+  peaked at 12.8 MiB, against 2 527 MiB. A TrueHD stream's checks of
+  `verify` run on a thread of their own over the units of the same pass; the
+  files, the loss report, what is said and the exit code are those of the
+  decode of the file. A TrueHD stream holds the units it reads ahead for its
+  first payloads and decodes them after it, under every option: its first
+  second, for the payload whose columns are judged, and under `--warp-mode
+  stream` or `--trim-mode stream`, the defaults, at most its first 64 MiB
+  while it looks for its first whole payload. A file is decoded as before. An ADM BWF file still cannot go
+  to standard output: Dolby's tools refuse the only form a one-pass writer can
+  make (`docs/streaming.md`).
+- **`decode --joc-compat` defaults to `dolby`; a change of the default
+  output.** The objects of an E-AC-3 JOC stream (`--format damf` or `adm`)
+  start, and resume after a splice or a gap of the JOC sequence counter, as
+  Dolby's object decoder makes them: the first frame from its own matrix, a
+  splice muted, a gap ramped from zero. Each rule met Dolby's decoder on
+  material it was not fitted to: the first frame in two sealed exams on
+  held-out titles (153 of 153 objects in the second), splices and gaps in
+  round 8 (14 of 14, 9 of 9). Only the object audio of the first frame and
+  of the frames around a splice or a gap changes, and the loss report gains
+  `policy`; the metadata, the core and every decode to samples are as they
+  were. The default says nothing of itself on stderr, and a TrueHD stream or
+  a decode to samples says nothing of it either. **The decode of 0.12.0 is
+  `--joc-compat standard`**, which stays: it is TS 103 420 clause 6.6.5 as
+  printed (`docs/joc.md`).
+- **Library: `JocCompat::default()` is `Dolby`, and `api::decode_objects`
+  decodes as `dolby`; a change of the API's behaviour.** The library's
+  default is the command line's: `api::decode_objects`,
+  `calls::decode_objects`, `eac3_objects::run` and `eac3_objects::write`
+  decode the objects of an E-AC-3 JOC stream as `--joc-compat dolby` does,
+  loss report included, and say nothing of the mode in their remarks. **The
+  decode of 0.12.0 is `api::decode_objects_with(…, JocCompat::Standard, …)`**
+  (or `eac3_objects::write_with`). `TapOptions::default()`, the measuring
+  tap's, keeps the standard's rules.
+- **The object metadata of an E-AC-3 JOC stream is timed 256 samples later
+  in DAMF and ADM.** An event is `smploffst` samples past the first sample of
+  its syncframe (TS 102 366 clause H.2.2.3.2; TS 103 420 clause 5.3.2 adds
+  1 536 per frame and nothing for the decoder); the decode took the 256
+  samples of the decoder delay off it as well as off the audio, so every
+  event came 256 samples early. One encoder's TrueHD and JOC encodes of the
+  same programme now say the same sample for the same update (284 of 284
+  events over 28 scenes were 256 apart before), and the objects' audio of the
+  two decodes is aligned at lag 0. The audio, PCM output, TrueHD and what
+  `info` and `verify` report do not change (`docs/joc.md`).
+
+- **A TrueHD stream whose first Object Audio Metadata places its elements
+  in other columns than its major sync is refused by `--format damf` and
+  `adm` (exit 2)**, and the run names the first column at which the two
+  part. Where the first payload comes in the first second of the stream,
+  the refusal comes before anything is written, and the pass ahead ends
+  there, without looking on for a whole payload; where it comes later, which
+  the pass that reads it ahead does not reach, the refusal comes where the
+  decode meets it, and the files begun are removed (a render's as well,
+  every mono file of `--split-mono` among them). Up to 0.12.0 it was
+  written with a warning,
+  the audio in the columns of the major sync and the metadata by the ids of
+  the payload, so the metadata of an element went with the audio of
+  another (a major sync that says no LFE over a payload with an LFE before
+  its objects put the first object's metadata on the LFE's audio). This is
+  a change of the default output, and only of such streams: none of the 127
+  streams of the measurement corpus, and no log of a library run, shows
+  the warning. Where the payload agrees with the major sync column for
+  column and has more elements after them, the events of those elements,
+  which have no column of audio, are left out of DAMF and ADM, counted, and
+  the run says how many and of which ids; DAMF wrote them before, for an id
+  its header does not have, and ADM dropped them without a word. The
+  `metadata:` line of DAMF, ADM and a render counts the events that reach
+  an element, those left out apart. The exit code does not change. Every
+  other stream, the 127 among them, is written to the byte as before. A
+  stream read from standard input is refused as a file of it is: the units
+  the pass ahead reads are held and decoded after it (`docs/oamd.md`).
+
+### Fixed
+
+- **`--joc-compat` with nothing to act on names `--render` among what it acts
+  on.** The line `joc compat: dolby changes nothing here` (and that of
+  `dolby-unmuted`) said the mode applies with `--format damf or adm`; it
+  applies with `--render` too, as the help says.
+- **TrueHD: a major sync that declares another object programme starts the
+  payload checks again.** Two object encodes of one layout laid end to end
+  made every payload after the join an `evo.oamd_unusable` error and an
+  `evo.program_mismatch` warning, and a decode with
+  `--on-layout-change split` exited 7 on them (`docs/truehd.md`).
+- **TrueHD `verify`: the major sync that brings the first configuration back
+  is named for what it changes.** One that changed the rate alone was not
+  named; one that brought substreams back was named for a presentation's
+  channels. The count of every other stream is unchanged.
+- **TrueHD `verify`: a timing jump whose input interval comes to 0 says
+  which branch conditions hold.** Each of the four conditions was reported
+  failed there, the advance within 75 ms among them; each is now judged on
+  its own (the `timing.invalid_branch` message and the four fields of a
+  branch in `--json`). An interval of 0 fails the data rate, so the branch
+  is invalid as before and no verdict changes.
+- **`--decorrelate` with `--ecpl-spec`: a frame held back for enhanced
+  coupling keeps the decorrelation it was given under.** A change of scope
+  while the decoder held a frame, as when a dependent substream appears,
+  was taken by the held frame too, which was then left plain and counted as
+  such. The default decode is unchanged.
+- **`tools/mutants.py` runs nothing when it is imported.** The run, and the
+  change of directory before it, are in `main()`, which only running the
+  file calls; importing the module to read its lists started a run of the
+  suite. Its options and output are unchanged.
+- **serde_json 1.0.157**, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+  in its parser; the three lock files took 1.0.154. Its serializer is
+  unchanged: over the 127 streams of the corpus the binary before and the
+  binary after give the same exit codes, reports and bytes.
+
+### Documentation
+
+- `--decorrelate`: what was measured of where it differs from Dolby's
+  decoder. The order of transient pre-noise processing and the
+  decorrelation was measured against Dolby's on two 3/2 streams and is
+  kept; the 33 dB of the stream with bursts lies in the first four blocks
+  after a burst; two 7.1 streams coupled in both substreams, made for the
+  check, stand at 83 to 92 dB in the front pair and 45 to 51 dB in the side
+  and rear pairs; a concealed frame and a frame of fewer than six blocks are
+  still not measured (`docs/eac3.md`). Forty groups of one of them are a new
+  test fixture, `eac3-71-coupled.ec3`.
+
+- What differs from truehdd 0.7.1 by choice: a copy presentation decoded by
+  itself, the text of a DAMF `pos`, `scBedConfiguration`, an object output
+  of a stream without an object presentation, no rule on the DRC fields, a
+  presentation the first major sync does not carry, and `info` of a stream
+  whose configuration changes.
+- Seamless branches (`docs/truehd.md`): every access unit decodes to its
+  frame at a jump, as the Dolby Reference Player gives it; truehdd 0.7.1
+  leaves out the branch unit at 84 of 108 valid branches whose output time
+  jumps, over eight library tracks. Where the Reference Player's length
+  differs (`docs/dolby-tools.md`): it gives the `zero_samples` padding of the
+  last access unit, and leaves out two units at a jump that is not a branch.
+- **`docs/output.md`** lists every output of a decode to samples: the four
+  containers and what each states, the sample formats and the rule between
+  them, how the mono files are named and masked, and which programs were
+  measured to read each. `docs/render.md` gives the masks of a render in
+  CAF, Wave64 and mono files; they were checked against the WAVE speaker
+  bits, and none of the masks the render writes was wrong.
+- **What a stream on standard input costs each command**: `decode --render`
+  takes it into memory whole, as `compare` does, which the README and
+  `docs/streaming.md` did not say; the README still had `decode --format
+  damf` and `adm` holding it, which read it once since round 10. Where a
+  stream read once and a file of it can part (no whole payload in the first
+  64 MiB), `docs/streaming.md` says what parts: the header's warp mode and
+  trim configurations and the loss counts of the two, not the audio, the
+  events or the exit code.
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed
@@ -2119,8 +2484,8 @@ Semantic Versioning.
   Where the stale value happened to be small, an ordinary fall in the advance
   read as a rise, the branch was called invalid, and the lossless check words
   across it -- meaningless at a splice, and skipped at every branch recognised
-  as one -- were evaluated and failed in every substream. Reported on Leon
-  (1994), International Cut, PROPER: eight branches, all valid to `truehdd`,
+  as one -- were evaluated and failed in every substream. Reported on a library
+  TrueHD track with eight seamless branches, all valid to `truehdd`,
   two of them rejected here, judged against advances of 376 and 14 where the
   buffer stood near 1 800. The advance is carried forward unit by unit now, and
   the file is clean. The decoded samples were right all along and are unchanged
@@ -2258,7 +2623,8 @@ Semantic Versioning.
   data rate in the major sync and may change it at a branch and nowhere else,
   so the change is the stream saying that access unit is one. This model
   counted those changes and never used them: it judged a branch only where a
-  clock jumped, and Up (2009) splices once without moving either clock. Six of
+  clock jumped, and a library TrueHD track spliced twice splices once
+  without moving either clock. Six of
   its lossless check words failed, in a stream `truehdd` calls conformant;
   four survived the fix that gave the branch to every substream of its access
   unit, and they are gone now. The signal is the stream's own and it is rare
@@ -2368,10 +2734,11 @@ Semantic Versioning.
   the lossless check word where the branch is, so every other substream of
   that access unit compared a check word across the splice. Which header the
   branch landed on depends on the presentation being decoded, so presentations
-  disagreed about the same access unit: on Up (2009) presentations 0 and 2
-  skipped the check at access unit 54205, the seamless branch of that stream,
+  disagreed about the same access unit: on a library TrueHD track spliced
+  twice, presentations 0 and 2 skipped the check at access unit 54205, the
+  seamless branch of that stream,
   where 1 and 3 failed it. The branch belongs to the access unit now and every
-  restart header of it hears about the branch. Two of that title's six
+  restart header of it hears about the branch. Two of that track's six
   failures were this artefact and are gone; the four that remain are one event
   at access unit 77078, and the four presentations agree about it. No new
   branch is judged, so no stream can gain a fault from this: the 55 inputs of

@@ -1,0 +1,958 @@
+//! `decode --render LAYOUT`: the object programme of the two authored-scene
+//! fixtures rendered to loudspeakers as it is decoded.
+//!
+//! The scene places one tone at each of a few points of the room
+//! (`tests/fixtures/README.md`), so where each tone ends up says whether the
+//! decode, its metadata timeline and the renderer meet: the front left tone
+//! in L alone, the top centre one shared by the four top loudspeakers of
+//! 7.1.4, the rear centre one by the back pair. The command line around it is
+//! held to what the other decodes refuse and say.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name)
+}
+
+fn oadec(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(args)
+        .output()
+        .expect("run oadec")
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn temp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oadec-cli-render-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A WAVE file as the render writes it: channels, format tag of the
+/// extensible subtype, channel mask, and the samples by channel.
+struct Wave {
+    channels: usize,
+    subtype: u16,
+    bits: u16,
+    mask: u32,
+    data: Vec<u8>,
+}
+
+impl Wave {
+    fn read(path: &Path) -> Self {
+        let b = std::fs::read(path).unwrap();
+        assert_eq!(&b[..4], b"RIFF");
+        assert_eq!(&b[8..12], b"WAVE");
+        let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        let mut i = 12;
+        let mut fmt = None;
+        loop {
+            let (tag, len) = (&b[i..i + 4], u32_at(i + 4) as usize);
+            if tag == b"fmt " {
+                assert_eq!(u16_at(i + 8), 0xFFFE, "extensible");
+                fmt = Some((
+                    usize::from(u16_at(i + 10)),
+                    u16_at(i + 22),
+                    u32_at(i + 28),
+                    u16_at(i + 32),
+                ));
+            }
+            if tag == b"data" {
+                let (channels, bits, mask, subtype) = fmt.expect("fmt before data");
+                return Self {
+                    channels,
+                    subtype,
+                    bits,
+                    mask,
+                    data: b[i + 8..i + 8 + len].to_vec(),
+                };
+            }
+            i += 8 + len + (len & 1);
+        }
+    }
+
+    fn frames(&self) -> usize {
+        self.data.len() / 4 / self.channels
+    }
+
+    fn channel(&self, c: usize) -> Vec<f32> {
+        self.data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .skip(c)
+            .step_by(self.channels)
+            .map(|s| f32::from_le_bytes(*s))
+            .collect()
+    }
+}
+
+/// The power of `hz` in `x` (Goertzel), at 48 kHz.
+fn power(x: &[f32], hz: f64) -> f64 {
+    let k = 2.0 * (2.0 * std::f64::consts::PI * hz / 48_000.0).cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &v in x {
+        let s0 = f64::from(v) + k * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    s1 * s1 + s2 * s2 - k * s1 * s2
+}
+
+/// The share of the power of `hz` each channel has, over the second second
+/// of the scene, after every object has settled.
+fn shares(w: &Wave, hz: f64) -> Vec<f64> {
+    let p: Vec<f64> = (0..w.channels)
+        .map(|c| power(&w.channel(c)[48_000..96_000], hz))
+        .collect();
+    let total: f64 = p.iter().sum();
+    p.iter().map(|x| x / total).collect()
+}
+
+fn render(input: &str, layout: &str, out: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "decode",
+        input,
+        "--render",
+        layout,
+        "-o",
+        out.to_str().unwrap(),
+    ];
+    args.extend(extra);
+    oadec(&args)
+}
+
+/// Each tone of the scene comes out of the loudspeakers at its place, from
+/// TrueHD and from E-AC-3 JOC alike, in a 32-bit float WAVE file with the
+/// 7.1.4 mask and as many frames as the DAMF set of the same decode.
+#[test]
+fn the_tones_of_the_scene_play_where_they_were_placed() {
+    let dir = temp("tones");
+    for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(name);
+        let input = input.to_str().unwrap();
+        let out = dir.join(format!("{name}.wav"));
+        let o = render(input, "7.1.4", &out, &[]);
+        let said = stderr(&o);
+        assert!(o.status.success(), "{name}: {said}");
+        assert!(said.contains("render 7.1.4: "), "{said}");
+        assert!(said.ends_with("done\n"), "{said}");
+        // 7.1.4 is rendered directly: no word of a warp mode
+        assert!(!said.contains("warp"), "{said}");
+        let w = Wave::read(&out);
+        assert_eq!((w.channels, w.subtype, w.bits), (12, 3, 32), "{name}");
+        assert_eq!(w.mask, 0x2D63F, "{name}");
+        // as long as the DAMF set the object decode writes
+        let base = dir.join(format!("{name}-damf"));
+        let d = oadec(&[
+            "decode",
+            input,
+            "--format",
+            "damf",
+            "-o",
+            base.to_str().unwrap(),
+        ]);
+        let damf = stderr(&d);
+        assert!(
+            damf.contains(&format!("DAMF: {} frames x ", w.frames())),
+            "{damf}\n{said}"
+        );
+        // L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltb Rtb
+        let near = |s: &[f64], want: &[f64]| s.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.02);
+        let alone =
+            |k: usize| -> Vec<f64> { (0..12).map(|c| f64::from(u8::from(c == k))).collect() };
+        let s = shares(&w, 440.0);
+        assert!(near(&s, &alone(0)), "{name} 440 Hz: {s:?}");
+        let s = shares(&w, 660.0);
+        assert!(near(&s, &alone(1)), "{name} 660 Hz: {s:?}");
+        let s = shares(&w, 880.0);
+        let top = [0., 0., 0., 0., 0., 0., 0., 0., 0.25, 0.25, 0.25, 0.25];
+        assert!(near(&s, &top), "{name} 880 Hz: {s:?}");
+        let s = shares(&w, 1760.0);
+        let back = [0., 0., 0., 0., 0.5, 0.5, 0., 0., 0., 0., 0., 0.];
+        assert!(near(&s, &back), "{name} 1760 Hz: {s:?}");
+    }
+}
+
+/// `--format pcm` writes the samples of the WAVE file and nothing else.
+#[test]
+fn pcm_is_the_samples_of_the_wave_file() {
+    let dir = temp("pcm");
+    let input = fixture("authored-scene.mlp");
+    let input = input.to_str().unwrap();
+    let wav = dir.join("r.wav");
+    let pcm = dir.join("r.pcm");
+    assert!(render(input, "5.1.2", &wav, &[]).status.success());
+    let o = render(input, "5.1.2", &pcm, &["--format", "pcm"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let w = Wave::read(&wav);
+    // the top middle pair of 5.1.2 has no speaker bit
+    assert_eq!((w.channels, w.mask), (8, 0));
+    assert_eq!(std::fs::read(&pcm).unwrap(), w.data);
+}
+
+/// 5.1 and 2.0 are the downmixes of a warp mode: the stream's when it is not
+/// given (the TrueHD fixture's first payload declares none, which reads as
+/// warping and is said; the E-AC-3 one declares warping), and said; a given
+/// mode changes the samples, and 2.0 is two channels.
+#[test]
+fn the_small_layouts_follow_the_warp_mode() {
+    let dir = temp("warp");
+    let ec3 = fixture("authored-scene.ec3");
+    let o = render(ec3.to_str().unwrap(), "5.1", &dir.join("ec3.wav"), &[]);
+    let said = stderr(&o);
+    assert!(o.status.success(), "{said}");
+    assert!(!said.contains("note:"), "{said}");
+    assert!(
+        said.contains("render: the 5.1 of warp mode warping"),
+        "{said}"
+    );
+    let input = fixture("authored-scene.mlp");
+    let input = input.to_str().unwrap();
+    let run = |layout: &str, mode: Option<&str>, out: &Path| -> (String, Wave) {
+        let extra: Vec<&str> = mode.map_or_else(Vec::new, |m| vec!["--warp-mode", m]);
+        let o = render(input, layout, out, &extra);
+        let said = stderr(&o);
+        assert!(o.status.success(), "{said}");
+        (said, Wave::read(out))
+    };
+    let (said, warping) = run("5.1", None, &dir.join("stream.wav"));
+    assert!(said.contains("so the render reads it as warping"), "{said}");
+    assert!(
+        said.contains("render: the 5.1 of warp mode warping"),
+        "{said}"
+    );
+    assert_eq!((warping.channels, warping.mask), (6, 0x60F));
+    let (said, named) = run("5.1", Some("warping"), &dir.join("warping.wav"));
+    assert!(!said.contains("note:"), "{said}");
+    assert_eq!(named.data, warping.data);
+    // the scene's objects sit where Lo/Ro and warping put them alike
+    // (front, centre line, back); Pro Logic IIx takes a back object to both
+    // surrounds unequally, which warping does not
+    let (said, _) = run("5.1", Some("lo-ro"), &dir.join("loro.wav"));
+    assert!(said.contains("render: the 5.1 of warp mode LoRo"), "{said}");
+    let (said, pliix) = run("5.1", Some("pro-logic-iix"), &dir.join("pliix.wav"));
+    assert!(
+        said.contains("render: the 5.1 of warp mode ProLogicIIx"),
+        "{said}"
+    );
+    assert_ne!(pliix.data, warping.data);
+    let (said, stereo) = run("2.0", Some("normal"), &dir.join("stereo.wav"));
+    assert!(
+        said.contains("render: the Lo/Ro of the 5.1 of warp mode normal"),
+        "{said}"
+    );
+    assert_eq!((stereo.channels, stereo.mask), (2, 0x3));
+}
+
+/// A layout with a channel WAVE has no bit for is written with no mask, and
+/// said.
+#[test]
+fn a_layout_without_mask_bits_says_so() {
+    let dir = temp("mask");
+    let input = fixture("authored-scene.mlp");
+    let out = dir.join("r.wav");
+    let o = render(input.to_str().unwrap(), "9.1.6", &out, &[]);
+    let said = stderr(&o);
+    assert!(o.status.success(), "{said}");
+    assert!(
+        said.contains(
+            "render: WAVE has no channel mask bit for Ltm, Rtm, Lw, Rw; writing an unassigned mask"
+        ),
+        "{said}"
+    );
+    let w = Wave::read(&out);
+    assert_eq!((w.channels, w.mask), (16, 0));
+}
+
+/// A stream without an object programme is refused before anything is
+/// written, in words that say what to do instead.
+#[test]
+fn a_stream_without_objects_is_refused() {
+    let dir = temp("none");
+    let out = dir.join("r.wav");
+    let input = fixture("truehd-51-88k.thd");
+    let o = render(input.to_str().unwrap(), "5.1", &out, &[]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("--render renders an object programme")
+            && said
+                .contains("this stream carries none; decode its channels with --format wav or pcm"),
+        "{said}"
+    );
+    assert!(!out.exists());
+}
+
+/// What a render cannot do is refused before the stream is read: the object
+/// formats, standard output, another presentation, the options of an object
+/// file, an order, a warp mode where nothing is downmixed, the reports of a
+/// decode of channels, a programme, and a layout the renderer does not know.
+#[test]
+fn what_a_render_cannot_do_is_refused() {
+    let dir = temp("refused");
+    let out = dir.join("r.wav");
+    let input = fixture("authored-scene.mlp");
+    let input = input.to_str().unwrap();
+    let cases: [(&[&str], &str, &str); 11] = [
+        (
+            &["--format", "damf"],
+            "7.1.4",
+            "--format wav (the default), pcm, caf or w64",
+        ),
+        (
+            &["--format", "adm"],
+            "7.1.4",
+            "--format wav (the default), pcm, caf or w64",
+        ),
+        (&["-p", "2"], "7.1.4", "presentation 3 of a TrueHD stream"),
+        (&["-p", "all"], "7.1.4", "leave out -o -, -p all"),
+        (
+            &["--no-bed-conform"],
+            "7.1.4",
+            "--render writes no object file",
+        ),
+        (
+            &["--trim-mode", "stream"],
+            "7.1.4",
+            "--render writes no object file",
+        ),
+        (&["--order", "stream"], "7.1.4", "leave out --order"),
+        (&["--warp-mode", "normal"], "7.1.4", "render to 5.1 or 2.0"),
+        (&["--json"], "5.1", "--json, --report"),
+        (&["--no-dither"], "5.1", "do not apply to a TrueHD stream"),
+        (
+            &["--no-clip-gain"],
+            "5.1",
+            "a TrueHD stream carries its objects",
+        ),
+    ];
+    for (extra, layout, words) in cases {
+        let o = render(input, layout, &out, extra);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(2), "{extra:?}: {said}");
+        assert!(said.contains(words), "{extra:?}: {said}");
+        assert!(!out.exists(), "{extra:?}");
+    }
+    let o = oadec(&["decode", input, "--render", "7.1.4", "-o", "-"]);
+    assert!(stderr(&o).contains("leave out -o -"), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+    let o = render(input, "7.2", &out, &[]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        said.contains("it knows 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4, 9.1.6"),
+        "{said}"
+    );
+    // the E-AC-3 options of a TrueHD decode are refused once the stream has
+    // said what it is; those of a TrueHD decode with an E-AC-3 stream too
+    let ec3 = fixture("authored-scene.ec3");
+    let o = render(ec3.to_str().unwrap(), "7.1.4", &out, &["--keep-duplicates"]);
+    assert!(
+        stderr(&o).contains("--keep-duplicates keeps"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!out.exists());
+}
+
+/// The directions of a synthetic HRIR set: every 15 degrees of azimuth at
+/// ear level and at 30 degrees up, which holds each loudspeaker of the
+/// virtual 7.1.4 at its own direction.
+fn grid() -> Vec<[f64; 3]> {
+    let mut d = Vec::new();
+    for elevation in [0.0, 30.0] {
+        for k in 0..24 {
+            d.push([f64::from(k) * 15.0, elevation, 1.5]);
+        }
+    }
+    d
+}
+
+/// Each ear of a direction of the synthetic set: one tap, of a delay and a
+/// gain the direction gives it (the near ear first and louder).
+fn ears(d: &[f64; 3]) -> [(usize, f32); 2] {
+    let lateral = d[0].to_radians().sin() * d[1].to_radians().cos();
+    let itd = (12.0 * lateral).round() as i64;
+    let gain = |s: f64| (0.5 * (1.0 + 0.7 * s)).sqrt() as f32;
+    let up = if d[1] > 0.0 { 3 } else { 0 };
+    [
+        ((16 + up - itd) as usize, gain(lateral)),
+        ((16 + up + itd) as usize, gain(-lateral)),
+    ]
+}
+
+/// Writes the synthetic set at `rate` as `dir/set.wav` and `dir/set.json`,
+/// in oadec's HRIR format (docs/render.md), and returns the WAVE file.
+fn write_hrir(dir: &Path, rate: u32) -> PathBuf {
+    let taps = 40;
+    let directions = grid();
+    let mut samples = vec![0f32; directions.len() * taps * 2];
+    for (i, d) in directions.iter().enumerate() {
+        for (e, (delay, gain)) in ears(d).into_iter().enumerate() {
+            samples[(i * taps + delay) * 2 + e] = gain;
+        }
+    }
+    let data: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(4 + 24 + 8 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    for v in [3u16, 2] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 8).to_le_bytes());
+    for v in [8u16, 32] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    let wav = dir.join("set.wav");
+    std::fs::write(&wav, b).unwrap();
+    let list: Vec<String> = directions
+        .iter()
+        .map(|d| format!("[{}, {}, {}]", d[0], d[1], d[2]))
+        .collect();
+    let json = format!(
+        "{{\"format\": \"oadec-hrir\", \"version\": 1, \"sample_rate\": {rate}, \"taps\": {taps}, \
+         \"directions\": [{}], \"source\": \"made by the test\", \"license\": \"none\"}}",
+        list.join(", ")
+    );
+    std::fs::write(dir.join("set.json"), json).unwrap();
+    wav
+}
+
+/// A binaural render is the 7.1.4 render of the same stream folded to the
+/// two ears: each loudspeaker through the responses of its direction, the
+/// LFE at its level. With a synthetic set of one tap an ear, each ear of
+/// the file is the sum the 7.1.4 file gives, sample for sample, from
+/// TrueHD and from E-AC-3 JOC alike; the file is two channels of float
+/// with the front pair's mask, as long as the 7.1.4 one, and the run says
+/// what it folded through, the direction each loudspeaker took, the LFE and
+/// the peak.
+#[test]
+fn binaural_is_the_714_render_folded_to_the_ears() {
+    let dir = temp("binaural");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    // L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltb Rtb, and where the set holds them
+    let at: [Option<[f64; 3]>; 12] = [
+        Some([30.0, 0.0, 1.5]),
+        Some([330.0, 0.0, 1.5]),
+        Some([0.0, 0.0, 1.5]),
+        None,
+        Some([135.0, 0.0, 1.5]),
+        Some([225.0, 0.0, 1.5]),
+        Some([90.0, 0.0, 1.5]),
+        Some([270.0, 0.0, 1.5]),
+        Some([45.0, 30.0, 1.5]),
+        Some([315.0, 30.0, 1.5]),
+        Some([135.0, 30.0, 1.5]),
+        Some([225.0, 30.0, 1.5]),
+    ];
+    for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(name);
+        let input = input.to_str().unwrap();
+        let speakers = dir.join(format!("{name}-714.wav"));
+        assert!(render(input, "7.1.4", &speakers, &[]).status.success());
+        let feeds = Wave::read(&speakers);
+        for (lfe, g) in [
+            (None, 10f64.powf(5.5 / 20.0)),
+            (Some("-3"), 10f64.powf(-3.0 / 20.0)),
+            (Some("off"), 0.0),
+        ] {
+            let out = dir.join(format!("{name}-bin.wav"));
+            let mut extra = vec!["--hrir", hrir];
+            if let Some(l) = lfe {
+                extra.extend(["--binaural-lfe", l]);
+            }
+            let o = render(input, "binaural", &out, &extra);
+            let said = stderr(&o);
+            assert!(o.status.success(), "{name}: {said}");
+            assert!(said.contains("render binaural: "), "{said}");
+            assert!(
+                said.contains("render: binaural, a virtual 7.1.4 through set.wav (48 directions of 40 taps at 48000 Hz, made from made by the test; licence: none)"),
+                "{said}"
+            );
+            assert!(
+                said.contains("L 30/0 from 30/0 (0 off), R -30/0 from 330/0 (0 off)")
+                    && said.contains("Rtb -135/30 from 225/30 (0 off); at most 0 degrees off"),
+                "{said}"
+            );
+            let lfe_line = match lfe {
+                None => "render: the LFE in both ears at +5.5 dB, through no HRIR",
+                Some("-3") => "render: the LFE in both ears at -3 dB, through no HRIR",
+                _ => "render: the LFE left out",
+            };
+            assert!(said.contains(lfe_line), "{said}");
+            assert!(said.contains("render: peak "), "{said}");
+            let w = Wave::read(&out);
+            assert_eq!((w.channels, w.subtype, w.bits, w.mask), (2, 3, 32, 0x3));
+            assert_eq!(w.frames(), feeds.frames());
+            let ch: Vec<Vec<f32>> = (0..12).map(|c| feeds.channel(c)).collect();
+            let got = [w.channel(0), w.channel(1)];
+            let mut worst = 0f64;
+            let mut energy = 0f64;
+            for t in 0..w.frames() {
+                for (ear, got) in got.iter().enumerate() {
+                    let mut want = g * f64::from(ch[3][t]);
+                    for (c, d) in at.iter().enumerate() {
+                        if let Some(d) = d {
+                            let (delay, gain) = ears(d)[ear];
+                            if t >= delay {
+                                want += f64::from(gain) * f64::from(ch[c][t - delay]);
+                            }
+                        }
+                    }
+                    worst = worst.max((f64::from(got[t]) - want).abs());
+                    energy += want * want;
+                }
+            }
+            assert!(energy > 1.0, "{name}: a scene that is heard");
+            assert!(worst < 1e-6, "{name} {lfe:?}: {worst}");
+        }
+    }
+}
+
+/// A binaural render is refused before the stream is read without a set,
+/// with a set at another rate than the stream's (nothing is resampled),
+/// with a set that is not one, and with a warp mode; the options of a
+/// binaural render are refused anywhere else.
+#[test]
+fn what_a_binaural_render_cannot_do_is_refused() {
+    let dir = temp("binaural-refused");
+    let out = dir.join("r.wav");
+    let input = fixture("authored-scene.mlp");
+    let input = input.to_str().unwrap();
+    let o = render(input, "binaural", &out, &[]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(
+            "folds the render to the two ears through head-related impulse responses, and oadec \
+             carries none: give --hrir FILE.wav, a set tools/sofa_to_hrir.py makes"
+        ),
+        "{said}"
+    );
+    assert!(!out.exists());
+    let slow = dir.join("slow");
+    std::fs::create_dir_all(&slow).unwrap();
+    let hrir = write_hrir(&slow, 44_100);
+    let o = render(input, "binaural", &out, &["--hrir", hrir.to_str().unwrap()]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(
+            "the HRIR set is at 44100 Hz and the stream at 48000 Hz; oadec does not resample"
+        ),
+        "{said}"
+    );
+    assert!(!out.exists());
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    let o = render(
+        input,
+        "binaural",
+        &out,
+        &["--hrir", hrir, "--warp-mode", "lo-ro"],
+    );
+    assert!(
+        stderr(&o).contains("render to 5.1 or 2.0"),
+        "{}",
+        stderr(&o)
+    );
+    let o = render(
+        input,
+        "binaural",
+        &out,
+        &["--hrir", hrir, "--binaural-lfe", "loud"],
+    );
+    assert!(
+        stderr(&o).contains("is neither a level in dB (5.5, -3) nor off"),
+        "{}",
+        stderr(&o)
+    );
+    // a level whose gain no float holds would make every sample infinite
+    let o = render(
+        input,
+        "binaural",
+        &out,
+        &["--hrir", hrir, "--binaural-lfe", "800"],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("for '--binaural-lfe")
+            && stderr(&o).contains("an LFE level of 800 dB is a gain no 32-bit float sample holds"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!out.exists());
+    std::fs::remove_file(dir.join("set.json")).unwrap();
+    let o = render(input, "binaural", &out, &["--hrir", hrir]);
+    assert!(stderr(&o).contains("set.json"), "{}", stderr(&o));
+    assert!(!out.exists());
+    for (args, what) in [
+        (vec!["--render", "7.1.4", "--hrir", hrir], "--hrir"),
+        (vec!["--binaural-lfe", "off"], "--binaural-lfe"),
+        (vec!["--hrir", hrir], "--hrir"),
+    ] {
+        let mut all = vec!["decode", input, "-o", out.to_str().unwrap()];
+        all.extend(args);
+        let o = oadec(&all);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(2), "{what}: {said}");
+        assert!(
+            said.contains("--hrir and --binaural-lfe are of --render binaural"),
+            "{what}: {said}"
+        );
+        assert!(!out.exists(), "{what}");
+    }
+}
+
+/// An E-AC-3 stream whose sampling frequency changes part way: a render, of
+/// one rate (a WAVE file, responses of one rate), stops there, says where,
+/// keeps what it wrote, and the run exits 7, in every layout.
+#[test]
+fn a_render_stops_where_the_sampling_frequency_changes() {
+    let dir = temp("rate");
+    let mut b = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at + 5 <= b.len() && b[at..at + 2] == [0x0B, 0x77] {
+        let len = ((usize::from(b[at + 2] & 7) << 8 | usize::from(b[at + 3])) + 1) * 2;
+        // independent frames (strmtyp 0) begin a group
+        frames.push((at, len, b[at + 2] >> 6 == 0));
+        at += len;
+    }
+    assert_eq!(at, b.len(), "whole syncframes");
+    let groups = frames.iter().filter(|f| f.2).count();
+    // from the first group of the second half on, fscod says 44.1 kHz
+    let from = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.2)
+        .nth(groups / 2)
+        .unwrap()
+        .0;
+    for &(at, len, _) in &frames[from..] {
+        b[at + 4] = (b[at + 4] & 0x3F) | 0x40;
+        oadec_eac3::repair::fix_crcs(&mut b[at..at + len]).unwrap();
+    }
+    let input = dir.join("rate.ec3");
+    std::fs::write(&input, &b).unwrap();
+    let hrir = write_hrir(&dir, 48_000);
+    for layout in ["2.0", "5.1", "7.1.4", "binaural"] {
+        let out = dir.join(format!("{layout}.wav"));
+        let mut extra = Vec::new();
+        if layout == "binaural" {
+            extra.extend(["--hrir", hrir.to_str().unwrap()]);
+        }
+        let o = render(input.to_str().unwrap(), layout, &out, &extra);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(7), "{layout}: {said}");
+        let w = Wave::read(&out);
+        assert!(
+            said.contains(&format!(
+                "stopped at frame group {}: the sampling frequency changed from 48000 Hz to \
+                 44100 Hz, which a render cannot follow; {} samples written",
+                groups / 2,
+                w.frames()
+            )),
+            "{layout}: {said}"
+        );
+        assert!(
+            said.contains("mid-stream configuration change (the sampling frequency)"),
+            "{layout}: {said}"
+        );
+        // the groups before the change, less the decoder's delay
+        assert!(
+            w.frames() > (groups / 2 - 1) * 1536 && w.frames() <= groups / 2 * 1536,
+            "{layout}: {} frames",
+            w.frames()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The CRC-16 of a TrueHD major sync (polynomial 0x002D), as
+/// `tools/thd_patch_major_sync.py` computes it.
+fn major_sync_crc(data: &[u8]) -> u16 {
+    let entry = |i: u16| {
+        let mut c = i << 8;
+        for _ in 0..8 {
+            c = if c & 0x8000 != 0 {
+                (c << 1) ^ 0x002D
+            } else {
+                c << 1
+            };
+        }
+        c
+    };
+    data.iter()
+        .fold(0u16, |c, &b| entry(c >> 8) ^ (c << 8) ^ u16::from(b))
+}
+
+/// `stream` with bit `bit` (counted from the format sync) of every major
+/// sync set to `value`, and its CRC mended.
+fn with_major_sync_bit(stream: &[u8], bit: usize, value: bool) -> Vec<u8> {
+    let mut d = stream.to_vec();
+    let mut patched = 0;
+    let mut from = 0;
+    while let Some(at) = d[from..]
+        .windows(4)
+        .position(|w| w == [0xF8, 0x72, 0x6F, 0xBA])
+        .map(|p| p + from)
+    {
+        from = at + 1;
+        let crc_at = (24..80).step_by(2).find(|&k| {
+            at + k + 2 <= d.len()
+                && major_sync_crc(&d[at..at + k]) == u16::from_be_bytes([d[at + k], d[at + k + 1]])
+        });
+        let Some(k) = crc_at else { continue };
+        let (byte, mask) = (at + bit / 8, 0x80u8 >> (bit % 8));
+        if value {
+            d[byte] |= mask;
+        } else {
+            d[byte] &= !mask;
+        }
+        let crc = major_sync_crc(&d[at..at + k]);
+        d[at + k..at + k + 2].copy_from_slice(&crc.to_be_bytes());
+        patched += 1;
+    }
+    assert!(patched > 0, "no major sync");
+    d
+}
+
+/// TrueHD whose major sync and first Object Audio Metadata disagree. Where
+/// the metadata has an object more than the audio, the render goes on as
+/// the DAMF writer does, the events of that object left out and said. Where
+/// an element moves between the two, it is refused before anything is
+/// written, rather than play an element's audio where another's metadata
+/// puts it.
+#[test]
+fn a_major_sync_the_metadata_disagrees_with() {
+    let dir = temp("sync");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    // bit 227 is the last of the channel count of the 16-channel
+    // presentation: the major sync says an object fewer than the metadata
+    let fewer = dir.join("fewer.mlp");
+    std::fs::write(&fewer, with_major_sync_bit(&stream, 227, false)).unwrap();
+    let fewer = fewer.to_str().unwrap();
+    let base = dir.join("d");
+    let damf = oadec(&[
+        "decode",
+        fewer,
+        "--format",
+        "damf",
+        "-o",
+        base.to_str().unwrap(),
+    ]);
+    assert!(damf.status.success(), "{}", stderr(&damf));
+    for layout in ["7.1.4", "binaural"] {
+        let out = dir.join(format!("fewer-{layout}.wav"));
+        let hrir = write_hrir(&dir, 48_000);
+        let mut extra = Vec::new();
+        if layout == "binaural" {
+            extra.extend(["--hrir", hrir.to_str().unwrap()]);
+        }
+        let o = render(fewer, layout, &out, &extra);
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), damf.status.code(), "{layout}: {said}");
+        assert!(
+            said.contains(
+                "events of elements the programme of the audio does not have (id 20) were left \
+                 out: no column of the audio is theirs"
+            ),
+            "{layout}: {said}"
+        );
+        assert_eq!(Wave::read(&out).frames(), 96_000, "{layout}");
+    }
+    // bit 229 says the presentation has no LFE: the major sync's objects
+    // begin at column 0, where the metadata has its LFE
+    let moved = dir.join("moved.mlp");
+    std::fs::write(&moved, with_major_sync_bit(&stream, 229, false)).unwrap();
+    let out = dir.join("moved.wav");
+    let o = render(moved.to_str().unwrap(), "7.1.4", &out, &[]);
+    let said = stderr(&o);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(
+            "the major sync puts object 10 in column 0 of the audio and the first Object Audio \
+             Metadata puts bed channel LFE there (12 elements and 12)"
+        ),
+        "{said}"
+    );
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--joc-compat` reaches a render as it reaches a decode to objects (round
+/// 10): the default, `dolby`, is not said, and renders what `--joc-compat
+/// dolby` renders, which is said; `standard`, the decode of 0.12.0, renders
+/// the splice of the JOC fixture spliced to itself otherwise and, as in a
+/// decode, has no line of its own. A TrueHD render says nothing of the
+/// default, and of a mode given that it changes nothing.
+#[test]
+fn a_render_takes_joc_compat_as_a_decode_does() {
+    let dir = temp("compat");
+    let run = |input: &Path, extra: &[&str], name: &str| -> (String, Wave) {
+        let out = dir.join(name);
+        let o = render(input.to_str().unwrap(), "7.1.4", &out, extra);
+        let said = stderr(&o);
+        assert!(o.status.success(), "{name}: {said}");
+        // what is said, but for the times it took and the name of the file
+        let said: String = said
+            .lines()
+            .filter(|l| !l.starts_with("speed: "))
+            .map(|l| match l.rfind(", ") {
+                Some(at) if l.ends_with("realtime)") => &l[..at],
+                _ => l,
+            })
+            .map(|l| format!("{}\n", l.replace(name, "OUT")))
+            .collect();
+        (said, Wave::read(&out))
+    };
+    // the modes differ where the JOC sequence is spliced
+    let once = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let ec3 = dir.join("twice.ec3");
+    std::fs::write(&ec3, [once.as_slice(), once.as_slice()].concat()).unwrap();
+    let (said, plain) = run(&ec3, &[], "plain.wav");
+    assert!(!said.contains("joc compat"), "{said}");
+    let (dolby_said, dolby) = run(&ec3, &["--joc-compat", "dolby"], "dolby.wav");
+    let line = "joc compat: dolby (the first frame, a splice and a gap decoded as \
+                Dolby Reference Player 4.3 was measured to behave)\n";
+    assert_eq!(dolby_said.matches(line).count(), 1, "{dolby_said}");
+    assert_eq!(dolby_said.replacen(line, "", 1), said);
+    assert!(dolby.data == plain.data, "the default is dolby");
+    let (standard_said, standard) = run(&ec3, &["--joc-compat", "standard"], "standard.wav");
+    assert_eq!(standard_said, said);
+    assert_eq!(standard.frames(), plain.frames());
+    assert!(
+        standard.data != plain.data,
+        "standard renders what dolby renders"
+    );
+    let mlp = fixture("authored-scene.mlp");
+    let (said, _) = run(&mlp, &[], "thd.wav");
+    assert!(!said.contains("joc compat"), "{said}");
+    let (said, _) = run(&mlp, &["--joc-compat", "dolby"], "thd-dolby.wav");
+    assert!(
+        said.contains("joc compat: dolby changes nothing here"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--warp-mode none` names no warp mode in an object file, which a render
+/// does not write: with `--render` it is refused before the stream is read,
+/// at every layout, in words that say what to give instead.
+#[test]
+fn a_render_refuses_warp_mode_none() {
+    let dir = temp("warp-none");
+    let out = dir.join("r.wav");
+    let hrir = write_hrir(&dir, 48_000);
+    for input in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(input);
+        let input = input.to_str().unwrap();
+        for (layout, extra) in [
+            ("5.1", vec![]),
+            ("2.0", vec![]),
+            ("7.1.4", vec![]),
+            ("binaural", vec!["--hrir", hrir.to_str().unwrap()]),
+        ] {
+            let mut args = vec!["--warp-mode", "none"];
+            args.extend(&extra);
+            let o = render(input, layout, &out, &args);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(2), "{layout}: {said}");
+            assert!(
+                said.contains("--warp-mode none names no warp mode in an object file"),
+                "{layout}: {said}"
+            );
+            assert!(!out.exists(), "{layout}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The warp mode an object output names by default since round 10 is the
+/// stream's (`--warp-mode` left out). A render to a layout that is not
+/// downmixed takes no `--warp-mode`, and that default does not make it one
+/// given: 7.1.4 and binaural render without it, and say nothing of a warp
+/// mode. A mode given there, `stream` too, is refused, as docs/render.md
+/// says ("the other layouts ... take no `--warp-mode`").
+#[test]
+fn the_default_warp_mode_is_not_a_warp_mode_given() {
+    let dir = temp("unasked-mode");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    for input in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(input);
+        let input = input.to_str().unwrap();
+        for (layout, extra) in [("7.1.4", vec![]), ("binaural", vec!["--hrir", hrir])] {
+            let out = dir.join(format!("{layout}.wav"));
+            let o = render(input, layout, &out, &extra);
+            // the path of the output is not something said of a warp mode
+            let said = stderr(&o).replace(out.to_str().unwrap(), "OUT");
+            assert!(o.status.success(), "{layout}: {said}");
+            assert!(!said.contains("warp"), "{layout}: {said}");
+            assert!(out.exists(), "{layout}");
+            std::fs::remove_file(&out).unwrap();
+            let mut given = vec!["--warp-mode", "stream"];
+            given.extend(&extra);
+            let o = render(input, layout, &out, &given);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(2), "{layout}: {said}");
+            assert!(
+                said.contains(
+                    "--warp-mode with --render picks the downmix of a render to 5.1 or 2.0"
+                ),
+                "{layout}: {said}"
+            );
+            assert!(!out.exists(), "{layout}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A render takes the trims a TrueHD stream carries (round 10), as it takes
+/// those of an E-AC-3 stream (`cli_trim_mode`), through the writer behind
+/// the decode. The committed stream, made by Dolby's TrueHD encoder,
+/// declares configurations 0, 1 (disabled) and 5: the 2.0, trimmed as its
+/// 5.1, says once that it leaves the stereo configuration's trims out; the
+/// 5.1 and the 7.1.4 say nothing of them, and no render counts the
+/// configurations of a DAMF set as lost.
+#[test]
+fn a_render_takes_the_trims_of_a_truehd_stream() {
+    let dir = temp("trims");
+    let input = fixture("trims/authored-scene-trims.thd");
+    let input = input.to_str().unwrap();
+    for (layout, says) in [("5.1", false), ("2.0", true), ("7.1.4", false)] {
+        let out = dir.join(format!("{layout}.wav"));
+        let o = render(input, layout, &out, &[]);
+        let said = stderr(&o);
+        assert!(o.status.success(), "{layout}: {said}");
+        assert!(!said.contains("trim configuration"), "{layout}: {said}");
+        let line = said.lines().find(|l| l.contains("the programme's trims"));
+        assert_eq!(line.is_some(), says, "{layout}: {said}");
+        if let Some(line) = line {
+            assert!(
+                line.contains("1 of 1 changes")
+                    && line.contains("the trims of the stereo configuration"),
+                "{line}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -9,6 +9,7 @@
 //! dialogue normalisation or downmixing; those are reported, not applied.
 
 pub mod bitalloc;
+pub mod breach;
 pub mod bsi;
 pub mod decoder;
 pub mod decorr;
@@ -26,6 +27,7 @@ pub mod tables;
 pub mod tpnp;
 pub mod vq;
 
+pub use breach::{Breach, BreachKind};
 pub use bsi::{Bsi, Downmix};
 pub use decoder::{Decoded, Decoder, find_sync};
 pub use decorr::{Decorrelation, NotApplied, ProgrammeScope, Status as DecorrelationStatus};

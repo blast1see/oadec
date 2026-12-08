@@ -1,0 +1,513 @@
+{
+ "question": "Why are the JOC objects of this decoder further from Dolby's in the bands at 12 and 18 kHz (74.1 and 61.4 dB at the median, evidence 51) than lower down?",
+ "method": "27 cuts of 12 s of broadcast E-AC-3 JOC streams at 768 kbit/s (the cuts of the round 9 first-frame exam without clip gain), decoded by v0.12.0 to DAMF and, through --joc-tap, to the f64 objects before the output is rounded; Dolby Reference Player 4.3 object decodes (out-ch-config 21, 32-bit float) of the same cuts, made in round 9, no new Dolby run. Steady region [96000, 528000), Hann frames of 4096, bands of 375 Hz; the objects above -80 dBFS; per cut the median object. The 24-bit ceiling is Dolby's own output against itself rounded to 24 bits, measured the same way. The f32 floor is our f64 objects against themselves rounded to f32.",
+ "result": {
+  "cuts": 27,
+  "damf_snr_db_12k_median": 57.77,
+  "ceiling_24bit_db_12k_median": 57.79,
+  "damf_snr_db_18k_median": 42.8,
+  "ceiling_24bit_db_18k_median": 42.8,
+  "largest_gap_damf_to_ceiling_db": 0.23,
+  "float_snr_db_12k_median": 97.17,
+  "float_snr_db_18k_median": 78.74,
+  "float_snr_db_whole_band_range": [
+   124.19,
+   136.26
+  ],
+  "float_error_over_one_f32_rounding_db_median": {
+   "375_hz_to_3_khz": 16.52,
+   "12k": 18.12,
+   "18k": 16.7
+  }
+ },
+ "reading": "The DAMF objects stand at the 24-bit ceiling in every cut, to the largest gap given: the error is the rounding of the output, -167.3 dBFS in a band of 375 Hz, white, and the signal of a film is 55 to 110 dB lower at 12 and 18 kHz than at the bottom. Before the rounding the objects are 124 to 136 dB from Dolby's over the whole band, and what is left is white too: about 17 dB above one f32 rounding of the object in every band, low and high alike, the floor of arithmetic in 32-bit floats. Nothing of the decode differs at the top of the band; no correction follows.",
+ "independent": "An independent study of round 10 (eight hypotheses, 63 streams, its own scripts) came to the same two floors.",
+ "cuts_table": [
+  {
+   "cut": "G01",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 45.74,
+   "ceiling_24bit_db_12k": 45.75,
+   "damf_snr_db_18k": 29.35,
+   "ceiling_24bit_db_18k": 29.36,
+   "error_dbfs_per_band_18k": -167.32,
+   "rounding_24bit_dbfs_per_band_18k": -167.34,
+   "float_snr_db_12k": 98.82,
+   "float_snr_db_18k": 82.13,
+   "float_snr_db_whole_band": 126.82,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.09,
+    "12k": 18.91,
+    "18k": 17.74
+   }
+  },
+  {
+   "cut": "G02",
+   "objects_measured": 13,
+   "damf_snr_db_12k": 52.57,
+   "ceiling_24bit_db_12k": 52.57,
+   "damf_snr_db_18k": 34.04,
+   "ceiling_24bit_db_18k": 34.05,
+   "error_dbfs_per_band_18k": -167.34,
+   "rounding_24bit_dbfs_per_band_18k": -167.35,
+   "float_snr_db_12k": 92.77,
+   "float_snr_db_18k": 70.32,
+   "float_snr_db_whole_band": 128.87,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 17.75,
+    "12k": 17.48,
+    "18k": 12.92
+   }
+  },
+  {
+   "cut": "G03",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 78.08,
+   "ceiling_24bit_db_12k": 78.13,
+   "damf_snr_db_18k": 58.44,
+   "ceiling_24bit_db_18k": 58.48,
+   "error_dbfs_per_band_18k": -167.34,
+   "rounding_24bit_dbfs_per_band_18k": -167.39,
+   "float_snr_db_12k": 97.23,
+   "float_snr_db_18k": 78.46,
+   "float_snr_db_whole_band": 128.05,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 17.07,
+    "12k": 19.07,
+    "18k": 17.79
+   }
+  },
+  {
+   "cut": "G04",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 43.64,
+   "ceiling_24bit_db_12k": 43.67,
+   "damf_snr_db_18k": 27.98,
+   "ceiling_24bit_db_18k": 27.98,
+   "error_dbfs_per_band_18k": -167.31,
+   "rounding_24bit_dbfs_per_band_18k": -167.3,
+   "float_snr_db_12k": 83.03,
+   "float_snr_db_18k": 69.68,
+   "float_snr_db_whole_band": 134.37,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 15.74,
+    "12k": 14.67,
+    "18k": 12.43
+   }
+  },
+  {
+   "cut": "G05",
+   "objects_measured": 15,
+   "damf_snr_db_12k": 57.77,
+   "ceiling_24bit_db_12k": 57.79,
+   "damf_snr_db_18k": 44.89,
+   "ceiling_24bit_db_18k": 44.91,
+   "error_dbfs_per_band_18k": -167.31,
+   "rounding_24bit_dbfs_per_band_18k": -167.32,
+   "float_snr_db_12k": 90.18,
+   "float_snr_db_18k": 78.99,
+   "float_snr_db_whole_band": 129.26,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 18.08,
+    "12k": 18.0,
+    "18k": 16.7
+   }
+  },
+  {
+   "cut": "G06",
+   "objects_measured": 5,
+   "damf_snr_db_12k": 51.16,
+   "ceiling_24bit_db_12k": 51.18,
+   "damf_snr_db_18k": 32.8,
+   "ceiling_24bit_db_18k": 32.82,
+   "error_dbfs_per_band_18k": -167.32,
+   "rounding_24bit_dbfs_per_band_18k": -167.31,
+   "float_snr_db_12k": 94.01,
+   "float_snr_db_18k": 78.54,
+   "float_snr_db_whole_band": 135.41,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.28,
+    "12k": 17.1,
+    "18k": 15.0
+   }
+  },
+  {
+   "cut": "G07",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 64.79,
+   "ceiling_24bit_db_12k": 64.83,
+   "damf_snr_db_18k": 42.8,
+   "ceiling_24bit_db_18k": 42.8,
+   "error_dbfs_per_band_18k": -167.39,
+   "rounding_24bit_dbfs_per_band_18k": -167.38,
+   "float_snr_db_12k": 76.13,
+   "float_snr_db_18k": 59.9,
+   "float_snr_db_whole_band": 132.97,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 15.37,
+    "12k": 18.93,
+    "18k": 16.76
+   }
+  },
+  {
+   "cut": "G09",
+   "objects_measured": 5,
+   "damf_snr_db_12k": 92.46,
+   "ceiling_24bit_db_12k": 92.46,
+   "damf_snr_db_18k": 74.01,
+   "ceiling_24bit_db_18k": 74.01,
+   "error_dbfs_per_band_18k": -167.31,
+   "rounding_24bit_dbfs_per_band_18k": -167.33,
+   "float_snr_db_12k": 115.1,
+   "float_snr_db_18k": 97.86,
+   "float_snr_db_whole_band": 135.8,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.05,
+    "12k": 19.48,
+    "18k": 18.07
+   }
+  },
+  {
+   "cut": "G10",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 36.59,
+   "ceiling_24bit_db_12k": 36.53,
+   "damf_snr_db_18k": 21.42,
+   "ceiling_24bit_db_18k": 21.34,
+   "error_dbfs_per_band_18k": -167.3,
+   "rounding_24bit_dbfs_per_band_18k": -167.23,
+   "float_snr_db_12k": 67.49,
+   "float_snr_db_18k": 58.91,
+   "float_snr_db_whole_band": 128.78,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 15.98,
+    "12k": 18.39,
+    "18k": 17.45
+   }
+  },
+  {
+   "cut": "G11",
+   "objects_measured": 10,
+   "damf_snr_db_12k": 60.88,
+   "ceiling_24bit_db_12k": 60.87,
+   "damf_snr_db_18k": 25.43,
+   "ceiling_24bit_db_18k": 25.45,
+   "error_dbfs_per_band_18k": -167.35,
+   "rounding_24bit_dbfs_per_band_18k": -167.34,
+   "float_snr_db_12k": 104.74,
+   "float_snr_db_18k": 63.9,
+   "float_snr_db_whole_band": 124.19,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.03,
+    "12k": 17.02,
+    "18k": 14.25
+   }
+  },
+  {
+   "cut": "G12",
+   "objects_measured": 13,
+   "damf_snr_db_12k": 85.76,
+   "ceiling_24bit_db_12k": 85.72,
+   "damf_snr_db_18k": 64.43,
+   "ceiling_24bit_db_18k": 64.42,
+   "error_dbfs_per_band_18k": -167.26,
+   "rounding_24bit_dbfs_per_band_18k": -167.28,
+   "float_snr_db_12k": 107.53,
+   "float_snr_db_18k": 87.25,
+   "float_snr_db_whole_band": 130.72,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 18.4,
+    "12k": 17.6,
+    "18k": 16.7
+   }
+  },
+  {
+   "cut": "G13",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 56.01,
+   "ceiling_24bit_db_12k": 55.99,
+   "damf_snr_db_18k": 51.61,
+   "ceiling_24bit_db_18k": 51.66,
+   "error_dbfs_per_band_18k": -167.34,
+   "rounding_24bit_dbfs_per_band_18k": -167.33,
+   "float_snr_db_12k": 93.41,
+   "float_snr_db_18k": 87.81,
+   "float_snr_db_whole_band": 128.55,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 15.57,
+    "12k": 18.27,
+    "18k": 16.84
+   }
+  },
+  {
+   "cut": "G15",
+   "objects_measured": 5,
+   "damf_snr_db_12k": 51.29,
+   "ceiling_24bit_db_12k": 51.31,
+   "damf_snr_db_18k": 38.96,
+   "ceiling_24bit_db_18k": 39.01,
+   "error_dbfs_per_band_18k": -167.31,
+   "rounding_24bit_dbfs_per_band_18k": -167.32,
+   "float_snr_db_12k": 89.16,
+   "float_snr_db_18k": 68.71,
+   "float_snr_db_whole_band": 135.43,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 18.32,
+    "12k": 16.9,
+    "18k": 15.25
+   }
+  },
+  {
+   "cut": "G16",
+   "objects_measured": 11,
+   "damf_snr_db_12k": 80.42,
+   "ceiling_24bit_db_12k": 80.55,
+   "damf_snr_db_18k": 65.65,
+   "ceiling_24bit_db_18k": 65.84,
+   "error_dbfs_per_band_18k": -167.22,
+   "rounding_24bit_dbfs_per_band_18k": -167.31,
+   "float_snr_db_12k": 97.59,
+   "float_snr_db_18k": 84.24,
+   "float_snr_db_whole_band": 127.0,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.52,
+    "12k": 18.62,
+    "18k": 17.3
+   }
+  },
+  {
+   "cut": "G17",
+   "objects_measured": 11,
+   "damf_snr_db_12k": 76.6,
+   "ceiling_24bit_db_12k": 76.62,
+   "damf_snr_db_18k": 53.69,
+   "ceiling_24bit_db_18k": 53.73,
+   "error_dbfs_per_band_18k": -167.35,
+   "rounding_24bit_dbfs_per_band_18k": -167.38,
+   "float_snr_db_12k": 99.83,
+   "float_snr_db_18k": 78.74,
+   "float_snr_db_whole_band": 129.79,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.98,
+    "12k": 18.59,
+    "18k": 17.07
+   }
+  },
+  {
+   "cut": "G18",
+   "objects_measured": 15,
+   "damf_snr_db_12k": 73.59,
+   "ceiling_24bit_db_12k": 73.59,
+   "damf_snr_db_18k": 60.67,
+   "ceiling_24bit_db_18k": 60.82,
+   "error_dbfs_per_band_18k": -173.9,
+   "rounding_24bit_dbfs_per_band_18k": -173.99,
+   "float_snr_db_12k": 107.96,
+   "float_snr_db_18k": 94.43,
+   "float_snr_db_whole_band": 128.07,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 21.48,
+    "12k": 18.12,
+    "18k": 16.42
+   }
+  },
+  {
+   "cut": "G19",
+   "objects_measured": 8,
+   "damf_snr_db_12k": 31.9,
+   "ceiling_24bit_db_12k": 31.88,
+   "damf_snr_db_18k": 22.25,
+   "ceiling_24bit_db_18k": 22.24,
+   "error_dbfs_per_band_18k": -167.26,
+   "rounding_24bit_dbfs_per_band_18k": -167.26,
+   "float_snr_db_12k": 63.7,
+   "float_snr_db_18k": 57.59,
+   "float_snr_db_whole_band": 130.55,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 15.35,
+    "12k": 17.11,
+    "18k": 16.18
+   }
+  },
+  {
+   "cut": "G20",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 56.24,
+   "ceiling_24bit_db_12k": 56.23,
+   "damf_snr_db_18k": 37.4,
+   "ceiling_24bit_db_18k": 37.18,
+   "error_dbfs_per_band_18k": -173.95,
+   "rounding_24bit_dbfs_per_band_18k": -174.01,
+   "float_snr_db_12k": 78.57,
+   "float_snr_db_18k": 60.27,
+   "float_snr_db_whole_band": 132.29,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 17.18,
+    "12k": 15.74,
+    "18k": 15.53
+   }
+  },
+  {
+   "cut": "G21",
+   "objects_measured": 9,
+   "damf_snr_db_12k": 73.24,
+   "ceiling_24bit_db_12k": 73.3,
+   "damf_snr_db_18k": 55.58,
+   "ceiling_24bit_db_18k": 55.56,
+   "error_dbfs_per_band_18k": -167.32,
+   "rounding_24bit_dbfs_per_band_18k": -167.33,
+   "float_snr_db_12k": 97.17,
+   "float_snr_db_18k": 79.56,
+   "float_snr_db_whole_band": 129.74,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 18.17,
+    "12k": 18.64,
+    "18k": 16.96
+   }
+  },
+  {
+   "cut": "G22",
+   "objects_measured": 8,
+   "damf_snr_db_12k": 42.65,
+   "ceiling_24bit_db_12k": 42.64,
+   "damf_snr_db_18k": 28.97,
+   "ceiling_24bit_db_18k": 28.96,
+   "error_dbfs_per_band_18k": -167.27,
+   "rounding_24bit_dbfs_per_band_18k": -167.27,
+   "float_snr_db_12k": 92.09,
+   "float_snr_db_18k": 76.99,
+   "float_snr_db_whole_band": 131.04,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.21,
+    "12k": 17.77,
+    "18k": 18.04
+   }
+  },
+  {
+   "cut": "G23",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 82.78,
+   "ceiling_24bit_db_12k": 82.75,
+   "damf_snr_db_18k": 67.9,
+   "ceiling_24bit_db_18k": 67.89,
+   "error_dbfs_per_band_18k": -167.27,
+   "rounding_24bit_dbfs_per_band_18k": -167.29,
+   "float_snr_db_12k": 104.35,
+   "float_snr_db_18k": 86.31,
+   "float_snr_db_whole_band": 136.26,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 15.6,
+    "12k": 19.37,
+    "18k": 17.34
+   }
+  },
+  {
+   "cut": "G24",
+   "objects_measured": 12,
+   "damf_snr_db_12k": 53.39,
+   "ceiling_24bit_db_12k": 53.39,
+   "damf_snr_db_18k": 42.22,
+   "ceiling_24bit_db_18k": 42.21,
+   "error_dbfs_per_band_18k": -167.37,
+   "rounding_24bit_dbfs_per_band_18k": -167.38,
+   "float_snr_db_12k": 102.19,
+   "float_snr_db_18k": 85.53,
+   "float_snr_db_whole_band": 127.14,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 20.77,
+    "12k": 18.94,
+    "18k": 17.07
+   }
+  },
+  {
+   "cut": "G25",
+   "objects_measured": 15,
+   "damf_snr_db_12k": 80.58,
+   "ceiling_24bit_db_12k": 80.49,
+   "damf_snr_db_18k": 73.12,
+   "ceiling_24bit_db_18k": 73.14,
+   "error_dbfs_per_band_18k": -167.34,
+   "rounding_24bit_dbfs_per_band_18k": -167.36,
+   "float_snr_db_12k": 101.16,
+   "float_snr_db_18k": 87.03,
+   "float_snr_db_whole_band": 130.95,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 18.94,
+    "12k": 16.63,
+    "18k": 15.08
+   }
+  },
+  {
+   "cut": "G26",
+   "objects_measured": 3,
+   "damf_snr_db_12k": 53.94,
+   "ceiling_24bit_db_12k": 53.94,
+   "damf_snr_db_18k": 21.18,
+   "ceiling_24bit_db_18k": 21.2,
+   "error_dbfs_per_band_18k": -167.23,
+   "rounding_24bit_dbfs_per_band_18k": -167.29,
+   "float_snr_db_12k": 87.31,
+   "float_snr_db_18k": 55.4,
+   "float_snr_db_whole_band": 135.64,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 16.48,
+    "12k": 17.55,
+    "18k": 16.34
+   }
+  },
+  {
+   "cut": "G27",
+   "objects_measured": 5,
+   "damf_snr_db_12k": 48.38,
+   "ceiling_24bit_db_12k": 48.37,
+   "damf_snr_db_18k": 38.22,
+   "ceiling_24bit_db_18k": 38.24,
+   "error_dbfs_per_band_18k": -167.31,
+   "rounding_24bit_dbfs_per_band_18k": -167.35,
+   "float_snr_db_12k": 72.0,
+   "float_snr_db_18k": 66.03,
+   "float_snr_db_whole_band": 135.89,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 15.19,
+    "12k": 19.31,
+    "18k": 17.93
+   }
+  },
+  {
+   "cut": "G28",
+   "objects_measured": 9,
+   "damf_snr_db_12k": 90.52,
+   "ceiling_24bit_db_12k": 90.75,
+   "damf_snr_db_18k": 82.08,
+   "ceiling_24bit_db_18k": 82.13,
+   "error_dbfs_per_band_18k": -167.26,
+   "rounding_24bit_dbfs_per_band_18k": -167.35,
+   "float_snr_db_12k": 112.57,
+   "float_snr_db_18k": 106.65,
+   "float_snr_db_whole_band": 132.23,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 17.7,
+    "12k": 18.22,
+    "18k": 16.56
+   }
+  },
+  {
+   "cut": "G29",
+   "objects_measured": 7,
+   "damf_snr_db_12k": 62.71,
+   "ceiling_24bit_db_12k": 62.7,
+   "damf_snr_db_18k": 47.54,
+   "ceiling_24bit_db_18k": 47.53,
+   "error_dbfs_per_band_18k": -167.32,
+   "rounding_24bit_dbfs_per_band_18k": -167.32,
+   "float_snr_db_12k": 107.97,
+   "float_snr_db_18k": 88.38,
+   "float_snr_db_whole_band": 132.65,
+   "float_error_over_one_f32_rounding_db": {
+    "375_hz_to_3_khz": 19.27,
+    "12k": 16.93,
+    "18k": 16.24
+   }
+  }
+ ]
+}

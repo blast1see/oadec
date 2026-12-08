@@ -26,7 +26,8 @@ use oadec_joc::{
 use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
-use crate::damf::{Options, Sink, Warp, note_no_warp_mode, open_sink_for};
+use crate::behind::Behind;
+use crate::damf::{Options, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
@@ -56,32 +57,67 @@ pub const JOC_COMPAT_DOLBY: &str = "joc compat: dolby (the first frame, a splice
 /// a decode that makes no JOC objects. It is not refused, so that one command
 /// line serves a batch of streams of every kind.
 pub const JOC_COMPAT_NOTHING_TO_DO: &str = "joc compat: dolby changes nothing here: it applies \
-     to the JOC objects of an E-AC-3 stream with --format damf or adm";
+     to the JOC objects of an E-AC-3 stream with --format damf or adm, or with --render";
+
+/// What `--joc-compat dolby-unmuted` says on stderr when the decode follows
+/// it (round 10): the first frame and a gap as `dolby` has them, a splice as
+/// the standard's reading has it, with nothing muted.
+pub const JOC_COMPAT_DOLBY_UNMUTED: &str = "joc compat: dolby-unmuted (the first frame and a gap \
+     decoded as Dolby Reference Player 4.3 was measured to behave; a splice as the standard \
+     reads it, not muted)";
+
+/// What `--joc-compat dolby-unmuted` says on stderr where it has nothing to
+/// act on, as [`JOC_COMPAT_NOTHING_TO_DO`] does for `dolby`.
+pub const JOC_COMPAT_UNMUTED_NOTHING_TO_DO: &str = "joc compat: dolby-unmuted changes nothing \
+     here: it applies to the JOC objects of an E-AC-3 stream with --format damf or adm, or with \
+     --render";
+
+/// The line a decode that follows `compat` says once its objects have a
+/// pipeline: none under [`JocCompat::Standard`].
+#[must_use]
+pub const fn compat_line(compat: JocCompat) -> Option<&'static str> {
+    match compat {
+        JocCompat::Standard => None,
+        JocCompat::Dolby => Some(JOC_COMPAT_DOLBY),
+        JocCompat::DolbyUnmuted => Some(JOC_COMPAT_DOLBY_UNMUTED),
+    }
+}
+
+/// The line a decode that makes no JOC objects says under `compat`: none
+/// under [`JocCompat::Standard`].
+#[must_use]
+pub const fn nothing_to_do_line(compat: JocCompat) -> Option<&'static str> {
+    match compat {
+        JocCompat::Standard => None,
+        JocCompat::Dolby => Some(JOC_COMPAT_NOTHING_TO_DO),
+        JocCompat::DolbyUnmuted => Some(JOC_COMPAT_UNMUTED_NOTHING_TO_DO),
+    }
+}
 
 /// The remarks of a decode that makes no JOC objects, with
-/// [`JOC_COMPAT_NOTHING_TO_DO`] said under [`JocCompat::Dolby`] ahead of the
-/// first thing the decode says, or by [`finish`](Self::finish) when it ends
+/// [`nothing_to_do_line`] said under a mode other than [`JocCompat::Standard`]
+/// ahead of the first thing the decode says, or by [`finish`](Self::finish) when it ends
 /// having said nothing. A decode refused before it says anything -- a stream
 /// that cannot be read, a codec an option does not fit, a presentation the
 /// stream does not have -- says nothing of a mode it never ran. Under
 /// [`JocCompat::Standard`] it is `remarks` to the byte.
 pub struct JocCompatRemarks<'a> {
-    pending: bool,
+    pending: Option<&'static str>,
     remarks: &'a mut dyn Write,
 }
 
 impl<'a> JocCompatRemarks<'a> {
-    /// `remarks`, with the line pending under [`JocCompat::Dolby`].
+    /// `remarks`, with the line of `compat` pending ([`nothing_to_do_line`]).
     pub fn new(compat: JocCompat, remarks: &'a mut dyn Write) -> Self {
         Self {
-            pending: compat == JocCompat::Dolby,
+            pending: nothing_to_do_line(compat),
             remarks,
         }
     }
 
     fn say(&mut self) -> io::Result<()> {
-        if std::mem::take(&mut self.pending) {
-            writeln!(self.remarks, "{JOC_COMPAT_NOTHING_TO_DO}")?;
+        if let Some(line) = self.pending.take() {
+            writeln!(self.remarks, "{line}")?;
         }
         Ok(())
     }
@@ -128,6 +164,9 @@ impl Write for JocCompatRemarks<'_> {
 /// Samples a change of the clip gain takes: the first block of a frame.
 const CLIP_GAIN_RAMP: usize = 256;
 
+/// Frames the writer of the object output is handed at a time.
+const FRAMES_PER_BATCH: usize = 8;
+
 /// The clip gain at sample `at` of what a frame decodes to, `before` being
 /// the gain of the frame before it.
 ///
@@ -146,8 +185,25 @@ fn clip_gain_at(before: f64, of_the_frame: f64, at: usize) -> f64 {
     }
 }
 
+/// A sample in 24 bits: `v` of full scale, rounded half away from zero and
+/// held to the 24-bit range; 0 for NaN.
+///
+/// It is `(v * 2^23).round().clamp(-2^23, 2^23 - 1) as i32` without the call
+/// of the C runtime's `round` that SSE2 has no instruction for. The value is
+/// held to the range first, which moves nothing the rounding would not have
+/// put at the same end, then cut to an `i32` toward zero, a cut that is exact
+/// in the range, and moved a step away from zero when it lost half a step or
+/// more. The step is taken without a branch: which way a sample rounds is as
+/// good as random, and a branch on it is mispredicted half the time.
 fn to_i24(v: f64) -> i32 {
-    (v * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32
+    let x = v * 8_388_608.0;
+    if x.is_nan() {
+        return 0;
+    }
+    let x = x.clamp(-8_388_608.0, 8_388_607.0);
+    let cut = x as i32;
+    let lost = x - f64::from(cut);
+    cut + i32::from(lost >= 0.5) - i32::from(lost <= -0.5)
 }
 
 /// Puts the samples of an element on its queue, but for the first `to_drop`
@@ -203,10 +259,114 @@ enum Source {
     Object(usize),
 }
 
+/// Objects from which a frame's synthesis is shared with [`Beside`].
+const OBJECTS_TO_SHARE: usize = 4;
+
+/// A synthesis job: the banks of some objects and their subband samples of
+/// one frame, object after object, `num_ts` time slots each; back from the
+/// thread with the samples they made, in the same order.
+struct SynthesisJob {
+    banks: Vec<Box<Synthesis>>,
+    slots: Vec<[Complex; BANDS]>,
+    num_ts: usize,
+    out: Vec<f64>,
+}
+
+/// A thread that runs the synthesis of half of a frame's objects while the
+/// pipeline runs the other half.
+///
+/// Every object has a synthesis bank of its own and a queue of its own, and
+/// a bank is run over a frame's time slots in their order on whichever
+/// thread has it; nothing one object's bank does is read by another's. So
+/// the samples are the ones the pipeline made running every bank itself.
+/// The banks go to the thread for the frame and come back with it: between
+/// frames they are all the pipeline's, for a reset or the flush.
+struct Beside {
+    to: Option<std::sync::mpsc::Sender<SynthesisJob>>,
+    from: std::sync::mpsc::Receiver<SynthesisJob>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Beside {
+    fn start() -> Self {
+        let (to, jobs) = std::sync::mpsc::channel::<SynthesisJob>();
+        let (done, from) = std::sync::mpsc::channel::<SynthesisJob>();
+        let thread = std::thread::spawn(move || {
+            for mut job in jobs {
+                let n = job.num_ts;
+                job.out.clear();
+                job.out.resize(job.banks.len() * n * BANDS, 0.0);
+                if n > 0 {
+                    for ((bank, slots), out) in job
+                        .banks
+                        .iter_mut()
+                        .zip(job.slots.chunks(n))
+                        .zip(job.out.chunks_mut(n * BANDS))
+                    {
+                        for (slot, pcm) in slots.iter().zip(out.as_chunks_mut::<BANDS>().0) {
+                            bank.step(slot, pcm);
+                        }
+                    }
+                }
+                if done.send(job).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            to: Some(to),
+            from,
+            thread: Some(thread),
+        }
+    }
+
+    fn send(&mut self, job: SynthesisJob) {
+        let sent = self.to.as_ref().expect("open until dropped").send(job);
+        if sent.is_err() {
+            self.join();
+        }
+    }
+
+    fn recv(&mut self) -> SynthesisJob {
+        match self.from.recv() {
+            Ok(job) => job,
+            Err(_) => {
+                self.join();
+                unreachable!("the synthesis thread hangs up only by a panic")
+            }
+        }
+    }
+
+    /// Joins the thread; its panic, if it had one, goes on from here.
+    fn join(&mut self) {
+        drop(self.to.take());
+        if let Some(thread) = self.thread.take()
+            && let Err(panic) = thread.join()
+        {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        drop(self.to.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 struct Pipeline {
     joc: JocDecoder,
     analysis: Vec<Analysis>,
-    synthesis: Vec<Synthesis>,
+    synthesis: Vec<Box<Synthesis>>,
+    /// The thread half of the synthesis runs on, once a frame has objects
+    /// enough to share; with a buffer of every object's subband samples of
+    /// the frame for the pipeline's half, and the job that goes to it.
+    beside: Option<Beside>,
+    frame_slots: Vec<[Complex; BANDS]>,
+    job: Option<SynthesisJob>,
     /// Coded channel index of every JOC input channel.
     joc_inputs: Vec<usize>,
     sources: Vec<Source>,
@@ -680,7 +840,12 @@ impl Pipeline {
         Ok(Self {
             joc: joc_decoder,
             analysis: (0..joc.num_channels).map(|_| Analysis::new()).collect(),
-            synthesis: (0..joc.num_objects).map(|_| Synthesis::new()).collect(),
+            synthesis: (0..joc.num_objects)
+                .map(|_| Box::new(Synthesis::new()))
+                .collect(),
+            beside: None,
+            frame_slots: Vec::new(),
+            job: None,
             joc_inputs,
             sources,
             object_element,
@@ -726,12 +891,7 @@ impl Pipeline {
     }
 
     /// [`Self::frame`], telling `tap` what every time slot held.
-    fn frame_tapped(
-        &mut self,
-        pcm: &[&[f32]],
-        joc: Option<&Joc>,
-        mut tap: Option<&mut dyn JocTap>,
-    ) {
+    fn frame_tapped(&mut self, pcm: &[&[f32]], joc: Option<&Joc>, tap: Option<&mut dyn JocTap>) {
         let samples = pcm[0].len();
         let num_ts = samples / BANDS;
         // what this frame starts from: a frame without a payload keeps it, and
@@ -808,8 +968,44 @@ impl Pipeline {
         // See `docs/joc.md`.
         let of_the_frame = self.clip_gain;
         let gain = |at: usize| clip_gain_at(before, of_the_frame, at);
-        // objects: analysis -> matrix -> synthesis, per time slot, and from
-        // there onto the queue of the element the object is written as
+        if tap.is_none() && self.synthesis.len() >= OBJECTS_TO_SHARE {
+            self.objects_shared(pcm, num_ts, &gain);
+        } else {
+            self.objects(pcm, num_ts, &gain, joc, tap, reset, before, of_the_frame);
+        }
+        for (e, source) in self.sources.iter().enumerate() {
+            if let Source::Core(ch) = *source {
+                queue_up(
+                    &mut self.queues[e],
+                    &mut self.to_drop[e],
+                    pcm[ch]
+                        .iter()
+                        .enumerate()
+                        .map(|(at, &v)| f64::from(v) * gain(at)),
+                );
+            }
+        }
+        self.frames += 1;
+    }
+
+    /// The objects of a frame, a time slot at a time: analysis, matrix and
+    /// synthesis, and from there onto the queue of the element the object is
+    /// written as.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "what a tap is told of the frame, as the frame had it"
+    )]
+    fn objects(
+        &mut self,
+        pcm: &[&[f32]],
+        num_ts: usize,
+        gain: &dyn Fn(usize) -> f64,
+        joc: Option<&Joc>,
+        mut tap: Option<&mut dyn JocTap>,
+        reset: bool,
+        before: f64,
+        of_the_frame: f64,
+    ) {
         let mut chunk = [0.0f64; BANDS];
         let mut out = [0.0f64; BANDS];
         for ts in 0..num_ts {
@@ -851,19 +1047,83 @@ impl Pipeline {
                 }
             }
         }
-        for (e, source) in self.sources.iter().enumerate() {
-            if let Source::Core(ch) = *source {
-                queue_up(
-                    &mut self.queues[e],
-                    &mut self.to_drop[e],
-                    pcm[ch]
-                        .iter()
-                        .enumerate()
-                        .map(|(at, &v)| f64::from(v) * gain(at)),
-                );
+    }
+
+    /// [`Self::objects`] with the synthesis of the second half of the
+    /// objects on [`Beside`]: the analysis and the matrix of every time slot
+    /// first, then the synthesis of each half of the objects over all of
+    /// them, the two halves at once. Every bank runs over the same subband
+    /// samples in the same order, and each object's samples go onto its own
+    /// queue in their order, so the queues hold what they held.
+    fn objects_shared(&mut self, pcm: &[&[f32]], num_ts: usize, gain: &dyn Fn(usize) -> f64) {
+        let objects = self.synthesis.len();
+        let mid = objects / 2;
+        let mut job = self.job.take().unwrap_or(SynthesisJob {
+            banks: Vec::new(),
+            slots: Vec::new(),
+            num_ts: 0,
+            out: Vec::new(),
+        });
+        job.num_ts = num_ts;
+        job.slots.clear();
+        job.slots
+            .resize((objects - mid) * num_ts, [Complex::default(); BANDS]);
+        self.frame_slots.clear();
+        self.frame_slots
+            .resize(mid * num_ts, [Complex::default(); BANDS]);
+        let mut chunk = [0.0f64; BANDS];
+        for ts in 0..num_ts {
+            for (k, &coded) in self.joc_inputs.iter().enumerate() {
+                for (i, c) in chunk.iter_mut().enumerate() {
+                    let at = ts * BANDS + i;
+                    *c = f64::from(pcm[coded][at]) * gain(at);
+                }
+                self.analysis[k].step(&chunk, &mut self.slots_in[k]);
+            }
+            for (k, q) in self.quad.iter_mut().enumerate() {
+                q.step(&self.slots_in[k], &mut self.slots_rot[k]);
+            }
+            self.joc
+                .reconstruct(ts, &self.slots_rot, &mut self.slots_out);
+            for (obj, slot) in self.slots_out.iter().enumerate() {
+                if obj < mid {
+                    self.frame_slots[obj * num_ts + ts] = *slot;
+                } else {
+                    job.slots[(obj - mid) * num_ts + ts] = *slot;
+                }
             }
         }
-        self.frames += 1;
+        job.banks.clear();
+        job.banks.extend(self.synthesis.drain(mid..));
+        let beside = self.beside.get_or_insert_with(Beside::start);
+        beside.send(job);
+        let mut out = [0.0f64; BANDS];
+        for (obj, syn) in self.synthesis.iter_mut().enumerate() {
+            for ts in 0..num_ts {
+                syn.step(&self.frame_slots[obj * num_ts + ts], &mut out);
+                if let Some(e) = self.object_element[obj] {
+                    queue_up(
+                        &mut self.queues[e],
+                        &mut self.to_drop[e],
+                        out.iter().copied(),
+                    );
+                }
+            }
+        }
+        let mut job = beside.recv();
+        self.synthesis.append(&mut job.banks);
+        if num_ts > 0 {
+            for (k, samples) in job.out.chunks(num_ts * BANDS).enumerate() {
+                if let Some(e) = self.object_element[mid + k] {
+                    queue_up(
+                        &mut self.queues[e],
+                        &mut self.to_drop[e],
+                        samples.iter().copied(),
+                    );
+                }
+            }
+        }
+        self.job = Some(job);
     }
 
     /// Clears every bank: the analysis and quadrature of every downmix
@@ -871,7 +1131,7 @@ impl Pipeline {
     fn reset_the_banks(&mut self) {
         self.analysis.iter_mut().for_each(Analysis::reset);
         self.quad.iter_mut().for_each(Quadrature::reset);
-        self.synthesis.iter_mut().for_each(Synthesis::reset);
+        self.synthesis.iter_mut().for_each(|s| s.reset());
     }
 
     /// Runs zeros through the banks so the objects catch up with the core.
@@ -1040,6 +1300,21 @@ struct Tally {
     /// of the previous frame were held in their place.
     container_errors: u64,
     first_error: Option<String>,
+    /// A render stopped where the sampling frequency changed.
+    rate_stop: Option<RateStop>,
+}
+
+/// Where a render stopped: the frame group whose sampling frequency was not
+/// the one the output was opened at, and the two frequencies. The rest of
+/// the stream is not rendered, as a TrueHD decode ends at a configuration
+/// change ([`crate::decode::ConfigStop`]): the render, a WAVE file of one
+/// rate, and a binaural render, through responses of one rate, cannot
+/// follow it.
+#[derive(Debug, Clone, Copy)]
+struct RateStop {
+    group: u64,
+    from: u32,
+    to: u32,
 }
 
 impl Tally {
@@ -1087,6 +1362,12 @@ impl Tally {
             stats.missing_substream_frames,
             "substream frames that never came out of their decoder",
         );
+        if self.rate_stop.is_some() {
+            f.note(
+                1,
+                "mid-stream configuration change (the sampling frequency); the output ends there",
+            );
+        }
         f.first_problem(self.first_error.as_deref().or(stats.first_error.as_deref()));
         f
     }
@@ -1366,26 +1647,32 @@ pub struct Written {
 
 impl Written {
     fn target(&self) -> &'static str {
-        if self.opts.adm { "adm" } else { "damf" }
+        crate::damf::target(&self.opts)
     }
 
     /// Says on stderr what was decoded and written, and what the output
     /// could not carry.
     pub fn print_summary(&self, err: &mut dyn Write) -> io::Result<()> {
         let (summary, tally, rate, elapsed) = (&self.sink, &self.tally, self.rate, self.elapsed);
+        if let Some(stop) = tally.rate_stop {
+            writeln!(
+                err,
+                "stopped at frame group {}: the sampling frequency changed from {} Hz to {} Hz, \
+                 which a render cannot follow; {} samples written",
+                stop.group, stop.from, stop.to, self.rows_written
+            )?;
+        }
         writeln!(
             err,
             "{}: {} frames x {} channels ({}) in {}{}",
-            if self.opts.adm { "ADM BWF" } else { "DAMF" },
+            crate::damf::output_name(&self.opts),
             summary.frames,
             summary.channels,
             format_duration(summary.frames as f64 / f64::from(rate.max(1))),
-            summary
-                .paths
-                .last()
-                .map_or_else(String::new, |p| p.display().to_string()),
+            summary.shown.display(),
             summary.note
         )?;
+        crate::damf::print_said(summary, err)?;
         crate::damf::note_non_profile(&self.opts, err)?;
         writeln!(
             err,
@@ -1450,18 +1737,19 @@ impl Written {
 }
 
 /// Runs the object output for an E-AC-3 JOC stream; `base` is the output path
-/// without extension.
+/// without extension. The objects follow [`JocCompat::default()`], unsaid,
+/// as the command line's default does.
 pub fn run(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
-    run_with(source, base, opts, JocCompat::Standard, err)
+    run_as(source, base, opts, JocCompat::default(), false, err)
 }
 
-/// [`run`], the JOC objects following `compat` (`--joc-compat`).
-/// [`JocCompat::Standard`] is [`run`] to the byte.
+/// [`run`], the JOC objects following `compat` (`--joc-compat`), which is
+/// said on `err` ([`compat_line`]).
 pub fn run_with(
     source: &crate::source::Source,
     base: &Path,
@@ -1469,7 +1757,21 @@ pub fn run_with(
     compat: JocCompat,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
-    let written = write_with(source, base, opts, compat, err)?;
+    run_as(source, base, opts, compat, true, err)
+}
+
+/// [`run_with`], saying the line of `compat` ([`compat_line`]) only where
+/// `said`: a mode the command line was given is said, the default is not
+/// (round 10).
+pub fn run_as(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
+    said: bool,
+    err: &mut dyn Write,
+) -> Result<Verdict> {
+    let written = write_as(source, base, opts, compat, said, err)?;
     written.print_summary(err)?;
     written.write_loss_report()?;
     Ok(written.findings().report(err)?)
@@ -1478,26 +1780,42 @@ pub fn run_with(
 /// Decodes the objects of an E-AC-3 JOC stream into a DAMF set or an ADM BWF
 /// file at `base`, the output path without extension, and prints nothing.
 /// What the decode has to say while it runs goes to `remarks`, a line at a
-/// time.
+/// time. The objects follow [`JocCompat::default()`], unsaid, as the command
+/// line's default does.
 pub fn write(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
-    write_with(source, base, opts, JocCompat::Standard, remarks)
+    write_as(source, base, opts, JocCompat::default(), false, remarks)
 }
 
 /// [`write`], the JOC objects following `compat` (`--joc-compat`): where the
 /// first frame starts from, what a splice of the sequence counter does and
-/// what a gap in it does. [`JocCompat::Standard`] is [`write`] to the byte;
-/// [`JocCompat::Dolby`] says so on `remarks` once the first frame has passed
-/// its checks and the objects have a pipeline, before the `program:` line.
+/// what a gap in it does. [`write`] is [`write_as`] under the default mode,
+/// unsaid; this says a mode other than [`JocCompat::Standard`] on `remarks`
+/// ([`compat_line`]) once the first frame has passed its checks and the
+/// objects have a pipeline, before the `program:` line.
 pub fn write_with(
     source: &crate::source::Source,
     base: &Path,
     opts: &Options,
     compat: JocCompat,
+    remarks: &mut dyn Write,
+) -> Result<Written> {
+    write_as(source, base, opts, compat, true, remarks)
+}
+
+/// [`write_with`], saying the line of `compat` ([`compat_line`]) only where
+/// `said`. What the decode writes, the loss report's `policy` included, is
+/// that of [`write_with`] either way.
+pub fn write_as(
+    source: &crate::source::Source,
+    base: &Path,
+    opts: &Options,
+    compat: JocCompat,
+    said: bool,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
     let started = Instant::now();
@@ -1514,10 +1832,15 @@ pub fn write_with(
     if let Some(line) = opts.joc.line() {
         writeln!(remarks, "{line}")?;
     }
+    // the stream's warp mode and trim configurations unless others were
+    // asked for (round 10); only `--warp-mode stream` asked says when the
+    // stream declares no mode, the output then being what it was before
+    let asked_warp = opts.warp;
+    let opts = &opts.with_stream_defaults();
 
     let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts));
     let mut timeline = Timeline::new(opts.all_events);
-    let mut sink: Option<Sink> = None;
+    let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
     let mut program: Option<Program> = None;
     let mut core_samples: u64 = 0;
@@ -1532,6 +1855,17 @@ pub fn write_with(
     let mut handle = |frame: &ProgramFrame| -> Result<()> {
         let frame_index = frame.index;
         let d = frame.core();
+        if tally.rate_stop.is_some() {
+            return Ok(());
+        }
+        if opts.render.is_some() && pipeline.is_some() && d.header.sample_rate != rate {
+            tally.rate_stop = Some(RateStop {
+                group: frame_index,
+                from: rate,
+                to: d.header.sample_rate,
+            });
+            return Ok(());
+        }
         rate = d.header.sample_rate;
         for part in &frame.parts {
             if !part.decoded.crc_ok {
@@ -1600,11 +1934,19 @@ pub fn write_with(
             // A payload with a reserved extension still says what the downmix
             // and the objects are, so a stream that starts with one decodes
             // from the zero history of clause 6.6.5 instead of not at all.
+            let refuse = |why: &str| {
+                let e = anyhow::anyhow!("{why}");
+                if opts.render.is_some() {
+                    e.context(crate::render::NO_OBJECTS)
+                } else {
+                    e
+                }
+            };
             let Some(header) = joc.as_ref().map(Joc::header).or(joc_reserved) else {
-                bail!("the first frame carries no JOC payload");
+                return Err(refuse("the first frame carries no JOC payload"));
             };
             let Some((o, _)) = oamds.first() else {
-                bail!("the first frame carries no Object Audio Metadata");
+                return Err(refuse("the first frame carries no Object Audio Metadata"));
             };
             let p = Program::from_oamd(o);
             pipeline = Some(Pipeline::new(
@@ -1624,25 +1966,22 @@ pub fn write_with(
             if let Some(pl) = pipeline.as_mut() {
                 pl.set_compat(compat);
             }
-            if opts.warp == Some(Warp::Stream) && declared_warp(o).is_none() {
-                note_no_warp_mode(
+            if asked_warp == Some(Warp::Stream) && declared_warp(o).is_none() {
+                note_no_warp_mode_for(
+                    opts,
                     "the first payload of this stream declares no warp mode",
                     remarks,
                 )?;
             }
-            sink = Some(open_sink_for(
-                dir,
-                &name,
-                &p,
-                rate,
-                opts,
-                Some(o),
-                &mut timeline,
-            )?);
+            // written on a thread of its own, a batch of frames at a time
+            sink = Some(Behind::start(
+                open_sink_for(dir, &name, &p, rate, opts, Some(o), &mut timeline)?,
+                FRAMES_PER_BATCH,
+            ));
             // said once the first frame has given the objects a pipeline and
             // the output is open: a run refused before that never ran the mode
-            if compat == JocCompat::Dolby {
-                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;
+            if let Some(line) = compat_line(compat).filter(|_| said) {
+                writeln!(remarks, "{line}")?;
             }
             let clip = match &joc {
                 Some(j) => format!(
@@ -1670,34 +2009,26 @@ pub fn write_with(
         }
         let pl = pipeline.as_mut().expect("created above");
         let w = sink.as_mut().expect("created above");
-        // metadata: event times count from the first frame's first sample, less the decoder delay
+        // metadata: an event is `smploffst` samples past the first sample of
+        // its syncframe (ETSI TS 102 366 clause H.2.2.3.2; TS 103 420 clause
+        // 5.3.2 adds 1 536 per frame and has no term for the decoder). The
+        // output drops the decoder delay, so sample `frame_start` of the
+        // output is the first sample of this frame, on the timeline of the
+        // encoder's input: no delay is taken off the event time.
         for (o, smploffst) in &oamds {
             if let Some(p) = &program
                 && Program::from_oamd(o) != *p
             {
                 writeln!(
-                    remarks,
+                    w.remarks(),
                     "warning: frame {frame_index}: the program changed; keeping the first"
                 )?;
             }
-            let (base, offset) = if frame_start >= DECODER_DELAY as u64 {
-                (frame_start - DECODER_DELAY as u64, u64::from(*smploffst))
+            let (base, offset) = (frame_start, u64::from(*smploffst));
+            let result = timeline.push(o, base, offset, |event| w.push_event(event));
+            if result.is_ok() {
+                w.note_payload(o, crate::damf::payload_start(base, offset, o));
             } else {
-                let short = DECODER_DELAY as u64 - frame_start;
-                (0, u64::from(*smploffst).saturating_sub(short))
-            };
-            let mut io_error = None;
-            let result = timeline.push(o, base, offset, |event| {
-                if io_error.is_none()
-                    && let Err(e) = w.push_event(event)
-                {
-                    io_error = Some(e);
-                }
-            });
-            if let Some(e) = io_error {
-                return Err(e.into());
-            }
-            if result.is_err() {
                 tally.payload_errors += 1;
             }
         }
@@ -1707,26 +2038,37 @@ pub fn write_with(
         let n = pl.ready_rows();
         if n > 0 {
             let elements = pl.take_rows(n, &mut rows);
-            w.write_frames(rows.chunks_exact(elements), elements)?;
+            w.write_frames(rows.chunks_exact(elements), elements);
             rows_written += n as u64;
         }
-        Ok(())
+        w.end_unit(remarks)
     };
 
-    let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
-        decoder.push(bytes, header)?;
+    let pass = (|| -> Result<(u64, u64)> {
+        let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
+            decoder.push(bytes, header)?;
+            while let Some(frame) = decoder.pop() {
+                handle(&frame)?;
+            }
+            Ok(())
+        })?;
+        decoder.finish()?;
         while let Some(frame) = decoder.pop() {
             handle(&frame)?;
         }
-        Ok(())
-    })?;
-    decoder.finish()?;
-    while let Some(frame) = decoder.pop() {
-        handle(&frame)?;
-    }
-    let stats = decoder.stats().clone();
+        Ok((sync_errors, skipped))
+    })();
     // `handle` borrows the pipeline, the sink and the tally; end that borrow.
     let _ = &mut handle;
+    // the writes the writer still holds come before whatever the pass
+    // failed on after them
+    let sink = match sink.map(|w| w.join(remarks)) {
+        Some(Err(e)) => return Err(e),
+        Some(Ok(sink)) => Some(sink),
+        None => None,
+    };
+    let (sync_errors, skipped) = pass?;
+    let stats = decoder.stats().clone();
     tally.decode_errors = stats.decode_errors.values().sum();
     tally.sync_errors = sync_errors;
     tally.skipped = skipped;
@@ -1754,6 +2096,9 @@ pub fn write_with(
     let summary = sink.finish(timeline.events)?;
     let mut losses = timeline.losses.clone();
     losses.merge(&summary.losses);
+    if let Some(to) = &opts.render {
+        crate::render::forget_unused(to, &mut losses);
+    }
     Ok(Written {
         opts: opts.clone(),
         rate,
@@ -1775,13 +2120,14 @@ pub fn write_with(
     })
 }
 
-/// The loss report's `policy` under `--joc-compat dolby`: the mode and the
-/// three rules it ran, by the names the tap gives them (decision D20 of
-/// round 8). `None` under `standard`, whose report is the one it always was.
+/// The loss report's `policy` under `--joc-compat dolby` or `dolby-unmuted`:
+/// the mode and the three rules it ran, by the names the tap gives them
+/// (decision D20 of round 8). `None` under `standard`, whose report is the
+/// one it always was.
 fn compat_policy(compat: JocCompat) -> Option<Value> {
-    (compat == JocCompat::Dolby).then(|| {
+    (compat != JocCompat::Standard).then(|| {
         json!({
-            "joc_compat": "dolby",
+            "joc_compat": compat.name(),
             "first_frame": tap::first_frame_name(compat.first_frame()),
             "splice": tap::splice_name(compat.splice()),
             "gap": tap::gap_name(compat.gap()),
@@ -1794,6 +2140,69 @@ mod tests {
     use super::*;
 
     use oadec_bits::BitWriter;
+
+    /// The rounding without the C runtime gives what `round` and `clamp`
+    /// gave: at the ends of the range and past them, at infinity and NaN,
+    /// at every half step and the doubles either side of it, and at random
+    /// values of every size.
+    #[test]
+    fn samples_round_to_24_bits_as_round_rounded_them() {
+        let old = |v: f64| (v * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+        let mut values = vec![
+            0.0,
+            -0.0,
+            f64::NAN,
+            -f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            1e300,
+            -1e300,
+            9.3e18,
+            -9.3e18,
+        ];
+        // every half step from below the range to above it, by samples
+        for k in [
+            -8_388_610i64,
+            -8_388_609,
+            -8_388_608,
+            -8_388_607,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+        ]
+        .into_iter()
+        .chain([8_388_605, 8_388_606, 8_388_607, 8_388_608, 8_388_609])
+        .chain((-2000..2000).map(|k| k * 4177))
+        {
+            for half in [0.0, 0.5] {
+                let at = (k as f64 + half) / 8_388_608.0;
+                values.extend([at, f64::from_bits(at.to_bits() + 1)]);
+                if at != 0.0 {
+                    values.push(f64::from_bits(at.to_bits() - 1));
+                }
+            }
+        }
+        let mut seed = 0x853C_49E6_748F_EA9Bu64;
+        for _ in 0..200_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            values.push(match seed % 3 {
+                0 => f64::from_bits(seed),
+                1 => (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.5 - 1.25,
+                _ => ((seed >> 40) as f64 - 8_388_608.0) / 8_388_608.0,
+            });
+        }
+        for v in values {
+            assert_eq!(to_i24(v), old(v), "{v:e} ({:#x})", v.to_bits());
+        }
+    }
 
     /// Finding F3 of the round 8 review: what `--joc-compat dolby` says
     /// where it has nothing to act on comes ahead of the first thing the
@@ -1832,6 +2241,47 @@ mod tests {
                 "program: one\nsummary: two\n"
             );
         }
+        let unmuted = format!("{JOC_COMPAT_UNMUTED_NOTHING_TO_DO}\n");
+        assert_eq!(
+            said(JocCompat::DolbyUnmuted, &words, true),
+            format!("{unmuted}program: one\nsummary: two\n")
+        );
+        assert_eq!(said(JocCompat::DolbyUnmuted, &[], true), unmuted);
+    }
+
+    /// Round 10: each mode says its own line, `standard` none; and the loss
+    /// report's `policy` names the mode and its three rules, `standard` none.
+    #[test]
+    fn each_mode_says_its_own_line_and_policy() {
+        assert_eq!(compat_line(JocCompat::Standard), None);
+        assert_eq!(compat_line(JocCompat::Dolby), Some(JOC_COMPAT_DOLBY));
+        assert_eq!(
+            compat_line(JocCompat::DolbyUnmuted),
+            Some(JOC_COMPAT_DOLBY_UNMUTED)
+        );
+        assert_eq!(nothing_to_do_line(JocCompat::Standard), None);
+        assert_eq!(
+            nothing_to_do_line(JocCompat::Dolby),
+            Some(JOC_COMPAT_NOTHING_TO_DO)
+        );
+        assert_eq!(
+            nothing_to_do_line(JocCompat::DolbyUnmuted),
+            Some(JOC_COMPAT_UNMUTED_NOTHING_TO_DO)
+        );
+        assert_eq!(compat_policy(JocCompat::Standard), None);
+        assert_eq!(
+            compat_policy(JocCompat::DolbyUnmuted),
+            Some(json!({
+                "joc_compat": "dolby-unmuted",
+                "first_frame": "own-matrix",
+                "splice": "reset-ramp",
+                "gap": "reset-ramp",
+            }))
+        );
+        assert_eq!(
+            compat_policy(JocCompat::Dolby).map(|p| p["joc_compat"].clone()),
+            Some(json!("dolby"))
+        );
     }
 
     /// The smallest JOC payload there is: a 5.X downmix and one object, absent.
@@ -2196,6 +2646,20 @@ mod tests {
                 ),
             "dolby"
         );
+        let unmuted = told(JocCompat::DolbyUnmuted);
+        assert!(
+            unmuted
+                == by_hand(
+                    FirstFrame::OwnMatrix,
+                    SpliceRule::ResetRamp,
+                    GapRule::ResetRamp
+                ),
+            "dolby-unmuted"
+        );
+        assert!(
+            unmuted != dolby,
+            "dolby-unmuted is dolby but for the splice"
+        );
         let standard = told(JocCompat::Standard);
         assert!(standard == decode(&|_: &mut Pipeline| {}), "standard");
         assert!(
@@ -2368,6 +2832,66 @@ mod tests {
             }
         }
         assert!(objects >= 2, "only {objects} objects had a tail to show");
+    }
+
+    /// With four objects or more and no tap, a frame hands half of the
+    /// synthesis to a second thread. Every object has its own bank and its
+    /// own queue, so the split changes nothing: the samples are those of the
+    /// one-thread path a tap takes, bit for bit, frames without a payload and
+    /// the tail included.
+    #[test]
+    fn the_objects_shared_with_a_second_thread_come_out_as_made_on_one() {
+        struct Deaf;
+        impl JocTap for Deaf {
+            fn slot(&mut self, _: &TapSlot<'_>) {}
+        }
+        let groups = fixture_groups(6);
+        let payloads = |group: &ProgramFrame| {
+            frame_payloads(
+                &group.metadata_part().decoded.skip_fields,
+                SparseReading::Measured,
+                true,
+            )
+        };
+        let first = payloads(&groups[0]);
+        let header = first.joc.as_ref().expect("a JOC payload").header();
+        let program = Program::from_oamd(&first.oamd[0].0);
+        let pipeline = || {
+            Pipeline::new(
+                &header,
+                &program,
+                &groups[0].layout.channels,
+                true,
+                false,
+                SteepReading::Measured,
+                &JocOverrides::default(),
+                &mut std::io::sink(),
+            )
+            .expect("a pipeline")
+        };
+        let (mut shared, mut alone) = (pipeline(), pipeline());
+        assert!(shared.synthesis.len() >= OBJECTS_TO_SHARE);
+        for (i, group) in groups.iter().enumerate() {
+            // every third frame has lost its payload
+            let joc = payloads(group).joc.filter(|_| i % 3 != 2);
+            let channels: Vec<&[f32]> = (0..group.channels()).map(|i| group.channel(i)).collect();
+            shared.frame(&channels, joc.as_ref());
+            alone.frame_tapped(&channels, joc.as_ref(), Some(&mut Deaf));
+        }
+        shared.flush();
+        alone.flush_tapped(Some(&mut Deaf));
+        let mut loud = 0;
+        for (e, (a, b)) in shared.queues.iter().zip(&alone.queues).enumerate() {
+            assert_eq!(a.len(), b.len(), "element {e}");
+            for (n, (x, y)) in a.iter().zip(b).enumerate() {
+                assert_eq!(x.to_bits(), y.to_bits(), "element {e}, sample {n}");
+            }
+            loud += usize::from(a.iter().any(|v| *v != 0.0));
+        }
+        assert!(
+            loud >= OBJECTS_TO_SHARE,
+            "only {loud} elements carry signal"
+        );
     }
 
     /// The object path loses a frame's metadata when the substream declares the

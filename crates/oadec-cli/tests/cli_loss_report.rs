@@ -354,7 +354,7 @@ fn blessing() -> bool {
 /// fixture directories, the ones that are no object programme too (what they
 /// say is a refusal, and that is part of the contract), and, as relative paths
 /// from this crate, so that a recorded line is the same on every machine.
-const STREAMS: [&str; 15] = [
+const STREAMS: [&str; 16] = [
     "tests/fixtures/authored-scene.ec3",
     "tests/fixtures/authored-scene.mlp",
     "tests/fixtures/mlp-41-48k.mlp",
@@ -367,6 +367,7 @@ const STREAMS: [&str; 15] = [
     "tests/fixtures/truehd-51-88k.thd",
     "../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3",
     "../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3",
+    "../oadec-eac3/tests/fixtures/eac3-71-coupled.ec3",
     "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3",
     "../oadec-eac3/tests/fixtures/joc-512-tones.ec3",
     // written by the test below, not committed: an ISF programme
@@ -596,6 +597,7 @@ goldens! {
     truehd_51_88k => "tests/fixtures/truehd-51-88k.thd",
     ac3_20_coupled => "../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3",
     eac3_20_coupled => "../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3",
+    eac3_71_coupled => "../oadec-eac3/tests/fixtures/eac3-71-coupled.ec3",
     eac3_71_tones => "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3",
     joc_512_tones => "../oadec-eac3/tests/fixtures/joc-512-tones.ec3",
     isf_sr7_3_0_0 => "isf-sr7.3.0.0.thd",

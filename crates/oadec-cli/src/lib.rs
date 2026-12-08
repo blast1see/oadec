@@ -19,6 +19,7 @@
 
 mod args;
 mod au_dump;
+mod au_eac3;
 mod author;
 mod catalog;
 mod compare;
@@ -29,6 +30,7 @@ mod joc_config;
 mod joc_offset;
 mod pipe;
 mod progress;
+mod render;
 mod repair;
 mod samples;
 mod thd_demux;
@@ -42,7 +44,7 @@ use clap::{Parser, Subcommand};
 use crate::args::TrimModeArg;
 use crate::args::{
     FormatArg, InterpolationArg, IsfArg, JocCompatArg, JocLowBandArg, LayoutChangeArg, OnErrorArg,
-    OrderArg, PresentationArg, WarpArg,
+    OrderArg, PresentationArg, SampleFormatArg, WarpArg,
 };
 use crate::compare::RefFormat;
 use crate::every::ProgrammeArg;
@@ -51,6 +53,8 @@ use oadec_engine::damf::{TRIM_MODE_IS_DAMF, TrimMode};
 use oadec_engine::decode::{Format, OnError, Order};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
+use oadec_engine::output::PcmForm;
+use oadec_engine::render::Target;
 use oadec_engine::source::{STDIN_NAME, Source};
 use oadec_engine::stream::LayoutChange;
 use oadec_engine::{api, damf, decode, eac3, eac3_objects, emdf, oamd};
@@ -119,6 +123,8 @@ enum Command {
         /// TrueHD: fail the run (exit 7) unless the stream fits these disc
         /// formats as it is -- bd, hddvd, dvda, comma-separated. Every run
         /// reports the fit (Disc:); this makes it part of the verdict.
+        /// AC-3/E-AC-3: bd alone, the bounds of a primary audio stream of a
+        /// Blu-ray Disc (disc.bd_primary).
         #[arg(long, value_name = "DISC", value_delimiter = ',', value_parser = ["bd", "hddvd", "dvda"])]
         require_disc: Vec<String>,
         /// TrueHD: also report the census the Coding tools line is drawn
@@ -134,13 +140,15 @@ enum Command {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=7))]
         programme: Option<u8>,
     },
-    /// Print one access unit of a TrueHD stream field by field, with where each
-    /// part sits in the file: the place a finding of verify points to, opened up.
+    /// Print one access unit of a TrueHD stream, or one frame of an AC-3 or
+    /// E-AC-3 stream, field by field, with where each part sits in the file:
+    /// the place a finding of verify points to, opened up.
     Au {
-        /// Raw TrueHD (.thd/.mlp) elementary stream, or `-` to read one from
-        /// standard input.
+        /// Raw TrueHD (.thd/.mlp), AC-3 or E-AC-3 (.ac3/.ec3/.eac3)
+        /// elementary stream, or `-` to read a TrueHD one from standard input.
         file: PathBuf,
-        /// Index of the access unit, counted from 0 as verify counts them.
+        /// Index of the access unit or frame, counted from 0 as verify counts
+        /// them.
         #[arg(long)]
         index: u64,
         /// Machine-readable JSON instead of text.
@@ -206,8 +214,56 @@ enum Command {
         /// Output container.
         #[arg(long, value_enum, default_value_t = FormatArg::Wav)]
         format: FormatArg,
-        /// PCM/WAV: channel order of the samples; `interchange` when absent.
-        /// An object output has the order of its format.
+        /// Samples: the sample format written, little-endian in every
+        /// container: s24 or s32 (integers) or f32 (IEEE floats). The
+        /// decode's own when absent: 24-bit integers of a TrueHD stream,
+        /// 32-bit floats of an AC-3 family stream and of --render. Integers
+        /// become wider integers or floats exactly; floats become integers
+        /// scaled by 2^(bits-1), rounded to the nearest (ties to even), and
+        /// clipped at full scale, which is counted and warned about with the
+        /// gain that would have avoided it (docs/output.md). An object
+        /// output refuses it.
+        #[arg(long, value_enum, value_name = "FORMAT")]
+        sample_format: Option<SampleFormatArg>,
+        /// Samples: a mono file of each channel instead of one file of every
+        /// channel, each named by the channel's label before the extension:
+        /// OUT.L.wav, OUT.R.wav, OUT.C.wav, ... (OUT.obj1.wav, ... for the
+        /// objects of a TrueHD presentation 3), with the channel's own bit of
+        /// the mask. To files only; an object output, -o - and
+        /// --on-layout-change split refuse it (docs/output.md).
+        #[arg(long)]
+        split_mono: bool,
+        /// Render the object programme to a loudspeaker layout as it is
+        /// decoded, instead of writing it: 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
+        /// 7.1.2, 7.1.4 or 9.1.6; or binaural, for headphones: a virtual
+        /// 7.1.4 folded to the two ears through the HRIR set of --hrir. The
+        /// output is 32-bit float samples in the layout's channel order, or
+        /// left and right (--format wav, pcm, caf or w64; --sample-format
+        /// for integers, --split-mono for a file of each); 5.1 and 2.0 are the
+        /// downmixes the stream's warp mode names, or --warp-mode. The
+        /// loudspeakers are the panner targets of ETSI TS 103 448 annex A,
+        /// bed channels go to them as its table 6 says, and objects behind
+        /// the front and away from ear level are trimmed as its clause 5.3
+        /// says, by the stream's trims (2.0 by those of the 5.1 it folds;
+        /// 7.1.4 and 9.1.6 only by trims the stream gives). A stream without an
+        /// object programme is refused. Experimental: see docs/render.md for
+        /// what is measured.
+        #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
+        render: Option<oadec_engine::render::Target>,
+        /// --render binaural: the head-related impulse responses to fold the
+        /// render through, an HRIR set of oadec's own (FILE.wav and FILE.json
+        /// beside it) that tools/sofa_to_hrir.py makes from a SOFA file.
+        /// oadec carries none; docs/render.md says where to find one. Its
+        /// sample rate must be the stream's.
+        #[arg(long, value_name = "FILE")]
+        hrir: Option<PathBuf>,
+        /// --render binaural: the level of the LFE in both ears, in dB, or
+        /// off. 5.5 when absent, the level of the binaural output of Dolby's
+        /// Atmos renderer (docs/render.md).
+        #[arg(long, value_name = "DB|off", value_parser = args::LfeArg::parse, allow_hyphen_values = true)]
+        binaural_lfe: Option<args::LfeArg>,
+        /// PCM/WAV/CAF/W64: channel order of the samples; `interchange` when
+        /// absent. An object output has the order of its format.
         #[arg(long, value_enum)]
         order: Option<OrderArg>,
         /// Keep access units flagged as duplicates at seamless branches.
@@ -249,8 +305,9 @@ enum Command {
         /// DAMF/ADM: intermediate-spatial-format (ISF) objects, which neither
         /// format can place: refuse the decode (`error`, and what is done
         /// when this is absent), or write the output without them and declare
-        /// the loss (`drop`, exit 4). A PCM or WAVE output needs no policy:
-        /// it decodes the ISF channels and labels them M1, M2, ... (MULZ).
+        /// the loss (`drop`, exit 4). A sample output (PCM, WAVE, CAF,
+        /// Wave64) needs no policy: it decodes the ISF channels and labels
+        /// them M1, M2, ... (MULZ).
         /// There is no `objects`: no public source gives the ring elevations
         /// or channel positions an object output would need.
         #[arg(long, value_enum)]
@@ -271,18 +328,21 @@ enum Command {
         /// the profile; marked in the file, refuses --dolby-origin-tag).
         #[arg(long, value_enum)]
         adm_interpolation: Option<InterpolationArg>,
-        /// DAMF/ADM: name a warp mode in the output: the one the stream declares
-        /// (`stream`; of a TrueHD stream, that of its first whole payload) or a
-        /// given one. Without this the output names none and Dolby's encoders
-        /// write warping, which is not what most E-AC-3 streams declare. See
-        /// docs/dolby-tools.md.
+        /// DAMF/ADM: the warp mode the output names: the one the stream
+        /// declares (`stream`; of a TrueHD stream, that of its first whole
+        /// payload), a given one, or `none`, which Dolby's encoders read as
+        /// warping. Without this the output names the stream's (since round
+        /// 10; `none` is the output of 0.12.0). See docs/dolby-tools.md.
+        /// --render 5.1 or 2.0: the warp mode the downmix follows, the
+        /// stream's when this is absent (docs/render.md).
         #[arg(long, value_enum, value_name = "MODE")]
         warp_mode: Option<WarpArg>,
-        /// DAMF: write the trim configurations of the stream in the header
+        /// DAMF: the trim configurations the header writes: the stream's
         /// (`stream`: those the first payload declares, every trim and
-        /// balance it gives a value for; a TrueHD stream's output keeps none).
-        /// Without this the set writes none and they are counted as dropped.
-        /// See docs/oamd.md.
+        /// balance it gives a value for; of a TrueHD stream, those of its
+        /// first whole payload) or `none`, which counts them as dropped.
+        /// Without this the set writes the stream's (since round 10; `none`
+        /// is the output of 0.12.0). See docs/oamd.md.
         #[arg(long, value_enum, value_name = "MODE")]
         trim_mode: Option<TrimModeArg>,
         /// E-AC-3: write only the 5.1-compatible channels of the independent
@@ -325,11 +385,13 @@ enum Command {
         /// JOC: which decoder the objects follow where the standard prints no
         /// rule or one Dolby's decoder does not keep: the first frame, a
         /// restart of the JOC sequence counter (a splice) and a gap in it.
-        /// standard (the default) is clause 6.6.5 as printed; dolby follows
-        /// Dolby Reference Player 4.3 where it was measured (docs/joc.md says
-        /// which rules were), and is said on stderr. It acts on an E-AC-3
-        /// stream with --format damf or adm; elsewhere it says so on stderr
-        /// and changes nothing.
+        /// dolby, the default (it was standard up to 0.12.0: a change of the
+        /// default output), follows Dolby Reference Player 4.3 where it was
+        /// measured (docs/joc.md says which rules were); standard is clause
+        /// 6.6.5 as printed, the decode of 0.12.0 and earlier. It acts on an
+        /// E-AC-3 stream with --format damf or adm, or with --render. A mode
+        /// given is said on stderr, and elsewhere says so and changes nothing;
+        /// the default is not said.
         #[arg(long, value_enum, value_name = "DECODER")]
         joc_compat: Option<JocCompatArg>,
         /// JOC measurement: hold the matrices back by this many time slots
@@ -365,9 +427,9 @@ enum Command {
         /// unchanged.
         #[arg(long, hide = true, value_name = "DIR")]
         joc_tap: Option<PathBuf>,
-        /// PCM/WAV: what to do when the channels or the sampling frequency
-        /// change in the middle of the stream. stop: end the output at the
-        /// unit that changed (exit 7), which is what a decode to standard
+        /// PCM/WAV/CAF/W64: what to do when the channels or the sampling
+        /// frequency change in the middle of the stream. stop: end the output
+        /// at the unit that changed (exit 7), which is what a decode to standard
         /// output does when this is absent, since a receiver of headerless
         /// samples cannot be told their width changed. fixed: keep the layout
         /// of the first frame group, with silence in the channels a group does
@@ -375,13 +437,13 @@ enum Command {
         /// when this is absent; a TrueHD stream refuses it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
-        /// PCM/WAV: the report of the decode as JSON, instead of the summary
-        /// in text: on standard output, or on standard error when the samples
-        /// go to standard output (-o -).
+        /// PCM/WAV/CAF/W64: the report of the decode as JSON, instead of the
+        /// summary in text: on standard output, or on standard error when the
+        /// samples go to standard output (-o -).
         #[arg(long)]
         json: bool,
-        /// PCM/WAV: write the JSON report of the decode to FILE, `-` for
-        /// standard output, which -o - refuses.
+        /// PCM/WAV/CAF/W64: write the JSON report of the decode to FILE, `-`
+        /// for standard output, which -o - refuses.
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
         /// Measurement of a decode that reads or writes a pipe: write how the
@@ -398,7 +460,7 @@ enum Command {
         /// --programme N writes; to samples in a file only.
         #[arg(long, value_name = "N|all")]
         programme: Option<ProgrammeArg>,
-        /// AC-3/E-AC-3 to wav or pcm, EXPERIMENTAL: decorrelate the coupled
+        /// AC-3/E-AC-3 to samples, EXPERIMENTAL: decorrelate the coupled
         /// channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 (a 3/2 core and
         /// a dependent substream of the side and rear pairs), by a rule
         /// measured on Dolby's decoder; a decode with it is not claimed to
@@ -602,7 +664,7 @@ enum Command {
 
 /// What `-p all` with an object output is told.
 const EVERY_IS_SAMPLES: &str = "-p all writes every presentation of a TrueHD stream as samples, \
-     a file each; an object output is of presentation 3: ask for --format pcm or wav";
+     a file each; an object output is of presentation 3: ask for --format pcm, wav, caf or w64";
 
 /// What `-p all` to standard output, or with a report of a stream decode, is
 /// told.
@@ -620,6 +682,11 @@ const EVERY_TAKES_LITTLE: &str = "-p all decodes a TrueHD stream to samples: it 
      --order and --keep-duplicates, and none of the options of an object output or of an AC-3 \
      family decode";
 
+/// What `--sample-format` or `--split-mono` with an object output is told.
+const SAMPLE_FORM_IS_SAMPLES: &str = "--sample-format and --split-mono shape a decode to \
+     samples: they apply to --format pcm, wav, caf or w64 and to --render; an object output \
+     writes the samples its format names";
+
 /// What `--warp-mode` with a sample output is told.
 const WARP_IS_OBJECTS: &str =
     "--warp-mode names a warp mode in an object output: it applies to --format damf or adm";
@@ -636,6 +703,17 @@ const EXIT_NONCONFORMANT: u8 = 7;
 /// is read to its end here, before the command starts.
 fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
     Ok(progress::watched(Source::named(file)?))
+}
+
+/// The stream a command line names, where the command reads it in one
+/// pass: a file, or standard input for `-`, read as it arrives
+/// ([`Source::once`]).
+fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
+    if file.as_os_str() == oadec_engine::source::STDIN {
+        Ok(Source::stdin_once()?.watched(progress::unmeasured()))
+    } else {
+        stream_named(file)
+    }
 }
 
 /// Says what `--aht-coupling-fill` says of a decode of `source`, a stream
@@ -673,11 +751,14 @@ fn piped(file: &std::path::Path) -> Option<anyhow::Result<std::io::StdinLock<'st
 /// by the decode once it has read what the stream is, says nothing of a mode
 /// it never ran.
 fn joc_compat_does_nothing<T>(
-    compat: JocCompat,
+    given: Option<JocCompat>,
     err: &mut dyn std::io::Write,
     run: impl FnOnce(&mut dyn std::io::Write) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let mut remarks = eac3_objects::JocCompatRemarks::new(compat, err);
+    // the default is not said, here or where it acts (round 10): under
+    // `standard` the remarks are `err` to the byte
+    let said = given.unwrap_or(JocCompat::Standard);
+    let mut remarks = eac3_objects::JocCompatRemarks::new(said, err);
     let done = run(&mut remarks)?;
     remarks.finish()?;
     Ok(done)
@@ -787,7 +868,12 @@ where
             output,
             presentation,
             format,
+            sample_format,
+            split_mono,
             order,
+            render,
+            hrir,
+            binaural_lfe,
             keep_duplicates,
             on_error,
             start,
@@ -874,8 +960,71 @@ where
             // --joc-compat is not refused where it has nothing to act on, so
             // that one command line serves a batch of every kind of stream:
             // a decode to samples makes no objects, and says so once every
-            // refusal below has passed (`joc_compat_does_nothing`)
-            let joc_compat = joc_compat.map_or(JocCompat::Standard, JocCompat::from);
+            // refusal below has passed (`joc_compat_does_nothing`). The
+            // default is dolby (round 10, V6) and is not said: what is said is
+            // the mode the command line gave
+            let joc_compat_given = joc_compat.map(JocCompat::from);
+            let joc_compat = joc_compat_given.unwrap_or(JocCompat::Dolby);
+            if !matches!(render, Some(Target::Binaural))
+                && (hrir.is_some() || binaural_lfe.is_some())
+            {
+                break 'decode Err(anyhow::anyhow!(render::HRIR_IS_BINAURAL));
+            }
+            if let Some(target) = render {
+                let asked = render::Asked {
+                    file,
+                    output,
+                    target,
+                    hrir,
+                    lfe_db: binaural_lfe.map(|l| l.0),
+                    format,
+                    sample_format,
+                    split_mono,
+                    presentation,
+                    every: every || every_programme,
+                    object_options: given_for_objects || trim_mode.is_some(),
+                    order: order.is_some(),
+                    warp: warp_mode.map(Warp::from),
+                    sample_options: json
+                        || report.is_some()
+                        || pipeline_stats.is_some()
+                        || on_layout_change.is_some()
+                        || start.is_some(),
+                    channel_options: core_only || decorrelate || programme.is_some(),
+                    keep_duplicates,
+                    on_error,
+                    no_dither,
+                    no_tpnp,
+                    ecpl_spec,
+                    no_clip_gain,
+                    flat_quadrature,
+                    sparse_as_printed,
+                    steep_as_printed,
+                    joc_lag,
+                    joc_low_band: joc_low_band.map(JocLowBand::from),
+                    joc_phase,
+                    joc_low_fir,
+                    joc_tap: joc_tap.is_some(),
+                    aht_coupling_fill,
+                };
+                break 'decode render::decode(asked, joc_compat, joc_compat_given, err).map(
+                    |verdict| {
+                        if matches!(verdict, Verdict::Clean) {
+                            eprintln!("done");
+                        }
+                        ExitCode::from(verdict.exit_code())
+                    },
+                );
+            }
+            // the form of the samples written, where samples are written
+            let form = Format::from(format).container().map(|container| PcmForm {
+                container,
+                sample: sample_format.map(Into::into),
+                split: split_mono,
+            });
+            if form.is_none() && (sample_format.is_some() || split_mono) {
+                break 'decode Err(anyhow::anyhow!(SAMPLE_FORM_IS_SAMPLES));
+            }
             if every_programme {
                 // Every programme is a file of its own, written in one pass
                 // over a stream read once, from a file or a pipe.
@@ -898,7 +1047,7 @@ where
                 let asked = every::Asked {
                     file,
                     output,
-                    wave: format == FormatArg::Wav,
+                    form: form.expect("an object output is refused above"),
                     pcm: api::PcmOptions {
                         order: order.map_or(Order::Interchange, Order::from),
                         core_only,
@@ -914,7 +1063,7 @@ where
                     report,
                     pipeline_stats,
                 };
-                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
                     every::decode(&asked, err)
                 });
             }
@@ -956,7 +1105,7 @@ where
                     let asked = every::Asked {
                         file,
                         output,
-                        wave: format == FormatArg::Wav,
+                        form: form.expect("an object output is refused above"),
                         pcm: api::PcmOptions {
                             order,
                             keep_duplicates,
@@ -969,7 +1118,7 @@ where
                         report,
                         pipeline_stats,
                     };
-                    break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                    break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
                         every::decode(&asked, err)
                     });
                 }
@@ -988,11 +1137,11 @@ where
                             Err(anyhow::anyhow!(EVERY_TAKES_LITTLE))
                         } else {
                             say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
-                            joc_compat_does_nothing(joc_compat, err, |err| {
+                            joc_compat_does_nothing(joc_compat_given, err, |err| {
                                 decode::run_every(
                                     &source,
                                     &output,
-                                    Format::from(format),
+                                    form.expect("an object output is refused above"),
                                     order,
                                     keep_duplicates,
                                     err,
@@ -1019,6 +1168,7 @@ where
                 stdout_is_terminal: to_stdout && std::io::stdout().is_terminal(),
                 on_layout_change,
                 pipeline_stats: pipeline_stats.is_some(),
+                split_mono,
             }) {
                 break 'decode Err(e);
             }
@@ -1044,7 +1194,7 @@ where
                 || report.is_some()
                 || pipeline_stats.is_some()
                 || on_layout_change.is_some();
-            if streamed && matches!(format, Format::Pcm | Format::Wav) {
+            if let (true, Some(form)) = (streamed, form) {
                 // What does not depend on the stream is refused before it is
                 // read, in the order the checks below make; what depends on
                 // it is refused by the decode once it has told the codec, in
@@ -1081,7 +1231,7 @@ where
                 let asked = samples::Asked {
                     file,
                     output,
-                    wave: format == Format::Wav,
+                    form,
                     pcm: api::PcmOptions {
                         presentation,
                         order,
@@ -1101,11 +1251,21 @@ where
                     report,
                     pipeline_stats,
                 };
-                break 'decode joc_compat_does_nothing(joc_compat, err, |err| {
+                break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
                     samples::decode(asked, err)
                 });
             }
-            let verdict = stream_named(&file).and_then(|source| {
+            // An object output reads its stream once (a TrueHD stream's checks
+            // of `verify` in the same pass), so standard input is read as it
+            // arrives and not taken into memory whole; the tap of the JOC
+            // decode is a second decode of the stream, which still needs it
+            // whole (docs/streaming.md).
+            let named = if matches!(format, Format::Damf | Format::Adm) && joc_tap.is_none() {
+                stream_once(&file)
+            } else {
+                stream_named(&file)
+            };
+            let verdict = named.and_then(|source| {
                 if let Err(e) = damf::check_presentation(format, presentation).and_then(|()| {
                     damf::check_interpolation(adm_interpolation.into(), dolby_origin_tag)
                 }) {
@@ -1245,6 +1405,7 @@ where
                             aht_coupling_fill,
                             // refused above for E-AC-3
                             on_error: None,
+                            render: None,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1264,29 +1425,36 @@ where
                         match free {
                             Err(e) => Err(e),
                             Ok(()) => {
-                                eac3_objects::run_with(&source, &output, &options, joc_compat, err)
-                                    .and_then(|verdict| {
-                                        // The tap is a decode of its own, after
-                                        // the one that wrote the objects: that
-                                        // one is the decode it always was.
-                                        if let Some(dir) = &joc_tap {
-                                            use std::io::Write as _;
-                                            eac3_objects::tap_to_dir(
-                                                &source,
-                                                dir,
-                                                &options,
-                                                eac3_objects::TapOptions::compat(joc_compat),
-                                            )?;
-                                            writeln!(err, "joc tap: {}", dir.display())?;
-                                        }
-                                        Ok(verdict)
-                                    })
+                                eac3_objects::run_as(
+                                    &source,
+                                    &output,
+                                    &options,
+                                    joc_compat,
+                                    joc_compat_given.is_some(),
+                                    err,
+                                )
+                                .and_then(|verdict| {
+                                    // The tap is a decode of its own, after
+                                    // the one that wrote the objects: that
+                                    // one is the decode it always was.
+                                    if let Some(dir) = &joc_tap {
+                                        use std::io::Write as _;
+                                        eac3_objects::tap_to_dir(
+                                            &source,
+                                            dir,
+                                            &options,
+                                            eac3_objects::TapOptions::compat(joc_compat),
+                                        )?;
+                                        writeln!(err, "joc tap: {}", dir.display())?;
+                                    }
+                                    Ok(verdict)
+                                })
                             }
                         }
                     }
                 } else if eac3::is_eac3(&source).unwrap_or(false) {
                     crate::args::say_aht_coupling_fill(err, aht_coupling_fill, true, !no_dither)?;
-                    joc_compat_does_nothing(joc_compat, err, |err| {
+                    joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
                             &source,
                             &output,
@@ -1300,6 +1468,8 @@ where
                                 programme,
                                 decorrelate,
                                 aht_coupling_fill,
+                                sample_format: sample_format.map(Into::into),
+                                split_mono,
                             },
                             out,
                             err,
@@ -1332,13 +1502,14 @@ where
                         aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                         joc: JocOverrides::default(),
                         on_error,
+                        render: None,
                     };
-                    joc_compat_does_nothing(joc_compat, err, |err| {
+                    joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)
                     })
                 } else {
                     say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
-                    joc_compat_does_nothing(joc_compat, err, |err| {
+                    joc_compat_does_nothing(joc_compat_given, err, |err| {
                         decode::run(
                             &source,
                             &output,
@@ -1349,6 +1520,8 @@ where
                                 keep_duplicates,
                                 start,
                                 on_error: on_error.unwrap_or(OnError::Conceal),
+                                sample_format: sample_format.map(Into::into),
+                                split_mono,
                             },
                             err,
                         )
@@ -1447,7 +1620,13 @@ where
             Some(stdin) => stdin.and_then(|stdin| {
                 au_dump::run_from(STDIN_NAME, stdin, Some(progress::unmeasured()), index, json)
             }),
-            None => stream_named(&file).and_then(|source| au_dump::run(&source, index, json)),
+            None => stream_named(&file).and_then(|source| {
+                if eac3::is_eac3(&source)? {
+                    au_eac3::run(&source, index, json)
+                } else {
+                    au_dump::run(&source, index, json)
+                }
+            }),
         }
         .map(|()| ExitCode::SUCCESS),
         Command::Rules { id, json, markdown } => {

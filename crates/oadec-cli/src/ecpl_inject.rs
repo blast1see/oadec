@@ -2057,4 +2057,82 @@ interp 1
         let off = e.iter().zip(&s).filter(|(a, b)| a != b).count();
         assert_eq!(off, 0, "{off} samples differ");
     }
+
+    /// A frame the decoder holds back for enhanced coupling is rendered with
+    /// the decorrelation it was given under: a scope that changes while the
+    /// decoder holds it takes effect from the next frame on.
+    #[test]
+    fn a_held_frame_keeps_the_decorrelation_it_was_given_under() {
+        use oadec_eac3::{Decorrelation, DecorrelationStatus, NotApplied, ProgrammeScope};
+        // only frame 0 is enhanced: the decoder holds every frame after it
+        let frames = inject("amp all\nangle 0\nchaos 0\nframes every 100000\n", "held");
+        // the scope changes while frame 19 is held, the mode while frame 24 is
+        let (switch, off) = (20, 25);
+        assert!(frames.len() > off + 2);
+        let start = |dec: &mut Decoder| {
+            dec.set_decorrelation(Decorrelation::Experimental, ProgrammeScope::CoreOnly);
+        };
+        let pcm = |d: Option<oadec_eac3::Decoded>| -> Vec<u32> {
+            d.map(|d| d.pcm.iter().flatten().map(|v| v.to_bits()).collect())
+                .unwrap_or_default()
+        };
+        // the full reading holds a frame for the next one's first block
+        let opts = Options {
+            ecpl_full: true,
+            ..Options::default()
+        };
+        let (mut moved, mut stayed) = (Decoder::new(opts), Decoder::new(opts));
+        start(&mut moved);
+        start(&mut stayed);
+        let mut applied = 0;
+        for (f, bytes) in frames.iter().enumerate() {
+            if f == switch {
+                assert!(moved.holds_a_frame(), "frame {} is not held", f - 1);
+                moved
+                    .set_decorrelation(Decorrelation::Experimental, ProgrammeScope::WithDependents);
+                assert_eq!(moved.decorrelation(), Decorrelation::Experimental);
+            }
+            if f == off {
+                assert!(moved.holds_a_frame(), "frame {} is not held", f - 1);
+                moved.set_decorrelation(Decorrelation::Off, ProgrammeScope::WithDependents);
+                // what is said holds for the frames given from now on
+                assert_eq!(moved.decorrelation(), Decorrelation::Off);
+            }
+            let (a, b) = (
+                moved.decode(bytes).expect("decode"),
+                stayed.decode(bytes).expect("decode"),
+            );
+            if f <= switch {
+                // up to frame switch - 1, rendered at call switch
+                assert_eq!(
+                    moved.decorrelation_status(),
+                    stayed.decorrelation_status(),
+                    "call {f}"
+                );
+                assert_eq!(pcm(a), pcm(b), "call {f}");
+                applied +=
+                    usize::from(stayed.decorrelation_status() == DecorrelationStatus::Applied);
+            } else {
+                let why = if f <= off {
+                    NotApplied::WithDependents
+                } else {
+                    NotApplied::Off
+                };
+                assert_eq!(
+                    moved.decorrelation_status(),
+                    DecorrelationStatus::NotApplied(why),
+                    "call {f}"
+                );
+            }
+        }
+        assert!(
+            applied > 0,
+            "the scope before the change decorrelated nothing"
+        );
+        assert!(moved.flush().expect("flush").is_some());
+        assert_eq!(
+            moved.decorrelation_status(),
+            DecorrelationStatus::NotApplied(NotApplied::Off)
+        );
+    }
 }

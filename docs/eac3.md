@@ -315,6 +315,10 @@ four are the same specification, and for enhanced coupling they disagree.
   | the same, side and rear | -0,4 -0,4 -0,3 -0,3 | 72,3 71,6 87,8 89,4 |
   | 7.1 library stream, core | -1,0 -0,3 | 40,2 42,4 |
   | the same, side and rear | 1,8 2,1 2,0 2,2 | 50,2 49,4 47,3 49,3 |
+  | DEE 7.1 384 noise, core | -1,2 -0,5 | 89,4 83,2 |
+  | the same, side and rear | 1,7 1,6 1,2 1,5 | 50,2 48,8 46,0 44,8 |
+  | DEE 7.1 448 noise, core | -0,1 0,6 | 91,6 90,8 |
+  | the same, side and rear | 1,8 1,7 1,4 1,7 | 50,6 50,2 50,2 49,9 |
 
   The eleven streams of the first rows were held out of every measurement
   the rule was read from, and the rule was frozen before its one look at
@@ -323,22 +327,45 @@ four are the same specification, and for enhanced coupling they disagree.
   this decoder, and the mode agree to 137 to 152 dB on the eleven, to 134
   to 153 dB on seven of nine streams the rule was read from (95 to 101 dB
   on one, 41 to 47 dB on the one with transient pre-noise processing
-  below), and to 129 to 154 dB on both 7.1 streams. The 7.1 rows are two
-  streams of libraries; no 7.1 stream was made for the check, and the 7.1
-  fixture of the tests has no coupling.
+  below), and to 129 to 154 dB on both 7.1 streams of libraries. The last
+  two 7.1 streams were made for the check: eight channels of noise that
+  share part of their signal, encoded by the Dolby Encoding Engine 5.2.1
+  (`pcm_to_ddp`, `encoder_mode` `ddp71`; the engine's later command-line
+  encoder writes no 7.1), the core coupled from bin 61 and the dependent
+  substream from bin 37 in every block, 75 frame groups measured. With
+  `--aht-coupling-fill dolby` the side and rear pairs of the 384 kbit/s
+  stream stand at 52,3 51,8 50,8 49,5; the rest is unchanged. Forty groups
+  of that stream are the coupled 7.1 fixture of the tests.
 
   What the mode does not claim, and where it was not measured:
 
-  - That it equals Dolby's decode. Some channels stand at 33 dB; what is
-    left is not known.
+  - That it equals Dolby's decode. Some channels stand at 33 dB. On the
+    3/2 stream with bursts, Dolby's coupled coefficients are the plain ones
+    and the filtered ones mixed band by band to 140 dB, as the rule mixes
+    them; the error lies in the first four blocks after a burst, where
+    Dolby's decode lets more of the filtered part through than the
+    transient control of the rule does, and from the fifth block on the two
+    decay alike. How Dolby's control reads a burst there is not known.
   - A frame of fewer than six blocks runs with its own blocks; a concealed
     frame, a reset, a change of layout, mode or scope bring every state
-    back to its start, the generator included. Neither was measured.
+    back to its start, the generator included. Under the full reading of
+    enhanced coupling (`--ecpl-spec`), where a frame is held back one call,
+    a change of mode or scope holds from the frames given after it: the
+    held frame keeps what it was given under. No encoder at hand writes a
+    frame of fewer than six blocks. A frame whose checksum fails is decoded,
+    not concealed. On a 2/0 stream with three frames that do not parse,
+    Dolby's decoder leaves out about three frames of output at each; in the
+    seconds after them the coupled band agrees with Dolby's to 25 to 31 dB
+    whether the states start again, are kept or are set to zero (the three
+    within 0.5 dB), so the choice could not be read.
   - Transient pre-noise processing runs on the decorrelated samples. On one
     quiet 3/2 stream with it (a stream the rule was read from), decoded with
     `--no-tpnp`, the decode and the reference model agree to 148 dB; with
-    it, to 41 to 47 dB. Which comes first in Dolby's decoder was not
-    measured.
+    it, to 41 to 47 dB. Against Dolby's decoder this order stands nearer
+    than the decorrelation added after the processing: on that stream by
+    0.1 to 0.4 dB on three channels and 2.9 dB on the fourth, and by 9 to
+    14 dB on a 3/2 stream made for the check whose bursts take the
+    processing in 84 of 250 frames.
   - 2/0 with the LFE, a substream converted from AC-3, a dependent
     substream of any other programme and the core of a programme with other
     dependents are left as the standard has them. Whether a dependent
@@ -355,10 +382,11 @@ four are the same specification, and for enhanced coupling they disagree.
     TrueHD stream refuse it.
 
   On the command line `decode --decorrelate` turns it on for a decode to
-  samples (`--format wav` or `pcm`, to a file or to standard output). The
-  summary (`Decorrelation:`) and the JSON report (`decorrelation`) say, for
-  the programme, the outcome of every frame of its substreams: applied, or
-  not and why (`decorrelation not applied: AC-3 stream`, `... no coupling`,
+  samples (`--format pcm`, `wav`, `caf` or `w64` to a file, and `pcm` or
+  `wav` to standard output). The summary (`Decorrelation:`) and the JSON
+  report (`decorrelation`) say, for the programme, the outcome of every
+  frame of its substreams: applied, or not and why
+  (`decorrelation not applied: AC-3 stream`, `... no coupling`,
   `... unproven mapping (programme has dependent substreams)`, `... concealed
   frame` and the others of `NotApplied`), and how many frames each. With
   the mode off nothing waits and the decode is the same to the byte. The
@@ -381,7 +409,11 @@ four are the same specification, and for enhanced coupling they disagree.
 - **Decoder delay.** The first 256 output samples are the first block's
   half window over silence. The Dolby decoder drops them; FFmpeg and oadec
   keep them. Object metadata counts time from the first frame's first
-  sample, so the object output drops them too.
+  sample, so the object output drops them too; with them dropped, output
+  sample `n·1536` is the first sample of frame `n` on the encoder's
+  timeline, and an event is placed there plus its `smploffst` with nothing
+  taken off (round 10: before, the delay came off the events too and they
+  were 256 samples early against the same encoder's TrueHD).
 - **Block switching.** The pair of 256-sample transforms takes the even
   coefficients for the first half and the odd ones for the second, as
   clause 6.9.4.2 says; swapping them ruins every switched block (tried).
@@ -546,8 +578,8 @@ L C R Ls Rs LFE Lrs Rrs.
   It matters more than it sounds: `Frame::parse` seeks the audio blocks to the
   bit the `bsi` ended at, so one bit wrong there misreads the whole frame, and
   the frame CRC will not catch it because the CRC is over the bytes. The check
-  that settled it was bit slack, `frame_bytes * 8 - used_bits`: on the 1917
-  extract the dependent substream leaves 18 to 1 281 bits unread over 1 875
+  that settled it was bit slack, `frame_bytes * 8 - used_bits`: on the
+  extract of a Dolby Digital Plus 7.1 track the dependent substream leaves 18 to 1 281 bits unread over 1 875
   frames, and the floor of exactly 18 is the mandatory `auxdatae` and error
   check that closes every frame.
 
@@ -1030,6 +1062,85 @@ decodes with every frame in its place, and stands against Dolby's decode at
 118,5 dB at the median from its first frame to its last, its 1 310 frames
 that end inside their tail at 108,5
 (`audit/evidence/engine-round-2026-11/64-mantissa-codes-above-their-range.json`).
+
+## What a frame breaks of the constraints on an encoder
+
+ETSI TS 102 366 says of many elements that an encoder "shall not" code them
+one way, and a decoder can still read a frame that does: an exponent strategy
+of reuse in block 0 (clauses 4.4.3.21 to 4.4.3.23), coupling with one channel
+in it (clause 4.5, item 5), exponents reused after the bins they cover moved
+(clause 4.5, item 6). The parser goes past such a place as a decoder has to,
+with what it holds from the block before or from nothing, and it now records
+each place it goes past (`oadec_eac3::Breach`). `verify` files every one under
+a rule of its own, at the frame and substream it is in:
+
+| Rule | What breaks it | Clauses |
+|---|---|---|
+| `audblk.exponent_reuse` | an exponent strategy of reuse with no exponents to reuse: a channel's or the LFE channel's in block 0, the coupling channel's in block 0 or where coupling begins | 4.4.3.21 to 4.4.3.23; 4.5, items 3 and 4 |
+| `audblk.parameter_reuse` | `cplstre`, `rematstr`, `baie`, `snroffste` or `deltbae` of reuse in block 0; `cplcoe`, `cplleake` or `cpldeltbae` of reuse where coupling, or the channel in it, begins | 4.4.3.7, .14, .19, .30, .36, .44, .48, .49 |
+| `audblk.reuse_after_change` | a channel's exponents reused after its end mantissa moved, the coupling channel's after the coupling range moved, the rematrixing flags after their number changed | 4.5, item 6 |
+| `audblk.coupling_channels` | coupling in a 1/0 or 1+1 frame, or with fewer than two channels in it | 4.5, item 5 |
+| `audblk.spx_region` | spectral extension that has no region to copy from (`spxstrtf` at or above the begin) or none to fill (the end at or below the begin) | E.1.3.3.4 to E.1.3.3.6, E.2.6.4.1 |
+| `audblk.delta_reserved` | a delta bit allocation code of 3 | 4.4.3.48, 4.4.3.49, Table 4.11 |
+| `audblk.delta_range` | delta segments that reach past the fifty bands | 6.2.2.6; 6.10.2, items 15 and 16 |
+| `bsi.dialnorm_reserved` | a `dialnorm` or `dialnorm2` of 0, which a decoder takes as -31 dB | 4.4.2.8, 4.4.2.16 |
+| `audfrm.unused_flag` (information) | `ahte`, `transproce`, `spxattene` or `frmfgaincode` set in a frame that does not use the tool | E.1.3.2.2, .4, .8, .11 |
+| `frame.five_eighths` | AC-3: the syncinfo, the bsi and blocks 0 and 1 past the first five eighths of the frame, or the mantissas of block 5, the auxiliary data the frame declares and the error check over the last three eighths | 4.5, items 1 and 2; 6.10.1, Table 6.34 |
+| `substream.order` | a stream that does not begin with independent substream 0, an independent or a dependent substream out of the order of its ids, a dependent substream after one converted from AC-3 | E.1.3.1.1, E.1.3.1.2 |
+| `substream.alignment` | an independent substream after 0 with another block count or sample rate | E.1.3.1.2 |
+| `emdf.payload_frequency` | more than one Object Audio Metadata or JOC payload in a frame | TS 103 420, 8.2 and Table 55 |
+| `disc.bd_primary` (an error, under `--require-disc bd` alone) | a stream no Blu-ray Disc takes as primary audio: Dolby Digital over 640 kbit/s or 5.1, Dolby Digital Plus over 4.736 Mbit/s or 7.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.1, Figure 3-4 |
+
+All are warnings but the information one and the disc: none changes the
+exit code of `verify` or of a delivery, and `--fail-on warning` makes them
+count. The
+substream order is followed from the headers alone; the payloads are counted
+in the pass over the skip fields. `oadec au FILE --index N` prints frame `N`
+field by field with what it breaks, under the same rules.
+
+Each rule rests on a clause that says "shall" of the element, and on what a
+census of real streams found. The 80 AC-3 and E-AC-3 streams of the corpus
+were read whole, and every AC-3 and E-AC-3 track of a library from its first
+frames (the heads of 1146 tracks, 4,901,304 frames) and 6
+tracks whole (1,175,381 frames): three frames broke a rule, all of them `frame.five_eighths`: AC-3 frames whose CRCs hold, between frames that keep to the clause, two with blocks 0 and 1 past the five eighths and one with the mantissas of block 5 over the three eighths. Their encoders wrote them so, and the rule stays a warning. Nothing else a report says
+changed, and no exit code did
+(`audit/evidence/round-10-2026-12/i4-eac3-rule-census.json`).
+
+Where the documents disagree, both readings are taken as valid and a rule
+fires only on a stream that breaks both: none of these rules turns on one of
+the differences between V1.2.1 and V1.4.1 of TS 102 366 and A/52:2018. Two
+readings were chosen with care:
+
+- Item 2 of clause 4.5 puts the mantissas of block 5, the auxiliary data and
+  the error check in the last three eighths of the frame. The auxiliary data
+  can be every bit the blocks leave (`auxbits`, which makes the item say that
+  block 5's mantissas begin at the five-eighths point or after it) or the
+  data `auxdatal` declares. A frame breaks the item where it breaks both,
+  which is where the mantissas of block 5, the declared data with `auxdatal`
+  and `auxdatae`, and the error check take more than three eighths. The
+  first reading alone would name every frame of an encoder that leaves its
+  spare bits after block 5, `oadec-synth`'s among them, and two tracks of the
+  census; the one frame of the census that breaks the item breaks both.
+- A mantissa code above its range is still no finding of a rule (above): it
+  is read as the top of the range, as Dolby's decoder reads it.
+
+Not checked, because no clause says it of the element or because it is
+inferred and not stated: spectral extension with no channel in it, a delta
+bit allocation reused after the bins it covers moved, coupling coordinates
+reused after the band structure changed.
+
+What a disc allows is judged when a run asks, as it is of a TrueHD stream:
+`verify --require-disc bd` holds the stream to Figure 3-4 of the BDA white
+paper, and files what breaks it under `disc.bd_primary`, an error. The rate
+is the stream's, every substream of every programme: the bytes from one
+syncframe that opens a frame (an AC-3 one, or independent substream 0) to
+the next, over the time the first decodes to. A stream with a syncframe of
+E-AC-3 is Dolby Digital Plus. The channels are the programme's, the LFE
+channel among them. `hddvd` and `dvda` are refused for this family, and the
+secondary audio stream of Figure 3-5 (Dolby Digital Plus to 256 kbit/s) and
+the bounds of a broadcast are not checked: no option names them yet. Of
+the 807 tracks of the census run with `--require-disc bd`, three break
+Figure 3-4, all AC-3 2/0 at 44.1 kHz, as their container says too.
 
 ## Delta bit allocation, on frames written for it
 

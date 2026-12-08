@@ -126,7 +126,7 @@ oadec_diag::catalog! {
         id: "config.changed",
         severity: Error,
         legacy: Some("config_changes"),
-        summary: "a major sync changes the format, the substreams or the rate the first one declared, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync",
+        summary: "a major sync changes the format, the substreams or the rate the first one declared, or brings them back, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync",
         provenance: [measured(RATES)],
     },
     /// Extra-data length parity.
@@ -358,7 +358,7 @@ oadec_diag::catalog! {
         id: "evo.oamd_unusable",
         severity: Error,
         legacy: None,
-        summary: "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so",
+        summary: "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload since the major sync that declared the programme: an object output can make nothing of it and says so",
         provenance: [measured(MATRIX)],
     },
     /// An Object Audio Metadata payload of another syntax version.

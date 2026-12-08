@@ -1,0 +1,185 @@
+# Outputs of a decode to samples
+
+`oadec decode` writes the samples of a stream, or of a render of its
+objects, in one of four containers, in the sample format the decode makes or
+in the one asked for, as one file of every channel or as a mono file of each.
+The object outputs (`--format damf`, `--format adm`) are of another kind and
+are described in the [README](../README.md) and
+[`dolby-tools.md`](dolby-tools.md); none of what follows applies to them, and
+`--sample-format` and `--split-mono` with either are refused (exit 2).
+
+## Containers: `--format`
+
+| `--format` | What is written | Sizes | To standard output (`-o -`) |
+|---|---|---|---|
+| `pcm` | Headerless samples, interleaved, little-endian | none | yes |
+| `wav` (the default) | `WAVE_FORMAT_EXTENSIBLE`: a 40-byte `fmt ` with the valid bits, the channel mask and the subtype (PCM or IEEE float), then `data` | 32-bit; a file past 4 GiB becomes RF64, its `JUNK` chunk the `ds64` | yes, with sizes of `0xFFFFFFFF` ([`streaming.md`](streaming.md)) |
+| `caf` | Core Audio Format: `desc` (`lpcm`, little-endian, integer or float), `chan`, then `data` | 64-bit | no |
+| `w64` | Sony Wave64: the chunks of WAVE under GUIDs, the same extensible `fmt `, 8-byte alignment | 64-bit | no |
+
+The samples are the same bytes in every container: a `caf` or `w64` file
+holds exactly what `--format pcm` writes, after its header.
+
+CAF and Wave64 are for programs that read no RF64, or files that are past
+4 GiB and have to stay one file. Both state their sizes in the header, which
+is written when the file is closed; a pipe cannot be gone back over, so `-o -`
+with either is refused (exit 2) in a sentence that names the format.
+
+The `chan` chunk of a CAF file says what the channel mask of a WAVE file of
+the same decode says: `kCAFChannelLayoutTag_UseChannelBitmap` with the same
+bits (CAF's channel bitmap gives each bit the speaker WAVE gives it), or,
+where the mask is 0, `kCAFChannelLayoutTag_DiscreteInOrder` with the number
+of channels, which names none of them. The DAMF set's audio file is CAF as
+well, written by the same writer, in its own form (big-endian 24-bit
+integers, no `chan`); it is unchanged.
+
+## Sample formats: `--sample-format`
+
+When it is absent, a decode writes the samples it makes:
+
+| Decode | Samples |
+|---|---|
+| TrueHD and MLP | 24-bit integers (`s24`), the lossless samples |
+| AC-3 and E-AC-3 | 32-bit IEEE floats (`f32`) |
+| `--render` | 32-bit IEEE floats (`f32`) |
+
+`--sample-format s24`, `s32` or `f32` writes that format instead, little-endian
+in every container. The format the decode makes, asked for by name, writes
+the same file as when nothing is asked. A conversion follows one rule:
+
+- **Integers to wider integers** (`s24` to `s32`): shifted left by eight bits.
+  Exact.
+- **Integers to floats** (`s24` to `f32`): divided by 2^23. Exact, since a
+  float has 24 bits of significand: -2^23 becomes -1.0, and 2^23-1 becomes
+  1 - 2^-23 (the largest float below 1.0 is 1 - 2^-24, which no `s24`
+  sample becomes).
+- **Floats to integers** (`f32` to `s24` or `s32`): multiplied by 2^(bits-1),
+  which is exact, rounded to the nearest integer, a tie to the even one, and
+  clipped to the integers: what is 2^(bits-1) or more becomes 2^(bits-1)-1,
+  what is below -2^(bits-1) becomes -2^(bits-1). So -1.0 is the smallest
+  integer, exactly, and +1.0 is one step above the largest and is clipped to
+  it. A float that came from a 24-bit integer becomes that integer again. A
+  NaN, which no decode makes, becomes 0.
+
+The scale is the one the integers-to-floats direction uses, so that the two
+directions meet. It is also FFmpeg's: measured in round 10 on E-AC-3
+decodes and renders, `ffmpeg -c:a pcm_s32le` of oadec's float file gives
+oadec's `s32` samples, every one. FFmpeg's `pcm_s24le` does not give oadec's
+`s24`: it converts to 32-bit integers first and drops the low byte, which
+rounds down, so that 14 to 49% of the samples of those decodes were one step
+below oadec's, and none above. oadec rounds to the nearest 24-bit integer
+directly.
+
+A conversion to integers that clips says so, on standard error, whatever else
+the run writes; here, the 2.0 render of a one-minute TrueHD stream with
+`--sample-format s24`:
+
+```text
+warning: 427 samples clipped to 24-bit integers (peak +2.08 dBFS); a gain of -2.09 dB or lower would avoid it, and --sample-format f32 keeps them
+```
+
+The count is of samples written at an end of the integers, the peak is the
+largest magnitude converted, and the gain is the one, rounded down to a
+hundredth of a dB, that brings the peak to the largest float the conversion
+keeps: 1 - 2^-23 for `s24` (the float above it rounds up to 2^23) and
+1 - 2^-24 for `s32`, the largest float below 1.0. Where the rounding of the
+gain or of the product would still clip, the gain said is a hundredth lower:
+applied to the floats as a 32-bit factor or in double precision, it clips
+nothing. With `--json` or `--report`, the report has the same in `clipped`:
+`samples` always, `peak_dbfs` (`null` where the peak is 0, as of silence),
+and `gain_db` (`null` where nothing was clipped); with no conversion to
+integers it has no `clipped`. A clip does
+not change the exit code: the samples written are the decode, in the format
+asked for, and the run says what that format could not hold and what avoids
+it. A TrueHD decode never clips, since its integers only widen.
+
+A render to integers is the float render by this rule. A float render is not
+clipped: a sample above full scale stays in the file, and the run says how
+many there were ([`render.md`](render.md)).
+
+## A mono file of each channel: `--split-mono`
+
+`--split-mono` writes each channel to a file of its own instead of one file
+of every channel, in the container and the sample format asked for, as the
+samples are decoded. The files are made when the first frame says how many
+channels there are; a stream that is refused, or holds nothing, leaves none.
+
+**Names.** A file is named by the channel's label, put before the extension
+of the output named, or after a name that has none:
+
+```text
+oadec decode film.thd -p 2 --split-mono -o film.wav
+    film.L.wav film.R.wav film.C.wav film.LFE.wav film.Lb.wav film.Rb.wav ...
+oadec decode film.thd -p 2 --split-mono --format pcm -o out/film
+    out/film.L out/film.R ...
+```
+
+The label is the one the run prints for the channel: the `channels:` line of
+a TrueHD decode, with `obj1`, `obj2`, ... for the objects of presentation 3
+after the bed's labels; the channels of the programme of an AC-3 or E-AC-3
+decode, in the order written; the loudspeakers of a render, in the order of
+its layout ([`render.md`](render.md)), and `L` and `R` of a binaural render.
+A character other than an ASCII letter, a digit, `-` or `_` becomes `_`, a
+channel without a label is `chN` (counted from 1), and a label met a second
+time, in capitals or not, takes its position after a `-` (`L-3`), as often as
+it takes to differ from every name before it, so that no two files are one,
+also where the file system does not tell `L` from `l`.
+With `-p all` or `--programme all`, the member's file is split:
+`film.p2.L.wav`, `film.g0.L.wav`. The output named is not itself made.
+
+The run lists the files after its summary, in the order of the channels
+(`split into 8 mono files: film.L.wav film.R.wav ...`); the JSON report of
+`--json` and `--report` lists them as its `parts`, with `split_mono` true.
+
+**Masks.** Each file of a WAVE, CAF or Wave64 output states its channel: the
+mask of a mono file is the channel's own speaker bit, and 0 where WAVE has
+none (an object, a wide or top middle loudspeaker, the second LFE). A mono
+file carries its bit even where the file of every channel has a mask of 0
+because another channel has none, as in a render to 7.1.2 or 9.1.6.
+The run warns of the files without a bit by their channels, as a render's
+note does (`warning: WAVE has no channel mask bit for obj1, obj2; writing an
+unassigned mask in their files`), and of nothing where every file has its
+bit: the mask of 0 of the whole output, for a channel without a bit or for
+`--order stream`, is not written. Headerless files state no channel, and
+are warned of nothing.
+
+**What it costs.** Each file buffers a megabyte before it writes; nothing of
+the stream is held whole. Each sample is copied to its channel's buffer on
+the way: on the one-minute streams measured in round 10, a split decode took
+13 to 24% longer than the same decode to one file, a split 7.1.4 render 9%.
+A WAVE file of one channel becomes RF64 on its own when it passes 4 GiB.
+
+**Refused** (exit 2): `-o -`, since standard output is one stream;
+`--on-layout-change split`, which makes files of the output's name too, for a
+layout whose channels may be named otherwise; and the object outputs.
+
+## Which programs read them
+
+Measured in round 10 with FFmpeg (a build of 2026-11-30) and SoX 14.4.2 (its
+Windows build), on oadec's files of three TrueHD decodes (5.1, 7.1, and the
+twelve channels of presentation 3 of an object stream), two E-AC-3 decodes
+(7.1 and 5.1) and three renders (7.1.4, 9.1.6, binaural), each in the
+decode's own sample format and in `s24`, `s32` and `f32`, as one file and as
+mono files. What a program reads back is compared sample for sample with
+oadec's `--format pcm` output of the same decode.
+
+| | `wav` | `caf` | `w64` | `--split-mono` |
+|---|---|---|---|---|
+| FFmpeg | every sample, in every format | every sample, in every format | every sample, in every format | every file, in all three |
+| SoX 14.4.2 | integers: every sample; floats: below | not read: no CAF handler | not read: no Wave64 handler | the WAVE files, as `wav` |
+
+FFmpeg reads the channel masks as oadec writes them: `5.1(side)`, `7.1`,
+`7.1.4` and `stereo`, no layout where the mask is 0 (presentation 3, 9.1.6),
+and the loudspeaker of each mono file (`FL`, `TFL`, ...; none for an object
+or a top middle or wide loudspeaker).
+
+SoX's float path does not keep every bit. The floats of a TrueHD decode,
+24-bit integers divided by 2^23, come back exact; those of an E-AC-3 decode
+or a render, most of them, come back within 3.1·10^-8 (about 2^-25, below
+-150 dBFS) of oadec's. The same decodes written as `s24` or `s32` come back
+exact, so the difference is SoX's, not the file's.
+
+Past 4 GiB: the 7.1 decode of an 84-minute TrueHD stream, 5.8 GB of
+samples, written as `w64`, `caf` and `wav` (which became RF64). FFmpeg read
+each back to the samples of `--format pcm -o -`, byte for byte; so did SoX
+the RF64 file.

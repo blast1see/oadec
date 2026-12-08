@@ -6,6 +6,12 @@ exit 0
   "declared_loss": false,
   "losses": [],
   "overrides": [],
+  "policy": {
+    "first_frame": "own-matrix",
+    "gap": "reset-ramp",
+    "joc_compat": "dolby",
+    "splice": "mute-keep-own"
+  },
   "ramp_sources": {},
   "schema": 2,
   "target": "damf"
@@ -19,6 +25,12 @@ exit 0
   "declared_loss": false,
   "losses": [],
   "overrides": [],
+  "policy": {
+    "first_frame": "own-matrix",
+    "gap": "reset-ramp",
+    "joc_compat": "dolby",
+    "splice": "mute-keep-own"
+  },
   "ramp_sources": {},
   "schema": 2,
   "target": "adm"

@@ -94,7 +94,8 @@ pub const FIXED_LAYOUT_IS_EAC3: &str = "--on-layout-change fixed keeps the layou
 
 /// What a policy for a change of layout with an object output is told.
 pub const LAYOUT_CHANGE_IS_SAMPLES: &str = "--on-layout-change says what a decode to samples \
-     does when the channels or the sampling frequency change: it applies to --format pcm or wav";
+     does when the channels or the sampling frequency change: it applies to --format pcm, wav, \
+     caf or w64";
 
 /// What is done when the channels or the sampling frequency of a stream
 /// change in the middle of it.
@@ -147,6 +148,10 @@ pub struct StreamOptions {
     /// The samples go into a WAVE stream or file, which names its channels:
     /// a TrueHD channel its mask has no bit for is warned about.
     pub wave: bool,
+    /// The samples go into a file of each channel (`--split-mono`), each
+    /// with its channel's own speaker bit: what is warned of is the channels
+    /// whose files have none, and not the mask of the whole.
+    pub split: bool,
     /// Who is told how far the decode has read; nobody where `None`.
     pub watcher: Option<Arc<dyn Watcher>>,
     /// The length of the stream where it is known, for the watcher.
@@ -164,6 +169,7 @@ impl StreamOptions {
             pcm: PcmOptions::default(),
             on_layout_change: Some(LayoutChange::Stop),
             wave: false,
+            split: false,
             watcher: None,
             size: None,
         }
@@ -187,11 +193,7 @@ impl Layout {
     /// Bytes of one sample of every channel.
     #[must_use]
     pub const fn frame_bytes(self) -> usize {
-        self.channels as usize
-            * match self.sample {
-                WavSample::Int24 => 3,
-                WavSample::Float32 => 4,
-            }
+        self.channels as usize * self.sample.bytes()
     }
 
     /// The WAVE `fmt ` of samples of this shape at `rate`.
@@ -239,6 +241,12 @@ pub enum StreamEvent {
         layout: Layout,
         /// The sampling frequency, in hertz.
         rate: u32,
+        /// The names of the channels in the order written, as the summary
+        /// prints them: what the files of a split output are named by.
+        names: Vec<String>,
+        /// The WAVE speaker bit of each channel as a mask, zero where WAVE
+        /// has none: what each file of a split output is marked with.
+        masks: Vec<u32>,
     },
     /// The channels or the sampling frequency changed at a unit. With
     /// [`LayoutChange::Stop`] nothing of that unit or after it is written.
@@ -803,13 +811,25 @@ fn remarks(said: &[u8], into: &mut Vec<StreamEvent>) {
 #[derive(Debug, Default)]
 struct Kept {
     wave: bool,
+    split: bool,
     spec: Option<WavSpec>,
     bytes: Vec<u8>,
+    names: Vec<String>,
+    masks: Vec<u32>,
 }
 
 impl decode::PcmSink for Kept {
     fn states_the_channels(&self) -> bool {
         self.wave
+    }
+
+    fn splits(&self) -> bool {
+        self.split
+    }
+
+    fn channel_names(&mut self, names: &[String], masks: &[u32]) {
+        self.names = names.to_vec();
+        self.masks = masks.to_vec();
     }
 
     fn begin(&mut self, spec: WavSpec) -> io::Result<()> {
@@ -983,6 +1003,8 @@ struct TrueHd {
     every: bool,
     /// The samples go into a WAVE stream or file, which names its channels.
     wave: bool,
+    /// The samples go into a file of each channel.
+    split: bool,
     /// The members, once the first unit has said which they are.
     lanes: Vec<ThdLane>,
     checks: Checks,
@@ -1049,6 +1071,8 @@ impl ThdLane {
                 format,
                 layout,
                 rate: spec.rate,
+                names: self.kept.names.clone(),
+                masks: self.kept.masks.clone(),
             });
         }
         if taken == Taken::Stopped
@@ -1116,6 +1140,7 @@ impl TrueHd {
             follow: options.on_layout_change == Some(LayoutChange::Split),
             every,
             wave: options.wave,
+            split: options.split,
             opts: decode::Options {
                 presentation: pcm.presentation,
                 format: decode::Format::Pcm,
@@ -1123,6 +1148,8 @@ impl TrueHd {
                 keep_duplicates: pcm.keep_duplicates,
                 start: pcm.start,
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
+                sample_format: None,
+                split_mono: false,
             },
             lanes: Vec::new(),
             checks: Checks::spawn(&options.name, gate.clone()),
@@ -1182,6 +1209,7 @@ impl TrueHd {
                 opened: None,
                 kept: Kept {
                     wave: self.wave,
+                    split: self.split,
                     ..Kept::default()
                 },
                 said: Vec::new(),
@@ -1415,6 +1443,10 @@ struct Groups {
     core_only: bool,
     order_kind: decode::Order,
     policy: LayoutChange,
+    /// The samples go into a WAVE stream or file, which names its channels,
+    /// and into a file of each channel ([`StreamOptions`]).
+    wave: bool,
+    split: bool,
     opened: Option<(Layout, u32)>,
     order: Vec<usize>,
     /// The channels the output began with, or began anew with at a split,
@@ -1467,7 +1499,7 @@ impl Groups {
             self.order = eac3::output_order(&chans, self.order_kind);
             let ordered: Vec<_> = self.order.iter().map(|&i| chans[i]).collect();
             let (mask, warning) = eac3::channel_mask(&ordered);
-            if let Some(warning) = warning {
+            if let Some(warning) = eac3::mask_warning(&ordered, warning, self.split, self.wave) {
                 self.event(StreamEvent::Remark(warning));
             }
             let layout = Layout {
@@ -1484,6 +1516,8 @@ impl Groups {
                 },
                 layout,
                 rate,
+                names: ordered.iter().map(|c| c.name().to_string()).collect(),
+                masks: ordered.iter().map(|c| c.wave_mask()).collect(),
             });
             (layout, rate)
         };
@@ -1494,7 +1528,8 @@ impl Groups {
                 self.order = eac3::output_order(&chans, self.order_kind);
                 let ordered: Vec<_> = self.order.iter().map(|&i| chans[i]).collect();
                 let (mask, warning) = eac3::channel_mask(&ordered);
-                if let Some(warning) = warning {
+                if let Some(warning) = eac3::mask_warning(&ordered, warning, self.split, self.wave)
+                {
                     self.event(StreamEvent::Remark(warning));
                 }
                 let layout = Layout {
@@ -1615,6 +1650,8 @@ impl Ac3Lane {
                 core_only: pcm.core_only,
                 order_kind: pcm.order,
                 policy: options.on_layout_change.unwrap_or(LayoutChange::Fixed),
+                wave: options.wave,
+                split: options.split,
                 opened: None,
                 order: Vec::new(),
                 channels: Vec::new(),
@@ -2749,6 +2786,8 @@ mod tests {
                     programme: None,
                     decorrelate: false,
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                    sample_format: None,
+                    split_mono: false,
                 },
                 &mut programme,
                 &mut io::sink(),

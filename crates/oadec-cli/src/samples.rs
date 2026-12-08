@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink, Verdict};
+use oadec_engine::output::{Clipping, Converter, PcmForm};
 use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
 use oadec_engine::stream::{
     LayoutChange, PcmFrame, StreamEnd, StreamEvent, StreamOptions, StreamSink, decode_reader,
@@ -34,8 +35,8 @@ pub(crate) struct Asked {
     pub file: PathBuf,
     /// The output: a path, or `-` for standard output.
     pub output: PathBuf,
-    /// A WAVE output, and not headerless samples.
-    pub wave: bool,
+    /// The container, the samples and the files written.
+    pub form: PcmForm,
     pub pcm: PcmOptions,
     pub on_layout_change: Option<LayoutChange>,
     /// The report as JSON instead of the summary in text.
@@ -50,9 +51,10 @@ pub(crate) struct Asked {
 enum Target {
     /// Files: the one named, and the parts after it where a change of
     /// layout was followed.
-    File(Parts),
-    /// Standard output.
-    Stdout(BufWriter<io::StdoutLock<'static>>),
+    File(Box<Parts>),
+    /// Standard output, and the conversion of the samples where another
+    /// sample format is asked for.
+    Stdout(BufWriter<io::StdoutLock<'static>>, Option<Converter>),
 }
 
 /// The files of a decode to a file.
@@ -67,10 +69,17 @@ enum Target {
 /// next.
 struct Parts {
     name: PathBuf,
-    wave: bool,
+    form: PcmForm,
     file: Option<PcmFile>,
-    /// The files made, in order.
+    /// The parts opened.
+    opened: usize,
+    /// The files made, in order: each part's, or a split output's file of
+    /// each channel.
     made: Vec<PathBuf>,
+    /// What the parts said of themselves once closed.
+    said: Vec<String>,
+    /// What the conversion of every part clipped.
+    clipped: Option<Clipping>,
 }
 
 /// The name of part `k`, counted from 1, of an output named `name`: the
@@ -97,12 +106,15 @@ pub(crate) fn part_name(name: &Path, k: usize) -> PathBuf {
 }
 
 impl Parts {
-    fn new(name: &Path, wave: bool) -> Result<Self> {
+    fn new(name: &Path, form: PcmForm) -> Result<Self> {
         Ok(Self {
             name: name.to_path_buf(),
-            wave,
-            file: Some(PcmFile::create(name, wave)?),
-            made: vec![name.to_path_buf()],
+            form,
+            file: Some(PcmFile::create_as(name, form)?),
+            opened: 1,
+            made: Vec::new(),
+            said: Vec::new(),
+            clipped: None,
         })
     }
 
@@ -110,6 +122,18 @@ impl Parts {
     fn close(&mut self) -> Result<()> {
         if let Some(mut file) = self.file.take() {
             file.finish()?;
+            self.made.extend_from_slice(file.paths());
+            if let Some(c) = file.clipping() {
+                self.clipped = Some(match self.clipped {
+                    Some(all) => Clipping {
+                        samples: all.samples + c.samples,
+                        peak: all.peak.max(c.peak),
+                        ..c
+                    },
+                    None => c,
+                });
+            }
+            self.said.extend(file.files_said());
         }
         Ok(())
     }
@@ -117,11 +141,11 @@ impl Parts {
     /// The next part begins, shaped as `spec`.
     fn next(&mut self, spec: oadec_engine::api::WavSpec) -> Result<()> {
         self.close()?;
-        let name = part_name(&self.name, self.made.len() + 1);
-        let mut file = PcmFile::create(&name, self.wave)?;
+        self.opened += 1;
+        let name = part_name(&self.name, self.opened);
+        let mut file = PcmFile::create_as(&name, self.form)?;
         file.begin(spec)?;
         self.file = Some(file);
-        self.made.push(name);
         Ok(())
     }
 
@@ -135,7 +159,9 @@ impl Parts {
 /// What the samples and the events of a decode are written to.
 struct Sink<'a> {
     target: Target,
-    wave: bool,
+    form: PcmForm,
+    /// The samples converted for standard output.
+    converted: Vec<u8>,
     /// Where a remark of the decode is said.
     err: &'a mut dyn Write,
     /// What the report lists: everything but the remarks, in order.
@@ -157,9 +183,28 @@ impl Sink<'_> {
     fn finish(&mut self) -> Result<()> {
         match &mut self.target {
             Target::File(parts) => parts.close()?,
-            Target::Stdout(out) => out.flush().map_err(Self::stdout_error)?,
+            Target::Stdout(out, _) => out.flush().map_err(Self::stdout_error)?,
         }
         Ok(())
+    }
+
+    /// What the output says of itself after the summary: the files of a
+    /// split output, and what a conversion clipped.
+    fn said(&self) -> Vec<String> {
+        let (mut said, clipped) = match &self.target {
+            Target::File(parts) => (parts.said.clone(), parts.clipped),
+            Target::Stdout(_, converter) => (Vec::new(), converter.and_then(|c| c.clipping())),
+        };
+        said.extend(clipped.and_then(|c| c.said()));
+        said
+    }
+
+    /// What a conversion clipped, where floats became integers.
+    fn clipped(&self) -> Option<Clipping> {
+        match &self.target {
+            Target::File(parts) => parts.clipped,
+            Target::Stdout(_, converter) => converter.and_then(|c| c.clipping()),
+        }
     }
 }
 
@@ -180,6 +225,8 @@ impl StreamSink for Sink<'_> {
                 format,
                 layout,
                 rate,
+                names,
+                masks,
             } => {
                 if let Some((fill, dither)) = self.aht_coupling_fill.take() {
                     crate::args::say_aht_coupling_fill(
@@ -191,10 +238,16 @@ impl StreamSink for Sink<'_> {
                 }
                 let spec = layout.spec(*rate);
                 match &mut self.target {
-                    Target::File(parts) => parts.file()?.begin(spec)?,
-                    Target::Stdout(out) => {
-                        if self.wave {
-                            let header = stream_wave_header(spec);
+                    Target::File(parts) => {
+                        let file = parts.file()?;
+                        file.channel_names(names, masks);
+                        file.begin(spec)?;
+                    }
+                    Target::Stdout(out, converter) => {
+                        let written = self.form.written(spec);
+                        *converter = Converter::new(spec.sample, written.sample);
+                        if self.form.container.states_the_channels() {
+                            let header = stream_wave_header(written);
                             out.write_all(&header).map_err(Self::stdout_error)?;
                             self.written += header.len() as u64;
                         }
@@ -223,16 +276,24 @@ impl StreamSink for Sink<'_> {
     fn pcm(&mut self, frame: PcmFrame<'_>) -> Result<()> {
         match &mut self.target {
             Target::File(parts) => parts.file()?.write(frame.bytes)?,
-            Target::Stdout(out) => {
-                out.write_all(frame.bytes).map_err(Self::stdout_error)?;
-                self.written += frame.bytes.len() as u64;
+            Target::Stdout(out, converter) => {
+                let bytes = match converter {
+                    Some(c) => {
+                        self.converted.clear();
+                        c.convert(frame.bytes, &mut self.converted);
+                        &self.converted[..]
+                    }
+                    None => frame.bytes,
+                };
+                out.write_all(bytes).map_err(Self::stdout_error)?;
+                self.written += bytes.len() as u64;
             }
         }
         Ok(())
     }
 
     fn flush(&mut self) -> Result<()> {
-        if let Target::Stdout(out) = &mut self.target {
+        if let Target::Stdout(out, _) = &mut self.target {
             out.flush().map_err(Self::stdout_error)?;
         }
         Ok(())
@@ -250,9 +311,9 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     // the output, then the input: the order a decode to a file has always
     // had, which leaves an empty file where the stream cannot be read
     let target = if to_stdout {
-        Target::Stdout(BufWriter::with_capacity(1 << 20, io::stdout().lock()))
+        Target::Stdout(BufWriter::with_capacity(1 << 20, io::stdout().lock()), None)
     } else {
-        Target::File(Parts::new(&asked.output, asked.wave)?)
+        Target::File(Box::new(Parts::new(&asked.output, asked.form)?))
     };
     let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) = match stdin {
         Some(stdin) => (Box::new(stdin), STDIN_NAME.to_string(), None),
@@ -271,13 +332,15 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         on_layout_change: asked
             .on_layout_change
             .or(to_stdout.then_some(LayoutChange::Stop)),
-        wave: asked.wave,
+        wave: asked.form.container.states_the_channels(),
+        split: asked.form.split,
         watcher: Some(watcher),
         size,
     };
     let mut sink = Sink {
         target,
-        wave: asked.wave,
+        form: asked.form,
+        converted: Vec::new(),
         err,
         events: Vec::new(),
         written: 0,
@@ -316,8 +379,10 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     };
     let parts = match &sink.target {
         Target::File(parts) => parts.made.clone(),
-        Target::Stdout(_) => Vec::new(),
+        Target::Stdout(..) => Vec::new(),
     };
+    let said = sink.said();
+    let clipped = sink.clipped();
     let Sink { events, err, .. } = sink;
     if let Some(path) = &asked.pipeline_stats {
         let stats = json!({
@@ -332,7 +397,10 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             .with_context(|| format!("writing {}", path.display()))?;
     }
     let verdict = end.verdict();
-    let report = report(&name, asked.wave, &end, &events, &parts, verdict);
+    let mut report = report(&name, asked.form, &end, &events, &parts, verdict);
+    if let Some(c) = clipped {
+        report["clipped"] = clipped_json(&c);
+    }
     if let Some(path) = &asked.report {
         let text = format!("{report:#}\n");
         if path.as_os_str() == pipe::STDOUT {
@@ -342,6 +410,11 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         }
     }
     if asked.json {
+        // the files and what was clipped are said on stderr with the
+        // report too: a clipped sample is never left unsaid (K45)
+        for line in &said {
+            writeln!(err, "{line}")?;
+        }
         let line = format!("{report}\n");
         if to_stdout {
             err.write_all(line.as_bytes())?;
@@ -360,6 +433,9 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     } else {
         end.print_summary(&mut stdout, &mut *err)?;
     }
+    for line in &said {
+        writeln!(err, "{line}")?;
+    }
     let verdict = end.findings.report(&mut *err)?;
     if matches!(verdict, Verdict::Clean) {
         writeln!(err, "done")?;
@@ -371,7 +447,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
 /// time, so the report of a stream is the same on every run.
 pub(crate) fn report(
     name: &str,
-    wave: bool,
+    form: PcmForm,
     end: &StreamEnd,
     events: &[StreamEvent],
     parts: &[PathBuf],
@@ -379,11 +455,11 @@ pub(crate) fn report(
 ) -> Value {
     let output = events.iter().find_map(|e| match e {
         StreamEvent::Opened { layout, rate, .. } => Some(json!({
-            "format": if wave { "wav" } else { "pcm" },
+            "format": form.container.name(),
             "channels": layout.channels,
             "rate": rate,
             "mask": layout.mask,
-            "sample": sample_name(layout.sample),
+            "sample": sample_name(form.sample.unwrap_or(layout.sample)),
         })),
         _ => None,
     });
@@ -401,6 +477,7 @@ pub(crate) fn report(
                 format,
                 layout: l,
                 rate,
+                ..
             } => json!({
                 "event": "opened",
                 "format": format.name(),
@@ -455,17 +532,30 @@ pub(crate) fn report(
         },
         "exit_code": verdict.exit_code(),
     });
-    // said only where --decorrelate asked for it
+    // said only where they were asked for
+    if form.split {
+        report["split_mono"] = json!(true);
+    }
     if let Some(said) = end.decorrelation() {
         report["decorrelation"] = said;
     }
     report
 }
 
+/// What `--json` and `--report` say a conversion to integers clipped.
+pub(crate) fn clipped_json(c: &Clipping) -> Value {
+    json!({
+        "samples": c.samples,
+        "peak_dbfs": c.peak_dbfs(),
+        "gain_db": c.gain_db(),
+    })
+}
+
 pub(crate) fn sample_name(sample: oadec_engine::api::WavSample) -> &'static str {
     match sample {
         oadec_engine::api::WavSample::Int24 => "s24le",
         oadec_engine::api::WavSample::Float32 => "f32le",
+        oadec_engine::api::WavSample::Int32 => "s32le",
     }
 }
 
@@ -482,5 +572,31 @@ mod tests {
         assert_eq!(name("take.one.wav", 3), Path::new("take.one.003.wav"));
         assert_eq!(name("out", 2), Path::new("out.002"));
         assert_eq!(name("dir/out", 1000), Path::new("dir/out.1000"));
+    }
+
+    /// `clipped` has the samples always, the peak where there is one, and a
+    /// gain only where something was clipped: silence has neither, and a
+    /// decode that clipped nothing no gain.
+    #[test]
+    fn the_report_of_a_clip_says_null_where_there_is_nothing_to_say() {
+        let said = |samples, peak| {
+            clipped_json(&Clipping {
+                samples,
+                peak,
+                bits: 24,
+            })
+        };
+        assert_eq!(
+            said(0, 0.0),
+            json!({"samples": 0, "peak_dbfs": null, "gain_db": null})
+        );
+        let quiet = said(0, 0.5);
+        assert_eq!(quiet["samples"], 0);
+        assert!((quiet["peak_dbfs"].as_f64().unwrap() + 6.0206).abs() < 1e-3);
+        assert!(quiet["gain_db"].is_null());
+        assert_eq!(
+            said(7, 2.0),
+            json!({"samples": 7, "peak_dbfs": 20.0 * 2f64.log10(), "gain_db": -6.03})
+        );
     }
 }

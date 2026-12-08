@@ -1,0 +1,18 @@
+[package]
+name = "oadec-render"
+description = "Experimental object-audio renderer to loudspeaker layouts (ITU-R BS.2127 Cartesian path)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+oadec-emdf.workspace = true
+oadec-spatial.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -594,6 +594,28 @@ pub(crate) fn channel_mask(chans: &[ChannelLoc]) -> (u32, Option<String>) {
     }
 }
 
+/// What an output of the channels `ordered` warns of before its samples:
+/// `whole`, the warning [`channel_mask`] gives the output of all of them in
+/// one; or, `split` into a file of each channel, the channels whose files
+/// carry no speaker bit, where the files state their channels at all
+/// (`states`).
+pub(crate) fn mask_warning(
+    ordered: &[ChannelLoc],
+    whole: Option<String>,
+    split: bool,
+    states: bool,
+) -> Option<String> {
+    if !split {
+        return whole;
+    }
+    if !states {
+        return None;
+    }
+    let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
+    let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
+    crate::output::split_mask_warning(&names, &masks).map(|w| format!("warning: {w}"))
+}
+
 /// A container cut in its protection that a stream showed before it showed
 /// that it carries EMDF: its frame, and what was wrong.
 #[derive(Debug)]
@@ -747,6 +769,9 @@ struct EmdfStats {
     /// and of one oadec does not read, and containers whose length ends
     /// inside their protection block.
     duration_groups_over: u64,
+    /// Frames that carry an OAMD or a JOC payload more than once, counted
+    /// once for each of the two.
+    payload_repeats: u64,
     reserved_bits: u64,
     fill_nonzero: u64,
     payloads_unknown: u64,
@@ -995,11 +1020,21 @@ impl EmdfStats {
         // a cut held in this frame: the frame held nothing else if no
         // container opens in it either
         let mut held_here = false;
+        // how many Object Audio Metadata and JOC payloads the frame's
+        // containers carry: one each at most (TS 103 420, Table 55)
+        let mut carried = [0usize; 2];
         for (_, candidate) in container::candidates(&data) {
             match candidate {
                 Ok((c, _)) => {
                     self.containers += 1;
                     found = true;
+                    for p in &c.payloads {
+                        match p.id {
+                            PAYLOAD_ID_OAMD => carried[0] += 1,
+                            PAYLOAD_ID_JOC => carried[1] += 1,
+                            _ => {}
+                        }
+                    }
                     self.name_held_cuts(diag);
                     // What the container declares of itself. None of it is a
                     // fault of the stream; each says something of where the
@@ -1328,6 +1363,14 @@ impl EmdfStats {
                 }
             }
         }
+        for (n, name) in carried.into_iter().zip(["Object Audio Metadata", "JOC"]) {
+            if n > 1 {
+                self.payload_repeats += 1;
+                diag.add(RuleId::EmdfPayloadFrequency, at, 1, || {
+                    format!("{n} {name} payloads in one syncframe")
+                });
+            }
+        }
         if !found {
             self.container_errors += 1;
             // a fault only if the stream turns out to carry EMDF, which is known
@@ -1407,6 +1450,8 @@ fn merge(into: &mut Coverage, c: &Coverage) {
 #[derive(Debug, Default)]
 struct SubStats {
     frames: u64,
+    /// What the frames of the substream broke, by rule.
+    breaches: BTreeMap<RuleId, u64>,
     decode_errors: u64,
     crc_failures: u64,
     tail_overruns: u64,
@@ -1494,6 +1539,13 @@ pub fn emdf_scan_frames(frames: &[(Vec<Vec<u8>>, bool)], max_per_rule: usize) ->
 #[derive(Debug, Default)]
 pub(crate) struct Pass {
     frames: u64,
+    /// What the frames of the independent substream broke of the
+    /// constraints of TS 102 366, by rule (`oadec_eac3::Breach`).
+    breaches: BTreeMap<RuleId, u64>,
+    /// The order of the substreams, followed frame by frame.
+    order: SubstreamOrder,
+    /// The rate, channels and sample rate a disc is judged by.
+    disc: DiscFit,
     independent: u64,
     dependent: u64,
     substreams: BTreeMap<(u8, u8), u64>,
@@ -1667,6 +1719,7 @@ fn account_sub(sub: &mut SubStats, index: u64, part: &oadec_eac3::Part, diag: &m
             ));
         }
     }
+    file_breaches(&d.breaches, at, &mut sub.breaches, diag);
     if let Some(m) = d.bsi.chanmap {
         *sub.chanmaps.entry(m).or_default() += 1;
     }
@@ -1675,6 +1728,219 @@ fn account_sub(sub: &mut SubStats, index: u64, part: &oadec_eac3::Part, diag: &m
     }
     if sub.locations.is_empty() {
         sub.locations = part.locations.clone();
+    }
+}
+
+/// Files what the syntax of a frame breaks of the constraints the standard
+/// puts on an encoder ([`oadec_eac3::Breach`]), each under its rule, where
+/// the frame is.
+fn file_breaches(
+    breaches: &[oadec_eac3::Breach],
+    at: Location,
+    counted: &mut BTreeMap<RuleId, u64>,
+    diag: &mut Diag,
+) {
+    for b in breaches {
+        let rule = RuleId::of_breach(b.kind);
+        *counted.entry(rule).or_default() += 1;
+        diag.add(rule, at, 1, || b.message());
+    }
+}
+
+/// The order clause E.1.3.1.2 of TS 102 366 gives the substreams of a
+/// stream, followed one syncframe at a time from the headers alone: the
+/// independent substreams take the ids 0 to 7 in the order they come, each
+/// followed by its dependent substreams with the ids 0 to 7 in theirs; an
+/// independent substream converted from AC-3 has none (clause E.1.3.1.1);
+/// and the independent substreams after 0 have its block count and sample
+/// rate. What breaks it is filed as `substream.order` and
+/// `substream.alignment`.
+///
+/// A dependent substream before the first independent one belongs to no
+/// group and is `program.orphan_dependent`'s; it is not looked at here.
+#[derive(Debug, Default)]
+struct SubstreamOrder {
+    /// The independent substream the frames are in the group of: its type
+    /// and id.
+    independent: Option<(oadec_eac3::StreamType, u8)>,
+    /// The id the next dependent substream of the group takes.
+    next_dependent: u8,
+    /// Block count and sample rate of independent substream 0.
+    first: Option<(u8, u32)>,
+    /// Syncframes filed under `substream.order` and `substream.alignment`.
+    out_of_order: u64,
+    misaligned: u64,
+}
+
+impl SubstreamOrder {
+    fn frame(&mut self, header: &FrameHeader, at: Location, diag: &mut Diag) {
+        use oadec_eac3::StreamType;
+        let id = header.substream_id;
+        if header.stream_type == StreamType::Dependent {
+            let Some((kind, ind)) = self.independent else {
+                return;
+            };
+            let at = at.in_substream(usize::from(id));
+            if kind == StreamType::Converted {
+                self.out_of_order += 1;
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("dependent substream {id} after independent substream {ind}, which was converted from AC-3 and has none")
+                });
+            } else if id != self.next_dependent {
+                self.out_of_order += 1;
+                let want = self.next_dependent;
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("dependent substream {id} where dependent substream {want} comes next")
+                });
+            }
+            self.next_dependent = id.saturating_add(1);
+            return;
+        }
+        let before = self.independent.map(|(_, ind)| ind);
+        match before {
+            None if id != 0 => {
+                self.out_of_order += 1;
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("the stream begins with independent substream {id}, not 0")
+                });
+            }
+            Some(b) if id != 0 && id != b.saturating_add(1) => {
+                self.out_of_order += 1;
+                diag.add(RuleId::SubstreamOrder, at, 1, || {
+                    format!("independent substream {id} after independent substream {b}")
+                });
+            }
+            _ => {}
+        }
+        let shape = (header.blocks, header.sample_rate);
+        if id == 0 {
+            self.first.get_or_insert(shape);
+        } else if let Some(first) = self.first
+            && first != shape
+        {
+            self.misaligned += 1;
+            diag.add(RuleId::SubstreamAlignment, at, 1, || {
+                format!(
+                    "independent substream {id} has {} blocks at {} Hz, substream 0 {} at {} Hz",
+                    shape.0, shape.1, first.0, first.1
+                )
+            });
+        }
+        self.independent = Some((header.stream_type, id));
+        self.next_dependent = 0;
+    }
+}
+
+/// What a Blu-ray Disc asks of a primary audio stream of the family, and
+/// what of it the stream has: BDA white paper 2.5, section 3.4.1, Figure
+/// 3-4. Dolby Digital to 640 kbit/s and 5.1, Dolby Digital Plus to 4.736
+/// Mbit/s and 7.1, both at 48 kHz.
+///
+/// The rate is the stream's, every substream of every programme in it: the
+/// bytes of the syncframes from one that opens a frame (an AC-3 syncframe,
+/// or independent substream 0) to the next, over the time the opening one
+/// decodes to. It is followed on every run, which costs a sum and a
+/// comparison a syncframe, and judged only when the run asks
+/// (`verify --require-disc bd`), as `disc.bd_primary`.
+#[derive(Debug, Default)]
+struct DiscFit {
+    /// The frame being summed: its bytes so far, and the sample rate and
+    /// block count of the syncframe that opened it.
+    open: Option<(u64, u32, u8)>,
+    /// The frames summed, counted from 0.
+    frames: u64,
+    /// The highest rate of a frame in bit/s, and the frame it is in.
+    peak: Option<(u64, u64)>,
+    /// Some syncframe is of the E-AC-3 syntax: the stream is Dolby Digital
+    /// Plus.
+    plus: bool,
+    /// The first sample rate other than 48 kHz, and the frame it is in.
+    other_rate: Option<(u32, u64)>,
+    /// The most channels a frame of the programme has, the LFE one in.
+    channels: usize,
+    /// Runs that asked for the fit and did not have it: `disc.bd_primary`.
+    misses: u64,
+}
+
+impl DiscFit {
+    /// The highest rate Figure 3-4 lets Dolby Digital and Dolby Digital Plus
+    /// have, in bit/s, and the most channels, 5.1 and 7.1.
+    const AC3: (u64, usize) = (640_000, 6);
+    const EAC3: (u64, usize) = (4_736_000, 8);
+
+    fn frame(&mut self, header: &FrameHeader) {
+        use oadec_eac3::StreamType;
+        let opens = header.syntax == Syntax::Ac3
+            || (header.stream_type != StreamType::Dependent && header.substream_id == 0);
+        self.plus |= header.syntax != Syntax::Ac3;
+        if opens || self.open.is_none() {
+            self.close();
+            if header.sample_rate != 48_000 && self.other_rate.is_none() {
+                self.other_rate = Some((header.sample_rate, self.frames));
+            }
+            self.open = Some((0, header.sample_rate, header.blocks));
+        }
+        if let Some((bytes, ..)) = &mut self.open {
+            *bytes += header.frame_bytes as u64;
+        }
+    }
+
+    /// The frame being summed is complete.
+    fn close(&mut self) {
+        let Some((bytes, rate, blocks)) = self.open.take() else {
+            return;
+        };
+        let samples = u64::from(blocks) * 256;
+        let bps = bytes * 8 * u64::from(rate) / samples.max(1);
+        if self.peak.is_none_or(|(peak, _)| bps > peak) {
+            self.peak = Some((bps, self.frames));
+        }
+        self.frames += 1;
+    }
+
+    /// Why the stream is no primary audio stream of a Blu-ray Disc, if it
+    /// is not: nothing when it is one.
+    fn misfit(&self) -> Vec<String> {
+        let (name, (most_bps, most_channels)) = if self.plus {
+            ("Dolby Digital Plus", Self::EAC3)
+        } else {
+            ("Dolby Digital", Self::AC3)
+        };
+        let mut why = Vec::new();
+        if let Some((bps, frame)) = self.peak
+            && bps > most_bps
+        {
+            why.push(format!(
+                "{name} at {} kbit/s in frame {frame}, above the {} kbit/s of Figure 3-4",
+                bps / 1000,
+                most_bps / 1000
+            ));
+        }
+        if self.channels > most_channels {
+            why.push(format!(
+                "{name} with {} channels, above the {} of Figure 3-4",
+                self.channels, most_channels
+            ));
+        }
+        if let Some((rate, frame)) = self.other_rate {
+            why.push(format!(
+                "a sample rate of {rate} Hz in frame {frame}, where Figure 3-4 has 48000 Hz"
+            ));
+        }
+        why
+    }
+
+    /// Files a finding under `disc.bd_primary` unless the stream fits.
+    fn require(&mut self, diag: &mut Diag) {
+        self.close();
+        let why = self.misfit();
+        if why.is_empty() {
+            return;
+        }
+        self.misses += 1;
+        diag.add(RuleId::DiscBdPrimary, Location::default(), 1, || {
+            format!("BD no: {}", why.join("; "))
+        });
     }
 }
 
@@ -1816,6 +2082,10 @@ impl Walk {
     ) -> Result<()> {
         // the independent frame before this one, if it waited for this one
         self.settle(Some((bytes, header)), on_pcm)?;
+        self.p
+            .order
+            .frame(header, Location::byte(offset), &mut self.diag);
+        self.p.disc.frame(header);
         let p = &mut self.p;
         let key = (header.stream_type as u8, header.substream_id);
         *p.substreams.entry(key).or_default() += 1;
@@ -2013,9 +2283,14 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 42] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 56] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
+    // a breach of the independent substream and of the dependent ones
+    let broke = |rule: RuleId| {
+        let count = |m: &BTreeMap<RuleId, u64>| m.get(&rule).copied().unwrap_or(0);
+        count(&p.breaches) + p.subs.values().map(|s| count(&s.breaches)).sum::<u64>()
+    };
     [
         (RuleId::FrameSync, sync_errors),
         (RuleId::FrameSkipped, skipped),
@@ -2071,6 +2346,38 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 42] {
         (RuleId::EmdfProtectionTruncated, e.protection_truncated),
         (RuleId::JocSequenceRestart, e.joc_seq_restarts),
         (RuleId::JocSequenceGap, e.joc_seq_gaps),
+        (
+            RuleId::AudblkExponentReuse,
+            broke(RuleId::AudblkExponentReuse),
+        ),
+        (
+            RuleId::AudblkParameterReuse,
+            broke(RuleId::AudblkParameterReuse),
+        ),
+        (
+            RuleId::AudblkReuseAfterChange,
+            broke(RuleId::AudblkReuseAfterChange),
+        ),
+        (
+            RuleId::AudblkCouplingChannels,
+            broke(RuleId::AudblkCouplingChannels),
+        ),
+        (RuleId::AudblkSpxRegion, broke(RuleId::AudblkSpxRegion)),
+        (
+            RuleId::AudblkDeltaReserved,
+            broke(RuleId::AudblkDeltaReserved),
+        ),
+        (RuleId::AudblkDeltaRange, broke(RuleId::AudblkDeltaRange)),
+        (
+            RuleId::BsiDialnormReserved,
+            broke(RuleId::BsiDialnormReserved),
+        ),
+        (RuleId::AudfrmUnusedFlag, broke(RuleId::AudfrmUnusedFlag)),
+        (RuleId::FrameFiveEighths, broke(RuleId::FrameFiveEighths)),
+        (RuleId::SubstreamOrder, p.order.out_of_order),
+        (RuleId::SubstreamAlignment, p.order.misaligned),
+        (RuleId::EmdfPayloadFrequency, e.payload_repeats),
+        (RuleId::DiscBdPrimary, p.disc.misses),
     ]
 }
 
@@ -2101,6 +2408,7 @@ fn account(
     let index = frame.index;
     let d = frame.core();
     p.frames += 1;
+    p.disc.channels = p.disc.channels.max(frame.layout.channels.len());
     for part in frame.parts.iter().skip(1) {
         account_sub(p.subs.entry(part.key).or_default(), index, part, diag);
     }
@@ -2122,6 +2430,7 @@ fn account(
     if p.first.is_none() {
         p.first = Some((d.header.clone(), d.bsi.clone()));
     }
+    file_breaches(&d.breaches, frame_at(index), &mut p.breaches, diag);
     *p.dialnorm.entry(d.bsi.dialnorm).or_default() += 1;
     if let Some(said) = d.bsi.downmix {
         *p.downmix.entry(said).or_default() += 1;
@@ -2315,6 +2624,8 @@ fn is_clean(p: &Pass, sync_errors: u64, skipped: u64) -> bool {
         && p.emdf.protection_truncated == 0
         && p.emdf.payload_config_violations == 0
         && p.complexity_mismatches == 0
+        // a disc the run asked for and the stream does not fit
+        && p.disc.misses == 0
         // A dependent substream that was seen and whose channels did not reach
         // the output means the programme was truncated, whatever the frames
         // that did decode looked like. A second programme is legal and is not
@@ -3245,6 +3556,9 @@ pub struct ReportOptions {
     /// substream; `None` for programme 0, which is not missed when absent
     /// ([`ProgramConfig::programme`]).
     pub programme: Option<u8>,
+    /// Fail the run unless the stream is a primary audio stream of a
+    /// Blu-ray Disc (`verify --require-disc bd`, `disc.bd_primary`).
+    pub require_bd: bool,
 }
 
 impl Default for ReportOptions {
@@ -3254,6 +3568,7 @@ impl Default for ReportOptions {
             max_per_rule: Diag::DEFAULT_MAX_PER_RULE,
             decode: false,
             programme: None,
+            require_bd: false,
         }
     }
 }
@@ -3360,7 +3675,7 @@ pub fn report_from<R: Read>(
 /// The report of a finished pass over the stream reports call `name`.
 fn report_of(
     name: &str,
-    (p, sync_errors, skipped): (Pass, u64, u64),
+    (mut p, sync_errors, skipped): (Pass, u64, u64),
     started: Instant,
     options: &ReportOptions,
 ) -> Result<Report> {
@@ -3370,6 +3685,9 @@ fn report_of(
         // not a stream to judge but an unsupported input, exit 2, as it is for
         // every command that reports one.
         return Err(crate::info::no_stream_named(name));
+    }
+    if options.require_bd {
+        p.disc.require(&mut p.diag);
     }
     Ok(Report {
         name: name.to_string(),
@@ -3621,10 +3939,15 @@ pub struct DecodeOptions {
     /// What the coefficients without bits of a hybrid-transform coupling
     /// channel give ([`ProgramConfig::aht_coupling_fill`]).
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
+    /// The sample format written (`--sample-format`); `None` for the 32-bit
+    /// floats the decode makes.
+    pub sample_format: Option<crate::decode::WavSample>,
+    /// A mono file of each channel (`--split-mono`).
+    pub split_mono: bool,
 }
 
-/// `oadec decode` for AC-3 family streams: 32-bit float samples, as raw
-/// little-endian PCM or as WAVE.
+/// `oadec decode` for AC-3 family streams: 32-bit float samples, or the
+/// sample format asked for, as raw little-endian PCM, WAVE, CAF or Wave64.
 pub fn decode(
     source: &Source,
     output: &Path,
@@ -3632,10 +3955,17 @@ pub fn decode(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<bool> {
-    if matches!(opts.format, Format::Damf | Format::Adm) {
+    let Some(container) = opts.format.container() else {
         bail!("object output of E-AC-3 JOC streams is not implemented yet");
-    }
-    let mut file = crate::decode::PcmFile::create(output, opts.format == Format::Wav)?;
+    };
+    let mut file = crate::decode::PcmFile::create_as(
+        output,
+        crate::output::PcmForm {
+            container,
+            sample: opts.sample_format,
+            split: opts.split_mono,
+        },
+    )?;
     let report = match decode_into(source, opts, &mut file, err) {
         Ok(report) => report,
         Err(e) => {
@@ -3648,6 +3978,9 @@ pub fn decode(
         }
     };
     report.print(false, out, err)?;
+    for line in file.said() {
+        writeln!(err, "{line}")?;
+    }
     Ok(report.findings().report_clean(err)?)
 }
 
@@ -3696,9 +4029,14 @@ pub fn decode_into(
                 order = output_order(&chans, opts.order);
                 let ordered: Vec<ChannelLoc> = order.iter().map(|&i| chans[i]).collect();
                 let (mask, warning) = channel_mask(&ordered);
+                let warning =
+                    mask_warning(&ordered, warning, sink.splits(), sink.states_the_channels());
                 if let Some(warning) = warning {
                     writeln!(remarks, "{warning}")?;
                 }
+                let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
+                let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
+                sink.channel_names(&names, &masks);
                 // the WAVE header waits for the first frame, which says what
                 // the file holds
                 sink.begin(crate::decode::WavSpec {
@@ -4963,7 +5301,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 40] = [
+        let table: [(RuleId, Raise); 54] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -5049,6 +5387,46 @@ mod tests {
             }),
             (RuleId::JocSequenceRestart, |p| p.emdf.joc_seq_restarts += 1),
             (RuleId::JocSequenceGap, |p| p.emdf.joc_seq_gaps += 1),
+            (RuleId::AudblkExponentReuse, |p| {
+                *p.breaches.entry(RuleId::AudblkExponentReuse).or_default() += 1
+            }),
+            (RuleId::AudblkParameterReuse, |p| {
+                *p.breaches.entry(RuleId::AudblkParameterReuse).or_default() += 1
+            }),
+            (RuleId::AudblkReuseAfterChange, |p| {
+                *p.breaches
+                    .entry(RuleId::AudblkReuseAfterChange)
+                    .or_default() += 1
+            }),
+            (RuleId::AudblkCouplingChannels, |p| {
+                *p.breaches
+                    .entry(RuleId::AudblkCouplingChannels)
+                    .or_default() += 1
+            }),
+            (RuleId::AudblkSpxRegion, |p| {
+                *p.breaches.entry(RuleId::AudblkSpxRegion).or_default() += 1
+            }),
+            (RuleId::AudblkDeltaReserved, |p| {
+                *p.breaches.entry(RuleId::AudblkDeltaReserved).or_default() += 1
+            }),
+            (RuleId::AudblkDeltaRange, |p| {
+                *p.breaches.entry(RuleId::AudblkDeltaRange).or_default() += 1
+            }),
+            (RuleId::BsiDialnormReserved, |p| {
+                *p.breaches.entry(RuleId::BsiDialnormReserved).or_default() += 1
+            }),
+            (RuleId::AudfrmUnusedFlag, |p| {
+                *p.breaches.entry(RuleId::AudfrmUnusedFlag).or_default() += 1
+            }),
+            (RuleId::FrameFiveEighths, |p| {
+                *p.breaches.entry(RuleId::FrameFiveEighths).or_default() += 1
+            }),
+            (RuleId::SubstreamOrder, |p| p.order.out_of_order += 1),
+            (RuleId::SubstreamAlignment, |p| p.order.misaligned += 1),
+            (RuleId::EmdfPayloadFrequency, |p| {
+                p.emdf.payload_repeats += 1
+            }),
+            (RuleId::DiscBdPrimary, |p| p.disc.misses += 1),
         ];
         assert_eq!(disagreement(&Pass::default(), 0, 0), None);
         let mut held = vec![RuleId::FrameSync, RuleId::FrameSkipped];
@@ -6257,6 +6635,39 @@ mod r7_emdf {
             frame_at(1)
         );
     }
+
+    /// TS 103 420, Table 55: a frame carries one Object Audio Metadata
+    /// payload (id 11) and one JOC payload (id 14) at most. Frame 0 carries
+    /// one of each, frame 1 two of id 11: frame 1 is filed under
+    /// `emdf.payload_frequency`, a warning (round 10).
+    ///
+    /// ```text
+    /// 00 000                   version 0, key_id 0
+    /// 01011|01110 0 0 0 0 1    payload id 11 or 14, no smploffst, duration,
+    ///                          group id or codec data; discard
+    /// 00000000 0               payload size 0
+    /// 00000 01 00 01011010     the end, an 8-bit primary word
+    /// ```
+    #[test]
+    fn a_payload_carried_twice_in_a_frame_is_named() {
+        let payload = |id: &str| format!("{id} 0 0 0 0 1 00000000 0 ");
+        let body = |ids: [&str; 2]| {
+            bits(&format!(
+                "00 000 {}{}00000 01 00 01011010",
+                payload(ids[0]),
+                payload(ids[1])
+            ))
+        };
+        let (stats, found) = scan(&[body(["01011", "01110"]), body(["01011", "01011"])]);
+        assert_eq!(stats.containers, 2, "{found:?}");
+        assert_eq!(
+            filed(&found, "emdf.payload_frequency"),
+            Some((1, frame_at(1), frame_at(1))),
+            "{found:?}"
+        );
+        let rule = RuleId::from_id("emdf.payload_frequency").expect("in the catalog");
+        assert_eq!(rule.info().severity, Severity::Warning);
+    }
 }
 
 /// Round 8, P1: what a pass over the skip fields keeps of the cuts it holds
@@ -6950,6 +7361,8 @@ mod r7_core_only {
             programme: None,
             decorrelate: false,
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+            sample_format: None,
+            split_mono: false,
         }
     }
 
@@ -7070,6 +7483,8 @@ mod r8_aht_coupling_fill {
             programme: None,
             decorrelate: false,
             aht_coupling_fill: fill,
+            sample_format: None,
+            split_mono: false,
         }
     }
 
@@ -7094,5 +7509,383 @@ mod r8_aht_coupling_fill {
                 ..programme(None)
             }
         );
+    }
+}
+
+/// Round 10 (I4): the order of the substreams of a stream (ETSI TS 102 366,
+/// clauses E.1.3.1.1 and E.1.3.1.2), checked from the headers alone.
+#[cfg(test)]
+mod r10_substream_order {
+    use super::*;
+    use oadec_eac3::StreamType;
+
+    /// The header of a 2/0 frame of six blocks at 48 kHz, of independent
+    /// substream 0.
+    fn independent_0() -> FrameHeader {
+        let mut bytes = [0u8; 16];
+        // strmtyp 0, substreamid 0, frmsiz 99; fscod 0, numblkscod 3,
+        // acmod 2, lfeon 0; bsid 16
+        bytes[..6].copy_from_slice(&[0x0B, 0x77, 0x00, 0x63, 0x34, 0x80]);
+        FrameHeader::parse(&bytes).expect("the header")
+    }
+
+    /// A frame of the given substream: its type, id, blocks and rate.
+    fn frame(stream_type: StreamType, id: u8, blocks: u8, rate: u32) -> FrameHeader {
+        FrameHeader {
+            stream_type,
+            substream_id: id,
+            blocks,
+            sample_rate: rate,
+            ..independent_0()
+        }
+    }
+
+    fn ind(id: u8) -> FrameHeader {
+        frame(StreamType::Independent, id, 6, 48_000)
+    }
+
+    fn dep(id: u8) -> FrameHeader {
+        frame(StreamType::Dependent, id, 6, 48_000)
+    }
+
+    /// The rules the frames fire, with their counts; each count is the
+    /// counter the pass keeps of it.
+    fn fired(frames: &[FrameHeader]) -> Vec<(&'static str, u64)> {
+        let mut order = SubstreamOrder::default();
+        let mut diag = Diag::default();
+        for (i, h) in frames.iter().enumerate() {
+            order.frame(h, Location::byte(i as u64), &mut diag);
+        }
+        let filed = |rule| diag.get(rule).map_or(0, |t| t.count);
+        assert_eq!(filed(RuleId::SubstreamOrder), order.out_of_order);
+        assert_eq!(filed(RuleId::SubstreamAlignment), order.misaligned);
+        diag.iter()
+            .map(|(rule, t)| (rule.info().id, t.count))
+            .collect()
+    }
+
+    #[test]
+    fn substreams_in_their_order_say_nothing() {
+        assert_eq!(independent_0(), ind(0));
+        let group = [ind(0), dep(0), dep(1), ind(1), dep(0)];
+        let two: Vec<_> = group.iter().chain(&group).cloned().collect();
+        assert_eq!(fired(&two), []);
+    }
+
+    #[test]
+    fn a_substream_out_of_its_order_is_named() {
+        let order = |frames: &[FrameHeader]| assert_eq!(fired(frames), [("substream.order", 1)]);
+        // a dependent substream that skips an id
+        order(&[ind(0), dep(1)]);
+        // an independent substream that skips an id
+        order(&[ind(0), ind(2)]);
+        // a stream that begins with independent substream 1
+        order(&[ind(1), ind(0)]);
+        // a dependent substream after a substream converted from AC-3
+        order(&[frame(StreamType::Converted, 0, 6, 48_000), dep(0)]);
+    }
+
+    /// What the parser records of a frame (`oadec_eac3::Breach`) reaches
+    /// `verify` under its rule, at the frame it is in. Every frame of the
+    /// AC-3 fixture is given a `dialnorm` of 0, which clause 4.4.2.8
+    /// reserves, and its check words again: each is filed once, as a
+    /// warning, and the verdict stays clean.
+    #[test]
+    fn a_breach_the_parser_records_is_filed_under_its_rule() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3"
+        );
+        let mut stream = std::fs::read(path).expect("the fixture");
+        let mut at = 0;
+        let mut frames = 0u64;
+        while at < stream.len() {
+            let len = FrameHeader::parse(&stream[at..])
+                .expect("a frame")
+                .frame_bytes;
+            // bsid, bsmod, acmod 2/0, dsurmod and lfeon come before it
+            let bit = 8 * at + 40 + 5 + 3 + 3 + 2 + 1;
+            for b in bit..bit + 5 {
+                stream[b / 8] &= !(0x80 >> (b % 8));
+            }
+            oadec_eac3::repair::fix_crcs(&mut stream[at..at + len]).expect("a whole frame");
+            at += len;
+            frames += 1;
+        }
+        let source = Source::memory("a stream", stream);
+        let verified =
+            crate::api::verify(&source, &crate::api::VerifyOptions::default()).expect("a report");
+        let json = verified.json().expect("the JSON").expect("a frame decoded");
+        let rules = json["diagnostics"]["rules"].as_array().expect("rules");
+        let found: Vec<_> = rules
+            .iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap_or(""),
+                    r["count"].as_u64(),
+                    r["severity"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [("bsi.dialnorm_reserved", Some(frames), Some("warning"))],
+            "{json}"
+        );
+        assert!(verified.clean());
+    }
+
+    /// The same for a dependent substream: every dependent syncframe of the
+    /// 7.1 fixture is given a `dialnorm` of 0, and each is filed at its
+    /// frame, in substream 0.
+    #[test]
+    fn a_breach_of_a_dependent_substream_is_filed_under_its_rule() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        );
+        let mut stream = std::fs::read(path).expect("the fixture");
+        let mut at = 0;
+        let mut dependent = 0u64;
+        while at < stream.len() {
+            let header = FrameHeader::parse(&stream[at..]).expect("a frame");
+            let len = header.frame_bytes;
+            if header.stream_type == oadec_eac3::StreamType::Dependent {
+                // dialnorm follows the 45 bits of the E-AC-3 header
+                let bit = 8 * at + 45;
+                for b in bit..bit + 5 {
+                    stream[b / 8] &= !(0x80 >> (b % 8));
+                }
+                oadec_eac3::repair::fix_crcs(&mut stream[at..at + len]).expect("a whole frame");
+                dependent += 1;
+            }
+            at += len;
+        }
+        assert!(dependent > 0, "the fixture has dependent substreams");
+        let source = Source::memory("a stream", stream);
+        let verified =
+            crate::api::verify(&source, &crate::api::VerifyOptions::default()).expect("a report");
+        let json = verified.json().expect("the JSON").expect("a frame decoded");
+        let rules = json["diagnostics"]["rules"].as_array().expect("rules");
+        let found: Vec<_> = rules
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap_or(""), r["count"].as_u64()))
+            .collect();
+        assert_eq!(
+            found,
+            [("bsi.dialnorm_reserved", Some(dependent))],
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn independent_substreams_of_another_shape_are_named() {
+        assert_eq!(
+            fired(&[ind(0), frame(StreamType::Independent, 1, 3, 48_000)]),
+            [("substream.alignment", 1)]
+        );
+        assert_eq!(
+            fired(&[ind(0), frame(StreamType::Independent, 1, 6, 44_100)]),
+            [("substream.alignment", 1)]
+        );
+    }
+}
+
+/// `verify --require-disc bd` of a stream of the family: Figure 3-4 of the
+/// BDA white paper (`disc.bd_primary`).
+#[cfg(test)]
+mod r10_disc {
+    use super::*;
+    use crate::api::{Disc, VerifyOptions};
+    use oadec_eac3::StreamType;
+
+    /// A syncframe of `bytes` bytes of six blocks at `rate`: AC-3, or of
+    /// the E-AC-3 substream `kind` and `id`.
+    fn syncframe(ac3: bool, kind: StreamType, id: u8, bytes: usize, rate: u32) -> FrameHeader {
+        let mut head = [0u8; 16];
+        // strmtyp 0, substreamid 0, frmsiz 99; fscod 0, numblkscod 3,
+        // acmod 2, lfeon 0; bsid 16
+        head[..6].copy_from_slice(&[0x0B, 0x77, 0x00, 0x63, 0x34, 0x80]);
+        let eac3 = FrameHeader::parse(&head).expect("the header");
+        FrameHeader {
+            syntax: if ac3 { Syntax::Ac3 } else { Syntax::Eac3 },
+            stream_type: kind,
+            substream_id: id,
+            frame_bytes: bytes,
+            sample_rate: rate,
+            ..eac3
+        }
+    }
+
+    fn ac3(bytes: usize) -> FrameHeader {
+        syncframe(true, StreamType::Independent, 0, bytes, 48_000)
+    }
+
+    /// Frames of independent substream 0 and four dependent ones, each of
+    /// 4096 bytes but the last.
+    fn plus(last: usize) -> Vec<FrameHeader> {
+        let mut frame = vec![syncframe(false, StreamType::Independent, 0, 4096, 48_000)];
+        frame.extend((0..3).map(|id| syncframe(false, StreamType::Dependent, id, 4096, 48_000)));
+        frame.push(syncframe(false, StreamType::Dependent, 3, last, 48_000));
+        frame
+    }
+
+    /// What the frames, `channels` to the programme, make of a run that
+    /// asks for the fit: the findings and the counter.
+    fn required(frames: &[FrameHeader], channels: usize) -> (Vec<String>, u64) {
+        let mut fit = DiscFit::default();
+        for h in frames {
+            fit.frame(h);
+        }
+        fit.channels = channels;
+        let mut diag = Diag::default();
+        fit.require(&mut diag);
+        let said = diag
+            .iter()
+            .flat_map(|(rule, t)| {
+                assert_eq!(rule, RuleId::DiscBdPrimary);
+                t.listed.iter().map(|f| f.message.clone())
+            })
+            .collect();
+        (said, fit.misses)
+    }
+
+    #[test]
+    fn dolby_digital_fits_to_640_kbit_s_and_5_1() {
+        // 2560 bytes over 1536 samples at 48 kHz is 640 kbit/s
+        let frames = [ac3(2560), ac3(1792), ac3(2560)];
+        assert_eq!(required(&frames, 6), (vec![], 0));
+        // a frame of AC-3 at 640 kbit/s is the most the syntax has; past it
+        // the rate is the stream's (two syncframes in a frame's time here)
+        let over = [ac3(2560), ac3(2562)];
+        assert_eq!(
+            required(&over, 6),
+            (
+                vec![
+                    "BD no: Dolby Digital at 640 kbit/s in frame 1, above the 640 kbit/s of Figure 3-4"
+                        .to_string()
+                ],
+                1
+            )
+        );
+        assert_eq!(
+            required(&frames, 7).0,
+            ["BD no: Dolby Digital with 7 channels, above the 6 of Figure 3-4"]
+        );
+    }
+
+    #[test]
+    fn dolby_digital_plus_fits_to_4736_kbit_s_and_7_1() {
+        // 18 944 bytes over 1536 samples at 48 kHz is 4736 kbit/s
+        let at = |last| [plus(2560), plus(last), plus(2560)].concat();
+        assert_eq!(required(&at(2560), 8), (vec![], 0));
+        assert_eq!(
+            required(&at(2562), 8),
+            (
+                vec![
+                    "BD no: Dolby Digital Plus at 4736 kbit/s in frame 1, above the 4736 kbit/s of Figure 3-4"
+                        .to_string()
+                ],
+                1
+            )
+        );
+        assert_eq!(
+            required(&at(2560), 9).0,
+            ["BD no: Dolby Digital Plus with 9 channels, above the 8 of Figure 3-4"]
+        );
+        // an AC-3 syncframe in a stream of E-AC-3 ones is Dolby Digital Plus's
+        let mixed = [vec![ac3(2560)], plus(2560)].concat();
+        assert_eq!(required(&mixed, 8), (vec![], 0));
+    }
+
+    #[test]
+    fn a_rate_other_than_48_khz_is_named_with_the_others() {
+        let frames = [
+            ac3(1792),
+            syncframe(true, StreamType::Independent, 0, 1792, 44_100),
+        ];
+        assert_eq!(
+            required(&frames, 7).0,
+            [
+                "BD no: Dolby Digital with 7 channels, above the 6 of Figure 3-4; a sample rate of 44100 Hz in frame 1, where Figure 3-4 has 48000 Hz"
+            ]
+        );
+    }
+
+    /// An AC-3 stream of `oadec-synth` at 44.1 kHz.
+    fn at_44_1() -> Source {
+        let recipe = oadec_synth::ac3_recipe::find_ac3("ac3-delta-44100").expect("the recipe");
+        let stream = recipe.stream().expect("the recipe writes its stream").bytes;
+        Source::memory("a stream", stream)
+    }
+
+    fn verify(source: &Source, require_disc: Vec<Disc>) -> Result<(Vec<(String, u64)>, bool)> {
+        let options = VerifyOptions {
+            require_disc,
+            ..VerifyOptions::default()
+        };
+        let verified = crate::api::verify(source, &options)?;
+        let json = verified.json().expect("the JSON").expect("a frame decoded");
+        let rules = json["diagnostics"]["rules"].as_array().expect("rules");
+        let found = rules
+            .iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap_or("").to_string(),
+                    r["count"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect();
+        Ok((found, verified.clean()))
+    }
+
+    #[test]
+    fn a_run_asks_for_blu_ray_and_has_it_or_not() {
+        let fixture = |name: &str| {
+            let path = format!(
+                "{}/../oadec-eac3/tests/fixtures/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            Source::memory(name, std::fs::read(path).expect("the fixture"))
+        };
+        for name in [
+            "ac3-20-coupled.ac3",
+            "eac3-20-coupled.ec3",
+            "eac3-71-tones.ec3",
+        ] {
+            let source = fixture(name);
+            assert_eq!(
+                verify(&source, vec![Disc::BluRay]).expect("a report"),
+                (vec![], true),
+                "{name}"
+            );
+            // the formats of TrueHD alone are refused
+            for disc in [Disc::HdDvd, Disc::DvdAudio] {
+                let refused = verify(&source, vec![Disc::BluRay, disc]).expect_err("refused");
+                assert_eq!(
+                    format!("{refused:#}"),
+                    crate::api::DISC_OF_AC3_IS_BD,
+                    "{name}"
+                );
+            }
+        }
+        // the channels are the programme's: 7.1 is eight
+        let report = report_with(
+            &fixture("eac3-71-tones.ec3"),
+            &ReportOptions {
+                require_bd: true,
+                ..ReportOptions::default()
+            },
+        )
+        .expect("a report");
+        assert_eq!(report.pass.disc.channels, 8);
+        // 44.1 kHz: no stream of a disc, and only a run that asks says so
+        let source = at_44_1();
+        let (said, clean) = verify(&source, vec![]).expect("a report");
+        assert!(clean, "{said:?}");
+        let (asked, failed) = verify(&source, vec![Disc::BluRay]).expect("a report");
+        let more: Vec<_> = asked.iter().filter(|r| !said.contains(r)).collect();
+        assert_eq!(more, [&("disc.bd_primary".to_string(), 1)]);
+        assert!(!failed);
     }
 }

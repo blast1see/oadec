@@ -21,11 +21,11 @@ Atmos track can become an E-AC-3 Atmos track without losing the objects.
 | DVD-Audio (MLP, the FBB syntax) | done | the 96 kHz six-channel stream Meridian's own encoder wrote decodes identical to FFmpeg on every channel, five of them identical to their source files over 30 s; FFmpeg's FATE sample and four FFmpeg-written fixtures identical too ([docs/truehd.md](docs/truehd.md#fbb-dvd-audio)) |
 | Presentation 3 (16-channel objects, restart sync `0x31EC`) | done | **bit-exact with the Dolby decoder's own object output** on every presentation it opens at a dialogue normalisation of −31 dB (twelve titles); at any other dialogue norm Dolby applies the dialnorm gain and ±1 LSB triangular dither, and that is all that differs (five titles, gain within 3·10⁻⁵ dB). Its object mode refuses 89 of 194 library presentations; those decode byte-identical to `truehdd`, as all sixteen fresh titles do. All 47,718 lossless checks pass |
 | Object Audio Metadata (ETSI TS 103 420) | done | 1,344,146 payloads, zero parse errors |
-| Timing model, seamless branches, duplicates | done | Braveheart: 0 branches, the same as truehdd |
+| Timing model, seamless branches, duplicates | done | eight whole library tracks, 249 timing jumps, 247 of them valid branches and 108 of those with a jump in the output time: every access unit decodes to its frame, the branch unit included, as the Dolby decoder gives it on a cut around one of them; truehdd 0.7.1 leaves out the branch unit at 84 of the 108 ([docs/truehd.md](docs/truehd.md#seamless-branches)) |
 | DAMF writer, Dolby validators, encoder round trip | done | validators exit 0; the encoder produces E-AC-3 JOC and TrueHD Atmos from our sets |
 | ADM BWF writer | done | structurally identical to the Dolby converter's own output; semantic fidelity audited against Dolby's converters and the audit's findings closed ([report](docs/audit/adm-remediation-report.md)) |
 | E-AC-3 / AC-3 core decoder (ETSI TS 102 366) | done | 19 streams, 3.3 million frames, zero CRC or parse failures; closer to a Dolby decode than FFmpeg is on every channel of the hardest streams, and of two fresh DD+ 5.1 cores once FFmpeg's default dynamic range compression is off (`-drc_scale 0`) |
-| JOC objects (ETSI TS 103 420) to DAMF / ADM | done | 380,000 payloads parse to the byte; against the Dolby decoder's own object output, over 127 library tracks, the median object of a track sits at 104.2 dB over the whole band at the median (quartiles 96.2 and 112.4, least 80.5, most 122.7) and at 115.2 dB in the lowest 375 Hz subband, at lag zero. What is left is highest up: 74.1 dB at the median in the band at 12 kHz and 61.4 dB in the band at 18 kHz. The figures of September 2026 (the worst object of a title at 29.6 to 50.5 dB over twelve titles) are from before the operator on the lowest subband, the clip gain in the downmix and Dolby's dither were measured; the [conformance matrix](docs/audit/conformance-matrix.md) keeps both |
+| JOC objects (ETSI TS 103 420) to DAMF / ADM | done | 380,000 payloads parse to the byte; against the Dolby decoder's own object output, over 127 library tracks, the median object of a track sits at 104.2 dB over the whole band at the median (quartiles 96.2 and 112.4, least 80.5, most 122.7) and at 115.2 dB in the lowest 375 Hz subband, at lag zero. What is left is highest up: 74.1 dB at the median in the band at 12 kHz and 61.4 dB in the band at 18 kHz, which is the 24-bit rounding of the DAMF output against Dolby's 32-bit float, not a difference of the decoders (round 10, `docs/joc.md`). The figures of September 2026 (the worst object of a title at 29.6 to 50.5 dB over twelve titles) are from before the operator on the lowest subband, the clip gain in the downmix and Dolby's dither were measured; the [conformance matrix](docs/audit/conformance-matrix.md) keeps both |
 | Enhanced coupling (clause E.3.5.5) | done | no stream of a library carries it, so `oadec eac3-ecpl-inject` makes one; both Dolby decoders accept it, and ignore its angle and chaos codes as the default decode here does. A sweep of the amplitude codes is **not met**: in 50 of 128 code and channel pairs the enhanced coupling decode is further from Dolby's than the standard coupling of the same frames, because Dolby decorrelates enhanced coupled channels by an amount that varies with the code and that is not modelled. `--ecpl-spec` decodes the angle and chaos terms as ATSC A/52:2018 prints them, checked against an independent reference and not against Dolby. An encoder that writes it from the lowest sub-band showed two things in the bit allocation that the standard does not print; four of its streams decode clean, 2 879 frames, a median frame within 89 dB of the Dolby decode where each channel codes its own bins |
 | Transient pre-noise processing (clause E.3.7) | done | the corrections are where two Dolby decoders have them, to the sample, and fade as theirs do; inside them a stream of Dolby's encoder is 20.9 dB closer to the Dolby decode with the tool than without; FFmpeg applies nothing |
 | JOC clip gain (clause 6.3.3.2) | done | the standard defines the value and not its use; a two-level encode shows the encoder divides the downmix by it, and the Dolby object decoder agrees on a title that changes it mid-reel |
@@ -57,12 +57,18 @@ oadec verify  film.thd --json                     # the same, with each finding,
 oadec verify  film.thd --require-disc bd          # and fail unless the stream could go on a Blu-ray as it is
 oadec rules   segment.parity                      # what a rule checks, its default severity and its source
 oadec au      film.thd --index 1500               # one access unit, field by field, where a finding points
+oadec au      film.ec3 --index 1500               # one AC-3/E-AC-3 frame: its fields, blocks and what it breaks
 oadec decode  film.thd -p 2 -o film-7.1.wav       # a channel presentation as WAVE; damage becomes silence in place
+oadec decode  film.thd -p 2 --split-mono -o film.wav   # a mono file of each channel: film.L.wav, film.R.wav, ...
+oadec decode  film.ec3 --sample-format s24 -o film.wav # 24-bit integers instead of the decode's floats
+oadec decode  film.thd -p 2 --format w64 -o film.w64   # Wave64 (or caf): 64-bit sizes, for programs without RF64
 oadec decode  film.thd -p 2 --start 90 -o cut.wav # from 90 s, at the next major sync
 oadec decode  film.thd -p all -o film.wav         # every presentation in one pass: film.p0.wav, film.p1.wav, ...
 oadec decode  film.thd -p 2 --on-layout-change split -o film.wav   # a new file where the stream changes
 oadec decode  film.thd --format damf -o out/film  # objects + metadata as a DAMF set
 oadec decode  film.thd --format adm  -o out/film  # objects + metadata as ADM BWF
+oadec decode  film.thd --render 7.1.4 -o film-714.wav   # EXPERIMENTAL: the objects rendered to 7.1.4 as they are decoded
+oadec decode  film.thd --render binaural --hrir set.wav -o film-hp.wav   # EXPERIMENTAL: for headphones, through an HRIR set
 oadec thd-demux dump.thd -o film.thd --core core.ac3   # a Blu-ray dump with its core inside
 oadec compare film.thd -p 2 -r ref.s32            # sample-by-sample against a reference
 oadec oamd    film.thd --dump 3                   # the object metadata payloads
@@ -80,14 +86,23 @@ ffmpeg -i film.mkv -map 0:a:0 -c copy -f truehd - | oadec decode - --format wav 
 ```
 
 `film.thd` is a raw TrueHD elementary stream, for example extracted with
-mkvextract. Where a command reads a stream, `-` is standard input, so a track
-can go from its container to a verdict without a file in between. `decode
---format pcm` and `wav` read it once, as it arrives, and `-o -` writes the
-samples to standard output unit by unit, and `info`, `verify`, `emdf`, `oamd`
+mkvextract. A decode to samples writes headerless PCM, WAVE (RF64 past
+4 GiB), CAF or Wave64; in the sample format the decode makes (24-bit integers
+of TrueHD, 32-bit floats of AC-3, E-AC-3 and a render) or the one
+`--sample-format` names; as one file, or a mono file of each channel named by
+its label. [`docs/output.md`](docs/output.md) lists every output, its channel
+masks, how the mono files are named, the one rule that turns floats into
+integers, and which programs were measured to read each. Where a command reads a stream, `-` is standard input, so a track
+can go from its container to a verdict without a file in between. A `decode`
+to samples (`--format pcm`, `wav`, `caf` or `w64`) reads it once, as it
+arrives, and `-o -` writes the samples of `pcm` or `wav` to standard output
+unit by unit, and `info`, `verify`, `emdf`, `oamd`
 and `au` read it once as well, without holding it whole (17 MiB for a stream
 of 2.6 GB; [`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
-and `adm`, `compare` and `eac3-blocks` still hold a stream on standard input
-in memory for as long as they run. Every check `verify` makes, on TrueHD and on AC-3 and E-AC-3, is a named rule with a default
+and `adm` read it once too, since round 10, holding only what they read ahead
+of a TrueHD stream's first payloads; `decode --render`, `compare` and
+`eac3-blocks` still hold a stream on standard input in memory for as long as
+they run. Every check `verify` makes, on TrueHD and on AC-3 and E-AC-3, is a named rule with a default
 severity and a source (a public specification, a measurement, or another
 implementation), listed in [`docs/conformance-rules.md`](docs/conformance-rules.md);
 a finding says where it is (access unit or frame, byte and bit, substream, time), and
@@ -115,8 +130,10 @@ substream are decorrelated and the further one is not, which was not measured.
 The summary and the report say where it was applied and why not elsewhere.
 
 An output that names no warp mode is encoded as warping, which most E-AC-3 Atmos
-streams do not declare. `--warp-mode stream` keeps what the stream declares, for a
-TrueHD stream what its first whole payload declares; where a stream declares none, a
+streams do not declare. The outputs keep the mode the stream declares, and in a
+DAMF set its trim configurations (since round 10; `--warp-mode none --trim-mode
+none` writes what 0.12.0 wrote); of a TrueHD stream, those of its first whole
+payload. Where a stream declares none, a
 mode can be given, such as the one an E-AC-3 track of the same title reports in
 `oadec oamd --json`. The stream's DRC profile, which `oadec emdf` reports, goes on the
 encoder's own command line. See [`docs/dolby-tools.md`](docs/dolby-tools.md).
@@ -252,8 +269,11 @@ that cannot reach its material must say so rather than report a pass.
 
 ## What it does not do
 
-No rendering to speaker layouts, no dynamic range control, no dialogue
-normalisation, no downmixing and no encoding. The output is the decoded
+No dynamic range control, no dialogue normalisation, no downmixing of a
+channel presentation and no encoding. Rendering the objects to speaker layouts
+(`decode --render`) is experimental and renders points, beds, gains and ramps
+only, to loudspeakers or, through a set of head-related impulse responses the
+user provides, to headphones ([docs/render.md](docs/render.md)). Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to
 the licensed encoders, whose metadata protection keys are not public.
 

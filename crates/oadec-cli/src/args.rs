@@ -10,16 +10,16 @@ use oadec_spatial::{Interpolation, IsfPolicy};
 
 use oadec_engine::damf::TrimMode;
 use oadec_engine::damf::Warp;
-use oadec_engine::decode::{Format, OnError, Order};
+use oadec_engine::decode::{Format, OnError, Order, WavSample};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand};
 use oadec_engine::stream::LayoutChange;
 
 /// `--format`: the output container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum FormatArg {
-    /// Headerless interleaved 24-bit little-endian PCM.
+    /// Headerless interleaved little-endian samples.
     Pcm,
-    /// 24-bit WAVE (format extensible); RF64 once it passes 4 GiB.
+    /// WAVE (format extensible, with the channel mask); RF64 once it passes 4 GiB.
     Wav,
     /// Dolby Atmos Master Format set (`.atmos`, `.atmos.metadata`, `.atmos.audio`),
     /// object presentation only; the output path is the base name.
@@ -27,6 +27,12 @@ pub(crate) enum FormatArg {
     /// ADM BWF (Broadcast Wave with axml/chna/dbmd chunks), object presentation
     /// only; the output path is the base name (`.wav` is appended).
     Adm,
+    /// Core Audio Format: little-endian samples, the channel mask as a layout
+    /// bitmap, 64-bit sizes; to a file only.
+    Caf,
+    /// Sony Wave64: WAVE's format with 64-bit sizes, for programs that read
+    /// no RF64; to a file only.
+    W64,
 }
 
 impl From<FormatArg> for Format {
@@ -36,6 +42,29 @@ impl From<FormatArg> for Format {
             FormatArg::Wav => Self::Wav,
             FormatArg::Damf => Self::Damf,
             FormatArg::Adm => Self::Adm,
+            FormatArg::Caf => Self::Caf,
+            FormatArg::W64 => Self::W64,
+        }
+    }
+}
+
+/// `--sample-format`: the samples written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SampleFormatArg {
+    /// 24-bit integers.
+    S24,
+    /// 32-bit integers.
+    S32,
+    /// 32-bit IEEE floats.
+    F32,
+}
+
+impl From<SampleFormatArg> for WavSample {
+    fn from(arg: SampleFormatArg) -> Self {
+        match arg {
+            SampleFormatArg::S24 => Self::Int24,
+            SampleFormatArg::S32 => Self::Int32,
+            SampleFormatArg::F32 => Self::Float32,
         }
     }
 }
@@ -152,6 +181,9 @@ pub(crate) enum WarpArg {
     ProLogicIix,
     /// Standard Lo/Ro.
     LoRo,
+    /// None: the output names no warp mode and an encoder assumes warping;
+    /// the output of 0.12.0 without the option.
+    None,
 }
 
 impl From<WarpArg> for Warp {
@@ -162,6 +194,27 @@ impl From<WarpArg> for Warp {
             WarpArg::Warping => Self::Warping,
             WarpArg::ProLogicIix => Self::ProLogicIix,
             WarpArg::LoRo => Self::LoRo,
+            WarpArg::None => Self::None,
+        }
+    }
+}
+
+/// `--binaural-lfe`: the level of the LFE in both ears of a binaural render,
+/// in dB, or `off`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LfeArg(pub(crate) Option<f64>);
+
+impl LfeArg {
+    /// `off`, or a finite number of dB whose gain a 32-bit float holds.
+    pub(crate) fn parse(s: &str) -> Result<Self, String> {
+        if s == "off" {
+            return Ok(Self(None));
+        }
+        match s.parse::<f64>() {
+            Ok(db) if db.is_finite() => oadec_engine::render::lfe_gain(db)
+                .map(|_| Self(Some(db)))
+                .map_err(|e| e.to_string()),
+            _ => Err(format!("{s:?} is neither a level in dB (5.5, -3) nor off")),
         }
     }
 }
@@ -169,15 +222,19 @@ impl From<WarpArg> for Warp {
 /// `--trim-mode`: the trim configurations a DAMF set writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TrimModeArg {
-    /// The ones the first payload declares (E-AC-3; a TrueHD output keeps
-    /// none).
+    /// The ones the first payload declares; of a TrueHD stream, the first
+    /// whole payload.
     Stream,
+    /// None: the set writes no trim configurations and a stream's are counted
+    /// as dropped; the output of 0.12.0 without the option.
+    None,
 }
 
 impl From<TrimModeArg> for TrimMode {
     fn from(arg: TrimModeArg) -> Self {
         match arg {
             TrimModeArg::Stream => Self::Stream,
+            TrimModeArg::None => Self::None,
         }
     }
 }
@@ -207,13 +264,16 @@ impl From<JocLowBandArg> for JocLowBand {
 /// the standard prints no rule or one Dolby's decoder does not keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum JocCompatArg {
-    /// Clause 6.6.5 as printed (the default).
+    /// Clause 6.6.5 as printed: the default of 0.12.0 and earlier.
     Standard,
     /// As Dolby Reference Player 4.3, where it was measured (docs/joc.md says
     /// which rules were): the first frame from its own matrix, every frame
     /// that restarts the sequence counter muted, a gap in the counter ramped
-    /// from zero.
+    /// from zero. The default.
     Dolby,
+    /// As `dolby` for the first frame and a gap; a splice as `standard` has
+    /// it, so the objects are not muted there.
+    DolbyUnmuted,
 }
 
 impl From<JocCompatArg> for JocCompat {
@@ -221,6 +281,7 @@ impl From<JocCompatArg> for JocCompat {
         match arg {
             JocCompatArg::Standard => Self::Standard,
             JocCompatArg::Dolby => Self::Dolby,
+            JocCompatArg::DolbyUnmuted => Self::DolbyUnmuted,
         }
     }
 }

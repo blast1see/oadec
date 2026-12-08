@@ -58,10 +58,15 @@ use crate::{damf, eac3, eac3_objects, emdf, info, oamd};
 pub const CENSUS_IS_TRUEHD: &str = "--census counts the TrueHD syntax; the report of an AC-3 \
      or E-AC-3 stream names its coding tools as it is";
 
-/// What the options of the TrueHD checks on an AC-3 family stream are told.
-pub const BUFFER_AND_DISC_ARE_TRUEHD: &str = "--trace-fifo and --require-disc are about the \
-     decoder buffer and the disc formats of a TrueHD stream; they do not apply to an AC-3 or \
-     E-AC-3 stream";
+/// What `--trace-fifo` on an AC-3 family stream is told.
+pub const BUFFER_IS_TRUEHD: &str = "--trace-fifo is about the decoder buffer of a TrueHD \
+     stream; it does not apply to an AC-3 or E-AC-3 stream";
+
+/// What `--require-disc` with a disc other than Blu-ray on an AC-3 family
+/// stream is told.
+pub const DISC_OF_AC3_IS_BD: &str = "--require-disc takes bd alone for an AC-3 or E-AC-3 \
+     stream: the bounds of a primary audio stream of Blu-ray Disc are the ones of the family \
+     the checks know; hddvd and dvda are about a TrueHD stream";
 
 /// What `--on-error` on an AC-3 family stream is told.
 pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode does with an \
@@ -70,7 +75,7 @@ pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode do
 /// What `--start` on an AC-3 family stream, or with an object output, is told.
 pub const START_IS_TRUEHD_SAMPLES: &str = "--start begins a TrueHD decode at a major sync, which \
      is exact because a restart header re-initialises every substream: it applies to a TrueHD \
-     stream with --format pcm or wav";
+     stream with --format pcm, wav, caf or w64";
 
 /// What the JOC measurement overrides on anything but the object decode of an
 /// E-AC-3 stream are told.
@@ -122,7 +127,8 @@ pub const REFERENCE_IS_FLOAT: &str = "--reference-format names the integer forma
 /// told.
 pub const DECORRELATE_IS_AC3_SAMPLES: &str = "--decorrelate turns on the experimental \
      decorrelation of the coupled channels in the decode of an AC-3 or E-AC-3 stream to samples \
-     (--format wav or pcm); an object output and a TrueHD stream are never decorrelated";
+     (--format pcm, wav, caf or w64); an object output and a TrueHD stream are never \
+     decorrelated";
 
 /// What `--programme` on a TrueHD stream, or with an object output, is told.
 pub const PROGRAMME_IS_AC3: &str = "--programme names a programme of an AC-3 or E-AC-3 \
@@ -315,11 +321,14 @@ fn verified(
         if options.census {
             return Err(refusal(CENSUS_IS_TRUEHD));
         }
-        if options.trace_fifo.is_some() || !options.require_disc.is_empty() {
+        if options.trace_fifo.is_some() {
             // An option that reads as applied while changing nothing is a
-            // defect: a stream of this family has no buffer model and is of
-            // no disc format the checks know.
-            return Err(refusal(BUFFER_AND_DISC_ARE_TRUEHD));
+            // defect: a stream of this family has no buffer model, and of
+            // the disc formats the checks know Blu-ray Disc's alone.
+            return Err(refusal(BUFFER_IS_TRUEHD));
+        }
+        if options.require_disc.iter().any(|d| *d != Disc::BluRay) {
+            return Err(refusal(DISC_OF_AC3_IS_BD));
         }
         return Ok(Verified::Ac3(of_ac3(
             name,
@@ -328,6 +337,7 @@ fn verified(
                 max_per_rule: options.max_per_rule.unwrap_or(Tally::DEFAULT_MAX_PER_RULE),
                 decode: options.decode,
                 programme: options.programme,
+                require_bd: !options.require_disc.is_empty(),
             },
         )?));
     }
@@ -613,6 +623,9 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         programme: options.programme,
         decorrelate: options.decorrelate,
         aht_coupling_fill: options.aht_coupling_fill,
+        // the sink is what decides the samples written, too
+        sample_format: None,
+        split_mono: false,
     }
 }
 
@@ -667,6 +680,8 @@ pub fn decode_pcm(
             keep_duplicates: options.keep_duplicates,
             start: options.start,
             on_error: options.on_error.unwrap_or(OnError::Conceal),
+            sample_format: None,
+            split_mono: false,
         },
         sink,
         remarks,
@@ -728,13 +743,18 @@ impl Objects {
 /// decode cannot go on, when the files cannot be written, and when an option
 /// is given that the stream has no use for: the JOC measurement overrides for
 /// a TrueHD stream, `on_error` for an E-AC-3 one.
+///
+/// The JOC objects of an E-AC-3 stream follow [`JocCompat::default()`],
+/// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and,
+/// like it, say nothing of the mode (round 10). The decode of 0.12.0 is
+/// [`decode_objects_with`] under [`JocCompat::Standard`].
 pub fn decode_objects(
     source: &Source,
     base: &Path,
     options: &ObjectOptions,
     remarks: &mut dyn Write,
 ) -> Result<Objects> {
-    decode_objects_with(source, base, options, JocCompat::Standard, remarks)
+    decode_objects_as(source, base, options, JocCompat::default(), false, remarks)
 }
 
 /// [`decode_objects`], the JOC objects of an E-AC-3 stream following
@@ -751,6 +771,19 @@ pub fn decode_objects_with(
     base: &Path,
     options: &ObjectOptions,
     compat: JocCompat,
+    remarks: &mut dyn Write,
+) -> Result<Objects> {
+    decode_objects_as(source, base, options, compat, true, remarks)
+}
+
+/// [`decode_objects_with`], saying what the mode says ([`eac3_objects::compat_line`],
+/// [`eac3_objects::nothing_to_do_line`]) only where `said`.
+fn decode_objects_as(
+    source: &Source,
+    base: &Path,
+    options: &ObjectOptions,
+    compat: JocCompat,
+    said: bool,
     remarks: &mut dyn Write,
 ) -> Result<Objects> {
     damf::check_interpolation(options.interpolation, options.dolby_origin_tag)?;
@@ -790,13 +823,14 @@ pub fn decode_objects_with(
         return Err(refusal(JOC_READINGS_ARE_EAC3_OBJECTS));
     }
     Ok(if ac3 {
-        Objects::Ac3(Box::new(eac3_objects::write_with(
-            source, base, options, compat, remarks,
+        Objects::Ac3(Box::new(eac3_objects::write_as(
+            source, base, options, compat, said, remarks,
         )?))
     } else {
         // said once the decode has begun: a stream that cannot be read, or
         // has no object presentation, is refused without it
-        let mut remarks = eac3_objects::JocCompatRemarks::new(compat, remarks);
+        let told = if said { compat } else { JocCompat::Standard };
+        let mut remarks = eac3_objects::JocCompatRemarks::new(told, remarks);
         let written = damf::write(source, base, options, &mut remarks)?;
         remarks.finish()?;
         Objects::TrueHd(Box::new(written))

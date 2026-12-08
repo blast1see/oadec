@@ -1,0 +1,1228 @@
+//! `oadec decode --render LAYOUT`: the object programme rendered to a
+//! loudspeaker layout as it is decoded, in place of an object output.
+//!
+//! The decode and its metadata timeline are those of `--format damf`: the
+//! element rows and the events a DAMF set would be written from go to
+//! [`oadec_render::Renderer`] instead, a block at a time, and its loudspeaker
+//! feeds to a 32-bit float WAVE file or raw samples. Nothing of the object
+//! output reaches the disk, and memory does not grow with the stream. See
+//! `docs/render.md`.
+//!
+//! `--render binaural` renders to a virtual 7.1.4 and folds it to the two
+//! ears through the HRIR set `--hrir` names ([`oadec_render::binaural`]).
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use oadec_emdf::oamd::Oamd;
+pub use oadec_render::Layout;
+use oadec_render::binaural::{Binaural, BinauralOptions};
+pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
+use oadec_render::{RenderError, RenderOptions, Renderer, SmallLayout, Trims, program_elements};
+use oadec_spatial::{Event, LossKind, LossLedger, Program, WarpMode};
+
+use crate::decode::{PcmSink, WavSample, WavSpec};
+use crate::hrir::Hrir;
+use crate::output::{PcmFile, PcmForm};
+
+/// What `--render` asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderTo {
+    /// The loudspeaker layout; of a binaural render, the virtual one.
+    pub layout: &'static Layout,
+    /// How the feeds are written: the container (`--format`), the sample
+    /// format (32-bit float unless `--sample-format` names another) and a
+    /// file of each channel (`--split-mono`).
+    pub form: PcmForm,
+    /// A binaural render: the layout folded to two ears.
+    pub binaural: Option<Arc<Headphones>>,
+}
+
+impl RenderTo {
+    /// A render to the loudspeakers of `layout`.
+    #[must_use]
+    pub const fn speakers(layout: &'static Layout, form: PcmForm) -> Self {
+        Self {
+            layout,
+            form,
+            binaural: None,
+        }
+    }
+
+    /// A binaural render through `hrir`, the LFE at `lfe_db` (`None`: left
+    /// out).
+    #[must_use]
+    pub fn binaural(hrir: Hrir, lfe_db: Option<f64>, form: PcmForm) -> Self {
+        Self {
+            layout: virtual_layout(),
+            form,
+            binaural: Some(Arc::new(Headphones { hrir, lfe_db })),
+        }
+    }
+
+    /// Whether the feeds are written as integers, which a sample above
+    /// full scale does not fit.
+    #[must_use]
+    pub const fn integers(&self) -> bool {
+        matches!(self.form.sample, Some(WavSample::Int24 | WavSample::Int32))
+    }
+
+    /// What the summary calls the render: the layout's name, or `binaural`.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        if self.binaural.is_some() {
+            "binaural"
+        } else {
+            self.layout.name
+        }
+    }
+}
+
+/// The layout a binaural render goes through.
+#[must_use]
+pub fn virtual_layout() -> &'static Layout {
+    oadec_render::layout(VIRTUAL_LAYOUT).expect("the virtual layout is a layout")
+}
+
+/// What a binaural render folds through.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Headphones {
+    pub hrir: Hrir,
+    /// The level of the LFE in both ears, in dB; `None` leaves it out.
+    pub lfe_db: Option<f64>,
+}
+
+/// What `--render` names: a loudspeaker layout, or the two ears.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Target {
+    Speakers(&'static Layout),
+    Binaural,
+}
+
+/// The target called `name`: a layout, or `binaural`.
+///
+/// # Errors
+/// A name that is neither, in words that list them.
+pub fn target_named(name: &str) -> Result<Target, String> {
+    if name == "binaural" {
+        return Ok(Target::Binaural);
+    }
+    layout_named(name)
+        .map(Target::Speakers)
+        .map_err(|e| format!("{e}, and binaural"))
+}
+
+/// The layout called `name`, or the names there are.
+///
+/// # Errors
+/// A name no layout has, in words that list them.
+pub fn layout_named(name: &str) -> Result<&'static Layout, String> {
+    oadec_render::layout(name).ok_or_else(|| {
+        let names: Vec<&str> = oadec_render::LAYOUTS.iter().map(|l| l.name).collect();
+        format!(
+            "{name:?} is no layout the renderer knows; it knows {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// What a render of a stream without an object programme is told, ahead of
+/// why it has none.
+pub const NO_OBJECTS: &str = "--render renders an object programme (TrueHD presentation 3 with \
+     Atmos, or E-AC-3 with JOC objects) and this stream carries none; decode its channels with \
+     --format wav or pcm";
+
+/// Whether a render to `layout` is a downmix of 5.1 or 2.0, the layouts
+/// whose render follows the warp mode (`SmallLayout::for_warp_mode`).
+fn downmixes(layout: &Layout) -> bool {
+    matches!(layout.name, "2.0" | "5.1")
+}
+
+/// Forgets the losses of a stream that a render to `to` does not have. The
+/// warp mode is of the 5.1 and 2.0 downmixes; a layout rendered as it is,
+/// the virtual 7.1.4 of a binaural render among them, does not use it, so
+/// what the stream says of it, or a change of it, is not lost to it. The
+/// trims a stream carries are applied by every layout that is trimmed and
+/// are of no use to one that is not (7.1.4, 9.1.6): they are lost to
+/// none, and what a render leaves out of them it says itself
+/// (`RenderWriter::note_payload`).
+pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
+    losses.forget(LossKind::TrimConfigDropped);
+    if !downmixes(to.layout) {
+        losses.forget(LossKind::WarpModeDropped);
+    }
+}
+
+/// Frames rendered at a time: the buffers are this long whatever the stream.
+const BLOCK: usize = 4096;
+
+/// Full scale of the 24-bit element rows.
+const SCALE: f32 = 1.0 / 8_388_608.0;
+
+/// The renderer and the file it writes.
+pub(crate) struct RenderWriter {
+    renderer: Renderer,
+    /// The fold to two ears of a binaural render, and what it folds through.
+    binaural: Option<Box<(Binaural, Arc<Headphones>)>>,
+    /// The two ears' frames of the last block.
+    ears: Vec<f32>,
+    /// Largest magnitude of a sample written.
+    peak: f32,
+    out: PcmFile,
+    /// What the summary says was written: the output named, or the files of
+    /// a split one as a pattern (`film.*.wav`).
+    path: PathBuf,
+    /// The feeds are written as integers.
+    integers: bool,
+    /// Element samples of the frames not yet rendered, `elements` a frame.
+    input: Vec<f32>,
+    output: Vec<f32>,
+    bytes: Vec<u8>,
+    frames: u64,
+    /// Output samples whose magnitude is above full scale.
+    over: u64,
+    isf_objects: usize,
+    mode: Option<WarpMode>,
+    events: u64,
+    /// Events of elements the programme of the output does not have (a
+    /// TrueHD major sync of fewer elements than its metadata), left out,
+    /// and their ids.
+    left_out: u64,
+    left_out_ids: std::collections::BTreeSet<u32>,
+    /// What the WAVE header could not say of the channels.
+    mask_note: Option<String>,
+    /// Changes of the trims of the programme, and those of them that carried
+    /// what the layout does not apply, and what that was.
+    trim_changes: u64,
+    trims_unapplied: u64,
+    unapplied: std::collections::BTreeSet<&'static str>,
+}
+
+impl RenderWriter {
+    /// Opens `path` for a render of `program` at `rate`. `warp` is the mode
+    /// the 5.1 and 2.0 downmixes follow; `None` is read as warping.
+    pub(crate) fn create(
+        path: &Path,
+        program: &Program,
+        rate: u32,
+        to: &RenderTo,
+        warp: Option<WarpMode>,
+    ) -> anyhow::Result<Self> {
+        if program.elements() == 0 {
+            anyhow::bail!(
+                "render: the object programme has no element (no bed, no object); there is nothing to render"
+            );
+        }
+        let options = RenderOptions {
+            small: SmallLayout::for_warp_mode(warp),
+            ..RenderOptions::default()
+        };
+        let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?;
+        let binaural = match &to.binaural {
+            Some(h) => {
+                let fold = Binaural::new(
+                    to.layout,
+                    &h.hrir.set,
+                    rate,
+                    BinauralOptions { lfe_db: h.lfe_db },
+                )
+                .map_err(|e| anyhow::anyhow!("{}: {e}", h.hrir.name))?;
+                Some(Box::new((fold, Arc::clone(h))))
+            }
+            None => None,
+        };
+        let mut out = PcmFile::create_for_blocks(path, to.form)?;
+        let (channels, mask, names, masks) = if binaural.is_some() {
+            // the two ears, as the front pair
+            (
+                2,
+                0x3,
+                vec!["L".to_string(), "R".to_string()],
+                vec![0x1, 0x2],
+            )
+        } else {
+            (
+                u16::try_from(to.layout.channels()).expect("a layout has few channels"),
+                to.layout.wave_mask().unwrap_or(0),
+                to.layout.names().iter().map(ToString::to_string).collect(),
+                to.layout
+                    .speakers
+                    .iter()
+                    .map(|s| s.wave_bit().map_or(0, |b| 1 << b))
+                    .collect(),
+            )
+        };
+        out.channel_names(&names, &masks);
+        out.begin(WavSpec {
+            channels,
+            rate,
+            mask,
+            sample: WavSample::Float32,
+        })?;
+        let small = downmixes(to.layout);
+        let unnamed: Vec<&str> = to
+            .layout
+            .speakers
+            .iter()
+            .filter(|s| s.wave_bit().is_none())
+            .map(|s| s.name)
+            .collect();
+        let headed = to.form.container.states_the_channels();
+        let mask_note = (headed && binaural.is_none() && !unnamed.is_empty()).then(|| {
+            format!(
+                "render: WAVE has no channel mask bit for {}; writing an unassigned mask{}",
+                unnamed.join(", "),
+                if to.form.split { " in their files" } else { "" }
+            )
+        });
+        Ok(Self {
+            renderer,
+            binaural,
+            ears: Vec::new(),
+            peak: 0.0,
+            out,
+            path: if to.form.split {
+                crate::output::mono_file(path, "*")
+            } else {
+                path.to_path_buf()
+            },
+            integers: to.integers(),
+            input: Vec::with_capacity(BLOCK * program.elements()),
+            output: Vec::with_capacity(BLOCK * to.layout.channels()),
+            bytes: Vec::with_capacity(BLOCK * to.layout.channels() * 4),
+            frames: 0,
+            over: 0,
+            isf_objects: program.isf_objects,
+            mode: small.then(|| warp.unwrap_or(WarpMode::Warping)),
+            events: 0,
+            left_out: 0,
+            left_out_ids: std::collections::BTreeSet::new(),
+            mask_note,
+            trim_changes: 0,
+            trims_unapplied: 0,
+            unapplied: std::collections::BTreeSet::new(),
+        })
+    }
+
+    /// Takes the trims of a payload's trim element from `at`, the payload's
+    /// first sample, for every object, its events pushed already included;
+    /// a payload without one keeps the trims before it. Called once the
+    /// timeline has taken the payload. What the layout leaves out of them is
+    /// counted, once per change.
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+        let Some(element) = oamd.trim_element() else {
+            return;
+        };
+        let trims = Trims::from_element(element);
+        if &trims == self.renderer.trims() {
+            return;
+        }
+        self.trim_changes += 1;
+        let left = self.renderer.unapplied(&trims);
+        if !left.is_empty() {
+            self.trims_unapplied += 1;
+            self.unapplied.extend(left);
+        }
+        self.renderer.set_trims(trims, at);
+    }
+
+    /// Queues an event, counted as one that reaches an element, as DAMF and
+    /// ADM count the events they write. One of an element the output has no
+    /// audio of (an id the programme does not have) is counted apart and
+    /// left out, as it has nothing to place.
+    pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        match self.renderer.push_event(event) {
+            Err(RenderError::UnknownId(id)) => {
+                self.left_out += 1;
+                self.left_out_ids.insert(id);
+                Ok(())
+            }
+            other => {
+                other.map_err(io::Error::other)?;
+                self.events += 1;
+                Ok(())
+            }
+        }
+    }
+
+    /// Takes rows of 24-bit element samples; an element a row does not
+    /// carry is silence. The rows are rendered a block at a time, the last
+    /// block by [`Self::finish`]: an event comes before the rows of its
+    /// sample, and takes effect at that sample however the rows are cut.
+    pub(crate) fn write_frames<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a [i32]>,
+        elements: usize,
+    ) -> io::Result<()> {
+        let n = self.renderer.elements();
+        for row in rows {
+            let have = elements.min(row.len()).min(n);
+            self.input
+                .extend(row[..have].iter().map(|&v| v as f32 * SCALE));
+            self.input.extend(std::iter::repeat_n(0.0, n - have));
+            if self.input.len() >= BLOCK * n.max(1) {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let n = self.renderer.elements();
+        let frames = self.input.len().checked_div(n).unwrap_or(0);
+        if frames == 0 {
+            return Ok(());
+        }
+        let outs = self.renderer.layout().channels();
+        self.output.resize(frames * outs, 0.0);
+        self.renderer.render(&self.input, &mut self.output);
+        self.input.clear();
+        match self.binaural.as_deref_mut() {
+            Some((fold, _)) => {
+                let mut ears = std::mem::take(&mut self.ears);
+                ears.clear();
+                fold.process(&self.output, &mut ears);
+                let written = self.write(&ears, 2);
+                self.ears = ears;
+                written
+            }
+            None => {
+                let output = std::mem::take(&mut self.output);
+                let written = self.write(&output, outs);
+                self.output = output;
+                written
+            }
+        }
+    }
+
+    /// Writes interleaved frames of `channels`, counting what is above full
+    /// scale. A sample that is not a finite number is not written: the
+    /// render stops there with an error, rather than hand on a file of
+    /// samples no player can take.
+    fn write(&mut self, samples: &[f32], channels: usize) -> io::Result<()> {
+        if let Some(i) = samples.iter().position(|v| !v.is_finite()) {
+            return Err(io::Error::other(format!(
+                "render: sample {} of channel {} of the output is not a finite number; the render stops at frame {}",
+                samples[i],
+                i % channels,
+                self.frames + (i / channels) as u64
+            )));
+        }
+        self.bytes.clear();
+        for &v in samples {
+            if v.abs() > 1.0 {
+                self.over += 1;
+            }
+            self.peak = self.peak.max(v.abs());
+            self.bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        self.frames += (samples.len() / channels) as u64;
+        self.out.write(&self.bytes)
+    }
+
+    /// The name the summary gives the output: its file, or the pattern of
+    /// its mono files (`name.*.wav`), which is no file.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The files the render made: its file, or the mono file of each
+    /// channel; what a refused stream takes away.
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        self.out.paths()
+    }
+
+    /// Closes the file and says what was rendered.
+    pub(crate) fn finish(mut self) -> io::Result<Rendered> {
+        self.flush()?;
+        let mut said = Vec::new();
+        let ears = self.binaural.is_some();
+        if let Some(taken) = self.binaural.take() {
+            let (mut fold, headphones) = *taken;
+            let mut ears = std::mem::take(&mut self.ears);
+            ears.clear();
+            fold.finish(&mut ears);
+            self.write(&ears, 2)?;
+            said = binaural_said(&fold, &headphones, self.peak);
+        }
+        self.out.finish()?;
+        let rf64 = self.out.rf64();
+        said.extend(self.out.files_said());
+        let layout = self.renderer.layout();
+        if let Some(mode) = self.mode {
+            said.push(format!(
+                "render: {} of warp mode {} (docs/render.md)",
+                if layout.name == "2.0" {
+                    "the Lo/Ro of the 5.1"
+                } else {
+                    "the 5.1"
+                },
+                mode.damf_name()
+            ));
+        }
+        if let Some(line) = self.mask_note.take() {
+            said.push(line);
+        }
+        if self.trims_unapplied > 0 {
+            let what: Vec<&str> = self.unapplied.iter().copied().collect();
+            said.push(format!(
+                "render: {} of {} changes of the programme's trims carry {}, which a render to {} \
+                 does not apply (docs/render.md)",
+                self.trims_unapplied,
+                self.trim_changes,
+                what.join(" and "),
+                layout.name
+            ));
+        }
+        if self.isf_objects > 0 {
+            said.push(format!(
+                "render: {} intermediate-spatial-format objects are not rendered: no public source gives their positions",
+                self.isf_objects
+            ));
+        }
+        if self.renderer.late_events() > 0 {
+            said.push(format!(
+                "render: {} events came after the samples they apply to and took effect at the next one",
+                self.renderer.late_events()
+            ));
+        }
+        if self.integers {
+            // an integer render never clips without saying so (round 10, K45)
+            if let Some(line) = self.out.clipping().and_then(|c| c.said()) {
+                said.push(line);
+            }
+        } else if self.over > 0 {
+            said.push(format!(
+                "render: {} samples above full scale, kept in the float output",
+                self.over
+            ));
+        }
+        if self.left_out > 0 {
+            let ids: Vec<String> = self.left_out_ids.iter().map(u32::to_string).collect();
+            said.push(format!(
+                "render: {} events of elements the programme of the audio does not have (id {}) \
+                 were left out: no column of the audio is theirs",
+                self.left_out,
+                ids.join(", ")
+            ));
+        }
+        Ok(Rendered {
+            frames: self.frames,
+            channels: if ears { 2 } else { layout.channels() },
+            events: self.events,
+            rf64,
+            files: self.out.form().split.then(|| self.out.paths().len()),
+            said,
+        })
+    }
+}
+
+/// A number of degrees, as short as it is exact to a hundredth.
+fn degrees(x: f64) -> String {
+    let s = format!("{x:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// What a binaural render says: what it folded through, the measured
+/// direction each virtual loudspeaker took and how far it is from the
+/// loudspeaker's own, the LFE, and the peak of the two ears.
+fn binaural_said(fold: &Binaural, headphones: &Headphones, peak: f32) -> Vec<String> {
+    let hrir = &headphones.hrir;
+    let mut said = vec![format!(
+        "render: binaural, a virtual {VIRTUAL_LAYOUT} through {} ({} directions of {} taps at {} Hz, made from {}; licence: {})",
+        hrir.name,
+        hrir.set.directions().len(),
+        hrir.set.taps(),
+        hrir.set.rate(),
+        hrir.source,
+        hrir.license.lines().next().unwrap_or("none given"),
+    )];
+    let choices = fold.choices();
+    let each: Vec<String> = choices
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {}/{} from {}/{} ({} off)",
+                c.speaker,
+                degrees(c.azimuth),
+                degrees(c.elevation),
+                degrees(c.measured.azimuth),
+                degrees(c.measured.elevation),
+                degrees(c.error)
+            )
+        })
+        .collect();
+    let worst = choices.iter().map(|c| c.error).fold(0.0, f64::max);
+    said.push(format!(
+        "render: the nearest measured direction of each loudspeaker (azimuth/elevation, degrees): {}; at most {} degrees off",
+        each.join(", "),
+        degrees(worst)
+    ));
+    said.push(match fold.lfe_db() {
+        Some(db) => format!("render: the LFE in both ears at {db:+} dB, through no HRIR"),
+        None => "render: the LFE left out".to_string(),
+    });
+    said.push(if peak > 0.0 {
+        format!(
+            "render: peak {:.2} dBFS ({peak}), not limited",
+            20.0 * f64::from(peak).log10()
+        )
+    } else {
+        "render: peak: silence".to_string()
+    });
+    said
+}
+
+/// What a finished render says.
+pub(crate) struct Rendered {
+    pub(crate) frames: u64,
+    pub(crate) channels: usize,
+    pub(crate) events: u64,
+    pub(crate) rf64: bool,
+    /// The files of a split output.
+    pub(crate) files: Option<usize>,
+    pub(crate) said: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::output::Container;
+    use oadec_emdf::oamd::BedChannel;
+    use oadec_emdf::oamd::Gain;
+    use oadec_render::Renderer;
+    use oadec_spatial::program::{
+        BedState, ElementState, FIRST_OBJECT_ID, ObjectState, bed_channel_id,
+    };
+
+    fn object_event(sample_pos: u64, pos: [f32; 3], ramp: u32) -> Event {
+        Event {
+            id: FIRST_OBJECT_ID,
+            sample_pos,
+            state: ElementState::Object(ObjectState {
+                active: true,
+                pos,
+                snap: false,
+                elevation: true,
+                zones: 0,
+                size: [0.0; 3],
+                importance: 1.0,
+                gain: Gain::Db(0),
+                ramp,
+                trim_bypass: false,
+                screen_factor: 0.0,
+                depth_factor: 0.25,
+            }),
+            previous: None,
+        }
+    }
+
+    /// The rows arrive in pieces of any length, the renderer takes them in
+    /// blocks of its own, and the file holds what one call of the renderer
+    /// over the whole programme gives: rows a block apart, events between
+    /// them, a row shorter than the programme (silence for the rest), and
+    /// the samples above full scale counted.
+    #[test]
+    fn the_file_is_the_render_of_the_whole_programme() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let layout = oadec_render::layout("2.0").unwrap();
+        let dir = std::env::temp_dir().join(format!("oadec-render-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("r.pcm");
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let total = 3 * BLOCK + 517;
+        let rows: Vec<[i32; 2]> = (0..total)
+            .map(|i| {
+                let i = i as i32;
+                [
+                    (i * 7919) % 4_000_000 - 2_000_000,
+                    (i * 104_729) % 8_000_000 - 4_000_000,
+                ]
+            })
+            .collect();
+        // the bed is louder than full scale where the object adds to it
+        let rows: Vec<[i32; 2]> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| if i == 10 { [8_000_000, 8_000_000] } else { *r })
+            .collect();
+        let events = [
+            Event {
+                id: bed_channel_id(BedChannel::L),
+                sample_pos: 0,
+                state: ElementState::Bed(BedState {
+                    active: true,
+                    importance: 1.0,
+                    gain: Gain::Db(0),
+                    ramp: 0,
+                    trim_bypass: false,
+                }),
+                previous: None,
+            },
+            object_event(0, [-1.0, 1.0, 0.0], 0),
+            object_event(BLOCK as u64 - 3, [1.0, 1.0, 0.0], 700),
+            object_event(2 * BLOCK as u64 + 5, [0.0, 1.0, 0.0], 0),
+        ];
+        let run = |path: &Path, to: &RenderTo| {
+            let mut w = RenderWriter::create(path, &program, 48_000, to, None).unwrap();
+            let pieces = [1, 40, BLOCK + 3, 1536, BLOCK, 2, total];
+            let mut at = 0;
+            let mut next_event = 0;
+            for len in pieces {
+                let end = (at + len).min(total);
+                while next_event < events.len() && events[next_event].sample_pos < end as u64 {
+                    w.push_event(&events[next_event]).unwrap();
+                    next_event += 1;
+                }
+                if at == 0 {
+                    // a row that carries the bed alone: the object is silent
+                    w.write_frames(std::iter::once(&rows[0][..1]), 1).unwrap();
+                    w.write_frames(rows[1..end].iter().map(|r| &r[..]), 2)
+                        .unwrap();
+                } else {
+                    w.write_frames(rows[at..end].iter().map(|r| &r[..]), 2)
+                        .unwrap();
+                }
+                at = end;
+            }
+            w.finish().unwrap()
+        };
+        let done = run(&path, &to);
+        assert_eq!(
+            (done.frames, done.channels, done.events),
+            (total as u64, 2, 4)
+        );
+        let written: Vec<f32> = std::fs::read(&path)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+
+        let mut whole = Renderer::with_options(
+            layout,
+            &program_elements(&program),
+            RenderOptions {
+                small: SmallLayout::for_warp_mode(None),
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        for e in &events {
+            whole.push_event(e).unwrap();
+        }
+        let mut input: Vec<f32> = rows
+            .iter()
+            .flat_map(|r| r.iter().map(|&v| v as f32 * SCALE))
+            .collect();
+        input[1] = 0.0;
+        let mut output = vec![0.0; total * 2];
+        whole.render(&input, &mut output);
+        assert_eq!(written, output);
+        let over = output.iter().filter(|v| v.abs() > 1.0).count();
+        assert!(over > 0);
+        assert!(
+            done.said.iter().any(|l| l
+                == &format!("render: {over} samples above full scale, kept in the float output")),
+            "{:?}",
+            done.said
+        );
+        // 2.0 is a downmix, and says of which warp mode
+        assert!(
+            done.said
+                .iter()
+                .any(|l| l.contains("the Lo/Ro of the 5.1 of warp mode warping")),
+            "{:?}",
+            done.said
+        );
+
+        // The same render to 24-bit integers: each sample the float one
+        // by the rule of `output`, and what was clipped warned about, with
+        // the gain that would have avoided it, never silently (K45); the
+        // run is not failed by it.
+        let ints = dir.join("r24.pcm");
+        let to24 = RenderTo::speakers(
+            layout,
+            PcmForm {
+                sample: Some(WavSample::Int24),
+                ..PcmForm::of(Container::Pcm)
+            },
+        );
+        let done24 = run(&ints, &to24);
+        let written24: Vec<i32> = std::fs::read(&ints)
+            .unwrap()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8)
+            .collect();
+        let want: Vec<(i32, bool)> = output
+            .iter()
+            .map(|&v| crate::output::float_to_int(v, 24))
+            .collect();
+        assert_eq!(written24, want.iter().map(|&(i, _)| i).collect::<Vec<_>>());
+        let clipped = want.iter().filter(|&&(_, c)| c).count();
+        assert!(clipped >= over, "{clipped} {over}");
+        let peak = output.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let line = crate::output::Clipping {
+            samples: clipped as u64,
+            peak,
+            bits: 24,
+        }
+        .said()
+        .unwrap();
+        assert!(
+            line.starts_with(&format!("warning: {clipped} sample")),
+            "{line}"
+        );
+        assert!(
+            line.contains(" clipped to 24-bit integers (peak +"),
+            "{line}"
+        );
+        assert!(done24.said.contains(&line), "{:?}", done24.said);
+        assert!(
+            !done24
+                .said
+                .iter()
+                .any(|l| l.contains("kept in the float output")),
+            "{:?}",
+            done24.said
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A synthetic HRIR set: four taps an ear, a direction's left response
+    /// 0.25 at a delay that grows with the azimuth, its right one 0.5 two
+    /// taps later.
+    fn synthetic_hrir(rate: u32) -> Hrir {
+        let directions: Vec<oadec_render::Direction> = (0..24)
+            .flat_map(|k| {
+                [0.0, 30.0].map(|elevation| oadec_render::Direction {
+                    azimuth: f64::from(k) * 15.0,
+                    elevation,
+                    distance: 1.0,
+                })
+            })
+            .collect();
+        let taps = 8;
+        let mut samples = vec![0.0; directions.len() * taps * 2];
+        for i in 0..directions.len() {
+            let delay = i % 5;
+            samples[(i * taps + delay) * 2] = 0.25;
+            samples[(i * taps + delay + 2) * 2 + 1] = 0.5;
+        }
+        Hrir {
+            set: oadec_render::HrirSet::new(rate, taps, directions, samples).unwrap(),
+            name: "s.wav".to_string(),
+            source: "made by the test".to_string(),
+            license: "none
+second line"
+                .to_string(),
+        }
+    }
+
+    /// A binaural render writes the fold of the virtual 7.1.4 render of the
+    /// whole programme, whatever the rows' pieces, two channels as long as
+    /// the input; it says what it folded through and the peak. A set at
+    /// another rate is refused before the file is made.
+    #[test]
+    fn the_binaural_file_is_the_fold_of_the_whole_render() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L, BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let dir =
+            std::env::temp_dir().join(format!("oadec-render-binaural-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.pcm");
+        let to = RenderTo::binaural(
+            synthetic_hrir(48_000),
+            Some(-2.0),
+            PcmForm::of(Container::Pcm),
+        );
+        assert_eq!(to.name(), "binaural");
+        assert_eq!(to.layout.name, "7.1.4");
+
+        let refused = RenderWriter::create(&path, &program, 44_100, &to, None)
+            .err()
+            .unwrap();
+        assert!(
+            refused
+                .to_string()
+                .contains("s.wav: the HRIR set is at 48000 Hz and the stream at 44100 Hz"),
+            "{refused}"
+        );
+        assert!(!path.exists());
+
+        let total = 2 * BLOCK + 333;
+        let rows: Vec<[i32; 3]> = (0..total)
+            .map(|i| {
+                let i = i as i32;
+                [
+                    (i * 7919) % 4_000_000 - 2_000_000,
+                    (i * 3571) % 2_000_000 - 1_000_000,
+                    (i * 104_729) % 8_000_000 - 4_000_000,
+                ]
+            })
+            .collect();
+        let bed = |channel| Event {
+            id: bed_channel_id(channel),
+            sample_pos: 0,
+            state: ElementState::Bed(BedState {
+                active: true,
+                importance: 1.0,
+                gain: Gain::Db(0),
+                ramp: 0,
+                trim_bypass: false,
+            }),
+            previous: None,
+        };
+        let events = [
+            bed(BedChannel::L),
+            bed(BedChannel::LFE),
+            object_event(0, [0.3, -0.5, 0.4], 0),
+            object_event(BLOCK as u64 + 9, [-1.0, -1.0, 1.0], 300),
+        ];
+        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let mut at = 0;
+        let mut next_event = 0;
+        for len in [5, BLOCK + 1, 77, total] {
+            let end = (at + len).min(total);
+            while next_event < events.len() && events[next_event].sample_pos < end as u64 {
+                w.push_event(&events[next_event]).unwrap();
+                next_event += 1;
+            }
+            w.write_frames(rows[at..end].iter().map(|r| &r[..]), 3)
+                .unwrap();
+            at = end;
+        }
+        let done = w.finish().unwrap();
+        assert_eq!((done.frames, done.channels), (total as u64, 2));
+        let written: Vec<f32> = std::fs::read(&path)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let mut whole = Renderer::new(layout, &program_elements(&program)).unwrap();
+        for e in &events {
+            whole.push_event(e).unwrap();
+        }
+        let input: Vec<f32> = rows
+            .iter()
+            .flat_map(|r| r.iter().map(|&v| v as f32 * SCALE))
+            .collect();
+        let mut feeds = vec![0.0; total * 12];
+        whole.render(&input, &mut feeds);
+        let hrir = synthetic_hrir(48_000);
+        let mut fold = Binaural::new(
+            layout,
+            &hrir.set,
+            48_000,
+            BinauralOptions { lfe_db: Some(-2.0) },
+        )
+        .unwrap();
+        let mut ears = Vec::new();
+        fold.process(&feeds, &mut ears);
+        fold.finish(&mut ears);
+        assert_eq!(written, ears);
+        let peak = ears.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.0);
+        let want = [
+            "render: binaural, a virtual 7.1.4 through s.wav (48 directions of 8 taps at 48000 Hz, made from made by the test; licence: none)".to_string(),
+            "render: the LFE in both ears at -2 dB, through no HRIR".to_string(),
+            format!(
+                "render: peak {:.2} dBFS ({peak}), not limited",
+                20.0 * f64::from(peak).log10()
+            ),
+        ];
+        for line in want {
+            assert!(
+                done.said.contains(&line),
+                "{line}
+{:?}",
+                done.said
+            );
+        }
+        assert!(
+            done.said[1].starts_with(
+                "render: the nearest measured direction of each loudspeaker (azimuth/elevation, degrees): L 30/0 from 30/0 (0 off), R -30/0 from 330/0 (0 off), C 0/0 from 0/0 (0 off), Lrs 135/0 from 135/0 (0 off)"
+            ),
+            "{:?}",
+            done.said
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rows are rendered a block at a time, not as they come: the forty
+    /// frames of a TrueHD access unit wait for the rest of their block, and
+    /// the block left at the end is rendered by `finish`.
+    #[test]
+    fn the_rows_are_rendered_a_block_at_a_time() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-block-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.pcm");
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
+        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let row = [1_000i32];
+        w.write_frames(std::iter::repeat_n(&row[..], 40), 1)
+            .unwrap();
+        assert_eq!(w.renderer.position(), 0);
+        w.write_frames(std::iter::repeat_n(&row[..], BLOCK), 1)
+            .unwrap();
+        assert_eq!(w.renderer.position(), BLOCK as u64);
+        let done = w.finish().unwrap();
+        assert_eq!(done.frames, BLOCK as u64 + 40);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sample that is not a finite number stops the render with an
+    /// error, and none of its block is written.
+    #[test]
+    fn a_sample_that_is_not_a_number_is_not_written() {
+        let program = Program {
+            beds: vec![vec![BedChannel::L]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-nan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n.pcm");
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
+        let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        w.write(&[0.5, -0.5], 2).unwrap();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let e = w.write(&[0.25, 0.25, 0.0, bad], 2).unwrap_err();
+            assert!(
+                e.to_string()
+                    .contains("channel 1 of the output is not a finite number")
+                    && e.to_string().contains("stops at frame 2"),
+                "{e}"
+            );
+        }
+        assert_eq!(w.frames, 1);
+        drop(w);
+        assert_eq!(
+            std::fs::read(&path).unwrap().len(),
+            8,
+            "the first frame alone"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A programme of no element is refused before its file is made.
+    #[test]
+    fn a_programme_of_no_element_is_refused() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-none-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("z.pcm");
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
+        let e = RenderWriter::create(&path, &program, 48_000, &to, None).err();
+        assert!(
+            e.is_some_and(|e| e.to_string().contains("has no element")),
+            "refused"
+        );
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A layout rendered as it is does not use the warp mode, and it is not
+    /// lost to it; to the 5.1 and 2.0 downmixes it is. The trims are lost to
+    /// no layout: they are applied, or of no use.
+    #[test]
+    fn what_a_layout_does_not_use_is_not_lost_to_it() {
+        let mut stream = LossLedger::default();
+        stream.note(LossKind::WarpModeDropped, 0, 1536);
+        stream.note(LossKind::TrimConfigDropped, 0, 3072);
+        stream.note(LossKind::SizeAxesCollapsed, 10, 0);
+        for name in ["7.1.4", "9.1.6", "7.1", "5.1.2"] {
+            let to = RenderTo::speakers(
+                oadec_render::layout(name).unwrap(),
+                PcmForm::of(Container::Wav),
+            );
+            let mut l = stream.clone();
+            forget_unused(&to, &mut l);
+            assert_eq!(l.count(LossKind::WarpModeDropped), 0, "{name}");
+            assert_eq!(l.count(LossKind::TrimConfigDropped), 0, "{name}");
+            assert!(l.examples(LossKind::WarpModeDropped).is_empty(), "{name}");
+            assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
+        }
+        for name in ["5.1", "2.0"] {
+            let to = RenderTo::speakers(
+                oadec_render::layout(name).unwrap(),
+                PcmForm::of(Container::Wav),
+            );
+            let mut l = stream.clone();
+            forget_unused(&to, &mut l);
+            assert_eq!(l.count(LossKind::WarpModeDropped), 1, "{name}");
+            assert_eq!(l.count(LossKind::TrimConfigDropped), 0, "{name}");
+            assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
+        }
+    }
+
+    /// The trims of a payload reach every object from the payload's first
+    /// sample, through the timeline as a decode pushes them: an object that
+    /// stays where it is has no event after its first, and takes them all
+    /// the same (round 10, review B1). A payload's trims take effect once the
+    /// timeline has taken it.
+    #[test]
+    fn the_trims_of_a_payload_reach_every_object_from_its_start() {
+        use crate::oamd::vectors as V;
+        use oadec_emdf::oamd::{Element as Carried, TrimConfig, TrimElement};
+        use oadec_spatial::program::Timeline;
+        let dir = std::env::temp_dir().join(format!("oadec-render-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // mode 2: configuration 0 trims its surround by 3 dB, the others are
+        // automatic
+        let custom = Oamd::parse(&V::trim_surround(6)).unwrap();
+        let with = |f: &dyn Fn(&mut TrimElement)| {
+            let mut p = custom.clone();
+            for e in &mut p.elements {
+                if let Carried::Trim(t) = &mut e.element {
+                    f(t);
+                }
+            }
+            p
+        };
+        let auto = with(&|t| {
+            t.global_trim_mode = 0;
+            t.configs.clear();
+        });
+        let off = with(&|t| {
+            t.global_trim_mode = 1;
+            t.configs.clear();
+        });
+        let nine = with(&|t| {
+            t.configs[1] = TrimConfig {
+                surround_db: Some(-9.0),
+                ..TrimConfig::default()
+            };
+        });
+        let program = Program::from_oamd(&custom);
+        const N: u64 = 1536;
+        let render = |name: &str, tag: &str, container: u64, payloads: &[&Oamd]| {
+            let to = RenderTo::speakers(
+                oadec_render::layout(name).unwrap(),
+                PcmForm::of(Container::Pcm),
+            );
+            let path = dir.join(format!("{name}-{tag}.pcm"));
+            let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+            let mut timeline = Timeline::new(false);
+            let mut events = 0;
+            for (i, p) in payloads.iter().enumerate() {
+                let base = i as u64 * N;
+                timeline
+                    .push(p, base, container, |e| {
+                        events += 1;
+                        w.push_event(e).unwrap();
+                    })
+                    .unwrap();
+                w.note_payload(p, crate::damf::payload_start(base, container, p));
+            }
+            let rows = vec![[4_194_304i32]; (payloads.len() as u64 * N) as usize];
+            w.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
+            let done = w.finish().unwrap();
+            let samples: Vec<f32> = std::fs::read(&path)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            (samples, done.said, events)
+        };
+        let (switched, said, events) = render("5.1", "switched", 0, &[&auto, &auto, &nine, &nine]);
+        assert_eq!(events, 1, "the object does not move");
+        assert!(!said.iter().any(|l| l.contains("trims")), "{said:?}");
+        let (all_nine, _, _) = render("5.1", "nine", 0, &[&nine; 4]);
+        let (all_auto, _, _) = render("5.1", "auto", 0, &[&auto; 4]);
+        // frames of 6 channels: the change at 2N ramps over the object's
+        // ramp, N; from 3N on the object is where nine's trims put it
+        let frames = |v: &[f32], a: u64, b: u64| v[(6 * a) as usize..(6 * b) as usize].to_vec();
+        assert_eq!(frames(&switched, 0, 2 * N), frames(&all_auto, 0, 2 * N));
+        assert_eq!(
+            frames(&switched, 3 * N, 4 * N),
+            frames(&all_nine, 3 * N, 4 * N)
+        );
+        assert_ne!(
+            frames(&all_nine, 3 * N, 4 * N),
+            frames(&all_auto, 3 * N, 4 * N)
+        );
+        // a payload's first update is its container's offset and its object
+        // element's sample offset after its container: its trims start there
+        let mut late = nine.clone();
+        for e in &mut late.elements {
+            if let Carried::Object(o) = &mut e.element {
+                o.timing.sample_offset = 256;
+            }
+        }
+        let start = 2 * N + 128 + 256;
+        let (switched, _, _) = render("5.1", "late", 128, &[&auto, &auto, &late, &late]);
+        assert_eq!(
+            frames(&switched, 2 * N, start),
+            frames(&all_auto, 2 * N, start)
+        );
+        assert_ne!(
+            frames(&switched, start, start + N),
+            frames(&all_auto, start, start + N)
+        );
+        assert_eq!(
+            frames(&switched, start + N, 4 * N),
+            frames(&all_nine, start + N, 4 * N)
+        );
+        let (_, said, _) = render("2.0", "said", 0, &[&custom, &custom, &off]);
+        let line = said.iter().find(|l| l.contains("trims")).expect("said");
+        assert!(
+            line.contains("1 of 2 changes")
+                && line.contains("the trims of the stereo configuration")
+                && line.contains("render to 2.0"),
+            "{line}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The degrees a run says are as short as they are exact.
+    #[test]
+    fn degrees_are_short() {
+        assert_eq!(degrees(30.0), "30");
+        assert_eq!(degrees(-135.0), "-135");
+        assert_eq!(degrees(35.3), "35.3");
+        assert_eq!(degrees(4.123), "4.12");
+        assert_eq!(degrees(0.0), "0");
+    }
+}

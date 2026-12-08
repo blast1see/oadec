@@ -6,7 +6,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
 
 use crate::input;
@@ -26,6 +26,32 @@ pub enum Format {
     /// ADM BWF (Broadcast Wave with axml/chna/dbmd chunks), object presentation
     /// only; the output path is the base name (`.wav` is appended).
     Adm,
+    /// Core Audio Format of the samples (`crate::output`).
+    Caf,
+    /// Sony Wave64 of the samples, whose sizes are 64 bits wide.
+    W64,
+}
+
+impl Format {
+    /// The container of a decode to samples in this format; `None` for the
+    /// object outputs.
+    #[must_use]
+    pub const fn container(self) -> Option<crate::output::Container> {
+        use crate::output::Container;
+        match self {
+            Self::Pcm => Some(Container::Pcm),
+            Self::Wav => Some(Container::Wav),
+            Self::Caf => Some(Container::Caf),
+            Self::W64 => Some(Container::W64),
+            Self::Damf | Self::Adm => None,
+        }
+    }
+
+    /// Whether the format is an object output.
+    #[must_use]
+    pub const fn is_objects(self) -> bool {
+        matches!(self, Self::Damf | Self::Adm)
+    }
 }
 
 /// What a TrueHD decode does with an access unit it cannot read.
@@ -103,6 +129,9 @@ pub struct Frame<'a> {
     pub channels: usize,
     /// `order[k]` is the stream channel written at output position `k`.
     pub order: &'a [usize],
+    /// Labels of the stream channels that have one, in stream order; the
+    /// channels after them are objects.
+    pub labels: &'a [ChannelLabel],
     /// Sampling frequency in Hz.
     pub sampling_frequency: u32,
     /// WAVE channel mask of the output: zero unless it names every channel in
@@ -117,6 +146,46 @@ pub struct Frame<'a> {
     /// followed ([`Session::follow_changes`]): what comes from it on is
     /// shaped as this frame says, and not as the frames before it.
     pub changed: bool,
+}
+
+impl Frame<'_> {
+    /// The names of the channels in the order written, as the summary
+    /// prints them (`L`, ..., `obj1`, ...).
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.order
+            .iter()
+            .map(|&i| channel_name(self.labels, i))
+            .collect()
+    }
+
+    /// The WAVE speaker bit of each channel written, as a mask: zero for a
+    /// label WAVE has no bit for, and for an object.
+    #[must_use]
+    pub fn masks(&self) -> Vec<u32> {
+        self.order
+            .iter()
+            .map(|&i| {
+                self.labels
+                    .get(i)
+                    .and_then(|l| l.wave_bit())
+                    .map_or(0, |b| 1 << b)
+            })
+            .collect()
+    }
+
+    /// What an output of the frame warns of before its samples: why its
+    /// mask is zero, where it is; or, `split` into a file of each channel,
+    /// the channels whose files carry no speaker bit
+    /// ([`crate::output::split_mask_warning`]).
+    #[must_use]
+    pub fn mask_warning_of(&self, split: bool) -> Option<String> {
+        if split {
+            crate::output::split_mask_warning(&self.names(), &self.masks())
+        } else {
+            self.mask_warning.map(str::to_string)
+        }
+    }
 }
 
 /// What a decode makes of each access unit its decoder decoded: the silence
@@ -275,6 +344,7 @@ impl Shaper {
             pcm,
             channels: decoded.channels,
             order: &self.order,
+            labels: &self.labels,
             sampling_frequency,
             channel_mask: self.mask,
             mask_warning: self.mask_warning.as_deref(),
@@ -828,6 +898,27 @@ pub struct Options {
     pub start: Option<f64>,
     /// What to do with an access unit that cannot be read.
     pub on_error: OnError,
+    /// The sample format written (`--sample-format`); `None` for the 24-bit
+    /// integers the decode makes.
+    pub sample_format: Option<WavSample>,
+    /// A mono file of each channel (`--split-mono`).
+    pub split_mono: bool,
+}
+
+impl Options {
+    /// How the samples are written: in a file of `format`, a headerless one
+    /// for an object format (whose decode writes no samples of its own).
+    #[must_use]
+    pub fn pcm_form(&self) -> crate::output::PcmForm {
+        crate::output::PcmForm {
+            container: self
+                .format
+                .container()
+                .unwrap_or(crate::output::Container::Pcm),
+            sample: self.sample_format,
+            split: self.split_mono,
+        }
+    }
 }
 
 /// Bytes of the WAVE header `decode` writes: `RIFF`/`WAVE`, the `JUNK` chunk
@@ -838,13 +929,34 @@ pub const WAV_HEADER_LEN: u64 = 12 + 8 + oadec_spatial::DS64_LEN as u64 + 8 + 40
 /// Byte offset of the 32-bit size of the `data` chunk.
 pub const WAV_DATA_SIZE_POS: u64 = WAV_HEADER_LEN - 4;
 
-/// Sample format of a WAVE output.
+/// Sample format of an output: what a decode makes, and what
+/// `--sample-format` asks to be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WavSample {
     /// 24-bit integer PCM (TrueHD).
     Int24,
-    /// 32-bit IEEE float (E-AC-3).
+    /// 32-bit IEEE float (E-AC-3, a render).
     Float32,
+    /// 32-bit integer PCM, which no decode makes: only written
+    /// (`--sample-format s32`).
+    Int32,
+}
+
+impl WavSample {
+    /// Bytes of one sample.
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::Int24 => 3,
+            Self::Float32 | Self::Int32 => 4,
+        }
+    }
+
+    /// Whether the samples are IEEE floats.
+    #[must_use]
+    pub const fn is_float(self) -> bool {
+        matches!(self, Self::Float32)
+    }
 }
 
 /// What the `fmt ` chunk of a WAVE output says.
@@ -858,22 +970,16 @@ pub struct WavSpec {
 }
 
 impl WavSpec {
-    fn block_align(self) -> u16 {
-        self.channels
-            * match self.sample {
-                WavSample::Int24 => 3,
-                WavSample::Float32 => 4,
-            }
+    pub(crate) fn block_align(self) -> u16 {
+        self.channels * self.sample.bytes() as u16
     }
 }
 
-/// The extensible `fmt ` chunk of a WAVE output of samples shaped as
-/// `spec`, with its header: what a file and a stream of the decode both say.
-pub(crate) fn wave_fmt_chunk(spec: WavSpec) -> Vec<u8> {
+/// The body of the extensible `fmt ` chunk of samples shaped as `spec`:
+/// what a WAVE file, a stream of the decode and a Wave64 file all say.
+pub(crate) fn wave_fmt_body(spec: WavSpec) -> Vec<u8> {
     let bits = spec.block_align() / spec.channels.max(1) * 8;
-    let mut out = Vec::with_capacity(48);
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&40u32.to_le_bytes());
+    let mut out = Vec::with_capacity(40);
     out.extend_from_slice(&0xFFFEu16.to_le_bytes()); // WAVE_FORMAT_EXTENSIBLE
     out.extend_from_slice(&spec.channels.to_le_bytes());
     out.extend_from_slice(&spec.rate.to_le_bytes());
@@ -884,14 +990,21 @@ pub(crate) fn wave_fmt_chunk(spec: WavSpec) -> Vec<u8> {
     out.extend_from_slice(&bits.to_le_bytes()); // valid bits
     out.extend_from_slice(&spec.mask.to_le_bytes());
     // KSDATAFORMAT_SUBTYPE_PCM (1) or KSDATAFORMAT_SUBTYPE_IEEE_FLOAT (3)
-    let format = match spec.sample {
-        WavSample::Int24 => 0x01,
-        WavSample::Float32 => 0x03,
-    };
+    let format = if spec.sample.is_float() { 0x03 } else { 0x01 };
     out.extend_from_slice(&[
         format, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B,
         0x71,
     ]);
+    out
+}
+
+/// The extensible `fmt ` chunk of a WAVE output of samples shaped as
+/// `spec`, with its header: what a file and a stream of the decode both say.
+pub(crate) fn wave_fmt_chunk(spec: WavSpec) -> Vec<u8> {
+    let mut out = Vec::with_capacity(48);
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&wave_fmt_body(spec));
     out
 }
 
@@ -1038,6 +1151,23 @@ pub trait PcmSink {
     /// WAVE file does and headerless samples do not.
     fn states_the_channels(&self) -> bool;
 
+    /// Whether the output is a file of each channel (`--split-mono`), each
+    /// with its channel's own speaker bit: what is warned of is then the
+    /// channels whose files have none, and not the mask of the whole.
+    fn splits(&self) -> bool {
+        false
+    }
+
+    /// The names of the channels in the order they are written, the labels
+    /// the summary prints, and the WAVE speaker bit of each as a mask, zero
+    /// where WAVE has none; said before `begin`, and again before a `begin`
+    /// after a change of layout. A sink that writes a file of each channel
+    /// names the files by them and gives each its bit; the others have no
+    /// use for them.
+    fn channel_names(&mut self, names: &[String], masks: &[u32]) {
+        let _ = (names, masks);
+    }
+
     /// The first frame is here, and `spec` says what the samples are.
     ///
     /// # Errors
@@ -1060,68 +1190,9 @@ pub trait PcmSink {
     fn nothing(&mut self);
 }
 
-/// A file of samples: headerless, or a WAVE file.
-#[derive(Debug)]
-pub struct PcmFile {
-    path: PathBuf,
-    wav: bool,
-    out: Option<Output>,
-}
-
-impl PcmFile {
-    /// Creates the file. A WAVE header waits for the first frame, which says
-    /// what the file holds.
-    ///
-    /// # Errors
-    /// When the file cannot be created.
-    pub fn create(path: &Path, wav: bool) -> Result<Self> {
-        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            wav,
-            out: Some(Output::Raw(BufWriter::with_capacity(4 << 20, file))),
-        })
-    }
-}
-
-impl PcmSink for PcmFile {
-    fn states_the_channels(&self) -> bool {
-        self.wav
-    }
-
-    fn begin(&mut self, spec: WavSpec) -> std::io::Result<()> {
-        if self.wav
-            && let Some(Output::Raw(raw)) = self.out.take()
-        {
-            self.out = Some(Output::Wav(WavOut::create(raw, spec)?));
-        }
-        Ok(())
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        match self.out.as_mut() {
-            Some(Output::Wav(w)) => w.write(bytes),
-            Some(Output::Raw(w)) => w.write_all(bytes),
-            None => unreachable!("the output stays open until the pass ends"),
-        }
-    }
-
-    fn finish(&mut self) -> std::io::Result<()> {
-        match self.out.take() {
-            Some(Output::Wav(w)) => {
-                w.finish()?;
-            }
-            Some(Output::Raw(mut w)) => w.flush()?,
-            None => {}
-        }
-        Ok(())
-    }
-
-    fn nothing(&mut self) {
-        drop(self.out.take());
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
+/// A file of samples, or a file of each channel: headerless, WAVE, CAF or
+/// Wave64, of the sample format asked for ([`crate::output`]).
+pub use crate::output::PcmFile;
 
 /// Samples kept in memory, as the bytes a headerless file would hold.
 #[derive(Debug, Default)]
@@ -1157,25 +1228,25 @@ impl PcmSink for PcmBytes {
     }
 }
 
-/// Where a [`PcmFile`] writes.
-#[derive(Debug)]
-enum Output {
-    /// Headerless PCM, or a WAVE file whose header waits for the first frame.
-    Raw(BufWriter<File>),
-    /// A WAVE file with its header written.
-    Wav(WavOut),
-}
-
 /// Appends `pcm` to `buf` as interleaved 24-bit little-endian samples in
 /// output order (`order[k]` is the channel written at position `k`); returns
 /// how many samples were outside the 24-bit range and were written saturated.
+///
+/// The bytes are sized once and filled in place, three at a time, instead of
+/// growing the buffer by three bytes a sample.
 fn pack_24le(pcm: &[[i32; 16]], order: &[usize], buf: &mut Vec<u8>) -> u64 {
+    if order.is_empty() {
+        return 0;
+    }
+    let start = buf.len();
+    buf.resize(start + pcm.len() * order.len() * 3, 0);
     let mut clipped = 0;
-    for row in pcm {
-        for &ch in order {
+    for (out, row) in buf[start..].chunks_exact_mut(order.len() * 3).zip(pcm) {
+        for (bytes, &ch) in out.as_chunks_mut::<3>().0.iter_mut().zip(order) {
             let (v, saturated) = oadec_spatial::clamp_i24(row[ch]);
             clipped += u64::from(saturated);
-            buf.extend_from_slice(&v.to_le_bytes()[..3]);
+            let [low, middle, high, _] = v.to_le_bytes();
+            *bytes = [low, middle, high];
         }
     }
     clipped
@@ -1350,10 +1421,11 @@ impl Delivery {
         if !self.output_started {
             self.output_started = true;
             if sink.states_the_channels()
-                && let Some(warning) = frame.mask_warning
+                && let Some(warning) = frame.mask_warning_of(sink.splits())
             {
                 writeln!(remarks, "warning: {warning}")?;
             }
+            sink.channel_names(&frame.names(), &frame.masks());
             sink.begin(WavSpec {
                 channels: frame.channels as u16,
                 rate: frame.sampling_frequency,
@@ -1361,6 +1433,7 @@ impl Delivery {
                 sample: WavSample::Int24,
             })?;
         } else if frame.changed {
+            sink.channel_names(&frame.names(), &frame.masks());
             sink.begin(WavSpec {
                 channels: frame.channels as u16,
                 rate: frame.sampling_frequency,
@@ -1387,9 +1460,12 @@ impl Delivery {
 
 /// Runs the command.
 pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) -> Result<bool> {
-    let mut file = PcmFile::create(output, opts.format == Format::Wav)?;
+    let mut file = PcmFile::create_as(output, opts.pcm_form())?;
     let decoded = decode(source, opts, &mut file, err)?;
     decoded.print_summary(err)?;
+    for line in file.said() {
+        writeln!(err, "{line}")?;
+    }
     Ok(decoded.findings()?.report_clean(err)?)
 }
 
@@ -1498,8 +1574,9 @@ struct Written {
 /// presentation writes, byte for byte: the decoder of each is what a decoder
 /// of its own would be, and what is made of each unit is made by the same
 /// [`Shaper`]. Units that cannot be read are concealed, as `decode` does by
-/// default. Says on `err` what each presentation came to, and returns the
-/// worst verdict of them.
+/// default. Each file is of the form `form` (a split output: a file of each
+/// channel of each presentation). Says on `err` what each presentation came
+/// to, and returns the worst verdict of them.
 ///
 /// # Errors
 /// When the stream cannot be read or holds no stream, when a file cannot be
@@ -1507,7 +1584,7 @@ struct Written {
 pub fn run_every(
     source: &Source,
     output: &Path,
-    format: Format,
+    form: crate::output::PcmForm,
     order: Order,
     keep_duplicates: bool,
     err: &mut dyn Write,
@@ -1516,7 +1593,7 @@ pub fn run_every(
     // the checks of `verify`, beside the decode, as every TrueHD delivery runs
     // them
     let check = crate::verify::spawn_stream_check(source);
-    let wav = format == Format::Wav;
+    let wav = form.container.states_the_channels();
     let mut decoder: Option<(oadec_truehd::MultiDecoder, u32)> = None;
     let mut every: Vec<Written> = Vec::new();
     let mut buf = Vec::with_capacity(160 * 16 * 3);
@@ -1539,7 +1616,7 @@ pub fn run_every(
                 shaper.sampling_frequency = config.sampling_frequency;
                 every.push(Written {
                     presentation: p,
-                    file: PcmFile::create(&path, wav)?,
+                    file: PcmFile::create_as(&path, form)?,
                     path,
                     shaper,
                     started: false,
@@ -1618,9 +1695,10 @@ pub fn run_every(
             };
             if !w.started {
                 w.started = true;
-                if wav && let Some(warning) = frame.mask_warning {
+                if wav && let Some(warning) = frame.mask_warning_of(form.split) {
                     writeln!(err, "warning: presentation {}: {warning}", w.presentation)?;
                 }
+                PcmSink::channel_names(&mut w.file, &frame.names(), &frame.masks());
                 PcmSink::begin(
                     &mut w.file,
                     WavSpec {
@@ -1655,6 +1733,9 @@ pub fn run_every(
         }
         let summary = w.shaper.summary(stats);
         print_summary(&summary, elapsed, err)?;
+        for line in w.file.said() {
+            writeln!(err, "{line}")?;
+        }
         let mut f = truehd_findings(&pass, stats, &stream);
         f.note(summary.clipped, "samples clipped to 24 bits");
         note_concealment(&summary.concealment, &mut f);
@@ -1822,6 +1903,48 @@ mod tests {
             ]
         );
         assert_eq!(clipped, 2);
+    }
+
+    /// The packer that sizes its bytes once writes what one that grew them a
+    /// sample at a time wrote, after what the buffer already held, for every
+    /// order and none.
+    #[test]
+    fn the_24_bit_packer_appends_as_it_grew() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for trial in 0..500 {
+            let rows: Vec<[i32; 16]> = (0..(next() % 9))
+                .map(|_| {
+                    core::array::from_fn(|_| match next() % 4 {
+                        0 => next() as i32,
+                        _ => (next() % (1 << 24)) as i32 - (1 << 23),
+                    })
+                })
+                .collect();
+            let order: Vec<usize> = (0..(next() % 17)).map(|_| (next() % 16) as usize).collect();
+            let head: Vec<u8> = (0..(next() % 7)).map(|_| next() as u8).collect();
+            let mut want = head.clone();
+            let mut want_clipped = 0;
+            for row in &rows {
+                for &ch in &order {
+                    let (v, saturated) = oadec_spatial::clamp_i24(row[ch]);
+                    want_clipped += u64::from(saturated);
+                    want.extend_from_slice(&v.to_le_bytes()[..3]);
+                }
+            }
+            let mut buf = head;
+            assert_eq!(
+                pack_24le(&rows, &order, &mut buf),
+                want_clipped,
+                "trial {trial}"
+            );
+            assert_eq!(buf, want, "trial {trial}");
+        }
     }
 
     /// A WAVE output dropped before `finish` -- an error, or a decode that

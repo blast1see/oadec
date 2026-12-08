@@ -982,6 +982,13 @@ only meaningful at −31 dB, and a title that fails it elsewhere has to be
 judged against `truehdd`. See
 `docs/audit/evidence/verification-2026-09-14/06-truehd-dolby-dialnorm.json`.
 
+**The E-AC-3 objects carry no dialogue normalisation** in the chain above
+(`dlbac3dec out-ch-config=21` with `drc-suppress=true drc-mode=custom-0`),
+unlike the TrueHD object mode. Measured on four JOC streams of dialogue norm
+−26 and −27 dB, rendered to 7.1.4: oadec's own objects, with no gain, match
+Dolby's to the floor of the comparison, and the gain that fits best is
+0.00 dB; the nominal dialnorm gain would have been 5 and 4 dB.
+
 This is the only Dolby decoder here that works in the object domain, and it
 is what settled the JOC matrix alignment and the low-band quadrature filter;
 see `docs/evidence/2026-09-09-c.md`.
@@ -1091,7 +1098,8 @@ position multiplied by two, and reserves 2 and 3; the encoder writes them anyway
 24 tracks carry 3. An output that says nothing is encoded as warping, while the
 library's E-AC-3 streams declare normal 78 times, warping 28 and Lo/Ro 24, so the
 default trip changes the mode of 102 of 130. `oadec decode --warp-mode stream` keeps it, through
-either output: on five titles the mode survives with the flag, becomes warping
+either output, and since round 10 the outputs keep it without the option
+(`--warp-mode none` names none, as before): on five titles the mode survives with the flag, becomes warping
 without it, and the DAMF and ADM routes encode to the same bytes.
 
 It matters unevenly. Rendered by the player's own renderer, on the same objects
@@ -1101,16 +1109,21 @@ It matters unevenly. Rendered by the player's own renderer, on the same objects
   pair 1 to 3 dB down and the front pair up to 1 dB up, with the difference 10 to
   16 dB below the signal in the front pair; at 2.0 about the same.
 - Lo/Ro against warping is below any level that matters: −58 dB and lower, on every
-  channel of two heads.
+  channel of two heads. The two readings part only for an object in the back half
+  of the room, where the guide's Lo/Ro folds the 7.1 surrounds and warping plays
+  the surround alone; on a synthetic E-AC-3 stream that declares Lo/Ro, with
+  objects there, the player follows the 7.1 fold (`docs/render.md`).
 - warping against warping is bit-identical, the control.
 
 No TrueHD stream of the library carries a trim element, so those have no mode to
 keep. Dolby's TrueHD encoder with `legacy_authoring=0` writes the master's mode into
 every payload (round 8, M9.20: each of the four modes, 63 payloads of 63;
 `docs/audit/evidence/round-8-2026-12/m9-metadata.json`), and
-`--warp-mode stream` keeps that of the stream's first whole payload, the first whose
-elements all fit their declared sizes. A TrueHD stream's trim configurations are not
-kept (`docs/oamd.md`, *Trim configurations on request*). The mode shapes what the
+`--warp-mode stream`, the default since round 10, keeps that of the stream's first
+whole payload, the first whose elements all fit their declared sizes. Since round 10
+`--trim-mode stream`, the default too, keeps a TrueHD stream's trim configurations
+from the same payload, measured through the
+TrueHD encoder and back (`docs/oamd.md`, *Trim configurations on request*). The mode shapes what the
 TrueHD encoder derives: `warpMode: normal` changes the 8-, 6- and 2-channel
 presentations and the measured dialogue normalisation. For a title that also has an
 E-AC-3 Atmos track, that track says which mode the mix was delivered with:
@@ -1131,7 +1144,7 @@ dee_ddpjoc_encoder ... -e drc_profile_line=none:drc_profile_rf=none
 
 `dynrngprof` is the line mode profile and `comprprof` the RF one: six pairs asked of
 the encoder come back as asked. It matters less than the warp mode and it does matter.
-An hour into 1917, whose profile is `none`, the default encode plays in line mode
+An hour into a library track whose profile is `none`, the default encode plays in line mode
 0.45 dB quieter over a minute and up to 1.47 dB in a 100 ms window; a title already at
 `film_light`, the control, differs by nothing (`12-programme-payloads.json`).
 
@@ -1268,6 +1281,44 @@ that ADM as of the master. `oadec` reads what a stream says, so none of the four
 comes back from a decode, and a master made from a stream has none to lose in a
 second encode. Evidence: `docs/audit/evidence/engine-round-2026-11/54-scenes-through-the-encoders-and-back.json`.
 
+## What the tools read of a bed past 7.1.2, a divergence and a distance
+
+*Round 10, DEE 6.5.4 and the Conversion Tool 2.1.2.*
+
+**Bed channels past 7.1.2 are not read.** A DAMF set with a 7.1.2 bed and
+Lfh, Rfh, Lrh, Rrh, Lw and Rw beside it, each at -29.5 dBFS and the rest
+silent, written in the layout oadec writes such a bed (`docs/oamd.md`), came
+out of both encoders with every element silent, decoded losslessly from the
+TrueHD stream. The ids oadec gives those channels (130 and up) are not the
+cause: the same set with the six renumbered 10 to 15, in the header,
+`scBedConfiguration` and the events, came out silent too. The same six
+signals as six static objects at those loudspeakers' places beside a 7.1.2
+bed came through both: the TrueHD stream carries them in four elements with
+the power of the six to 0.1 dB, the E-AC-3 JOC one 1.0 dB under it. Dolby's
+Renderer guide lists bed widths up to 7.1.2 ("Bed audio is multichannel
+audio (stereo to 7.1.2)"), which agrees. No stream of the library has a bed
+channel past 7.1.2 (every programme of the census is the LFE and objects), so
+no decode of theirs writes one.
+
+**A divergence and a distance are not read.** BS.2076 has
+`objectDivergence` and `absoluteDistance`; the profile says neither shall be
+used. oadec's ADM BWF file of the authored scene with
+`<objectDivergence positionRange="0.25">0.5</objectDivergence>` in the blocks
+of one object, or with `absoluteDistance="3"` on its pack, passes
+`atmos_info --validate 1` (with `--dolby-origin-tag`, as every oadec file
+must for that tool); the Conversion Tool's DAMF of either is the same bytes
+as of the file without it, and the TrueHD encodes of the two files are the
+same bytes as each other. So neither has a carrier through these tools, and
+`divergence-dropped` and `distance-dropped` stay what they are.
+
+**An ADM BWF file of unknown length.** The Conversion Tool and
+`atmos_info` read a file whose RIFF size is `0xFFFFFFFF` with an exact
+`data` size, and one with `axml`, `chna` and `dbmd` before a `data` chunk of
+size `0xFFFFFFFF`, exactly as the file they were made from. A file with the
+chunks after a `data` chunk of unknown size, the only one a writer can make
+in one pass without knowing the length, is refused by both: "missing 'chna'
+chunk". `docs/streaming.md` says what follows for standard output.
+
 ## A matrix of round trips
 
 `tools/interop.py` runs scenes through these tools and back and holds what comes
@@ -1394,11 +1445,36 @@ not the way to find out.
 
 **The E-AC-3 refusal is still open, and it is not the trim element.** Three of 133
 tracks carry no trim element, all at configuration 0. Two drop to six channels and
-"Dolby Atmos : No" (Snatch and one other, dialogue normalisation 31), and one opens
+"Dolby Atmos : No" (a hybrid disc remux and one other, dialogue normalisation 31), and one opens
 with sixteen (dialogue normalisation 26), so the element's absence is not the
 cause (`08-dolby-no-trim.json`). A stream edited in place shows the same symptom
 (`remediation/payload-rewrite-rejected.json`), which is a resemblance and not a
 measurement of these two.
+
+## The length of a TrueHD decode in the Reference Player
+
+Two places where the `dlbtruehddec` element of the Dolby Reference Player
+gives another number of samples than this decoder, both measured in round 10.
+
+**The end of a stream.** The last access unit of a stream may end each
+substream with a termination word that counts `zero_samples`, "the number of
+sample periods which have been added to the input audio material to complete
+the access unit" (Dolby's high-level description, 4.6). This decoder leaves
+them out, and so does truehdd 0.7.1; the Reference Player gives them. Four
+streams written by Dolby's encoder end so, 24 samples in every substream: 96 256
+samples here, 96 280 from the Reference Player. On one of them, with
+`drc-mode=disabled`, the first 96 256 of the Reference Player's samples are
+this decoder's, bit for bit, and the 24 after them are the padding decoded,
+noise at about −105 dBFS.
+
+**A jump that is not a branch.** Where the output time jumps forward and the
+jump is not a valid seamless branch (`timing.invalid_branch`,
+[`truehd.md`](truehd.md#seamless-branches)), the Reference Player gives 80
+samples fewer than the access units carry, as many as two units hold: on two
+streams, one of which also keeps the 24 padding samples above and so comes
+out 56 samples shorter. This decoder and truehdd 0.7.1 give every unit. The
+description says nothing of what a decoder does at such a jump; this decoder
+drops no unit it read.
 
 ## The tools installed since 2026-11-21 (round 6, stop 1)
 

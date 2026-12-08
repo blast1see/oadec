@@ -156,7 +156,7 @@ exit 0
       }
     ],
     "severity": "error",
-    "summary": "a major sync changes the format, the substreams or the rate the first one declared, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync"
+    "summary": "a major sync changes the format, the substreams or the rate the first one declared, or brings them back, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync"
   },
   {
     "format": "truehd",
@@ -641,7 +641,7 @@ exit 0
       }
     ],
     "severity": "error",
-    "summary": "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so"
+    "summary": "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload since the major sync that declared the programme: an object output can make nothing of it and says so"
   },
   {
     "format": "truehd",
@@ -1736,6 +1736,272 @@ exit 0
     ],
     "severity": "info",
     "summary": "a JOC payload whose sequence counter is neither 0 nor the one after the counter of the payload before it: frames are missing, repeated or out of order"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audblk.exponent_reuse",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "4.4.3.21, 4.4.3.22, 4.4.3.23; 4.5, items 3 and 4",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an exponent strategy says reuse where there are no exponents before it: a channel's or the LFE channel's in block 0, the coupling channel's in block 0 or in the block coupling begins in; the exponents left from before are used"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audblk.parameter_reuse",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "4.4.3.7, 4.4.3.14, 4.4.3.19, 4.4.3.30, 4.4.3.36, 4.4.3.44, 4.4.3.48, 4.4.3.49",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an element says reuse where the standard forbids it: cplstre, rematstr, baie, snroffste or deltbae in block 0, cplleake, cplcoe or cpldeltbae in the block coupling, or the channel's coupling, begins in; what was left from before is used"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audblk.reuse_after_change",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "4.5, item 6",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an element is reused from the block before although what its size depends on changed: a channel's exponents after its end mantissa moved, the coupling channel's after the coupling range moved, the rematrixing flags after their number changed"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audblk.coupling_channels",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "4.5, item 5",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "a block uses coupling in a 1/0 or 1+1 frame, or with fewer than two channels in coupling"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audblk.spx_region",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "E.1.3.3.4, E.1.3.3.5, E.1.3.3.6, E.2.6.4.1",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "spectral extension with no region to copy from, its copy start at or above its begin, or none to fill, its end at or below its begin"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audblk.delta_reserved",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "4.4.3.48, 4.4.3.49, Table 4.11",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "a delta bit allocation code (cpldeltbae or deltbae) of 3, which the table reserves and after which a decoder should mute; it is read as no delta"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audblk.delta_range",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "6.2.2.6; 6.10.2, items 15 and 16",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "delta bit allocation segments (cpldeltoffst and cpldeltlen, or deltoffst and deltlen) that add up past the fifty bands of the masking curve; the bands past it are left as they are"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "bsi.dialnorm_reserved",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "4.4.2.8, 4.4.2.16",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "a frame codes dialnorm, or dialnorm2, as 0, which the clause reserves and a decoder takes as -31 dB"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "audfrm.unused_flag",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "E.1.3.2.2, E.1.3.2.4, E.1.3.2.8, E.1.3.2.11",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "info",
+    "summary": "an E-AC-3 frame sets an enable flag for a tool it then does not use: ahte with no channel coded with the hybrid transform, transproce with no channel in transient pre-noise processing, spxattene with no channel attenuated, frmfgaincode with no fast gain codes sent"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "frame.five_eighths",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "4.5, items 1 and 2; 6.10.1, Table 6.34",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an AC-3 frame's syncinfo, bsi and blocks 0 and 1 run past the first five eighths of the frame, which crc1 covers, or the mantissas of block 5 begin inside them: a decoder that starts at that point reads what it has not checked"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "substream.order",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "E.1.3.1.1, E.1.3.1.2",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "a syncframe out of the order of substreams: an independent substream whose id is neither 0 nor the one after the independent substream before it, a dependent substream whose id is not the one after the dependent substream before it in its group, or one after an independent substream converted from AC-3, which has none"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "substream.alignment",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "E.1.3.1.2",
+        "doc": "ETSI TS 102 366 V1.4.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "an independent substream other than 0 whose block count or sample rate is not that of independent substream 0"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "emdf.payload_frequency",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "8.2, Table 55",
+        "doc": "ETSI TS 103 420 V1.2.1",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "warning",
+    "summary": "a syncframe whose EMDF containers carry the Object Audio Metadata payload, or the JOC payload, more than once, where the table allows one a frame; the first is read"
+  },
+  {
+    "delivery": false,
+    "format": "ac3",
+    "id": "disc.bd_primary",
+    "legacy_counter": null,
+    "provenance": [
+      {
+        "clause": "3.4.1, Figure 3-4",
+        "doc": "BDA, White Paper BD-ROM Audio Visual Application Format Specifications, version 2.5 (2011)",
+        "kind": "spec"
+      },
+      {
+        "evidence": "docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json",
+        "kind": "measured"
+      }
+    ],
+    "severity": "error",
+    "summary": "verify --require-disc bd: the stream is no primary audio stream of a Blu-ray Disc, which takes Dolby Digital to 640 kbit/s and 5.1 and Dolby Digital Plus to 4.736 Mbit/s and 7.1, at 48 kHz"
   }
 ]
 
@@ -1766,7 +2032,7 @@ most, and fails a stream only when asked to with `--fail-on warning`.
 | `sync.skipped_bytes` | error | bytes that belong to no access unit were skipped (the magnitude is the byte count) | measured: `docs/audit/evidence/verification-2026-09-14/03-corruption-replays.json`; measured: `docs/audit/evidence/verification-2026-09-14/04-function-smoke-matrix.json` | `skipped_bytes` |
 | `sync.trailing_bytes` | error | bytes after the last access unit do not make one: a stream cut inside a unit (the magnitude is the byte count) | measured: `docs/audit/evidence/verification-2026-09-14/04-function-smoke-matrix.json` | `trailing_bytes` |
 | `sync.foreign_pattern` | info | the DVD-Audio (FBB) sync pattern met inside a TrueHD stream and passed over | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 3.1; measured: `docs/audit/evidence/verification-upgrade-2026-11/02-foreign-sync-old-new.json` | -- |
-| `config.changed` | error | a major sync changes the format, the substreams or the rate the first one declared, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync | measured: `docs/audit/evidence/remediation/sampling-rates.json` | `config_changes` |
+| `config.changed` | error | a major sync changes the format, the substreams or the rate the first one declared, or brings them back, or the channels of a presentation change under them: their count at a restart header, their assignment at a major sync | measured: `docs/audit/evidence/remediation/sampling-rates.json` | `config_changes` |
 | `extra.header_parity` | error | the length check nibble of the extra data does not fold to 0xF | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8 | `extra_header_parity` |
 | `extra.truncated` | error | the extra data declares more words than the access unit holds | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8 | `extra_truncated` |
 | `extra.parity` | error | the parity byte of an Evolution block does not match | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8; measured: `docs/audit/conformance-matrix.md` | `extra_evolution_parity` |
@@ -1795,7 +2061,7 @@ most, and fails a stream only when asked to with `--fail-on warning`.
 | `extra.trailing_bytes` | error | bytes after the extra-data block that its length does not cover, inside the access unit | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.8; measured: `docs/audit/evidence/verification-upgrade-2026-11/04-integrity-rule-census.json` | -- |
 | `evo.length_mismatch` | error | an Evolution frame's declared length is not the length its container's syntax takes | measured: `docs/audit/evidence/verification-upgrade-2026-11/04-integrity-rule-census.json` | -- |
 | `evo.program_mismatch` | warning | the object metadata describes another bed or object count than the major sync declares | Dolby TrueHD (MLP) High-Level Bitstream Description (2018), 4.3; ETSI TS 103 420 V1.2.1, clause 5; measured: `docs/audit/evidence/verification-upgrade-2026-11/04-integrity-rule-census.json` | -- |
-| `evo.oamd_unusable` | error | an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so | measured: `docs/audit/conformance-matrix.md` | -- |
+| `evo.oamd_unusable` | error | an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload since the major sync that declared the programme: an object output can make nothing of it and says so | measured: `docs/audit/conformance-matrix.md` | -- |
 | `evo.oamd_version` | warning | an Object Audio Metadata payload declares a syntax version other than 0, the only one ETSI TS 103 420 V1.2.1 defines; it is read with that syntax, and its size and object count checks still hold it | ETSI TS 103 420 V1.2.1, 5.6.0.1 | -- |
 | `evo.oamd_reserved_value` | warning | an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked | ETSI TS 103 420 V1.2.1, 5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42 | -- |
 | `evo.oamd_unknown_element` | warning | an Object Audio Metadata payload carries an element of an id the standard reserves (0, 3, 4, 6 to 15); it is kept as its bytes and nothing reads it | ETSI TS 103 420 V1.2.1, 5.6.4.2, table 26 | -- |
@@ -1870,3 +2136,17 @@ verdict (`docs/exit-codes.md`).
 | `emdf.protection_truncated` | error | an EMDF container whose declared length ends inside its protection block, every payload before it whole: it is named for what is cut and not counted as a missing container, its payloads are not used, as those of a container that does not open, and the words are not read | ETSI TS 102 366 V1.4.1, H.2.1.1, H.2.1.4, H.2.2.1.2 | -- | yes |
 | `joc.sequence_restart` | info | a JOC payload after the first whose sequence counter is 0: the first frame after a splice | ETSI TS 103 420 V1.2.1, 6.3.3.3; measured: `docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json` | -- | no |
 | `joc.sequence_gap` | info | a JOC payload whose sequence counter is neither 0 nor the one after the counter of the payload before it: frames are missing, repeated or out of order | ETSI TS 103 420 V1.2.1, 6.3.3.3; measured: `docs/audit/evidence/engine-round-2026-11/31-ac3-census-rules.json` | -- | no |
+| `audblk.exponent_reuse` | warning | an exponent strategy says reuse where there are no exponents before it: a channel's or the LFE channel's in block 0, the coupling channel's in block 0 or in the block coupling begins in; the exponents left from before are used | ETSI TS 102 366 V1.4.1, 4.4.3.21, 4.4.3.22, 4.4.3.23; 4.5, items 3 and 4; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `audblk.parameter_reuse` | warning | an element says reuse where the standard forbids it: cplstre, rematstr, baie, snroffste or deltbae in block 0, cplleake, cplcoe or cpldeltbae in the block coupling, or the channel's coupling, begins in; what was left from before is used | ETSI TS 102 366 V1.4.1, 4.4.3.7, 4.4.3.14, 4.4.3.19, 4.4.3.30, 4.4.3.36, 4.4.3.44, 4.4.3.48, 4.4.3.49; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `audblk.reuse_after_change` | warning | an element is reused from the block before although what its size depends on changed: a channel's exponents after its end mantissa moved, the coupling channel's after the coupling range moved, the rematrixing flags after their number changed | ETSI TS 102 366 V1.4.1, 4.5, item 6; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `audblk.coupling_channels` | warning | a block uses coupling in a 1/0 or 1+1 frame, or with fewer than two channels in coupling | ETSI TS 102 366 V1.4.1, 4.5, item 5; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `audblk.spx_region` | warning | spectral extension with no region to copy from, its copy start at or above its begin, or none to fill, its end at or below its begin | ETSI TS 102 366 V1.4.1, E.1.3.3.4, E.1.3.3.5, E.1.3.3.6, E.2.6.4.1; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `audblk.delta_reserved` | warning | a delta bit allocation code (cpldeltbae or deltbae) of 3, which the table reserves and after which a decoder should mute; it is read as no delta | ETSI TS 102 366 V1.4.1, 4.4.3.48, 4.4.3.49, Table 4.11; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `audblk.delta_range` | warning | delta bit allocation segments (cpldeltoffst and cpldeltlen, or deltoffst and deltlen) that add up past the fifty bands of the masking curve; the bands past it are left as they are | ETSI TS 102 366 V1.4.1, 6.2.2.6; 6.10.2, items 15 and 16; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `bsi.dialnorm_reserved` | warning | a frame codes dialnorm, or dialnorm2, as 0, which the clause reserves and a decoder takes as -31 dB | ETSI TS 102 366 V1.4.1, 4.4.2.8, 4.4.2.16; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `audfrm.unused_flag` | info | an E-AC-3 frame sets an enable flag for a tool it then does not use: ahte with no channel coded with the hybrid transform, transproce with no channel in transient pre-noise processing, spxattene with no channel attenuated, frmfgaincode with no fast gain codes sent | ETSI TS 102 366 V1.4.1, E.1.3.2.2, E.1.3.2.4, E.1.3.2.8, E.1.3.2.11; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `frame.five_eighths` | warning | an AC-3 frame's syncinfo, bsi and blocks 0 and 1 run past the first five eighths of the frame, which crc1 covers, or the mantissas of block 5 begin inside them: a decoder that starts at that point reads what it has not checked | ETSI TS 102 366 V1.4.1, 4.5, items 1 and 2; 6.10.1, Table 6.34; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `substream.order` | warning | a syncframe out of the order of substreams: an independent substream whose id is neither 0 nor the one after the independent substream before it, a dependent substream whose id is not the one after the dependent substream before it in its group, or one after an independent substream converted from AC-3, which has none | ETSI TS 102 366 V1.4.1, E.1.3.1.1, E.1.3.1.2; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `substream.alignment` | warning | an independent substream other than 0 whose block count or sample rate is not that of independent substream 0 | ETSI TS 102 366 V1.4.1, E.1.3.1.2; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `emdf.payload_frequency` | warning | a syncframe whose EMDF containers carry the Object Audio Metadata payload, or the JOC payload, more than once, where the table allows one a frame; the first is read | ETSI TS 103 420 V1.2.1, 8.2, Table 55; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |
+| `disc.bd_primary` | error | verify --require-disc bd: the stream is no primary audio stream of a Blu-ray Disc, which takes Dolby Digital to 640 kbit/s and 5.1 and Dolby Digital Plus to 4.736 Mbit/s and 7.1, at 48 kHz | BDA, White Paper BD-ROM Audio Visual Application Format Specifications, version 2.5 (2011), 3.4.1, Figure 3-4; measured: `docs/audit/evidence/round-10-2026-12/i4-eac3-rule-census.json` | -- | no |

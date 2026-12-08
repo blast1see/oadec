@@ -1,0 +1,467 @@
+# Rendering to loudspeakers (`decode --render`), experimental
+
+`oadec decode IN --render LAYOUT -o OUT.wav` decodes the object programme of a
+TrueHD Atmos or E-AC-3 JOC stream and renders it to a loudspeaker layout in
+the same pass. Nothing of the object output is written to disk: the element
+samples and the metadata events that `--format damf` would write go to the
+renderer of the `oadec-render` crate instead, a block of 4096 frames at a time,
+so memory does not grow with the length of the stream.
+
+```text
+oadec decode film.thd --render 7.1.4 -o film-714.wav
+oadec decode film.ec3 --render 5.1   -o film-51.wav
+oadec decode film.ec3 --render 2.0   --warp-mode lo-ro -o film-20.wav
+oadec decode film.thd --render 5.1.4 --format pcm -o film-514.f32
+oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
+```
+
+The renderer is experimental. What it does is taken from open documents only,
+and where it was measured against Dolby's own object renderer the result is
+in [What was measured](#what-was-measured), including where it is only
+approximate.
+
+## The command
+
+- **Input**: a TrueHD stream whose presentation 3 is an Atmos object
+  programme, or an E-AC-3 stream with JOC objects. Anything else is refused
+  before an output is opened (exit 2), with the reason the stream gave. A
+  stream on standard input (`-`) is taken into memory whole and rendered as
+  a file of it is (`docs/streaming.md`).
+- **Layouts**: `2.0`, `5.1`, `5.1.2`, `5.1.4`, `7.1`, `7.1.2`, `7.1.4`,
+  `9.1.6`; and `binaural`, for headphones ([below](#binaural-headphones)).
+- **Output**: 32-bit IEEE float samples, interleaved in the layout's channel
+  order: a `WAVE_FORMAT_EXTENSIBLE` file with `--format wav` (the default,
+  RF64 past 4 GiB), headerless little-endian samples with `--format pcm`, a
+  CAF or Wave64 file with `--format caf` or `w64`. A float render is not
+  clipped: a sample above full scale stays in the file, and the run says how
+  many there were. `--sample-format s24` or `s32` writes integers instead, by
+  the rule of [`output.md`](output.md): a sample at +1.0 or above, or below
+  -1.0, is clipped (-1.0 itself is the smallest integer, and kept), and the
+  run counts what it clipped and says the gain that would have avoided it, on
+  stderr, never silently; the exit code is not changed.
+  `--split-mono` writes a mono file of each loudspeaker, named by it
+  (`film.Ltf.wav`), with its own speaker bit (below).
+- **Options that apply**: those of the object decode of the stream:
+  `--keep-duplicates` and `--on-error` for TrueHD; `--no-dither`, `--no-tpnp`,
+  `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
+  E-AC-3; `--warp-mode` for 5.1 and 2.0 (below). `-p` may be given only as 3.
+- **Refused**: `--format damf` or `adm`, `-o -`, `-p all` and
+  `--programme all`, the options of an object file (`--no-bed-conform`,
+  `--all-events`, `--dolby-origin-tag`, `--loss-report`, `--isf`,
+  `--adm-allow-non-profile-rate`, `--fps`, `--adm-interpolation`,
+  `--trim-mode`), `--order`, `--warp-mode none` (which names no mode in an
+  object file) and any `--warp-mode` of a layout other than 5.1 and 2.0, the
+  reports and stream options of a decode of
+  channels (`--json`, `--report`, `--pipeline-stats`, `--on-layout-change`,
+  `--start`), `--core-only`, `--decorrelate`, `--programme` and `--joc-tap`.
+- **What it says**: the summary of the object decode, with the line of what
+  was written beginning `render LAYOUT:`, and lines beginning `render:` for
+  the warp mode a 5.1 or 2.0 followed, a WAVE mask that could not be written,
+  the trims of the stream a layout does not apply ([Trims](#trims)),
+  intermediate-spatial-format objects that were not rendered, events of
+  elements the audio has no column of ([below](#where-a-render-stops)),
+  events that arrived late and samples above full scale. What the stream said
+  that the programme model does not carry (distance, divergence, a change of
+  warp mode) is counted in the loss lines, under `render:`. None of it is a
+  declared loss: a render does not exit 4 (`docs/exit-codes.md`). The warp
+  mode is of the 5.1 and 2.0 downmixes; a layout rendered as it is, 7.1.4 and
+  binaural among them, does not use it, so what the stream says of it, or a
+  change of it, is no loss to it and is not counted. The trims of a stream
+  are applied ([Trims](#trims)), so they are not counted as lost either.
+
+### Where a render stops
+
+- **A sample that is not a finite number**: the render stops there with an
+  error (exit 2) rather than write it; the samples before it stay in the file.
+  No reading of the command line makes one; `--binaural-lfe` refuses a level
+  whose gain no 32-bit float holds (above 770.6 dB).
+- **TrueHD whose major sync and first Object Audio Metadata disagree**: the
+  audio is laid out as the major sync says, an element a column, and the
+  events find their element by id, as the DAMF writer writes them. Where the
+  two agree column for column and the metadata has more elements at the end,
+  the render goes on as DAMF and ADM do: the events of the elements beyond
+  the audio are left out (they have no column), and the run says how many
+  and of which ids. Where an element moves to another column (the major
+  sync says no LFE and the metadata has one), an event would reach the audio
+  of another element: the render is refused (exit 2), as DAMF and ADM
+  refuse such a stream. Where the first payload comes in the first second,
+  the refusal comes before anything is written; where it comes later, the
+  refusal comes where the decode meets it, and the file begun is removed,
+  or every mono file of `--split-mono` (`docs/oamd.md`). The events counted are those that
+  reach an element, as DAMF and ADM count those they write.
+- **E-AC-3 whose sampling frequency changes part way**: a render is of one
+  rate (a WAVE header, the responses of a binaural set), so it ends at the
+  first frame group of the new rate, in every layout, as a TrueHD decode ends
+  at a configuration change: what came before is kept, the run says where it
+  stopped, and it exits 7 (a mid-stream configuration change).
+
+### Channel order and WAVE mask
+
+The channels are in the bit order of the `WAVEFORMATEXTENSIBLE` channel mask,
+with the top middle and wide pairs, which have no bit, last. The 5.1 surround
+pair is written with the side bits, as oadec's TrueHD decode writes Ls and Rs.
+The two top loudspeakers of 5.1.2 are a top middle pair, as ETSI TS 103 448
+annex A and Dolby's consumer renderer have them, and have no bit.
+
+| Layout | Channels | `dwChannelMask` |
+|---|---|---|
+| 2.0 | L R | `0x3` |
+| 5.1 | L R C LFE Ls Rs | `0x60F` |
+| 5.1.2 | L R C LFE Ls Rs Ltm Rtm | `0` (no bit for Ltm, Rtm) |
+| 5.1.4 | L R C LFE Ls Rs Ltf Rtf Ltb Rtb | `0x2D60F` |
+| 7.1 | L R C LFE Lrs Rrs Lss Rss | `0x63F` |
+| 7.1.2 | L R C LFE Lrs Rrs Lss Rss Ltm Rtm | `0` (no bit for Ltm, Rtm) |
+| 7.1.4 | L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltb Rtb | `0x2D63F` |
+| 9.1.6 | L R C LFE Lrs Rrs Lss Rss Ltf Rtf Ltb Rtb Ltm Rtm Lw Rw | `0` (no bit for Ltm, Rtm, Lw, Rw) |
+
+A mask of zero is the format's way of saying the assignment is not stated,
+the rule `decode` follows for every WAVE file (`decode::wave_channel_mask`);
+the run says so. A binaural render is `0x3`, the front pair. A CAF file
+states the same mask as its channel bitmap, and a mask of zero as discrete
+channels in order; a Wave64 file has the same `fmt ` as WAVE.
+
+With `--split-mono` the file of each loudspeaker has the loudspeaker's own
+bit, from the table above (`0x1000` for Ltf, `0x10` for Lrs), and the top
+middle and wide loudspeakers, which have none, a mask of 0; so the files of
+a render to 7.1.2 or 9.1.6 state every loudspeaker that has a bit, where the
+file of every channel can state none. The run says which files have no bit.
+
+These masks were checked against the WAVE speaker bits when the containers
+of round 10 were added, and none was wrong: what changed is that the CAF,
+Wave64 and mono files carry them too.
+
+## What the renderer does, and from which document
+
+| Part | Source |
+|---|---|
+| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 at a quarter of the room in from the walls (x = ∓0.5, y = ±0.5), the top middle pair of 5.1.2 and 7.1.2 at x = ∓0.5, y = 0, the surrounds of 5.1.2 and 5.1.4 at the sides. The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; bed channels do not take that path (below) |
+| 9.1.6, which neither BS.2051 nor annex A defines | the positions of ITU-R BS.2127-1 clause 11.2, with the top middle and wide pairs where ETSI TS 103 420 annex B (table B.10) puts the bed channels of the same role |
+| Objects | the Cartesian point source panner of ITU-R BS.2127-1 clause 7.3.10, which is the point source panner of TS 103 448 clause 5.2.2 (the same steps and tolerance), the object's gain and its trim applied |
+| Trims | TS 103 448 clause 5.3, of objects: the automatic trim of pseudocode 16 or the stream's own of pseudocode 17 ([Trims](#trims)) |
+| Bed channels | TS 103 448 clause 5.2.5, table 6, on the layouts of its table A.1: each to the loudspeaker of its role, or at fixed gains (√½, and ½ on 2.0) to one or two others; the 5.1 of a downmix by table 6's 5.1 and its 2.0 as that 5.1's Lo/Ro; not trimmed (clause 5.3.2). From the text: not measured with Dolby, because in our chain Dolby's encoder turns a bed into objects. On 9.1.6, which table A.1 does not have, BS.2127-1 clause 8 (DirectSpeakers) at the positions of TS 103 420 annex B. LFE beds to the LFE |
+| Timing | BS.2127-1 clauses 6.4.1 and 7.2: an element is silent until its first event, which takes effect at once; a later event moves the gains linearly over its ramp (`ramp_duration`, TS 103 420 clause 5.3.2) |
+| 5.1 | the option of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2) the programme's `warp_mode` names: "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it, the back half of the room to the surrounds), "Lo/Ro" and "Dolby Pro Logic IIx" (rendered to 7.1 and folded as the guide gives) |
+| 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
+
+The warp mode of 5.1 and 2.0 is the stream's: that of its first Object Audio
+Metadata payload (of a TrueHD stream, the first whose elements fit their
+sizes). A stream that declares none is read as warping, as Dolby's encoders
+read a DAMF set that names none (`docs/dolby-tools.md`), and the run says so.
+`--warp-mode` chooses another. The other layouts are rendered directly and
+take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 publishes
+for the warp mode, the same for every object; there is no screen-related
+warping and no adaptive warping.
+
+What is not rendered: an object's size (every object is a point), zone
+constraints, the elevation flag (`b_enable_elevation` of TS 103 420: an
+object whose flag is off is panned as any other), divergence, the screen
+reference and an object's own trim bypass. Snap (TS 103 448 clause 5.1.4) is
+not applied either: an object that asks to snap to a loudspeaker is panned at
+its position. Intermediate-spatial-format objects are silent: no public
+source gives their positions (the run counts them). An Atmos renderer of
+Dolby's does more than this one, and no coefficient here was fitted to
+Dolby's output: where the documents leave a choice, a measurement chose
+between documented readings and nothing else.
+
+### Trims
+
+A layout with fewer loudspeakers than the programme was mixed for plays the
+objects behind the front and away from ear level quieter: the trim of ETSI
+TS 103 448 V1.1.1 clause 5.3. In its coordinates (X 0 at the left wall to 1
+at the right, Y 0 at the front wall to 1 at the back, Z 0 at ear level, 1 at
+the ceiling and −1 at the floor; the object's position clipped to the room,
+Z from the floor, though the panner takes nothing below ear level):
+
+- **Automatic trim** (pseudocode 16), what a stream asks for unless it says
+  otherwise: `max_trim · min(1, gY + gZ)` dB, with gY = min(1, Y/0.6) and
+  gZ = clamp((|Z| − 0.2)/0.8), so the whole of it from Y = 0.6 back or at the
+  ceiling (or the floor); X plays no part. `max_trim = min(0, −4.5 + 3·min(1, mid/4) + 1.5·min(1, top/4))`
+  from the layout's middle (ear-level, behind the front wall) and top
+  loudspeakers, as table A.1 counts them.
+- **The stream's own trims** (pseudocode 17), when its trim element says so
+  (`global_trim_mode` 2 of ETSI TS 103 420 clause 5.5.12): for the layout's
+  trim configuration, its surround trim in full from Y = 0.5 back and
+  linearly in front of it, plus its height trim times |Z|, and on a 2.0 of
+  its own (configuration 0) its centre trim near the front centre. A
+  configuration marked default takes the automatic trim, one marked disabled
+  none, and a value it does not give is 0 dB. `global_trim_mode` 1 turns
+  every trim off.
+- **When.** A trim element holds until the next one. Its trims reach every
+  object at the first sample of the payload that carries it, an object that
+  does not move as well as one that does; one without an event there moves
+  to its new level over the ramp its own metadata gives.
+
+| Layout | Middle, top | Trim configuration | Largest automatic trim |
+|---|---|---|---|
+| 2.0 (the Lo/Ro of the 5.1) | as 5.1 | 1 | −3 dB |
+| 5.1 | 2, 0 | 1 | −3 dB |
+| 7.1 | 4, 0 | 2 | −1.5 dB |
+| 5.1.2 | 2, 2 | 4 | −2.25 dB |
+| 7.1.2 | 4, 2 | 5 | −0.75 dB |
+| 5.1.4 | 2, 4 | 7 | −1.5 dB |
+| 7.1.4 (and the virtual 7.1.4 of binaural), 9.1.6 | 4 or more, more than 2 | 8 | none: the stream's own trims of configuration 8 alone |
+
+- **Which configuration.** The trim configuration of a layout is table 7 of
+  TS 103 448 (the row of its middle loudspeakers, the column of its top
+  ones). No document says which layout each of the nine configurations a
+  stream carries is for; TS 103 448 table 2 takes the trim fields as arrays
+  of nine from the bitstream and pseudocode 17 indexes them by table 7's
+  configuration, so the stream's configuration k is table 7's k. Dolby's
+  encoder was measured to write the nine trim settings of a master in that
+  order, which is also the order oadec's DAMF output names them in. 9.1.6 is
+  not in table A.1; its counts put it in configuration 8.
+- **2.0** is the Lo/Ro of the 5.1, as the Dolby Atmos Renderer user's guide
+  (v5.5, clauses 11.1 and 11.2) makes normal stereo: it takes the 5.1's trim,
+  not the −4.5 dB of a direct stereo render, and the stream's stereo
+  configuration (0, with its centre trim) is not used.
+- **Bed channels are not trimmed**: TS 103 448 clause 5.3.2 gives a position
+  by channel a trim gain of 1. An earlier version of this page said Dolby's
+  consumer renderer trims beds; the bed master it was measured on had been
+  encoded with its bed channels as objects (all but the LFE), so that
+  measurement was of objects at the bed positions, and says nothing of beds.
+- **What is not applied**: the balance fields of a trim configuration (TS
+  103 448 has no rule for them), and an object's own `b_disable_trim`, which
+  Dolby's encoders were not seen to carry. The run says how many changes of
+  the stream's trims carried a balance of the layout's configuration, and,
+  on the 2.0 of a downmix, a stereo configuration not left to the automatic
+  trim; it says nothing of an object's own `b_disable_trim`.
+- **Measured** against Dolby on 2.0, 5.1 and 7.1 (below), on objects, and
+  the stream's own trims of configurations 1 and 8 on one stream (below);
+  5.1.2, 5.1.4 and 7.1.2, the centre trim and the timing of a change follow
+  from the text and were not measured.
+
+### Other presentations of the same stream
+
+- **TrueHD's own 2.0, 5.1 and 7.1.** A TrueHD Atmos stream carries channel
+  presentations beside its objects, made by the encoder: its 5.1 and 2.0 are
+  folded from its own 7.1 render, and are not `--render 5.1` or `--render
+  2.0`, which render the objects. `-p 0`, `-p 1` and `-p 2` decode those
+  presentations as they are, to the bit.
+- **E-AC-3 JOC.** `--render 2.0` renders the objects. A player can make its
+  2.0 from the coded 5.1 core of the stream instead, by its own downmix, and
+  that 2.0 can differ from this one; we infer that Dolby's Reference Player
+  application does so, which would explain the differences of up to 2.8 dB
+  its 2.0 showed against this render, but that path was not measured. On the
+  object path of Dolby's tools the surrounds were measured in phase with the
+  fronts (0.000°, no 90° shift), and their 2.0 was the in-phase Lo/Ro of
+  their own 5.1, as here.
+
+`oadec-render` also has readings that are not the default, kept for
+measurement and not reachable from the command line: 5.1 and 2.0 panned
+directly to their own loudspeakers (BS.2127-1; the 2.0 then takes the
+stereo configuration's trims), bed channels by BS.2127-1 clause 8 at the
+positions of TS 103 420 annex B or by its mapping rules of table 16, and a
+ramp that moves the position instead of the gains.
+
+## Binaural (headphones)
+
+`--render binaural --hrir SET.wav` renders the programme to a virtual 7.1.4
+and folds each of its loudspeakers to the two ears through the head-related
+impulse responses (HRIRs) of its direction: the virtual loudspeaker method of
+the classic literature, with the responses of a measured set. The file is two
+channels, left and right, of 32-bit float (the WAVE mask of the front pair),
+as long as the 7.1.4 render of the same stream; what a response rings on
+after the last sample is not written.
+
+| Part | What it does, and from where |
+|---|---|
+| Virtual layout | 7.1.4, rendered as `--render 7.1.4` renders it, the loudspeakers at the nominal directions of ITU-R BS.2051-3 system J (4+7+0): L/R ±30°, C 0°, Lss/Rss ±90°, Lrs/Rrs ±135° at ear level; Ltf/Rtf ±45° and Ltb/Rtb ±135° at 30° up |
+| Responses | each loudspeaker takes the left and right response of the measured direction of the set nearest to its own (the smallest angle; of two at the same angle the first of the set; distance plays no part). There is no interpolation between directions. The run says, for each loudspeaker, the direction it took and how many degrees off it is |
+| Convolution | overlap-save in the frequency domain, in double precision: a response of up to 1024 taps in one partition (transforms of four times its length rounded up to a power of two), a longer one in uniform partitions of 1024 (Wefers, *Partitioned convolution algorithms for real-time auralization*, 2015). No latency is added: each output sample is the causal convolution of the input up to it |
+| LFE | no HRIR: added to both ears at +5.5 dB, the level the Dolby Atmos Renderer user's guide v5.5 gives its binaural headphone output (clause 9.1, p. 48; clause 23.2, p. 200: "LFE signal is added to the binaural headphone output at +5.5 dB"). `--binaural-lfe DB` gives another level, `--binaural-lfe off` leaves it out |
+| Level | nothing is limited or clipped: the float file keeps every sample, the run counts those above full scale and gives the peak of the two ears |
+| Sample rate | the set's must be the stream's; nothing is resampled, and a set at another rate is refused before the output is opened |
+
+What it does not do: there are no distance modes (near, mid, far), no room,
+reflections or reverberation, nothing that changes with the programme's
+metadata, and no remapping to a screen. The render is the same for every
+object at a position whatever else its metadata says, and is that of the
+loudspeaker render the rest of this page describes. Dolby's headphone render
+uses its own responses and processing; no number of it is a target here, and
+what the fold was tested for is its own consistency (below).
+
+### The HRIR set
+
+oadec carries no set: the responses are data with licences of their own. A
+set is two files of one name, which `tools/sofa_to_hrir.py` makes from a SOFA
+file (AES69):
+
+```text
+python tools/sofa_to_hrir.py D1_48K_24bit_256tap_FIR_SOFA.sofa sadie-d1-48k.wav
+```
+
+- `NAME.wav`: two channels (left ear, right ear) of 32-bit IEEE float at the
+  set's rate, the responses of the directions one after another, `taps`
+  frames each.
+- `NAME.json`: what they are.
+
+```json
+{
+ "format": "oadec-hrir",
+ "version": 1,
+ "sample_rate": 48000,
+ "taps": 256,
+ "source": "the SOFA file it was made from",
+ "license": "the licence the SOFA file states",
+ "directions": [
+  [0.0, -90.0, 1.2],
+  [0.0, -81.0, 1.2]
+ ]
+}
+```
+
+A direction is azimuth (degrees counter-clockwise from the front, so 90 is
+the left), elevation (degrees up) and distance (metres), the spherical
+coordinates of SOFA, in the order of the responses. `--hrir` takes either
+file. The script reads impulse responses of two receivers (SOFA's
+SimpleFreeFieldHRIR, or a file of its shape) at one rate, with no delays, the
+listener at the origin facing the front; it needs h5py, which nothing else in
+oadec does, and resamples and interpolates nothing.
+
+A free set: **SADIE II** of the University of York (Apache-2.0; Armstrong,
+Thresh, Murphy and Kearney, "A Perceptual Evaluation of Individual and
+Non-Individual HRTFs: A Case Study of the SADIE II Database", *Applied
+Sciences* 8(11), 2029, 2018, doi:10.3390/app8112029). Its subjects D1
+(Neumann KU100 dummy head) and D2 (KEMAR) are published at 44.1, 48 and
+96 kHz, 8802 directions at 1.2 m; at 48 kHz the responses are 256 taps. Both
+hold every loudspeaker of the virtual 7.1.4 at its own direction: no
+loudspeaker is more than 0 degrees off. Name the licence where the render is
+passed on.
+
+### What the fold was tested for
+
+With synthetic responses made by the tests (no set is part of oadec):
+
+- **The fold is the loudspeaker render.** With the unit impulse for every
+  ear, each ear is the sum of the virtual 7.1.4 feeds, the LFE at its level,
+  to within −120 dB of full scale; through the command, with responses of one
+  tap each, each ear is the delayed and weighted sum of the channels of the
+  `--render 7.1.4` file of the same stream, to within 10⁻⁶.
+- **Energy.** With responses of unit energy (the two ears together), the two
+  ears carry the energy of an object to within 0.05 dB, at a loudspeaker and
+  between eight of them; the LFE reaches each ear at its level.
+- **Direction.** An object in one direction reaches each ear at that
+  direction's delay and gain: the near ear first and louder, on the left and
+  on the right, at ear level and above.
+- **The partitioned convolution** is the direct convolution to within −120 dB
+  of full scale, with inputs at full scale, responses of one and of many
+  partitions, and input that ends inside a block.
+
+## What was measured
+
+Against Dolby's own object renderer, on synthetic scenes encoded by Dolby's
+encoders to TrueHD and to E-AC-3 JOC, a slice of each scene at a time, with
+thresholds sealed before the renderer was written (60 dB for a point, 45 dB
+during a ramp, 100 dB for a bed channel's own loudspeaker). **Meets**: every
+slice of the kind meets its threshold. **Approximate**: the geometry agrees
+but a level or a shape the documents do not give does not, and the threshold
+is not met. **Not measured**: no stream that would show it was measured.
+
+| What | 7.1.4 | 5.1 and 2.0 |
+|---|---|---|
+| Points at ear level | meets | 2.0 meets; 5.1: 13 of 14 slices, the 14th at 57.9 dB, on a difference 91 dB below full scale |
+| Points above ear level, on the edges of the room | meets | meets |
+| Points above ear level, inside the room (for example (0.5, 0.5, 0.25)) | approximate: 9 of 10 slices meet; at (0.5, 0.5, 0.25) Dolby's render puts a little on three top loudspeakers that this one leaves silent (71 dB and more below full scale) | 2.0 meets; 5.1: 9 of 10, the 10th at 58.6 dB, on a difference 92 dB below full scale |
+| Gain ramps, TrueHD | approximate: linear in gain; the slowest and fastest ramp slices are below the threshold, the circle meets it | approximate, as for 7.1.4 |
+| Gain ramps, E-AC-3 JOC | not judged: the reference chain applied the metadata about 1504 samples late (below) | not judged |
+| Beds of 7.1.2, which the encoder carried as objects at the bed positions | meets | meets |
+| Warp mode `warping` | (not used) | as the points above, which are rendered with it |
+| Warp mode `normal` | (not used) | not measured since the trim was added; before it, the geometry agreed |
+| Warp mode `lo-ro` | (not used) | approximate: on one E-AC-3 stream that declares it, six static objects, the channel ratios of the guide's 7.1 fold agree to 0.01 dB (measured before the trim was added); read as warping, an object half way to the back is 0.5 dB off in its ratios |
+| Warp mode `pro-logic-iix` | (not used) | not measured: no stream declaring it was measured |
+| Automatic trim | (none to apply) | see below |
+| The stream's own trims | approximate: configuration 8, below | 5.1 approximate: configuration 1, below; 2.0 not measured |
+| Bed channels as beds | not measured: our chain's encoder turns a bed into objects | not measured |
+| Size, zones, snap, divergence, screen | not rendered | not rendered |
+
+The automatic trim was measured on two masters of a test signal, one of ten
+bed channels and one of an object moved through eight positions, encoded by
+Dolby's encoders, with thresholds sealed beforehand (0.05 dB for a bed
+channel, 0.15 dB for an object, as the level relative to the front left and
+each channel's share). The encoders carried the bed master as an LFE bed and
+objects at the other nine bed positions, so its "bed channels" below are
+objects, and the LFE:
+
+- **7.1, against the 7.1 presentation Dolby's TrueHD encoder rendered**:
+  beds within 0.007 dB. Objects within 0.04 dB in level; the share of a
+  channel 25 to 28 dB below the main one differs by up to 0.5 dB, where the
+  encoder moves an object in steps of metadata and the slice measured holds
+  the last of them (after them it agrees to 0.0 dB on those positions, and
+  to 0.24 dB at one position half way between the front and the side). The
+  object threshold is not met.
+- **5.1, against Dolby's Reference Player rendering the E-AC-3 JOC
+  encoding**: objects within 0.014 dB; nine of the ten bed channels within
+  0.004 dB, and the LFE 0.22 dB lower in Dolby's render. The same LFE through
+  Dolby's TrueHD decoder and consumer renderer is within 0.004 dB of this one,
+  so the difference is of the E-AC-3 chain; the bed threshold is not met.
+- **2.0**: not judged against the Reference Player's 2.0 of the JOC
+  encoding, which is not of the objects alone (above); Dolby's consumer
+  renderer gave the TrueHD bed master's 2.0 as the Lo/Ro of its trimmed 5.1,
+  to 0.018 dB.
+
+The stream's own trims were measured on one master of an object moved
+through eight positions along the left wall (front, a quarter back, half
+way, back, at ear level, then half way up at the front and at the ceiling
+at the front, half way and back), with a surround trim of −6 dB in
+configuration 1 and a surround trim of −6 dB and a height trim of −9 dB in
+configuration 8, encoded to E-AC-3 JOC by Dolby's encoder, which carried
+them, and rendered by Dolby's Reference Player to 5.1 and 7.1.4. The level
+of each position, relative to the first:
+
+- **Dolby's render applies them**: on 5.1 the surround trim of
+  configuration 1 in place of the automatic trim, on 7.1.4 those of
+  configuration 8. At every position but the ceiling away from the front
+  it agrees with the text to within 0.31 dB (5.1: 0.05 dB; this renderer,
+  on 5.1, 0.03 dB).
+- **At the ceiling it leaves the surround trim out**: at the ceiling half
+  way and at the back, 7.1.4 is at −9 dB, the height trim alone, where
+  pseudocode 17 adds the two to −15 dB, and 5.1 at 0 dB where the text
+  gives −6 dB. This renderer follows the text there. No position between
+  ear level and the ceiling away from the front was measured, so how the
+  surround trim gives way with height in Dolby's render is not known.
+
+**Films, held out.** Twelve titles (eight TrueHD, four E-AC-3 JOC, two 30 s
+windows each), rendered to 2.0, 5.1 and 7.1.4 and compared with Dolby's
+consumer renderer once, with a rule sealed before the run (every loudspeaker
+at least 30 dB above the difference and all but the worst at least 35 dB):
+**not met**. Of the 19 windows that could be measured, 3 met it in 2.0, none
+in 5.1 and 9 in 7.1.4. The two causes measured were the automatic trim,
+which the renderer did not apply then, and the top loudspeaker targets of
+TS 103 448 annex A, which it did not use then.
+
+**The same windows after both were added**, a development measurement and
+not a test (the held-out set had been used): 2.0 met in 19 of 19 windows,
+5.1 in 18 of 19, 7.1.4 in 14 of 19 (TrueHD 10 of 11, E-AC-3 JOC 4 of 8).
+
+The E-AC-3 JOC reference was decoded and rendered by Dolby's tools with their
+delay compensation on; with it, the reference cuts 1473 samples from the
+audio and not from the metadata, so its events land about 1504 samples after
+the audio they belong to. The slices of a JOC scene that move are judged by
+that offset and not by the renderer; with the offset taken out, the moving JOC
+slices meet their thresholds. The judgements above are of today's decode, with
+no offset applied.
+
+Against an independent implementation of the same documents, written apart
+from this one, the gains of 225 points and 17 bed channels in every layout
+agree to 10⁻¹², and four rendered streams in every layout to one or two
+least significant bits of the 32-bit float output.
+
+### Speed
+
+The whole command, from the stream to the WAVE file, against the object decode
+it rides on (`--format damf`), as the median of five runs on one machine:
+
+| Stream (60 s) | `--format damf` | `--render 7.1.4` | `--render 5.1` |
+|---|---|---|---|
+| TrueHD, 16 elements | 0.85 s (70×) | 0.93 s (65×) | 0.98 s (61×) |
+| E-AC-3 JOC, 15 objects and a bed channel | 0.99 s (60×) | 0.97 s (62×) | 0.94 s (64×) |
+
+The renderer alone runs at about a thousand times real time to 7.1.4; the
+rest is the decode, and a render writes less than an object file does.
+
+`--render binaural`, through a set of 256 taps (SADIE II D1 at 48 kHz),
+ran the same streams at 46× and 44× real time, against 47× and 51× for
+`--render 7.1.4` in the same runs (the median of seven runs each, on a
+machine running other work, so slower than the table). The fold alone, the
+eleven loudspeakers convolved to the two ears, runs at about 280 times real
+time.

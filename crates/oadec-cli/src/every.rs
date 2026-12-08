@@ -21,6 +21,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink};
 use oadec_engine::decode::{presentation_file, programme_file};
+use oadec_engine::output::{Clipping, PcmForm};
 use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
 use oadec_engine::stream::{
     Every, EverySink, MemberEnd, PcmFrame, StreamEvent, StreamOptions, decode_reader_every,
@@ -54,7 +55,7 @@ impl std::str::FromStr for ProgrammeArg {
 /// The refusal of what makes no files of samples.
 pub(crate) const PROGRAMMES_ARE_SAMPLES: &str = "--programme all writes every programme of an \
      AC-3 or E-AC-3 stream as samples, a file each; an object output is of programme 0: ask for \
-     --format pcm or wav";
+     --format pcm, wav, caf or w64";
 
 /// The refusal of what writes one stream, or begins or ends a decode of one.
 pub(crate) const PROGRAMMES_ARE_FILES: &str = "--programme all writes every programme to a file \
@@ -92,8 +93,8 @@ pub(crate) struct Asked {
     pub file: PathBuf,
     /// The output the members' files are named after.
     pub output: PathBuf,
-    /// WAVE files, and not headerless samples.
-    pub wave: bool,
+    /// The container, the samples and the files written of each member.
+    pub form: PcmForm,
     /// How the samples of every member are decoded; neither a programme
     /// nor a presentation is named.
     pub pcm: PcmOptions,
@@ -159,7 +160,7 @@ impl Members<'_> {
 
 impl EverySink for Members<'_> {
     fn open(&mut self, id: u8) -> Result<()> {
-        let out = PcmFile::create(&file_of(self.asked, id), self.asked.wave)?;
+        let out = PcmFile::create_as(&file_of(self.asked, id), self.asked.form)?;
         self.by_id.insert(
             id,
             Member {
@@ -187,7 +188,15 @@ impl EverySink for Members<'_> {
             crate::args::say_aht_coupling_fill(self.err, fill, format.is_ac3_family(), dither)?;
         }
         let member = self.member(id)?;
-        if let StreamEvent::Opened { layout, rate, .. } = event {
+        if let StreamEvent::Opened {
+            layout,
+            rate,
+            names,
+            masks,
+            ..
+        } = event
+        {
+            member.out.channel_names(names, masks);
             member.out.begin(layout.spec(*rate))?;
         }
         member.events.push(event.clone());
@@ -218,7 +227,8 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         // each member keeps the layout of its first group, as the decode of
         // one to a file does
         on_layout_change: None,
-        wave: asked.wave,
+        wave: asked.form.container.states_the_channels(),
+        split: asked.form.split,
         watcher: Some(watcher),
         size,
     };
@@ -230,12 +240,20 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     };
     let end = decode_reader_every(reader, options, asked.every, &mut members)?;
     let Members { by_id, err, .. } = members;
-    let mut events = BTreeMap::new();
     let mut finished = BTreeMap::new();
+    let mut written = BTreeMap::new();
     for (id, mut member) in by_id {
         // a file that cannot be finished is its member's failure
         finished.insert(id, member.out.finish());
-        events.insert(id, member.events);
+        written.insert(
+            id,
+            Written {
+                events: member.events,
+                files: member.out.paths().to_vec(),
+                said: member.out.said(),
+                clipped: member.out.clipping(),
+            },
+        );
     }
     let members: Vec<(u8, MemberEnd)> = end
         .members
@@ -271,7 +289,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         end.format.name(),
         end.bytes,
         &members,
-        &events,
+        &written,
         combined,
     );
     if let Some(path) = &asked.report {
@@ -283,6 +301,18 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         }
     }
     if asked.json {
+        // the files and what was clipped are said on stderr with the report
+        // too, of their member: a clipped sample is never left unsaid (K45)
+        let noun = noun(asked.every);
+        for (id, w) in &written {
+            for line in &w.said {
+                let line = match line.strip_prefix("warning: ") {
+                    Some(rest) => format!("warning: {noun} {id}: {rest}"),
+                    None => format!("{noun} {id}: {line}"),
+                };
+                writeln!(err, "{line}")?;
+            }
+        }
         io::stdout().write_all(format!("{report}\n").as_bytes())?;
         return Ok(ExitCode::from(combined));
     }
@@ -293,6 +323,9 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         match member {
             MemberEnd::Ended(end) => {
                 end.print_summary(&mut stdout, &mut *err)?;
+                for line in written.get(id).map_or(&[][..], |w| w.said.as_slice()) {
+                    writeln!(err, "{line}")?;
+                }
                 end.findings.report(&mut *err)?;
             }
             MemberEnd::Failed { error, .. } => writeln!(err, "error: {error:#}")?,
@@ -302,6 +335,17 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         writeln!(err, "done")?;
     }
     Ok(ExitCode::from(combined))
+}
+
+/// What was written of a member, as its file closed.
+struct Written {
+    /// What the report lists of it: everything but the remarks, in order.
+    events: Vec<StreamEvent>,
+    /// Its file, or the file of each channel of a split output.
+    files: Vec<PathBuf>,
+    /// What it says after its summary.
+    said: Vec<String>,
+    clipped: Option<Clipping>,
 }
 
 /// The report of a decode of every member, as `--json` and `--report` write
@@ -317,22 +361,29 @@ fn report(
     format: &str,
     bytes: u64,
     members: &[(u8, MemberEnd)],
-    events: &BTreeMap<u8, Vec<StreamEvent>>,
+    written: &BTreeMap<u8, Written>,
     combined: u8,
 ) -> Value {
     let entries: Vec<Value> = members
         .iter()
         .map(|(id, member)| {
             let file = file_of(asked, *id);
+            let written = written.get(id);
             let mut entry = match member {
-                MemberEnd::Ended(end) => crate::samples::report(
-                    name,
-                    asked.wave,
-                    end,
-                    events.get(id).map_or(&[][..], Vec::as_slice),
-                    std::slice::from_ref(&file),
-                    end.verdict(),
-                ),
+                MemberEnd::Ended(end) => {
+                    let mut entry = crate::samples::report(
+                        name,
+                        asked.form,
+                        end,
+                        written.map_or(&[][..], |w| w.events.as_slice()),
+                        written.map_or(std::slice::from_ref(&file), |w| w.files.as_slice()),
+                        end.verdict(),
+                    );
+                    if let Some(c) = written.and_then(|w| w.clipped) {
+                        entry["clipped"] = crate::samples::clipped_json(&c);
+                    }
+                    entry
+                }
                 MemberEnd::Failed { error, samples } => json!({
                     "stream": name,
                     "samples": samples,

@@ -295,6 +295,16 @@ fn every_presentation_is_refused_where_it_cannot_be_files_of_samples() {
         );
         assert!(ran.stdout.is_empty(), "{args:?}");
     }
+    // an object output is told every sample output it can ask for instead
+    let ran = oadec(&["decode", thd, "-p", "all", "--format", "adm", "-o", out]);
+    assert_eq!(ran.status.code(), Some(2));
+    assert!(
+        text(&ran.stderr).contains(
+            "an object output is of presentation 3: ask for --format pcm, wav, caf or w64"
+        ),
+        "{}",
+        text(&ran.stderr)
+    );
     assert!(
         std::fs::read_dir(&dir).unwrap().next().is_none(),
         "a refused decode wrote"

@@ -166,22 +166,30 @@ pub enum GapRule {
 /// prints a rule or prints none: the first frame of a stream, a splice of
 /// the sequence counter and a gap in it.
 ///
-/// [`JocCompat::Standard`] is what clause 6.6.5 prints and the decode does.
-/// [`JocCompat::Dolby`] follows Dolby's object decoder (Reference Player 4.3,
+/// [`JocCompat::Standard`] is what clause 6.6.5 prints, and the decode of
+/// oadec 0.12.0 and earlier. [`JocCompat::Dolby`], the default since round
+/// 10, follows Dolby's object decoder (Reference Player 4.3,
 /// one Dolby build only): the first frame starts from its own matrix
 /// (measured, round 7, M7.1b), every zero of the counter after the first
 /// frame mutes its frame and keeps its matrix (a run of zeros measured,
 /// round 8, M9.4; one zero matched, M9.2, class unresolved), and a gap ramps
 /// from zero (matched, round 8, M9.3, class unresolved). What each rule rests
 /// on, and what was not measured, is on [`SpliceRule::MuteKeepOwn`] and
-/// [`GapRule::ResetRamp`] and in `docs/joc.md`.
+/// [`GapRule::ResetRamp`] and in `docs/joc.md`. [`JocCompat::DolbyUnmuted`]
+/// is [`JocCompat::Dolby`] but for the splice, which it treats as the
+/// standard's reading does: the history forgotten, the frame ramped from
+/// zero, nothing muted. It is the way between the two for a listener who
+/// wants Dolby's first frame and gaps without the silence Dolby's decoder
+/// leaves at a splice (round 10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JocCompat {
-    /// Clause 6.6.5 as printed. The decode.
-    #[default]
+    /// Clause 6.6.5 as printed: the decode of 0.12.0 and earlier.
     Standard,
-    /// Dolby's decoder, as far as it was measured.
+    /// Dolby's decoder, as far as it was measured. The default.
+    #[default]
     Dolby,
+    /// Dolby's first frame and gap, the standard's splice: nothing muted.
+    DolbyUnmuted,
 }
 
 impl JocCompat {
@@ -190,7 +198,7 @@ impl JocCompat {
     pub const fn first_frame(self) -> FirstFrame {
         match self {
             Self::Standard => FirstFrame::Printed,
-            Self::Dolby => FirstFrame::OwnMatrix,
+            Self::Dolby | Self::DolbyUnmuted => FirstFrame::OwnMatrix,
         }
     }
 
@@ -198,7 +206,7 @@ impl JocCompat {
     #[must_use]
     pub const fn splice(self) -> SpliceRule {
         match self {
-            Self::Standard => SpliceRule::ResetRamp,
+            Self::Standard | Self::DolbyUnmuted => SpliceRule::ResetRamp,
             Self::Dolby => SpliceRule::MuteKeepOwn,
         }
     }
@@ -208,7 +216,17 @@ impl JocCompat {
     pub const fn gap(self) -> GapRule {
         match self {
             Self::Standard => GapRule::Ignore,
-            Self::Dolby => GapRule::ResetRamp,
+            Self::Dolby | Self::DolbyUnmuted => GapRule::ResetRamp,
+        }
+    }
+
+    /// The mode's name on the command line and in the loss report.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Dolby => "dolby",
+            Self::DolbyUnmuted => "dolby-unmuted",
         }
     }
 }
@@ -226,6 +244,21 @@ fn data_point(info: &JocObject, dp: usize, nch: usize) -> [[f64; BANDS]; MAX_CHA
         }
     }
     m
+}
+
+/// `to - from` for the first `nch` channels, zero for the rest.
+fn steps(
+    from: &[[f64; BANDS]; MAX_CHANNELS],
+    to: &[[f64; BANDS]; MAX_CHANNELS],
+    nch: usize,
+) -> [[f64; BANDS]; MAX_CHANNELS] {
+    let mut out = [[0.0; BANDS]; MAX_CHANNELS];
+    for ((o, f), t) in out.iter_mut().zip(from).zip(to).take(nch) {
+        for ((o, f), t) in o.iter_mut().zip(f).zip(t) {
+            *o = t - f;
+        }
+    }
+    out
 }
 
 /// Object reconstruction state: the previous frame's matrices.
@@ -438,29 +471,37 @@ impl JocDecoder {
         let n = num_ts as f64;
         match info.slope {
             Slope::Smooth => {
+                // The steps between the points are taken once, not once a
+                // time slot, and the two halves of a two-point slope run as
+                // two loops instead of a branch on every value: each value is
+                // the same sum of the same products as before.
+                let first = steps(&prev, &dq[0], nch);
                 if info.num_dpoints == 1 {
                     for ts in 0..num_ts {
                         let f = (ts as f64 + 1.0) / n;
                         for ch in 0..nch {
                             for sb in 0..BANDS {
-                                let delta = dq[0][ch][sb] - prev[ch][sb];
-                                interp[ts][ch][sb] = prev[ch][sb] + f * delta;
+                                interp[ts][ch][sb] = prev[ch][sb] + f * first[ch][sb];
                             }
                         }
                     }
                 } else {
                     let ts_2 = num_ts / 2;
-                    for ts in 0..num_ts {
+                    for ts in 0..ts_2.min(num_ts) {
+                        let k = ts as f64 + 1.0;
                         for ch in 0..nch {
                             for sb in 0..BANDS {
-                                interp[ts][ch][sb] = if ts < ts_2 {
-                                    let delta = dq[0][ch][sb] - prev[ch][sb];
-                                    prev[ch][sb] + (ts as f64 + 1.0) * delta / ts_2 as f64
-                                } else {
-                                    let delta = dq[1][ch][sb] - dq[0][ch][sb];
-                                    dq[0][ch][sb]
-                                        + (ts - ts_2 + 1) as f64 * delta / (num_ts - ts_2) as f64
-                                };
+                                interp[ts][ch][sb] = prev[ch][sb] + k * first[ch][sb] / ts_2 as f64;
+                            }
+                        }
+                    }
+                    let second = steps(&dq[0], &dq[1], nch);
+                    for ts in ts_2..num_ts {
+                        let k = (ts - ts_2 + 1) as f64;
+                        for ch in 0..nch {
+                            for sb in 0..BANDS {
+                                interp[ts][ch][sb] =
+                                    dq[0][ch][sb] + k * second[ch][sb] / (num_ts - ts_2) as f64;
                             }
                         }
                     }
@@ -1079,7 +1120,7 @@ mod tests {
     /// `JocCompat::Dolby` is its three rules and nothing else.
     #[test]
     fn each_compat_names_its_three_rules() {
-        assert_eq!(JocCompat::default(), JocCompat::Standard);
+        assert_eq!(JocCompat::default(), JocCompat::Dolby);
         let standard = JocCompat::Standard;
         assert_eq!(standard.first_frame(), FirstFrame::default());
         assert_eq!(standard.splice(), SpliceRule::default());
@@ -1100,6 +1141,30 @@ mod tests {
                 SpliceRule::MuteKeepOwn,
                 GapRule::ResetRamp
             )
+        );
+    }
+
+    /// Round 10: `JocCompat::DolbyUnmuted` is Dolby's first frame and gap
+    /// with the standard's splice, and each mode has its own name.
+    #[test]
+    fn dolby_unmuted_is_dolby_but_for_the_splice() {
+        let unmuted = JocCompat::DolbyUnmuted;
+        assert_eq!(
+            (unmuted.first_frame(), unmuted.splice(), unmuted.gap()),
+            (
+                FirstFrame::OwnMatrix,
+                SpliceRule::ResetRamp,
+                GapRule::ResetRamp
+            )
+        );
+        assert_eq!(unmuted.splice(), JocCompat::Standard.splice());
+        assert_eq!(
+            [
+                JocCompat::Standard.name(),
+                JocCompat::Dolby.name(),
+                unmuted.name()
+            ],
+            ["standard", "dolby", "dolby-unmuted"]
         );
     }
 
