@@ -223,6 +223,20 @@ impl Parts {
         self.failed || self.file.as_ref().is_some_and(PcmFile::failed)
     }
 
+    /// The decode failed. A refusal, and a stream that holds nothing
+    /// (`gone`), leave no file. Where a write failed, every part goes.
+    /// Where the stream failed, the part being written is closed with what
+    /// it holds; a close that fails is a failed write, and takes back every
+    /// part, those closed before too (docs/output.md).
+    fn end_failed(&mut self, gone: bool) {
+        if !gone && !self.failed() {
+            let _ = self.close();
+        }
+        if gone || self.failed() {
+            self.take_back();
+        }
+    }
+
     /// Takes every part back, the one being written and those closed.
     fn take_back(&mut self) {
         if let Some(mut file) = self.file.take() {
@@ -454,10 +468,8 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
                 oadec_engine::Error::Refused(e) | oadec_engine::Error::NoStream(e) => (true, e),
                 oadec_engine::Error::Io(e) | oadec_engine::Error::Stream(e) => (false, e),
             };
-            if let Target::File(mut parts) = sink.target
-                && (gone || parts.failed())
-            {
-                parts.take_back();
+            if let Target::File(parts) = &mut sink.target {
+                parts.end_failed(gone);
             }
             return Err(e);
         }
@@ -658,6 +670,54 @@ mod tests {
         assert_eq!(name("take.one.wav", 3), Path::new("take.one.003.wav"));
         assert_eq!(name("out", 2), Path::new("out.002"));
         assert_eq!(name("dir/out", 1000), Path::new("dir/out.1000"));
+    }
+
+    /// A decode that fails on its stream closes the part being written with
+    /// what it holds, and keeps every part; where that close fails, it is a
+    /// failed write, and the part closed before goes too. A refusal leaves
+    /// no part.
+    #[test]
+    fn a_part_whose_close_fails_after_the_stream_did_takes_back_every_part() {
+        use oadec_engine::api::{WavSample, WavSpec};
+        use oadec_engine::output::Container;
+        let dir = std::env::temp_dir().join(format!("oadec-parts-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        let names = ["C".to_string()];
+        for (failing, gone) in [(false, false), (true, false), (false, true)] {
+            let first = dir.join("out.wav");
+            let mut parts = Parts::new(&first, PcmForm::of(Container::Wav)).unwrap();
+            parts.open(spec, &names, &[0x4], 0).unwrap();
+            parts.write(&[1, 2, 3]).unwrap();
+            if failing {
+                // the parts after the first are named by it
+                parts.name = dir.join("out.fails-to-write.wav");
+            }
+            parts.next(spec, &names, &[0x4]).unwrap();
+            parts.write(&[4, 5, 6]).unwrap();
+            let second = parts.file.as_ref().unwrap().paths()[0].clone();
+            parts.end_failed(gone);
+            drop(parts);
+            let kept = !failing && !gone;
+            let case = format!("failing {failing} gone {gone}");
+            assert_eq!(first.exists(), kept, "the first part, {case}");
+            assert_eq!(second.exists(), kept, "the second part, {case}");
+            if kept {
+                // closed, with the sizes of what it holds
+                let bytes = std::fs::read(&second).unwrap();
+                assert_eq!(bytes[bytes.len() - 8..bytes.len() - 4], 3u32.to_le_bytes());
+            }
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `clipped` has the samples always, the peak where there is one, and a

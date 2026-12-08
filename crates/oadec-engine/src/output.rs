@@ -589,14 +589,16 @@ impl Output {
 
 /// In the tests, a file of an output whose name holds this is opened for
 /// reading once it is made, so that writing it fails as a full disk makes
-/// it fail: the failure is the system's, at the write it comes at.
-#[cfg(test)]
+/// it fail: the failure is the system's, at the write it comes at. The
+/// feature `fails-to-write`, test only, puts it in a build for the tests of
+/// the command.
+#[cfg(any(test, feature = "fails-to-write"))]
 pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 
 /// Makes a file of an output.
 fn create_file(path: &Path) -> io::Result<File> {
     let file = File::create(path)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fails-to-write"))]
     if path.to_string_lossy().contains(FAILS_TO_WRITE) {
         drop(file);
         return File::open(path);
@@ -872,7 +874,13 @@ impl PcmSink for PcmFile {
         self.failing(written)
     }
 
+    /// Closes the files. An output taken back ([`PcmFile::failed`]) has none
+    /// to close: finishing it fails, as writing to it does, so that no
+    /// caller takes it for a decode written.
     fn finish(&mut self) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other("the output was taken back"));
+        }
         let mut closed = Ok(());
         let mut outs = std::mem::take(&mut self.outs).into_iter();
         for out in outs.by_ref() {
@@ -1587,8 +1595,9 @@ mod tests {
         assert!(file.finish().is_err());
         assert!(file.failed());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        // nothing is written after it
+        // nothing is written after it, and it is not finished as written
         assert!(file.write(&[1; 9]).is_err());
+        assert!(file.finish().is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }

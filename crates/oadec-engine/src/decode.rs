@@ -1685,6 +1685,21 @@ fn take_back_if_one_failed(files: &mut [&mut PcmFile]) -> bool {
     failed
 }
 
+/// The pass over the stream failed. Where a write failed, every file is
+/// taken back; where the stream failed, each file is closed with what it
+/// holds, and a close that fails is a failed write, which takes back the
+/// files of every presentation, those closed before it too.
+fn end_failed_pass(files: &mut [&mut PcmFile]) {
+    if !files.iter().any(|f| f.failed()) {
+        for file in files.iter_mut() {
+            if PcmSink::finish(*file).is_err() {
+                break;
+            }
+        }
+    }
+    take_back_if_one_failed(files);
+}
+
 /// `decode -p all`: every presentation the stream carries, decoded in one
 /// pass ([`oadec_truehd::MultiDecoder`]), each to a file of its own named by
 /// [`presentation_file`]. A presentation that is a copy of another is not
@@ -1850,7 +1865,7 @@ pub fn run_every(
     let pass = match pass {
         Ok(pass) => pass,
         Err(e) => {
-            take_back_if_one_failed(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
+            end_failed_pass(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
             return Err(e);
         }
     };
@@ -2169,6 +2184,53 @@ mod tests {
             drop((a, b));
             assert_eq!(first.exists(), !failing, "the other presentation");
             assert_eq!(second.exists(), !failing, "the one that failed");
+            let _ = std::fs::remove_file(&first);
+            let _ = std::fs::remove_file(&second);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A pass that fails on its stream closes the file of each
+    /// presentation with what it holds; where one of them cannot be closed,
+    /// that is a failed write, and the files of every presentation go, the
+    /// one closed before it too.
+    #[test]
+    fn r11_p4_a_close_that_fails_after_the_stream_did_takes_back_every_one() {
+        let dir = std::env::temp_dir().join(format!("oadec-every-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        for failing in [false, true] {
+            let first = dir.join("x.p0.wav");
+            let second = if failing {
+                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
+            } else {
+                dir.join("x.p1.wav")
+            };
+            let form = crate::output::PcmForm::of(crate::output::Container::Wav);
+            let mut a = PcmFile::create_as(&first, form).unwrap();
+            let mut b = PcmFile::create_as(&second, form).unwrap();
+            for f in [&mut a, &mut b] {
+                PcmSink::begin(f, spec).unwrap();
+                PcmSink::write(f, &[1, 2, 3]).unwrap();
+            }
+            end_failed_pass(&mut [&mut a, &mut b]);
+            assert_eq!(b.failed(), failing);
+            assert_eq!(first.exists(), !failing, "the presentation closed first");
+            assert_eq!(second.exists(), !failing, "the one whose close failed");
+            drop((a, b));
+            assert_eq!(first.exists(), !failing, "dropped");
+            if !failing {
+                // closed, with the sizes of what they hold
+                let bytes = std::fs::read(&first).unwrap();
+                let size_at = WAV_DATA_SIZE_POS as usize;
+                assert_eq!(bytes[size_at..size_at + 4], 3u32.to_le_bytes());
+            }
             let _ = std::fs::remove_file(&first);
             let _ = std::fs::remove_file(&second);
         }
