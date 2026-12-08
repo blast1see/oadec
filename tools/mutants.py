@@ -6605,10 +6605,6 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'every frame given to a decoder comes out of its decode or its flush, and each '
         'one taken out pops its entry, so the list is empty after a full flush: the '
         'clear is defensive, for a frame lost inside a decoder (p4 report, R4)',
-    'r11-p4-rf64-fact-counts-its-samples':
-        'only a WAVE file of floats past 4 GiB is RF64, which no test of the suite '
-        'writes; the ignored test r11_p4_floats_past_four_gibibytes_say_their_count '
-        'judges it, run by hand (R11 P4 report)',
 }
 
 

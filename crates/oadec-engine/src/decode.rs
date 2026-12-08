@@ -2242,4 +2242,55 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A WAVE file of floats past 4 GiB closes as RF64: `ds64` holds its
+    /// sizes and its count, and `fact`'s count and `data`'s size say to
+    /// look there, with a `bext` chunk before `fmt ` or without one. The
+    /// file is told it holds 5 GiB of samples and holds a few: closing it
+    /// writes the header only.
+    #[test]
+    fn r11_p4_a_file_of_floats_closed_as_rf64_counts_in_ds64() {
+        let dir = std::env::temp_dir().join(format!("oadec-wavrf64-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        let spec = WavSpec {
+            channels: 2,
+            rate: 48_000,
+            mask: 3,
+            sample: WavSample::Float32,
+        };
+        let told = 5u64 << 30;
+        let frames = told / 8;
+        for bext in [None, Some(96_000)] {
+            let path = dir.join("long.wav");
+            let file = BufWriter::new(File::create(&path).unwrap());
+            let mut out = WavOut::create_with(file, spec, bext).unwrap();
+            out.write(&[0; 16]).unwrap();
+            let header_len = out.header_len as usize;
+            out.data_len = told;
+            assert!(out.finish().unwrap(), "RF64");
+            let b = std::fs::read(&path).unwrap();
+            assert_eq!(b.len(), header_len + 16, "the header only was written");
+            assert_eq!(b[..4], *b"RF64");
+            assert_eq!(u32_at(&b, 4), u32::MAX, "RIFF size");
+            assert_eq!(b[12..16], *b"ds64");
+            assert_eq!(u64_at(&b, 20), header_len as u64 + told - 8, "riffSize");
+            assert_eq!(u64_at(&b, 28), told, "dataSize");
+            assert_eq!(u64_at(&b, 36), frames, "sampleCount");
+            let more = bext.map_or(0, |_| 8 + BEXT_LEN as usize);
+            let at = 12 + 8 + oadec_spatial::DS64_LEN as usize;
+            if let Some(reference) = bext {
+                assert_eq!(b[at..at + more], *bext_chunk(reference));
+            }
+            let fact = at + more + 48;
+            assert_eq!(b[at + more..at + more + 4], *b"fmt ");
+            assert_eq!(b[fact..fact + 8], wave_fact_chunk(0)[..8]);
+            assert_eq!(u32_at(&b, fact + 8), u32::MAX, "fact: look in ds64");
+            assert_eq!(b[header_len - 8..header_len - 4], *b"data");
+            assert_eq!(u32_at(&b, header_len - 4), u32::MAX, "data size");
+            assert_eq!(header_len, WAV_HEADER_LEN as usize + 12 + more);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
