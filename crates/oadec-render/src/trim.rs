@@ -3,7 +3,13 @@
 //!
 //! The rule is ETSI TS 103 448 V1.1.1 clause 5.3: the automatic trim of
 //! pseudocode 16 and the trims a programme carries, per trim configuration,
-//! of pseudocode 17. A layout's trim configuration (`trim_cfg`) is the row
+//! of pseudocode 17, with one change measured against Dolby's consumer
+//! renderer: away from ear level a programme's surround trim gives way to
+//! its height trim, `surround·min(1, 2Y)·(1 − |Z|) + height·|Z|`, where
+//! pseudocode 17 adds the two (`surround·min(1, 2Y) + height·|Z|`). Dolby's
+//! render followed that form to within 0.006 dB on 5.1, 7.1, 5.1.2, 7.1.2,
+//! 5.1.4 and 7.1.4, at 76 points of the room each, and the text's sum by
+//! up to 7.5 dB. A layout's trim configuration (`trim_cfg`) is the row
 //! of its middle loudspeakers and the column of its top loudspeakers in
 //! table 7, the numbering of the trim configurations of ETSI TS 103 420
 //! clause 5.5.12; its largest automatic trim follows from the same counts
@@ -155,7 +161,10 @@ impl LayoutTrim {
                     } else {
                         0.0
                     };
-                    trim_c + trim_y + value(c.height_db) * z
+                    // away from ear level the surround trim gives way to the
+                    // height trim, linearly in |Z|: Dolby's render, measured,
+                    // where pseudocode 17 adds the two
+                    trim_c + trim_y * (1.0 - z) + value(c.height_db) * z
                 }
             }
         }
@@ -266,11 +275,12 @@ mod tests {
         assert!((db([0.0, 0.7, 0.0]) + 0.75).abs() < 1e-12);
     }
 
-    /// Pseudocode 17: the surround trim whole from Y = 0.5 back and linear
-    /// in front of it, the height trim times |Z|; a configuration of the
-    /// automatic trim, or of none, and the other modes.
+    /// Pseudocode 17 as Dolby's render applies it: the surround trim whole
+    /// from Y = 0.5 back and linear in front of it, giving way to the height
+    /// trim linearly in |Z|; a configuration of the automatic trim, or of
+    /// none, and the other modes.
     #[test]
-    fn the_trims_of_a_programme_follow_pseudocode_17() {
+    fn the_trims_of_a_programme_follow_pseudocode_17_as_measured() {
         let t = layout_trim("5.1.2").unwrap();
         let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
         configs[4] = config(Some(-6.0), Some(-2.0));
@@ -278,7 +288,14 @@ mod tests {
         assert_eq!(t.db(&custom, [0.0, 1.0, 0.0]), 0.0);
         assert!((t.db(&custom, [0.0, 0.0, 0.0]) + 6.0).abs() < 1e-12);
         assert!((t.db(&custom, [0.0, 0.5, 0.0]) + 3.0).abs() < 1e-12);
-        assert!((t.db(&custom, [0.0, -1.0, 0.5]) + 7.0).abs() < 1e-12);
+        // half way up at the back: half of each, where the text adds them
+        // to -7 dB
+        assert!((t.db(&custom, [0.0, -1.0, 0.5]) + 4.0).abs() < 1e-12);
+        // at the ceiling the height trim alone, at the front too
+        assert!((t.db(&custom, [0.0, -1.0, 1.0]) + 2.0).abs() < 1e-12);
+        assert!((t.db(&custom, [0.0, 1.0, 1.0]) + 2.0).abs() < 1e-12);
+        // a quarter of the way back (Y = 0.25), a quarter of the way up
+        assert!((t.db(&custom, [0.0, 0.5, 0.25]) - (-3.0 * 0.75 - 0.5)).abs() < 1e-12);
         // a configuration without values trims nothing
         assert_eq!(
             layout_trim("5.1").unwrap().db(&custom, [0.0, -1.0, 1.0]),
@@ -342,8 +359,45 @@ mod tests {
             ..config(Some(-3.0), Some(-2.0))
         };
         let trims = Trims::PerConfiguration(Box::new(configs));
-        assert!((t.db(&trims, back) + 5.0).abs() < 1e-12);
+        // at the ceiling the height trim alone
+        assert!((t.db(&trims, back) + 2.0).abs() < 1e-12);
+        assert!((t.db(&trims, [0.0, -1.0, 0.0]) + 3.0).abs() < 1e-12);
         assert_eq!(t.unapplied(&trims, false), ["a balance"]);
+    }
+
+    /// Dolby's render of a programme's own trims, measured (round 11,
+    /// package P2b: an object at points of the room encoded to E-AC-3 JOC
+    /// by Dolby's encoder at its grid of x, y in 62nds and z in 15ths, and
+    /// rendered by Dolby's consumer renderer; its level against the same
+    /// object at the front left at ear level). Two sets of trims, surround
+    /// −4.5 dB and height −7.5 dB, and surround −7.5 dB and height −1.5 dB,
+    /// in each configuration of the six layouts; the levels were the same
+    /// on all six to 0.001 dB. Pseudocode 17's sum is up to 5.5 dB away at
+    /// these points.
+    #[test]
+    fn the_trims_of_a_programme_meet_dolbys_render() {
+        // renderer position; Dolby's level in dB under each set
+        let measured: [([f64; 3], f64, f64); 5] = [
+            ([-1.0, 16.0 / 31.0, 8.0 / 15.0], -5.0218, -2.4911),
+            ([-1.0, 0.0, 11.0 / 15.0], -6.6954, -3.1005),
+            ([-1.0, 8.0 / 31.0, 11.0 / 15.0], -6.3873, -2.5818),
+            ([-0.741_94, -0.741_94, 11.0 / 15.0], -6.6954, -3.1005),
+            ([-1.0, 25.0 / 31.0, 4.0 / 15.0], -2.6368, -1.4587),
+        ];
+        for name in ["5.1", "7.1", "5.1.2", "7.1.2", "5.1.4", "7.1.4"] {
+            let t = layout_trim(name).unwrap();
+            let set = |surround: f32, height: f32| {
+                let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+                configs[t.configuration] = config(Some(surround), Some(height));
+                Trims::PerConfiguration(Box::new(configs))
+            };
+            let (a, b) = (set(-4.5, -7.5), set(-7.5, -1.5));
+            for (p, dolby_a, dolby_b) in measured {
+                let (got_a, got_b) = (t.db(&a, p), t.db(&b, p));
+                assert!((got_a - dolby_a).abs() < 0.01, "{name} {p:?}: {got_a}");
+                assert!((got_b - dolby_b).abs() < 0.01, "{name} {p:?}: {got_b}");
+            }
+        }
     }
 
     /// |Z| from the floor: an object below ear level is trimmed as high as

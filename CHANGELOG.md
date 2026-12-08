@@ -8,6 +8,20 @@ Semantic Versioning.
 
 ### Changed
 
+- **`--render`: a stream's own trims give way to height as Dolby's render
+  was measured to.** Away from ear level the surround trim of a stream's
+  trim configuration gives way to its height trim linearly in |Z|,
+  `surround·min(1, 2Y)·(1 − |Z|) + height·|Z|`, where ETSI TS 103 448
+  pseudocode 17 adds the two; at the ceiling the height trim alone. Dolby's
+  consumer renderer was measured to do so on 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4
+  and 7.1.4, within 0.006 dB at 76 points each, against a rule sealed
+  before the measurement (`docs/render.md`, *Trims*). What changes: the
+  render (every layout, 2.0 and binaural) of a stream whose trim element
+  gives the layout's configuration trims of its own (`global_trim_mode` 2),
+  for objects above or below ear level and behind the front wall. A stream
+  with the automatic trim, or none, renders as before, and so does every
+  decode without `--render`.
+
 - **A render to a layout that is not downmixed asks for no warp mode.**
   `--render 7.1.4`, `9.1.6` and the other layouts rendered as they are,
   `binaural` among them, have no use for a warp mode, and the decode under
