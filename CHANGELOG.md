@@ -6,6 +6,15 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **A decode of an AC-3 or E-AC-3 stream to headerless samples (`--format
+  pcm`) no longer warns of the channel mask.** Such a file has no mask; the
+  warning that a WAVE output gives a channel without a bit ("writing an
+  unassigned mask") said nothing true of it. A TrueHD decode never gave it.
+  Only standard error changes, and only for a programme with a channel WAVE
+  has no bit for; the samples and the exit code are the same.
+
 ## [0.13.0] - 2026-12-08
 
 ### Breaking

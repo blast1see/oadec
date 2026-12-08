@@ -950,8 +950,9 @@ fn wide_eac3(dir: &Path) -> PathBuf {
 /// the warning of a mask of 0 for the objects of presentation 3, for the
 /// order of `--order stream` and for an E-AC-3 programme with the wide pair,
 /// on every path that warns of one: a file, every presentation and
-/// programme, the decode read as it arrives, each container. An E-AC-3
-/// decode to headerless samples warns as it always has.
+/// programme, the decode read as it arrives, each container that states
+/// its channels. Headerless samples state no channel and carry no mask, so
+/// a decode to them warns of none, E-AC-3 as TrueHD always did.
 #[test]
 fn without_split_mono_the_mask_warnings_are_what_they_were() {
     let dir = temp("said-whole");
@@ -1017,6 +1018,7 @@ fn without_split_mono_the_mask_warnings_are_what_they_were() {
         format!("warning: presentation 3: {OBJECTS}"),
     ];
     let wide_said = vec![format!("warning: {WIDE}")];
+    let no_warning: Vec<String> = Vec::new();
     for (input, args, out, want) in [
         (mlp, &["-p", "3", "--json"][..], &wav, &objects),
         (mlp, &["-p", "3", "--format", "caf"], &caf, &objects),
@@ -1035,7 +1037,10 @@ fn without_split_mono_the_mask_warnings_are_what_they_were() {
         ),
         (wide, &[], &wav, &wide_said),
         (wide, &["--json"], &wav, &wide_said),
-        (wide, &["--format", "pcm"], &pcm, &wide_said),
+        (wide, &["--format", "pcm"], &pcm, &no_warning),
+        (wide, &["--format", "pcm", "--json"], &pcm, &no_warning),
+        (wide, &["--programme", "all", "--format", "pcm"], &pcm, &no_warning),
+        (mlp, &["-p", "3", "--format", "pcm"], &pcm, &no_warning),
         (
             wide,
             &["--programme", "all", "--json"],
@@ -1046,6 +1051,17 @@ fn without_split_mono_the_mask_warnings_are_what_they_were() {
         let o = oadec(&[&["decode", input, "-o", s(out)][..], args].concat());
         ok(&o);
         assert_eq!(&warnings(&o), want, "{args:?}: {}", stderr(&o));
+    }
+    // the same stream read as it arrives: the WAVE warns, headerless samples
+    // do not
+    let bytes = std::fs::read(wide).unwrap();
+    for (args, out, want) in [
+        (&[][..], &wav, &wide_said),
+        (&["--format", "pcm"][..], &pcm, &no_warning),
+    ] {
+        let o = oadec_fed(&[&["decode", "-", "-o", s(out)][..], args].concat(), &bytes);
+        ok(&o);
+        assert_eq!(&warnings(&o), want, "stdin {args:?}: {}", stderr(&o));
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

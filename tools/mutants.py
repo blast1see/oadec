@@ -6369,6 +6369,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/output.rs',
      '        while out.iter().any(|o| o.eq_ignore_ascii_case(&label)) {',
      '        while out.iter().any(|o| *o == label) {'),
+    # round 11, P5 (K79): headerless samples state no channel, so an AC-3 or
+    # E-AC-3 decode to them warns of no mask, as a TrueHD decode never did
+    ('r11-p5-headerless-warned-of-its-mask',
+     'crates/oadec-engine/src/eac3.rs',
+     '    if !states {\n        return None;\n    }\n    if !split {\n        return whole;\n    }',
+     '    if !split {\n        return whole;\n    }\n    if !states {\n        return None;\n    }'),
 ]
 
 

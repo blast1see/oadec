@@ -594,22 +594,22 @@ pub(crate) fn channel_mask(chans: &[ChannelLoc]) -> (u32, Option<String>) {
     }
 }
 
-/// What an output of the channels `ordered` warns of before its samples:
-/// `whole`, the warning [`channel_mask`] gives the output of all of them in
-/// one; or, `split` into a file of each channel, the channels whose files
-/// carry no speaker bit, where the files state their channels at all
-/// (`states`).
+/// What an output of the channels `ordered` warns of before its samples,
+/// where it states its channels at all (`states`; headerless samples carry
+/// no mask to warn of): `whole`, the warning [`channel_mask`] gives the
+/// output of all of them in one; or, `split` into a file of each channel,
+/// the channels whose files carry no speaker bit.
 pub(crate) fn mask_warning(
     ordered: &[ChannelLoc],
     whole: Option<String>,
     split: bool,
     states: bool,
 ) -> Option<String> {
-    if !split {
-        return whole;
-    }
     if !states {
         return None;
+    }
+    if !split {
+        return whole;
     }
     let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
     let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
