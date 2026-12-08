@@ -539,7 +539,8 @@ fn the_look_for_a_whole_payload_ends_at_a_change_of_the_channels() {
 /// says one channel more than its objects come to), ends the output at the
 /// change under split as it does without: the first set as the first part
 /// alone writes it, a note that says why, no set after it and no split said,
-/// and exit 7, over a file and over a stream read once.
+/// a summary of what was written (not of the unit decoded at the change, as
+/// the decode without split says), and exit 7, over a file and over a stream read once.
 #[test]
 fn a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output() {
     let dir = temp("unreadable");
@@ -551,6 +552,21 @@ fn a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output() {
     let twelve = with_payloads(&twelve, |_| None);
     let both = [twelve.concat(), with_payloads(&ten, |_| None).concat()].concat();
     write(&dir, "a", &twelve.concat(), &Options::default(), false);
+    // without split the decode stops at the change: what it says it wrote
+    let (whole, code) = write(&dir, "whole", &both, &Options::default(), false);
+    assert_eq!(code, 7, "{whole}");
+    let line = |said: &str, head: &str| {
+        said.lines()
+            .find(|l| l.starts_with(head))
+            .unwrap_or_else(|| panic!("no {head:?} in\n{said}"))
+            .to_owned()
+    };
+    let samples = |said: &str| {
+        let stop = line(said, "stopped at access unit");
+        let n = stop.rsplit("; ").next().unwrap();
+        n.trim_end_matches(" samples written").to_owned()
+    };
+    assert_eq!(samples(&whole), (PART * SPA).to_string(), "{whole}");
     let split = Options {
         split: true,
         ..Options::default()
@@ -559,6 +575,12 @@ fn a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output() {
         let name = if once { "once" } else { "file" };
         let (said, code) = write(&dir, name, &both, &split, once);
         assert_eq!(code, 7, "{name}: {said}");
+        // the summary says what was written, as the decode without split
+        // does: not the unit after it, which is decoded and not written
+        assert_eq!(samples(&said), samples(&whole), "{name}: {said}");
+        for head in ["decoded ", "channels: "] {
+            assert_eq!(line(&said, head), line(&whole, head), "{name}: {said}");
+        }
         assert!(
             said.contains(&format!("note: access unit {PART}: the 16-channel presentation declares 11 channels (16ch_channel_count)"))
                 && said.contains("; the output ends at the change"),

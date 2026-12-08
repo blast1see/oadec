@@ -364,8 +364,9 @@ A change to a presentation the decode has but whose major sync declares a
 programme no set can be laid out by (its channel count and its bed and
 objects do not add up, or a reserved spatial format) ends the output there,
 as without the option: a note says why, no set begins, and the run exits 7
-(`stopped at access unit ...`). A stream read as it arrives (`-` or a pipe) splits as a
-file does: the units from a change are held, up to 64 MiB, while a pass ahead
+(`stopped at access unit ...`, with the samples the sets wrote; the summary
+counts and names what was written, not the unit decoded at the change). A
+stream read as it arrives (`-` or a pipe) splits as a file does: the units from a change are held, up to 64 MiB, while a pass ahead
 reads the first payloads of the set they begin, as the first set's are, and
 the decode takes them after it. The verdict is the one `split` gives samples:
 a change the decode followed is not a fault by itself, and every other rule

@@ -335,6 +335,32 @@ struct Ahead {
     /// The look for the whole one gave up at [`HOLD_BYTES`] of a stream
     /// read once ([`Hold`]).
     capped: bool,
+    /// No pass ahead read the set's units: it opens at a change the decode
+    /// alone found ([`unread_ahead`]).
+    unread: bool,
+}
+
+/// What a set that opens at a change the decode followed and the watch did
+/// not see (the channels of a later block of a unit) has of a pass ahead:
+/// none read it. The watch is told, so that it takes the channel count of
+/// the next restart header it reads as the one in force, as the decode
+/// does, and not as another change ([`Feed::give`]; review B2).
+fn unread_ahead(unseen: &Cell<bool>) -> Box<Ahead> {
+    unseen.set(true);
+    Box::new(Ahead {
+        unread: true,
+        ..Ahead::default()
+    })
+}
+
+/// Why a set that wants its first whole payload `ahead` has none to declare
+/// a warp mode or trim configurations from; `None` where it has one.
+fn no_whole_payload(ahead: &Ahead) -> Option<&'static str> {
+    if ahead.unread {
+        Some(OPENED_UNREAD)
+    } else {
+        truehd_warp_note(ahead.whole.as_ref())
+    }
 }
 
 /// Whether the output declares what the first whole payload does: its warp
@@ -548,8 +574,6 @@ fn read_ahead(source: &Source, opts: &Options, whole_too: bool) -> Ahead {
     pass.ahead
 }
 
-/// Why `--warp-mode stream` has no mode to keep for a TrueHD stream whose
-/// first whole payload is `first`; `None` when it has one.
 /// What an object output that splits stops at where the decode follows a
 /// change to a presentation whose major sync declares a programme no set
 /// can be laid out by ([`ConfigStop`]; review R2).
@@ -561,9 +585,34 @@ const PROGRAMME_UNREADABLE: &str = "the programme of the object presentation";
 const OPENED_UNREAD: &str =
     "the set begins at a change found in a later block of a unit, which no pass ahead reads";
 
+/// Why a TrueHD stream has no first whole payload, where a pass ahead read it.
+const NO_PAYLOAD_FITS: &str =
+    "no Object Audio Metadata payload of this stream fits its declared size";
+
+/// `summary` of a decode as it was before its last unit, of `samples`
+/// samples, which is not written: its counts without the unit, and the
+/// channels `shown` of the units written where they are known (review R2).
+fn before_unit(
+    mut summary: crate::decode::Summary,
+    samples: u64,
+    shown: Option<&[String]>,
+) -> crate::decode::Summary {
+    if let Some(stats) = summary.stats.as_mut() {
+        stats.units = stats.units.saturating_sub(1);
+        stats.samples = stats.samples.saturating_sub(samples);
+    }
+    if let Some(labels) = shown {
+        summary.channels = labels.len();
+        summary.labels = labels.to_vec();
+    }
+    summary
+}
+
+/// Why `--warp-mode stream` has no mode to keep for a TrueHD stream whose
+/// first whole payload is `first`; `None` when it has one.
 fn truehd_warp_note(first: Option<&Oamd>) -> Option<&'static str> {
     match first {
-        None => Some("no Object Audio Metadata payload of this stream fits its declared size"),
+        None => Some(NO_PAYLOAD_FITS),
         Some(o) if declared_warp(o).is_none() => {
             Some("the first payload of this stream declares no warp mode")
         }
@@ -1281,7 +1330,13 @@ impl Written {
     /// could not carry.
     pub fn print_summary(&self, err: &mut dyn Write) -> io::Result<()> {
         if let Some(stop) = &self.stopped {
-            stop.print(self.emitted, err)?;
+            // under split the sets before the one stopped were written too
+            let written = if self.opts.split {
+                self.sets().map(|s| s.frames).sum()
+            } else {
+                self.emitted
+            };
+            stop.print(written, err)?;
         }
         print_summary(&self.session, self.elapsed, err)?;
         let rate = f64::from(self.session.sampling_frequency.max(1));
@@ -1598,19 +1653,14 @@ fn open_set(
         }
         // a set that opens at a change the decode alone found has had no
         // pass ahead read it: it says that, and not that no payload fits
-        let unread = (ahead.units == 0).then_some(OPENED_UNREAD);
+        let why = no_whole_payload(&ahead);
         if place.asked_warp == Some(Warp::Stream)
-            && let Some(why) = unread.or_else(|| truehd_warp_note(ahead.whole.as_ref()))
+            && let Some(why) = why
         {
             note_no_warp_mode_for(opts, why, out)?;
         }
         if place.asked_trim == Some(TrimMode::Stream) && !opts.adm && ahead.whole.is_none() {
-            note_no_trim(
-                unread.unwrap_or(
-                    "no Object Audio Metadata payload of this stream fits its declared size",
-                ),
-                out,
-            )?;
+            note_no_trim(why.unwrap_or(NO_PAYLOAD_FITS), out)?;
         }
     }
     for line in String::from_utf8_lossy(&said).lines() {
@@ -1841,6 +1891,11 @@ pub fn write(
     let mut last_sync: Option<MajorSync> = None;
     // a change the decode followed that the watch did not see ([`Feed`])
     let unseen = Cell::new(false);
+    // under split: the output channels of the units written, and the summary
+    // of the decode up to the last of them where a unit decoded after it is
+    // not written (review R2)
+    let mut shown: Option<Vec<String>> = None;
+    let mut summary: Option<crate::decode::Summary> = None;
 
     // `given` is what the pass ahead read where the caller ran it already
     // (a stream read once, held while it read, or the units from a change
@@ -1961,7 +2016,6 @@ pub fn write(
         // channels of a later block): the set ends here all the same, and
         // the next one opens without a pass ahead
         if opts.split && frame.changed && !opened_now {
-            unseen.set(true);
             if let Some(w) = sink.take() {
                 sets.close(w, unit_index, unit.offset, &mut timeline, remarks)?;
                 (emitted, program_mismatch) = (0, false);
@@ -1986,6 +2040,8 @@ pub fn write(
                         if sets.splits.last().is_some_and(|s| s.unit == unit_index) {
                             sets.splits.pop();
                         }
+                        let samples = frame.pcm.len() as u64;
+                        summary = Some(before_unit(session.summary(), samples, shown.as_deref()));
                         stopped = Some(ConfigStop {
                             unit: unit_index,
                             offset: unit.offset,
@@ -2007,7 +2063,7 @@ pub fn write(
                     asked_trim,
                 },
                 &program,
-                Some(Box::default()),
+                Some(unread_ahead(&unseen)),
                 source,
                 &mut timeline,
                 remarks,
@@ -2099,6 +2155,9 @@ pub fn write(
             frame.channels,
         );
         emitted += frame.pcm.len() as u64;
+        if opts.split && (frame.changed || shown.is_none()) {
+            shown = Some(session.output_labels());
+        }
         w.end_unit(remarks)
     };
 
@@ -2193,7 +2252,7 @@ pub fn write(
         opts: opts.clone(),
         stopped,
         emitted,
-        session: session.summary(),
+        session: summary.unwrap_or_else(|| session.summary()),
         elapsed: started.elapsed().as_secs_f64(),
         payloads: total(|s| s.payloads),
         restatements: total(|s| s.restatements),
@@ -3347,6 +3406,9 @@ mod tests {
     /// set. The count the watch is given before the change stands in for the
     /// stream's before it; the fixture's restart headers declare the one
     /// after. Where the decode found nothing, the same header is a change.
+    /// Either way the watch goes on watching: a change after it, here a
+    /// count given again from unit 150, begins a set at the next header
+    /// (the fixture's restart headers come every 125 units).
     #[test]
     fn a_change_the_decode_found_alone_moves_the_watch_on() {
         let units = units_in(fixture_bytes("authored-scene.mlp"));
@@ -3377,15 +3439,40 @@ mod tests {
                 let w = feed.watch.as_mut().unwrap();
                 let count = w.channels.count.expect("the first unit declares one");
                 w.channels.count = Some(count + 1);
-                for u in &units[1..200] {
+                for u in &units[1..150] {
+                    feed.take(u, &mut on_unit).unwrap();
+                }
+                let w = feed.watch.as_mut().expect("the watch goes on");
+                let count = w.channels.count.expect("it has read a header since");
+                w.channels.count = Some(count + 1);
+                for u in &units[150..400] {
                     feed.take(u, &mut on_unit).unwrap();
                 }
                 feed.end(&mut on_unit).unwrap();
             }
-            assert_eq!(begun.len(), 200, "found {found}");
-            assert_eq!(begun.contains(&true), !found, "found {found}");
+            assert_eq!(begun.len(), 400, "found {found}");
+            let at: Vec<usize> = (0..begun.len()).filter(|&k| begun[k]).collect();
+            let (before, after) = at.iter().partition::<Vec<usize>, _>(|&&k| k < 150);
+            assert_eq!(before.len(), usize::from(!found), "found {found}: {at:?}");
+            assert_eq!(after.len(), 1, "found {found}: {at:?}");
             assert!(!unseen.get());
         }
+    }
+
+    /// A set the decode alone opened (review B2) has had no pass ahead: the
+    /// watch is told, and the set says so where it would have said that no
+    /// payload fits, or what the first whole one lacks.
+    #[test]
+    fn a_set_the_decode_alone_opens_is_said_unread() {
+        let unseen = Cell::new(false);
+        let ahead = unread_ahead(&unseen);
+        assert!(unseen.get(), "the watch is told");
+        assert_eq!(ahead.units, 0);
+        assert_eq!(no_whole_payload(&ahead), Some(OPENED_UNREAD));
+        assert_eq!(
+            no_whole_payload(&Ahead::default()),
+            Some("no Object Audio Metadata payload of this stream fits its declared size")
+        );
     }
 
     /// A stream read once that ends while its units are held, with no whole

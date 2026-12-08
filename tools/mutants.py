@@ -5345,8 +5345,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '    let asked_trim = opts.trim_mode;\n'),
     ('r10-p4-truehd-default-says-the-stream-named-no-warp-mode',
      'crates/oadec-engine/src/damf.rs',
-     '        if place.asked_warp == Some(Warp::Stream)\n            && let Some(why) = unread.or_else(|| truehd_warp_note(ahead.whole.as_ref()))',
-     '        if opts.warp == Some(Warp::Stream)\n            && let Some(why) = unread.or_else(|| truehd_warp_note(ahead.whole.as_ref()))'),
+     '        if place.asked_warp == Some(Warp::Stream)\n            && let Some(why) = why\n',
+     '        if opts.warp == Some(Warp::Stream)\n            && let Some(why) = why\n'),
     # --- round 10, I6: `--joc-compat dolby-unmuted` -----------------------------
     ('r10-i6-unmuted-splice-muted',
      'crates/oadec-joc/src/lib.rs',
@@ -6483,6 +6483,42 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      '                sets.discard();\n            }\n            return Err(e);',
      '            }\n            return Err(e);'),
+    # A second review, R3: the watch told of a change it did not see goes on
+    # watching (A), a set the decode alone opens tells it (B) and says it was
+    # not read ahead (C). The branch that opens such a set is one no written
+    # stream reaches; B and C live in the steps it takes. Killers:
+    # damf::tests::a_change_the_decode_found_alone_moves_the_watch_on (A) and
+    # damf::tests::a_set_the_decode_alone_opens_is_said_unread (B, C).
+    ('r11-p3-unseen-change-drops-the-watch',
+     'crates/oadec-engine/src/damf.rs',
+     '        if self.unseen.take()\n            && let Some(w) = self.watch.as_mut()\n        {\n            w.channels.count = None;\n        }\n',
+     '        if self.unseen.take() {\n            self.watch = None;\n        }\n'),
+    ('r11-p3-unread-set-leaves-the-watch-untold',
+     'crates/oadec-engine/src/damf.rs',
+     'fn unread_ahead(unseen: &Cell<bool>) -> Box<Ahead> {\n    unseen.set(true);\n',
+     'fn unread_ahead(unseen: &Cell<bool>) -> Box<Ahead> {\n    let _ = unseen;\n'),
+    ('r11-p3-unread-set-said-to-have-no-payload',
+     'crates/oadec-engine/src/damf.rs',
+     '    if ahead.unread {\n        Some(OPENED_UNREAD)',
+     '    if false {\n        Some(OPENED_UNREAD)'),
+    # A second review, R2: a decode that stops at a programme no set can be
+    # laid out by says what the sets wrote, and sums up the units written,
+    # not the one decoded at the change. Killer: truehd_object_split::
+    # a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output.
+    ('r11-p3-stop-counts-the-set-being-written',
+     'crates/oadec-engine/src/damf.rs',
+     '                self.sets().map(|s| s.frames).sum()\n',
+     '                self.emitted\n'),
+    ('r11-p3-stop-sums-up-the-unit-not-written',
+     'crates/oadec-engine/src/damf.rs',
+     '        session: summary.unwrap_or_else(|| session.summary()),',
+     '        session: session.summary(),'),
+    # A second review, R1: the message of a gap gives the reading back too.
+    # Killer: truehd_gap::clocks_that_go_back_at_a_jump_that_is_not_valid_read_both_ways.
+    ('r11-p3-gap-said-one-way',
+     'crates/oadec-engine/src/scan.rs',
+     '                let back = 0x1_0000 - gap;\n',
+     '                let back = gap;\n'),
 ]
 
 
