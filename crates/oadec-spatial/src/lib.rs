@@ -108,6 +108,13 @@ pub(crate) fn create_file(path: &std::path::Path) -> std::io::Result<std::fs::Fi
     Ok(file)
 }
 
+/// `e`, what making `path` failed with, with the file named: the run says
+/// which file it could not make (docs/output.md), where the system's reason
+/// alone names none. The kind is kept.
+pub(crate) fn making(path: &std::path::Path, e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("creating {}: {e}", path.display()))
+}
+
 /// Removes a file of an output a failed write takes back
 /// (docs/output.md). A file that cannot be removed, which another program
 /// holds open, say, is said on standard error with the reason: it is not

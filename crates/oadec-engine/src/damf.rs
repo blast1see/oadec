@@ -1037,6 +1037,9 @@ impl Sink {
                 Err(AdmError::NonProfileSampleRate(rate)) => bail!(
                     "the Dolby Atmos master ADM profile requires 48 000 Hz and this programme is {rate} Hz; pass --adm-allow-non-profile-rate to write it anyway, declared outside the profile (exit 4)"
                 ),
+                // a file that could not be made is a failed write
+                // ([`is_failed_write`])
+                Err(AdmError::Io(e)) => Err(e.into()),
                 Err(e) => Err(e.into()),
             }
         } else {
@@ -1053,6 +1056,7 @@ impl Sink {
                 Err(DamfError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
+                Err(DamfError::Io(e)) => Err(e.into()),
                 Err(e) => Err(e.into()),
             }
         }
@@ -1563,9 +1567,14 @@ struct Sets {
     /// A change took the presentation away after the last set, and none has
     /// brought it back.
     between: bool,
-    /// The files of the sets closed, which a refusal takes away.
+    /// The files of the sets closed, which a refusal takes away, and a
+    /// failed write takes back.
     files: Vec<PathBuf>,
     splits: Vec<Split>,
+    /// The writing of a set failed: making its files, a write to them, or
+    /// their closing. Every set goes, the ones closed before too
+    /// (docs/output.md, *When writing fails*).
+    failed: bool,
 }
 
 impl Sets {
@@ -1597,13 +1606,20 @@ impl Sets {
         timeline: &mut Timeline,
         remarks: &mut dyn Write,
     ) -> Result<()> {
-        let Some(sink) = w.join(remarks)? else {
+        // what the writer failed with comes first (`Behind::join`)
+        let joined = w.join(remarks).inspect_err(|_| self.failed = true)?;
+        let Some(sink) = joined else {
             // a writer that failed took its files away, and its error was
             // handed out already, which ends the decode before a set closes
+            self.failed = true;
             bail!("the writer of an object set failed");
         };
         self.files.extend(sink.files());
-        let done = self.finish(sink, timeline)?;
+        // a set whose closing fails is taken back by it, and the sets
+        // before it with it
+        let done = self
+            .finish(sink, timeline)
+            .inspect_err(|_| self.failed = true)?;
         self.done.push(done);
         self.splits.push(Split {
             unit,
@@ -1635,6 +1651,23 @@ impl Sets {
             let _ = std::fs::remove_file(path);
         }
     }
+
+    /// Takes back the files of the sets closed where the writing of a set
+    /// failed ([`Sets::failed`]): a file that cannot be removed is said.
+    fn take_back(&self) {
+        if self.failed {
+            for path in &self.files {
+                oadec_spatial::remove_taken_back(path);
+            }
+        }
+    }
+}
+
+/// Whether `e` is a failed write: what the system refused, making a file,
+/// writing to it or closing it. Refusals of the stream and of the options
+/// are not.
+fn is_failed_write(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<io::Error>())
 }
 
 /// Opens the next set of an object output for `program` at a unit whose
@@ -1705,13 +1738,14 @@ fn open_set(
         writeln!(remarks, "set {set_name}: {line}")?;
     }
     let first = ahead.whole.as_ref().filter(|_| looked);
+    // a set whose files cannot be made fails the write, which takes back
+    // the sets before it
+    let sink = open_truehd_sink(
+        place.dir, &set_name, program, place.rate, opts, first, timeline,
+    )
+    .inspect_err(|e| sets.failed |= is_failed_write(e))?;
     // written on a thread of its own, a batch of units at a time
-    Ok(Behind::start(
-        open_truehd_sink(
-            place.dir, &set_name, program, place.rate, opts, first, timeline,
-        )?,
-        UNITS_PER_BATCH,
-    ))
+    Ok(Behind::start(sink, UNITS_PER_BATCH))
 }
 
 /// Says, under `--on-layout-change split`, of each unit of a TrueHD stream
@@ -2253,10 +2287,19 @@ pub fn write(
     };
     // the writes the writer still holds come before whatever the pass
     // failed on after them
+    // A writer that failed took its files away, and a failed write takes
+    // back the sets before too, under split (docs/output.md).
     let sink = match sink.map(|w| w.join(remarks)) {
-        Some(Err(e)) => return Err(e),
-        // a writer that failed took its files away (docs/output.md)
-        Some(Ok(sink)) => sink,
+        Some(Err(e)) => {
+            sets.failed = true;
+            sets.take_back();
+            return Err(e);
+        }
+        Some(Ok(Some(sink))) => Some(sink),
+        Some(Ok(None)) => {
+            sets.failed = true;
+            None
+        }
         None => None,
     };
     // a stream refused where its first payload comes, after the output
@@ -2269,15 +2312,25 @@ pub fn write(
                     s.discard();
                 }
                 sets.discard();
+            } else {
+                sets.take_back();
             }
             return Err(e);
         }
     };
 
     // the last set: the one still open, or, where the presentation went
-    // away after it and did not come back, the last one closed
+    // away after it and did not come back, the last one closed. Its closing
+    // that fails takes it back, and the sets before it with it.
     let last = match sink {
-        Some(sink) => sets.finish(sink, &mut timeline)?,
+        Some(sink) => match sets.finish(sink, &mut timeline) {
+            Ok(last) => last,
+            Err(e) => {
+                sets.failed = true;
+                sets.take_back();
+                return Err(e);
+            }
+        },
         None => match sets.done.pop() {
             Some(last) => last,
             None => bail!("no access units found"),

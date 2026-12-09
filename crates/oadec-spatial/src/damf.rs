@@ -325,14 +325,18 @@ impl DamfWriter {
         // a file of the set that cannot be made takes back the ones made
         // before it: a set without all three is none
         let mut made: Vec<&Path> = Vec::new();
+        // and the error names the file that could not be made
         let files = (|| -> io::Result<_> {
-            std::fs::write(&atmos_path, atmos)?;
+            std::fs::write(&atmos_path, atmos).map_err(|e| crate::making(&atmos_path, e))?;
             made.push(&atmos_path);
-            let mut metadata = BufWriter::new(File::create(&metadata_path)?);
+            let mut metadata = BufWriter::new(
+                File::create(&metadata_path).map_err(|e| crate::making(&metadata_path, e))?,
+            );
             made.push(&metadata_path);
             writeln!(metadata, "sampleRate: {sample_rate}")?;
             writeln!(metadata, "events:")?;
-            let audio = CafWriter::create(&audio_path, sample_rate, channels)?;
+            let audio = CafWriter::create(&audio_path, sample_rate, channels)
+                .map_err(|e| crate::making(&audio_path, e))?;
             Ok((metadata, audio))
         })();
         let (metadata, audio) = match files {
@@ -675,7 +679,8 @@ mod tests {
     /// it, and touches no file it did not make: the audio file's place is a
     /// directory here, and the `.atmos` and metadata files go; with the
     /// metadata's place taken, the `.atmos` file goes and the audio file of
-    /// another run, there before, stays.
+    /// another run, there before, stays. The error names the file that
+    /// could not be made.
     #[test]
     fn a_set_that_cannot_be_made_leaves_none_of_its_files() {
         let dir = std::env::temp_dir().join(format!("oadec-damf-unmade-{}", std::process::id()));
@@ -696,13 +701,21 @@ mod tests {
             n
         };
         let made = DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default());
-        assert!(matches!(made, Err(DamfError::Io(_))));
+        let Err(DamfError::Io(e)) = made else {
+            panic!("the audio file cannot be made")
+        };
+        let named = dir.join("t.atmos.audio").display().to_string();
+        assert!(e.to_string().contains(&named), "{e}");
         assert_eq!(names(&dir), ["t.atmos.audio"]);
         std::fs::remove_dir(dir.join("t.atmos.audio")).unwrap();
         std::fs::create_dir(dir.join("u.atmos.metadata")).unwrap();
         std::fs::write(dir.join("u.atmos.audio"), b"another run's").unwrap();
         let made = DamfWriter::create(&dir, "u", &program, 48000, &DamfOptions::default());
-        assert!(made.is_err());
+        let Err(e) = made else {
+            panic!("the metadata file cannot be made")
+        };
+        let named = dir.join("u.atmos.metadata").display().to_string();
+        assert!(e.to_string().contains(&named), "{e}");
         assert_eq!(names(&dir), ["u.atmos.audio", "u.atmos.metadata"]);
         assert_eq!(
             std::fs::read(dir.join("u.atmos.audio")).unwrap(),

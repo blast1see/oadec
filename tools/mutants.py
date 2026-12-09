@@ -6425,6 +6425,57 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/verify.rs',
      '                Err(_) => return Err(io::Error::other(PASS_STOPPED)),',
      '                Err(_) => return Ok(0),'),
+    # round 11, integration 2 (K34-4): a failed write of a later set of an
+    # object output under --on-layout-change split takes back the sets
+    # before it (docs/output.md, *When writing fails*), and the error names
+    # the file that could not be made. Killers:
+    # truehd_object_split::a_later_set_that_cannot_be_made_takes_the_sets_before_it_back
+    # and, for the files of a DAMF set after the first,
+    # oadec_spatial damf::tests::a_set_that_cannot_be_made_leaves_none_of_its_files
+    ('r11-p7-an-unmade-set-is-no-failed-write',
+     'crates/oadec-engine/src/damf.rs',
+     '    .inspect_err(|e| sets.failed |= is_failed_write(e))?;',
+     '    ?;'),
+    ('r11-p7-no-error-is-a-failed-write',
+     'crates/oadec-engine/src/damf.rs',
+     '    e.chain().any(|c| c.is::<io::Error>())',
+     '    e.chain().any(|_| false)'),
+    ('r11-p7-a-failed-write-takes-back-no-set',
+     'crates/oadec-engine/src/damf.rs',
+     '        if self.failed {',
+     '        if !self.failed {'),
+    ('r11-p7-a-failed-decode-takes-back-no-set',
+     'crates/oadec-engine/src/damf.rs',
+     '            } else {\n                sets.take_back();\n            }',
+     '            }'),
+    ('r11-p7-damf-unmade-is-no-write',
+     'crates/oadec-engine/src/damf.rs',
+     '                Err(DamfError::Io(e)) => Err(e.into()),\n',
+     ''),
+    ('r11-p7-adm-unmade-is-no-write',
+     'crates/oadec-engine/src/damf.rs',
+     '                Err(AdmError::Io(e)) => Err(e.into()),\n',
+     ''),
+    ('r11-p7-a-set-whose-writer-failed-keeps-the-sets-before',
+     'crates/oadec-engine/src/damf.rs',
+     '        Some(Ok(None)) => {\n            sets.failed = true;',
+     '        Some(Ok(None)) => {'),
+    ('r11-p7-atmos-file-unnamed',
+     'crates/oadec-spatial/src/damf.rs',
+     '.map_err(|e| crate::making(&atmos_path, e))',
+     ''),
+    ('r11-p7-metadata-file-unnamed',
+     'crates/oadec-spatial/src/damf.rs',
+     '.map_err(|e| crate::making(&metadata_path, e))',
+     ''),
+    ('r11-p7-audio-file-unnamed',
+     'crates/oadec-spatial/src/damf.rs',
+     '.map_err(|e| crate::making(&audio_path, e))',
+     ''),
+    ('r11-p7-adm-file-unnamed',
+     'crates/oadec-spatial/src/adm.rs',
+     '.map_err(|e| crate::making(path, e))',
+     ''),
     # round 11, P2k (K13-1): a stream's surround trim gives way to its
     # height trim linearly in |Z|, as Dolby's render was measured to
     ('r11-p2k-surround-and-height-trims-added',
@@ -6836,10 +6887,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      '        let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);',
      '        let ledgers = self.earlier.iter().map(|_| &self.losses).chain([&self.losses]);'),
+    # its text moved in integration 2 (K34-4): a failed write takes the sets
+    # back in an else of its own
     ('r11-p3-later-refusal-leaves-the-sets-before',
      'crates/oadec-engine/src/damf.rs',
-     '                sets.discard();\n            }\n            return Err(e);',
-     '            }\n            return Err(e);'),
+     '                sets.discard();\n            } else {',
+     '            } else {'),
     # A second review, R3: the watch told of a change it did not see goes on
     # watching (A), a set the decode alone opens tells it (B) and says it was
     # not read ahead (C). The branch that opens such a set is one no written
@@ -7009,6 +7062,13 @@ RETIRED = [
 # survived, is held by the tests of the lag since the operator on the lowest
 # subband accounted for it.
 EXPECTED_SURVIVORS: dict[str, str] = {
+    'r11-p7-a-set-whose-writer-failed-keeps-the-sets-before':
+        'the writer of a set fails only at a write the system refuses, and the '
+        'tests make one by the name of the output (feature fails-to-write), '
+        'which every set of a split output shares: the first set fails, before '
+        'any set is closed, and there is no set before it to keep. A later set '
+        'that cannot be made, which the tests can make, is the killed '
+        'r11-p7-an-unmade-set-is-no-failed-write (integration 2 report)',
     'r11-p4-an-object-tail-that-fails-keeps-its-files':
         'a sink dropped closes its files, and where the write failed for good '
         '(a full disk, a file that cannot be written, what the tests can make) '

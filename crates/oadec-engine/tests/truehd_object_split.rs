@@ -472,6 +472,61 @@ fn a_later_set_that_moves_an_element_takes_the_sets_before_it_away() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A later set whose file cannot be made, its name being a directory, fails
+/// the write (docs/output.md, *When writing fails*): the error names the
+/// file, and the set before it goes too, over a file and over a stream read
+/// once, DAMF and ADM alike. The directory stands as it was.
+#[test]
+fn a_later_set_that_cannot_be_made_takes_the_sets_before_it_back() {
+    let dir = temp("unmade");
+    let (twelve, ten) = twelve_then_ten(PART, PART, true);
+    let both = [twelve.concat(), ten.concat()].concat();
+    for adm in [false, true] {
+        for once in [false, true] {
+            let name = format!(
+                "{}-{}",
+                if adm { "adm" } else { "damf" },
+                if once { "once" } else { "file" }
+            );
+            let opts = Options {
+                split: true,
+                adm,
+                ..Options::default()
+            };
+            // the run makes both sets where nothing stands in the way
+            let (said, code) = write(&dir, &format!("{name}-free"), &both, &opts, once);
+            assert_eq!(code, 0, "{name}: {said}");
+            let free = format!("{name}-free.002.{}", if adm { "wav" } else { "atmos" });
+            assert!(dir.join(free).is_file(), "{name}");
+            let wall = format!("{name}.002.{}", if adm { "wav" } else { "atmos" });
+            std::fs::create_dir_all(dir.join(&wall).join("inside")).unwrap();
+            let source = if once {
+                Source::once(&name, std::io::Cursor::new(both.clone())).unwrap()
+            } else {
+                let path = dir.join(format!("{name}.thd"));
+                std::fs::write(&path, &both).unwrap();
+                Source::file(&path)
+            };
+            let e = damf::write(&source, &dir.join(&name), &opts, &mut Vec::new())
+                .err()
+                .unwrap_or_else(|| panic!("{name}: the write fails"));
+            let said = format!("{e:#}");
+            assert!(
+                said.contains(&dir.join(&wall).display().to_string()),
+                "{name}: {said}"
+            );
+            let left: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|f| f.starts_with(&format!("{name}.")) && !f.ends_with(".thd"))
+                .collect();
+            assert_eq!(left, std::slice::from_ref(&wall), "{name}");
+            assert!(dir.join(&wall).join("inside").is_dir(), "{name}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Without split the output ends at the change, as it always did: one set,
 /// the first part's, and the change is a fault (exit 7).
 #[test]

@@ -437,7 +437,7 @@ impl<E: Events> AdmWriter<E> {
             });
         }
 
-        let file = crate::create_file(path)?;
+        let file = crate::create_file(path).map_err(|e| crate::making(path, e))?;
         let mut out = BufWriter::with_capacity(4 << 20, file);
         out.write_all(b"RIFF")?;
         out.write_all(&0u32.to_le_bytes())?;
