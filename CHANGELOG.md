@@ -110,6 +110,15 @@ Changes to the library's public items. The command line is not among them.
 
 ### Changed
 
+- **An object output of a TrueHD stream from a pipe takes less time.** The
+  checks of `verify` that run beside the decode of a stream read once
+  (`--format damf` and `adm` since round 10, `--render` now) were lent its
+  access units one at a time, and the two threads spent more time waking
+  each other than checking. They are handed the bytes the decode reads
+  instead, in pieces of 256 KiB, and frame them as over a file. The first
+  400 MiB of a TrueHD film to DAMF from a pipe took 14% less wall time than
+  0.13.0 and 25% less processor time, and up to 9 MiB more memory (31 MiB);
+  what is written, said and the exit code are the same.
 - **`--render`: a stream's own trims give way to height as Dolby's render
   was measured to.** Away from ear level the surround trim of a stream's
   trim configuration gives way to its height trim linearly in |Z|,
@@ -162,13 +171,14 @@ Changes to the library's public items. The command line is not among them.
 - **`decode --render -` reads standard input once, as it arrives**, as
   `--format damf` and `adm` have since round 10, and no longer takes it into
   memory whole: a TrueHD film of 2.6 GB rendered to 7.1.4 from a pipe took
-  9.9 MiB where it took 2 524 MiB, and the file written is the bytes
+  28 MiB where it took 2 524 MiB, and the file written is the bytes
   of the render of the file. A render to 5.1 or 2.0 looks for the stream's
   warp mode in the first 64 MiB of a stream read once, as an object output
   does (`docs/streaming.md`, *A render from standard input*). Read once, a
-  render takes about a quarter more processor time than 0.13.0's from a pipe
-  (the checks of `verify` run beside the decode, as they do for an object
-  output read once), and no more wall time.
+  render of the first 400 MiB of a TrueHD film from a pipe took the wall
+  time of 0.13.0's (0.95 to 1.00 of it, the median of ten to sixteen pairs
+  of runs in each layout) and about 4% more processor time: the checks of
+  `verify` run beside the decode, as they do for an object output read once.
 - **A decode of an AC-3 or E-AC-3 stream to headerless samples (`--format
   pcm`) no longer warns of the channel mask.** Such a file has no mask; the
   warning that a WAVE output gives a channel without a bit ("writing an
