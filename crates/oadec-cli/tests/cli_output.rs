@@ -670,6 +670,7 @@ fn the_help_names_every_sample_output() {
     for words in [
         "PCM/WAV/CAF/W64: channel order of the samples",
         "PCM/WAV/CAF/W64: what to do when the channels",
+        "DAMF/ADM: the object output of a TrueHD stream takes split alone",
         "PCM/WAV/CAF/W64: the report of the decode as JSON",
         "PCM/WAV/CAF/W64: write the JSON report",
         "A sample output (PCM, WAVE, CAF, Wave64) needs no policy",

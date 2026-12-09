@@ -457,7 +457,11 @@ enum Command {
         /// samples cannot be told their width changed. fixed: keep the layout
         /// of the first frame group, with silence in the channels a group does
         /// not carry (exit 7), which is what an E-AC-3 decode to a file does
-        /// when this is absent; a TrueHD stream refuses it.
+        /// when this is absent; a TrueHD stream refuses it. split: go on in a
+        /// file of its own (NAME.002.wav, ...). DAMF/ADM: the object output of
+        /// a TrueHD stream takes split alone, and writes a set for each
+        /// configuration (OUT.atmos, OUT.002.atmos, ...; OUT.wav, OUT.002.wav,
+        /// ... for ADM); an E-AC-3 programme and --render refuse it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
         /// PCM/WAV/CAF/W64: the report of the decode as JSON, instead of the
