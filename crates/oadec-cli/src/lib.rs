@@ -269,8 +269,9 @@ enum Command {
         /// positions and trimmed there, as Dolby's renderer was measured to,
         /// where that was measured; elsewhere they are untrimmed, by table 6
         /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
-        /// programme is refused. Experimental: see docs/render.md for what is
-        /// measured.
+        /// programme is refused. E-AC-3 JOC to 2.0, 5.1 and 7.1.4 passed an
+        /// exam against Dolby's renderer; a TrueHD stream, and every other
+        /// layout, are EXPERIMENTAL: see docs/render.md for what is measured.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
         /// --render binaural: the head-related impulse responses to fold the

@@ -1,6 +1,6 @@
 [package]
 name = "oadec-render"
-description = "Experimental object-audio renderer to loudspeaker layouts (ITU-R BS.2127 Cartesian path)"
+description = "Object-audio renderer to loudspeaker layouts (ITU-R BS.2127 Cartesian path)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

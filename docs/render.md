@@ -1,4 +1,4 @@
-# Rendering to loudspeakers (`decode --render`), experimental
+# Rendering to loudspeakers (`decode --render`)
 
 `oadec decode IN --render LAYOUT -o OUT.wav` decodes the object programme of a
 TrueHD Atmos or E-AC-3 JOC stream and renders it to a loudspeaker layout in
@@ -15,10 +15,15 @@ oadec decode film.thd --render 5.1.4 --format pcm -o film-514.f32
 oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
 ```
 
-The renderer is experimental. What it does is taken from open documents only,
-and where it was measured against Dolby's own object renderer the result is
-in [What was measured](#what-was-measured), including where it is only
-approximate.
+**Status.** A render of an E-AC-3 JOC stream to 2.0, 5.1 or 7.1.4 is not
+experimental: it passed an exam against Dolby's renderer on titles held out
+from its making ([The exam of round 11](#the-exam-of-round-11)). A render of
+a TrueHD stream, to any layout, and a render to any other layout (5.1.2,
+5.1.4, 7.1, 7.1.2, 9.1.6, binaural) are experimental: the exam could not
+measure TrueHD, and did not take the other layouts. What the renderer does
+is taken from open documents only, and where it was measured against Dolby's
+own object renderer the result is in [What was measured](#what-was-measured),
+including where it is only approximate.
 
 ## The command
 
@@ -545,6 +550,38 @@ Against an independent implementation of the same documents, written apart
 from this one, the gains of 225 points and 17 bed channels in every layout
 agree to 10⁻¹², and four rendered streams in every layout to one or two
 least significant bits of the 32-bit float output.
+
+### The exam of round 11
+
+Round 11 set the render against Dolby's own on films and series that were
+held out from the making of the renderer and chosen and sealed, with the
+rules below, before the exam: eight E-AC-3 JOC titles and ten TrueHD titles,
+two windows of 30 seconds each, at places sealed beforehand, in 2.0, 5.1 and
+7.1.4. Dolby's render of the same stream was the reference, aligned to the
+sample. Each loudspeaker of a window has the SNR of the reference against
+the difference; a loudspeaker whose difference is 100 dB or more below full
+scale is at the floor and passes. A window passes when its worst loudspeaker
+is at 30 dB or more and every other at 35 dB or more. A codec in a layout
+leaves "experimental" when at least 75% of its planned windows can be
+measured, at least 90% of those pass, and no window's worst loudspeaker is
+below 25 dB. A second scorer, given only the sealed rules and the windows,
+reached the same six verdicts and the same failing windows.
+
+| | 2.0 | 5.1 | 7.1.4 | Verdict |
+|---|---|---|---|---|
+| E-AC-3 JOC | 16 of 16 windows pass | 16 of 16 | 16 of 16 (worst loudspeaker of any window 38.2 dB) | not experimental |
+| TrueHD | 14 of 14 measured pass | 14 of 14 | 12 of 14 | not measurable: experimental |
+
+TrueHD could not be measured: the reference tool stops early on long
+streams, before the second window of four titles, and it refused one title
+for which no spare was left, so 14 of 20 planned windows were measured,
+fewer than the 75% the rule asks. Of those, 2.0 and 5.1 pass every one; in
+7.1.4 two windows of one title fall short on the top rear loudspeakers (32
+dB, and 6 dB in a quiet passage), and do the same when Dolby's decoded
+objects are rendered with oadec's reading of the metadata: what differs
+there is the render or the reading of the metadata, not the decoded
+objects. The objects themselves, set against Dolby's decoded objects, were
+at the floor in every measured window of both codecs.
 
 ### Speed
 
