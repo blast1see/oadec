@@ -97,6 +97,9 @@ Changes to the library's public items. The command line is not among them.
   output of an E-AC-3 programme and `--render` refuse it (exit 2); without
   the option the output ends at the change, as before
   ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
+  A failed write of a set takes back every set, the ones closed before too,
+  as for the parts of a sample output (`docs/output.md`, *When writing
+  fails*); the help of `--on-layout-change` names the object outputs.
 - **Rule `timing.gap`** (warning): a TrueHD timing jump that is not a valid
   seamless branch, at which the input clock reads as moving on by more than
   75 ms and the output clock forward: a gap in the timeline the stream codes
@@ -110,6 +113,17 @@ Changes to the library's public items. The command line is not among them.
 
 ### Changed
 
+- **`decode --render` of an E-AC-3 JOC stream to 2.0, 5.1 and 7.1.4 is no
+  longer experimental.** Round 11 set it against Dolby's renderer on titles
+  held out from the making of the renderer, by rules sealed beforehand: in
+  each of the three layouts 16 of 16 windows of 30 seconds passed (the
+  worst loudspeaker of a window at 30 dB or more, every other at 35 dB), the
+  worst loudspeaker of any window at 38.2 dB. A render of a TrueHD stream
+  stays experimental: the reference tool stops early on long streams, and
+  too few windows could be measured to judge it. So do the other layouts
+  (5.1.2, 5.1.4, 7.1, 7.1.2, 9.1.6, binaural), which the exam did not take.
+  What a render writes is unchanged; the help of `--render`, the README and
+  `docs/render.md` (*The exam of round 11*) say the split.
 - **An object output of a TrueHD stream from a pipe takes less time.** The
   checks of `verify` that run beside the decode of a stream read once
   (`--format damf` and `adm` since round 10, `--render` now) were lent its
@@ -217,6 +231,9 @@ Changes to the library's public items. The command line is not among them.
 
 ### Fixed
 
+- **A DAMF set or an ADM file that cannot be made names the file** in the
+  error (`creating <file>: <reason>`), where the run said the system's
+  reason alone and no file. The exit code is 2, as before.
 - **The rate `verify --require-disc bd` judges an E-AC-3 stream by is that
   of TS 102 366 F.6.2.2**: the rate of each syncframe from its own block
   count, summed over a frame. It took the bytes of a frame over the blocks
