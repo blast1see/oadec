@@ -511,68 +511,80 @@ pub(crate) fn truehd_check_of(scan: scan::Scan, followed: bool) -> StreamCheck {
 }
 
 /// The checks of `verify` of a TrueHD stream read once, on a thread of their
-/// own: a stage of the pass that sends each access unit it is lent to the
-/// thread, which runs [`Checking`] over them, so that the decode the same pass
-/// lends the units to next is not held to the checks. A file is read twice,
-/// the checks in a pass of their own ([`spawn_stream_check`]); a pipe can be
-/// read once, and is read once.
+/// own. A file is read twice, the checks in a pass of their own
+/// ([`spawn_stream_check`]); a pipe can be read once, and is read once: the
+/// pass that decodes it reads through a [`Tee`], which hands the bytes it
+/// reads to the thread, and the thread frames them and runs [`Checking`]
+/// over the units in a pass of its own, as it would over a file. So the
+/// decode is not held to the checks, and the two threads share the work as
+/// they do over a file.
+///
+/// Until round 11 the pass lent every access unit to the thread one by one,
+/// a copy of it on a channel: the two threads spent more time waking each
+/// other than checking: a render of a TrueHD stream from a pipe took about
+/// 14% more wall time than 0.13.0's, which took the pipe into memory whole,
+/// and the thread of the checks nearly three times the processor time.
 pub(crate) struct CheckingThread {
-    to: Option<std::sync::mpsc::SyncSender<Lent>>,
     thread: Option<std::thread::JoinHandle<Result<StreamCheck>>>,
 }
 
-/// What [`CheckingThread`] sends its thread.
-enum Lent {
-    Unit(u64, oadec_truehd::Unit),
-    End(crate::pipeline::PassEnd),
+/// What a [`Tee`] hands the thread of its checks.
+enum Piece {
+    /// The next bytes of the stream.
+    Bytes(Vec<u8>),
+    /// The stream has ended: the reader of the pass read to its end.
+    End,
 }
 
-/// Units in flight between a pass and the thread of its checks.
-const CHECKS_QUEUE: usize = 1024;
+/// Bytes a [`Tee`] holds before it hands them on.
+const TEE_PIECE: usize = 256 << 10;
+
+/// Pieces in flight between a pass and the thread of its checks: with
+/// [`TEE_PIECE`], four megabytes at most, whatever the length of the stream.
+const TEE_QUEUE: usize = 16;
+
+/// What the checks are told where the pass stopped before the stream ended.
+const PASS_STOPPED: &str = "the pass ended before the stream did";
 
 impl CheckingThread {
-    /// The checks of a TrueHD stream that reports call `name`, started, for
-    /// a delivery that follows the changes of configuration where
-    /// `followed` ([`truehd_check_of`]).
-    pub(crate) fn spawn(name: &str, followed: bool) -> Self {
-        let (to, from) = std::sync::mpsc::sync_channel::<Lent>(CHECKS_QUEUE);
-        let mut checking = Checking::new(name, crate::pipeline::Codec::TrueHd);
+    /// The checks of a TrueHD stream that reports call `name`, started over
+    /// what is read through the [`Tee`] of `from` handed back, for a
+    /// delivery that follows the changes of configuration where `followed`
+    /// ([`truehd_check_of`]). The checks read what the tee reads, from its
+    /// first byte to the end it reads; a tee dropped before that ends them
+    /// on an error.
+    pub(crate) fn tee<R: io::Read>(from: R, name: &str, followed: bool) -> (Tee<R>, Self) {
+        let (to, pieces) = std::sync::mpsc::sync_channel::<Piece>(TEE_QUEUE);
+        let name = name.to_string();
         let thread = std::thread::spawn(move || {
-            use crate::pipeline::Stage as _;
-            let mut failed = None;
-            for lent in from {
-                match lent {
-                    Lent::Unit(index, unit) => {
-                        if failed.is_none() {
-                            let lent = crate::pipeline::UnitRef {
-                                index,
-                                offset: unit.offset,
-                                bytes: &unit.bytes,
-                                head: crate::pipeline::Head::TrueHd(&unit),
-                            };
-                            failed = checking.unit(&lent).err();
-                        }
-                    }
-                    Lent::End(end) => {
-                        if let Some(e) = failed {
-                            return Err(e);
-                        }
-                        checking.finish(&end)?;
-                        return checking.verdict_of(followed);
-                    }
-                }
-            }
-            Err(failed.unwrap_or_else(|| anyhow::anyhow!("the pass ended before the stream did")))
+            let input = crate::pipeline::Once::new(Handed {
+                pieces,
+                piece: Vec::new(),
+                at: 0,
+                ended: false,
+            })
+            .map_err(|e| crate::pipeline::read_error(&name, e))?
+            .framed_as(crate::pipeline::Codec::TrueHd);
+            let mut checking = Checking::new(&name, crate::pipeline::Codec::TrueHd);
+            crate::pipeline::Pass::run(input, &name, None, &mut [&mut checking])?;
+            checking.verdict_of(followed)
         });
-        Self {
+        let tee = Tee {
+            from,
             to: Some(to),
-            thread: Some(thread),
-        }
+            piece: Vec::with_capacity(TEE_PIECE),
+        };
+        (
+            tee,
+            Self {
+                thread: Some(thread),
+            },
+        )
     }
 
-    /// The verdict, once the pass has told the stage its end.
+    /// The verdict, once the pass has read the stream to its end through
+    /// the tee and dropped it.
     pub(crate) fn verdict(mut self) -> Result<StreamCheck> {
-        self.to.take();
         self.thread
             .take()
             .expect("the thread is there until it is joined")
@@ -583,28 +595,95 @@ impl CheckingThread {
 
 impl Drop for CheckingThread {
     fn drop(&mut self) {
-        // the pass failed: the channel closing ends the thread
-        self.to.take();
+        // the pass failed, and its tee was dropped with it: the channel
+        // closing ends the thread
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-impl crate::pipeline::Stage for CheckingThread {
-    fn unit(&mut self, unit: &crate::pipeline::UnitRef<'_>) -> Result<()> {
-        if let (Some(to), Some(truehd)) = (&self.to, unit.truehd()) {
-            // a thread that has stopped has its error to give at the verdict
-            let _ = to.send(Lent::Unit(unit.index, truehd.clone()));
-        }
-        Ok(())
-    }
+/// A reader of the stream of a pass that hands what it reads to the thread
+/// of the checks ([`CheckingThread::tee`]), [`TEE_PIECE`] bytes at a time,
+/// and tells it the end once it reads it.
+pub(crate) struct Tee<R> {
+    from: R,
+    /// To the thread of the checks, until the end was told or the thread
+    /// stopped.
+    to: Option<std::sync::mpsc::SyncSender<Piece>>,
+    /// What was read and not handed on yet.
+    piece: Vec<u8>,
+}
 
-    fn finish(&mut self, end: &crate::pipeline::PassEnd) -> Result<()> {
-        if let Some(to) = &self.to {
-            let _ = to.send(Lent::End(*end));
+impl<R> Tee<R> {
+    /// Hands the thread `piece`; a thread that has stopped has its error to
+    /// give at the verdict, and is handed nothing more.
+    fn hand(&mut self, piece: Piece) {
+        if let Some(to) = &self.to
+            && to.send(piece).is_err()
+        {
+            self.to = None;
         }
-        Ok(())
+    }
+}
+
+impl<R: io::Read> io::Read for Tee<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.from.read(buf)?;
+        if self.to.is_none() {
+            return Ok(n);
+        }
+        if n == 0 {
+            let piece = std::mem::take(&mut self.piece);
+            if !piece.is_empty() {
+                self.hand(Piece::Bytes(piece));
+            }
+            self.hand(Piece::End);
+            self.to = None;
+        } else {
+            // a read of a pipe can be four megabytes: it goes on in pieces,
+            // so what waits for the thread is bounded by the pieces alone
+            let mut rest = &buf[..n];
+            while !rest.is_empty() {
+                let take = (TEE_PIECE - self.piece.len()).min(rest.len());
+                self.piece.extend_from_slice(&rest[..take]);
+                rest = &rest[take..];
+                if self.piece.len() == TEE_PIECE {
+                    let piece = std::mem::replace(&mut self.piece, Vec::with_capacity(TEE_PIECE));
+                    self.hand(Piece::Bytes(piece));
+                }
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// The stream as the thread of the checks is handed it by a [`Tee`].
+struct Handed {
+    pieces: std::sync::mpsc::Receiver<Piece>,
+    piece: Vec<u8>,
+    /// What of `piece` was read.
+    at: usize,
+    /// The end was told.
+    ended: bool,
+}
+
+impl io::Read for Handed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.piece.len() {
+            if self.ended {
+                return Ok(0);
+            }
+            match self.pieces.recv() {
+                Ok(Piece::Bytes(piece)) => (self.piece, self.at) = (piece, 0),
+                Ok(Piece::End) => self.ended = true,
+                Err(_) => return Err(io::Error::other(PASS_STOPPED)),
+            }
+        }
+        let n = (self.piece.len() - self.at).min(buf.len());
+        buf[..n].copy_from_slice(&self.piece[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
     }
 }
 
@@ -2200,5 +2279,188 @@ mod tests {
         let (scan, none) = beside(&[broken.clone(), broken]);
         assert!(scan.first_major_sync.is_none());
         assert!(none.is_none());
+    }
+
+    /// A reader that gives at most `most` bytes a read, as a pipe does.
+    struct Dribble {
+        bytes: Vec<u8>,
+        at: usize,
+        most: usize,
+    }
+
+    impl io::Read for Dribble {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.most.min(buf.len()).min(self.bytes.len() - self.at);
+            buf[..n].copy_from_slice(&self.bytes[self.at..self.at + n]);
+            self.at += n;
+            Ok(n)
+        }
+    }
+
+    /// Every TrueHD and MLP stream of the tests whole, with bytes changed
+    /// in four places, and cut short.
+    fn truehd_streams() -> Vec<(String, Vec<u8>)> {
+        let mut streams = Vec::new();
+        for name in STREAMS.iter().filter(|n| !n.ends_with(".ec3")) {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut fixture(name).open().expect("opened"), &mut bytes)
+                .expect("read");
+            let mut damaged = bytes.clone();
+            for k in 1..5 {
+                damaged[bytes.len() * k / 5] ^= 0x5A;
+            }
+            let cut = bytes[..bytes.len() * 2 / 3].to_vec();
+            streams.push(((*name).to_string(), bytes));
+            streams.push((format!("{name}, damaged"), damaged));
+            streams.push((format!("{name}, cut"), cut));
+        }
+        streams
+    }
+
+    /// Round 11: the checks a pass hands its bytes through a tee give the
+    /// verdict the checks of a file of the stream give, followed or not,
+    /// however the reads of the pass cut it.
+    #[test]
+    fn the_checks_handed_what_a_tee_reads_judge_as_over_the_file() {
+        let mut judged = 0;
+        for (name, bytes) in truehd_streams() {
+            for followed in [false, true] {
+                let file = join_stream_check(spawn_stream_check_of(
+                    &Source::memory(name.as_str(), bytes.clone()),
+                    followed,
+                ))
+                .expect("checked");
+                for most in [4096, TEE_PIECE - 1, TEE_PIECE + 5, 4 << 20] {
+                    let from = Dribble {
+                        bytes: bytes.clone(),
+                        at: 0,
+                        most,
+                    };
+                    let (mut tee, checking) = CheckingThread::tee(from, &name, followed);
+                    let mut read = Vec::new();
+                    io::Read::read_to_end(&mut tee, &mut read).expect("read");
+                    assert_eq!(read, bytes, "{name}: the pass reads what it read");
+                    drop(tee);
+                    let tee = checking.verdict().expect("checked");
+                    assert_eq!(said(&tee), said(&file), "{name}, {most}, {followed}");
+                    judged += 1;
+                }
+            }
+        }
+        assert_eq!(judged, 3 * 3 * 2 * 4);
+    }
+
+    /// A tee dropped before it read the end of the stream (the pass failed)
+    /// gives its checks no verdict: what they were handed is not the stream.
+    #[test]
+    fn the_checks_of_a_tee_dropped_before_the_end_give_no_verdict() {
+        let (name, bytes) = truehd_streams().swap_remove(0);
+        for read in [0, 1, bytes.len() / 2, bytes.len()] {
+            let from = Dribble {
+                bytes: bytes.clone(),
+                at: 0,
+                most: 1000,
+            };
+            let (tee, checking) = CheckingThread::tee(from, &name, false);
+            let mut part = Vec::new();
+            io::Read::read_to_end(&mut io::Read::take(tee, read as u64), &mut part).expect("read");
+            assert_eq!(part.len(), read);
+            let error = checking.verdict().expect_err("no verdict");
+            assert!(
+                format!("{error:#}").contains(PASS_STOPPED),
+                "{read}: {error:#}"
+            );
+        }
+    }
+
+    /// What a tee hands on is the bytes it read, in pieces of
+    /// [`TEE_PIECE`] but the last, which bound what waits for the checks
+    /// however large the reads; then the end, once; and the stream handed
+    /// is read as those bytes, and as its end as often as it is read past
+    /// it.
+    #[test]
+    fn a_tee_hands_on_what_it_reads_in_bounded_pieces_and_then_the_end() {
+        for len in [0, 17, TEE_PIECE, 3 * TEE_PIECE + 17] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i ^ (i >> 9)) as u8).collect();
+            for most in [1000, TEE_PIECE - 1, TEE_PIECE, 4 << 20] {
+                let (to, pieces) = std::sync::mpsc::sync_channel(1000);
+                let mut tee = Tee {
+                    from: Dribble {
+                        bytes: bytes.clone(),
+                        at: 0,
+                        most,
+                    },
+                    to: Some(to),
+                    piece: Vec::new(),
+                };
+                let mut read = Vec::new();
+                io::Read::read_to_end(&mut tee, &mut read).expect("read");
+                assert_eq!(read, bytes);
+                // read past the end, the tee tells nothing more
+                assert_eq!(io::Read::read(&mut tee, &mut [0u8; 8]).expect("read"), 0);
+                drop(tee);
+                let handed: Vec<Piece> = pieces.iter().collect();
+                let (end, bytes_of) = handed.split_last().expect("the end");
+                assert!(matches!(end, Piece::End), "{len}, {most}");
+                let sizes: Vec<usize> = bytes_of
+                    .iter()
+                    .map(|p| match p {
+                        Piece::Bytes(b) => b.len(),
+                        Piece::End => panic!("{len}, {most}: the end before the last"),
+                    })
+                    .collect();
+                assert_eq!(sizes.len(), len.div_ceil(TEE_PIECE), "{len}, {most}");
+                if let Some((last, whole)) = sizes.split_last() {
+                    assert!(whole.iter().all(|&s| s == TEE_PIECE), "{len}, {most}");
+                    assert!((1..=TEE_PIECE).contains(last), "{len}, {most}");
+                }
+                // the same, as the thread of the checks reads it
+                let (to, pieces) = std::sync::mpsc::sync_channel(1000);
+                for piece in handed {
+                    to.send(piece).expect("sent");
+                }
+                drop(to);
+                let mut handed = Handed {
+                    pieces,
+                    piece: Vec::new(),
+                    at: 0,
+                    ended: false,
+                };
+                let mut again = Vec::new();
+                io::Read::read_to_end(&mut handed, &mut again).expect("read");
+                assert_eq!(again, bytes, "{len}, {most}");
+                for _ in 0..2 {
+                    assert_eq!(
+                        io::Read::read(&mut handed, &mut [0u8; 8]).expect("the end"),
+                        0
+                    );
+                }
+            }
+        }
+    }
+
+    /// Checks that stopped (an error of their own, given at the verdict)
+    /// hold nothing up: the pass reads on through the tee as before.
+    #[test]
+    fn a_tee_whose_checks_stopped_reads_on() {
+        let bytes: Vec<u8> = (0..(2 * TEE_PIECE + 3)).map(|i| i as u8).collect();
+        let (to, pieces) = std::sync::mpsc::sync_channel(0);
+        drop(pieces);
+        let mut tee = Tee {
+            from: Dribble {
+                bytes: bytes.clone(),
+                at: 0,
+                most: 5000,
+            },
+            to: Some(to),
+            piece: Vec::new(),
+        };
+        let mut read = Vec::new();
+        io::Read::read_to_end(&mut tee, &mut read).expect("read");
+        assert_eq!(read, bytes);
+        assert!(
+            tee.to.is_none(),
+            "nothing more is handed to a thread that stopped"
+        );
     }
 }

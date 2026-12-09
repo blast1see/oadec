@@ -258,8 +258,14 @@ is that of the first Object Audio Metadata payload, and nothing else changes.
 A TrueHD stream takes its programme (the bed and the number of objects) from
 the major sync, as from a file. The checks of `verify`, which a decode of a
 file runs over a second read of the file on a thread of their own, are given
-the access units of the one pass instead, on a thread of their own, through a
-queue of 1024 units; the decode waits only when the queue is full.
+the bytes the one pass reads instead, in pieces of 256 KiB through a queue of
+16 (4 MiB), and frame them on a thread of their own as they would frame the
+file; the decode waits only when the queue is full. Until round 11 they were
+lent the access units of the pass one at a time, through a queue of 1024
+units, and the two threads spent more time waking each other than checking:
+the first 400 MiB of a TrueHD film to DAMF from a pipe took 12.4 s with
+0.13.0 and 10.7 s with the bytes handed on (eight pairs of runs taken in
+turn), and 25% less processor time.
 
 Memory of a whole film, the peak of the private bytes of the process (round
 10): a TrueHD film of 2.6 GB decoded to DAMF took 12.8 MiB from a pipe, where
@@ -330,7 +336,16 @@ Memory of a whole film, the peak of the private bytes of the process (round
 pipe, where it took 2 524 MiB before, and 30.9 MiB from the file,
 whose checks read it a second time; to 5.1 it took 9.7 MiB from a pipe,
 2 524 MiB before, and 30.7 MiB from the file. The files written from
-the pipe were the bytes of those written from the file.
+the pipe were the bytes of those written from the file. Once the checks were
+handed the bytes of the pass rather than its units (*Object outputs from
+standard input*, above), the same renders took 28.0 MiB (7.1.4) and 27.6 MiB
+(5.1) from a pipe, and 30.7 MiB from the file; what is held for the checks is
+their queue of 4 MiB and a read of 4 MiB of their own.
+
+Time, the first 400 MiB of the same film (round 11, ten to sixteen pairs of
+runs taken in turn): a render from a pipe took 0.95 to 1.00 of the wall time
+of 0.13.0's, which took the pipe into memory whole first, and about 4% more
+processor time.
 
 ## A layout that changes
 
