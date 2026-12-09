@@ -1891,7 +1891,7 @@ pub fn write(
     // the checks of `verify` read the stream in a pass of their own, beside the
     // decode: a presentation reads only its substreams, and only some outputs
     // parse the object metadata. A stream read once, as it arrives, is read
-    // in one pass, which lends every unit to the checks and then to the decode.
+    // once: the checks are handed the bytes the decode's pass reads.
     let streamed = source.is_once();
     let check = (!streamed).then(|| crate::verify::spawn_stream_check_of(source, opts.split));
     let dir = base
@@ -2217,10 +2217,12 @@ pub fn write(
             // after it (round 10, R2).
             feed.hold = Some((held(opts, feed.whole_too), false));
             let mut walk = |unit: &oadec_truehd::Unit| feed.take(unit, &mut on_unit);
-            let mut checking = crate::verify::CheckingThread::spawn(source.name(), opts.split);
             let reader = source
                 .open()
                 .with_context(|| format!("opening {}", source.name()))?;
+            // the checks read what the pass reads, on a thread of their own
+            let (reader, checking) =
+                crate::verify::CheckingThread::tee(reader, source.name(), opts.split);
             let once = crate::pipeline::Once::new(reader)
                 .map_err(|e| crate::pipeline::read_error(source.name(), e))?
                 .framed_as(crate::pipeline::Codec::TrueHd);
@@ -2228,7 +2230,7 @@ pub fn write(
                 once,
                 source.name(),
                 source.watcher(),
-                &mut [&mut checking, &mut crate::pipeline::OnUnit(&mut walk)],
+                &mut [&mut crate::pipeline::OnUnit(&mut walk)],
             )?;
             // a stream that ended while it was held: what the pass ahead
             // read of all of it, which is what it reads of a file of it
