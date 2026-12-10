@@ -969,7 +969,9 @@ What the rows leave out, and why:
 
 `verify --require-disc bd` (or `hddvd`, `dvda`, comma-separated) makes a row
 part of the verdict: a required row that says no, or cannot judge, is one
-finding under `disc.required`, an error, and the run exits 7.
+finding under `disc.required`, an error, and the run exits 7 at the default
+`--fail-on` and below it; `--fail-on fatal` passes it and the run exits 0 with
+the finding reported.
 
 The rows were held to Dolby's encoder, which prints a stream validity table for
 every stream it writes, and to streams it will not write

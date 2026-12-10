@@ -66,7 +66,10 @@ Changes to the library's public items. The command line is not among them.
   `convsync` set, the parameters Annex F and J.1.5.1 keep constant,
   independent substream 0 and at most dependent substream 0 with the `bsid`
   of J.1.5.2, 48 kHz and 3024 kbit/s at most. A TrueHD stream refuses the
-  option (exit 2). Without it nothing `verify` says changes.
+  option (exit 2). Without it nothing `verify` says changes. Being errors,
+  the findings fail the run at the default `--fail-on` and below it;
+  `--fail-on fatal` passes them (exit 0), as it passes those of
+  `--require-disc`, and the help of the three options now says so.
 - `oadec rules`, its `--json` and `--markdown`, and
   `docs/conformance-rules.md` list the three new rules.
 - **`--bext`**: a `bext` chunk (EBU Tech 3285, version 1) in each WAVE file
