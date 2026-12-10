@@ -1215,9 +1215,11 @@ fn names_in(dir: &Path, prefix: &str) -> Vec<String> {
 /// A write that fails takes back every file of what it ends (exit 2): here
 /// the file of a member, of a part or of the set cannot be made, its name
 /// being a directory, which stands as it was. Every presentation (`-p all`):
-/// the files of the others, made and written, go with it. Read as it
-/// arrives (`--json`), each presentation is a decode of its own, and only
-/// the one that failed goes. A DAMF set goes whole.
+/// the files of the others, made and written, go with it, from a file and
+/// from a pipe alike, since without a report a pipe is read whole first.
+/// Read as it arrives (`--json`, from a file or a pipe), each presentation
+/// is a decode of its own, and only the one that failed goes. A DAMF set
+/// goes whole.
 #[test]
 fn a_failed_write_takes_back_the_files_of_what_it_ends() {
     let dir = temp("write-fails");
@@ -1234,11 +1236,23 @@ fn a_failed_write_takes_back_the_files_of_what_it_ends() {
     let all = names_in(&dir, "all.");
     assert!(all.len() >= 2, "{all:?}");
     let last = all.last().unwrap().replacen("all.", "", 1);
-    for (case, extra, kept) in [("every", &[][..], 0), ("streamed", &["--json"][..], 1)] {
+    let bytes = std::fs::read(&thd).unwrap();
+    for (case, extra, kept, piped) in [
+        ("every", &[][..], 0, false),
+        ("streamed", &["--json"][..], 1, false),
+        ("piped", &[][..], 0, true),
+        ("pipedjson", &["--json"][..], 1, true),
+    ] {
         let wall = dir.join(format!("{case}.{last}"));
         std::fs::create_dir_all(wall.join("inside")).unwrap();
         let out = dir.join(format!("{case}.wav"));
-        let o = oadec(&[&["decode", s(&thd), "-p", "all", "-o", s(&out)][..], extra].concat());
+        let input = if piped { "-" } else { s(&thd) };
+        let args = [&["decode", input, "-p", "all", "-o", s(&out)][..], extra].concat();
+        let o = if piped {
+            oadec_fed(&args, &bytes)
+        } else {
+            oadec(&args)
+        };
         assert_eq!(o.status.code(), Some(2), "{case}: {}", stderr(&o));
         let left = names_in(&dir, &format!("{case}."));
         assert_eq!(

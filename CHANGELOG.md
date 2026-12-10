@@ -217,9 +217,10 @@ Changes to the library's public items. The command line is not among them.
   ADM and `--render`. The paths used to differ: a split output that could
   not make a file took back the others, a refused stream its files, and
   every other failure left what it had written, a file whose header said
-  what was handed over or nothing at all. Where `-p all` of a file fails,
-  every presentation goes; read as it arrives, a member that fails is a
-  decode of its own, and only its files go. A file the run did not make is
+  what was handed over or nothing at all. Where `-p all` fails, every
+  presentation goes, from a file or a pipe; read as it arrives (`-p all`
+  with `--json` or `--report`, and `--programme all`), a member that fails
+  is a decode of its own, and only its files go. A file the run did not make is
   not touched (a DAMF set whose second file cannot be made used to leave
   the first). A decode that fails on its stream keeps what it decoded, as
   before; where closing a file of it then fails, that is a failed write,

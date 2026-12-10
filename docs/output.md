@@ -260,8 +260,8 @@ container (`pcm`, `wav` and the RF64 a `wav` becomes, `caf`, `w64`), with
 | one file | the file |
 | `--split-mono` | the file of every channel |
 | `--on-layout-change split` | every part, the ones closed before too |
-| `-p all` of a file | the file of every presentation |
-| `-p all` or `--programme all` read as it arrives (`--json`, `--report`, a pipe) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
+| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation |
+| `-p all` with `--json` or `--report`, of a file or a pipe, and `--programme all` (read as they arrive) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
 | DAMF | the three files of the set |
 | ADM | the file |
 | `--render` | the file, or the file of every loudspeaker |
