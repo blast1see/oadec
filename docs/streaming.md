@@ -291,8 +291,13 @@ the rest of the file once. A stream read
 once holds the units that pass reads and the decode takes them after it, so
 nothing of the stream is read twice and nothing is lost: the first second at
 most, and while it looks for the whole payload at most the first 64 MiB of
-the stream. When no whole payload is in them, the files are opened with the
-default mode and no trim configurations, after the note `no whole Object
+the stream. The 64 MiB are of memory: the bytes of the units held, and for
+each unit what keeping it takes besides, its place in the list of units held
+and the allocation of its bytes (about 200 bytes), so that a stream of
+very small units is held within them too, a little less of the stream than
+64 MiB of bytes where the units are of ordinary size. When no whole payload
+is in them, the files are opened with the default mode and no trim
+configurations, after the note `no whole Object
 Audio Metadata payload in the first 64 MiB of a stream read as it arrives`;
 the decode of the file would have looked further, and only then can the two
 differ: in the warp mode and the trim configurations the header declares,

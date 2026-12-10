@@ -104,7 +104,10 @@ Changes to the library's public items. The command line is not among them.
   part alone writes, its events timed from its own start, with a loss report
   of its own under `--loss-report` (`losses.json`, `losses.002.json`, ...),
   but for three cases the documentation names (a later set's first whole
-  payload is looked for in its first 64 MiB). A stretch without the
+  payload is looked for in its first 64 MiB, counted as memory: the bytes
+  of the units held and about 200 bytes for each, so that a stream of very
+  small units is held within the bound as well; the first set of a stream
+  read as it arrives is held so too). A stretch without the
   presentation ends a set, and the change that brings it back begins the
   next; a change to a programme no set can be laid out by ends the output,
   exit 7, as without the option. A stream read as it arrives splits as a

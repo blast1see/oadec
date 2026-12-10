@@ -1284,7 +1284,17 @@ impl Checked {
 /// one, wanted under `--warp-mode stream` or `--trim-mode stream` (the
 /// default since round 10), is looked for to here, and a stream whose first
 /// whole payload comes later is written as one without (a note says so).
+/// What is counted against it is the memory the units held take: their
+/// bytes, and [`UNIT_COST`] for each.
 const HOLD_BYTES: usize = 64 << 20;
+
+/// What a unit held costs besides its bytes: its [`oadec_truehd::Unit`] in
+/// the vector that holds them, twice, since the vector grows by doubling
+/// and can have as much again to spare, and the 16 bytes the allocator
+/// keeps for the block its bytes are in. Counted with the bytes, it keeps a
+/// hold of units of a few bytes each within [`HOLD_BYTES`], which the bytes
+/// alone let grow to many times that.
+const UNIT_COST: usize = 2 * std::mem::size_of::<oadec_truehd::Unit>() + 16;
 
 /// What [`Hold::take`] says of the unit it was given.
 enum Held {
@@ -1300,9 +1310,11 @@ enum Held {
 /// after it: a stream read once is not read again.
 struct Hold {
     units: Vec<oadec_truehd::Unit>,
+    /// The bytes of the units held.
     bytes: usize,
     pass: AheadPass,
-    /// How many bytes of units it holds before it gives up.
+    /// How much memory of units it holds before it gives up: their bytes,
+    /// and [`UNIT_COST`] a unit.
     cap: usize,
 }
 
@@ -1322,7 +1334,7 @@ impl Hold {
         if !self.pass.take(unit) {
             return Held::Over(Box::new(std::mem::take(&mut self.pass.ahead)));
         }
-        if self.bytes > self.cap {
+        if self.bytes + self.units.len() * UNIT_COST > self.cap {
             let mut ahead = std::mem::take(&mut self.pass.ahead);
             ahead.capped = true;
             return Held::Over(Box::new(ahead));
@@ -3589,7 +3601,8 @@ mod tests {
 
     /// Where the first whole payload is wanted and none comes, a stream read
     /// once is held to the cap, and then given up on, said as such; under
-    /// the cap it is held to its end.
+    /// the cap it is held to its end. The cap counts the units' bytes and
+    /// [`UNIT_COST`] for each (round 11, review İ7b R3).
     #[test]
     fn the_hold_gives_up_past_its_cap() {
         let units = units_in(without_metadata(&fixture_bytes("authored-scene.mlp")));
@@ -3597,24 +3610,48 @@ mod tests {
             warp: Some(Warp::Stream),
             ..sink_options(false)
         };
-        let total: usize = units.iter().map(|u| u.bytes.len()).sum();
+        let total: usize =
+            units.iter().map(|u| u.bytes.len()).sum::<usize>() + units.len() * UNIT_COST;
         let mut hold = Hold::new(AheadPass::new(&warp, true), total);
         assert!(units.iter().all(|u| matches!(hold.take(u), Held::Waiting)));
         assert_eq!(hold.units.len(), units.len());
-        let cap = units[0].bytes.len() + units[1].bytes.len();
-        let mut hold = Hold::new(AheadPass::new(&warp, true), cap);
-        let ended: Vec<bool> = units
-            .iter()
-            .take(3)
-            .map(|u| {
-                matches!(
-                    hold.take(u),
-                    Held::Over(a) if a.first.is_none() && a.whole.is_none() && a.capped
-                )
-            })
-            .collect();
-        // two units are the cap, the third is past it
-        assert_eq!(ended, [false, false, true]);
+        let two = units[0].bytes.len() + units[1].bytes.len() + 2 * UNIT_COST;
+        // two units are the cap, the third is past it; a byte less, the
+        // second is
+        for (cap, want) in [(two, [false, false, true]), (two - 1, [false, true, false])] {
+            let mut hold = Hold::new(AheadPass::new(&warp, true), cap);
+            let mut over = false;
+            let ended: Vec<bool> = units
+                .iter()
+                .take(3)
+                .map(|u| {
+                    !over && {
+                        over = matches!(
+                            hold.take(u),
+                            Held::Over(a) if a.first.is_none() && a.whole.is_none() && a.capped
+                        );
+                        over
+                    }
+                })
+                .collect();
+            assert_eq!(ended, want, "cap {cap}");
+        }
+    }
+
+    /// A unit held costs its bytes and its place, which the bytes alone
+    /// leave out: the slot of a [`oadec_truehd::Unit`], counted twice for
+    /// the vector's growth, and the allocator's bookkeeping of its bytes. A
+    /// hold of units of 8 bytes stops at a few hundred thousand of them,
+    /// not at the eight million its bytes alone would take.
+    #[test]
+    fn r11_p9_a_hold_of_small_units_counts_what_each_costs() {
+        assert_eq!(
+            UNIT_COST,
+            2 * std::mem::size_of::<oadec_truehd::Unit>() + 16
+        );
+        const { assert!(UNIT_COST >= 64 + 16) };
+        let units = HOLD_BYTES / (8 + UNIT_COST);
+        assert!(units < 600_000, "{units}");
     }
 
     /// Round 10: the object output of a TrueHD stream read once, as it
