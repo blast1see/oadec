@@ -47,8 +47,18 @@ Changes to the library's public items. The command line is not among them.
   split` of an object output (`false` in `Options::default()`). Code outside
   the workspace that builds it with every field named must name it.
 - **`oadec_truehd::RuleId` has a new variant, `TimingGap`** (the rule
-  `timing.gap`, Added). A `match` on it outside the workspace must take the
-  new one.
+  `timing.gap`, Added), and `RuleId::ALL` is one longer. The enum is not
+  `#[non_exhaustive]`: a `match` on it outside the workspace must take the
+  new one, and code that names the length of `ALL` must change it.
+- **`output::PcmFile` removes the files it made where writing them fails**:
+  a `begin`, `write` or `finish` that fails takes back every file of the
+  output, finished or not, and every later `write` and `finish` returns an
+  error (the new `PcmFile::failed` says so); `nothing` takes them back too,
+  and a `PcmFile` dropped with its files open closes them with what they
+  hold and removes them only where a close fails. The signatures are
+  unchanged; a caller of `api::decode_pcm` with a `PcmFile` of its own no
+  longer finds the files of a write that failed. The rustdoc of `PcmFile`
+  says when.
 
 ### Added
 

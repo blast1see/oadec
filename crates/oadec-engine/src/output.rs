@@ -626,6 +626,28 @@ const MONO_BUFFER: usize = 1 << 20;
 const SMALL_BUFFER: usize = 8 << 10;
 
 /// A file of samples, or a file of each channel, in the form asked for.
+///
+/// # The files it removes
+///
+/// A `PcmFile` removes the files it made itself, and no other, in these
+/// cases only (docs/output.md, *When writing fails*):
+///
+/// - a call of [`PcmSink::begin`], [`PcmSink::write`] or [`PcmSink::finish`]
+///   that fails: a file of a split output that cannot be made, a header,
+///   a write or a close the system refuses. Every file made so far goes,
+///   finished or not, and [`PcmFile::failed`] says so from then on; every
+///   later `write` and `finish` returns an error and writes nothing;
+/// - [`PcmSink::nothing`], which a decode calls where it refuses the
+///   stream or the stream holds nothing;
+/// - a `PcmFile` dropped while its files are still open, `finish` never
+///   called: the files are closed with the samples they hold, as a decode
+///   that fails on its stream leaves them, and all removed only where
+///   closing one of them fails.
+///
+/// A `PcmFile` finished, or dropped with its files closed, removes nothing.
+/// A file it cannot remove stays, and is said on standard error. The file
+/// [`PcmFile::create_as`] makes at once, over one of the same name, is a new
+/// file: the one there before is gone whatever happens next.
 #[derive(Debug)]
 pub struct PcmFile {
     path: PathBuf,
