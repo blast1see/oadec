@@ -3325,6 +3325,54 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A DAMF set, an ADM file or a render whose write fails, or whose
+    /// closing does, names the file in the error, as a file that cannot be
+    /// made is named: the audio file of a DAMF set, the ADM file, the file
+    /// of the render (named as given).
+    #[test]
+    fn r11_p9_a_failed_write_of_an_object_output_names_its_file() {
+        let dir = std::env::temp_dir().join(format!("oadec-sink-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let name = crate::output::FAILS_TO_WRITE;
+        let layout = crate::render::layout_named("2.0").unwrap();
+        for (kind, file) in [
+            ("damf", format!("{name}.atmos.audio")),
+            ("adm", format!("{name}.wav")),
+            ("render", name.to_string()),
+        ] {
+            for frames in [10, 1_000_000] {
+                let mut opts = sink_options(kind == "adm");
+                if kind == "render" {
+                    opts.render = Some(crate::render::RenderTo::speakers(
+                        layout,
+                        crate::output::PcmForm::of(crate::output::Container::Wav),
+                    ));
+                }
+                let mut sink = Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                let rows = vec![[1000i32, -1000]; frames];
+                let said = match sink.write_frames(rows.iter().map(|r| &r[..]), 2) {
+                    Err(e) => {
+                        sink.discard();
+                        e.to_string()
+                    }
+                    Ok(()) => format!("{:#}", sink.finish(0).unwrap_err()),
+                };
+                let want = format!("writing {}: ", dir.join(&file).display());
+                assert!(said.contains(&want), "{kind} {frames}: {said}");
+                let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+                assert!(left.is_empty(), "{kind} {frames}: {left:?}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A sink dropped before `finish` -- an error, or a decode that stopped
     /// part way -- finishes its files, so they describe the samples they hold.
     /// An ADM file used to be left with a RIFF size and a `data` size of zero

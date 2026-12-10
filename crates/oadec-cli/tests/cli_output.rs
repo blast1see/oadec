@@ -1280,6 +1280,37 @@ fn a_failed_write_takes_back_the_files_of_what_it_ends() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A write that fails once the file is made names the file in the line of
+/// its error, as a file that cannot be made is named (exit 2): the one file,
+/// and of `--split-mono` the file of the channel that failed. The build of
+/// the tests makes a file whose name holds `fails-to-write` fail to write.
+#[test]
+fn r11_p9_a_failed_write_names_its_file() {
+    let dir = temp("write-named");
+    let thd = fixture("truehd-51-88k.thd");
+    for (case, out, extra, failing) in [
+        ("one", "one.fails-to-write.wav", &[][..], "one.fails-to-write.wav"),
+        (
+            "mono",
+            "mono.fails-to-write.wav",
+            &["--split-mono"][..],
+            "mono.fails-to-write.L.wav",
+        ),
+    ] {
+        let o = oadec(&[&["decode", s(&thd), "-o", s(&dir.join(out))][..], extra].concat());
+        assert_eq!(o.status.code(), Some(2), "{case}: {}", stderr(&o));
+        let said = stderr(&o);
+        let line = said
+            .lines()
+            .find(|l| l.starts_with("error: "))
+            .unwrap_or_else(|| panic!("{case}: {said}"));
+        let want = format!("writing {}: ", dir.join(failing).display());
+        assert!(line.contains(&want), "{case}: {line}");
+        assert!(names_in(&dir, &format!("{case}.")).is_empty(), "{case}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A file the failed write takes back that cannot be removed, here one
 /// another program holds open without letting it be deleted, is said on
 /// standard error by its name and the reason; the run exits 2 as it would.

@@ -250,7 +250,9 @@ WAVE header is the stream's ([`streaming.md`](streaming.md)).
 ## When writing fails
 
 A write that fails takes back every file of what it ends, finished or not,
-and the run says why in the line of its error (exit 2). Writing is the making
+and the run says why in the line of its error, which names the file it
+could not make, or could not write or close (`writing <file>: <reason>`)
+(exit 2). Writing is the making
 of a file, every write to it, and its closing, where the sizes go into the
 header; it fails where the system refuses one of them: a full disk, a drive
 gone, a name that is a directory or is not allowed. The rule holds in every

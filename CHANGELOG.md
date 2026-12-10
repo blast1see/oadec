@@ -240,6 +240,11 @@ Changes to the library's public items. The command line is not among them.
 - **A DAMF set or an ADM file that cannot be made names the file** in the
   error (`creating <file>: <reason>`), where the run said the system's
   reason alone and no file. The exit code is 2, as before.
+- **A write or a close that fails once a file is made names the file** in
+  the error (`writing <file>: <reason>`), in every container, with
+  `--split-mono` (the file of the channel that failed) and for DAMF, ADM and
+  `--render`, where the run said the system's reason alone. The exit code
+  is 2, as before.
 - **The rate `verify --require-disc bd` judges an E-AC-3 stream by is that
   of TS 102 366 F.6.2.2**: the rate of each syncframe from its own block
   count, summed over a frame. It took the bytes of a frame over the blocks
