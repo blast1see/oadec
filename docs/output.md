@@ -159,6 +159,9 @@ oadec decode film.thd --on-layout-change split --split-mono -o film.wav
     film.002.L.wav film.002.R.wav film.002.C.wav film.002.LFE.wav ...
 ```
 
+An output named without an extension is split the same way, the label after
+the part's number: `-o film` writes `film.L`, ..., then `film.002.L`, ...
+
 The output named is not itself made.
 
 The run lists the files after its summary, in the order of the channels

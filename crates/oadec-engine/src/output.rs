@@ -112,12 +112,16 @@ pub fn mono_file(name: &Path, label: &str) -> PathBuf {
             file.push(ext);
             name.with_file_name(file)
         }
-        _ => {
-            let mut file = name.as_os_str().to_os_string();
-            file.push(format!(".{label}"));
-            PathBuf::from(file)
-        }
+        _ => label_after(name, label),
     }
+}
+
+/// `name` with `.label` after the whole of it, as [`mono_file`] names the
+/// file of a name without an extension.
+fn label_after(name: &Path, label: &str) -> PathBuf {
+    let mut file = name.as_os_str().to_os_string();
+    file.push(format!(".{label}"));
+    PathBuf::from(file)
 }
 
 /// The labels the files of a split output are named by: the decode's, with
@@ -638,6 +642,9 @@ pub struct PcmFile {
     /// The sample of the stream the output begins at
     /// ([`PcmSink::first_sample`]).
     first_sample: u64,
+    /// The label of a split output's file goes after the whole name
+    /// ([`PcmFile::labels_after_the_name`]).
+    labels_last: bool,
     converted: Vec<u8>,
     lanes: Vec<Vec<u8>>,
 }
@@ -700,9 +707,19 @@ impl PcmFile {
             long_form: false,
             failed: false,
             first_sample: 0,
+            labels_last: false,
             converted: Vec::new(),
             lanes: Vec::new(),
         })
+    }
+
+    /// The files of a split output are named with the label after the
+    /// whole name, as [`mono_file`] names those of a name without an
+    /// extension, whatever the name ends in: the part `out.002` of an
+    /// output named `out` writes `out.002.L`, where its `002` would be taken
+    /// for an extension (`out.L.002`). Called before the first frame.
+    pub fn labels_after_the_name(&mut self) {
+        self.labels_last = true;
     }
 
     /// The form the output was made with.
@@ -799,7 +816,11 @@ impl PcmFile {
         let channels = usize::from(spec.channels);
         let labels = file_labels(&self.names, channels);
         for (k, label) in labels.iter().enumerate() {
-            let path = mono_file(&self.path, label);
+            let path = if self.labels_last {
+                label_after(&self.path, label)
+            } else {
+                mono_file(&self.path, label)
+            };
             let file = create_file(&path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             self.made.push(path);

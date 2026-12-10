@@ -403,6 +403,50 @@ fn a_split_output_splits_each_part_by_its_own_labels() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// An output named without an extension is split as one with: the part's
+/// name first, its number included, and the label after it (`x.L`, then
+/// `x.002.L`), never the label before the number (`x.L.002`), which would
+/// take the number for an extension.
+#[test]
+fn r11_p9_a_split_output_without_an_extension_names_the_part_first() {
+    let dir = temp("bare");
+    let both = [fixture("truehd-20-44k.thd"), fixture("truehd-51-88k.thd")].concat();
+    let out = dir.join("x");
+    let ran = decode(
+        &dir,
+        "bare",
+        &both,
+        &["--on-layout-change", "split", "--split-mono"],
+        &out,
+    );
+    assert!(
+        matches!(ran.status.code(), Some(0 | 7)),
+        "{}",
+        text(&ran.stderr)
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("x."))
+        .collect();
+    names.sort();
+    let (second, first): (Vec<&String>, Vec<&String>) =
+        names.iter().partition(|n| n.starts_with("x.002."));
+    assert_eq!(first.len(), 2, "{names:?}");
+    assert_eq!(second.len(), 6, "{names:?}");
+    for name in &names {
+        let label = name.rsplit('.').next().unwrap();
+        assert!(label.parse::<u32>().is_err(), "{name} ends in a number");
+    }
+    for name in first {
+        assert!(name.matches('.').count() == 1, "{name}");
+    }
+    for name in second {
+        assert!(name.matches('.').count() == 2, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A part that cannot be made fails the write of the decode, which takes
 /// back every part, the first one written and closed too (exit 2); what
 /// stood in the way stays.

@@ -83,7 +83,9 @@ Changes to the library's public items. The command line is not among them.
 - **`--split-mono` with `--on-layout-change split`**: each part of a
   stream whose layout changes is split by the labels of its own layout, the
   part's name first and the label after it (`film.L.wav`, then
-  `film.002.L.wav`, ...). The two were refused together, since a layout
+  `film.002.L.wav`, ...; `film.L`, then `film.002.L`, of an output named
+  without an extension). In the library, `output::PcmFile` has
+  `labels_after_the_name`, which names the files so. The two were refused together, since a layout
   after a change can name its channels otherwise (`docs/output.md`).
 - **`decode --format damf|adm --on-layout-change split` of a TrueHD
   stream**: a set for each configuration of the object presentation, named

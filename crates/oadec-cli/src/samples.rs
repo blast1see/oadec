@@ -211,6 +211,10 @@ impl Parts {
         (self.first, self.rate, self.frame_bytes, self.written) =
             (first, spec.rate, frame_bytes(spec), 0);
         let mut file = PcmFile::create_as(&name, self.form).inspect_err(|_| self.failed = true)?;
+        if self.name.extension().is_none() {
+            // `out.002` of `out`: its number is no extension (docs/output.md)
+            file.labels_after_the_name();
+        }
         file.channel_names(names, masks);
         file.first_sample(first);
         let begun = file.begin(spec);
