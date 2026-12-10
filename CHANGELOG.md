@@ -118,7 +118,9 @@ Changes to the library's public items. The command line is not among them.
   changes*).
   A failed write of a set takes back every set, the ones closed before too,
   as for the parts of a sample output (`docs/output.md`, *When writing
-  fails*); the help of `--on-layout-change` names the object outputs.
+  fails*), and so does a stream refused at a later set; a file of them that
+  cannot be removed is said on standard error either way. The help of
+  `--on-layout-change` names the object outputs.
 - **Rule `timing.gap`** (warning): a TrueHD timing jump that is not a valid
   seamless branch, at which the input clock reads as moving on by more than
   75 ms and the output clock forward: a gap in the timeline the stream codes

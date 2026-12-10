@@ -1645,10 +1645,11 @@ impl Sets {
         })
     }
 
-    /// Takes away the files of the sets closed.
+    /// Takes away the files of the sets closed: a file that cannot be
+    /// removed is said, as [`Sets::take_back`] says it.
     fn discard(&self) {
         for path in &self.files {
-            let _ = std::fs::remove_file(path);
+            oadec_spatial::remove_taken_back(path);
         }
     }
 
@@ -3322,6 +3323,44 @@ mod tests {
                 }
             }
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The sets a refused stream takes away (`Sets::discard`) say a file
+    /// that cannot be removed on standard error, as a failed write says it
+    /// (review İ7b İ2); here the file is a directory, which no removal of a
+    /// file takes. The test runs itself in a process of its own to read
+    /// what it says there.
+    #[test]
+    fn r11_p9_sets_taken_away_say_a_file_they_cannot_remove() {
+        const CHILD: &str = "OADEC_R11_P9_DISCARD_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let sets = Sets {
+                files: vec![PathBuf::from(dir).join("held.atmos")],
+                ..Sets::new(false)
+            };
+            sets.discard();
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("oadec-discard-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let held = dir.join("held.atmos");
+        std::fs::create_dir_all(&held).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "damf::tests::r11_p9_sets_taken_away_say_a_file_they_cannot_remove",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        let line = format!("warning: {} could not be taken back", held.display());
+        assert!(said.contains(&line), "{said}");
+        assert!(held.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
