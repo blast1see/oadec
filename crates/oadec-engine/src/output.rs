@@ -591,8 +591,8 @@ impl Output {
     }
 }
 
-/// In the tests, a file of an output whose name holds this is opened for
-/// reading once it is made, so that writing it fails as a full disk makes
+/// In the tests, a file of an output whose file name holds this (not a
+/// directory above it) is opened for reading once it is made, so that writing it fails as a full disk makes
 /// it fail: the failure is the system's, at the write it comes at. The
 /// feature `fails-to-write`, test only, puts it in a build for the tests of
 /// the command.
@@ -603,7 +603,10 @@ pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 fn create_file(path: &Path) -> io::Result<File> {
     let file = File::create(path)?;
     #[cfg(any(test, feature = "fails-to-write"))]
-    if path.to_string_lossy().contains(FAILS_TO_WRITE) {
+    if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().contains(FAILS_TO_WRITE))
+    {
         drop(file);
         return File::open(path);
     }
@@ -1635,6 +1638,28 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The test hook looks at the file's own name only: an output in a
+    /// directory whose name holds `fails-to-write` writes as any other.
+    #[test]
+    fn r11_p9_the_hook_looks_at_the_file_name_alone() {
+        let dir = temp("hook").join(FAILS_TO_WRITE);
+        std::fs::create_dir_all(&dir).unwrap();
+        for split in [false, true] {
+            let form = PcmForm {
+                split,
+                ..PcmForm::of(Container::Wav)
+            };
+            let (file, failed) = write_through(&dir.join("out.wav"), form, 6 << 20);
+            assert_eq!(failed, None, "{split}");
+            assert_eq!(file.paths().len(), if split { 2 } else { 1 });
+            for path in file.paths() {
+                assert!(path.exists(), "{}", path.display());
+            }
+            drop(file);
+        }
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// A write or a close that fails names the file in its error, as a
