@@ -112,6 +112,10 @@ Changes to the library's public items. The command line is not among them.
   output of an E-AC-3 programme and `--render` refuse it (exit 2); without
   the option the output ends at the change, as before
   ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
+  There is no upper limit on the count of sets or parts: a stream that
+  changes at every unit makes a set (or a part, and with `--split-mono` a
+  file of every channel) of every unit (`docs/streaming.md`, *A layout that
+  changes*).
   A failed write of a set takes back every set, the ones closed before too,
   as for the parts of a sample output (`docs/output.md`, *When writing
   fails*); the help of `--on-layout-change` names the object outputs.
