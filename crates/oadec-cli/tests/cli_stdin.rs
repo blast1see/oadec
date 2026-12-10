@@ -308,6 +308,31 @@ fn a_pipe_that_holds_no_stream_is_refused_by_name() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// An empty pipe to a render or an object output, which read their stream
+/// once as it arrives, is told that it holds no access unit (exit 2), as
+/// v0.13.0 told a render that read the pipe whole, and not that the stream
+/// was read already: a stream that ends within the head that tells the
+/// codecs apart has nothing past it.
+#[test]
+fn r11_p9_an_empty_pipe_to_a_render_holds_no_access_unit() {
+    let dir = temp("empty-once");
+    for (case, extra) in [
+        ("render", &["--render", "5.1"][..]),
+        ("damf", &["--format", "damf"][..]),
+        ("adm", &["--format", "adm"][..]),
+    ] {
+        let out = dir.join(case);
+        let args = [&["decode", "-", "-o", out.to_str().unwrap()][..], extra].concat();
+        let o = piped(&args, &[]);
+        let said = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{case}: {said}");
+        assert!(said.contains("no access units found"), "{case}: {said}");
+        assert!(!said.contains("already was"), "{case}: {said}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "a file was left");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A stream longer than a pipe holds, and longer than one piece of what is
 /// read: the stream of a fixture several hundred times over is as many
 /// times the access units.

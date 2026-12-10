@@ -101,6 +101,9 @@ enum From {
 /// head takes.
 struct OnceStream {
     head: Arc<[u8]>,
+    /// The stream ended within its head: there is nothing past it, for any
+    /// reader, the first or another.
+    ended: bool,
     rest: Mutex<Option<Box<dyn Read + Send>>>,
 }
 
@@ -181,7 +184,9 @@ impl Source {
     /// reader of the source starts with them, so the codecs are told apart
     /// as often as a command asks. The first reader that reads past them
     /// takes the rest of the stream; a reader after it that reads past them
-    /// is given an error ([`READ_ONCE`]). A command that walks its stream
+    /// is given an error ([`READ_ONCE`]); a stream that ended within its
+    /// head has nothing past it, and every reader ends there, an empty one
+    /// at once (round 11, review İ7b İ1). A command that walks its stream
     /// once (the object outputs, `decode --format damf|adm`) holds no more of
     /// it than the head and what it is decoding.
     ///
@@ -202,6 +207,7 @@ impl Source {
         Ok(Self {
             name: name.into(),
             from: From::Once(Arc::new(OnceStream {
+                ended: held < HEAD,
                 head: head.into(),
                 rest: Mutex::new(Some(Box::new(from))),
             })),
@@ -392,6 +398,9 @@ impl Read for OnceReader {
             buf[..n].copy_from_slice(&head[..n]);
             self.at += n;
             return Ok(n);
+        }
+        if self.stream.ended {
+            return Ok(0);
         }
         if self.rest.is_none() {
             let taken = self
@@ -631,7 +640,9 @@ mod tests {
     }
 
     /// A stream shorter than the head is all head, and can be read whole
-    /// as often as it is asked for; an empty one is a source of no bytes.
+    /// as often as it is asked for, each reader ending where it ends; an
+    /// empty one is a source of no bytes to every reader, the first and the
+    /// ones after it (round 11, review İ7b İ1).
     #[test]
     fn a_stream_read_once_that_is_all_head_reads_whole_every_time() {
         let bytes: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
@@ -641,8 +652,9 @@ mod tests {
         let mut second = source.open().unwrap();
         let mut buf = vec![0u8; 2000];
         assert_eq!(second.read(&mut buf).unwrap(), 1000);
-        assert!(second.read(&mut buf).is_err(), "the rest was taken");
+        assert_eq!(second.read(&mut buf).unwrap(), 0, "nothing is past the head");
         let empty = Source::once("nothing", io::empty()).expect("read");
         assert!(all(&empty).is_empty());
+        assert!(all(&empty).is_empty(), "and again");
     }
 }

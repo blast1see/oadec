@@ -251,6 +251,12 @@ Changes to the library's public items. The command line is not among them.
 
 ### Fixed
 
+- **An empty standard input to `--render`, `--format damf` or `adm` says
+  `no access units found`** (exit 2), as a render of 0.13.0 did, where it
+  said `the stream can be read once, as it arrives, and it already was`;
+  0.13.0 said that of an object output too. A stream read as it arrives
+  that ends within its first 64 KiB is all head, and every reader of it
+  ends where it ends.
 - **A DAMF set or an ADM file that cannot be made names the file** in the
   error (`creating <file>: <reason>`), where the run said the system's
   reason alone and no file. The exit code is 2, as before.
