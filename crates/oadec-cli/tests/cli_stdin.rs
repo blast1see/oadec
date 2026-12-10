@@ -329,7 +329,11 @@ fn r11_p9_an_empty_pipe_to_a_render_holds_no_access_unit() {
         assert!(said.contains("no access units found"), "{case}: {said}");
         assert!(!said.contains("already was"), "{case}: {said}");
     }
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "a file was left");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "a file was left"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

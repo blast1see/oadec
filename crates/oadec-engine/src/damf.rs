@@ -3406,7 +3406,8 @@ mod tests {
                         crate::output::PcmForm::of(crate::output::Container::Wav),
                     ));
                 }
-                let mut sink = Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                let mut sink =
+                    Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
                 let rows = vec![[1000i32, -1000]; frames];
                 let said = match sink.write_frames(rows.iter().map(|r| &r[..]), 2) {
                     Err(e) => {

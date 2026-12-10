@@ -1289,7 +1289,12 @@ fn r11_p9_a_failed_write_names_its_file() {
     let dir = temp("write-named");
     let thd = fixture("truehd-51-88k.thd");
     for (case, out, extra, failing) in [
-        ("one", "one.fails-to-write.wav", &[][..], "one.fails-to-write.wav"),
+        (
+            "one",
+            "one.fails-to-write.wav",
+            &[][..],
+            "one.fails-to-write.wav",
+        ),
         (
             "mono",
             "mono.fails-to-write.wav",

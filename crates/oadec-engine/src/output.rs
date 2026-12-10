@@ -1665,14 +1665,19 @@ mod tests {
     /// A write or a close that fails names the file in its error, as a
     /// file that cannot be made is named: the one file of the output, or the
     /// file of the channel that failed of a split output, not the one before
-    /// it.
+    /// it; samples converted to another format as well.
     #[test]
     fn r11_p9_a_failed_write_names_its_file() {
         let dir = temp("named");
-        for split in [false, true] {
+        for (split, sample) in [
+            (false, None),
+            (true, None),
+            (false, Some(WavSample::Float32)),
+        ] {
             for (bytes, at) in [(600, "finish"), (6 << 20, "write")] {
                 let form = PcmForm {
                     split,
+                    sample,
                     ..PcmForm::of(Container::Wav)
                 };
                 let (name, failing) = if split {
@@ -1688,10 +1693,13 @@ mod tests {
                     Err(e) => (e, "write"),
                     Ok(()) => (file.finish().unwrap_err(), "finish"),
                 };
-                assert_eq!(came, at, "{split} {bytes}");
+                assert_eq!(came, at, "{split} {sample:?} {bytes}");
                 let said = err.to_string();
                 let want = format!("writing {}: ", dir.join(&failing).display());
-                assert!(said.starts_with(&want), "{split} {bytes}: {said}");
+                assert!(
+                    said.starts_with(&want),
+                    "{split} {sample:?} {bytes}: {said}"
+                );
                 assert_eq!(said.matches("writing ").count(), 1, "{said}");
                 drop(file);
                 assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);

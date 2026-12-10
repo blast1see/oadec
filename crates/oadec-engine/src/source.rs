@@ -652,7 +652,11 @@ mod tests {
         let mut second = source.open().unwrap();
         let mut buf = vec![0u8; 2000];
         assert_eq!(second.read(&mut buf).unwrap(), 1000);
-        assert_eq!(second.read(&mut buf).unwrap(), 0, "nothing is past the head");
+        assert_eq!(
+            second.read(&mut buf).unwrap(),
+            0,
+            "nothing is past the head"
+        );
         let empty = Source::once("nothing", io::empty()).expect("read");
         assert!(all(&empty).is_empty());
         assert!(all(&empty).is_empty(), "and again");

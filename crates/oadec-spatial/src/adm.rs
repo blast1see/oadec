@@ -607,10 +607,7 @@ impl<E: Events> AdmWriter<E> {
         );
         write_chunk(&mut self.out, b"dbmd", &dbmd).map_err(named)?;
         self.out.flush().map_err(named)?;
-        let mut file = self
-            .out
-            .into_inner()
-            .map_err(|e| named(e.into_error()))?;
+        let mut file = self.out.into_inner().map_err(|e| named(e.into_error()))?;
         let total = file.metadata().map_err(named)?.len();
         let rf64 =
             crate::patch_riff_sizes(&mut file, total, DATA_SIZE_POS, data_bytes, self.frames)
