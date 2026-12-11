@@ -503,7 +503,9 @@ impl<E: Events> AdmWriter<E> {
             }
             self.frames += 1;
         }
-        self.out.write_all(&self.frame)
+        self.out
+            .write_all(&self.frame)
+            .map_err(|e| crate::writing(&self.path, e))
     }
 
     /// Records an event. Object events become blocks. Bed channels have static
@@ -566,21 +568,24 @@ impl<E: Events> AdmWriter<E> {
     }
 
     /// Writes the metadata chunks, patches the sizes and closes the file.
+    /// A write or a close of the file that fails names it.
     pub fn finish(mut self) -> Result<AdmSummary, AdmError> {
+        let path = self.path.clone();
+        let named = |e: io::Error| AdmError::Io(crate::writing(&path, e));
         let data_bytes = self.frames * self.channels as u64 * 3;
         if data_bytes % 2 == 1 {
-            self.out.write_all(&[0])?;
+            self.out.write_all(&[0]).map_err(named)?;
         }
         if let Some(e) = self.events_error.take() {
             return Err(e.into());
         }
         let (xml, blocks, ledger) = self.axml()?;
         self.losses.merge(&ledger);
-        write_chunk(&mut self.out, b"axml", xml.as_bytes())?;
+        write_chunk(&mut self.out, b"axml", xml.as_bytes()).map_err(named)?;
         // counted on the chunk as written: the bytes are already out
         let profile = profile_overruns(&xml);
         let chna = self.chna();
-        write_chunk(&mut self.out, b"chna", &chna)?;
+        write_chunk(&mut self.out, b"chna", &chna).map_err(named)?;
         let bed_mask = self
             .bed
             .iter()
@@ -600,16 +605,14 @@ impl<E: Events> AdmWriter<E> {
             &tool,
             self.options.warp_mode,
         );
-        write_chunk(&mut self.out, b"dbmd", &dbmd)?;
-        self.out.flush()?;
-        let mut file = self
-            .out
-            .into_inner()
-            .map_err(io::IntoInnerError::into_error)?;
-        let total = file.metadata()?.len();
+        write_chunk(&mut self.out, b"dbmd", &dbmd).map_err(named)?;
+        self.out.flush().map_err(named)?;
+        let mut file = self.out.into_inner().map_err(|e| named(e.into_error()))?;
+        let total = file.metadata().map_err(named)?.len();
         let rf64 =
-            crate::patch_riff_sizes(&mut file, total, DATA_SIZE_POS, data_bytes, self.frames)?;
-        file.flush()?;
+            crate::patch_riff_sizes(&mut file, total, DATA_SIZE_POS, data_bytes, self.frames)
+                .map_err(named)?;
+        file.flush().map_err(named)?;
         Ok(AdmSummary {
             frames: self.frames,
             channels: self.channels,

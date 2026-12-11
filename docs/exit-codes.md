@@ -346,15 +346,17 @@ left it readable, which for the AC-3 family is every stream that has a frame,
 since none of its rules is fatal. `--max-per-rule` changes what is listed and
 never a count or a verdict. `--require-disc` adds a finding under
 `disc.required`, an error, for each disc format it names that the stream does
-not fit, so such a stream exits 7; without it the fit is reported and judges
-nothing. Of an AC-3 or E-AC-3 stream it takes `bd` alone, the bounds Figure
+not fit, so such a stream exits 7 at the default `--fail-on` and at `warning`
+or `info`, and exits 0 under `--fail-on fatal`, which passes every finding at
+`error`; without it the fit is reported and judges nothing. Of an AC-3 or E-AC-3 stream it takes `bd` alone, the bounds Figure
 3-4 of the BDA white paper puts on a primary audio stream, and files what
 breaks them under `disc.bd_primary`, an error; nothing is said of the fit
 unless it is asked ([`eac3.md`](eac3.md#what-a-frame-breaks-of-the-constraints-on-an-encoder)).
 `--require-profile` does the same for the deliveries of such a stream other
 than a disc's primary audio: `bd-secondary` (`disc.bd_secondary`), `atsc`
 (`profile.atsc`) and `cmaf` (`profile.cmaf`), each an error filed once where
-the stream does not fit, so it exits 7; a TrueHD stream refuses the option
+the stream does not fit, so it exits 7 at the default `--fail-on` and exits 0
+under `--fail-on fatal`, as with `--require-disc`; a TrueHD stream refuses the option
 ([`eac3.md`](eac3.md#delivery-profiles)).
 `--trace-fifo` is about a TrueHD stream and is refused on any other. The
 other commands keep the default: a decode is given no threshold.

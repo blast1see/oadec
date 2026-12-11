@@ -47,8 +47,18 @@ Changes to the library's public items. The command line is not among them.
   split` of an object output (`false` in `Options::default()`). Code outside
   the workspace that builds it with every field named must name it.
 - **`oadec_truehd::RuleId` has a new variant, `TimingGap`** (the rule
-  `timing.gap`, Added). A `match` on it outside the workspace must take the
-  new one.
+  `timing.gap`, Added), and `RuleId::ALL` is one longer. The enum is not
+  `#[non_exhaustive]`: a `match` on it outside the workspace must take the
+  new one, and code that names the length of `ALL` must change it.
+- **`output::PcmFile` removes the files it made where writing them fails**:
+  a `begin`, `write` or `finish` that fails takes back every file of the
+  output, finished or not, and every later `write` and `finish` returns an
+  error (the new `PcmFile::failed` says so); `nothing` takes them back too,
+  and a `PcmFile` dropped with its files open closes them with what they
+  hold and removes them only where a close fails. The signatures are
+  unchanged; a caller of `api::decode_pcm` with a `PcmFile` of its own no
+  longer finds the files of a write that failed. The rustdoc of `PcmFile`
+  says when.
 
 ### Added
 
@@ -66,7 +76,10 @@ Changes to the library's public items. The command line is not among them.
   `convsync` set, the parameters Annex F and J.1.5.1 keep constant,
   independent substream 0 and at most dependent substream 0 with the `bsid`
   of J.1.5.2, 48 kHz and 3024 kbit/s at most. A TrueHD stream refuses the
-  option (exit 2). Without it nothing `verify` says changes.
+  option (exit 2). Without it nothing `verify` says changes. Being errors,
+  the findings fail the run at the default `--fail-on` and below it;
+  `--fail-on fatal` passes them (exit 0), as it passes those of
+  `--require-disc`, and the help of the three options now says so.
 - `oadec rules`, its `--json` and `--markdown`, and
   `docs/conformance-rules.md` list the three new rules.
 - **`--bext`**: a `bext` chunk (EBU Tech 3285, version 1) in each WAVE file
@@ -80,7 +93,9 @@ Changes to the library's public items. The command line is not among them.
 - **`--split-mono` with `--on-layout-change split`**: each part of a
   stream whose layout changes is split by the labels of its own layout, the
   part's name first and the label after it (`film.L.wav`, then
-  `film.002.L.wav`, ...). The two were refused together, since a layout
+  `film.002.L.wav`, ...; `film.L`, then `film.002.L`, of an output named
+  without an extension). In the library, `output::PcmFile` has
+  `labels_after_the_name`, which names the files so. The two were refused together, since a layout
   after a change can name its channels otherwise (`docs/output.md`).
 - **`decode --format damf|adm --on-layout-change split` of a TrueHD
   stream**: a set for each configuration of the object presentation, named
@@ -89,7 +104,10 @@ Changes to the library's public items. The command line is not among them.
   part alone writes, its events timed from its own start, with a loss report
   of its own under `--loss-report` (`losses.json`, `losses.002.json`, ...),
   but for three cases the documentation names (a later set's first whole
-  payload is looked for in its first 64 MiB). A stretch without the
+  payload is looked for in its first 64 MiB, counted as memory: the bytes
+  of the units held and about 200 bytes for each, so that a stream of very
+  small units is held within the bound as well; the first set of a stream
+  read as it arrives is held so too). A stretch without the
   presentation ends a set, and the change that brings it back begins the
   next; a change to a programme no set can be laid out by ends the output,
   exit 7, as without the option. A stream read as it arrives splits as a
@@ -97,9 +115,15 @@ Changes to the library's public items. The command line is not among them.
   output of an E-AC-3 programme and `--render` refuse it (exit 2); without
   the option the output ends at the change, as before
   ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
+  There is no upper limit on the count of sets or parts: a stream that
+  changes at every unit makes a set (or a part, and with `--split-mono` a
+  file of every channel) of every unit (`docs/streaming.md`, *A layout that
+  changes*).
   A failed write of a set takes back every set, the ones closed before too,
   as for the parts of a sample output (`docs/output.md`, *When writing
-  fails*); the help of `--on-layout-change` names the object outputs.
+  fails*), and so does a stream refused at a later set; a file of them that
+  cannot be removed is said on standard error either way. The help of
+  `--on-layout-change` names the object outputs.
 - **Rule `timing.gap`** (warning): a TrueHD timing jump that is not a valid
   seamless branch, at which the input clock reads as moving on by more than
   75 ms and the output clock forward: a gap in the timeline the stream codes
@@ -214,9 +238,10 @@ Changes to the library's public items. The command line is not among them.
   ADM and `--render`. The paths used to differ: a split output that could
   not make a file took back the others, a refused stream its files, and
   every other failure left what it had written, a file whose header said
-  what was handed over or nothing at all. Where `-p all` of a file fails,
-  every presentation goes; read as it arrives, a member that fails is a
-  decode of its own, and only its files go. A file the run did not make is
+  what was handed over or nothing at all. Where `-p all` fails, every
+  presentation goes, from a file or a pipe; read as it arrives (`-p all`
+  with `--json` or `--report`, and `--programme all`), a member that fails
+  is a decode of its own, and only its files go. A file the run did not make is
   not touched (a DAMF set whose second file cannot be made used to leave
   the first). A decode that fails on its stream keeps what it decoded, as
   before; where closing a file of it then fails, that is a failed write,
@@ -231,9 +256,20 @@ Changes to the library's public items. The command line is not among them.
 
 ### Fixed
 
+- **An empty standard input to `--render`, `--format damf` or `adm` says
+  `no access units found`** (exit 2), as a render of 0.13.0 did, where it
+  said `the stream can be read once, as it arrives, and it already was`;
+  0.13.0 said that of an object output too. A stream read as it arrives
+  that ends within its first 64 KiB is all head, and every reader of it
+  ends where it ends.
 - **A DAMF set or an ADM file that cannot be made names the file** in the
   error (`creating <file>: <reason>`), where the run said the system's
   reason alone and no file. The exit code is 2, as before.
+- **A write or a close that fails once a file is made names the file** in
+  the error (`writing <file>: <reason>`), in every container, with
+  `--split-mono` (the file of the channel that failed) and for DAMF, ADM and
+  `--render`, where the run said the system's reason alone. The exit code
+  is 2, as before.
 - **The rate `verify --require-disc bd` judges an E-AC-3 stream by is that
   of TS 102 366 F.6.2.2**: the rate of each syncframe from its own block
   count, summed over a frame. It took the bytes of a frame over the blocks

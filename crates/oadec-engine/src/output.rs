@@ -112,12 +112,16 @@ pub fn mono_file(name: &Path, label: &str) -> PathBuf {
             file.push(ext);
             name.with_file_name(file)
         }
-        _ => {
-            let mut file = name.as_os_str().to_os_string();
-            file.push(format!(".{label}"));
-            PathBuf::from(file)
-        }
+        _ => label_after(name, label),
     }
+}
+
+/// `name` with `.label` after the whole of it, as [`mono_file`] names the
+/// file of a name without an extension.
+fn label_after(name: &Path, label: &str) -> PathBuf {
+    let mut file = name.as_os_str().to_os_string();
+    file.push(format!(".{label}"));
+    PathBuf::from(file)
 }
 
 /// The labels the files of a split output are named by: the decode's, with
@@ -587,8 +591,8 @@ impl Output {
     }
 }
 
-/// In the tests, a file of an output whose name holds this is opened for
-/// reading once it is made, so that writing it fails as a full disk makes
+/// In the tests, a file of an output whose file name holds this (not a
+/// directory above it) is opened for reading once it is made, so that writing it fails as a full disk makes
 /// it fail: the failure is the system's, at the write it comes at. The
 /// feature `fails-to-write`, test only, puts it in a build for the tests of
 /// the command.
@@ -599,11 +603,22 @@ pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 fn create_file(path: &Path) -> io::Result<File> {
     let file = File::create(path)?;
     #[cfg(any(test, feature = "fails-to-write"))]
-    if path.to_string_lossy().contains(FAILS_TO_WRITE) {
+    if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().contains(FAILS_TO_WRITE))
+    {
         drop(file);
         return File::open(path);
     }
     Ok(file)
+}
+
+/// `e`, what a write to `path`, or its closing, failed with, with the file
+/// named, as the failure to make it names it (docs/output.md): the system's
+/// reason alone names none, and an output of several files leaves the
+/// reader to guess which one, and on which disk. The kind is kept.
+fn writing(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("writing {}: {e}", path.display()))
 }
 
 /// Bytes a file buffers before it writes: one file of every channel takes
@@ -614,6 +629,28 @@ const MONO_BUFFER: usize = 1 << 20;
 const SMALL_BUFFER: usize = 8 << 10;
 
 /// A file of samples, or a file of each channel, in the form asked for.
+///
+/// # The files it removes
+///
+/// A `PcmFile` removes the files it made itself, and no other, in these
+/// cases only (docs/output.md, *When writing fails*):
+///
+/// - a call of [`PcmSink::begin`], [`PcmSink::write`] or [`PcmSink::finish`]
+///   that fails: a file of a split output that cannot be made, a header,
+///   a write or a close the system refuses. Every file made so far goes,
+///   finished or not, and [`PcmFile::failed`] says so from then on; every
+///   later `write` and `finish` returns an error and writes nothing;
+/// - [`PcmSink::nothing`], which a decode calls where it refuses the
+///   stream or the stream holds nothing;
+/// - a `PcmFile` dropped while its files are still open, `finish` never
+///   called: the files are closed with the samples they hold, as a decode
+///   that fails on its stream leaves them, and all removed only where
+///   closing one of them fails.
+///
+/// A `PcmFile` finished, or dropped with its files closed, removes nothing.
+/// A file it cannot remove stays, and is said on standard error. The file
+/// [`PcmFile::create_as`] makes at once, over one of the same name, is a new
+/// file: the one there before is gone whatever happens next.
 #[derive(Debug)]
 pub struct PcmFile {
     path: PathBuf,
@@ -638,6 +675,9 @@ pub struct PcmFile {
     /// The sample of the stream the output begins at
     /// ([`PcmSink::first_sample`]).
     first_sample: u64,
+    /// The label of a split output's file goes after the whole name
+    /// ([`PcmFile::labels_after_the_name`]).
+    labels_last: bool,
     converted: Vec<u8>,
     lanes: Vec<Vec<u8>>,
 }
@@ -700,9 +740,19 @@ impl PcmFile {
             long_form: false,
             failed: false,
             first_sample: 0,
+            labels_last: false,
             converted: Vec::new(),
             lanes: Vec::new(),
         })
+    }
+
+    /// The files of a split output are named with the label after the
+    /// whole name, as [`mono_file`] names those of a name without an
+    /// extension, whatever the name ends in: the part `out.002` of an
+    /// output named `out` writes `out.002.L`, where its `002` would be taken
+    /// for an extension (`out.L.002`). Called before the first frame.
+    pub fn labels_after_the_name(&mut self) {
+        self.labels_last = true;
     }
 
     /// The form the output was made with.
@@ -799,7 +849,11 @@ impl PcmFile {
         let channels = usize::from(spec.channels);
         let labels = file_labels(&self.names, channels);
         for (k, label) in labels.iter().enumerate() {
-            let path = mono_file(&self.path, label);
+            let path = if self.labels_last {
+                label_after(&self.path, label)
+            } else {
+                mono_file(&self.path, label)
+            };
             let file = create_file(&path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             self.made.push(path);
@@ -810,8 +864,9 @@ impl PcmFile {
                 ..spec
             };
             let bext = self.bext();
-            self.outs
-                .push(Output::begin(raw, self.form.container, mono, bext)?);
+            let out = Output::begin(raw, self.form.container, mono, bext)
+                .map_err(|e| writing(&self.made[k], e))?;
+            self.outs.push(out);
         }
         self.lanes = vec![Vec::new(); channels];
         Ok(())
@@ -848,8 +903,13 @@ impl PcmSink for PcmFile {
         } else {
             match self.outs.pop() {
                 Some(Output::Raw(raw)) => {
-                    Output::begin(raw, self.form.container, written, self.bext())
-                        .map(|out| self.outs.push(out))
+                    match Output::begin(raw, self.form.container, written, self.bext()) {
+                        Ok(out) => {
+                            self.outs.push(out);
+                            Ok(())
+                        }
+                        Err(e) => Err(writing(&self.path, e)),
+                    }
                 }
                 other => {
                     self.outs.extend(other);
@@ -865,7 +925,7 @@ impl PcmSink for PcmFile {
             Err(io::Error::other("the output was taken back"))
         } else if !self.form.split && self.converter.is_none() {
             match self.outs.first_mut() {
-                Some(out) => out.write(bytes),
+                Some(out) => out.write(bytes).map_err(|e| writing(&self.path, e)),
                 None => unreachable!("the output stays open until the pass ends"),
             }
         } else {
@@ -882,12 +942,12 @@ impl PcmSink for PcmFile {
             return Err(io::Error::other("the output was taken back"));
         }
         let mut closed = Ok(());
-        let mut outs = std::mem::take(&mut self.outs).into_iter();
-        for out in outs.by_ref() {
+        let mut outs = std::mem::take(&mut self.outs).into_iter().enumerate();
+        for (k, out) in outs.by_ref() {
             match out.finish() {
                 Ok(long) => self.long_form |= long,
                 Err(e) => {
-                    closed = Err(e);
+                    closed = Err(writing(&self.made[k], e));
                     break;
                 }
             }
@@ -933,7 +993,9 @@ impl PcmFile {
             None => bytes,
         };
         if !self.form.split {
-            return self.outs[0].write(bytes);
+            return self.outs[0]
+                .write(bytes)
+                .map_err(|e| writing(&self.path, e));
         }
         let size = self.sample_bytes;
         let channels = self.lanes.len();
@@ -950,8 +1012,8 @@ impl PcmFile {
                 lane.extend_from_slice(sample);
             }
         }
-        for (out, lane) in self.outs.iter_mut().zip(&self.lanes) {
-            out.write(lane)?;
+        for (k, (out, lane)) in self.outs.iter_mut().zip(&self.lanes).enumerate() {
+            out.write(lane).map_err(|e| writing(&self.made[k], e))?;
         }
         Ok(())
     }
@@ -1573,6 +1635,74 @@ mod tests {
                     assert!(path.exists(), "{}", path.display());
                     std::fs::remove_file(path).unwrap();
                 }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The test hook looks at the file's own name only: an output in a
+    /// directory whose name holds `fails-to-write` writes as any other.
+    #[test]
+    fn r11_p9_the_hook_looks_at_the_file_name_alone() {
+        let dir = temp("hook").join(FAILS_TO_WRITE);
+        std::fs::create_dir_all(&dir).unwrap();
+        for split in [false, true] {
+            let form = PcmForm {
+                split,
+                ..PcmForm::of(Container::Wav)
+            };
+            let (file, failed) = write_through(&dir.join("out.wav"), form, 6 << 20);
+            assert_eq!(failed, None, "{split}");
+            assert_eq!(file.paths().len(), if split { 2 } else { 1 });
+            for path in file.paths() {
+                assert!(path.exists(), "{}", path.display());
+            }
+            drop(file);
+        }
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// A write or a close that fails names the file in its error, as a
+    /// file that cannot be made is named: the one file of the output, or the
+    /// file of the channel that failed of a split output, not the one before
+    /// it; samples converted to another format as well.
+    #[test]
+    fn r11_p9_a_failed_write_names_its_file() {
+        let dir = temp("named");
+        for (split, sample) in [
+            (false, None),
+            (true, None),
+            (false, Some(WavSample::Float32)),
+        ] {
+            for (bytes, at) in [(600, "finish"), (6 << 20, "write")] {
+                let form = PcmForm {
+                    split,
+                    sample,
+                    ..PcmForm::of(Container::Wav)
+                };
+                let (name, failing) = if split {
+                    ("out.wav".to_string(), format!("out.{FAILS_TO_WRITE}.wav"))
+                } else {
+                    let one = format!("out.{FAILS_TO_WRITE}.wav");
+                    (one.clone(), one)
+                };
+                let mut file = PcmFile::create_as(&dir.join(&name), form).unwrap();
+                file.channel_names(&["L".into(), FAILS_TO_WRITE.into()], &[0x1, 0x2]);
+                file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
+                let (err, came) = match file.write(&vec![7u8; bytes]) {
+                    Err(e) => (e, "write"),
+                    Ok(()) => (file.finish().unwrap_err(), "finish"),
+                };
+                assert_eq!(came, at, "{split} {sample:?} {bytes}");
+                let said = err.to_string();
+                let want = format!("writing {}: ", dir.join(&failing).display());
+                assert!(
+                    said.starts_with(&want),
+                    "{split} {sample:?} {bytes}: {said}"
+                );
+                assert_eq!(said.matches("writing ").count(), 1, "{said}");
+                drop(file);
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();

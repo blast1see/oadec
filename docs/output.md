@@ -159,6 +159,9 @@ oadec decode film.thd --on-layout-change split --split-mono -o film.wav
     film.002.L.wav film.002.R.wav film.002.C.wav film.002.LFE.wav ...
 ```
 
+An output named without an extension is split the same way, the label after
+the part's number: `-o film` writes `film.L`, ..., then `film.002.L`, ...
+
 The output named is not itself made.
 
 The run lists the files after its summary, in the order of the channels
@@ -247,7 +250,9 @@ WAVE header is the stream's ([`streaming.md`](streaming.md)).
 ## When writing fails
 
 A write that fails takes back every file of what it ends, finished or not,
-and the run says why in the line of its error (exit 2). Writing is the making
+and the run says why in the line of its error, which names the file it
+could not make, or could not write or close (`writing <file>: <reason>`)
+(exit 2). Writing is the making
 of a file, every write to it, and its closing, where the sizes go into the
 header; it fails where the system refuses one of them: a full disk, a drive
 gone, a name that is a directory or is not allowed. The rule holds in every
@@ -260,8 +265,8 @@ container (`pcm`, `wav` and the RF64 a `wav` becomes, `caf`, `w64`), with
 | one file | the file |
 | `--split-mono` | the file of every channel |
 | `--on-layout-change split` | every part, the ones closed before too |
-| `-p all` of a file | the file of every presentation |
-| `-p all` or `--programme all` read as it arrives (`--json`, `--report`, a pipe) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
+| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation |
+| `-p all` with `--json` or `--report`, of a file or a pipe, and `--programme all` (read as they arrive) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
 | DAMF | the three files of the set |
 | ADM | the file |
 | `--render` | the file, or the file of every loudspeaker |

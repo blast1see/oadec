@@ -10,7 +10,7 @@ authors.workspace = true
 publish = false
 
 [features]
-# Test only, not part of the public API: a file of an output whose name
+# Test only, not part of the public API: a file of an output whose file name
 # holds `fails-to-write` is opened for reading once it is made, so that
 # writing it fails (`output::create_file`). Only the command's
 # dev-dependencies ask for it, for its tests of a failed write; a release

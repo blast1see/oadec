@@ -384,7 +384,9 @@ impl DamfWriter {
                 self.frame[c] = v;
             }
         }
-        self.audio.write_samples(&self.frame)
+        self.audio
+            .write_samples(&self.frame)
+            .map_err(|e| crate::writing(&self.paths[2], e))
     }
 
     /// Writes many frames: `rows` holds the element samples of each frame in
@@ -406,7 +408,9 @@ impl DamfWriter {
                 }
             }
         }
-        self.audio.write_samples(&self.rows)
+        self.audio
+            .write_samples(&self.rows)
+            .map_err(|e| crate::writing(&self.paths[2], e))
     }
 
     /// Writes one event (full on the first occurrence of an element, changed
@@ -443,15 +447,22 @@ impl DamfWriter {
                 object_fields(&mut text, s, p);
             }
         }
-        self.metadata.write_all(text.as_bytes())?;
+        self.metadata
+            .write_all(text.as_bytes())
+            .map_err(|e| crate::writing(&self.paths[1], e))?;
         self.events += 1;
         Ok(())
     }
 
     /// Closes the three files.
     pub fn finish(mut self) -> io::Result<DamfSummary> {
-        self.metadata.flush()?;
-        let frames = self.audio.finish()?;
+        self.metadata
+            .flush()
+            .map_err(|e| crate::writing(&self.paths[1], e))?;
+        let frames = self
+            .audio
+            .finish()
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
         Ok(DamfSummary {
             frames,
             events: self.events,

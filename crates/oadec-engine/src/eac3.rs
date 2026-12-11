@@ -1892,7 +1892,11 @@ impl DiscFit {
         if let Some(sum) = &mut self.open {
             // bytes * 8 * rate / (blocks * 256), times SCALE
             let per_six = u64::from(6 / header.blocks.clamp(1, 6));
-            *sum += header.frame_bytes as u64 * 8 * u64::from(header.sample_rate) * per_six;
+            // saturating: no stream reaches it (two thousand million
+            // syncframes without one that opens a frame), and none can wrap
+            *sum = sum.saturating_add(
+                header.frame_bytes as u64 * 8 * u64::from(header.sample_rate) * per_six,
+            );
         }
     }
 
@@ -8282,6 +8286,18 @@ mod r10_disc {
             })
             .collect();
         (said, fit.misses)
+    }
+
+    /// The sum of a frame stops at the top of `u64` rather than wrapping
+    /// (review İ7b İ3): no stream comes near it, and none can make the rate
+    /// it reads small.
+    #[test]
+    fn r11_p9_the_sum_of_a_frame_saturates() {
+        let mut fit = DiscFit::default();
+        fit.frame(&syncframe(false, StreamType::Independent, 0, 4096, 48_000));
+        fit.open = Some(u64::MAX - 1);
+        fit.frame(&syncframe(false, StreamType::Dependent, 0, 4096, 48_000));
+        assert_eq!(fit.open, Some(u64::MAX));
     }
 
     #[test]

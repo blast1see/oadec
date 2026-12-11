@@ -291,8 +291,13 @@ the rest of the file once. A stream read
 once holds the units that pass reads and the decode takes them after it, so
 nothing of the stream is read twice and nothing is lost: the first second at
 most, and while it looks for the whole payload at most the first 64 MiB of
-the stream. When no whole payload is in them, the files are opened with the
-default mode and no trim configurations, after the note `no whole Object
+the stream. The 64 MiB are of memory: the bytes of the units held, and for
+each unit what keeping it takes besides, its place in the list of units held
+and the allocation of its bytes (about 200 bytes), so that a stream of
+very small units is held within them too, a little less of the stream than
+64 MiB of bytes where the units are of ordinary size. When no whole payload
+is in them, the files are opened with the default mode and no trim
+configurations, after the note `no whole Object
 Audio Metadata payload in the first 64 MiB of a stream read as it arrives`;
 the decode of the file would have looked further, and only then can the two
 differ: in the warp mode and the trim configurations the header declares,
@@ -373,6 +378,13 @@ silently. `--on-layout-change` says what is done:
   exits as the same decode without the change would; what judges it is in
   [`exit-codes.md`](exit-codes.md#a-decode-to-standard-output).
 
+  `split` has no upper limit: every change the decode follows begins a new
+  part (or a new set of an object output, below), so a stream whose layout
+  changes at every unit makes a part of every unit, and with `--split-mono`
+  a file of every channel of each. The bytes written grow with the stream,
+  as the decode does; the count of files grows with the count of changes,
+  which the stream decides. No option caps it in this release.
+
 A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
 layout. An object output takes `split` alone, and of a TrueHD stream alone
@@ -383,7 +395,9 @@ E-AC-3 programme or with `--render`, are refused (exit 2).
 
 `--format damf` or `adm` of a TrueHD stream with `--on-layout-change split`
 (round 11) writes a set for each configuration of the object presentation,
-as `split` writes a part of samples: the first set is the one named,
+with no upper limit on their count (above; a set is the three files of
+DAMF or the one ADM file, and a loss report under `--loss-report`), as
+`split` writes a part of samples: the first set is the one named,
 `OUT.atmos` and its two files (`OUT.wav` for ADM), the second `OUT.002.atmos`
 (`OUT.002.wav`), and so on. A set begins where the configuration changes, or
 the channels of the presentation under one configuration, and each is what a

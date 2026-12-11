@@ -105,10 +105,12 @@ enum Command {
         /// checks its samples, so the report is the same and takes longer.
         #[arg(long)]
         decode: bool,
-        /// TrueHD: the lightest severity that fails the run (exit 7). The
-        /// default, error, is the verdict verify has always given; warning
-        /// also fails on rules no independent source confirms. `oadec rules`
-        /// lists every rule with its severity and source.
+        /// The lightest severity that fails the run (exit 7), on a TrueHD
+        /// stream and on an AC-3 or E-AC-3 one. The default, error, is the
+        /// verdict verify has always given; warning also fails on rules no
+        /// independent source confirms; fatal passes every finding at error,
+        /// those of --require-disc and --require-profile included. `oadec
+        /// rules` lists every rule with its severity and source.
         #[arg(long, value_name = "SEVERITY", value_parser = ["info", "warning", "error", "fatal"])]
         fail_on: Option<String>,
         /// TrueHD: list at most N findings of each rule in full (default 20,
@@ -120,19 +122,23 @@ enum Command {
         /// and when, as CSV.
         #[arg(long, value_name = "FILE")]
         trace_fifo: Option<PathBuf>,
-        /// TrueHD: fail the run (exit 7) unless the stream fits these disc
-        /// formats as it is -- bd, hddvd, dvda, comma-separated. Every run
-        /// reports the fit (Disc:); this makes it part of the verdict.
-        /// AC-3/E-AC-3: bd alone, the bounds of a primary audio stream of a
-        /// Blu-ray Disc (disc.bd_primary).
+        /// TrueHD: hold the stream to these disc formats as it is -- bd,
+        /// hddvd, dvda, comma-separated. Every run reports the fit (Disc:);
+        /// this makes it part of the verdict: a format the stream does not
+        /// fit is a finding at error (disc.required), so the run exits 7 at
+        /// the default --fail-on and below it, and exits 0 under --fail-on
+        /// fatal. AC-3/E-AC-3: bd alone, the bounds of a primary audio
+        /// stream of a Blu-ray Disc (disc.bd_primary, also at error).
         #[arg(long, value_name = "DISC", value_delimiter = ',', value_parser = ["bd", "hddvd", "dvda"])]
         require_disc: Vec<String>,
-        /// AC-3/E-AC-3: fail the run (exit 7) unless the stream fits these
-        /// delivery profiles -- bd-secondary (secondary audio of a Blu-ray
-        /// Disc, disc.bd_secondary), atsc (the access units of ATSC A/52
-        /// Annex G, profile.atsc), cmaf (a CMAF track, ETSI TS 102 366 Annex
-        /// J, profile.cmaf), comma-separated. Nothing is reported of them
-        /// unless asked.
+        /// AC-3/E-AC-3: hold the stream to these delivery profiles --
+        /// bd-secondary (secondary audio of a Blu-ray Disc,
+        /// disc.bd_secondary), atsc (the access units of ATSC A/52 Annex G,
+        /// profile.atsc), cmaf (a CMAF track, ETSI TS 102 366 Annex J,
+        /// profile.cmaf), comma-separated. A profile the stream does not fit
+        /// is a finding at error, so the run exits 7 at the default --fail-on
+        /// and below it, and exits 0 under --fail-on fatal. Nothing is
+        /// reported of them unless asked.
         #[arg(long, value_name = "PROFILE", value_delimiter = ',', value_parser = ["bd-secondary", "atsc", "cmaf"])]
         require_profile: Vec<String>,
         /// TrueHD: also report the census the Coding tools line is drawn

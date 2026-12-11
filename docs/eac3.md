@@ -1155,8 +1155,10 @@ Figure 3-4, all AC-3 2/0 at 44.1 kHz, as their container says too.
 `verify --require-profile` holds the stream to a delivery other than a
 disc's primary audio, one or more of three, comma-separated, and files one
 finding under the rule of each it does not fit, an error that names every
-reason; without the option nothing is said of them. A TrueHD stream refuses
-it.
+reason; without the option nothing is said of them. Being an error, the
+finding fails the run (exit 7) at the default `--fail-on` and below it, and
+`--fail-on fatal` lets the run exit 0 with the finding reported; the same holds
+of `--require-disc bd`. A TrueHD stream refuses it.
 
 - `bd-secondary` (`disc.bd_secondary`): the secondary audio stream of Figure
   3-5 of the BDA white paper, Dolby Digital Plus to 256 kbit/s and 5.1, at
