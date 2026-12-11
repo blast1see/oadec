@@ -9013,6 +9013,46 @@ mod r11_profile {
         );
     }
 
+    /// A frame that will not decode, silence in its place, says nothing of
+    /// the parameters J.1.5.1 keeps: what its `bsi` reads as is of a damaged
+    /// frame. Frame 5 of the fixture is given another bsmod. Where it
+    /// decodes, its checksum right, the stream changes its bsmod and is no
+    /// CMAF track; where its audio is damaged too, the run has its errors
+    /// and none of the profile.
+    #[test]
+    fn r11_p7_a_concealed_frame_says_nothing_of_the_coded_parameters() {
+        const N: usize = 5;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3"
+        );
+        let whole = std::fs::read(path).expect("the fixture");
+        let bytes = FrameHeader::parse(&whole).expect("a frame").frame_bytes;
+        let with = |damaged: bool| {
+            let mut stream = whole.clone();
+            let frame = &mut stream[N * bytes..(N + 1) * bytes];
+            // bsid and bsmod share the sixth byte of an AC-3 syncframe
+            assert_eq!(frame[5], 8 << 3, "bsid 8, bsmod 0");
+            frame[5] |= 1;
+            if damaged {
+                frame[bytes / 4..bytes - 2].fill(0xFF);
+            }
+            oadec_eac3::repair::fix_crcs(frame).expect("a whole syncframe");
+            Source::memory("a stream", stream)
+        };
+        for (damaged, concealed, misses) in [(false, 0, 1), (true, 1, 0)] {
+            let source = with(damaged);
+            let report = report_with(&source, &ReportOptions::default()).expect("a report");
+            assert_eq!(report.pass.concealed, concealed, "damaged {damaged}");
+            let (rules, _) = verify(&source, &[Profile::Cmaf]).expect("a report");
+            let cmaf = rules
+                .iter()
+                .find(|(id, _)| id == "profile.cmaf")
+                .map_or(0, |(_, count)| *count);
+            assert_eq!(cmaf, misses, "damaged {damaged}: {rules:?}");
+        }
+    }
+
     #[test]
     fn a_truehd_stream_refuses_a_profile() {
         let path = concat!(
