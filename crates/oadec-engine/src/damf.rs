@@ -3764,6 +3764,141 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `stream` with the last element of every Object Audio Metadata payload
+    /// declared longer than its payload, as an encoder does of the first of a
+    /// segment: every payload parses as it did, and none is whole
+    /// ([`is_whole`]). One bit of the size is set, and the parity byte of the
+    /// extra data made right again. Also how many payloads there are.
+    fn with_no_whole_payload(stream: &[u8]) -> (Vec<u8>, usize) {
+        let mut out = stream.to_vec();
+        let mut payloads = 0;
+        let mut config = None;
+        for unit in units_in(stream.to_vec()) {
+            let (au, cfg) = AccessUnit::parse(&unit.bytes, config.as_ref()).unwrap();
+            config = Some(cfg);
+            let Some(extra) = au.extra.as_ref() else {
+                continue;
+            };
+            let ExtraKind::Evolution { frame: evo, .. } = &extra.kind else {
+                continue;
+            };
+            let Ok(c) = container::parse_evolution(evo) else {
+                continue;
+            };
+            let block = usize::try_from(unit.offset).unwrap() + au.segments_end();
+            // the header of the block and of the frame, 16 bits each, are
+            // before the frame, and the parity byte ends the block
+            let frame_bit = (block + 4) * 8;
+            let parity =
+                usize::try_from(unit.offset).unwrap() + unit.bytes.len() - extra.trailing_bytes - 1;
+            for p in c.payloads.iter().filter(|p| p.id == PAYLOAD_ID_OAMD) {
+                let whole = Oamd::parse(&p.data).unwrap();
+                let bit = (0..p.data.len() * 8)
+                    .find(|&k| {
+                        let mut d = p.data.clone();
+                        d[k / 8] ^= 0x80 >> (k % 8);
+                        Oamd::parse(&d).is_ok_and(|o| {
+                            !is_whole(&o)
+                                && o.program == whole.program
+                                && o.elements.len() == whole.elements.len()
+                                && o.elements
+                                    .iter()
+                                    .zip(&whole.elements)
+                                    .all(|(a, b)| a.element == b.element)
+                        })
+                    })
+                    .expect("a bit of the size of the last element");
+                let at = frame_bit + p.data_bit + bit;
+                out[at / 8] ^= 0x80 >> (at % 8);
+                out[parity] ^= 0x80 >> (at % 8);
+                payloads += 1;
+            }
+        }
+        (out, payloads)
+    }
+
+    /// A stream read once whose payloads parse and none of which is whole is
+    /// held to its end where the first whole one is wanted, and its output
+    /// is that of its file: the same files, ledger, remarks and findings.
+    /// The decode is given what the pass ahead read of the units held: the
+    /// first payload, which a pass over the file reads too.
+    #[test]
+    fn r11_p7_a_stream_held_to_its_end_gives_the_first_payload_it_read() {
+        let (stream, payloads) = with_no_whole_payload(&fixture_bytes("authored-scene.mlp"));
+        assert!(payloads > 10, "{payloads}");
+        let opts = Options {
+            warp: Some(Warp::Stream),
+            ..Options::default()
+        };
+        let of_file = read_ahead_of(&Source::memory("s", stream.clone()), &opts);
+        let units = units_in(stream.clone());
+        assert!(of_file.first.is_some() && of_file.whole.is_none());
+        assert_eq!(of_file.units, units.len() as u64, "read to the end");
+
+        let dir = std::env::temp_dir().join(format!("oadec-held-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stale.thd");
+        std::fs::write(&path, &stream).unwrap();
+        let run = |source: &Source, side: &str| {
+            let mut remarks = Vec::new();
+            let written = write(source, &dir.join(side).join("out"), &opts, &mut remarks).unwrap();
+            let losses = written.losses.clone();
+            let findings = format!("{:?}", written.findings().unwrap());
+            let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir.join(side))
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    let name = e.file_name().into_string().unwrap();
+                    (name, std::fs::read(e.path()).unwrap())
+                })
+                .collect();
+            files.sort();
+            (String::from_utf8(remarks).unwrap(), losses, findings, files)
+        };
+        let file = run(&Source::file(&path), "file");
+        let cursor = std::io::Cursor::new(stream);
+        let once = run(
+            &Source::once(crate::source::STDIN_NAME, cursor).unwrap(),
+            "once",
+        );
+        assert!(file.0.contains(NO_PAYLOAD_FITS), "{}", file.0);
+        assert_eq!(file.0, once.0, "remarks");
+        assert_eq!(file.1, once.1, "ledger");
+        assert_eq!(file.2, once.2, "findings");
+        assert_eq!(file.3.len(), 3, "a DAMF set");
+        assert!(file.3 == once.3, "files");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let unseen = Cell::new(false);
+        let mut feed = Feed {
+            hold: Some((held(&opts, wants_whole(&opts)), false)),
+            watch: None,
+            whole_too: wants_whole(&opts),
+            opts: &opts,
+            unseen: &unseen,
+        };
+        let mut given = Vec::new();
+        {
+            let mut on_unit =
+                |_: &oadec_truehd::Unit, ahead: Option<Box<Ahead>>, _: bool| -> Result<()> {
+                    given.push(ahead);
+                    Ok(())
+                };
+            for unit in &units {
+                feed.take(unit, &mut on_unit).unwrap();
+            }
+            assert!(feed.hold.is_some(), "held to the end");
+            feed.end(&mut on_unit).unwrap();
+        }
+        assert_eq!(given.len(), units.len());
+        assert!(given[1..].iter().all(Option::is_none));
+        let ahead = given[0].as_ref().expect("with the first unit");
+        assert_eq!(ahead.first, of_file.first);
+        assert_eq!(ahead.units, of_file.units);
+        assert!(ahead.whole.is_none() && !ahead.capped && !ahead.unread);
+    }
+
     /// Review B2: where the decode follows a change of the channel count the
     /// watch did not see ahead of it (a restart header in a later block of a
     /// unit), the watch takes the count of the next restart header it reads
