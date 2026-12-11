@@ -7148,7 +7148,10 @@ def suite(args):
 
 
 def clean():
-    return not run(['git', 'status', '--porcelain']).stdout.strip()
+    # A git that could not run says nothing on stdout too: that is no clean
+    # tree (round 11, a machine that could not start a process any more).
+    status = run(['git', 'status', '--porcelain'])
+    return status.returncode == 0 and not status.stdout.strip()
 
 
 def main():
