@@ -15,7 +15,12 @@ comparison against another decoder can judge it.
 The suite is run as `cargo test --workspace` and is given 30 minutes; on a
 machine busy with other work the unoptimised suite can take longer than
 that, and `--release` and `--timeout` (seconds) change the two. Neither
-changes what a mutation is or which tests judge it.
+changes what a mutation is or which tests judge it, but for two things. A run
+that outlives the timeout is stopped with every process under it, and its
+mutation counts as caught (a suite that does not end does not pass), so the
+timeout is kept a few times the longest run of the suite, not more. And a
+release build has no `debug_assert`: a mutation only one of those catches
+survives `--release` and is caught without it.
 
 The tree must be clean: every mutation is undone with `git checkout --`, and
 the run refuses to start otherwise. Each entry is a bug someone could write,
@@ -44,6 +49,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -7092,7 +7098,38 @@ EXPECTED_SURVIVORS: dict[str, str] = {
 
 
 def run(cmd, env=None, timeout=1800):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    """Runs `cmd` and gives what it said. A run that outlives `timeout` is
+    stopped with every process under it (cargo, the test binaries and what
+    they started) and comes back with `timed_out` set and no exit code of its
+    own: a suite that never ends, a mutation that loops, is not left running
+    behind the pass, nor holding the files the next run of it builds."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env=env, start_new_session=os.name != 'nt')
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        out, err = proc.communicate()
+        timed_out = True
+    done = subprocess.CompletedProcess(cmd, -1 if timed_out else proc.returncode, out, err)
+    done.timed_out = timed_out
+    return done
+
+
+def kill_tree(proc):
+    """Stops `proc` and every process it started, and no other: on Windows
+    by its pid with `taskkill /T`, elsewhere by the session it leads."""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)],
+                       capture_output=True, check=False)
+    else:
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.kill()
 
 
 # The tests write under the temporary directory, and a test that fails leaves
@@ -7152,49 +7189,77 @@ def main():
         print('the tree is not clean; refusing to mutate it')
         return 2
 
+    began = time.monotonic()
     base = suite(args)
     if base.returncode != 0:
-        print('the suite does not pass before any mutation')
+        print('the suite does not pass before any mutation'
+              + (f' (it did not end in {args.timeout} s)' if base.timed_out else ''))
         return 2
-    print('baseline green\n')
+    print(f'baseline green [{round(time.monotonic() - began)} s]\n')
 
     rows = []
+    try:
+        for name, path, old, new in selected:
+            rows.append(mutate(name, path, old, new, args))
+    finally:
+        # The rows of the mutations run so far are told and written whatever
+        # stopped the pass, and every mutated file is back before (mutate).
+        code = summary(rows, args)
+    return code
 
-    for name, path, old, new in selected:
-        src = open(path, encoding='utf-8').read()
+
+def mutate(name, path, old, new, args):
+    """Runs the suite with one mutation and puts the file back, whatever the
+    run does: a run that fails, that never ends, or that is stopped."""
+    src = open(path, encoding='utf-8').read()
+    began = time.monotonic()
+    try:
         open(path, 'w', encoding='utf-8', newline='').write(src.replace(old, new, 1))
         r = suite(args)
-        # A mutation the compiler refuses fails the run before a test has run:
-        # that is a mutation written wrong, and says nothing of the suite.
-        built = 'could not compile' not in r.stderr
-        # What the build said where it failed. A mutation written wrong and a
-        # build that failed for a reason of its own -- a linker that could not
-        # write its file, say -- read the same until this is looked at.
-        said = ([ln.strip() for ln in r.stderr.splitlines() if ln.lstrip().startswith('error')][:4]
-                if not built else [])
-        caught = r.returncode != 0 and built
-        failing = sorted({ln.split()[1] for ln in r.stdout.splitlines()
-                          if ln.startswith('test ') and ln.rstrip().endswith('FAILED')})
+    finally:
         subprocess.run(['git', 'checkout', '--', path], check=True)
-        rows.append({'mutation': name, 'applied': True, 'built': built, 'caught': caught,
-                     'failing_tests': failing[:6], 'failing_count': len(failing), 'build_says': said})
-        expected = name in EXPECTED_SURVIVORS
-        rows[-1]['expected_to_survive'] = expected
-        mark = ('NO BUILD' if not built else
-                'caught' if caught else ('survived' if expected else 'SURVIVED'))
-        print(f'  {mark:9s} {name}'
-              f'{"  by " + ", ".join(failing[:3]) if failing else ""}'
-              f'{f" (+{len(failing) - 3} more)" if len(failing) > 3 else ""}', flush=True)
-        for ln in said:
-            print(f'            {ln[:200]}', flush=True)
+    # A mutation the compiler refuses fails the run before a test has run:
+    # that is a mutation written wrong, and says nothing of the suite.
+    built = 'could not compile' not in r.stderr
+    # What the build said where it failed. A mutation written wrong and a
+    # build that failed for a reason of its own -- a linker that could not
+    # write its file, say -- read the same until this is looked at.
+    said = ([ln.strip() for ln in r.stderr.splitlines() if ln.lstrip().startswith('error')][:4]
+            if not built else [])
+    # A suite that does not end with the mutation does not pass: it is caught
+    # (round 11), by the timeout rather than by a test that says which.
+    caught = (r.returncode != 0 or r.timed_out) and built
+    failing = sorted({ln.split()[1] for ln in r.stdout.splitlines()
+                      if ln.startswith('test ') and ln.rstrip().endswith('FAILED')})
+    row = {'mutation': name, 'applied': True, 'built': built, 'caught': caught,
+           'timed_out': r.timed_out, 'failing_tests': failing[:6],
+           'failing_count': len(failing), 'build_says': said,
+           'seconds': round(time.monotonic() - began)}
+    expected = name in EXPECTED_SURVIVORS
+    row['expected_to_survive'] = expected
+    mark = ('NO BUILD' if not built else
+            'caught' if caught else ('survived' if expected else 'SURVIVED'))
+    print(f'  {mark:9s} {name} [{row["seconds"]} s]'
+          f'{f" (timeout: the suite did not end in {args.timeout} s)" if r.timed_out else ""}'
+          f'{"  by " + ", ".join(failing[:3]) if failing else ""}'
+          f'{f" (+{len(failing) - 3} more)" if len(failing) > 3 else ""}', flush=True)
+    for ln in said:
+        print(f'            {ln[:200]}', flush=True)
+    return row
 
+
+def summary(rows, args):
+    """Tells and writes what the pass found; the exit code."""
     if args.out:
         json.dump(rows, open(args.out, 'w'), indent=1)
     unbuilt = [r for r in rows if not r['built']]
     survived = [r for r in rows if not r['caught'] and r['built']]
     holes = [r for r in survived if not r['expected_to_survive']]
     stale = [r for r in rows if r['caught'] and r['expected_to_survive']]
+    timed_out = [r for r in rows if r['timed_out']]
     print(f'\n{len(rows)} mutations, {len(survived)} survived, {len(holes)} of them unexpected')
+    for r in timed_out:
+        print('  caught by the timeout:', r['mutation'])
     for r in unbuilt:
         print('  does not build:', r['mutation'], '-- write it so that it compiles, or run it again '
               'where what the build said is not about its text')
@@ -7205,7 +7270,9 @@ def main():
         print('  caught, though expected to survive:', r['mutation'],
               '-- take it out of EXPECTED_SURVIVORS')
     shutil.rmtree(SCRATCH, ignore_errors=True)
-    assert clean(), 'the tree was left dirty'
+    if not clean():
+        print('the tree was left dirty')
+        return 2
     print('tree clean')
     return 1 if holes or stale or unbuilt else 0
 
