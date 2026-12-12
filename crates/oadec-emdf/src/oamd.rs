@@ -2150,7 +2150,7 @@ mod tests {
 
     /// Encoders write the first payload of a segment with the size of some other
     /// payload's element. Seven of 144 TrueHD Atmos titles declare more than the
-    /// payload holds, and Shaun of the Dead less. The element is complete and is
+    /// payload holds, and one less. The element is complete and is
     /// read; only the size is wrong, and it is flagged.
     #[test]
     fn a_last_element_declaring_more_than_the_payload_holds_is_read_and_flagged() {
