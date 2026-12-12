@@ -894,7 +894,10 @@ stream laid after a part of itself with its input timing moved does that at
 an invalid branch. The message gives both readings, `a gap of N samples (X
 ms), or the clocks went back 65536 - N samples (Y ms)`, and the magnitude is
 N; which one is true takes a clock outside the elementary stream, such as
-the timestamps of the container it came in. The invalid branch fails the
+the timestamps of the container it came in. Two streams with clocks of
+their own laid end to end, such as the parts of a programme delivered in
+two pieces, can read as a gap too; N is then the difference of the two
+clocks and not the length of missing sound. The invalid branch fails the
 run under the default `--fail-on error` and under `--fail-on warning` alike,
 so the exit code of a stream does not change with the rule. Half the range
 of the clocks bounds what can be named: a gap of about 32 768 samples or
