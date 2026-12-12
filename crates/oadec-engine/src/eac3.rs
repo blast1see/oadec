@@ -2070,9 +2070,12 @@ fn note(reasons: &mut Reasons, kind: &'static str, why: impl FnOnce() -> String)
 /// `convsync` set, and the next where the one before has its six blocks:
 /// A/52 asks `convsync` of the first syncframe of a PES payload, which may
 /// hold several access units, and J.1.4.1 of the first of every sample, so
-/// only a CMAF track needs it of each. Syncframes before the first access
-/// unit opens are not in one, which a CMAF track, beginning with its first
-/// sample, does not have; an access unit the stream ends in is not judged.
+/// only a CMAF track needs it of each. A `convsync` set before the six
+/// blocks are in begins the next access unit there: the one it cuts is a
+/// fault, and the count is aligned again after a loss. Syncframes before the
+/// first access unit opens are not in one, which a CMAF track, beginning with
+/// its first sample, does not have; an access unit the stream ends in is not
+/// judged.
 #[derive(Debug, Default)]
 struct ProfileFit {
     /// Syncframes seen, counted from 0.
@@ -2122,10 +2125,25 @@ impl ProfileFit {
         self.header(n, key, opens, header);
         if opens {
             let have = self.unit.as_ref().map(|(_, parts)| parts[0].1);
+            if let Some((number, parts)) = &mut self.unit
+                && parts[0].1 < 6
+                && convsync(bytes, header)
+            {
+                let (cut, have) = (*number, parts[0].1);
+                note(&mut self.unit_why, "cut", || {
+                    format!(
+                        "access unit {cut} has {have} blocks of independent substream 0 where \
+                         syncframe {n} begins the next with convsync 1, and G.3.3 and F.2 have \
+                         six of every substream"
+                    )
+                });
+                // what else the unit lacks is of the same cut
+                *number += 1;
+                *parts = vec![(key, header.blocks)];
+                return;
+            }
             if have.is_none_or(|have| have >= 6) {
-                let synced = header.blocks >= 6
-                    || oadec_eac3::Bsi::parse(bytes, header)
-                        .is_ok_and(|bsi| bsi.convsync == Some(true));
+                let synced = header.blocks >= 6 || convsync(bytes, header);
                 let next = match self.unit.take() {
                     Some((number, parts)) => {
                         self.judge(number, &parts);
@@ -2431,6 +2449,13 @@ impl ProfileFit {
             });
         }
     }
+}
+
+/// Whether a syncframe has `convsync` set, which one of six blocks does not
+/// carry.
+fn convsync(bytes: &[u8], header: &FrameHeader) -> bool {
+    header.blocks < 6
+        && oadec_eac3::Bsi::parse(bytes, header).is_ok_and(|bsi| bsi.convsync == Some(true))
 }
 
 /// A substream by its key, as a reason names it.
@@ -8696,6 +8721,108 @@ mod r11_profile {
             "ATSC no: no access unit opens: no syncframe of independent substream 0 has six \
              blocks or convsync 1"
         );
+    }
+
+    /// `convsync` 1 inside an access unit is told, under both profiles.
+    #[test]
+    fn r12_p5_convsync_inside_an_access_unit_is_told() {
+        let mut frames = units(2, 3);
+        // the second syncframe of independent substream 0 in access unit 1
+        frames[8] = opener(2, true, 200);
+        let why = "access unit 1 has 2 blocks of independent substream 0 where syncframe 8 \
+                   begins the next with convsync 1, and G.3.3 and F.2 have six of every substream";
+        for profile in [Profile::Atsc, Profile::Cmaf] {
+            let said = said(&frames, profile);
+            assert!(said.contains(why), "{said}");
+        }
+        // of one block a syncframe, at the last of the six
+        let mut ones = units(1, 2);
+        ones[10] = opener(1, true, 200);
+        assert!(said(&ones, Profile::Atsc).contains(
+            "access unit 0 has 5 blocks of independent substream 0 where syncframe 10 begins"
+        ));
+    }
+
+    /// After a loss the access units are counted from the next `convsync`:
+    /// the units after it are whole, and nothing is said of them.
+    #[test]
+    fn r12_p5_the_count_aligns_at_the_next_convsync_after_a_loss() {
+        // a syncframe of independent substream 0 lost in access unit 1 and
+        // its dependent one kept
+        let mut frames = units(1, 4);
+        frames.remove(12 + 4);
+        assert_eq!(
+            said(&frames, Profile::Atsc),
+            "ATSC no: access unit 1 has 5 blocks of independent substream 0 where syncframe 23 \
+             begins the next with convsync 1, and G.3.3 and F.2 have six of every substream"
+        );
+        // and a CMAF track has no more to say: no sample after it opens
+        // with convsync 0, and no set of substreams differs
+        assert_eq!(
+            said(&frames, Profile::Cmaf),
+            "CMAF no: access unit 1 has 5 blocks of independent substream 0 where syncframe 23 \
+             begins the next with convsync 1, and G.3.3 and F.2 have six of every substream"
+        );
+        // the access units are numbered on from the one cut: a dependent
+        // syncframe lost in the one after the next is told in its place
+        let mut fit = ProfileFit::default();
+        let mut later = units(1, 5);
+        later.remove(3 * 12 + 1);
+        later.remove(12 + 4);
+        for (bytes, header) in &later {
+            fit.frame(bytes, header);
+        }
+        assert_eq!(fit.unit_why.len(), 2, "{:?}", fit.unit_why);
+        assert!(
+            fit.unit_why[1]
+                .1
+                .starts_with("access unit 3 has 5 blocks of dependent substream 0"),
+            "{:?}",
+            fit.unit_why
+        );
+        // convsync at every third access unit, as an ATSC stream may have it:
+        // the count aligns at the one after the loss
+        let mut thirds = units(2, 9);
+        for (i, frame) in thirds.iter_mut().enumerate() {
+            if i % 2 == 0 && i % 18 != 0 {
+                *frame = opener(2, false, 200);
+            }
+        }
+        // both syncframes of two blocks lost in access unit 1
+        thirds.drain(8..10);
+        let mut fit = ProfileFit::default();
+        for (bytes, header) in &thirds {
+            fit.frame(bytes, header);
+        }
+        assert_eq!(
+            fit.unit_why,
+            [(
+                "cut",
+                "access unit 2 has 4 blocks of independent substream 0 where syncframe 16 \
+                 begins the next with convsync 1, and G.3.3 and F.2 have six of every substream"
+                    .to_string()
+            )]
+        );
+        assert_eq!(fit.unit.as_ref().map(|(number, _)| *number), Some(8));
+    }
+
+    /// A syncframe of independent substream 1 may carry `convsync` too, and
+    /// cuts nothing: the access units are those of independent substream 0.
+    #[test]
+    fn r12_p5_convsync_of_another_programme_cuts_nothing() {
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            for i in 0..2 {
+                frames.push(opener(3, i == 0, 200));
+                let (bytes, header) = opener(3, true, 200);
+                let header = FrameHeader {
+                    substream_id: 1,
+                    ..header
+                };
+                frames.push((bytes, header));
+            }
+        }
+        assert_eq!(judged(&frames, Profile::Atsc, 2), (vec![], 0));
     }
 
     #[test]
