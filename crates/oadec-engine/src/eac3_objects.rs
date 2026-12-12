@@ -2064,7 +2064,8 @@ pub fn write_as(
     // failed on after them
     let sink = match sink.map(|w| w.join(remarks)) {
         Some(Err(e)) => return Err(e),
-        Some(Ok(sink)) => Some(sink),
+        // a writer that failed took its files away (docs/output.md)
+        Some(Ok(sink)) => sink,
         None => None,
     };
     let (sync_errors, skipped) = pass?;
@@ -2090,7 +2091,11 @@ pub fn write_as(
     if remaining > 0 {
         let mut rows = Vec::new();
         let elements = pl.take_rows(remaining, &mut rows);
-        sink.write_frames(rows.chunks_exact(elements), elements)?;
+        if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
+            // a write that fails takes the files away (docs/output.md)
+            sink.discard();
+            return Err(e.into());
+        }
         rows_written += remaining as u64;
     }
     let summary = sink.finish(timeline.events)?;

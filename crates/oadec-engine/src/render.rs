@@ -40,6 +40,14 @@ pub struct RenderTo {
 }
 
 impl RenderTo {
+    /// Whether the render follows a warp mode: a downmix to 5.1 or 2.0. A
+    /// layout rendered as it is, the virtual 7.1.4 of a binaural render
+    /// among them, has no use for one.
+    #[must_use]
+    pub fn follows_warp(&self) -> bool {
+        downmixes(self.layout)
+    }
+
     /// A render to the loudspeakers of `layout`.
     #[must_use]
     pub const fn speakers(layout: &'static Layout, form: PcmForm) -> Self {
@@ -134,8 +142,12 @@ pub const NO_OBJECTS: &str = "--render renders an object programme (TrueHD prese
      --format wav or pcm";
 
 /// Whether a render to `layout` is a downmix of 5.1 or 2.0, the layouts
-/// whose render follows the warp mode (`SmallLayout::for_warp_mode`).
-fn downmixes(layout: &Layout) -> bool {
+/// whose render follows the warp mode (`SmallLayout::for_warp_mode`): the
+/// rule [`RenderTo::follows_warp`] gives, for a caller that has the layout
+/// and no render yet, as a command line that refuses `--warp-mode` with the
+/// other layouts before it makes one.
+#[must_use]
+pub fn downmixes(layout: &Layout) -> bool {
     matches!(layout.name, "2.0" | "5.1")
 }
 
@@ -306,10 +318,10 @@ impl RenderWriter {
     }
 
     /// Takes the trims of a payload's trim element from `at`, the payload's
-    /// first sample, for every object, its events pushed already included;
-    /// a payload without one keeps the trims before it. Called once the
-    /// timeline has taken the payload. What the layout leaves out of them is
-    /// counted, once per change.
+    /// first sample, for every object and every bed channel rendered as one,
+    /// its events pushed already included; a payload without one keeps the
+    /// trims before it. Called once the timeline has taken the payload. What
+    /// the layout leaves out of them is counted, once per change.
     pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
         let Some(element) = oamd.trim_element() else {
             return;
@@ -1095,11 +1107,12 @@ second line"
         }
     }
 
-    /// The trims of a payload reach every object from the payload's first
-    /// sample, through the timeline as a decode pushes them: an object that
-    /// stays where it is has no event after its first, and takes them all
-    /// the same (round 10, review B1). A payload's trims take effect once the
-    /// timeline has taken it.
+    /// The trims of a payload reach every object (and every bed channel
+    /// rendered as one) from the payload's first sample, through the
+    /// timeline as a decode pushes them: an object that stays where it is
+    /// has no event after its first, and takes them all the same (round 10,
+    /// review B1). A payload's trims take effect once the timeline has taken
+    /// it.
     #[test]
     fn the_trims_of_a_payload_reach_every_object_from_its_start() {
         use crate::oamd::vectors as V;

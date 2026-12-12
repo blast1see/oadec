@@ -23,6 +23,12 @@ const STDIN: &str = "<stdin>";
 /// `fmt ` chunk and the header of the `data` chunk.
 const STREAM_WAVE_HEADER: usize = 12 + 8 + 40 + 8;
 
+/// Bytes of the header of a WAVE stream whose `fmt ` is `fmt`: a stream of
+/// floats has a `fact` chunk too, 12 bytes.
+fn stream_header_of(fmt: &[u8]) -> usize {
+    STREAM_WAVE_HEADER + if fmt[24] == 3 { 12 } else { 0 }
+}
+
 /// What a run that is waited for is given before it is taken to hang.
 const PATIENCE: Duration = Duration::from_secs(120);
 
@@ -239,16 +245,23 @@ fn a_wave_stream_carries_the_samples_of_the_wave_file() {
             fmt, file_fmt,
             "{name}: format, channels, rate or mask differ"
         );
+        // floats have a fact chunk, whose count is unknown on a stream
+        let header = stream_header_of(fmt);
+        if header > STREAM_WAVE_HEADER {
+            let (_, size, count) = chunk(streamed, b"fact");
+            assert_eq!((size, count), (4, &[0xFF; 4][..]), "{name}");
+            let (_, _, file_count) = chunk(&written, b"fact");
+            let align = u16::from_le_bytes([fmt[12], fmt[13]]) as usize;
+            let frames = chunk(&written, b"data").2.len() / align;
+            assert_eq!(file_count, (frames as u32).to_le_bytes(), "{name}");
+        }
         // the data chunk is last, of unknown length, and holds the samples
-        let data_at = STREAM_WAVE_HEADER - 8;
+        let data_at = header - 8;
         assert_eq!(&streamed[data_at..data_at + 4], b"data", "{name}");
         assert_eq!(&streamed[data_at + 4..data_at + 8], &[0xFF; 4], "{name}");
         let (_, size, payload) = chunk(&written, b"data");
         assert_eq!(payload.len(), size as usize, "{name}");
-        assert!(
-            &streamed[STREAM_WAVE_HEADER..] == payload,
-            "{name}: the samples differ"
-        );
+        assert!(&streamed[header..] == payload, "{name}: the samples differ");
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -522,10 +535,15 @@ fn standard_output_holds_the_samples_and_nothing_else() {
     ));
     let mut warned = 0;
     for (name, bytes, extra) in cases {
-        for (format, header) in [("pcm", 0), ("wav", STREAM_WAVE_HEADER)] {
+        for format in ["pcm", "wav"] {
             let mut args = vec!["--format", format];
             args.extend_from_slice(&extra);
             let (file, written) = of_file(&bytes, &args, &dir, "purity");
+            let header = if format == "wav" && !written.is_empty() {
+                stream_header_of(chunk(&written, b"fmt ").2)
+            } else {
+                0
+            };
             let pipe = of_pipe(&bytes, &args);
             let at = format!("{name}, {format}");
             assert_eq!(pipe.status.code(), file.status.code(), "{at}");

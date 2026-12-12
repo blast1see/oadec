@@ -322,13 +322,32 @@ impl DamfWriter {
         for k in 0..program.dynamic_objects {
             atmos.push_str(&format!("      - ID: {}\n", FIRST_OBJECT_ID + k as u32));
         }
-        std::fs::write(&atmos_path, atmos)?;
-
-        let mut metadata = BufWriter::new(File::create(&metadata_path)?);
-        writeln!(metadata, "sampleRate: {sample_rate}")?;
-        writeln!(metadata, "events:")?;
-
-        let audio = CafWriter::create(&audio_path, sample_rate, channels)?;
+        // a file of the set that cannot be made takes back the ones made
+        // before it: a set without all three is none
+        let mut made: Vec<&Path> = Vec::new();
+        // and the error names the file that could not be made
+        let files = (|| -> io::Result<_> {
+            std::fs::write(&atmos_path, atmos).map_err(|e| crate::making(&atmos_path, e))?;
+            made.push(&atmos_path);
+            let mut metadata = BufWriter::new(
+                File::create(&metadata_path).map_err(|e| crate::making(&metadata_path, e))?,
+            );
+            made.push(&metadata_path);
+            writeln!(metadata, "sampleRate: {sample_rate}")?;
+            writeln!(metadata, "events:")?;
+            let audio = CafWriter::create(&audio_path, sample_rate, channels)
+                .map_err(|e| crate::making(&audio_path, e))?;
+            Ok((metadata, audio))
+        })();
+        let (metadata, audio) = match files {
+            Ok(files) => files,
+            Err(e) => {
+                for path in made {
+                    crate::remove_taken_back(path);
+                }
+                return Err(e.into());
+            }
+        };
         Ok(Self {
             audio,
             metadata,
@@ -365,7 +384,9 @@ impl DamfWriter {
                 self.frame[c] = v;
             }
         }
-        self.audio.write_samples(&self.frame)
+        self.audio
+            .write_samples(&self.frame)
+            .map_err(|e| crate::writing(&self.paths[2], e))
     }
 
     /// Writes many frames: `rows` holds the element samples of each frame in
@@ -387,7 +408,9 @@ impl DamfWriter {
                 }
             }
         }
-        self.audio.write_samples(&self.rows)
+        self.audio
+            .write_samples(&self.rows)
+            .map_err(|e| crate::writing(&self.paths[2], e))
     }
 
     /// Writes one event (full on the first occurrence of an element, changed
@@ -424,15 +447,22 @@ impl DamfWriter {
                 object_fields(&mut text, s, p);
             }
         }
-        self.metadata.write_all(text.as_bytes())?;
+        self.metadata
+            .write_all(text.as_bytes())
+            .map_err(|e| crate::writing(&self.paths[1], e))?;
         self.events += 1;
         Ok(())
     }
 
     /// Closes the three files.
     pub fn finish(mut self) -> io::Result<DamfSummary> {
-        self.metadata.flush()?;
-        let frames = self.audio.finish()?;
+        self.metadata
+            .flush()
+            .map_err(|e| crate::writing(&self.paths[1], e))?;
+        let frames = self
+            .audio
+            .finish()
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
         Ok(DamfSummary {
             frames,
             events: self.events,
@@ -652,6 +682,55 @@ mod tests {
         assert_eq!(
             delta, "    samplePos: 1536\n",
             "a depth-only change writes nothing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file of the set that cannot be made takes back the ones made before
+    /// it, and touches no file it did not make: the audio file's place is a
+    /// directory here, and the `.atmos` and metadata files go; with the
+    /// metadata's place taken, the `.atmos` file goes and the audio file of
+    /// another run, there before, stays. The error names the file that
+    /// could not be made.
+    #[test]
+    fn a_set_that_cannot_be_made_leaves_none_of_its_files() {
+        let dir = std::env::temp_dir().join(format!("oadec-damf-unmade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("t.atmos.audio")).unwrap();
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let names = |dir: &Path| {
+            let mut n: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            n.sort();
+            n
+        };
+        let made = DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default());
+        let Err(DamfError::Io(e)) = made else {
+            panic!("the audio file cannot be made")
+        };
+        let named = dir.join("t.atmos.audio").display().to_string();
+        assert!(e.to_string().contains(&named), "{e}");
+        assert_eq!(names(&dir), ["t.atmos.audio"]);
+        std::fs::remove_dir(dir.join("t.atmos.audio")).unwrap();
+        std::fs::create_dir(dir.join("u.atmos.metadata")).unwrap();
+        std::fs::write(dir.join("u.atmos.audio"), b"another run's").unwrap();
+        let made = DamfWriter::create(&dir, "u", &program, 48000, &DamfOptions::default());
+        let Err(e) = made else {
+            panic!("the metadata file cannot be made")
+        };
+        let named = dir.join("u.atmos.metadata").display().to_string();
+        assert!(e.to_string().contains(&named), "{e}");
+        assert_eq!(names(&dir), ["u.atmos.audio", "u.atmos.metadata"]);
+        assert_eq!(
+            std::fs::read(dir.join("u.atmos.audio")).unwrap(),
+            b"another run's"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

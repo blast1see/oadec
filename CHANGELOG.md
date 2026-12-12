@@ -6,6 +6,287 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_render::BedMode` has a new variant, `Object`, and it is the
+  default** (`RenderOptions::default()`): a bed channel rendered as an
+  object at its nominal position and trimmed there, where that was measured
+  (below). Code outside the workspace that matches on `BedMode` needs an
+  arm for it; `BedMode::SpeakerAnchored` is the default of 0.13.0.
+- **`oadec_engine::eac3::ReportOptions` takes `require_profile`**, a
+  `Profiles` set for `verify --require-profile` (`Profiles::NONE` in
+  `ReportOptions::default()`), and **`oadec_engine::api::VerifyOptions` takes
+  `require_profile`**, a `Vec<Profile>` (empty by default). Code outside the
+  workspace that builds either with every field named must name it.
+- **`oadec_eac3::RuleId` has three new variants**, `DiscBdSecondary`,
+  `ProfileAtsc` and `ProfileCmaf`, and `RuleId::ALL` is three longer. The
+  enum is not `#[non_exhaustive]`: a `match` outside the workspace must take
+  the new ones, and code that names the length of `ALL` must change it.
+- **`stream::StreamEvent::ConfigChange` has `new_names` and `new_masks`**:
+  the names and the WAVE speaker bits of the channels after the change, as
+  `Opened` has them, empty where `new` is `None`. Code outside the
+  workspace that builds the variant must name them; a pattern without `..`
+  must take them.
+- **`--bext` reaches the engine through its options**: `output::PcmForm`,
+  `decode::Options` and `eac3::DecodeOptions` have `bext`, and
+  `stream::StreamEvent::Opened` has `first_sample`, the sample of the stream
+  the decode begins at. Code outside the workspace that builds them must
+  name the field (`false` keeps the files as they were). `PcmSink` has
+  `first_sample`, with a default that does nothing.
+- **`decode::WAV_HEADER_LEN`, `decode::WAV_DATA_SIZE_POS` and
+  `stream::STREAM_WAVE_HEADER_LEN` hold for files and streams of integers
+  without `bext` only**: a file or stream of floats has a `fact` chunk
+  (12 bytes, `decode::WAV_FACT_LEN`) before `data`, and `--bext` a `bext`
+  chunk (610 bytes) before `fmt `. In a file of floats the bytes at
+  `WAV_DATA_SIZE_POS` are the size of `fact`, and 68 bytes into a stream of
+  floats is the `fact` chunk, not the samples. Code outside the workspace
+  that reads an output by these constants must find `data` by its chunks.
+- **`oadec_engine::damf::Options` takes `split`**, for `--on-layout-change
+  split` of an object output (`false` in `Options::default()`). Code outside
+  the workspace that builds it with every field named must name it.
+- **`oadec_truehd::RuleId` has a new variant, `TimingGap`** (the rule
+  `timing.gap`, Added), and `RuleId::ALL` is one longer. The enum is not
+  `#[non_exhaustive]`: a `match` on it outside the workspace must take the
+  new one, and code that names the length of `ALL` must change it.
+- **`output::PcmFile` removes the files it made where writing them fails**:
+  a `begin`, `write` or `finish` that fails takes back every file of the
+  output, finished or not, and every later `write` and `finish` returns an
+  error (the new `PcmFile::failed` says so); `nothing` takes them back too,
+  and a `PcmFile` dropped with its files open closes them with what they
+  hold and removes them only where a close fails. The signatures are
+  unchanged; a caller of `api::decode_pcm` with a `PcmFile` of its own no
+  longer finds the files of a write that failed. The rustdoc of `PcmFile`
+  says when.
+
+### Added
+
+- **`verify --require-profile bd-secondary,atsc,cmaf`** holds an AC-3 or
+  E-AC-3 stream to a delivery and fails the run (exit 7) with one finding
+  where it does not fit, each an error that only a run that asks for it
+  files. `bd-secondary` (`disc.bd_secondary`) is the secondary audio of a
+  Blu-ray Disc, Figure 3-5 of the BDA white paper: Dolby Digital Plus to
+  256 kbit/s and 5.1, at 48 kHz. `atsc` (`profile.atsc`) is the access unit
+  of ATSC A/52:2018 Annex G, 3.3: six blocks of every substream, beginning
+  with independent substream 0 of stream type 0, counted from a first frame
+  with `convsync` set where a frame has fewer than six; an AC-3 stream is
+  not judged by it. `cmaf` (`profile.cmaf`) is a CMAF track of ETSI TS 102
+  366 Annex J: those samples, from the first syncframe on, each opening with
+  `convsync` set, the parameters Annex F and J.1.5.1 keep constant,
+  independent substream 0 and at most dependent substream 0 with the `bsid`
+  of J.1.5.2, 48 kHz and 3024 kbit/s at most. A TrueHD stream refuses the
+  option (exit 2). Without it nothing `verify` says changes. Being errors,
+  the findings fail the run at the default `--fail-on` and below it;
+  `--fail-on fatal` passes them (exit 0), as it passes those of
+  `--require-disc`, and the help of the three options now says so.
+- `oadec rules`, its `--json` and `--markdown`, and
+  `docs/conformance-rules.md` list the three new rules.
+- **`--bext`**: a `bext` chunk (EBU Tech 3285, version 1) in each WAVE file
+  of a decode to samples and of `--render`, between `JUNK` and `fmt `. Its
+  time reference is the sample of the stream the file begins at: where
+  `--start` began, and where each part of `--on-layout-change split`
+  begins; the originator is `oadec`, the description, the date, the time
+  and the UMID are empty, so a decode writes the same bytes on every run.
+  Refused with any other container and with `-o -` (exit 2). Without the
+  option the files are unchanged (`docs/output.md`).
+- **`--split-mono` with `--on-layout-change split`**: each part of a
+  stream whose layout changes is split by the labels of its own layout, the
+  part's name first and the label after it (`film.L.wav`, then
+  `film.002.L.wav`, ...; `film.L`, then `film.002.L`, of an output named
+  without an extension). In the library, `output::PcmFile` has
+  `labels_after_the_name`, which names the files so. The two were refused together, since a layout
+  after a change can name its channels otherwise (`docs/output.md`).
+- **`decode --format damf|adm --on-layout-change split` of a TrueHD
+  stream**: a set for each configuration of the object presentation, named
+  as the parts of a sample output are (`OUT.atmos`, `OUT.002.atmos`, ...;
+  `OUT.wav`, `OUT.002.wav`, ... for ADM). Each set is what a decode of its
+  part alone writes, its events timed from its own start, with a loss report
+  of its own under `--loss-report` (`losses.json`, `losses.002.json`, ...),
+  but for three cases the documentation names (a later set's first whole
+  payload is looked for in its first 64 MiB, counted as memory: the bytes
+  of the units held and about 200 bytes for each, so that a stream of very
+  small units is held within the bound as well; the first set of a stream
+  read as it arrives is held so too). A stretch without the
+  presentation ends a set, and the change that brings it back begins the
+  next; a change to a programme no set can be laid out by ends the output,
+  exit 7, as without the option. A stream read as it arrives splits as a
+  file does. A change the decode followed is not a fault by itself. The object
+  output of an E-AC-3 programme and `--render` refuse it (exit 2); without
+  the option the output ends at the change, as before
+  ([`docs/streaming.md`](docs/streaming.md#an-object-output-that-splits)).
+  There is no upper limit on the count of sets or parts: a stream that
+  changes at every unit makes a set (or a part, and with `--split-mono` a
+  file of every channel) of every unit (`docs/streaming.md`, *A layout that
+  changes*).
+  A failed write of a set takes back every set, the ones closed before too,
+  as for the parts of a sample output (`docs/output.md`, *When writing
+  fails*), and so does a stream refused at a later set; a file of them that
+  cannot be removed is said on standard error either way. The help of
+  `--on-layout-change` names the object outputs.
+- **Rule `timing.gap`** (warning): a TrueHD timing jump that is not a valid
+  seamless branch, at which the input clock reads as moving on by more than
+  75 ms and the output clock forward: a gap in the timeline the stream codes
+  that no access unit fills, or both clocks gone back together by the rest
+  of their 16-bit range, which the stream does not tell apart. The message
+  gives both readings (`a gap of N samples (X ms), or the clocks went back M
+  samples (Y ms)`); the magnitude is the gap in samples. A valid branch is
+  not asked: a stream laid after a part of itself goes back there together,
+  and reads as a gap. `timing.invalid_branch` is judged as before
+  ([`docs/truehd.md`](docs/truehd.md#seamless-branches)).
+
+### Changed
+
+- **`decode --render` of an E-AC-3 JOC stream to 2.0, 5.1 and 7.1.4 is no
+  longer experimental.** Round 11 set it against Dolby's renderer on titles
+  held out from the making of the renderer, by rules sealed beforehand: in
+  each of the three layouts 16 of 16 windows of 30 seconds passed (the
+  worst loudspeaker of a window at 30 dB or more, every other at 35 dB), the
+  worst loudspeaker of any window at 38.2 dB. A render of a TrueHD stream
+  stays experimental: the reference tool stops early on long streams, and
+  too few windows could be measured to judge it. So do the other layouts
+  (5.1.2, 5.1.4, 7.1, 7.1.2, 9.1.6, binaural), which the exam did not take.
+  What a render writes is unchanged; the help of `--render`, the README and
+  `docs/render.md` (*The exam of round 11*) say the split.
+- **An object output of a TrueHD stream from a pipe takes less time.** The
+  checks of `verify` that run beside the decode of a stream read once
+  (`--format damf` and `adm` since round 10, `--render` now) were lent its
+  access units one at a time, and the two threads spent more time waking
+  each other than checking. They are handed the bytes the decode reads
+  instead, in pieces of 256 KiB, and frame them as over a file. The first
+  400 MiB of a TrueHD film to DAMF from a pipe took 14% less wall time than
+  0.13.0 and 25% less processor time, and up to 9 MiB more memory (31 MiB);
+  what is written, said and the exit code are the same.
+- **`--render`: a stream's own trims give way to height as Dolby's render
+  was measured to.** Away from ear level the surround trim of a stream's
+  trim configuration gives way to its height trim linearly in |Z|,
+  `surround·min(1, 2Y)·(1 − |Z|) + height·|Z|`, where ETSI TS 103 448
+  pseudocode 17 adds the two; at the ceiling the height trim alone. Dolby's
+  consumer renderer was measured to do so on 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4
+  and 7.1.4, within 0.006 dB at 76 points each, against a rule sealed
+  before the measurement (`docs/render.md`, *Trims*). What changes: the
+  render (every layout, 2.0 and binaural) of a stream whose trim element
+  gives the layout's configuration trims of its own (`global_trim_mode` 2),
+  for objects above or below ear level and behind the front wall. A stream
+  with the automatic trim, or none, renders as before, and so does every
+  decode without `--render`.
+- **`--render`: bed channels are rendered as objects at their positions
+  and trimmed there**, as Dolby's consumer renderer was measured to do on
+  2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4 (every share within
+  0.006 dB, against a rule sealed before the measurement), where ETSI TS
+  103 448 routes them by its table 6 and leaves them untrimmed. On 5.1 and
+  2.0 they take the 5.1 of room balance whatever the stream's warp mode,
+  but under the Pro Logic IIx downmix (the downmix the render uses, so
+  `--warp-mode` decides), whose beds were not measured and keep table 6
+  there. The beds measured were E-AC-3 JOC; the rule applies to TrueHD
+  beds by inference (the renderer is codec-independent after OAMD), not
+  measured. A stream's own trims were measured on beds in configuration 1
+  (5.1 and 2.0); on 7.1 to 7.1.4 and binaural they reach the beds as they
+  reach objects, inferred from the object measurement, not measured on
+  beds.
+  It holds for L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr on those
+  layouts (and binaural); Tsl, Tsr, Lw, Rw and every channel on 9.1.6 were
+  not measured and keep the old path, and the LFE goes to the LFE
+  (`docs/render.md`, *Bed channels*). What changes: the render of a stream
+  with a bed channel other than the LFE, on every layout but 7.1.4 (where
+  each of those channels still plays whole on its own loudspeaker, unless
+  the stream gives configuration 8 trims of its own, inferred as above)
+  and 9.1.6. In the
+  library the new `BedMode::Object` is the default and
+  `BedMode::SpeakerAnchored` is the old reading, kept for measurement;
+  `direct::measured_as_object` and `direct::object_gains` are new.
+- **A render to a layout that is not downmixed asks for no warp mode.**
+  `--render 7.1.4`, `9.1.6` and the other layouts rendered as they are,
+  `binaural` among them, have no use for a warp mode, and the decode under
+  them no longer asks for the stream's: it does not read ahead for the first
+  whole Object Audio Metadata payload, nor count the stream's mode only to
+  forget it. In the library, `damf::Options` with such a `render` and
+  `warp: None` no longer reads as `Warp::Stream`, and the new
+  `render::RenderTo::follows_warp` says which renders follow a mode (5.1
+  and 2.0). The renders of 5.1 and 2.0 still follow the stream's mode by
+  default, and `--warp-mode` is refused with the other layouts as before.
+  What a render writes and says is the same.
+- **`decode --render -` reads standard input once, as it arrives**, as
+  `--format damf` and `adm` have since round 10, and no longer takes it into
+  memory whole: a TrueHD film of 2.6 GB rendered to 7.1.4 from a pipe took
+  28 MiB where it took 2 524 MiB, and the file written is the bytes
+  of the render of the file. A render to 5.1 or 2.0 looks for the stream's
+  warp mode in the first 64 MiB of a stream read once, as an object output
+  does (`docs/streaming.md`, *A render from standard input*). Read once, a
+  render of the first 400 MiB of a TrueHD film from a pipe took the wall
+  time of 0.13.0's (0.95 to 1.00 of it, the median of ten to sixteen pairs
+  of runs in each layout) and about 4% more processor time: the checks of
+  `verify` run beside the decode, as they do for an object output read once.
+- **A decode of an AC-3 or E-AC-3 stream to headerless samples (`--format
+  pcm`) no longer warns of the channel mask.** Such a file has no mask; the
+  warning that a WAVE output gives a channel without a bit ("writing an
+  unassigned mask") said nothing true of it. A TrueHD decode never gave it.
+  Only standard error changes, and only for a programme with a channel WAVE
+  has no bit for; the samples and the exit code are the same.
+- **A WAVE or Wave64 file of floats has a `fact` chunk** between `fmt ` and
+  `data`, as the WAVE format asks of every format that is not integer PCM:
+  the samples of each channel, written with the sizes. This changes the
+  default output of every E-AC-3 decode and every render to `wav` (12 bytes
+  more before the samples) and of every float `w64` (32 bytes more); the
+  samples are the same bytes. A file that becomes RF64 says `0xFFFFFFFF`
+  there and counts in `ds64`; a WAVE stream to standard output says
+  `0xFFFFFFFF` too (its header is 80 bytes for floats). Files of integers
+  are unchanged (`docs/output.md`).
+- **A write that fails takes back every file of what it ends** (exit 2, as
+  before): the making of a file, a write or the closing of one, in every
+  container, with `--split-mono` and `--on-layout-change split`, for DAMF,
+  ADM and `--render`. The paths used to differ: a split output that could
+  not make a file took back the others, a refused stream its files, and
+  every other failure left what it had written, a file whose header said
+  what was handed over or nothing at all. Where `-p all` fails, every
+  presentation goes, from a file or a pipe; read as it arrives (`-p all`
+  with `--json` or `--report`, and `--programme all`), a member that fails
+  is a decode of its own, and only its files go. A file the run did not make is
+  not touched (a DAMF set whose second file cannot be made used to leave
+  the first). A decode that fails on its stream keeps what it decoded, as
+  before; where closing a file of it then fails, that is a failed write,
+  and every part and presentation goes. A file that cannot be removed is
+  said on standard error (`warning: <file> could not be taken back after
+  the failed write: <reason>`), the exit code unchanged. The rule and why:
+  `docs/output.md`, *When writing fails*.
+- The reports of `verify` and of a decode name `timing.gap` where a stream
+  has such a jump: a warning line, and the rule in `--json`. Exit codes do not
+  change under any `--fail-on`: the jump it is named at is an invalid branch,
+  an error already. None of the 127 reference streams has one.
+
+### Fixed
+
+- **An empty standard input to `--render`, `--format damf` or `adm` says
+  `no access units found`** (exit 2), as a render of 0.13.0 did, where it
+  said `the stream can be read once, as it arrives, and it already was`;
+  0.13.0 said that of an object output too. A stream read as it arrives
+  that ends within its first 64 KiB is all head, and every reader of it
+  ends where it ends.
+- **A DAMF set or an ADM file that cannot be made names the file** in the
+  error (`creating <file>: <reason>`), where the run said the system's
+  reason alone and no file. The exit code is 2, as before.
+- **A write or a close that fails once a file is made names the file** in
+  the error (`writing <file>: <reason>`), in every container, with
+  `--split-mono` (the file of the channel that failed) and for DAMF, ADM and
+  `--render`, where the run said the system's reason alone. The exit code
+  is 2, as before.
+- **The rate `verify --require-disc bd` judges an E-AC-3 stream by is that
+  of TS 102 366 F.6.2.2**: the rate of each syncframe from its own block
+  count, summed over a frame. It took the bytes of a frame over the blocks
+  of the syncframe that opens it, and so put a stream whose substreams have
+  different block counts above its rate: 100 bytes of independent substream
+  0 in one block beside 200 of independent substream 1 in six read 450
+  kbit/s, where they are 200. A stream whose syncframes
+  have one block count reads what it did; none of the corpus changes.
+- The pass ahead of a TrueHD object output, which past its first 1200
+  access units only parses while it looks for the first whole Object Audio
+  Metadata payload, now ends that look where the channels of the
+  presentation change under one configuration (their count at a restart
+  header, their assignment at a major sync), as the decode does. Before, it
+  read on and could take the warp mode and trim configurations of the output
+  from a payload of the part after the change, which the output never
+  reaches.
+
 ## [0.13.0] - 2026-12-08
 
 ### Breaking

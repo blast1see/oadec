@@ -280,12 +280,16 @@ fn the_other_commands_that_read_a_stream_take_a_pipe() {
 }
 
 /// A pipe that gives nothing, or bytes that are no stream, is told what a
-/// file of them is told, by its own name.
+/// file of them is told, by its own name: by a command that reads it as it
+/// arrives, and by one that takes it into memory whole (`compare`).
 #[test]
 fn a_pipe_that_holds_no_stream_is_refused_by_name() {
     let dir = temp("refused");
     let out = dir.join("out.pcm");
     let out_name = out.to_str().unwrap();
+    let reference = dir.join("reference.pcm");
+    std::fs::write(&reference, [0u8; 4096]).unwrap();
+    let reference_name = reference.to_str().unwrap();
     for bytes in [Vec::new(), vec![0x5Au8; 4096]] {
         for command in [
             vec!["info", "-"],
@@ -293,6 +297,7 @@ fn a_pipe_that_holds_no_stream_is_refused_by_name() {
             vec!["emdf", "-"],
             vec!["oamd", "-"],
             vec!["decode", "-", "-o", out_name],
+            vec!["compare", "-", "-r", reference_name],
         ] {
             let refused = piped(&command, &bytes);
             assert_eq!(refused.status.code(), Some(2), "{command:?}");
@@ -305,6 +310,35 @@ fn a_pipe_that_holds_no_stream_is_refused_by_name() {
         }
     }
     assert!(!out.exists(), "a refused decode left a file");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An empty pipe to a render or an object output, which read their stream
+/// once as it arrives, is told that it holds no access unit (exit 2), as
+/// v0.13.0 told a render that read the pipe whole, and not that the stream
+/// was read already: a stream that ends within the head that tells the
+/// codecs apart has nothing past it.
+#[test]
+fn r11_p9_an_empty_pipe_to_a_render_holds_no_access_unit() {
+    let dir = temp("empty-once");
+    for (case, extra) in [
+        ("render", &["--render", "5.1"][..]),
+        ("damf", &["--format", "damf"][..]),
+        ("adm", &["--format", "adm"][..]),
+    ] {
+        let out = dir.join(case);
+        let args = [&["decode", "-", "-o", out.to_str().unwrap()][..], extra].concat();
+        let o = piped(&args, &[]);
+        let said = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{case}: {said}");
+        assert!(said.contains("no access units found"), "{case}: {said}");
+        assert!(!said.contains("already was"), "{case}: {said}");
+    }
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "a file was left"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -493,11 +527,13 @@ fn a_long_stream_piped_into_a_report_is_not_held_whole() {
 }
 
 /// Round 10: an object output reads standard input as it arrives, and
-/// holds no more of it than a report does. The stream is a scene followed
-/// by 80 MiB of bytes that form no unit: cheap to decode, and more than the
-/// bound, which a stream taken into memory whole (every object output until
-/// round 10) cannot stay within. The output is that of the file of the same
-/// bytes.
+/// holds no more of it than a report does; round 11: so does a render, to a
+/// layout rendered as it is and to a downmix, which reads ahead for the
+/// stream's warp mode. The stream is a scene followed by 80 MiB of bytes
+/// that form no unit: cheap to decode, and more than the bound, which a
+/// stream taken into memory whole (every object output until round 10,
+/// every render until round 11) cannot stay within. The output is that of
+/// the file of the same bytes.
 #[test]
 fn a_long_stream_piped_into_an_object_output_is_not_held_whole() {
     if !peak_measurable("a_long_stream_piped_into_an_object_output_is_not_held_whole") {
@@ -509,23 +545,33 @@ fn a_long_stream_piped_into_an_object_output_is_not_held_whole() {
     long.resize(scene.len() + (80 << 20), 0);
     let file = dir.join("long.mlp");
     std::fs::write(&file, &long).unwrap();
-    for format in ["damf", "adm"] {
-        let target = |side: &str| dir.join(side).join("out").to_str().unwrap().to_string();
+    for output in [
+        ["--format", "damf"],
+        ["--format", "adm"],
+        ["--render", "7.1.4"],
+        ["--render", "5.1"],
+    ] {
+        // an object output is named without its extension, a render with it
+        let name = if output[0] == "--render" {
+            "out.wav"
+        } else {
+            "out"
+        };
+        let target = |side: &str| dir.join(side).join(name).to_str().unwrap().to_string();
         let (pipe, peak) = piped_with_peak(
-            &["decode", "-", "--format", format, "-o", &target("pipe")],
+            &[&["decode", "-", "-o", &target("pipe")][..], &output].concat(),
             |to| {
                 let _ = to.write_all(&long);
             },
         );
-        let by_file = oadec(&[
-            "decode",
-            file.to_str().unwrap(),
-            "--format",
-            format,
-            "-o",
-            &target("file"),
-        ]);
-        let at = format!("{format} of a scene and 80 MiB after it");
+        let by_file = oadec(
+            &[
+                &["decode", file.to_str().unwrap(), "-o", &target("file")][..],
+                &output,
+            ]
+            .concat(),
+        );
+        let at = format!("{output:?} of a scene and 80 MiB after it");
         assert_eq!(pipe.status.code(), by_file.status.code(), "{at}");
         assert_eq!(pipe.status.code(), Some(7), "{at}: {}", text(&pipe.stderr));
         let mut written: Vec<String> = std::fs::read_dir(dir.join("file"))

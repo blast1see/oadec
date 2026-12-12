@@ -86,13 +86,6 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
              standard output is one stream: name a file"
         );
     }
-    if asked.split_mono && asked.on_layout_change == Some(LayoutChange::Split) {
-        anyhow::bail!(
-            "--split-mono and --on-layout-change split both make files of the output's name, \
-             and a layout that follows a change may name its channels differently: ask for one \
-             of them"
-        );
-    }
     if asked.to_stdout && asked.on_layout_change == Some(LayoutChange::Split) {
         anyhow::bail!(
             "--on-layout-change split writes each layout to a file of its own (out.wav, \
@@ -117,7 +110,13 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
              caf or w64; an object output writes its ledger with --loss-report"
         );
     }
-    if objects.is_some() && asked.on_layout_change.is_some() {
+    // a TrueHD object output takes split (round 11), which writes a set of
+    // each configuration; it has no other way to go on past a change
+    if objects.is_some()
+        && asked
+            .on_layout_change
+            .is_some_and(|p| p != LayoutChange::Split)
+    {
         anyhow::bail!(LAYOUT_CHANGE_IS_SAMPLES);
     }
     if objects.is_some() && asked.pipeline_stats {
@@ -237,8 +236,8 @@ mod tests {
             on_layout_change: Some(LayoutChange::Split),
             ..split
         };
-        let refused = check(&parts).expect_err("refused");
-        assert!(refused.to_string().contains("ask for one"), "{refused}");
+        // a file of each channel of each part
+        assert!(check(&parts).is_ok());
     }
 
     /// No test can hand the binary a terminal through a pipe, so the

@@ -1,14 +1,20 @@
-//! Experimental object-audio renderer: beds and objects of an object-audio
-//! programme to a loudspeaker layout.
+//! Object-audio renderer: beds and objects of an object-audio programme to a
+//! loudspeaker layout. Its renders of E-AC-3 JOC programmes to 2.0, 5.1 and
+//! 7.1.4 passed an exam against Dolby's renderer on held-out titles (round
+//! 11); every other render, of TrueHD programmes and to the other layouts,
+//! is experimental (`docs/render.md`).
 //!
 //! Part of the `oadec` object-audio decoder engine; `oadec decode --render`
 //! uses it. The panning law is the Cartesian (allocentric) path of
 //! ITU-R BS.2127-1: the point source panner of clause 7.3.10, which is the
 //! panner of ETSI TS 103 448 clause 5.2.2 too, over the panner targets of
 //! TS 103 448 annex A ([`layout`]); objects are trimmed as TS 103 448
-//! clause 5.3 says ([`trim`]); bed channels follow TS 103 448 table 6, or
-//! on a layout it does not have BS.2127-1 clause 8 (DirectSpeakers) with
-//! the positions ETSI TS 103 420 annex B gives them ([`direct`]); timing and
+//! clause 5.3 says, with a programme's own trims as Dolby's render was
+//! measured to apply them ([`trim`]); bed channels are rendered and trimmed
+//! as objects at their nominal positions where Dolby's render was measured
+//! to do so, else follow TS 103 448 table 6, or on a layout it does not
+//! have BS.2127-1 clause 8 (DirectSpeakers) with the positions ETSI TS 103
+//! 420 annex B gives them ([`direct`]); timing and
 //! ramps follow BS.2127-1 clauses 7.2 and 6.4.1
 //! ([`renderer`]). The OAMD position reaches the panner through TS 103 420
 //! table B.3, which is what the programme model's positions already are.

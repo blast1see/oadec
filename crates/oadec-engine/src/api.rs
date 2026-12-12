@@ -38,7 +38,7 @@ pub use crate::damf::{Options as ObjectOptions, Warp, Written as TrueHdObjects};
 pub use crate::decode::{
     Decoded as TrueHdPcm, OnError, Order, PcmBytes, PcmFile, PcmSink, WavSample, WavSpec,
 };
-pub use crate::eac3::Report as Ac3Report;
+pub use crate::eac3::{Profile, Profiles, Report as Ac3Report};
 pub use crate::eac3_objects::{
     JocCompat, JocLowBand, JocLowFir, JocLowFirError, JocOverrides, JocPhase, JocPhaseError,
     Written as Ac3Objects,
@@ -67,6 +67,11 @@ pub const BUFFER_IS_TRUEHD: &str = "--trace-fifo is about the decoder buffer of 
 pub const DISC_OF_AC3_IS_BD: &str = "--require-disc takes bd alone for an AC-3 or E-AC-3 \
      stream: the bounds of a primary audio stream of Blu-ray Disc are the ones of the family \
      the checks know; hddvd and dvda are about a TrueHD stream";
+
+/// What `--require-profile` on a TrueHD stream is told.
+pub const PROFILE_IS_AC3: &str = "--require-profile holds an AC-3 or E-AC-3 stream to the \
+     secondary audio of Blu-ray Disc (bd-secondary), the access units of ATSC A/52 (atsc) or a \
+     CMAF track (cmaf); a TrueHD stream has --require-disc";
 
 /// What `--on-error` on an AC-3 family stream is told.
 pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode does with an \
@@ -239,6 +244,9 @@ pub struct VerifyOptions {
     /// Of an AC-3 family stream: the programme reported on; `None` for
     /// programme 0. A TrueHD stream refuses it.
     pub programme: Option<u8>,
+    /// Of an AC-3 family stream: the delivery profiles it must fit for the
+    /// run to pass. A TrueHD stream refuses it.
+    pub require_profile: Vec<Profile>,
 }
 
 /// What `verify` found.
@@ -338,11 +346,15 @@ fn verified(
                 decode: options.decode,
                 programme: options.programme,
                 require_bd: !options.require_disc.is_empty(),
+                require_profile: options.require_profile.iter().copied().collect(),
             },
         )?));
     }
     if options.programme.is_some() {
         return Err(refusal(PROGRAMME_IS_AC3));
+    }
+    if !options.require_profile.is_empty() {
+        return Err(refusal(PROFILE_IS_AC3));
     }
     Ok(Verified::TrueHd(of_truehd(
         name,
@@ -626,6 +638,7 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         // the sink is what decides the samples written, too
         sample_format: None,
         split_mono: false,
+        bext: false,
     }
 }
 
@@ -682,6 +695,7 @@ pub fn decode_pcm(
             on_error: options.on_error.unwrap_or(OnError::Conceal),
             sample_format: None,
             split_mono: false,
+            bext: false,
         },
         sink,
         remarks,

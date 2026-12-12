@@ -406,7 +406,10 @@ fn without_whole_payloads(stream: &[u8]) -> Vec<u8> {
 /// written, as one of whole payloads is. It is refused at that payload,
 /// from a file and from a pipe, whatever is asked of the whole payload it
 /// has none of (round 10, G8c R1): the run says nothing of a warp mode or of
-/// trims it would have declared, nor of a hold given up.
+/// trims it would have declared, nor of a hold given up. A render, which
+/// reads standard input once since round 11, is refused alike: to a layout
+/// rendered as it is, to a downmix that follows the stream's warp mode, and
+/// to mono files.
 #[test]
 fn a_first_payload_that_is_not_whole_is_judged_before_anything_is_written() {
     let dir = temp("not-whole");
@@ -451,8 +454,39 @@ fn a_first_payload_that_is_not_whole_is_judged_before_anything_is_written() {
             }
         }
     }
+    for render in RENDERS {
+        for from in [input.to_str().unwrap(), "-"] {
+            let target = out.join("render.wav");
+            let mut args = vec!["decode", from, "-o", target.to_str().unwrap()];
+            args.extend(render);
+            let o = if from == "-" {
+                oadec_piped(&args, &moved)
+            } else {
+                oadec(&args)
+            };
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {said}");
+            assert!(
+                said.contains("in column 0 of the audio"),
+                "{args:?}: {said}"
+            );
+            assert!(!said.contains("warning: access unit"), "{args:?}: {said}");
+            assert!(!said.contains("note:"), "{args:?}: {said}");
+            assert_eq!(files(&out), Vec::<String>::new(), "{args:?}");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The renders the tests of a stream read once run: to a layout rendered as
+/// it is, to the downmixes that follow the stream's warp mode, and to mono
+/// files, which a refusal after they opened takes away every one of.
+const RENDERS: [&[&str]; 4] = [
+    &["--render", "7.1.4"],
+    &["--render", "5.1"],
+    &["--render", "2.0"],
+    &["--render", "7.1.4", "--split-mono"],
+];
 
 /// The pass that reads the first payload ahead reads one second of access
 /// units at most. A stream whose first payload comes later is judged when
@@ -644,9 +678,11 @@ fn defaults_and_none(format: &str) -> [&'static [&'static str]; 2] {
 /// from, under every option, and the decode takes them after it. A stream
 /// whose first payload moves an element is refused before anything is
 /// written, by the pass ahead, whole payloads or not (where none is whole,
-/// the pass holds the stream to its end under the defaults); one whose
+/// the pass ends at that first payload, as it does where one is: a whole
+/// payload would name nothing for a stream refused); one whose
 /// first payload comes after the first second is refused where the decode
-/// meets it, the files begun taken away: exit 2, nothing left.
+/// meets it, the files begun taken away: exit 2, nothing left. So for a
+/// render ([`RENDERS`]), which reads standard input once since round 11.
 #[test]
 fn a_stream_read_once_is_refused_as_a_file_of_it_is() {
     let dir = temp("piped-moved");
@@ -690,6 +726,26 @@ fn a_stream_read_once_is_refused_as_a_file_of_it_is() {
                 assert_eq!(files(&out), Vec::<String>::new(), "{tag} {args:?}");
             }
         }
+        for (n, render) in RENDERS.iter().enumerate() {
+            let out = dir.join(format!("out-{tag}-render-{n}"));
+            std::fs::create_dir_all(&out).unwrap();
+            let target = out.join("x.wav");
+            let mut args = vec!["decode", "-", "-o", target.to_str().unwrap()];
+            args.extend(render.iter());
+            let o = oadec_piped(&args, bytes);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(2), "{tag} {args:?}: {said}");
+            assert!(
+                said.contains("in column 0 of the audio"),
+                "{tag} {args:?}: {said}"
+            );
+            assert_eq!(
+                said.contains("warning: access unit"),
+                !ahead,
+                "{tag} {args:?}: {said}"
+            );
+            assert_eq!(files(&out), Vec::<String>::new(), "{tag} {args:?}");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -701,6 +757,9 @@ fn a_stream_read_once_is_refused_as_a_file_of_it_is() {
 /// `--trim-mode none`), as DAMF and as ADM. The stream with trims whose
 /// first payload comes after the first second has them written from the
 /// pipe as from the file: the hold reads on to the first whole payload.
+/// So for a render ([`RENDERS`], round 11): its warp mode, which the stream
+/// with trims declares (normal) in a payload after the first second, is
+/// read from the pipe as from the file.
 #[test]
 fn a_stream_read_once_is_written_as_a_file_of_it_is() {
     let dir = temp("piped-same");
@@ -757,6 +816,137 @@ fn a_stream_read_once_is_written_as_a_file_of_it_is() {
                 );
             }
         }
+        for (n, render) in RENDERS.iter().enumerate() {
+            let mut written = Vec::new();
+            for from in [input.to_str().unwrap(), "-"] {
+                let out = dir.join(format!(
+                    "out-{tag}-render-{n}-{}",
+                    if from == "-" { "pipe" } else { "file" }
+                ));
+                std::fs::create_dir_all(&out).unwrap();
+                let target = out.join("x.wav");
+                let mut args = vec!["decode", from, "-o", target.to_str().unwrap()];
+                args.extend(render.iter());
+                let o = if from == "-" {
+                    oadec_piped(&args, bytes)
+                } else {
+                    oadec(&args)
+                };
+                assert_eq!(o.status.code(), Some(0), "{tag} {args:?}: {}", stderr(&o));
+                written.push((written_in(&out), said_of(&o, from, &out)));
+            }
+            assert!(
+                written[0].0 == written[1].0,
+                "{tag} {render:?}: the pipe wrote other bytes"
+            );
+            assert_eq!(
+                written[0].1, written[1].1,
+                "{tag} {render:?}: what was said"
+            );
+        }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a run that read `from` and wrote into `out` said, the names of the
+/// two and the lines that name a speed left out: what two runs of one
+/// stream, from a file and from a pipe, say alike.
+fn said_of(o: &Output, from: &str, out: &Path) -> Vec<String> {
+    let stream = if from == "-" { "<stdin>" } else { from };
+    stderr(o)
+        .replace(out.to_str().unwrap(), "OUT")
+        .replace(stream, "STREAM")
+        .lines()
+        .filter(|l| !l.contains("realtime"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The files in `dir`, by name, and their bytes.
+fn written_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let names = files(dir);
+    assert!(!names.is_empty(), "{}", dir.display());
+    names
+        .into_iter()
+        .map(|name| {
+            let bytes = std::fs::read(dir.join(&name)).unwrap();
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// A render to 5.1 or 2.0 follows the stream's warp mode, which a stream
+/// read once looks for in its first 64 MiB (round 11, as an object output
+/// does since round 10; `docs/streaming.md`, *A render from standard
+/// input*). The stream here is the stream with trims over and over, its
+/// metadata taken out, past 64 MiB, and then the stream with it, whose
+/// payloads are whole and declare `normal`: built here, no fixture of its
+/// length. From the pipe the render reads it as warping, after the note,
+/// and writes what `--warp-mode warping` writes; from the file, which is
+/// read on to the payload, as normal, and writes what `--warp-mode normal`
+/// writes: the two differ, and only there. A render to 7.1.4 looks for no
+/// warp mode: from the pipe it says no such note and writes the bytes of
+/// the file. Eight renders of four minutes of a stream: some thirteen
+/// minutes in a build without optimisation, so it is run by hand.
+#[test]
+#[ignore = "about thirteen minutes in a debug build: eight renders of 68 MB"]
+fn a_whole_payload_past_the_first_64_mib_of_a_pipe_is_not_waited_for() {
+    let dir = temp("capped");
+    let trims = std::fs::read(fixture("trims/authored-scene-trims.thd")).unwrap();
+    let silent = without_metadata_before(&trims, usize::MAX);
+    let mut long = Vec::new();
+    while long.len() <= 64 << 20 {
+        long.extend_from_slice(&silent);
+    }
+    long.extend_from_slice(&trims);
+    let input = dir.join("long.thd");
+    std::fs::write(&input, &long).unwrap();
+    let note =
+        "no whole Object Audio Metadata payload in the first 64 MiB of a stream read as it arrives";
+    let mut n = 0;
+    let mut run = |from: &str, options: &[&str]| -> (Option<i32>, String, Vec<u8>) {
+        n += 1;
+        let target = dir.join(format!("r{n}.wav"));
+        let mut args = vec!["decode", from, "-o", target.to_str().unwrap()];
+        args.extend(options);
+        let o = if from == "-" {
+            oadec_piped(&args, &long)
+        } else {
+            oadec(&args)
+        };
+        let bytes = std::fs::read(&target).unwrap_or_default();
+        let _ = std::fs::remove_file(&target);
+        (o.status.code(), stderr(&o), bytes)
+    };
+    let file = input.to_str().unwrap();
+    for layout in ["5.1", "2.0"] {
+        let render = ["--render", layout];
+        let (code, said, by_file) = run(file, &render);
+        let (piped_code, piped_said, by_pipe) = run("-", &render);
+        assert_eq!(piped_code, code, "{layout}: {piped_said}");
+        assert!(!by_file.is_empty() && !by_pipe.is_empty(), "{layout}");
+        assert!(!said.contains(note), "{layout}: {said}");
+        assert!(piped_said.contains(note), "{layout}: {piped_said}");
+        assert!(by_file != by_pipe, "{layout}: the two read one warp mode");
+        let (_, _, normal) = run(file, &["--render", layout, "--warp-mode", "normal"]);
+        let (_, _, warping) = run(file, &["--render", layout, "--warp-mode", "warping"]);
+        assert!(
+            by_file == normal,
+            "{layout}: the file is not rendered as normal"
+        );
+        assert!(
+            by_pipe == warping,
+            "{layout}: the pipe is not rendered as warping"
+        );
+    }
+    let render = ["--render", "7.1.4"];
+    let (code, _, by_file) = run(file, &render);
+    let (piped_code, piped_said, by_pipe) = run("-", &render);
+    assert_eq!(piped_code, code, "7.1.4: {piped_said}");
+    assert!(!piped_said.contains(note), "7.1.4: {piped_said}");
+    assert!(
+        !by_file.is_empty() && by_file == by_pipe,
+        "7.1.4: the pipe wrote other bytes"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

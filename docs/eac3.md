@@ -1090,8 +1090,12 @@ a rule of its own, at the frame and substream it is in:
 | `substream.alignment` | an independent substream after 0 with another block count or sample rate | E.1.3.1.2 |
 | `emdf.payload_frequency` | more than one Object Audio Metadata or JOC payload in a frame | TS 103 420, 8.2 and Table 55 |
 | `disc.bd_primary` (an error, under `--require-disc bd` alone) | a stream no Blu-ray Disc takes as primary audio: Dolby Digital over 640 kbit/s or 5.1, Dolby Digital Plus over 4.736 Mbit/s or 7.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.1, Figure 3-4 |
+| `disc.bd_secondary` (an error, under `--require-profile bd-secondary` alone) | a stream no Blu-ray Disc takes as secondary audio: Dolby Digital, or Dolby Digital Plus over 256 kbit/s or 5.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.2, Figure 3-5 |
+| `profile.atsc` (an error, under `--require-profile atsc` alone) | an access unit without six blocks of every substream, counted, in frames of fewer than six blocks, from the first frame with `convsync` set, or one that opens at a syncframe of stream type 2 | A/52:2018, Annex G, 3.3 |
+| `profile.cmaf` (an error, under `--require-profile cmaf` alone) | what an ATSC access unit breaks, as a CMAF sample; syncframes before the first sample; a sample of frames of fewer than six blocks that does not open with `convsync` set; a parameter that changes; a substream other than independent and dependent substream 0, or of type 2; acmod 0; another `bsid`, block count, sample rate than J allows; over 3024 kbit/s | TS 102 366 V1.4.1, J.1.4.1, J.1.5, J.3, F.1 |
 
-All are warnings but the information one and the disc: none changes the
+All are warnings but the information one, the disc and the profiles
+(below): none changes the
 exit code of `verify` or of a delivery, and `--fail-on warning` makes them
 count. The
 substream order is followed from the headers alone; the payloads are counted
@@ -1132,15 +1136,84 @@ reused after the band structure changed.
 What a disc allows is judged when a run asks, as it is of a TrueHD stream:
 `verify --require-disc bd` holds the stream to Figure 3-4 of the BDA white
 paper, and files what breaks it under `disc.bd_primary`, an error. The rate
-is the stream's, every substream of every programme: the bytes from one
-syncframe that opens a frame (an AC-3 one, or independent substream 0) to
-the next, over the time the first decodes to. A stream with a syncframe of
+is the stream's, every substream of every programme, as TS 102 366 F.6.2.2
+sums it: the rate of each syncframe, its bytes over the time its own blocks
+decode to, summed from one syncframe that opens a frame (an AC-3 one, or
+independent substream 0) to the next. Before round 11 the bytes of the frame
+were taken over the time the first decodes to, which is the same where every
+syncframe has the blocks of the first, as in every stream measured. A frame
+a finding names is counted in these frames, from 0, where the reasons of a
+profile (below) count syncframes. A stream with a syncframe of
 E-AC-3 is Dolby Digital Plus. The channels are the programme's, the LFE
-channel among them. `hddvd` and `dvda` are refused for this family, and the
-secondary audio stream of Figure 3-5 (Dolby Digital Plus to 256 kbit/s) and
-the bounds of a broadcast are not checked: no option names them yet. Of
+channel among them. `hddvd` and `dvda` are refused for this family; the
+secondary audio stream of Figure 3-5 is a profile (below). Of
 the 807 tracks of the census run with `--require-disc bd`, three break
 Figure 3-4, all AC-3 2/0 at 44.1 kHz, as their container says too.
+
+## Delivery profiles
+
+`verify --require-profile` holds the stream to a delivery other than a
+disc's primary audio, one or more of three, comma-separated, and files one
+finding under the rule of each it does not fit, an error that names every
+reason; without the option nothing is said of them. Being an error, the
+finding fails the run (exit 7) at the default `--fail-on` and below it, and
+`--fail-on fatal` lets the run exit 0 with the finding reported; the same holds
+of `--require-disc bd`. A TrueHD stream refuses it.
+
+- `bd-secondary` (`disc.bd_secondary`): the secondary audio stream of Figure
+  3-5 of the BDA white paper, Dolby Digital Plus to 256 kbit/s and 5.1, at
+  48 kHz. The rate and the channels are read as for `--require-disc bd`.
+  Dolby Digital is not in the figure, and is no secondary audio.
+- `atsc` (`profile.atsc`): the access unit of A/52:2018 Annex G, 3.3, six
+  blocks of every substream the stream carries, beginning with independent
+  substream 0 of stream type 0 (G.3.3 has it of the first syncframe of a PES
+  payload). Where a frame has fewer than six blocks, the first access
+  unit opens at a frame of independent substream 0 with `convsync` set, and
+  each next one where the one before has its six blocks. A/52 asks
+  `convsync` of the first syncframe of a PES payload, which can hold more
+  than one access unit, and an elementary stream does not show where the
+  payloads begin: an access unit that opens without it is no fault here. The
+  frames before the first with `convsync` are in no access unit, and the
+  access unit the stream ends in is not judged: a stream cut anywhere is
+  judged on its whole units, and a stream of fewer than two access units is
+  not judged. Annex G is of E-AC-3: AC-3 streams are not checked by this
+  profile (their carriage is Annex A). ATSC A/53 Part 6, its constraints on
+  E-AC-3, was not checked.
+- `cmaf` (`profile.cmaf`): a CMAF track of TS 102 366 V1.4.1 Annex J. Its
+  sample is the access unit above (J.1.4.1, F.2), and in frames of fewer
+  than six blocks each sample opens with `convsync` set (J.1.4.1). A track
+  begins with its first sample, so a syncframe before it (a dependent one,
+  or one of independent substream 0 without six blocks or `convsync`) is a
+  fault: a stream cut from a track anywhere but a sample is no track. A
+  track ends on a whole sample, but a stream that ends inside one is not
+  judged, as above. The parameters of each
+  substream stay as its first frame has them: `bsid`, `acmod`, `lfeon`, the
+  sample rate, `frmsizecod` of AC-3 (F.1, J.1.5.1), `bsmod` where a frame
+  carries it and `chanmap`, and so does the number of substreams of a
+  sample. `acmod` is never 0; there are independent substream 0 and at most
+  dependent substream 0, none of type 2, of one block count (J.1.5.2.1); an
+  E-AC-3 stream has `bsid` 16, or an independent substream of 6 or 8 under
+  a dependent one (J.1.5.2.2, J.1.5.2.3). J.3 takes 48 kHz and 3024 kbit/s
+  at most. `frmsizecod` is read as written: at 44.1 kHz an AC-3 encoder
+  alternates its lowest bit, which breaks F.1 as written and is at a rate
+  J.3 does not take anyway. ISO/IEC 23000-19, to which J.1.4.1 refers for
+  the track format, was not checked; DASH-IF IOP adds nothing to the
+  elementary stream.
+
+The 80 AC-3 and E-AC-3 streams of the corpus, read whole (139,272
+frames), and the first 60 seconds of 275 E-AC-3 tracks of a library
+(512,432 frames) were run with all three. Every stream above 256 kbit/s,
+above 5.1 or of Dolby Digital is no secondary audio, and nothing else is:
+69 of the corpus and 194 of the library. No access unit of either breaks
+A/52 Annex G or Annex F. One library track, three blocks a frame, sets
+`convsync` on every sixth frame, at one access unit in three: an ATSC
+stream may (a PES payload of three access units), and a CMAF track may not,
+so `cmaf` names it and `atsc` does not. Its head, cut where no sample
+begins, also has syncframes before the first, which `cmaf` names too; every
+other stream and head begins at a sample. Without the option every report
+and exit code is what it was, and the rate `--require-disc bd` reads is
+too: the sum of F.6.2.2 changes none of the corpus
+(`audit/evidence/round-11-2026-12/p5-eac3-profiles.json`).
 
 ## Delta bit allocation, on frames written for it
 

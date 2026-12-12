@@ -54,6 +54,15 @@ committed.
 OADEC_MEDIA=<work directory> cargo test --release -p oadec-cli --test real -- --ignored
 ```
 
+## Release binaries
+
+The tests of the command build it with the test-only feature
+`fails-to-write`, which makes the write of an output whose file name holds
+`fails-to-write` fail on purpose. So an `oadec` binary left in
+`target/release` by `cargo test --release` carries that hook and is not a
+release artifact: a release binary is built on its own, with
+`cargo build --release -p oadec-cli --locked`, as the release workflow does.
+
 ## Commits
 
 One change per commit with a conventional prefix (`feat`, `fix`, `docs`,

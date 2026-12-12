@@ -301,6 +301,169 @@ fn an_eac3_programme_is_split_where_its_channels_change() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// With `--split-mono`, each part is split by the labels of its own layout,
+/// the part's name first and the label after it (`m.L.wav`, then
+/// `m.002.L.wav`): each file the channel of the part it is of, with its
+/// rate, on a TrueHD stream that goes from 2.0 to 5.1 and on an E-AC-3
+/// programme that goes from 2.0 to 7.1. The report lists the files part
+/// after part.
+#[test]
+fn a_split_output_splits_each_part_by_its_own_labels() {
+    let dir = temp("mono");
+    for (case, a, b, bytes) in [
+        ("thd", "truehd-20-44k.thd", "truehd-51-88k.thd", 3),
+        ("ec3", "eac3-20-coupled.ec3", "eac3-71-tones.ec3", 4),
+    ] {
+        let both = [fixture(a), fixture(b)].concat();
+        let whole = dir.join(format!("{case}.w.wav"));
+        let ran = decode(&dir, case, &both, &["--on-layout-change", "split"], &whole);
+        assert!(
+            matches!(ran.status.code(), Some(0 | 7)),
+            "{case}: {}",
+            text(&ran.stderr)
+        );
+        let report_path = dir.join(format!("{case}.json"));
+        let mono = dir.join(format!("{case}.m.wav"));
+        let ran = decode(
+            &dir,
+            case,
+            &both,
+            &[
+                "--on-layout-change",
+                "split",
+                "--split-mono",
+                "--report",
+                report_path.to_str().unwrap(),
+            ],
+            &mono,
+        );
+        assert!(
+            matches!(ran.status.code(), Some(0 | 7)),
+            "{case}: {}",
+            text(&ran.stderr)
+        );
+        assert!(!mono.exists(), "the output named is not made");
+        let said = report(&report_path);
+        assert_eq!(said["split_mono"], true);
+        let files: Vec<PathBuf> = said["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| PathBuf::from(p.as_str().unwrap()))
+            .collect();
+        // every part of the decode without --split-mono, in order
+        let wholes: Vec<PathBuf> = std::iter::once(whole.clone())
+            .chain(
+                (2..)
+                    .map(|k| dir.join(format!("{case}.w.{k:03}.wav")))
+                    .take_while(|p| p.exists()),
+            )
+            .collect();
+        assert!(wholes.len() >= 2, "{case}");
+        let mut seen = 0;
+        for (k, part) in wholes.iter().enumerate() {
+            let bytes_of_part = std::fs::read(part).unwrap();
+            let (channels, rate, data) = wave(&bytes_of_part);
+            let prefix = if k == 0 {
+                format!("{case}.m.")
+            } else {
+                format!("{case}.m.{:03}.", k + 1)
+            };
+            let mine: Vec<&PathBuf> = files[seen..seen + usize::from(channels)].iter().collect();
+            seen += usize::from(channels);
+            for (c, file) in mine.iter().enumerate() {
+                let name = file.file_name().unwrap().to_str().unwrap();
+                let label = name
+                    .strip_prefix(&prefix)
+                    .and_then(|l| l.strip_suffix(".wav"));
+                assert!(
+                    label.is_some_and(|l| !l.contains('.') && l.parse::<u32>().is_err()),
+                    "{case}: {name}"
+                );
+                // a label of the part's own layout, not the number a file
+                // of a channel without a name takes
+                assert!(
+                    label.is_some_and(|l| !l
+                        .strip_prefix("ch")
+                        .is_some_and(|n| n.parse::<u32>().is_ok())),
+                    "{case}: {name} is not named by its layout"
+                );
+                let one = std::fs::read(file).unwrap();
+                let (one_channels, one_rate, one_data) = wave(&one);
+                assert_eq!((one_channels, one_rate), (1, rate), "{name}");
+                let want: Vec<u8> = data
+                    .chunks_exact(bytes * usize::from(channels))
+                    .flat_map(|f| f[c * bytes..(c + 1) * bytes].to_vec())
+                    .collect();
+                assert!(one_data == want.as_slice(), "{name}");
+            }
+        }
+        assert_eq!(seen, files.len(), "{case}: {files:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An output named without an extension is split as one with: the part's
+/// name first, its number included, and the label after it (`x.L`, then
+/// `x.002.L`), never the label before the number (`x.L.002`), which would
+/// take the number for an extension.
+#[test]
+fn r11_p9_a_split_output_without_an_extension_names_the_part_first() {
+    let dir = temp("bare");
+    let both = [fixture("truehd-20-44k.thd"), fixture("truehd-51-88k.thd")].concat();
+    let out = dir.join("x");
+    let ran = decode(
+        &dir,
+        "bare",
+        &both,
+        &["--on-layout-change", "split", "--split-mono"],
+        &out,
+    );
+    assert!(
+        matches!(ran.status.code(), Some(0 | 7)),
+        "{}",
+        text(&ran.stderr)
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("x."))
+        .collect();
+    names.sort();
+    let (second, first): (Vec<&String>, Vec<&String>) =
+        names.iter().partition(|n| n.starts_with("x.002."));
+    assert_eq!(first.len(), 2, "{names:?}");
+    assert_eq!(second.len(), 6, "{names:?}");
+    for name in &names {
+        let label = name.rsplit('.').next().unwrap();
+        assert!(label.parse::<u32>().is_err(), "{name} ends in a number");
+    }
+    for name in first {
+        assert!(name.matches('.').count() == 1, "{name}");
+    }
+    for name in second {
+        assert!(name.matches('.').count() == 2, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A part that cannot be made fails the write of the decode, which takes
+/// back every part, the first one written and closed too (exit 2); what
+/// stood in the way stays.
+#[test]
+fn a_part_that_cannot_be_made_takes_back_the_parts_before_it() {
+    let dir = temp("unmade");
+    let (a, b) = (fixture("truehd-20-44k.thd"), fixture("truehd-51-88k.thd"));
+    let both = [a, b].concat();
+    std::fs::create_dir_all(dir.join("out.002.wav").join("inside")).unwrap();
+    let out = dir.join("out.wav");
+    let ran = decode(&dir, "both", &both, &["--on-layout-change", "split"], &out);
+    assert_eq!(ran.status.code(), Some(2), "{}", text(&ran.stderr));
+    assert!(!out.exists(), "the first part goes");
+    assert!(dir.join("out.002.wav").join("inside").is_dir());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Split cannot go to standard output, and an object output takes no
 /// layout policy.
 #[test]
@@ -334,5 +497,147 @@ fn split_is_refused_where_it_has_no_files_to_write() {
         out.to_str().unwrap(),
     ]);
     assert_eq!(ran.status.code(), Some(2));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `oadec decode -` of `bytes` given on standard input, with `args`.
+fn decode_stdin(bytes: &[u8], args: &[&str]) -> Output {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(["decode", "-"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run oadec");
+    let mut stdin = child.stdin.take().unwrap();
+    let bytes = bytes.to_vec();
+    let feeding = std::thread::spawn(move || {
+        let _ = stdin.write_all(&bytes);
+    });
+    let ran = child.wait_with_output().expect("ran");
+    feeding.join().unwrap();
+    ran
+}
+
+/// The files of DAMF set `base` but its header, which names them.
+fn damf_set(base: &Path) -> (Vec<u8>, Vec<u8>) {
+    let file = |ext: &str| {
+        let mut path = base.as_os_str().to_os_string();
+        path.push(ext);
+        std::fs::read(PathBuf::from(path)).expect("written")
+    };
+    (file(".atmos.audio"), file(".atmos.metadata"))
+}
+
+/// A TrueHD stream whose object presentation goes away and comes back
+/// (a stereo stream in the middle) is written to a DAMF set before the
+/// gap and one after it under split, each as the object part alone writes
+/// it, from a file and from standard input alike; the loss report is one
+/// a set. Without split the output ends where the presentation goes away.
+/// The followed change is no fault; the timing of the units laid end to
+/// end is (exit 7), the first problem either way.
+#[test]
+fn a_truehd_object_output_is_split_into_sets() {
+    let dir = temp("damf");
+    let scene = fixture("authored-scene.mlp");
+    let both = [scene.clone(), fixture("truehd-20-44k.thd"), scene.clone()].concat();
+    let alone = dir.join("alone");
+    let ran = decode(&dir, "alone", &scene, &["--format", "damf"], &alone);
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
+    let split = ["--format", "damf", "--on-layout-change", "split"];
+    let file = dir.join("file");
+    let losses = dir.join("losses.json");
+    let mut args = split.to_vec();
+    args.extend_from_slice(&["--loss-report", losses.to_str().unwrap()]);
+    let ran = decode(&dir, "both", &both, &args, &file);
+    let said = text(&ran.stderr);
+    let joined = "first problem: access unit 2511: timing jump";
+    assert_eq!(ran.status.code(), Some(7), "{said}");
+    assert!(
+        said.contains(joined) && !said.contains("config.changed"),
+        "{said}"
+    );
+    assert!(
+        said.contains("split at access unit 2400 (byte 546456): the presentation is not in"),
+        "{said}"
+    );
+    assert_eq!(damf_set(&file), damf_set(&alone), "the first set");
+    assert_eq!(
+        damf_set(&dir.join("file.002")),
+        damf_set(&alone),
+        "the second set"
+    );
+    assert!(!dir.join("file.003.atmos").exists());
+    assert!(losses.exists() && dir.join("losses.002.json").exists());
+    let piped = dir.join("piped");
+    let mut args = split.to_vec();
+    args.extend_from_slice(&["-o", piped.to_str().unwrap()]);
+    let ran = decode_stdin(&both, &args);
+    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+    assert!(text(&ran.stderr).contains(joined));
+    assert_eq!(
+        damf_set(&piped),
+        damf_set(&alone),
+        "the first set read once"
+    );
+    assert_eq!(damf_set(&dir.join("piped.002")), damf_set(&alone));
+    // ADM: a file a set
+    let adm = dir.join("adm");
+    let ran = decode(
+        &dir,
+        "both",
+        &both,
+        &["--format", "adm", "--on-layout-change", "split"],
+        &adm,
+    );
+    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+    assert!(dir.join("adm.wav").exists() && dir.join("adm.002.wav").exists());
+    // without split: one set, the first part's
+    let stop = dir.join("stop");
+    let ran = decode(&dir, "both", &both, &["--format", "damf"], &stop);
+    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+    assert!(!text(&ran.stderr).contains("split at"));
+    assert_eq!(damf_set(&stop), damf_set(&alone));
+    assert!(!dir.join("stop.002.atmos").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Split of an object output is for a TrueHD stream: the object output of
+/// an E-AC-3 programme and a render refuse it, and an object output still
+/// refuses stop and fixed.
+#[test]
+fn object_split_is_refused_where_it_has_no_sets_to_write() {
+    let dir = temp("damf-refused");
+    let out = dir.join("out");
+    for (stream, args, words) in [
+        (
+            "authored-scene.ec3",
+            vec!["--format", "damf", "--on-layout-change", "split"],
+            "the object output of an E-AC-3 programme takes no --on-layout-change",
+        ),
+        (
+            "authored-scene.mlp",
+            vec!["--render", "2.0", "--on-layout-change", "split"],
+            "--on-layout-change and --start are of a decode of channels",
+        ),
+        (
+            "authored-scene.mlp",
+            vec!["--format", "damf", "--on-layout-change", "stop"],
+            "--on-layout-change says what a decode to samples",
+        ),
+        (
+            "authored-scene.mlp",
+            vec!["--format", "adm", "--on-layout-change", "fixed"],
+            "--on-layout-change says what a decode to samples",
+        ),
+    ] {
+        let ran = decode(&dir, "in", &fixture(stream), &args, &out);
+        let said = text(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(2), "{stream} {args:?}: {said}");
+        assert!(said.contains(words), "{stream} {args:?}: {said}");
+    }
+    assert!(!dir.join("out.atmos").exists() && !dir.join("out.wav").exists());
     std::fs::remove_dir_all(&dir).ok();
 }

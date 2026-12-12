@@ -300,8 +300,10 @@ pub(crate) enum LayoutChangeArg {
     Fixed,
     /// Go on in the new layout in a file of its own: the samples after the
     /// change are written to the next part, `NAME.002.wav`, `NAME.003.wav`,
-    /// each with its own header. A change the stream signals and the decode
-    /// followed is not a fault by itself. Refused with -o -.
+    /// each with its own header; the object output of a TrueHD stream, to
+    /// the next set (`OUT.002.atmos`; `OUT.002.wav` for ADM). A change the
+    /// stream signals and the decode followed is not a fault by itself.
+    /// Refused with -o - and --render.
     Split,
 }
 

@@ -10,6 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/hrir.rs"]
+mod hrir;
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -464,11 +467,16 @@ fn standard_output_takes_the_sample_format_asked_for() {
     assert_eq!(got, ints.iter().map(|v| v * 256).collect::<Vec<_>>());
     let o = oadec(&["decode", s(&input), "-o", "-", "--sample-format", "f32"]);
     ok(&o);
-    // the stream header: RIFF and data of unknown length, an extensible fmt
+    // the stream header: RIFF and data of unknown length, an extensible fmt,
+    // and for floats a fact chunk whose count is unknown too
     let b = &o.stdout;
     let (_, bits, float, _) = fmt_body(b, 20);
     assert_eq!((bits, float), (32, true));
-    let floats: Vec<f64> = b[68..]
+    assert_eq!(&b[60..64], b"fact");
+    assert_eq!(u32_le(b, 64), 4);
+    assert_eq!(u32_le(b, 68), u32::MAX);
+    assert_eq!(&b[72..76], b"data");
+    let floats: Vec<f64> = b[80..]
         .as_chunks::<4>()
         .0
         .iter()
@@ -662,6 +670,7 @@ fn the_help_names_every_sample_output() {
     for words in [
         "PCM/WAV/CAF/W64: channel order of the samples",
         "PCM/WAV/CAF/W64: what to do when the channels",
+        "DAMF/ADM: the object output of a TrueHD stream takes split alone",
         "PCM/WAV/CAF/W64: the report of the decode as JSON",
         "PCM/WAV/CAF/W64: write the JSON report",
         "A sample output (PCM, WAVE, CAF, Wave64) needs no policy",
@@ -950,8 +959,9 @@ fn wide_eac3(dir: &Path) -> PathBuf {
 /// the warning of a mask of 0 for the objects of presentation 3, for the
 /// order of `--order stream` and for an E-AC-3 programme with the wide pair,
 /// on every path that warns of one: a file, every presentation and
-/// programme, the decode read as it arrives, each container. An E-AC-3
-/// decode to headerless samples warns as it always has.
+/// programme, the decode read as it arrives, each container that states
+/// its channels. Headerless samples state no channel and carry no mask, so
+/// a decode to them warns of none, E-AC-3 as TrueHD always did.
 #[test]
 fn without_split_mono_the_mask_warnings_are_what_they_were() {
     let dir = temp("said-whole");
@@ -1017,6 +1027,7 @@ fn without_split_mono_the_mask_warnings_are_what_they_were() {
         format!("warning: presentation 3: {OBJECTS}"),
     ];
     let wide_said = vec![format!("warning: {WIDE}")];
+    let no_warning: Vec<String> = Vec::new();
     for (input, args, out, want) in [
         (mlp, &["-p", "3", "--json"][..], &wav, &objects),
         (mlp, &["-p", "3", "--format", "caf"], &caf, &objects),
@@ -1035,7 +1046,15 @@ fn without_split_mono_the_mask_warnings_are_what_they_were() {
         ),
         (wide, &[], &wav, &wide_said),
         (wide, &["--json"], &wav, &wide_said),
-        (wide, &["--format", "pcm"], &pcm, &wide_said),
+        (wide, &["--format", "pcm"], &pcm, &no_warning),
+        (wide, &["--format", "pcm", "--json"], &pcm, &no_warning),
+        (
+            wide,
+            &["--programme", "all", "--format", "pcm"],
+            &pcm,
+            &no_warning,
+        ),
+        (mlp, &["-p", "3", "--format", "pcm"], &pcm, &no_warning),
         (
             wide,
             &["--programme", "all", "--json"],
@@ -1046,6 +1065,17 @@ fn without_split_mono_the_mask_warnings_are_what_they_were() {
         let o = oadec(&[&["decode", input, "-o", s(out)][..], args].concat());
         ok(&o);
         assert_eq!(&warnings(&o), want, "{args:?}: {}", stderr(&o));
+    }
+    // the same stream read as it arrives: the WAVE warns, headerless samples
+    // do not
+    let bytes = std::fs::read(wide).unwrap();
+    for (args, out, want) in [
+        (&[][..], &wav, &wide_said),
+        (&["--format", "pcm"][..], &pcm, &no_warning),
+    ] {
+        let o = oadec_fed(&[&["decode", "-", "-o", s(out)][..], args].concat(), &bytes);
+        ok(&o);
+        assert_eq!(&warnings(&o), want, "stdin {args:?}: {}", stderr(&o));
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1171,9 +1201,175 @@ fn a_split_output_that_cannot_make_a_file_leaves_none() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The names in `dir` that begin with `prefix`, sorted.
+fn names_in(dir: &Path, prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A write that fails takes back every file of what it ends (exit 2): here
+/// the file of a member, of a part or of the set cannot be made, its name
+/// being a directory, which stands as it was. Every presentation (`-p all`):
+/// the files of the others, made and written, go with it, from a file and
+/// from a pipe alike, since without a report a pipe is read whole first.
+/// Read as it arrives (`--json`, from a file or a pipe), each presentation
+/// is a decode of its own, and only the one that failed goes. A DAMF set
+/// goes whole.
+#[test]
+fn a_failed_write_takes_back_the_files_of_what_it_ends() {
+    let dir = temp("write-fails");
+    let thd = fixture("truehd-51-88k.thd");
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("all.wav")),
+    ]);
+    ok(&o);
+    let all = names_in(&dir, "all.");
+    assert!(all.len() >= 2, "{all:?}");
+    let last = all.last().unwrap().replacen("all.", "", 1);
+    let bytes = std::fs::read(&thd).unwrap();
+    for (case, extra, kept, piped) in [
+        ("every", &[][..], 0, false),
+        ("streamed", &["--json"][..], 1, false),
+        ("piped", &[][..], 0, true),
+        ("pipedjson", &["--json"][..], 1, true),
+    ] {
+        let wall = dir.join(format!("{case}.{last}"));
+        std::fs::create_dir_all(wall.join("inside")).unwrap();
+        let out = dir.join(format!("{case}.wav"));
+        let input = if piped { "-" } else { s(&thd) };
+        let args = [&["decode", input, "-p", "all", "-o", s(&out)][..], extra].concat();
+        let o = if piped {
+            oadec_fed(&args, &bytes)
+        } else {
+            oadec(&args)
+        };
+        assert_eq!(o.status.code(), Some(2), "{case}: {}", stderr(&o));
+        let left = names_in(&dir, &format!("{case}."));
+        assert_eq!(
+            left.len(),
+            1 + kept * (all.len() - 1),
+            "{case}: {left:?} {}",
+            stderr(&o)
+        );
+        assert!(left.contains(&format!("{case}.{last}")), "{case}");
+        assert!(wall.join("inside").is_dir(), "{case}");
+    }
+    // the objects of the scene as a DAMF set: the audio file cannot be made
+    let scene = fixture("authored-scene.ec3");
+    std::fs::create_dir_all(dir.join("set.atmos.audio").join("inside")).unwrap();
+    let o = oadec(&[
+        "decode",
+        s(&scene),
+        "--format",
+        "damf",
+        "-o",
+        s(&dir.join("set")),
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert_eq!(names_in(&dir, "set."), ["set.atmos.audio"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A write that fails once the file is made names the file in the line of
+/// its error, as a file that cannot be made is named (exit 2): the one file,
+/// and of `--split-mono` the file of the channel that failed. The build of
+/// the tests makes a file whose name holds `fails-to-write` fail to write.
+#[test]
+fn r11_p9_a_failed_write_names_its_file() {
+    let dir = temp("write-named");
+    let thd = fixture("truehd-51-88k.thd");
+    for (case, out, extra, failing) in [
+        (
+            "one",
+            "one.fails-to-write.wav",
+            &[][..],
+            "one.fails-to-write.wav",
+        ),
+        (
+            "mono",
+            "mono.fails-to-write.wav",
+            &["--split-mono"][..],
+            "mono.fails-to-write.L.wav",
+        ),
+    ] {
+        let o = oadec(&[&["decode", s(&thd), "-o", s(&dir.join(out))][..], extra].concat());
+        assert_eq!(o.status.code(), Some(2), "{case}: {}", stderr(&o));
+        let said = stderr(&o);
+        let line = said
+            .lines()
+            .find(|l| l.starts_with("error: "))
+            .unwrap_or_else(|| panic!("{case}: {said}"));
+        let want = format!("writing {}: ", dir.join(failing).display());
+        assert!(line.contains(&want), "{case}: {line}");
+        assert!(names_in(&dir, &format!("{case}.")).is_empty(), "{case}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file the failed write takes back that cannot be removed, here one
+/// another program holds open without letting it be deleted, is said on
+/// standard error by its name and the reason; the run exits 2 as it would.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_taken_back_is_said() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = temp("not-taken-back");
+    let thd = fixture("truehd-51-88k.thd");
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("all.wav")),
+    ]);
+    ok(&o);
+    let all = names_in(&dir, "all.");
+    assert!(all.len() >= 2, "{all:?}");
+    let first = dir.join(all[0].replacen("all.", "held.", 1));
+    let last = all.last().unwrap().replacen("all.", "held.", 1);
+    std::fs::create_dir_all(dir.join(&last).join("inside")).unwrap();
+    // read and write shared, not delete
+    std::fs::write(&first, b"").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(&first)
+        .unwrap();
+    let o = oadec(&[
+        "decode",
+        s(&thd),
+        "-p",
+        "all",
+        "-o",
+        s(&dir.join("held.wav")),
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    let said = stderr(&o);
+    let line = said
+        .lines()
+        .find(|l| l.contains("could not be taken back"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(line.starts_with("warning: "), "{line}");
+    assert!(line.contains(&first.display().to_string()), "{line}");
+    assert!(first.exists());
+    drop(held);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What cannot be done is refused before anything is written (exit 2): a
 /// file of each channel, CAF and Wave64 to standard output; the forms of
-/// samples with an object output; a split output beside parts of layouts.
+/// samples with an object output.
 #[test]
 fn what_the_forms_cannot_do_is_refused() {
     let dir = temp("refused");
@@ -1210,18 +1406,6 @@ fn what_the_forms_cannot_do_is_refused() {
                 "s32",
             ],
             "--sample-format and --split-mono shape a decode to samples",
-        ),
-        (
-            vec![
-                "decode",
-                thd,
-                "-o",
-                o,
-                "--split-mono",
-                "--on-layout-change",
-                "split",
-            ],
-            "ask for one of them",
         ),
         (
             vec!["decode", thd, "-o", o, "--sample-format", "s16"],
@@ -1263,49 +1447,18 @@ fn oadec_fed(args: &[&str], input: &[u8]) -> Output {
 /// oadec's format (`docs/render.md`): every loudspeaker of the virtual 7.1.4
 /// takes it, which is all a binaural render needs to run.
 fn one_direction_hrir(dir: &Path) -> PathBuf {
-    let taps = 4u32;
-    let mut data = Vec::new();
-    for k in 0..taps {
-        let v: f32 = if k == 0 { 0.5 } else { 0.0 };
-        for _ in 0..2 {
-            data.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    let mut b = Vec::new();
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(4 + 24 + 8 + data.len() as u32).to_le_bytes());
-    b.extend_from_slice(b"WAVEfmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    for v in [3u16, 2] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b.extend_from_slice(&48_000u32.to_le_bytes());
-    b.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
-    for v in [8u16, 32] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    b.extend_from_slice(&data);
-    let wav = dir.join("one.wav");
-    std::fs::write(&wav, b).unwrap();
-    std::fs::write(
-        dir.join("one.json"),
-        format!(
-            "{{\"format\": \"oadec-hrir\", \"version\": 1, \"sample_rate\": 48000, \
-             \"taps\": {taps}, \"directions\": [[0, 0, 1.5]], \"source\": \"made by the test\", \
-             \"license\": \"none\"}}"
-        ),
-    )
-    .unwrap();
-    wav
+    let taps = 4;
+    let mut samples = vec![0f32; taps * 2];
+    samples[..2].fill(0.5);
+    hrir::write(dir, "one", 48_000, taps, &[[0.0, 0.0, 1.5]], &samples)
 }
 
 /// Round 10 (2b): the forms of a sample output with what a render takes.
 /// Every target, trimmed (5.1, 2.0, of a TrueHD stream that carries trims)
 /// or not (7.1.4, binaural), of TrueHD and of E-AC-3 JOC under a
 /// `--joc-compat`, read from a file and from standard input (which a render
-/// takes whole), writes the samples of its default render: CAF the floats
+/// reads once, as it arrives, since round 11), writes the samples of its
+/// default render: CAF the floats
 /// as they are, a split Wave64 file of 24-bit integers and headerless 32-bit
 /// integers by the one rule. Standard output and `--all-events` are refused
 /// with every form, before anything is written, as they are without one.

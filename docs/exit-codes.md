@@ -211,7 +211,8 @@ verdict when it followed the change, and every other rule still counts: a
 join of two streams that breaks the timing (`timing.invalid_branch`) is a
 fault, exit 7, whether or not the change was followed. `verify` itself is not
 told what a decode followed, and calls such a stream non-conformant as it
-always did.
+always did. An object output of a TrueHD stream that splits (round 11; a set
+for each configuration) is judged the same way.
 
 `decode -p all` writes every presentation to a file of its own, and
 `decode --programme all` every programme; each run exits with the code of
@@ -287,11 +288,13 @@ for a measurement that is a wrong number under a right name.
 | `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf`, `--warp-mode` | an object output (`--format damf` or `adm`) | a sample output |
 | `--dolby-origin-tag`, `--adm-allow-non-profile-rate`, `--adm-interpolation` | `--format adm` | `--format damf`, and a sample output |
 | `--fps` | `--format damf` | `--format adm`, and a sample output |
-| `--on-layout-change`, `--json`, `--report` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
+| `--json`, `--report` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
+| `--on-layout-change stop`, `fixed` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
 | `--on-layout-change fixed` | an AC-3 or E-AC-3 stream | a TrueHD stream, whose decoder has no layout to keep |
-| `--on-layout-change split` | a sample output to a file | `-o -`, and `--split-mono` |
+| `--on-layout-change split` | a sample output to a file, with `--split-mono` too, and the object output of a TrueHD stream | `-o -`, `--render`, and the object output of an E-AC-3 programme |
 | `--sample-format`, `--split-mono` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`), and `--render` | an object output |
-| `--split-mono` | a sample output to a file | `-o -`, and `--on-layout-change split` |
+| `--split-mono` | a sample output to a file, with `--on-layout-change split` too | `-o -` |
+| `--bext` (`decode`) | a WAVE file (`--format wav`, the default), and `--render` | `--format pcm`, `caf` or `w64`, an object output, and `-o -` |
 | `--programme N` | an AC-3 or E-AC-3 stream, in `decode`, `compare`, `info` and `verify` | a TrueHD stream, an object output, and `-p all` |
 | `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output, and `-p all` |
 | `-p all` (`decode`) | a TrueHD stream to sample files, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `--on-error stop`, `--programme`, `--pipeline-stats` without a report, and an AC-3 or E-AC-3 stream |
@@ -299,6 +302,7 @@ for a measurement that is a wrong number under a right name.
 | `--reference-format` (`compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, whose reference is 32-bit float |
 | `--worst` (`compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream, whose comparison is exact and lists its mismatches (`--report`) |
 | `--require-disc bd` (`verify`) | either family | -- |
+| `--require-profile` (`verify`) | an AC-3 or E-AC-3 stream | a TrueHD stream |
 | `--require-disc hddvd`, `dvda`, `--trace-fifo`, `--census` (`verify`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 
 With an object output a presentation names the object programme of either
@@ -342,11 +346,18 @@ left it readable, which for the AC-3 family is every stream that has a frame,
 since none of its rules is fatal. `--max-per-rule` changes what is listed and
 never a count or a verdict. `--require-disc` adds a finding under
 `disc.required`, an error, for each disc format it names that the stream does
-not fit, so such a stream exits 7; without it the fit is reported and judges
-nothing. Of an AC-3 or E-AC-3 stream it takes `bd` alone, the bounds Figure
+not fit, so such a stream exits 7 at the default `--fail-on` and at `warning`
+or `info`, and exits 0 under `--fail-on fatal`, which passes every finding at
+`error`; without it the fit is reported and judges nothing. Of an AC-3 or E-AC-3 stream it takes `bd` alone, the bounds Figure
 3-4 of the BDA white paper puts on a primary audio stream, and files what
 breaks them under `disc.bd_primary`, an error; nothing is said of the fit
 unless it is asked ([`eac3.md`](eac3.md#what-a-frame-breaks-of-the-constraints-on-an-encoder)).
+`--require-profile` does the same for the deliveries of such a stream other
+than a disc's primary audio: `bd-secondary` (`disc.bd_secondary`), `atsc`
+(`profile.atsc`) and `cmaf` (`profile.cmaf`), each an error filed once where
+the stream does not fit, so it exits 7 at the default `--fail-on` and exits 0
+under `--fail-on fatal`, as with `--require-disc`; a TrueHD stream refuses the option
+([`eac3.md`](eac3.md#delivery-profiles)).
 `--trace-fifo` is about a TrueHD stream and is refused on any other. The
 other commands keep the default: a decode is given no threshold.
 

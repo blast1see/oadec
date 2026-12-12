@@ -105,10 +105,12 @@ enum Command {
         /// checks its samples, so the report is the same and takes longer.
         #[arg(long)]
         decode: bool,
-        /// TrueHD: the lightest severity that fails the run (exit 7). The
-        /// default, error, is the verdict verify has always given; warning
-        /// also fails on rules no independent source confirms. `oadec rules`
-        /// lists every rule with its severity and source.
+        /// The lightest severity that fails the run (exit 7), on a TrueHD
+        /// stream and on an AC-3 or E-AC-3 one. The default, error, is the
+        /// verdict verify has always given; warning also fails on rules no
+        /// independent source confirms; fatal passes every finding at error,
+        /// those of --require-disc and --require-profile included. `oadec
+        /// rules` lists every rule with its severity and source.
         #[arg(long, value_name = "SEVERITY", value_parser = ["info", "warning", "error", "fatal"])]
         fail_on: Option<String>,
         /// TrueHD: list at most N findings of each rule in full (default 20,
@@ -120,13 +122,25 @@ enum Command {
         /// and when, as CSV.
         #[arg(long, value_name = "FILE")]
         trace_fifo: Option<PathBuf>,
-        /// TrueHD: fail the run (exit 7) unless the stream fits these disc
-        /// formats as it is -- bd, hddvd, dvda, comma-separated. Every run
-        /// reports the fit (Disc:); this makes it part of the verdict.
-        /// AC-3/E-AC-3: bd alone, the bounds of a primary audio stream of a
-        /// Blu-ray Disc (disc.bd_primary).
+        /// TrueHD: hold the stream to these disc formats as it is -- bd,
+        /// hddvd, dvda, comma-separated. Every run reports the fit (Disc:);
+        /// this makes it part of the verdict: a format the stream does not
+        /// fit is a finding at error (disc.required), so the run exits 7 at
+        /// the default --fail-on and below it, and exits 0 under --fail-on
+        /// fatal. AC-3/E-AC-3: bd alone, the bounds of a primary audio
+        /// stream of a Blu-ray Disc (disc.bd_primary, also at error).
         #[arg(long, value_name = "DISC", value_delimiter = ',', value_parser = ["bd", "hddvd", "dvda"])]
         require_disc: Vec<String>,
+        /// AC-3/E-AC-3: hold the stream to these delivery profiles --
+        /// bd-secondary (secondary audio of a Blu-ray Disc,
+        /// disc.bd_secondary), atsc (the access units of ATSC A/52 Annex G,
+        /// profile.atsc), cmaf (a CMAF track, ETSI TS 102 366 Annex J,
+        /// profile.cmaf), comma-separated. A profile the stream does not fit
+        /// is a finding at error, so the run exits 7 at the default --fail-on
+        /// and below it, and exits 0 under --fail-on fatal. Nothing is
+        /// reported of them unless asked.
+        #[arg(long, value_name = "PROFILE", value_delimiter = ',', value_parser = ["bd-secondary", "atsc", "cmaf"])]
+        require_profile: Vec<String>,
         /// TrueHD: also report the census the Coding tools line is drawn
         /// from: how often each element of the syntax occurs and with which
         /// values, substream by substream. With --json every counter is
@@ -229,10 +243,21 @@ enum Command {
         /// channel, each named by the channel's label before the extension:
         /// OUT.L.wav, OUT.R.wav, OUT.C.wav, ... (OUT.obj1.wav, ... for the
         /// objects of a TrueHD presentation 3), with the channel's own bit of
-        /// the mask. To files only; an object output, -o - and
-        /// --on-layout-change split refuse it (docs/output.md).
+        /// the mask. To files only; an object output and -o - refuse it.
+        /// With --on-layout-change split, each part is split:
+        /// OUT.L.wav, ..., then OUT.002.L.wav, ... (docs/output.md).
         #[arg(long)]
         split_mono: bool,
+        /// Samples to a WAVE file: a bext chunk (EBU Tech 3285, Broadcast
+        /// Wave, version 1) in each file, its time reference the first
+        /// sample of the file: where --start began the decode, and for a
+        /// part of --on-layout-change split where the part begins; 0 for a
+        /// decode from the start. The originator is oadec, and the date,
+        /// the time and the other fields are empty (docs/output.md). Not
+        /// written unless asked for; --format pcm, caf, w64, an object
+        /// output and -o - refuse it.
+        #[arg(long)]
+        bext: bool,
         /// Render the object programme to a loudspeaker layout as it is
         /// decoded, instead of writing it: 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
         /// 7.1.2, 7.1.4 or 9.1.6; or binaural, for headphones: a virtual
@@ -242,12 +267,17 @@ enum Command {
         /// for integers, --split-mono for a file of each); 5.1 and 2.0 are the
         /// downmixes the stream's warp mode names, or --warp-mode. The
         /// loudspeakers are the panner targets of ETSI TS 103 448 annex A,
-        /// bed channels go to them as its table 6 says, and objects behind
-        /// the front and away from ear level are trimmed as its clause 5.3
-        /// says, by the stream's trims (2.0 by those of the 5.1 it folds;
-        /// 7.1.4 and 9.1.6 only by trims the stream gives). A stream without an
-        /// object programme is refused. Experimental: see docs/render.md for
-        /// what is measured.
+        /// and objects behind the front and away from ear level are trimmed
+        /// as its clause 5.3 says, by the stream's trims (2.0 by those of the
+        /// 5.1 it folds; 7.1.4 and 9.1.6 only by trims the stream gives; a
+        /// stream's own trims as Dolby's renderer was measured to apply
+        /// them). Bed channels are rendered as objects at their nominal
+        /// positions and trimmed there, as Dolby's renderer was measured to,
+        /// where that was measured; elsewhere they are untrimmed, by table 6
+        /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
+        /// programme is refused. E-AC-3 JOC to 2.0, 5.1 and 7.1.4 passed an
+        /// exam against Dolby's renderer; a TrueHD stream, and every other
+        /// layout, are EXPERIMENTAL: see docs/render.md for what is measured.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
         /// --render binaural: the head-related impulse responses to fold the
@@ -434,7 +464,11 @@ enum Command {
         /// samples cannot be told their width changed. fixed: keep the layout
         /// of the first frame group, with silence in the channels a group does
         /// not carry (exit 7), which is what an E-AC-3 decode to a file does
-        /// when this is absent; a TrueHD stream refuses it.
+        /// when this is absent; a TrueHD stream refuses it. split: go on in a
+        /// file of its own (NAME.002.wav, ...). DAMF/ADM: the object output of
+        /// a TrueHD stream takes split alone, and writes a set for each
+        /// configuration (OUT.atmos, OUT.002.atmos, ...; OUT.wav, OUT.002.wav,
+        /// ... for ADM); an E-AC-3 programme and --render refuse it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
         /// PCM/WAV/CAF/W64: the report of the decode as JSON, instead of the
@@ -687,6 +721,10 @@ const SAMPLE_FORM_IS_SAMPLES: &str = "--sample-format and --split-mono shape a d
      samples: they apply to --format pcm, wav, caf or w64 and to --render; an object output \
      writes the samples its format names";
 
+/// What `--bext` with anything but a WAVE file is told.
+const BEXT_IS_WAVE_FILES: &str = "--bext writes a chunk of a WAVE file: it applies to \
+     --format wav, the default, to a file (not -o -), and to --render";
+
 /// What `--warp-mode` with a sample output is told.
 const WARP_IS_OBJECTS: &str =
     "--warp-mode names a warp mode in an object output: it applies to --format damf or adm";
@@ -801,6 +839,7 @@ where
             max_per_rule,
             trace_fifo,
             require_disc,
+            require_profile,
             census,
             programme,
         } => {
@@ -815,6 +854,10 @@ where
                     .collect(),
                 census,
                 programme,
+                require_profile: require_profile
+                    .iter()
+                    .filter_map(|p| api::Profile::from_id(p))
+                    .collect(),
             };
             match piped(&file) {
                 Some(stdin) => stdin.and_then(|stdin| {
@@ -870,6 +913,7 @@ where
             format,
             sample_format,
             split_mono,
+            bext,
             order,
             render,
             hrir,
@@ -970,6 +1014,9 @@ where
             {
                 break 'decode Err(anyhow::anyhow!(render::HRIR_IS_BINAURAL));
             }
+            if bext && (format != FormatArg::Wav || output.as_os_str() == pipe::STDOUT) {
+                break 'decode Err(anyhow::anyhow!(BEXT_IS_WAVE_FILES));
+            }
             if let Some(target) = render {
                 let asked = render::Asked {
                     file,
@@ -980,6 +1027,7 @@ where
                     format,
                     sample_format,
                     split_mono,
+                    bext,
                     presentation,
                     every: every || every_programme,
                     object_options: given_for_objects || trim_mode.is_some(),
@@ -1021,6 +1069,7 @@ where
                 container,
                 sample: sample_format.map(Into::into),
                 split: split_mono,
+                bext,
             });
             if form.is_none() && (sample_format.is_some() || split_mono) {
                 break 'decode Err(anyhow::anyhow!(SAMPLE_FORM_IS_SAMPLES));
@@ -1362,7 +1411,9 @@ where
                 } else if eac3::is_eac3(&source).unwrap_or(false)
                     && matches!(format, Format::Damf | Format::Adm)
                 {
-                    if core_only {
+                    if on_layout_change.is_some() {
+                        Err(anyhow::anyhow!(damf::SPLIT_IS_TRUEHD))
+                    } else if core_only {
                         // The object programme is the whole programme and the JOC
                         // downmix needs every channel of it, so the two cannot be
                         // asked for together.
@@ -1406,6 +1457,8 @@ where
                             // refused above for E-AC-3
                             on_error: None,
                             render: None,
+                            // refused below for E-AC-3
+                            split: false,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1470,6 +1523,7 @@ where
                                 aht_coupling_fill,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
+                                bext,
                             },
                             out,
                             err,
@@ -1503,6 +1557,7 @@ where
                         joc: JocOverrides::default(),
                         on_error,
                         render: None,
+                        split: on_layout_change == Some(LayoutChange::Split),
                     };
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)
@@ -1522,6 +1577,7 @@ where
                                 on_error: on_error.unwrap_or(OnError::Conceal),
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
+                                bext,
                             },
                             err,
                         )

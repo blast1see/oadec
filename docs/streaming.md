@@ -41,7 +41,8 @@ damaged.
 | `decode --format pcm`, `wav`, `caf`, `w64` | read as a stream, once |
 | `info`, `verify` (with and without `--decode`), `emdf`, `oamd`, `au` | read once, as it comes (below) |
 | `decode --format damf`, `decode --format adm` | read once, as a stream, since round 10 (*Object outputs from standard input*, below) |
-| `decode --render`, `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
+| `decode --render` | read once, as a stream, since round 11 (*A render from standard input*, below) |
+| `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
 
 The commands of the last row read their stream more than once, and a pipe can
 be read once; they hold standard input in memory for as long as they run, as
@@ -184,9 +185,21 @@ holds them: interleaved, little-endian, 24-bit integers for TrueHD and MLP,
 channel mask. The length of the stream is not known when the header goes out,
 and a pipe cannot be gone back over, so the `RIFF` size and the `data` size are
 both `0xFFFFFFFF`, which says "unknown length", and the `data` chunk runs to the
-end of the stream. There is no `JUNK` chunk to become `ds64` and no RF64. The
-header is 68 bytes; a WAVE file of the same decode has a longer one, and its
-samples are the same bytes.
+end of the stream. Samples that are floats have a `fact` chunk between `fmt `
+and `data`, as a WAVE file of floats has, whose count of samples is
+`0xFFFFFFFF` too ([`output.md`](output.md)). There is no `JUNK` chunk to
+become `ds64` and no RF64. The header is 68 bytes, 80 for floats; a WAVE file
+of the same decode has a longer one, and its samples are the same bytes.
+
+The `0xFFFFFFFF` in `fact` is not a value the WAVE format sets aside for
+"unknown" (RF64's `fact` says it, for a count kept in `ds64`); it is the
+count a stream cannot know, said as the sizes say it. Read back in round 11
+with FFmpeg and SoX 14.4.2, both read every sample of such a stream of
+floats, FFmpeg exactly and SoX as it reads any file of floats
+([`output.md`](output.md)); neither took the count at its word. A reader
+that does takes the stream for about 4.29 × 10⁹ samples of each channel, as
+it would take the `data` size, so it is no worse off than with the header
+of 68 bytes.
 
 Not every program reads such a header. FFmpeg and SoX take the data chunk as
 running to the end of the stream; others stop at four gigabytes, refuse the
@@ -245,8 +258,14 @@ is that of the first Object Audio Metadata payload, and nothing else changes.
 A TrueHD stream takes its programme (the bed and the number of objects) from
 the major sync, as from a file. The checks of `verify`, which a decode of a
 file runs over a second read of the file on a thread of their own, are given
-the access units of the one pass instead, on a thread of their own, through a
-queue of 1024 units; the decode waits only when the queue is full.
+the bytes the one pass reads instead, in pieces of 256 KiB through a queue of
+16 (4 MiB), and frame them on a thread of their own as they would frame the
+file; the decode waits only when the queue is full. Until round 11 they were
+lent the access units of the pass one at a time, through a queue of 1024
+units, and the two threads spent more time waking each other than checking:
+the first 400 MiB of a TrueHD film to DAMF from a pipe took 12.4 s with
+0.13.0 and 10.7 s with the bytes handed on (eight pairs of runs taken in
+turn), and 25% less processor time.
 
 Memory of a whole film, the peak of the private bytes of the process (round
 10): a TrueHD film of 2.6 GB decoded to DAMF took 12.8 MiB from a pipe, where
@@ -266,12 +285,19 @@ second of the stream (1200 access units); with `--warp-mode stream` or
 `--trim-mode stream`, the defaults since round 10, its first whole payload
 too, the first whose elements all fit their declared sizes, from which the
 header is written when the files open. A file is read ahead for them in a
-pass of its own, for the whole payload to the end of the file. A stream read
+pass of its own, for the whole payload to the end of the file. On a file
+without a whole payload in its first 1200 access units the pass ahead reads
+the rest of the file once. A stream read
 once holds the units that pass reads and the decode takes them after it, so
 nothing of the stream is read twice and nothing is lost: the first second at
 most, and while it looks for the whole payload at most the first 64 MiB of
-the stream. When no whole payload is in them, the files are opened with the
-default mode and no trim configurations, after the note `no whole Object
+the stream. The 64 MiB are of memory: the bytes of the units held, and for
+each unit what keeping it takes besides, its place in the list of units held
+and the allocation of its bytes (about 200 bytes), so that a stream of
+very small units is held within them too, a little less of the stream than
+64 MiB of bytes where the units are of ordinary size. When no whole payload
+is in them, the files are opened with the default mode and no trim
+configurations, after the note `no whole Object
 Audio Metadata payload in the first 64 MiB of a stream read as it arrives`;
 the decode of the file would have looked further, and only then can the two
 differ: in the warp mode and the trim configurations the header declares,
@@ -283,6 +309,48 @@ audio and the events are the same too.
 
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
 the stream, so with it standard input is still taken whole.
+
+## A render from standard input
+
+*Round 11.* `decode --render LAYOUT -` reads standard input once, as it
+arrives, and writes the file a render of the file writes:
+
+```text
+mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o film-714.wav
+```
+
+A render is the object decode with the renderer behind it, and what is
+said above of an object output from standard input holds of it, with one
+difference, of the warp mode. A render to 5.1 or 2.0 follows the stream's
+warp mode, which it reads, as `--warp-mode stream` does, from the first
+whole payload, looked for in the first 64 MiB of a stream read once; where
+none is in them, the render reads the stream as warping after the note
+`no whole Object Audio Metadata payload in the first 64 MiB of a stream read
+as it arrives`, where the render of the file would have looked further and
+might have followed another mode, and only there can the two differ. A
+render to the other layouts uses no warp mode and looks for none: of a
+TrueHD stream it holds the first second at most, while it looks for the first
+payload. Before, standard input was taken into memory whole and then read
+as a file. The files written and the exit code are those of the render of
+the file; a test holds it on both object fixtures and every target, and on
+a stream longer than the memory a decode is allowed (`cli_output.rs`,
+`cli_stdin.rs`).
+
+Memory of a whole film, the peak of the private bytes of the process (round
+11): a TrueHD film of 2.6 GB rendered to 7.1.4 took 9.9 MiB from a
+pipe, where it took 2 524 MiB before, and 30.9 MiB from the file,
+whose checks read it a second time; to 5.1 it took 9.7 MiB from a pipe,
+2 524 MiB before, and 30.7 MiB from the file. The files written from
+the pipe were the bytes of those written from the file. Once the checks were
+handed the bytes of the pass rather than its units (*Object outputs from
+standard input*, above), the same renders took 28.0 MiB (7.1.4) and 27.6 MiB
+(5.1) from a pipe, and 30.7 MiB from the file; what is held for the checks is
+their queue of 4 MiB and a read of 4 MiB of their own.
+
+Time, the first 400 MiB of the same film (round 11, ten to sixteen pairs of
+runs taken in turn): a render from a pipe took 0.95 to 1.00 of the wall time
+of 0.13.0's, which took the pipe into memory whole first, and about 4% more
+processor time.
 
 ## A layout that changes
 
@@ -310,9 +378,75 @@ silently. `--on-layout-change` says what is done:
   exits as the same decode without the change would; what judges it is in
   [`exit-codes.md`](exit-codes.md#a-decode-to-standard-output).
 
+  `split` has no upper limit: every change the decode follows begins a new
+  part (or a new set of an object output, below), so a stream whose layout
+  changes at every unit makes a part of every unit, and with `--split-mono`
+  a file of every channel of each. The bytes written grow with the stream,
+  as the decode does; the count of files grows with the count of changes,
+  which the stream decides. No option caps it in this release.
+
 A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
-layout. An object output refuses the option.
+layout. An object output takes `split` alone, and of a TrueHD stream alone
+(below); `stop` and `fixed` with it, and `split` with the object output of an
+E-AC-3 programme or with `--render`, are refused (exit 2).
+
+### An object output that splits
+
+`--format damf` or `adm` of a TrueHD stream with `--on-layout-change split`
+(round 11) writes a set for each configuration of the object presentation,
+with no upper limit on their count (above; a set is the three files of
+DAMF or the one ADM file, and a loss report under `--loss-report`), as
+`split` writes a part of samples: the first set is the one named,
+`OUT.atmos` and its two files (`OUT.wav` for ADM), the second `OUT.002.atmos`
+(`OUT.002.wav`), and so on. A set begins where the configuration changes, or
+the channels of the presentation under one configuration, and each is what a
+decode of its part of the stream alone writes: its header declares its own
+programme, its events are timed from its own start, and its warp mode and
+trim configurations are those of the first whole payload of its part. With
+`--loss-report FILE` each set has a ledger of its own, its counts and its
+samples from its own start: the first set's is `FILE`, and the others' are
+named as the sets are (`losses.002.json` after `losses.json`).
+
+Three sets are not quite what their part alone writes. A set after the first
+has its first whole payload looked for in the units held from its change, up
+to 64 MiB, over a file as over a stream read as it arrives; the part alone,
+as a file, would be read to its end for it. Where none is in them, the set
+opens with the default mode and no trim configurations, after the note `no
+whole Object Audio Metadata payload in the first 64 MiB of the set`. A set
+that begins at a change of the channel count only the decoding shows (a
+restart header in a later block of a unit) opens without a pass ahead, with
+the default mode and no trim configurations, and says so. And a set that
+begins at a unit without a major sync, where the channels change between
+two, is laid out by the last major sync before it; its part alone would not
+start with a major sync and would be refused.
+
+A change to a configuration without the presentation (a stretch of the
+stream that carries no objects) ends the set there, and the change that
+brings the presentation back begins the next one; nothing is written of the
+stretch between. Each split is said on standard error, with its access unit
+and byte offset, after the summary of the set it ends:
+
+```
+DAMF: 96000 frames x 21 channels (0:00:02.000) in out.atmos.audio
+split at access unit 2400 (byte 546456): the presentation is not in the configuration from there; the next set begins where a change brings it back
+DAMF: 96000 frames x 21 channels (0:00:02.000) in out.002.atmos.audio
+```
+
+The notes a later set opens with are prefixed with its name (`set
+out.002: note: ...`); what the decode says as it goes, of any set, is not.
+A change to a presentation the decode has but whose major sync declares a
+programme no set can be laid out by (its channel count and its bed and
+objects do not add up, or a reserved spatial format) ends the output there,
+as without the option: a note says why, no set begins, and the run exits 7
+(`stopped at access unit ...`, with the samples the sets wrote; the summary
+counts and names what was written, not the unit decoded at the change). A
+stream read as it arrives (`-` or a pipe) splits as a file does: the units from a change are held, up to 64 MiB, while a pass ahead
+reads the first payloads of the set they begin, as the first set's are, and
+the decode takes them after it. The verdict is the one `split` gives samples:
+a change the decode followed is not a fault by itself, and every other rule
+still counts ([`exit-codes.md`](exit-codes.md#a-decode-to-standard-output)).
+Without the option the object output ends at the change, as it always did.
 
 A TrueHD decoder that follows a change decodes the unit of the change once,
 with the new configuration, and starts every substream again there, as at
