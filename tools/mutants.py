@@ -7055,6 +7055,11 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3.rs',
      '                *parts = vec![(key, header.blocks)];\n                return;\n',
      ''),
+    # the test hook of a failed write looks at the file's own name
+    ('r12-p5-the-hook-looks-at-the-whole-path',
+     'crates/oadec-engine/src/output.rs',
+     '    if path\n        .file_name()\n        .is_some_and(|n| n.to_string_lossy().contains(FAILS_TO_WRITE))\n',
+     '    if path.to_string_lossy().contains(FAILS_TO_WRITE)\n'),
 ]
 
 
