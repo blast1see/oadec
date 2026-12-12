@@ -280,12 +280,16 @@ fn the_other_commands_that_read_a_stream_take_a_pipe() {
 }
 
 /// A pipe that gives nothing, or bytes that are no stream, is told what a
-/// file of them is told, by its own name.
+/// file of them is told, by its own name: by a command that reads it as it
+/// arrives, and by one that takes it into memory whole (`compare`).
 #[test]
 fn a_pipe_that_holds_no_stream_is_refused_by_name() {
     let dir = temp("refused");
     let out = dir.join("out.pcm");
     let out_name = out.to_str().unwrap();
+    let reference = dir.join("reference.pcm");
+    std::fs::write(&reference, [0u8; 4096]).unwrap();
+    let reference_name = reference.to_str().unwrap();
     for bytes in [Vec::new(), vec![0x5Au8; 4096]] {
         for command in [
             vec!["info", "-"],
@@ -293,6 +297,7 @@ fn a_pipe_that_holds_no_stream_is_refused_by_name() {
             vec!["emdf", "-"],
             vec!["oamd", "-"],
             vec!["decode", "-", "-o", out_name],
+            vec!["compare", "-", "-r", reference_name],
         ] {
             let refused = piped(&command, &bytes);
             assert_eq!(refused.status.code(), Some(2), "{command:?}");
