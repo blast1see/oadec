@@ -908,7 +908,8 @@ the configuration is not judged (the timing model starts over there), so a
 gap at one is not named either. The rule rests on section 2.7
 alone, which gives each unit its time and says nothing of a gap between two
 of them; what a decoder does in one is not written down. This decoder gives
-the units on either side one after the other, as it does at every jump. The
+the units on either side one after the other, as it does at every jump:
+`timing.gap` only reports, and a decode adds no silence for the gap. The
 output clock that goes back, or forward by half its range or more, is no gap
 (an overlap, which branches where only the output time jumps are, or a jump
 read the other way round); nor is a jump of the input clock alone, or one in
