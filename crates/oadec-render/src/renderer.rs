@@ -1674,11 +1674,16 @@ mod tests {
             }
             assert!(near(&run(&mut r, &input), &want), "{name} {input:?}");
         }
-        // a 2.0 panned directly: the centre to both at -3 dB
+        // a 2.0 panned directly: the centre to both at -3 dB, as an object
+        // at its place and by the table
         let centre = [spec(Element::Bed(BedChannel::C))];
-        let mut r = with_small("2.0", SmallLayout::Direct, &centre);
-        r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
-        assert!(near(&run(&mut r, &[1.0]), &[H, H]));
+        for mut r in [
+            with_small("2.0", SmallLayout::Direct, &centre),
+            with_table_6("2.0", SmallLayout::Direct, &centre),
+        ] {
+            r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+            assert!(near(&run(&mut r, &[1.0]), &[H, H]));
+        }
     }
 
     /// The trims a programme gives take effect at their sample for every
