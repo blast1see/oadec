@@ -62,6 +62,7 @@ jobs:
           - pipeline_push
           - spool_merge
           - truehd_threads
+          - truehd_threads_repaired
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # rust-toolchain.toml names the toolchain the seeds are cut with

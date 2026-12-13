@@ -784,6 +784,62 @@ pub fn truehd_threads(data: &[u8]) {
     );
 }
 
+/// The bits of a major sync, from its `format_info` to its channel meaning,
+/// that [`truehd_threads_repaired`] turns, by their place in the unit.
+const SYNC_FIELDS: std::ops::Range<usize> = 8 * 8..30 * 8;
+
+/// [`truehd_threads`] on the input with a field of its major syncs changed
+/// and its checksums put right. A section is made of a run that opens with a
+/// major sync, and one with a changed field is dropped with its unit while
+/// its CRC says so: only with the CRC right is there a section under a
+/// layout no encoder writes. A change anywhere in a stream seldom meets one
+/// of those fields, and what it does shows where the major syncs of a stream
+/// do not agree. So the first two bytes of the input name the bit to turn
+/// and the major syncs to turn it in (every one, the first, or all the
+/// others), the rest is an input of [`truehd_threads`], and its units are
+/// laid end to end three times before the bit is turned.
+pub fn truehd_threads_repaired(data: &[u8]) {
+    let Some((&[bit, which, how], stream)) = data.split_first_chunk() else {
+        return;
+    };
+    let mut ends = Vec::new();
+    let mut at = 0;
+    while let Some(unit) = stream.get(at..) {
+        let len = oadec_truehd::AuHeader::parse(unit).map_or(0, |header| header.length_bytes());
+        if len < 4 || len > unit.len() || ends.len() == MAX_UNITS {
+            break;
+        }
+        at += len;
+        ends.push(at);
+    }
+    let mut long = stream[..at].repeat(3);
+    // a bit past the fields is none: the input as it is, repaired
+    let bit = SYNC_FIELDS.start + usize::from(bit);
+    let mut syncs = 0;
+    for start in (0..3).flat_map(|k| {
+        let starts = std::iter::once(0).chain(ends.iter().copied());
+        starts.take(ends.len()).map(move |start| k * at + start)
+    }) {
+        let unit = &mut long[start..];
+        if unit.len() <= SYNC_FIELDS.end / 8
+            || oadec_truehd::MajorSync::pattern_at(&unit[4..]).is_none()
+        {
+            continue;
+        }
+        let turned = match which % 3 {
+            0 => true,
+            1 => syncs == 0,
+            _ => syncs > 0,
+        };
+        if turned && SYNC_FIELDS.contains(&bit) {
+            unit[bit / 8] ^= 0x80 >> (bit % 8);
+        }
+        syncs += 1;
+    }
+    oadec_truehd::repair_stream(&mut long);
+    truehd_threads(&[&[how][..], &long].concat());
+}
+
 /// What a stream decoder told, in order: its events, and its samples by
 /// unit.
 #[derive(Debug, Default, PartialEq)]

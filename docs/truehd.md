@@ -1248,8 +1248,8 @@ configuration or the channels change, a restart is not where streams have it,
 or the first major sync leaves the top substream of the presentation out of
 it has no section, and the decode reads it itself. So what is written, what
 is said and the exit code are the same for every N, on a sound stream and on
-a damaged one; the tests and a fuzz target (`truehd_threads`) hold the
-decodes to each other.
+a damaged one; the tests and two fuzz targets (`truehd_threads` and
+`truehd_threads_repaired`) hold the decodes to each other.
 
 * **What N does.** The decode itself is one of the N threads. Where it comes
   to a run no thread has begun it reads that run and does not wait, so

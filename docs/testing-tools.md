@@ -115,7 +115,7 @@ python tools/old_new.py --old old/oadec --new target/release/oadec \
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
-whatever bytes they are given, as seventeen plain functions (`src/targets.rs`): the
+whatever bytes they are given, as eighteen plain functions (`src/targets.rs`): the
 TrueHD extractor, the access-unit and segment parsers, the TrueHD decoder, the
 EMDF container in both its carriages, the OAMD and JOC payloads, and the frame
 decoder and the programme decoder of the AC-3 family; and, added since, the
@@ -123,9 +123,9 @@ verdicts every command gives of the same bytes (`verdict_parity`), every present
 decoded in one pass (`truehd_multi`), a stream pushed in pieces
 (`stream_push`), the programme decoder under each of its configurations
 (`eac3_program_config`) and a stream decoded on one thread and on more
-(`truehd_threads`). The unit parser and the
-TrueHD decoder are there twice, the second time on the input with its
-checksums put right first (below), which is what gets a changed field past
+(`truehd_threads`). The unit parser, the
+TrueHD decoder and the decode on threads are there twice, the second time on
+the input with its checksums put right first (below), which is what gets a changed field past
 the checksum over it and into the code behind. A function takes bytes
 and asserts; one that returns has found nothing. "No panic" is the least of
 what they assert. The rest is what two routes to one answer have to agree on:
