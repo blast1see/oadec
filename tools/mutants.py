@@ -7029,6 +7029,28 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      '    fn discard(&self) {\n        for path in &self.files {\n            oadec_spatial::remove_taken_back(path);',
      '    fn discard(&self) {\n        for path in &self.files {\n            let _ = std::fs::remove_file(path);'),
+    # round 12, P1: the top targets of annex A at the points of the OAMD
+    # position code (15/62 and 47/62 of the room), as Dolby's render has them
+    ('r12-p1-top-targets-at-a-printed-quarter',
+     'crates/oadec-render/src/layout.rs',
+     'const TOP: f64 = 16.0 / 31.0;',
+     'const TOP: f64 = 0.5;'),
+    ('r12-p1-top-targets-a-step-further-out',
+     'crates/oadec-render/src/layout.rs',
+     'const TOP: f64 = 16.0 / 31.0;',
+     'const TOP: f64 = 17.0 / 31.0;'),
+    ('r12-p1-top-rear-right-at-a-printed-quarter',
+     'crates/oadec-render/src/layout.rs',
+     'const RTB_110_A: Speaker = sp("Rtb", "U-110", TOP, -TOP, 1.0);',
+     'const RTB_110_A: Speaker = sp("Rtb", "U-110", TOP, -0.5, 1.0);'),
+    ('r12-p1-top-front-left-on-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'const LTF_045_A: Speaker = sp("Ltf", "U+045", -TOP, TOP, 1.0);',
+     'const LTF_045_A: Speaker = sp("Ltf", "U+045", -1.0, 1.0, 1.0);'),
+    ('r12-p1-top-middle-on-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'const LTM_A: Speaker = sp("Ltm", "U+090", -TOP, 0.0, 1.0);',
+     'const LTM_A: Speaker = sp("Ltm", "U+090", -1.0, 0.0, 1.0);'),
 ]
 
 

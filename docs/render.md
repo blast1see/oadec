@@ -140,7 +140,7 @@ Wave64 and mono files carry them too.
 
 | Part | Source |
 |---|---|
-| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 at a quarter of the room in from the walls (x = ∓0.5, y = ±0.5), the top middle pair of 5.1.2 and 7.1.2 at x = ∓0.5, y = 0, the surrounds of 5.1.2 and 5.1.4 at the sides. The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; the bed channels rendered as objects take that path whatever the warp mode but Pro Logic IIx (below) |
+| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 a quarter of the room in from the walls, the top middle pair of 5.1.2 and 7.1.2 a quarter in from the side walls, the surrounds of 5.1.2 and 5.1.4 at the sides. The quarter is measured Dolby behaviour; the text says otherwise: 15/62 and 47/62 of the room (x = ∓16/31, y = ±16/31), the points of the OAMD position code, where the tables print 0.25 and 0.75 ([below](#the-top-targets-round-12)). The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; the bed channels rendered as objects take that path whatever the warp mode but Pro Logic IIx (below) |
 | 9.1.6, which neither BS.2051 nor annex A defines | the positions of ITU-R BS.2127-1 clause 11.2, with the top middle and wide pairs where ETSI TS 103 420 annex B (table B.10) puts the bed channels of the same role |
 | Objects | the Cartesian point source panner of ITU-R BS.2127-1 clause 7.3.10, which is the point source panner of TS 103 448 clause 5.2.2 (the same steps and tolerance), the object's gain and its trim applied |
 | Trims | TS 103 448 clause 5.3, of objects and of the bed channels rendered as objects: the automatic trim of pseudocode 16, or the stream's own of pseudocode 17 with the surround trim giving way to the height trim away from ear level, as Dolby's render was measured to apply it ([Trims](#trims)) |
@@ -447,7 +447,7 @@ is not met. **Not measured**: no stream that would show it was measured.
 |---|---|---|
 | Points at ear level | meets | 2.0 meets; 5.1: 13 of 14 slices, the 14th at 57.9 dB, on a difference 91 dB below full scale |
 | Points above ear level, on the edges of the room | meets | meets |
-| Points above ear level, inside the room (for example (0.5, 0.5, 0.25)) | approximate: 9 of 10 slices meet; at (0.5, 0.5, 0.25) Dolby's render puts a little on three top loudspeakers that this one leaves silent (71 dB and more below full scale) | 2.0 meets; 5.1: 9 of 10, the 10th at 58.6 dB, on a difference 92 dB below full scale |
+| Points above ear level, inside the room (for example (0.5, 0.5, 0.25)) | approximate when measured: 9 of 10 slices met; at (0.5, 0.5, 0.25) Dolby's render put a little on three top loudspeakers that this one left silent (71 dB and more below full scale). The targets of the top loudspeakers were the cause, and have been Dolby's since round 12: every loudspeaker within 0.01 dB at 40 other points ([below](#the-top-targets-round-12)) | 2.0 meets; 5.1: 9 of 10, the 10th at 58.6 dB, on a difference 92 dB below full scale |
 | Gain ramps, TrueHD | approximate: linear in gain; the slowest and fastest ramp slices are below the threshold, the circle meets it | approximate, as for 7.1.4 |
 | Gain ramps, E-AC-3 JOC | not judged: the reference chain applied the metadata about 1504 samples late (below) | not judged |
 | Beds of 7.1.2, which the encoder carried as objects at the bed positions | meets | meets |
@@ -580,8 +580,35 @@ fewer than the 75% the rule asks. Of those, 2.0 and 5.1 pass every one; in
 dB, and 6 dB in a quiet passage), and do the same when Dolby's decoded
 objects are rendered with oadec's reading of the metadata: what differs
 there is the render or the reading of the metadata, not the decoded
-objects. The objects themselves, set against Dolby's decoded objects, were
+objects (round 12 found it in the render: [the top
+targets](#the-top-targets-round-12)). The objects themselves, set against Dolby's decoded objects, were
 at the floor in every measured window of both codecs.
+
+### The top targets (round 12)
+
+The two windows that fell short in round 11 differed in level alone, on the
+quiet side of a pair of top loudspeakers: an object near the top front pair
+reached the top rear at −26.2 dB of the front in Dolby's render and −31.9 dB
+in this one. Every such level, in those windows and in the renders kept from
+round 11, is that of the same panner with the top targets at 15/62 and 47/62
+of the room, the points of the OAMD position code (x and y in 62nds), in
+place of the 0.25 and 0.75 of TS 103 448 tables A.5 to A.8. An object at
+15/62 or further out sounds the one top loudspeaker, and one a step further
+in, at 16/62, its neighbour at 0.049, where 0.25 gave 0.025.
+
+That rule and the gains it gives were written down before a measurement on
+new material: one object of noise at 40 points (the ceiling, and three
+heights below it) and the reference at the start and the end, encoded to
+TrueHD by Dolby's encoder and rendered by Dolby's consumer renderer to
+7.1.4, 5.1.4, 7.1.2 and 5.1.2. Every loudspeaker at every point was within
+0.0082 dB of the rule, and the silent ones within 0.00001 of nothing; with
+the targets at 0.25 and 0.75 the quiet loudspeakers were up to 5.7 dB away.
+
+With it the two windows, rendered again (a development measurement and not a
+test, as the title had been opened), agree on every loudspeaker: the worst
+at 83 dB, where it had been 32 dB, and at 61 dB, where it had been 6 dB. It
+changes the top loudspeakers alone, in those four layouts and in binaural,
+whose virtual layout is 7.1.4. 9.1.6 is not changed.
 
 ### Speed
 

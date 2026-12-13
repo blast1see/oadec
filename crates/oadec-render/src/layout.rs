@@ -6,9 +6,14 @@
 //! 7.1.4. Where they differ from ITU-R BS.2127-1 clause 11.2 (tables 5 to
 //! 14), which the renderer took before:
 //!
-//! - the top loudspeakers of 5.1.4 and 7.1.4 are at x = ∓0.5, y = ±0.5, and
-//!   the top middle pair of 5.1.2 and 7.1.2 at x = ∓0.5, y = 0, not on the
-//!   walls;
+//! - the top loudspeakers of 5.1.4 and 7.1.4 are a quarter of the room in
+//!   from the walls, and so is the top middle pair of 5.1.2 and 7.1.2 from
+//!   the side walls, not on the walls. The quarter is that of the OAMD
+//!   position code: 15/62 and 47/62 of the room (x = ∓16/31, y = ±16/31),
+//!   not 0.25 and 0.75 as the tables print it. This is measured Dolby
+//!   behaviour (round 12, package P1: an object at 40 points under the four
+//!   layouts, every loudspeaker within 0.01 dB, where 0.25 and 0.75 were
+//!   up to 5.7 dB away on the quiet side of a pair);
 //! - the surround pair of 5.1.2 and 5.1.4 is at the side, y = 0; the 5.1
 //!   itself keeps it at the back and reaches annex A's 5.1 by the warp of
 //!   its downmix ([`crate::SmallLayout`]): the warp of
@@ -146,18 +151,24 @@ const RTM: Speaker = sp("Rtm", "U-090", 1.0, 0.0, 1.0);
 // TS 103 448 annex A: the surrounds of 3/2/2 and 3/2/4 (tables A.7 and A.8)
 const LS_SIDE: Speaker = sp("Ls", "M+110", -1.0, 0.0, 0.0);
 const RS_SIDE: Speaker = sp("Rs", "M-110", 1.0, 0.0, 0.0);
+/// How far in from the middle the panner targets of the top loudspeakers of
+/// annex A's layouts are, on either axis: 1 − 2·15/62. Annex A gives a
+/// quarter of the room (0.25 and 0.75, so 0.5 here); Dolby's render was
+/// measured to have them at 15/62 and 47/62 of it, the points of the OAMD
+/// position code (TS 103 420: x and y in 62nds of the room) beside those.
+const TOP: f64 = 16.0 / 31.0;
 // the top middle pair of 3/2/2 and 3/4/2 (tables A.6 and A.8)
-const LTM_A: Speaker = sp("Ltm", "U+090", -0.5, 0.0, 1.0);
-const RTM_A: Speaker = sp("Rtm", "U-090", 0.5, 0.0, 1.0);
+const LTM_A: Speaker = sp("Ltm", "U+090", -TOP, 0.0, 1.0);
+const RTM_A: Speaker = sp("Rtm", "U-090", TOP, 0.0, 1.0);
 // the four top loudspeakers of 3/2/4 and 3/4/4 (tables A.5 and A.7)
-const LTF_030_A: Speaker = sp("Ltf", "U+030", -0.5, 0.5, 1.0);
-const RTF_030_A: Speaker = sp("Rtf", "U-030", 0.5, 0.5, 1.0);
-const LTB_110_A: Speaker = sp("Ltb", "U+110", -0.5, -0.5, 1.0);
-const RTB_110_A: Speaker = sp("Rtb", "U-110", 0.5, -0.5, 1.0);
-const LTF_045_A: Speaker = sp("Ltf", "U+045", -0.5, 0.5, 1.0);
-const RTF_045_A: Speaker = sp("Rtf", "U-045", 0.5, 0.5, 1.0);
-const LTB_135_A: Speaker = sp("Ltb", "U+135", -0.5, -0.5, 1.0);
-const RTB_135_A: Speaker = sp("Rtb", "U-135", 0.5, -0.5, 1.0);
+const LTF_030_A: Speaker = sp("Ltf", "U+030", -TOP, TOP, 1.0);
+const RTF_030_A: Speaker = sp("Rtf", "U-030", TOP, TOP, 1.0);
+const LTB_110_A: Speaker = sp("Ltb", "U+110", -TOP, -TOP, 1.0);
+const RTB_110_A: Speaker = sp("Rtb", "U-110", TOP, -TOP, 1.0);
+const LTF_045_A: Speaker = sp("Ltf", "U+045", -TOP, TOP, 1.0);
+const RTF_045_A: Speaker = sp("Rtf", "U-045", TOP, TOP, 1.0);
+const LTB_135_A: Speaker = sp("Ltb", "U+135", -TOP, -TOP, 1.0);
+const RTB_135_A: Speaker = sp("Rtb", "U-135", TOP, -TOP, 1.0);
 const LW: Speaker = sp("Lw", "M+060", -1.0, 0.677_419, 0.0);
 const RW: Speaker = sp("Rw", "M-060", 1.0, 0.677_419, 0.0);
 
@@ -302,20 +313,29 @@ mod tests {
     }
 
     /// The panner targets of TS 103 448 annex A, in the renderer's
-    /// coordinates (x = 2X − 1, y = 1 − 2Y).
+    /// coordinates (x = 2X − 1, y = 1 − 2Y), the quarters of the top ones
+    /// at the points of the position code Dolby's render was measured to
+    /// have them at: 15/62 and 47/62 of the room.
     #[test]
-    fn top_and_surround_targets_are_those_of_annex_a() {
+    fn top_and_surround_targets_are_those_of_annex_a_on_the_position_code() {
         let at = |l: &str, s: &str| {
             let l = layout(l).unwrap();
             l.speakers[l.index(s).unwrap()].position
         };
+        let near = |got: [f64; 3], want: [f64; 3]| {
+            let off = got.iter().zip(want).map(|(a, b)| (a - b).abs());
+            assert!(off.fold(0.0, f64::max) < 1e-12, "{got:?} {want:?}");
+        };
+        let (q, t) = (2.0 * 15.0 / 62.0 - 1.0, 2.0 * 47.0 / 62.0 - 1.0);
         for l in ["5.1.4", "7.1.4"] {
-            assert_eq!(at(l, "Ltf"), [-0.5, 0.5, 1.0]);
-            assert_eq!(at(l, "Rtb"), [0.5, -0.5, 1.0]);
+            near(at(l, "Ltf"), [q, t, 1.0]);
+            near(at(l, "Rtf"), [t, t, 1.0]);
+            near(at(l, "Ltb"), [q, q, 1.0]);
+            near(at(l, "Rtb"), [t, q, 1.0]);
         }
         for l in ["5.1.2", "7.1.2"] {
-            assert_eq!(at(l, "Ltm"), [-0.5, 0.0, 1.0]);
-            assert_eq!(at(l, "Rtm"), [0.5, 0.0, 1.0]);
+            near(at(l, "Ltm"), [q, 0.0, 1.0]);
+            near(at(l, "Rtm"), [t, 0.0, 1.0]);
         }
         for l in ["5.1.2", "5.1.4"] {
             assert_eq!(at(l, "Ls"), [-1.0, 0.0, 0.0]);

@@ -8,7 +8,8 @@
 //! uses it. The panning law is the Cartesian (allocentric) path of
 //! ITU-R BS.2127-1: the point source panner of clause 7.3.10, which is the
 //! panner of ETSI TS 103 448 clause 5.2.2 too, over the panner targets of
-//! TS 103 448 annex A ([`layout`]); objects are trimmed as TS 103 448
+//! TS 103 448 annex A, the top ones where Dolby's render was measured to
+//! have them ([`layout`]); objects are trimmed as TS 103 448
 //! clause 5.3 says, with a programme's own trims as Dolby's render was
 //! measured to apply them ([`trim`]); bed channels are rendered and trimmed
 //! as objects at their nominal positions where Dolby's render was measured
