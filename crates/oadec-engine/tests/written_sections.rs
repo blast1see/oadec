@@ -6,10 +6,12 @@
 
 use std::sync::Arc;
 
+use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT};
 use oadec_synth::change::CHANGES;
 use oadec_synth::recipe::{Made, PROBES, RECIPES};
 use oadec_synth::signal::noise;
 use oadec_synth::{Above, Coding, Family, Layout, Sixteen, UnitPlan};
+use oadec_truehd::segment::{TERMINATOR, TERMINATOR_TAIL};
 use oadec_truehd::{AccessUnit, Decoded, Decoder, MajorSync, OnConfigChange, Section, Unit};
 
 fn framed(bytes: &[u8], offsets: &[usize]) -> Vec<Unit> {
@@ -137,6 +139,71 @@ fn every_written_change_decodes_the_same_from_sections() {
         let read = holds(change.name, &framed(&written.bytes, &written.unit_offsets));
         assert!(read > 0, "{}: no section", change.name);
     }
+}
+
+/// `units` with the terminators of the last one's segments saying that its
+/// last `n` samples are none of the stream's, and the segments' parity and
+/// CRC made good again; and how many segments have one.
+fn shortened(units: &mut [Unit], n: u16) -> usize {
+    let mut config = None;
+    for unit in units.iter() {
+        config = Some(
+            AccessUnit::parse(&unit.bytes, config.as_ref())
+                .expect("the unit parses")
+                .1,
+        );
+    }
+    let unit = &mut units.last_mut().expect("a unit").bytes;
+    let (au, _) = AccessUnit::parse(unit, config.as_ref()).expect("the unit parses");
+    let mut ended = 0;
+    for i in 0..au.directory.len() {
+        let seg = &mut unit[au.segment_range(i)];
+        // the terminator is 18 bits, the bit that says samples are left out
+        // and 13 bits; a parity byte and a CRC byte follow
+        let (data, check) = seg.split_at_mut(seg.len() - 2);
+        let word = data.len() - 4;
+        let stated = (TERMINATOR << 14) | u32::from(TERMINATOR_TAIL);
+        if !au.directory[i].crc_present || data[word..] != stated.to_be_bytes() {
+            continue;
+        }
+        ended += 1;
+        let short = (TERMINATOR << 14) | (1 << 13) | u32::from(n);
+        for (old, new) in data[word..].iter_mut().zip(short.to_be_bytes()) {
+            check[0] ^= *old ^ new;
+            *old = new;
+        }
+        check[1] = CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, data);
+    }
+    ended
+}
+
+/// A stream whose last unit leaves samples out ends as many short from a
+/// section.
+#[test]
+fn samples_left_out_at_the_end_are_left_out_of_a_section() {
+    let mut ended = 0;
+    for recipe in RECIPES {
+        let stream = recipe.make().stream().expect("the recipe writes");
+        let mut units = framed(&stream.bytes, &stream.unit_offsets);
+        let sync = sync_of(&units[0].bytes).expect("a major sync");
+        let rows = |units: &[Unit]| {
+            let mut decoder = Decoder::new(&sync, 0).expect("the presentation");
+            for unit in units {
+                decoder.decode(&unit.bytes).expect("a sound unit");
+            }
+            let stats = decoder.stats();
+            assert_eq!(stats.segment_problems, 0, "{}", recipe.name);
+            stats.samples
+        };
+        let whole = rows(&units);
+        if shortened(&mut units, 7) == 0 {
+            continue;
+        }
+        assert_eq!(rows(&units) + 7, whole, "{}", recipe.name);
+        assert!(holds(recipe.name, &units) > 0, "{}", recipe.name);
+        ended += 1;
+    }
+    assert!(ended > 0, "no recipe ends with a terminator");
 }
 
 /// `units` units of an object presentation of 8 + `objects` channels.

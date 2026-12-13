@@ -547,6 +547,45 @@ mod tests {
         assert_eq!(sections.threads.len(), 2);
     }
 
+    /// A run ends at the first major sync after its least units, not at every
+    /// one: the runs of a few units would cost more than they save, and
+    /// nothing but the time would say so.
+    #[test]
+    fn a_run_has_its_least_units() {
+        let mut sections = Sections::reading_with(2, 3, no_section).unwrap();
+        for unit in framed(LEAST_UNITS * 4 + 1, |k| k % 8 == 0) {
+            sections.push(unit);
+        }
+        assert_eq!(sections.runs, 4);
+        let next = framed(LEAST_UNITS * 2, |k| k == LEAST_UNITS + 5);
+        for unit in next {
+            sections.push(unit);
+        }
+        assert_eq!(sections.runs, 5);
+        let long = |piece: &Piece| match piece {
+            Piece::Run { units, .. } => units.len(),
+            Piece::Unit(_) => 0,
+        };
+        let lengths: Vec<usize> = sections.pieces.iter().map(long).collect();
+        let least = LEAST_UNITS;
+        assert_eq!(lengths, [least, least, least, least, least + 6]);
+    }
+
+    /// A thread that met a panic reads the runs after it.
+    #[test]
+    fn a_thread_goes_on_after_a_panic() {
+        static BEGUN: AtomicUsize = AtomicUsize::new(0);
+        fn bad_at_first(_: Units, _: usize, _: Made) -> Made {
+            assert!(BEGUN.fetch_add(1, Ordering::Relaxed) > 0, "the first run");
+            None
+        }
+        let mut sections = Sections::reading_with(2, 3, bad_at_first).unwrap();
+        for unit in framed(LEAST_UNITS * 3 + 1, |k| k % LEAST_UNITS == 0) {
+            sections.push(unit);
+        }
+        until("every run begun", || BEGUN.load(Ordering::Relaxed) == 3);
+    }
+
     /// Units come out as they went in, whatever the distances of the major
     /// syncs, and what is held is bounded.
     #[test]

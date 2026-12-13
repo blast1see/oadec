@@ -562,6 +562,24 @@ mod tests {
         assert_eq!(again.taken, 0);
     }
 
+    /// A channel no substream codes keeps what the matrices made of it in the
+    /// unit before, which a section does not know: none is made. Here the
+    /// presentation is told not to read the substream that codes the first
+    /// two.
+    #[test]
+    fn no_section_reads_a_channel_nobody_codes() {
+        let units = units_of("authored-scene.mlp");
+        let unit = &units[0].bytes;
+        let (au, config) = AccessUnit::parse(unit, None).unwrap();
+        let mut engine = Engine::new(au.major_sync.as_ref().unwrap(), &[3]).unwrap();
+        for (mask, stands) in [(0b1111, true), (0b1110, false)] {
+            engine.begin_apart(au.major_sync.as_ref().unwrap(), &config);
+            engine.lanes[0].substream_mask = mask;
+            let read = engine.read_apart(unit, au.clone(), config.clone(), true, &mut [0; 4]);
+            assert_eq!(read.is_some(), stands, "substreams {mask:04b}");
+        }
+    }
+
     /// A change of the configuration, and one a decoder follows, ends a
     /// section before it.
     #[test]

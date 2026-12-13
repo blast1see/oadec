@@ -479,6 +479,13 @@ fn units_that_do_not_stand_alone_have_no_section() {
     let spent = made(&clean[..end], 2);
     let again = Section::decode(framed(&clean[..end]).into(), 3, spent).expect("a section");
     assert_eq!(again.offset(), 0);
+    // a section of another presentation is put away at once, and this one
+    // is of the presentation it was asked for
+    let mut decoder = Decoder::new(&first_sync(&clean), 3).expect("the presentation");
+    decoder.give(made(&clean[..end], 2).expect("a section"));
+    assert!(decoder.wants_section(), "presentation 2 given to 3");
+    decoder.give(again);
+    assert!(!decoder.wants_section(), "presentation 3 given to 3");
 }
 
 /// A copy of a decoder made in the middle of a section carries on as the
