@@ -113,7 +113,8 @@ pub(crate) fn note_no_warp_mode(why: &str, remarks: &mut dyn Write) -> io::Resul
 }
 
 /// [`note_no_warp_mode`] for the output `opts` asks for: a render follows
-/// warping itself, and says so only where it downmixes (5.1 and 2.0).
+/// warping itself, and says so only where it follows a mode (5.1, 2.0, 5.1.2
+/// and 5.1.4).
 pub(crate) fn note_no_warp_mode_for(
     opts: &Options,
     why: &str,
@@ -3052,11 +3053,12 @@ mod tests {
     }
 
     /// That a stream declares no warp mode is said by an object output, and
-    /// by a render where it follows one (5.1, 2.0) that it reads the stream
-    /// as warping; a render to a layout rendered as it is (7.1.4, 9.1.6,
-    /// binaural) has no use for a mode and says nothing of it. The command
-    /// line asks such a render for no mode since round 11, so only a caller
-    /// of the library that asks for `stream` reaches the last case.
+    /// by a render where it follows one (5.1, 2.0, 5.1.2, 5.1.4) that it
+    /// reads the stream as warping; a render to a layout rendered as it is
+    /// (7.1.4, 9.1.6, binaural) has no use for a mode and says nothing of it.
+    /// The command line asks such a render for no mode since round 11, so
+    /// only a caller of the library that asks for `stream` reaches the last
+    /// case.
     #[test]
     fn only_an_output_that_uses_a_warp_mode_says_the_stream_has_none() {
         let said = |render: Option<&str>| {
@@ -3078,7 +3080,7 @@ mod tests {
             String::from_utf8(out).unwrap()
         };
         assert!(said(None).contains("an encoder will assume warping"));
-        for name in ["5.1", "2.0"] {
+        for name in ["5.1", "2.0", "5.1.2", "5.1.4"] {
             assert_eq!(
                 said(Some(name)),
                 "note: why, so the render reads it as warping; give --warp-mode a mode to choose\n",
@@ -3115,8 +3117,8 @@ mod tests {
     /// DAMF set: an ADM file and a render are given none (a render applies
     /// the stream's trims itself and takes no `--trim-mode`). The stream's
     /// warp mode is taken by the three where they use one: by a DAMF set,
-    /// an ADM file and the downmixes of 5.1 and 2.0, and not by a render to
-    /// a layout rendered as it is, 7.1.4 or binaural (round 11).
+    /// an ADM file and a render to 5.1, 2.0, 5.1.2 or 5.1.4, and not by one
+    /// to a layout that follows none, 7.1.4 or binaural (round 11).
     #[test]
     fn the_stream_defaults_keep_the_trim_configurations_for_a_damf_set_only() {
         let speakers = |name: &str| {
@@ -3135,6 +3137,8 @@ mod tests {
             (true, None, None, Some(Warp::Stream)),
             (false, Some(speakers("5.1")), None, Some(Warp::Stream)),
             (false, Some(speakers("2.0")), None, Some(Warp::Stream)),
+            (false, Some(speakers("5.1.2")), None, Some(Warp::Stream)),
+            (false, Some(speakers("5.1.4")), None, Some(Warp::Stream)),
             (false, Some(speakers("7.1.4")), None, None),
             (false, Some(speakers("9.1.6")), None, None),
             (false, Some(binaural), None, None),

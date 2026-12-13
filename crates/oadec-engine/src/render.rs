@@ -40,9 +40,10 @@ pub struct RenderTo {
 }
 
 impl RenderTo {
-    /// Whether the render follows a warp mode: a downmix to 5.1 or 2.0. A
-    /// layout rendered as it is, the virtual 7.1.4 of a binaural render
-    /// among them, has no use for one.
+    /// Whether the render follows a warp mode: a downmix to 5.1 or 2.0, and
+    /// 5.1.2 and 5.1.4, whose surrounds the mode `normal` moves. The other
+    /// layouts, the virtual 7.1.4 of a binaural render among them, have no
+    /// use for one.
     #[must_use]
     pub fn follows_warp(&self) -> bool {
         downmixes(self.layout)
@@ -141,29 +142,61 @@ pub const NO_OBJECTS: &str = "--render renders an object programme (TrueHD prese
      Atmos, or E-AC-3 with JOC objects) and this stream carries none; decode its channels with \
      --format wav or pcm";
 
-/// Whether a render to `layout` is a downmix of 5.1 or 2.0, the layouts
-/// whose render follows the warp mode (`SmallLayout::for_warp_mode`): the
-/// rule [`RenderTo::follows_warp`] gives, for a caller that has the layout
-/// and no render yet, as a command line that refuses `--warp-mode` with the
-/// other layouts before it makes one.
+/// Whether a render to `layout` follows the warp mode
+/// (`SmallLayout::for_warp_mode`), and not whether it is a downmix, as the
+/// name has it from when the two were one: true of 5.1 and 2.0, the
+/// downmixes the mode names, and of 5.1.2 and 5.1.4, which are no downmix
+/// but whose surrounds the mode places; false of every other layout. It is
+/// the rule [`RenderTo::follows_warp`] gives, for a caller that has the
+/// layout and no render yet, as a command line that refuses `--warp-mode`
+/// with the other layouts before it makes one.
 #[must_use]
 pub fn downmixes(layout: &Layout) -> bool {
-    matches!(layout.name, "2.0" | "5.1")
+    matches!(layout.name, "2.0" | "5.1") || moves_surrounds(layout)
+}
+
+/// Whether the surround pair of a render to `layout` is where the warp mode
+/// puts it: at the back of the room under `normal`, as Dolby's render was
+/// measured to have it, and at the side under any other.
+fn moves_surrounds(layout: &Layout) -> bool {
+    matches!(layout.name, "5.1.2" | "5.1.4")
 }
 
 /// Forgets the losses of a stream that a render to `to` does not have. The
-/// warp mode is of the 5.1 and 2.0 downmixes; a layout rendered as it is,
-/// the virtual 7.1.4 of a binaural render among them, does not use it, so
-/// what the stream says of it, or a change of it, is not lost to it. The
-/// trims a stream carries are applied by every layout that is trimmed and
-/// are of no use to one that is not (7.1.4, 9.1.6): they are lost to
-/// none, and what a render leaves out of them it says itself
+/// warp mode is of the 5.1 and 2.0 downmixes and of the surrounds of 5.1.2
+/// and 5.1.4; any other layout, the virtual 7.1.4 of a binaural render among
+/// them, does not use it, so what the stream says of it, or a change of it,
+/// is not lost to it. The trims a stream carries are applied by every layout
+/// that is trimmed and are of no use to one that is not (7.1.4, 9.1.6): they
+/// are lost to none, and what a render leaves out of them it says itself
 /// (`RenderWriter::note_payload`).
 pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
     losses.forget(LossKind::TrimConfigDropped);
     if !downmixes(to.layout) {
         losses.forget(LossKind::WarpModeDropped);
     }
+}
+
+/// What a render to `layout`, which follows a warp mode, says of `mode`.
+fn warp_said(layout: &Layout, mode: WarpMode) -> String {
+    let name = mode.damf_name();
+    if moves_surrounds(layout) {
+        let at = if mode == WarpMode::Normal {
+            "back"
+        } else {
+            "side"
+        };
+        return format!(
+            "render: warp mode {name}, the surrounds of the {} panned at the {at} (docs/render.md)",
+            layout.name
+        );
+    }
+    let of = if layout.name == "2.0" {
+        "the Lo/Ro of the 5.1"
+    } else {
+        "the 5.1"
+    };
+    format!("render: {of} of warp mode {name} (docs/render.md)")
 }
 
 /// Frames rendered at a time: the buffers are this long whatever the stream.
@@ -213,7 +246,8 @@ pub(crate) struct RenderWriter {
 
 impl RenderWriter {
     /// Opens `path` for a render of `program` at `rate`. `warp` is the mode
-    /// the 5.1 and 2.0 downmixes follow; `None` is read as warping.
+    /// the 5.1 and 2.0 downmixes and the surrounds of 5.1.2 and 5.1.4
+    /// follow; `None` is read as warping.
     pub(crate) fn create(
         path: &Path,
         program: &Program,
@@ -272,7 +306,6 @@ impl RenderWriter {
             mask,
             sample: WavSample::Float32,
         })?;
-        let small = downmixes(to.layout);
         let unnamed: Vec<&str> = to
             .layout
             .speakers
@@ -306,7 +339,7 @@ impl RenderWriter {
             frames: 0,
             over: 0,
             isf_objects: program.isf_objects,
-            mode: small.then(|| warp.unwrap_or(WarpMode::Warping)),
+            mode: to.follows_warp().then(|| warp.unwrap_or(WarpMode::Warping)),
             events: 0,
             left_out: 0,
             left_out_ids: std::collections::BTreeSet::new(),
@@ -463,15 +496,7 @@ impl RenderWriter {
         said.extend(self.out.files_said());
         let layout = self.renderer.layout();
         if let Some(mode) = self.mode {
-            said.push(format!(
-                "render: {} of warp mode {} (docs/render.md)",
-                if layout.name == "2.0" {
-                    "the Lo/Ro of the 5.1"
-                } else {
-                    "the 5.1"
-                },
-                mode.damf_name()
-            ));
+            said.push(warp_said(layout, mode));
         }
         if let Some(line) = self.mask_note.take() {
             said.push(line);
@@ -1073,16 +1098,72 @@ second line"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A layout rendered as it is does not use the warp mode, and it is not
-    /// lost to it; to the 5.1 and 2.0 downmixes it is. The trims are lost to
-    /// no layout: they are applied, or of no use.
+    /// 5.1.2 and 5.1.4 follow the stream's warp mode: under `normal` an
+    /// object halfway along the side plays from the front and the surround
+    /// alike, under any other mode, and under none, from the surround alone;
+    /// and the render says where it put the pair. 7.1.4 follows none and says
+    /// nothing.
+    #[test]
+    fn the_surrounds_of_5_1_2_and_5_1_4_follow_the_warp_mode() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-render-warp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("r.pcm");
+        let run = |name: &str, warp: Option<WarpMode>| -> (Vec<f32>, Vec<String>) {
+            let layout = oadec_render::layout(name).unwrap();
+            let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+            let mut w = RenderWriter::create(&path, &program, 48_000, &to, warp).unwrap();
+            w.push_event(&object_event(0, [-1.0, 0.0, 0.0], 0)).unwrap();
+            w.write_frames(std::iter::once(&[4_194_304i32][..]), 1)
+                .unwrap();
+            let said = w.finish().unwrap().said;
+            let samples = std::fs::read(&path).unwrap();
+            let samples = samples.as_chunks::<4>().0.iter();
+            let said = said.into_iter().filter(|l| l.contains("warp")).collect();
+            (samples.map(|b| f32::from_le_bytes(*b)).collect(), said)
+        };
+        for name in ["5.1.2", "5.1.4"] {
+            let (back, said) = run(name, Some(WarpMode::Normal));
+            assert!(back[0] > 0.2 && back[0] == back[4], "{name}: {back:?}");
+            let line = |mode: &str, at: &str| {
+                format!(
+                    "render: warp mode {mode}, the surrounds of the {name} panned at the {at} \
+                     (docs/render.md)"
+                )
+            };
+            assert_eq!(said, [line("normal", "back")]);
+            for (warp, mode) in [
+                (None, "warping"),
+                (Some(WarpMode::Warping), "warping"),
+                (Some(WarpMode::LoRo), "LoRo"),
+                (Some(WarpMode::ProLogicIIx), "ProLogicIIx"),
+            ] {
+                let (side, said) = run(name, warp);
+                assert!(side[0] == 0.0 && side[4] > 0.3, "{name} {mode}: {side:?}");
+                assert_eq!(said, [line(mode, "side")]);
+            }
+        }
+        let (normal, said) = run("7.1.4", Some(WarpMode::Normal));
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(normal, run("7.1.4", None).0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A layout no warp mode changes does not use it, and it is not lost to
+    /// it; to the 5.1 and 2.0 downmixes, and to 5.1.2 and 5.1.4, it is. The
+    /// trims are lost to no layout: they are applied, or of no use.
     #[test]
     fn what_a_layout_does_not_use_is_not_lost_to_it() {
         let mut stream = LossLedger::default();
         stream.note(LossKind::WarpModeDropped, 0, 1536);
         stream.note(LossKind::TrimConfigDropped, 0, 3072);
         stream.note(LossKind::SizeAxesCollapsed, 10, 0);
-        for name in ["7.1.4", "9.1.6", "7.1", "5.1.2"] {
+        for name in ["7.1.4", "9.1.6", "7.1", "7.1.2"] {
             let to = RenderTo::speakers(
                 oadec_render::layout(name).unwrap(),
                 PcmForm::of(Container::Wav),
@@ -1094,7 +1175,7 @@ second line"
             assert!(l.examples(LossKind::WarpModeDropped).is_empty(), "{name}");
             assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
         }
-        for name in ["5.1", "2.0"] {
+        for name in ["5.1", "2.0", "5.1.2", "5.1.4"] {
             let to = RenderTo::speakers(
                 oadec_render::layout(name).unwrap(),
                 PcmForm::of(Container::Wav),

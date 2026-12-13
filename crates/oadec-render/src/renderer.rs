@@ -96,8 +96,9 @@ pub enum RampMode {
     Position,
 }
 
-/// How the 5.1 and 2.0 layouts are rendered. The default is the downmix the
-/// documents describe, [`Self::Downmix`] of [`WarpMode::Warping`], which is
+/// How the 5.1 and 2.0 layouts are rendered, and where the surround pair of
+/// 5.1.2 and 5.1.4 is panned. The default is the downmix the documents
+/// describe, [`Self::Downmix`] of [`WarpMode::Warping`], which is
 /// how a programme that names no warp mode is read ([`Self::for_warp_mode`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmallLayout {
@@ -134,9 +135,19 @@ pub enum SmallLayout {
     /// they go as [`BedMode::SpeakerAnchored`] has them. Those routes go to
     /// the 5.1 by TS 103 448 table 6, whatever the option, and
     /// to the 2.0 by its Lo/Ro; under another [`BedMode`] they take the
-    /// path of the objects. Other layouts are rendered as [`Self::Direct`].
+    /// path of the objects.
     /// The trim is the 5.1's, of the element's position before the warp
     /// ([`crate::trim`]).
+    ///
+    /// 5.1.2 and 5.1.4 are no downmix, but under [`WarpMode::Normal`] their
+    /// objects are panned with the surround pair at the back of the room, as
+    /// the 5.1 of that option has it, and not at the side, where TS 103 448
+    /// annex A has it. This is measured Dolby behaviour (round 12); the top
+    /// loudspeakers, the trims and the bed channels are the same in both.
+    /// Under the other options the pair is at the side: for
+    /// [`WarpMode::Warping`] as measured; for the other two no rule has been
+    /// confirmed, and they are rendered as it is. The remaining layouts are
+    /// rendered as [`Self::Direct`].
     Downmix(WarpMode),
 }
 
@@ -163,7 +174,7 @@ pub struct RenderOptions {
     pub bed: BedMode,
     /// What a ramp interpolates.
     pub ramp: RampMode,
-    /// How 5.1 and 2.0 are reached.
+    /// How 5.1 and 2.0 are reached, and the surrounds of 5.1.2 and 5.1.4.
     pub small: SmallLayout,
 }
 
@@ -223,6 +234,12 @@ fn fold_for(layout: &Layout, small: SmallLayout) -> Option<Fold> {
         rows,
         warp: mode == WarpMode::Warping,
     })
+}
+
+/// Whether the objects of `layout` under `small` are panned with its surround
+/// pair at the back of the room: 5.1.2 and 5.1.4 of [`WarpMode::Normal`].
+fn surrounds_at_the_back(layout: &Layout, small: SmallLayout) -> bool {
+    matches!(layout.name, "5.1.2" | "5.1.4") && small == SmallLayout::Downmix(WarpMode::Normal)
 }
 
 /// Errors of the renderer.
@@ -516,12 +533,17 @@ impl Renderer {
         let outputs = layout.channels();
         let fold = fold_for(layout, options.small);
         let inner: &Layout = fold.as_ref().map_or(layout, |f| f.inner);
+        // of the objects alone: the beds have their gains from the layout
+        let at_the_back = surrounds_at_the_back(layout, options.small);
         let (panned, positions): (Vec<usize>, Vec<[f64; 3]>) = inner
             .speakers
             .iter()
             .enumerate()
             .filter(|(_, s)| !s.lfe)
-            .map(|(i, s)| (i, s.position))
+            .map(|(i, s)| match (s.name, s.position) {
+                ("Ls" | "Rs", [x, _, z]) if at_the_back => (i, [x, -1.0, z]),
+                (_, position) => (i, position),
+            })
             .unzip();
         let back_pair = [BedChannel::Lb, BedChannel::Rb]
             .iter()
@@ -1309,6 +1331,94 @@ mod tests {
             SmallLayout::for_warp_mode(Some(Normal)),
             SmallLayout::Downmix(Normal)
         );
+    }
+
+    /// 5.1.2 and 5.1.4 of `normal` pan the ear level as the 5.1 of `normal`
+    /// does, the surrounds at the back, at every height; the top
+    /// loudspeakers are those of the other modes, which keep the surrounds at
+    /// the side, and so does a render that follows no mode.
+    #[test]
+    fn the_surrounds_of_5_1_2_and_5_1_4_under_normal() {
+        use WarpMode::{LoRo, Normal, ProLogicIIx, Warping};
+        for name in ["5.1.2", "5.1.4"] {
+            let g = |mode, p| object_gains(name, SmallLayout::Downmix(mode), p);
+            let tops = layout(name).unwrap().channels() - 6;
+            let ear = |ls: f64, l: f64| {
+                let mut v = vec![l, 0.0, 0.0, 0.0, ls, 0.0];
+                v.resize(6 + tops, 0.0);
+                v
+            };
+            // halfway along the side: between L and Ls, where the side target
+            // has all of it on Ls; at the back wall both agree
+            assert!(near(&g(Normal, [-1.0, 0.0, 0.0]), &ear(H, H)), "{name}");
+            assert!(near(&g(Warping, [-1.0, 0.0, 0.0]), &ear(1.0, 0.0)));
+            assert!(near(&g(Normal, [-1.0, -1.0, 0.0]), &ear(1.0, 0.0)));
+            for p in [
+                [-1.0, 0.0, 0.0],
+                [0.3, -0.5, 0.4],
+                [-0.7, 0.6, 0.8],
+                [0.2, -0.2, 1.0],
+            ] {
+                let (n, w) = (g(Normal, p), g(Warping, p));
+                assert_eq!(n[6..], w[6..], "{name} {p:?}: the top moved");
+                // the ear level is the 5.1's at ear level, at the share the
+                // height leaves it
+                let share = (f64::from(p[2]) * std::f64::consts::FRAC_PI_2).cos();
+                let five = object_gains("5.1", SmallLayout::Downmix(Normal), [p[0], p[1], 0.0]);
+                let want: Vec<f64> = five.iter().map(|v| share * f64::from(*v)).collect();
+                assert!(near(&n[..6], &want), "{name} {p:?}: {n:?} {want:?}");
+                for mode in [LoRo, ProLogicIIx] {
+                    assert_eq!(g(mode, p), w, "{name} {p:?} {mode:?}");
+                }
+                assert_eq!(
+                    object_gains(name, SmallLayout::Direct, p),
+                    w,
+                    "{name} {p:?}"
+                );
+            }
+        }
+        // a layout with a back pair of its own has nothing to move
+        for name in ["7.1", "7.1.2", "7.1.4", "9.1.6"] {
+            for p in [[-1.0, 0.0, 0.0], [0.3, -0.5, 0.4]] {
+                assert_eq!(
+                    object_gains(name, SmallLayout::Downmix(Normal), p),
+                    object_gains(name, SmallLayout::Downmix(Warping), p),
+                    "{name} {p:?}"
+                );
+            }
+        }
+    }
+
+    /// The bed channels of 5.1.2 and 5.1.4 stay where they are under
+    /// `normal`: a side surround bed, an object at the side of the room, is
+    /// whole on the surround, where an object there no longer is. So do the
+    /// trims.
+    #[test]
+    fn normal_moves_no_bed_and_no_trim_of_5_1_2_and_5_1_4() {
+        use WarpMode::{Normal, Warping};
+        for name in ["5.1.2", "5.1.4"] {
+            for (channel, how) in [
+                (BedChannel::Ls, BedMode::Object),
+                (BedChannel::Lb, BedMode::Object),
+                (BedChannel::Tfl, BedMode::Object),
+                (BedChannel::Ls, BedMode::SpeakerAnchored),
+            ] {
+                let of = |mode| {
+                    let options = RenderOptions {
+                        small: SmallLayout::Downmix(mode),
+                        bed: how,
+                        ..RenderOptions::default()
+                    };
+                    let to = layout(name).unwrap();
+                    let kinds = [spec(Element::Bed(channel))];
+                    let mut r = Renderer::with_options(to, &kinds, options).unwrap();
+                    assert_eq!(r.layout_trim(), LayoutTrim::of(to), "{name}");
+                    r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+                    run(&mut r, &[1.0])
+                };
+                assert_eq!(of(Normal), of(Warping), "{name} {channel:?} {how:?}");
+            }
+        }
     }
 
     /// 2.0 is the Lo/Ro of the 5.1: C and the surround at -3 dB; other

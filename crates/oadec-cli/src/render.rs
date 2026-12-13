@@ -53,12 +53,12 @@ pub(crate) const RENDER_HAS_ITS_ORDER: &str = "--render writes the channels of t
 /// an object file, and a render writes no object file (round 10).
 pub(crate) const RENDER_HAS_NO_WARP_NONE: &str = "--warp-mode none names no warp mode in an \
      object file, and --render writes none: leave --warp-mode out for the stream's warp mode, \
-     or name a mode for a render to 5.1 or 2.0";
+     or name a mode for a render to 5.1, 2.0, 5.1.2 or 5.1.4";
 
-/// What `--warp-mode` with a render to a layout that is not downmixed is
-/// told.
+/// What `--warp-mode` with a render to a layout that follows none is told.
 pub(crate) const WARP_IS_SMALL_RENDER: &str = "--warp-mode with --render picks the downmix of a \
-     render to 5.1 or 2.0; the other layouts are rendered directly";
+     render to 5.1 or 2.0, or the place of the surrounds of 5.1.2 and 5.1.4; the other layouts \
+     are the same under every mode";
 
 /// What `--render` with a report or the stream options of a decode to
 /// samples is told.
@@ -187,18 +187,18 @@ impl Asked {
 }
 
 /// The warp mode a render is decoded with: `given`, the one the command
-/// line gives (a render to 5.1 or 2.0 alone takes one), or the stream's,
-/// where `to` downmixes and follows it. The other layouts are rendered
-/// directly and ask for none (round 11): the decode then neither reads
+/// line gives (a render to 5.1, 2.0, 5.1.2 or 5.1.4 alone takes one), or the
+/// stream's, where `to` follows it. The other layouts are the same under
+/// every mode and ask for none (round 11): the decode then neither reads
 /// ahead for the first whole payload, nor counts the stream's mode, nor
 /// says it has none. A mode asked for, `stream` too, says so where the
-/// stream declares none, as the stream's is said of a downmix.
+/// stream declares none, as the stream's is said.
 ///
 /// The engine fills in the same default where none is asked for
 /// (`damf::Options::with_stream_defaults`), and this repeats it on purpose:
 /// the engine says that a stream declares no warp mode only where a mode
 /// was asked for, `stream` included, so that a library caller that leaves
-/// it out hears nothing. A render to 5.1 or 2.0 from the command line has
+/// it out hears nothing. A render to such a layout from the command line has
 /// always said it, and asks for `stream` here to go on saying it.
 fn warp_of(given: Option<Warp>, to: &RenderTo) -> Option<Warp> {
     given.or_else(|| to.follows_warp().then_some(Warp::Stream))
@@ -308,22 +308,22 @@ mod tests {
     use super::*;
     use oadec_engine::output::Container;
 
-    /// A downmix follows the stream's warp mode unless one is given; a
-    /// layout rendered as it is, a binaural render's among them, asks for
-    /// none (round 11), and a mode given to it is refused before this.
+    /// 5.1, 2.0, 5.1.2 and 5.1.4 follow the stream's warp mode unless one is
+    /// given; any other layout, a binaural render's among them, asks for none
+    /// (round 11), and a mode given to it is refused before this.
     #[test]
     fn only_a_downmix_asks_for_a_warp_mode() {
         let form = PcmForm::of(Container::Wav);
         let speakers = |name: &str| {
             RenderTo::speakers(oadec_engine::render::layout_named(name).unwrap(), form)
         };
-        for name in ["5.1", "2.0"] {
+        for name in ["5.1", "2.0", "5.1.2", "5.1.4"] {
             assert_eq!(warp_of(None, &speakers(name)), Some(Warp::Stream), "{name}");
             for given in [Warp::Stream, Warp::Normal, Warp::LoRo] {
                 assert_eq!(warp_of(Some(given), &speakers(name)), Some(given), "{name}");
             }
         }
-        for name in ["7.1.4", "9.1.6", "7.1", "5.1.2"] {
+        for name in ["7.1.4", "9.1.6", "7.1", "7.1.2"] {
             assert_eq!(warp_of(None, &speakers(name)), None, "{name}");
         }
         let virtual_714 = RenderTo::speakers(oadec_engine::render::virtual_layout(), form);

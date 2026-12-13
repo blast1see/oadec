@@ -257,6 +257,49 @@ fn the_small_layouts_follow_the_warp_mode() {
     assert_eq!((stereo.channels, stereo.mask), (2, 0x3));
 }
 
+/// 5.1.2 and 5.1.4 follow a warp mode too: the stream's when none is given
+/// (none declared reads as warping, and is said), and a given one, of which
+/// `normal` has the surrounds at the back and the samples differ. A layout
+/// that follows none refuses one.
+#[test]
+fn the_surrounds_of_5_1_2_and_5_1_4_follow_the_warp_mode() {
+    let dir = temp("warp-surrounds");
+    let input = fixture("authored-scene.mlp");
+    let input = input.to_str().unwrap();
+    for layout in ["5.1.2", "5.1.4"] {
+        let run = |extra: &[&str]| -> (String, Vec<u8>) {
+            let out = dir.join("r.f32");
+            let mut args = vec!["--format", "pcm"];
+            args.extend(extra);
+            let o = render(input, layout, &out, &args);
+            let said = stderr(&o);
+            assert!(o.status.success(), "{extra:?}: {said}");
+            (said, std::fs::read(&out).unwrap())
+        };
+        let at = |mode: &str, place: &str| {
+            format!("render: warp mode {mode}, the surrounds of the {layout} panned at the {place}")
+        };
+        let (said, stream) = run(&[]);
+        assert!(said.contains("so the render reads it as warping"), "{said}");
+        assert!(said.contains(&at("warping", "side")), "{said}");
+        let (said, warping) = run(&["--warp-mode", "warping"]);
+        assert!(!said.contains("note:"), "{said}");
+        assert!(warping == stream, "{layout}");
+        let (said, normal) = run(&["--warp-mode", "normal"]);
+        assert!(said.contains(&at("normal", "back")), "{said}");
+        assert!(normal.len() == stream.len() && normal != stream, "{layout}");
+    }
+    let o = render(
+        input,
+        "7.1.2",
+        &dir.join("r.wav"),
+        &["--warp-mode", "normal"],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("the surrounds of 5.1.2 and 5.1.4"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A layout with a channel WAVE has no bit for is written with no mask, and
 /// said.
 #[test]
@@ -298,7 +341,7 @@ fn a_stream_without_objects_is_refused() {
 
 /// What a render cannot do is refused before the stream is read: the object
 /// formats, standard output, another presentation, the options of an object
-/// file, an order, a warp mode where nothing is downmixed, the reports of a
+/// file, an order, a warp mode where none is followed, the reports of a
 /// decode of channels, a programme, and a layout the renderer does not know.
 #[test]
 fn what_a_render_cannot_do_is_refused() {
@@ -861,8 +904,8 @@ fn a_render_refuses_warp_mode_none() {
 }
 
 /// The warp mode an object output names by default since round 10 is the
-/// stream's (`--warp-mode` left out). A render to a layout that is not
-/// downmixed takes no `--warp-mode`, and that default does not make it one
+/// stream's (`--warp-mode` left out). A render to a layout that follows no
+/// mode takes no `--warp-mode`, and that default does not make it one
 /// given: 7.1.4 and binaural render without it, and say nothing of a warp
 /// mode. A mode given there, `stream` too, is refused, as docs/render.md
 /// says ("the other layouts ... take no `--warp-mode`").
