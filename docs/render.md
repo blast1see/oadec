@@ -17,7 +17,8 @@ oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
 
 **Status.** A render of an E-AC-3 JOC stream to 2.0, 5.1 or 7.1.4 is not
 experimental: it passed an exam against Dolby's renderer on titles held out
-from its making ([The exam of round 11](#the-exam-of-round-11)). A render of
+from its making ([The exam of round 11](#the-exam-of-round-11)), taken with
+the top loudspeakers' targets of 0.14.0, which have moved since. A render of
 a TrueHD stream, to any layout, and a render to any other layout (5.1.2,
 5.1.4, 7.1, 7.1.2, 9.1.6, binaural) are experimental: the exam could not
 measure TrueHD, and did not take the other layouts. What the renderer does
@@ -586,6 +587,24 @@ reached the same six verdicts and the same failing windows.
 |---|---|---|---|---|
 | E-AC-3 JOC | 16 of 16 windows pass | 16 of 16 | 16 of 16 (worst loudspeaker of any window 38.2 dB) | not experimental |
 | TrueHD | 14 of 14 measured pass | 14 of 14 | 12 of 14 | not measurable: experimental |
+
+The exam was taken with the targets of the top loudspeakers that 0.14.0 has,
+0.25 and 0.75 of the room, and not with those of round 12 ([The top
+targets](#the-top-targets-round-12)). It could not be scored again with them:
+the windows of Dolby's render of the JOC titles had not been kept. Round 12
+rendered the 48 JOC windows again instead, with the build of the exam, with
+0.14.0 and with the new targets, as a check for a regression on material
+already spent, and no new verdict. The first two give the same samples in
+every window. The new targets change none in 2.0 and 5.1, and in 7.1.4 none in
+14 of the 16 windows, so the figures of the exam hold for those 46. The other
+two change on the top loudspeakers alone. What the exam had recorded of the
+old difference, with the change measured now, leaves a range for the new SNR.
+In one window it is 60 dB or more on each of the four, and the window passes.
+In the other, the window with the 38.2 dB of the table, the lower ends are
+32.2 dB on Ltf and 33.7 dB on Rtf and the upper ends above 90 dB, with the top
+rear pair at the floor: that it still passes is likely, the change being the
+size of the old difference on every one of those loudspeakers, as it is where
+the new targets take the difference away, but it is not shown.
 
 TrueHD could not be measured: the reference tool stops early on long
 streams, before the second window of four titles, and it refused one title
