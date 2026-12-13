@@ -594,17 +594,22 @@ targets](#the-top-targets-round-12)). It could not be scored again with them:
 the windows of Dolby's render of the JOC titles had not been kept. Round 12
 rendered the 48 JOC windows again instead, with the build of the exam, with
 0.14.0 and with the new targets, as a check for a regression on material
-already spent, and no new verdict. The first two give the same samples in
-every window. The new targets change none in 2.0 and 5.1, and in 7.1.4 none in
-14 of the 16 windows, so the figures of the exam hold for those 46. The other
-two change on the top loudspeakers alone. What the exam had recorded of the
-old difference, with the change measured now, leaves a range for the new SNR.
-In one window it is 60 dB or more on each of the four, and the window passes.
-In the other, the window with the 38.2 dB of the table, the lower ends are
-32.2 dB on Ltf and 33.7 dB on Rtf and the upper ends above 90 dB, with the top
-rear pair at the floor: that it still passes is likely, the change being the
-size of the old difference on every one of those loudspeakers, as it is where
-the new targets take the difference away, but it is not shown.
+already spent, and no new verdict. The first two give the same samples in every
+window. The new targets change none in 2.0 and 5.1, and in 7.1.4 none in 14 of
+the 16 windows, so the figures of the exam hold for those 46. The other two
+change on the top loudspeakers alone. For one of them, what the exam had
+recorded of the old difference, with the change measured now, bounds the new
+SNR: 60 dB or more on each of the four, so the window passes. For the other,
+the window with the 38.2 dB of the table, such bounds did not settle it, and
+Dolby's render of that title was made once more, with the call of the exam.
+Against it the build of the exam gives the figures the exam had recorded for
+both windows of the title, to the last digit. With the new targets the
+difference in that window falls from -99.6 to -141.6 dBFS on Ltf and from
+-101.4 to -144.9 dBFS on Rtf (38.2 to 80.2 dB and 39.3 to 82.8 dB of SNR), and
+on the top rear pair the SNR rises from 9 to 64 dB; every loudspeaker is at the
+floor, and the window passes. So the rule of the exam would still hold for
+E-AC-3 JOC in 7.1.4 with the new targets: 16 of 16 windows pass, and no
+loudspeaker above the floor is below 60 dB.
 
 TrueHD could not be measured: the reference tool stops early on long
 streams, before the second window of four titles, and it refused one title
