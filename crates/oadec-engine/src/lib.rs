@@ -70,6 +70,7 @@ pub mod scan;
 pub mod source;
 pub mod spool;
 pub mod stream;
+pub mod threads;
 pub mod verify;
 
 pub use calls::{

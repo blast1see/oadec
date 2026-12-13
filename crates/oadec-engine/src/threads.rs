@@ -1,0 +1,963 @@
+//! The threads of a TrueHD decode that was asked for more than one.
+//!
+//! The decode itself stays on the thread that calls: it takes every access
+//! unit in order, and what it says, counts and writes is what it says,
+//! counts and writes alone. What the other threads do is read runs of units
+//! ahead of it ([`oadec_truehd::Section`]), each from a major sync that
+//! restarts every substream. [`Sections`] stands between the framing and the
+//! decode: units go in as they are framed and come out in the same order,
+//! each with its samples already made where a thread got to it.
+//!
+//! - **A thread sleeps** while there is nothing to read, and the decode
+//!   sleeps while the run it has come to is being read. Where no thread has
+//!   begun that run yet the decode does not wait for one: it takes the run
+//!   back and reads it itself, as it reads everything alone. So the calling
+//!   thread is one of the threads asked for, and a machine with fewer
+//!   processors than threads loses little.
+//! - **What is held is bounded**: [`MOST_UNITS`] units a run, and one run
+//!   more than there are threads. A stream whose next major sync does not
+//!   come, or that has none after its first, is decoded alone from there
+//!   until one comes.
+//! - **What goes wrong goes wrong in the decode.** A run with a fault has no
+//!   section and the decode reads it. A thread that panics says nothing: its
+//!   run has no section either, and the decode, reading it, panics where it
+//!   would have alone.
+//! - **No thread outlives** the [`Sections`] that began it, however that
+//!   ends: dropping it joins them.
+
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
+use std::thread::JoinHandle;
+
+use anyhow::Result;
+use oadec_truehd::{Decoder, Section, Unit};
+
+/// The most threads a decode can be asked for.
+pub const MOST_THREADS: usize = 16;
+
+/// Access units a run has at least: a run ends at the first major sync after
+/// them. Encoders write a major sync every 8 to 128 units, and a run of a
+/// few units costs more to hand over than it saves.
+const LEAST_UNITS: usize = 128;
+
+/// Access units a run has at most.
+const MOST_UNITS: usize = 512;
+
+/// The presentation that is read too fast for a thread to gain anything: the
+/// two channels of substream 0, which the checks of the stream beside the
+/// decode take longer than.
+const READ_ALONE: usize = 0;
+
+type Units = Arc<[Unit]>;
+type Made = Option<Box<Section>>;
+type Read = fn(Units, usize, Made) -> Made;
+
+/// An access unit on its way to the decode: one of its own, or one of a run
+/// a thread may still hold.
+#[derive(Debug)]
+pub(crate) enum Handed {
+    Alone(Unit),
+    Of(Units, usize),
+}
+
+impl std::ops::Deref for Handed {
+    type Target = Unit;
+
+    fn deref(&self) -> &Unit {
+        match self {
+            Self::Alone(unit) => unit,
+            Self::Of(units, k) => &units[*k],
+        }
+    }
+}
+
+/// The sections that are read and not yet taken, and the ones done with.
+#[derive(Debug, Default)]
+struct Stock {
+    sections: VecDeque<Box<Section>>,
+    spent: Vec<Box<Section>>,
+    /// The last unit the decode came to was not decoded: the output has not
+    /// begun, or the presentation is gone. Nothing is read ahead then.
+    idle: bool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // nothing is left half done under a lock here
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The decode's side of [`Sections`]: it takes the sections as it comes to
+/// their units.
+#[derive(Debug)]
+pub(crate) struct Ahead {
+    stock: Arc<Mutex<Stock>>,
+    idle: bool,
+}
+
+impl Ahead {
+    /// Gives `decoder`, about to decode `unit`, the section that begins
+    /// there, if one does.
+    pub(crate) fn give(&self, decoder: &mut Decoder, unit: &Unit) {
+        if !decoder.wants_section() {
+            return;
+        }
+        let mut stock = lock(&self.stock);
+        stock.spent.extend(decoder.spent());
+        while let Some(section) = stock
+            .sections
+            .pop_front_if(|section| section.offset() <= unit.offset)
+        {
+            if section.offset() == unit.offset {
+                decoder.give(section);
+                #[cfg(test)]
+                tests::GIVEN.set(tests::GIVEN.get() + 1);
+                break;
+            }
+            // of units the decode passed over
+            stock.spent.push(section);
+        }
+    }
+
+    /// Says whether the decode passes over the units it comes to.
+    pub(crate) fn idle(&mut self, idle: bool) {
+        if self.idle != idle {
+            self.idle = idle;
+            lock(&self.stock).idle = idle;
+        }
+    }
+}
+
+/// A run handed to the threads.
+struct Job {
+    run: u64,
+    units: Units,
+    spent: Made,
+    made: SyncSender<Made>,
+}
+
+#[derive(Default)]
+struct Jobs {
+    waiting: VecDeque<Job>,
+    over: bool,
+}
+
+struct Shared {
+    jobs: Mutex<Jobs>,
+    some: Condvar,
+}
+
+/// What comes out next, in order.
+enum Piece {
+    Unit(Unit),
+    Run {
+        run: u64,
+        units: Units,
+        made: Receiver<Made>,
+    },
+}
+
+/// The units of a stream on their way to the decode of one presentation,
+/// read ahead by threads of their own.
+pub(crate) struct Sections {
+    presentation: usize,
+    helpers: usize,
+    read: Read,
+    stock: Arc<Mutex<Stock>>,
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+    /// The run being gathered, from its major sync on.
+    gathered: Vec<Unit>,
+    pieces: VecDeque<Piece>,
+    /// The runs among the pieces, and how many there have been.
+    away: usize,
+    runs: u64,
+    /// The run being handed over, and its next unit.
+    handing: Option<(Units, usize)>,
+}
+
+impl std::fmt::Debug for Sections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sections")
+            .field("presentation", &self.presentation)
+            .field("helpers", &self.helpers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Sections {
+    /// The way of the units to the decode of `presentation` on `threads`
+    /// threads, the calling one among them; `None` where that decode is the
+    /// calling thread's alone. No thread is begun before there is a run for
+    /// it.
+    pub(crate) fn new(threads: usize, presentation: usize) -> Option<Self> {
+        Self::reading_with(threads, presentation, Section::decode)
+    }
+
+    fn reading_with(threads: usize, presentation: usize, read: Read) -> Option<Self> {
+        if threads < 2 || presentation == READ_ALONE {
+            return None;
+        }
+        Some(Self {
+            presentation,
+            helpers: threads.min(MOST_THREADS) - 1,
+            read,
+            stock: Arc::default(),
+            shared: Arc::new(Shared {
+                jobs: Mutex::default(),
+                some: Condvar::new(),
+            }),
+            threads: Vec::new(),
+            gathered: Vec::new(),
+            pieces: VecDeque::new(),
+            away: 0,
+            runs: 0,
+            handing: None,
+        })
+    }
+
+    /// What the decode takes its sections from.
+    pub(crate) fn ahead(&self) -> Ahead {
+        Ahead {
+            stock: Arc::clone(&self.stock),
+            idle: lock(&self.stock).idle,
+        }
+    }
+
+    /// Whether the decode will take a section made now: it decodes, and has
+    /// taken those made before.
+    fn wanted(&self) -> bool {
+        let stock = lock(&self.stock);
+        !stock.idle && stock.sections.len() < 2
+    }
+
+    /// The next unit of the stream.
+    pub(crate) fn push(&mut self, unit: Unit) {
+        if unit.has_major_sync && self.gathered.len() >= LEAST_UNITS {
+            self.send();
+        }
+        let begins = unit.has_major_sync && self.wanted();
+        if self.gathered.is_empty() && !begins {
+            self.pieces.push_back(Piece::Unit(unit));
+            return;
+        }
+        self.gathered.push(unit);
+        if self.gathered.len() > MOST_UNITS {
+            self.let_go();
+        }
+    }
+
+    /// Units gathered are the decode's to read, and so are the ones after
+    /// them up to a major sync.
+    fn let_go(&mut self) {
+        self.pieces.extend(self.gathered.drain(..).map(Piece::Unit));
+    }
+
+    /// The run gathered goes to the threads.
+    fn send(&mut self) {
+        self.begin_threads();
+        let units: Units = std::mem::take(&mut self.gathered).into();
+        let (made, from) = sync_channel(1);
+        let job = Job {
+            run: self.runs,
+            units: Arc::clone(&units),
+            spent: lock(&self.stock).spent.pop(),
+            made,
+        };
+        lock(&self.shared.jobs).waiting.push_back(job);
+        self.shared.some.notify_one();
+        self.pieces.push_back(Piece::Run {
+            run: self.runs,
+            units,
+            made: from,
+        });
+        self.runs += 1;
+        self.away += 1;
+    }
+
+    /// Begins the threads, the first time. One the system does not give is
+    /// done without: the decode takes back what no thread begins.
+    fn begin_threads(&mut self) {
+        if self.runs > 0 {
+            return;
+        }
+        quiet_threads();
+        for _ in 0..self.helpers {
+            let shared = Arc::clone(&self.shared);
+            let (presentation, read) = (self.presentation, self.read);
+            let begun = std::thread::Builder::new()
+                .name("oadec-truehd".to_string())
+                .spawn(move || serve(&shared, presentation, read));
+            match begun {
+                Ok(thread) => self.threads.push(thread),
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// The next unit for the decode, or `None` where more of the stream is
+    /// to be read before one is handed over.
+    pub(crate) fn next(&mut self) -> Option<Handed> {
+        self.hand(false)
+    }
+
+    /// The next unit for the decode, of those pushed: `None` once every one
+    /// was handed over. Said at the end of the stream, and where the decode
+    /// is to have come to everything read so far before it waits for more.
+    pub(crate) fn next_of_all(&mut self) -> Option<Handed> {
+        self.let_go();
+        self.hand(true)
+    }
+
+    fn hand(&mut self, all: bool) -> Option<Handed> {
+        loop {
+            if let Some((units, k)) = &mut self.handing {
+                if *k < units.len() {
+                    *k += 1;
+                    return Some(Handed::Of(Arc::clone(units), *k - 1));
+                }
+                self.handing = None;
+            }
+            // as many runs on their way as there are threads, and one to go
+            // on with
+            if matches!(self.pieces.front()?, Piece::Run { .. })
+                && !all
+                && self.away <= self.helpers + 1
+            {
+                return None;
+            }
+            match self.pieces.pop_front()? {
+                Piece::Unit(unit) => return Some(Handed::Alone(unit)),
+                Piece::Run { run, units, made } => {
+                    self.away -= 1;
+                    let section = self.take(run, &made);
+                    if let Some(section) = section {
+                        lock(&self.stock).sections.push_back(section);
+                    }
+                    self.handing = Some((units, 0));
+                }
+            }
+        }
+    }
+
+    /// The section of run `run`, waiting for the thread that reads it;
+    /// `None` where it has none, and where no thread has begun it.
+    fn take(&self, run: u64, made: &Receiver<Made>) -> Made {
+        // runs are begun in order, and every one before this was taken
+        let unbegun = lock(&self.shared.jobs)
+            .waiting
+            .pop_front_if(|job| job.run == run);
+        match unbegun {
+            Some(job) => {
+                lock(&self.stock).spent.extend(job.spent);
+                None
+            }
+            None => made.recv().unwrap_or(None),
+        }
+    }
+}
+
+/// Has `walk` walk a stream for a decode on the threads of `sections`, or on
+/// the calling one alone where that is `None`: what `walk` is given takes
+/// every unit it comes to, and `on_unit` is told the same units in the same
+/// order, some of them later. The units before an error of the walk are told
+/// before the error is given, as they are without threads.
+pub(crate) fn walk<T>(
+    sections: Option<Sections>,
+    mut on_unit: impl FnMut(&Unit) -> Result<()>,
+    walk: impl FnOnce(&mut dyn FnMut(Cow<'_, Unit>) -> Result<()>) -> Result<T>,
+) -> Result<T> {
+    let Some(mut sections) = sections else {
+        return walk(&mut |unit| on_unit(&unit));
+    };
+    let mut refused = false;
+    let walked = walk(&mut |unit| {
+        sections.push(unit.into_owned());
+        while let Some(unit) = sections.next() {
+            on_unit(&unit).inspect_err(|_| refused = true)?;
+        }
+        Ok(())
+    });
+    if !refused {
+        while let Some(unit) = sections.next_of_all() {
+            on_unit(&unit)?;
+        }
+    }
+    walked
+}
+
+impl Drop for Sections {
+    fn drop(&mut self) {
+        {
+            let mut jobs = lock(&self.shared.jobs);
+            jobs.over = true;
+            jobs.waiting.clear();
+        }
+        self.shared.some.notify_all();
+        for thread in self.threads.drain(..) {
+            // a thread catches the panics of what it reads
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What a thread does: it reads runs, and sleeps between them.
+fn serve(shared: &Shared, presentation: usize, read: Read) {
+    QUIET.set(true);
+    loop {
+        let job = {
+            let mut jobs = lock(&shared.jobs);
+            loop {
+                if jobs.over {
+                    return;
+                }
+                if let Some(job) = jobs.waiting.pop_front() {
+                    break job;
+                }
+                jobs = shared
+                    .some
+                    .wait(jobs)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let Job {
+            units, spent, made, ..
+        } = job;
+        // nothing of what a panic leaves half done is used again
+        let section = catch_unwind(AssertUnwindSafe(|| read(units, presentation, spent)));
+        let _ = made.send(section.unwrap_or(None));
+    }
+}
+
+thread_local! {
+    /// A panic of this thread is told by the decode, which meets it again.
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Has the panic hook in force pass over the panics of threads that are
+/// [`QUIET`]: the decode panics at the same place, and that is the one
+/// message there is. Done once in a process, and only where threads are
+/// begun; a hook set after it tells both.
+fn quiet_threads() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // the hook cannot be changed by a thread that is panicking
+        if std::thread::panicking() {
+            return;
+        }
+        let told = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !QUIET.get() || cfg!(panic = "abort") {
+                told(info);
+            }
+        }));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use oadec_truehd::{AccessUnit, Extractor};
+
+    use super::*;
+
+    thread_local! {
+        /// The sections given to the decoders of this thread.
+        pub(super) static GIVEN: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The object stream of the command line's tests.
+    fn object_stream() -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oadec-cli/tests/fixtures/authored-scene.mlp");
+        std::fs::read(path).unwrap()
+    }
+
+    /// Its units.
+    fn objects() -> Vec<Unit> {
+        let mut extractor = Extractor::new();
+        extractor.push(&object_stream());
+        let mut units = Vec::new();
+        while let Some(unit) = extractor.next_unit().unwrap() {
+            units.push(unit);
+        }
+        units.extend(extractor.finish().unwrap().0);
+        units
+    }
+
+    fn decoder(units: &[Unit]) -> Decoder {
+        let (au, _) = AccessUnit::parse(&units[0].bytes, None).unwrap();
+        Decoder::new(au.major_sync.as_ref().unwrap(), 3).unwrap()
+    }
+
+    /// Waits for what another thread is about to do.
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(60), "never: {what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// `n` units of one byte, a major sync at each of those `syncs` names.
+    fn framed(n: usize, syncs: impl Fn(usize) -> bool) -> Vec<Unit> {
+        (0..n)
+            .map(|k| Unit {
+                offset: k as u64,
+                bytes: vec![k as u8],
+                has_major_sync: syncs(k),
+                resynced: false,
+                gap_before: None,
+            })
+            .collect()
+    }
+
+    fn no_section(_: Units, _: usize, _: Made) -> Made {
+        None
+    }
+
+    /// The calling thread is one of those asked for, so one thread and none
+    /// are no threads; and the two channels of presentation 0 gain nothing.
+    #[test]
+    fn one_thread_and_presentation_0_are_the_calling_thread_alone() {
+        for presentation in 0..4 {
+            for threads in [0, 1] {
+                assert!(Sections::new(threads, presentation).is_none());
+            }
+            assert_eq!(Sections::new(2, presentation).is_some(), presentation > 0);
+        }
+        assert_eq!(Sections::new(3, 3).unwrap().helpers, 2);
+        assert_eq!(Sections::new(1000, 3).unwrap().helpers, MOST_THREADS - 1);
+    }
+
+    /// No thread is begun before there is a run for it.
+    #[test]
+    fn threads_begin_with_the_first_run() {
+        let mut sections = Sections::reading_with(3, 3, no_section).unwrap();
+        for unit in framed(LEAST_UNITS, |k| k == 0) {
+            sections.push(unit);
+        }
+        assert_eq!(sections.threads.len(), 0);
+        sections.push(framed(1, |_| true).remove(0));
+        assert_eq!(sections.threads.len(), 2);
+    }
+
+    /// Units come out as they went in, whatever the distances of the major
+    /// syncs, and what is held is bounded.
+    #[test]
+    fn units_come_out_in_order_and_are_not_held_without_limit() {
+        type Syncs = fn(usize) -> bool;
+        let cases: [(&str, Syncs); 7] = [
+            ("every unit", |_| true),
+            ("every eighth", |k| k % 8 == 0),
+            ("as far as a run", |k| k % LEAST_UNITS == 0),
+            ("as far as the longest run", |k| k % MOST_UNITS == 0),
+            ("a unit further", |k| k % (MOST_UNITS + 1) == 0),
+            ("the first alone", |k| k == 0),
+            ("none", |_| false),
+        ];
+        for (what, syncs) in cases {
+            for threads in [2, 3, 16] {
+                let units = framed(20_000, syncs);
+                let mut sections = Sections::reading_with(threads, 3, no_section).unwrap();
+                let (mut out, mut held) = (0, 0);
+                for (k, unit) in units.iter().enumerate() {
+                    sections.push(unit.clone());
+                    while let Some(unit) = sections.next() {
+                        assert_eq!(unit.offset, out, "{what}");
+                        out += 1;
+                    }
+                    held = held.max(k + 1 - out as usize);
+                }
+                while let Some(unit) = sections.next_of_all() {
+                    assert_eq!(unit.offset, out, "{what}");
+                    out += 1;
+                }
+                assert_eq!(out as usize, units.len(), "{what}");
+                assert!(sections.next_of_all().is_none());
+                // the runs on their way, and the one that is gathered
+                let most = (threads + 1) * MOST_UNITS;
+                assert!(held <= most, "{what}, {threads} threads: {held} held");
+                if what == "the first alone" {
+                    assert!(held <= MOST_UNITS, "{held} held for no major sync");
+                    assert_eq!(sections.runs, 0);
+                }
+                assert_eq!(
+                    sections.runs > 0,
+                    !matches!(what, "the first alone" | "none" | "a unit further"),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// The decode takes the sections the threads made, unit for unit: one
+    /// that read everything itself would give the same samples and lose only
+    /// time, and no other test would say so.
+    #[test]
+    fn the_decode_takes_what_the_threads_read() {
+        static READ: AtomicUsize = AtomicUsize::new(0);
+        fn counted(units: Units, presentation: usize, spent: Made) -> Made {
+            let n = units.len();
+            let made = Section::decode(units, presentation, spent);
+            if made.is_some() {
+                READ.fetch_add(n, Ordering::Relaxed);
+            }
+            made
+        }
+        let units = objects();
+        let mut sections = Sections::reading_with(3, 3, counted).unwrap();
+        let ahead = sections.ahead();
+        let (mut alone, mut given) = (decoder(&units), decoder(&units));
+        let mut from_sections = 0;
+        let mut take = |unit: &Unit| {
+            ahead.give(&mut given, unit);
+            from_sections += usize::from(!given.wants_section());
+            let want = alone.decode(&unit.bytes).unwrap();
+            let got = given.decode(&unit.bytes).unwrap();
+            assert_eq!(want.pcm, got.pcm, "at {}", unit.offset);
+        };
+        for unit in &units {
+            sections.push(unit.clone());
+            // the threads come to every run before the decode does
+            until("a run begun", || {
+                lock(&sections.shared.jobs).waiting.is_empty()
+            });
+            while let Some(unit) = sections.next() {
+                take(&unit);
+            }
+        }
+        while let Some(unit) = sections.next_of_all() {
+            take(&unit);
+        }
+        let read = READ.load(Ordering::Relaxed);
+        assert!(
+            read > units.len() / 2,
+            "{read} of {} read ahead",
+            units.len()
+        );
+        assert_eq!(from_sections, read, "every unit read ahead was taken");
+        assert_eq!(
+            format!("{:?}{:?}", alone.stats(), alone.timing()),
+            format!("{:?}{:?}", given.stats(), given.timing())
+        );
+    }
+
+    /// Every way to decode one presentation takes sections where threads are
+    /// asked for, and none where they are not. What a decode writes and says
+    /// is the same either way, so only this says whether one of them forgot
+    /// to ask.
+    #[test]
+    fn every_decode_on_threads_takes_sections() {
+        use crate::api::{self, ObjectOptions, PcmBytes, PcmOptions, Source};
+        use crate::stream::{PcmFrame, StreamDecoder, StreamEvent, StreamOptions, StreamSink};
+        struct Nowhere;
+        impl StreamSink for Nowhere {
+            fn event(&mut self, _: &StreamEvent) -> Result<()> {
+                Ok(())
+            }
+            fn pcm(&mut self, _: PcmFrame<'_>) -> Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = object_stream();
+        let dir = std::env::temp_dir().join(format!("oadec-sections-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pcm = |threads: Option<usize>, start: Option<f64>| PcmOptions {
+            presentation: Some(3),
+            threads,
+            start,
+            ..PcmOptions::default()
+        };
+        let source = |once: bool| {
+            if once {
+                Source::once("stream", std::io::Cursor::new(bytes.clone())).unwrap()
+            } else {
+                Source::memory("stream", bytes.clone())
+            }
+        };
+        type Run<'a> = Box<dyn FnMut(Option<usize>) + 'a>;
+        let mut decodes: Vec<(&str, Run<'_>)> = vec![
+            (
+                "samples of a source",
+                Box::new(|threads| {
+                    let mut sink = PcmBytes::default();
+                    let mut none = std::io::sink();
+                    api::decode_pcm(&source(false), &pcm(threads, None), &mut sink, &mut none)
+                        .unwrap();
+                }),
+            ),
+            (
+                "samples from a start",
+                Box::new(|threads| {
+                    let mut sink = PcmBytes::default();
+                    let mut none = std::io::sink();
+                    api::decode_pcm(
+                        &source(false),
+                        &pcm(threads, Some(0.1)),
+                        &mut sink,
+                        &mut none,
+                    )
+                    .unwrap();
+                }),
+            ),
+            (
+                "a stream as it arrives",
+                Box::new(|threads| {
+                    let mut decoder = StreamDecoder::new(StreamOptions {
+                        pcm: pcm(threads, None),
+                        ..StreamOptions::new("stream")
+                    });
+                    decoder.push(&bytes, &mut Nowhere).unwrap();
+                    decoder.finish(&mut Nowhere).unwrap();
+                }),
+            ),
+        ];
+        for once in [false, true] {
+            let (dir, source) = (&dir, &source);
+            decodes.push((
+                if once { "objects read once" } else { "objects" },
+                Box::new(move |threads| {
+                    let options = ObjectOptions {
+                        threads,
+                        ..ObjectOptions::default()
+                    };
+                    crate::damf::write(
+                        &source(once),
+                        &dir.join("name"),
+                        &options,
+                        &mut std::io::sink(),
+                    )
+                    .unwrap();
+                }),
+            ));
+        }
+        for (what, decode) in &mut decodes {
+            let before = GIVEN.get();
+            decode(None);
+            decode(Some(1));
+            assert_eq!(GIVEN.get(), before, "{what}: sections of no threads");
+            // a machine with no processor to spare has the decode read all
+            // itself, now and then
+            until(what, || {
+                decode(Some(4));
+                GIVEN.get() > before
+            });
+        }
+        drop(decodes);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run no thread has begun is taken back and not waited for.
+    #[test]
+    fn a_run_no_thread_begins_is_read_by_the_decode() {
+        static HELD: Mutex<()> = Mutex::new(());
+        fn held(_: Units, _: usize, _: Made) -> Made {
+            drop(lock(&HELD));
+            None
+        }
+        let units = framed(LEAST_UNITS * 4 + 1, |k| k % LEAST_UNITS == 0);
+        let mut sections = Sections::reading_with(2, 3, held).unwrap();
+        let holding = lock(&HELD);
+        for unit in units {
+            sections.push(unit);
+        }
+        assert_eq!(sections.runs, 4);
+        // the one thread is in the first run, and does not come out of it
+        until("the first run begun", || {
+            lock(&sections.shared.jobs).waiting.len() == 3
+        });
+        // so the second is had without it
+        let Some(Piece::Run { .. }) = sections.pieces.pop_front() else {
+            panic!("a run");
+        };
+        sections.away -= 1;
+        for k in LEAST_UNITS..LEAST_UNITS * 4 + 1 {
+            assert_eq!(sections.next_of_all().unwrap().offset, k as u64);
+        }
+        assert!(lock(&sections.shared.jobs).waiting.is_empty());
+        drop(holding);
+    }
+
+    /// Nothing is read ahead for a decode that passes over its units, nor
+    /// for one that has sections it has not come to.
+    #[test]
+    fn nothing_is_read_ahead_that_is_not_wanted() {
+        let mut sections = Sections::reading_with(3, 3, no_section).unwrap();
+        let mut ahead = sections.ahead();
+        let push = |sections: &mut Sections| {
+            let before = sections.runs;
+            for unit in framed(LEAST_UNITS * 2 + 1, |k| k % LEAST_UNITS == 0) {
+                sections.push(unit);
+            }
+            while sections.next_of_all().is_some() {}
+            sections.runs - before
+        };
+        assert_eq!(push(&mut sections), 2);
+        ahead.idle(true);
+        assert_eq!(push(&mut sections), 0);
+        ahead.idle(false);
+        assert_eq!(push(&mut sections), 2);
+        let units = objects();
+        let section = || Section::decode(units[..1].into(), 3, None).unwrap();
+        lock(&sections.stock).sections.push_back(section());
+        assert_eq!(push(&mut sections), 2);
+        lock(&sections.stock).sections.push_back(section());
+        assert_eq!(push(&mut sections), 0);
+    }
+
+    /// Sections of units the decode passed over are put away.
+    #[test]
+    fn a_section_the_decode_passed_over_is_not_given() {
+        let units = objects();
+        let sections = Sections::reading_with(2, 3, no_section).unwrap();
+        let ahead = sections.ahead();
+        for k in [0, 1] {
+            let mut units = units[..1].to_vec();
+            units[0].offset = k;
+            let section = Section::decode(units.into(), 3, None).unwrap();
+            lock(&sections.stock).sections.push_back(section);
+        }
+        let mut decoder = decoder(&units);
+        let mut unit = units[0].clone();
+        unit.offset = 1;
+        ahead.give(&mut decoder, &unit);
+        assert!(!decoder.wants_section());
+        let stock = lock(&sections.stock);
+        assert_eq!((stock.sections.len(), stock.spent.len()), (0, 1));
+    }
+
+    /// However a decode ends, its threads have ended when it has: here with
+    /// runs waiting, being read, and read and not taken.
+    #[test]
+    fn no_thread_outlives_its_decode() {
+        fn slow(units: Units, _: usize, _: Made) -> Made {
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(units.len() > 1000, "a thread that panics ends, too");
+            None
+        }
+        for threads in [2, 3, 5] {
+            for pushed in [LEAST_UNITS * 2, LEAST_UNITS * 9] {
+                let mut sections = Sections::reading_with(threads, 3, slow).unwrap();
+                for unit in framed(pushed + 1, |k| k % LEAST_UNITS == 0) {
+                    sections.push(unit);
+                }
+                let shared = Arc::clone(&sections.shared);
+                // each thread holds it, and so do the sections and this
+                assert_eq!(Arc::strong_count(&shared), threads - 1 + 2);
+                drop(sections);
+                assert_eq!(Arc::strong_count(&shared), 1);
+            }
+        }
+    }
+
+    /// An error of the decode, one of the walk, and a panic end the walk as
+    /// they end it without threads: the units before are told, and the first
+    /// error is given.
+    #[test]
+    fn a_walk_ends_as_it_does_alone() {
+        let units = framed(LEAST_UNITS * 5, |k| k % LEAST_UNITS == 0);
+        let walked = |threads: usize, refused: Option<u64>, broken: Option<u64>| {
+            let mut told = Vec::new();
+            let ended = walk(
+                Sections::reading_with(threads, 3, no_section),
+                |unit| {
+                    anyhow::ensure!(refused != Some(unit.offset), "refused");
+                    told.push(unit.offset);
+                    Ok(())
+                },
+                |each| {
+                    for (k, unit) in units.iter().enumerate() {
+                        anyhow::ensure!(broken != Some(unit.offset), "broken");
+                        // a file gives its units away, a pass lends them
+                        each(if k % 2 == 0 {
+                            Cow::Borrowed(unit)
+                        } else {
+                            Cow::Owned(unit.clone())
+                        })?;
+                    }
+                    Ok(units.len())
+                },
+            );
+            (told, ended.map_err(|e| e.to_string()))
+        };
+        let at = |k: usize| Some(k as u64);
+        for refused in [None, at(0), at(200), at(LEAST_UNITS * 5 - 1)] {
+            for broken in [None, at(0), at(130), at(400), at(LEAST_UNITS * 5 - 1)] {
+                let alone = walked(1, refused, broken);
+                for threads in [2, 3] {
+                    assert_eq!(
+                        alone,
+                        walked(threads, refused, broken),
+                        "{refused:?} {broken:?}"
+                    );
+                }
+            }
+        }
+        let panics = catch_unwind(|| {
+            walk(
+                Sections::reading_with(3, 3, no_section),
+                |unit| {
+                    assert!(unit.offset < 300, "the decode panics");
+                    Ok(())
+                },
+                |each| units.iter().try_for_each(|unit| each(Cow::Borrowed(unit))),
+            )
+        });
+        assert!(panics.is_err());
+    }
+
+    /// A panic of what a thread reads is told once, by the decode, which
+    /// meets it again; a run whose panic the decode does not meet costs its
+    /// section and is not told at all. Run in a process of its own, for what
+    /// it writes.
+    #[test]
+    fn a_panic_is_told_once_and_by_the_decode() {
+        const CHILD: &str = "OADEC_TEST_THREADS_PANIC";
+        fn bad(_: Units, _: usize, _: Made) -> Made {
+            panic!("the run is bad");
+        }
+        if std::env::var_os(CHILD).is_none() {
+            let said = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", "--test-threads=1"])
+                .arg("threads::tests::a_panic_is_told_once_and_by_the_decode")
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&said.stderr);
+            assert!(!said.status.success(), "{text}");
+            assert_eq!(text.matches("the run is bad").count(), 1, "{text}");
+            assert!(!text.contains("oadec-truehd"), "{text}");
+            return;
+        }
+        let units = framed(LEAST_UNITS * 5, |k| k % LEAST_UNITS == 0);
+        let mut told = 0;
+        walk(
+            Sections::reading_with(3, 3, bad),
+            |unit| {
+                assert_eq!(unit.offset, told);
+                told += 1;
+                if told == LEAST_UNITS as u64 * 5 {
+                    bad(Vec::new().into(), 3, None);
+                }
+                Ok(())
+            },
+            |each| {
+                for unit in &units {
+                    each(Cow::Borrowed(unit))?;
+                    if unit.has_major_sync {
+                        // long enough for the threads to take the run
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+}

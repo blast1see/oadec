@@ -1,6 +1,7 @@
 //! `oadec decode`: PCM output of one presentation, and the decode session that
 //! `compare` shares.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChang
 use crate::input;
 use crate::integrity::{Findings, Verdict};
 use crate::source::Source;
+use crate::threads::{self, Ahead, Sections};
 
 /// Output container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +396,9 @@ pub struct Session {
     /// The presentation is not in the configuration of the stream now: a
     /// change took it away, and none has brought it back yet.
     pub gone: bool,
+    /// What is read of the units to come, in a decode on threads
+    /// ([`crate::threads`]).
+    ahead: Option<Ahead>,
 }
 
 /// The substream whose matrices make presentation `p` of `config`: the
@@ -426,7 +431,14 @@ impl Session {
             pending_change: None,
             sync: None,
             gone: false,
+            ahead: None,
         }
+    }
+
+    /// Takes what `ahead` has of the units to come.
+    pub(crate) fn take_from(&mut self, mut ahead: Ahead) {
+        ahead.idle(self.start_seconds.is_some());
+        self.ahead = Some(ahead);
     }
 
     /// Follows a change of configuration at a major sync instead of
@@ -564,6 +576,10 @@ impl Session {
             }
         }
         let decoder = self.decoder.as_mut().expect("decoder created above");
+        if let Some(ahead) = &mut self.ahead {
+            ahead.idle(false);
+            ahead.give(decoder, unit);
+        }
         let index = decoder.stats().units;
         let samples_per_unit = u32::from(decoder.config().samples_per_au);
         let source = decoder.source_presentation();
@@ -596,6 +612,9 @@ impl Session {
             // until a change brings it back
             Err(oadec_truehd::Error::PresentationGone { .. }) if self.follow => {
                 self.gone = true;
+                if let Some(ahead) = &mut self.ahead {
+                    ahead.idle(true);
+                }
                 return Ok(None);
             }
             Err(e) => {
@@ -906,6 +925,10 @@ pub struct Options {
     /// A `bext` chunk in a WAVE file (`--bext`), its time reference the
     /// first sample written ([`bext_chunk`]).
     pub bext: bool,
+    /// The threads the decode runs on, the calling one among them
+    /// ([`crate::threads`]): 1, or 0, for that one alone. What is written and
+    /// said does not depend on it.
+    pub threads: usize,
 }
 
 impl Options {
@@ -1591,9 +1614,15 @@ pub fn decode(
         .presentation
         .unwrap_or_else(|| default_presentation(source));
     let mut delivery = Delivery::new(opts, presentation)?;
-    let pass = input::for_each_unit(source, |unit| {
-        delivery.take(&unit, sink, remarks).map(|_| ())
-    })?;
+    let sections = Sections::new(opts.threads, presentation);
+    if let Some(sections) = &sections {
+        delivery.session.take_from(sections.ahead());
+    }
+    let pass = threads::walk(
+        sections,
+        |unit| delivery.take(unit, sink, remarks).map(|_| ()),
+        |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
+    )?;
     let Delivery {
         session,
         samples,

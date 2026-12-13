@@ -1,6 +1,7 @@
 //! `oadec decode --format damf|adm`: the object presentation and its metadata
 //! as a Dolby Atmos Master Format set or an ADM BWF file.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -29,6 +30,7 @@ use crate::decode::{ConfigStop, Format, Order, Session, format_duration, print_s
 use crate::input;
 use crate::integrity::Verdict;
 use crate::source::Source;
+use crate::threads::Sections;
 
 /// The object formats always decode the object presentation (3); a
 /// `--presentation` that says otherwise used to be accepted and ignored.
@@ -713,6 +715,10 @@ pub struct Options {
     /// (`--on-layout-change split`, round 11; [`Sets`]). `false`, the
     /// default, ends the output at the change. A render refuses it.
     pub split: bool,
+    /// TrueHD: the threads the decode runs on, the calling one among them
+    /// ([`crate::threads`]); `None`, the default, for that one alone. An
+    /// E-AC-3 decode is not to be handed any.
+    pub threads: Option<usize>,
 }
 
 impl Options {
@@ -767,6 +773,7 @@ impl Default for Options {
             on_error: None,
             render: None,
             split: false,
+            threads: None,
         }
     }
 }
@@ -1958,6 +1965,10 @@ pub fn write(
     if opts.split {
         session.follow_changes();
     }
+    let sections = Sections::new(opts.threads.unwrap_or(1), 3);
+    if let Some(sections) = &sections {
+        session.take_from(sections.ahead());
+    }
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
     let mut config: Option<StreamConfig> = None;
@@ -2258,12 +2269,11 @@ pub fn write(
         unseen: &unseen,
     };
     let passed = if streamed {
-        let mut run = || -> Result<_> {
+        let run = || -> Result<_> {
             // A stream read once is read once: the pass ahead reads the
             // units the decode is held back from, and the decode takes them
             // after it (round 10, R2).
             feed.hold = Some((held(opts, feed.whole_too), false));
-            let mut walk = |unit: &oadec_truehd::Unit| feed.take(unit, &mut on_unit);
             let reader = source
                 .open()
                 .with_context(|| format!("opening {}", source.name()))?;
@@ -2273,11 +2283,18 @@ pub fn write(
             let once = crate::pipeline::Once::new(reader)
                 .map_err(|e| crate::pipeline::read_error(source.name(), e))?
                 .framed_as(crate::pipeline::Codec::TrueHd);
-            let end = crate::pipeline::Pass::run(
-                once,
-                source.name(),
-                source.watcher(),
-                &mut [&mut crate::pipeline::OnUnit(&mut walk)],
+            let end = crate::threads::walk(
+                sections,
+                |unit| feed.take(unit, &mut on_unit),
+                |each| {
+                    let mut walk = |unit: &oadec_truehd::Unit| each(Cow::Borrowed(unit));
+                    crate::pipeline::Pass::run(
+                        once,
+                        source.name(),
+                        source.watcher(),
+                        &mut [&mut crate::pipeline::OnUnit(&mut walk)],
+                    )
+                },
             )?;
             // a stream that ended while it was held: what the pass ahead
             // read of all of it, which is what it reads of a file of it
@@ -2289,14 +2306,18 @@ pub fn write(
         };
         run()
     } else {
-        input::for_each_unit(source, |unit| feed.take(&unit, &mut on_unit))
-            .and_then(|pass| feed.end(&mut on_unit).map(|()| pass))
-            .map(|pass| {
-                (
-                    pass,
-                    Checked::Thread(check.expect("a stream read again has its checks on a thread")),
-                )
-            })
+        crate::threads::walk(
+            sections,
+            |unit| feed.take(unit, &mut on_unit),
+            |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
+        )
+        .and_then(|pass| feed.end(&mut on_unit).map(|()| pass))
+        .map(|pass| {
+            (
+                pass,
+                Checked::Thread(check.expect("a stream read again has its checks on a thread")),
+            )
+        })
     };
     // the writes the writer still holds come before whatever the pass
     // failed on after them
@@ -2570,6 +2591,7 @@ mod tests {
             on_error: Some(crate::decode::OnError::Stop),
             render: None,
             split: false,
+            threads: None,
         }
     }
 
