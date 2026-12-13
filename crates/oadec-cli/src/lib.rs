@@ -990,6 +990,9 @@ where
             let given_for_damf = fps.is_some();
             let given_for_samples = order.is_some();
             let threads = threads.map(usize::from);
+            if threads.is_some_and(|n| n > 1) {
+                oadec_engine::threads::quiet_threads();
+            }
             let (presentation, every) = match presentation {
                 Some(PresentationArg::One(p)) => (Some(p), false),
                 Some(PresentationArg::All) => (None, true),

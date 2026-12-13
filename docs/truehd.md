@@ -1274,6 +1274,11 @@ decodes to each other.
   `--render`, from a file and from standard input. `-p all`, which decodes
   each substream once for every presentation, and an AC-3 or E-AC-3 stream
   refuse the option.
+* **A panic** of the decoder, which is a fault in it, ends the decode as it
+  does without the option. A thread that read ahead has met it before, and
+  would tell it a second time through the panic hook of the process. `oadec`
+  asks for it to be told once (`oadec_engine::threads::quiet_threads`); the
+  library sets no hook by itself, and a program that uses it may ask too.
 
 ## FBB (DVD-Audio)
 

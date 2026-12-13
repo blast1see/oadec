@@ -22,9 +22,10 @@
 //!   read or not. A stream whose next major sync does not come, or that has
 //!   none after its first, is decoded alone from there until one comes.
 //! - **What goes wrong goes wrong in the decode.** A run with a fault has no
-//!   section and the decode reads it. A thread that panics says nothing: its
-//!   run has no section either, and the decode, reading it, panics where it
-//!   would have alone.
+//!   section and the decode reads it. A run whose thread panics has none
+//!   either, and the decode, reading it, panics where it would have alone.
+//!   The panic of the thread is told as well, by the panic hook of the
+//!   process, unless the program has asked otherwise ([`quiet_threads`]).
 //! - **No thread outlives** the [`Sections`] that began it, however that
 //!   ends: dropping it joins them.
 
@@ -33,7 +34,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::Result;
@@ -345,7 +346,6 @@ impl Sections {
         if self.runs > 0 {
             return;
         }
-        quiet_threads();
         for _ in 0..self.helpers {
             let shared = Arc::clone(&self.shared);
             let (presentation, read) = (self.presentation, self.read);
@@ -499,28 +499,33 @@ thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Has the panic hook in force pass over the panics of threads that are
-/// [`QUIET`]: the decode panics at the same place, and that is the one
-/// message there is. Done once in a process, and only where threads are
-/// begun; a hook set after it tells both.
-fn quiet_threads() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // the hook cannot be changed by a thread that is panicking
-        if std::thread::panicking() {
-            return;
+/// Has a panic of a decode on threads told once, where it is told twice: by
+/// the decode, and not by the thread that read ahead of it and met it first.
+///
+/// For a program to call once, as it begins, where its decodes may have
+/// threads; `oadec` does for `--threads`. It changes the panic hook of the
+/// process ([`std::panic::set_hook`]) to one that passes over those threads
+/// and tells every other panic as the hook in force before it does, so it is
+/// for the program to say and no decode does it: a hook set at the same time
+/// by another thread may be lost, and one set later tells both panics again.
+/// Either way the decode ends the same; what differs is what is said of it.
+/// In a program built to abort on a panic nothing is passed over, as no
+/// decode is left to tell it.
+///
+/// # Panics
+/// On a thread that is panicking, which cannot change the hook.
+pub fn quiet_threads() {
+    let told = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !QUIET.get() || cfg!(panic = "abort") {
+            told(info);
         }
-        let told = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if !QUIET.get() || cfg!(panic = "abort") {
-                told(info);
-            }
-        }));
-    });
+    }));
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -1192,52 +1197,62 @@ mod tests {
         assert!(panics.is_err());
     }
 
-    /// A panic of what a thread reads is told once, by the decode, which
-    /// meets it again; a run whose panic the decode does not meet costs its
-    /// section and is not told at all. Run in a process of its own, for what
-    /// it writes.
+    /// A panic of what a thread reads is told twice, by the hook of the
+    /// process, and once where the process has asked for that
+    /// ([`quiet_threads`]): by the decode, which meets it again, and by the
+    /// hook that was in force. No decode sets a hook itself. Run in processes
+    /// of its own, for the hook and for what it writes.
     #[test]
-    fn a_panic_is_told_once_and_by_the_decode() {
+    fn a_panic_is_told_once_where_that_is_asked_for() {
         const CHILD: &str = "OADEC_TEST_THREADS_PANIC";
+        static READ: AtomicUsize = AtomicUsize::new(0);
         fn bad(_: Units, _: usize, _: Made) -> Made {
+            READ.fetch_add(1, Ordering::Relaxed);
             panic!("the run is bad");
         }
-        if std::env::var_os(CHILD).is_none() {
-            let said = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "--nocapture", "--test-threads=1"])
-                .arg("threads::tests::a_panic_is_told_once_and_by_the_decode")
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&said.stderr);
-            assert!(!said.status.success(), "{text}");
-            assert_eq!(text.matches("the run is bad").count(), 1, "{text}");
-            assert!(!text.contains("oadec-truehd"), "{text}");
+        let Some(asked) = std::env::var_os(CHILD) else {
+            for (asked, threads) in [("quiet", 0), ("no", 1)] {
+                let said = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "--nocapture", "--test-threads=1"])
+                    .arg("threads::tests::a_panic_is_told_once_where_that_is_asked_for")
+                    .env(CHILD, asked)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&said.stderr);
+                assert!(!said.status.success(), "{text}");
+                let told = |of: &str| text.matches(&format!("<{of}: the run is bad>")).count();
+                assert_eq!(told("the decode"), 1, "{asked}: {text}");
+                assert_eq!(told("a thread"), threads, "{asked}: {text}");
+                assert_eq!(text.matches("the run is bad").count(), 1 + threads);
+            }
             return;
+        };
+        std::panic::set_hook(Box::new(|info| {
+            let thread = std::thread::current();
+            let of = match thread.name() {
+                Some("oadec-truehd") => "a thread",
+                _ => "the decode",
+            };
+            let said = info.payload_as_str().unwrap_or_default();
+            let _ = writeln!(std::io::stderr(), "<{of}: {said}>");
+        }));
+        if asked == "quiet" {
+            quiet_threads();
         }
-        let units = framed(LEAST_UNITS * 5, |k| k % LEAST_UNITS == 0);
+        // one run, which the thread begins before the decode comes to it
+        let units = framed(LEAST_UNITS + 1, |k| k % LEAST_UNITS == 0);
+        let mut sections = Sections::reading_with(2, 3, bad).unwrap();
+        for unit in units {
+            sections.push(unit);
+        }
+        until("the run begun", || READ.load(Ordering::Relaxed) == 1);
         let mut told = 0;
-        walk(
-            Sections::reading_with(3, 3, bad),
-            |unit| {
-                assert_eq!(unit.offset, told);
-                told += 1;
-                if told == LEAST_UNITS as u64 * 5 {
-                    bad(Vec::new().into(), 3, None);
-                }
-                Ok(())
-            },
-            |each| {
-                for unit in &units {
-                    each(Cow::Borrowed(unit))?;
-                    if unit.has_major_sync {
-                        // long enough for the threads to take the run
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                }
-                Ok(())
-            },
-        )
-        .unwrap();
+        while let Some(unit) = sections.next_of_all() {
+            assert_eq!(unit.offset, told);
+            told += 1;
+        }
+        assert_eq!(told as usize, LEAST_UNITS + 1);
+        drop(sections);
+        bad(Vec::new().into(), 3, None);
     }
 }
