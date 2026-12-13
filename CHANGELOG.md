@@ -6,6 +6,51 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **`--render` pans the top loudspeakers where Dolby's render has them**: at
+  15/62 and 47/62 of the room and not at 0.25 and 0.75, the figures TS 103 448
+  annex A prints. It changes the top loudspeakers of 5.1.2, 5.1.4, 7.1.2 and
+  7.1.4, and binaural. The quiet side of a pair was up to 5.7 dB too low,
+  counting the loudspeakers the old render had above −35 dB, and up to 11.5 dB
+  too low below that. The one coefficient was fitted to Dolby's output and
+  then confirmed on new material: 40 points, within 0.0082 dB
+  (`docs/render.md`, *The top targets*).
+- **`--render 5.1.2` and `5.1.4` follow the stream's warp mode**: under
+  `normal` the surrounds are panned at the back of the room for objects, as
+  Dolby's render has them, and not at the side. An object below the ceiling
+  can change by up to 11.7 dB on the loudspeakers the old render had above
+  −35 dB, and front loudspeakers it left silent now play, at up to about
+  −5 dB of the object, as they do in Dolby's render. Bed channels, the top
+  loudspeakers and the render of streams of another mode are not changed by
+  this: under Lo/Ro and Pro Logic IIx the surrounds stay at the side, and
+  Dolby's Lo/Ro was seen to differ. Measured on E-AC-3 JOC; applied to TrueHD
+  by inference (`docs/render.md`, *The surrounds of 5.1.2 and 5.1.4*).
+- With these two layouts `--warp-mode` is now taken, and the render says which
+  mode it followed. A stream that declares no mode is read as warping, with
+  the surrounds at the side as before, and the run now says so in a `note:`; a
+  mode given that is not the stream's is counted as `approximations: 1 warp
+  mode setting`; and a render from standard input looks for the mode in at
+  most the first 64 MiB of the stream, as 5.1 and 2.0 do
+  (`docs/streaming.md`). In the library, `render::downmixes` and
+  `render::RenderTo::follows_warp` are now true of 5.1.2 and 5.1.4 too, which
+  are no downmix but follow the warp mode; the name of the first is kept.
+- **`verify --require-profile atsc` and `cmaf` take a `convsync` of 1 inside
+  an access unit for the beginning of the next.** The first access unit cut
+  this way is named with the blocks it has, and after a lost syncframe the
+  access units are counted again from the next `convsync`, where every later
+  one used to be counted out of step. Streams of six blocks a syncframe, which
+  carry no `convsync`, are judged by this as before (`docs/eac3.md`).
+
+### Fixed
+
+- **`verify --require-profile atsc` no longer refuses a stream of two
+  programmes that each have a dependent substream 0.** Each independent
+  substream numbers its dependent substreams from 0 (A/52 E.2.3.1.2), and the
+  blocks of both were summed ("12 blocks of dependent substream 0"). A
+  dependent substream is now of the independent one it follows, and one that
+  lacks blocks is named with it where that is not independent substream 0.
+
 ## [0.14.0] - 2026-12-12
 
 ### Breaking
