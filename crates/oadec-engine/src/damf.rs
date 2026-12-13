@@ -3054,10 +3054,11 @@ mod tests {
 
     /// That a stream declares no warp mode is said by an object output, and
     /// by a render where it follows one (5.1, 2.0, 5.1.2, 5.1.4) that it
-    /// reads the stream as warping; a render to a layout rendered as it is (7.1.4, 9.1.6,
-    /// binaural) has no use for a mode and says nothing of it. The command
-    /// line asks such a render for no mode since round 11, so only a caller
-    /// of the library that asks for `stream` reaches the last case.
+    /// reads the stream as warping; a render to a layout rendered as it is
+    /// (7.1.4, 9.1.6, binaural) has no use for a mode and says nothing of it.
+    /// The command line asks such a render for no mode since round 11, so
+    /// only a caller of the library that asks for `stream` reaches the last
+    /// case.
     #[test]
     fn only_an_output_that_uses_a_warp_mode_says_the_stream_has_none() {
         let said = |render: Option<&str>| {
