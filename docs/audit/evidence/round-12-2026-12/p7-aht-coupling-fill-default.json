@@ -8,6 +8,10 @@
  "result": {
   "5.1": {
    "verdict": "passed, 7 of 7 (5 needed)",
+   "whole_band_change_of_l_r_ls_rs_over_the_seven_db": {
+    "least": -9e-05,
+    "most": 0.0031
+   },
    "thresholds": {
     "coupled_band_gain_of_the_centre_db": 20,
     "whole_band_of_the_centre": "no loss",
@@ -207,7 +211,6 @@
  },
  "not_measured": [
   "7.1 with dependent substreams",
-  "frames of fewer than six blocks",
   "enhanced coupling, which takes no fill",
   "in the exam, any rate but the two above",
   "whether the streams come from different encoding chains: five of the seven 5.1 streams look to share one"

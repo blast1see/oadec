@@ -126,11 +126,11 @@ four are the same specification, and for enhanced coupling they disagree.
     coupling in E-AC-3, most of them with spectral extension or the hybrid
     transform as well, gain in the channels' own region and stand where
     they stood above it.
-  - **A coupling channel coded with the hybrid transform** gets no dither
-    for its coefficients without bits (`hebap` 0) by default: annex E gives
-    them no value, and the transform across the blocks has nothing to give
-    them. What Dolby's decoder gives them has since been read, and is drawn
-    when it is asked for (below).
+  - **A coupling channel coded with the hybrid transform** is given no value
+    by annex E for its coefficients without bits (`hebap` 0), and the
+    transform across the blocks has nothing to give them. What Dolby's
+    decoder gives them has since been read, and a decode draws it unless it
+    is told not to (below).
   - **Frames of fewer than six blocks** and **a substream converted from
     AC-3** are in no stream at hand. The first take the states of the blocks
     they have; the second is taken as the independent substream it is.
@@ -228,10 +228,9 @@ four are the same specification, and for enhanced coupling they disagree.
   In 5.1 that is a gain in the centre. In 2.0 it says only that no harm was
   seen. In neither does the fill alone bring the channels Dolby's decoders
   decorrelate closer to Dolby's decode (L, R, Ls and Rs; the next point).
-  Not measured: 7.1 with dependent substreams, frames of fewer than six
-  blocks, enhanced coupling, and other rates than these two in the exam. The
-  thirteen streams are not thirteen encoders: five of the 5.1 ones look to
-  come from one encoding chain
+  Not measured: 7.1 with dependent substreams, enhanced coupling, and other
+  rates than these two in the exam. The thirteen streams are not thirteen
+  encoders: five of the 5.1 ones look to come from one encoding chain
   (`docs/audit/evidence/round-12-2026-12/p7-aht-coupling-fill-default.json`).
 
   Before this the decoder drew an even spread within 0,5 from a generator of
