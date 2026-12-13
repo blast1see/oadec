@@ -14,10 +14,13 @@
 //!   back and reads it itself, as it reads everything alone. So the calling
 //!   thread is one of the threads asked for, and a machine with fewer
 //!   processors than threads loses little.
-//! - **What is held is bounded**: [`MOST_UNITS`] units a run, and one run
-//!   more than there are threads. A stream whose next major sync does not
-//!   come, or that has none after its first, is decoded alone from there
-//!   until one comes.
+//! - **What is held is bounded** by its number and by its size: a run has
+//!   [`MOST_UNITS`] units at most, one run more than there are threads is on
+//!   its way, no more than another [`MOST_UNITS`] units wait behind them, and
+//!   all of it takes [`MOST_HELD`] bytes and one run, whatever the rate and
+//!   the number of threads. Past any of these the decode takes the next run,
+//!   read or not. A stream whose next major sync does not come, or that has
+//!   none after its first, is decoded alone from there until one comes.
 //! - **What goes wrong goes wrong in the decode.** A run with a fault has no
 //!   section and the decode reads it. A thread that panics says nothing: its
 //!   run has no section either, and the decode, reading it, panics where it
@@ -34,18 +37,31 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::Result;
-use oadec_truehd::{Decoder, Section, Unit};
+use oadec_truehd::{Decoder, MajorSync, Section, Unit};
 
 /// The most threads a decode can be asked for.
 pub const MOST_THREADS: usize = 16;
 
-/// Access units a run has at least: a run ends at the first major sync after
-/// them. Encoders write a major sync every 8 to 128 units, and a run of a
-/// few units costs more to hand over than it saves.
-const LEAST_UNITS: usize = 128;
+/// Samples of a channel a run has at least, 128 units at 48 kHz and 32 at
+/// 192 kHz: a run ends at the first major sync after them. Encoders write a
+/// major sync every 8 to 128 units, and a run of a few units costs more to
+/// hand over than it saves.
+const LEAST_SAMPLES: usize = 128 * 40;
 
-/// Access units a run has at most.
-const MOST_UNITS: usize = 512;
+/// Access units a run has at most. A major sync is 128 units at most from
+/// the one before it (Dolby, section 2.5), so one comes before this in every
+/// stream that keeps to the format: in 127 units and 128 more.
+const MOST_UNITS: usize = 256;
+
+/// Bytes the runs on their way may take, of the units and of what is read of
+/// them, before the decode takes the next one whatever the number of threads.
+/// Three threads come to a tenth of it with a stream of 16 channels; only
+/// many threads with the highest rates come near it.
+const MOST_HELD: usize = 32 << 20;
+
+/// Sections done with that are kept for their memory: a thread takes one for
+/// each run it is handed, and the decode gives one back for each it takes.
+const MOST_SPENT: usize = 2;
 
 /// The presentation that is read too fast for a thread to gain anything: the
 /// two channels of substream 0, which the checks of the stream beside the
@@ -85,6 +101,15 @@ struct Stock {
     idle: bool,
 }
 
+impl Stock {
+    /// Keeps the memory of a section for the next, where none is short of it.
+    fn put_away(&mut self, section: Made) {
+        if self.spent.len() < MOST_SPENT {
+            self.spent.extend(section);
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // nothing is left half done under a lock here
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -106,7 +131,7 @@ impl Ahead {
             return;
         }
         let mut stock = lock(&self.stock);
-        stock.spent.extend(decoder.spent());
+        stock.put_away(decoder.spent());
         while let Some(section) = stock
             .sections
             .pop_front_if(|section| section.offset() <= unit.offset)
@@ -118,7 +143,7 @@ impl Ahead {
                 break;
             }
             // of units the decode passed over
-            stock.spent.push(section);
+            stock.put_away(Some(section));
         }
     }
 
@@ -157,6 +182,8 @@ enum Piece {
         run: u64,
         units: Units,
         made: Receiver<Made>,
+        /// What it takes, in bytes ([`Sections::size`]).
+        size: usize,
     },
 }
 
@@ -169,9 +196,13 @@ pub(crate) struct Sections {
     stock: Arc<Mutex<Stock>>,
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
-    /// The run being gathered, from its major sync on.
+    /// The run being gathered, from its major sync on, and the samples its
+    /// units have.
     gathered: Vec<Unit>,
+    samples_per_au: usize,
     pieces: VecDeque<Piece>,
+    /// What the runs among the pieces take, in bytes.
+    held: usize,
     /// The runs among the pieces, and how many there have been.
     away: usize,
     runs: u64,
@@ -212,7 +243,9 @@ impl Sections {
             }),
             threads: Vec::new(),
             gathered: Vec::new(),
+            samples_per_au: 40,
             pieces: VecDeque::new(),
+            held: 0,
             away: 0,
             runs: 0,
             handing: None,
@@ -236,13 +269,22 @@ impl Sections {
 
     /// The next unit of the stream.
     pub(crate) fn push(&mut self, unit: Unit) {
-        if unit.has_major_sync && self.gathered.len() >= LEAST_UNITS {
+        if unit.has_major_sync && self.gathered.len() * self.samples_per_au >= LEAST_SAMPLES {
             self.send();
         }
-        let begins = unit.has_major_sync && self.wanted();
-        if self.gathered.is_empty() && !begins {
-            self.pieces.push_back(Piece::Unit(unit));
-            return;
+        if self.gathered.is_empty() {
+            if !(unit.has_major_sync && self.wanted()) {
+                self.pieces.push_back(Piece::Unit(unit));
+                return;
+            }
+            // one that says no rate makes no section, whatever its run has
+            if let Some(samples) = unit
+                .bytes
+                .get(4..)
+                .and_then(|sync| MajorSync::parse(sync).ok()?.samples_per_au())
+            {
+                self.samples_per_au = usize::from(samples);
+            }
         }
         self.gathered.push(unit);
         if self.gathered.len() > MOST_UNITS {
@@ -260,6 +302,7 @@ impl Sections {
     fn send(&mut self) {
         self.begin_threads();
         let units: Units = std::mem::take(&mut self.gathered).into();
+        let size = self.size(&units);
         let (made, from) = sync_channel(1);
         let job = Job {
             run: self.runs,
@@ -273,9 +316,27 @@ impl Sections {
             run: self.runs,
             units,
             made: from,
+            size,
         });
         self.runs += 1;
         self.away += 1;
+        self.held += size;
+    }
+
+    /// What a run of `units` takes while it is on its way, in bytes: the
+    /// units, and the section that is made of them.
+    fn size(&self, units: &[Unit]) -> usize {
+        let each = size_of::<Unit>() + Section::bytes_a_unit(self.samples_per_au);
+        units.iter().map(|unit| unit.bytes.len() + each).sum()
+    }
+
+    /// Whether as much is on its way as is to be: as many runs as there are
+    /// threads and one to go on with, the size they may have, or, where no
+    /// run follows the ones there are, as many units as one has.
+    fn is_full(&self) -> bool {
+        self.away > self.helpers + 1
+            || self.held > MOST_HELD
+            || self.pieces.len() - self.away > MOST_UNITS
     }
 
     /// Begins the threads, the first time. One the system does not give is
@@ -321,18 +382,19 @@ impl Sections {
                 }
                 self.handing = None;
             }
-            // as many runs on their way as there are threads, and one to go
-            // on with
-            if matches!(self.pieces.front()?, Piece::Run { .. })
-                && !all
-                && self.away <= self.helpers + 1
-            {
+            if matches!(self.pieces.front()?, Piece::Run { .. }) && !all && !self.is_full() {
                 return None;
             }
             match self.pieces.pop_front()? {
                 Piece::Unit(unit) => return Some(Handed::Alone(unit)),
-                Piece::Run { run, units, made } => {
+                Piece::Run {
+                    run,
+                    units,
+                    made,
+                    size,
+                } => {
                     self.away -= 1;
+                    self.held -= size;
                     let section = self.take(run, &made);
                     if let Some(section) = section {
                         lock(&self.stock).sections.push_back(section);
@@ -352,7 +414,7 @@ impl Sections {
             .pop_front_if(|job| job.run == run);
         match unbegun {
             Some(job) => {
-                lock(&self.stock).spent.extend(job.spent);
+                lock(&self.stock).put_away(job.spent);
                 None
             }
             None => made.recv().unwrap_or(None),
@@ -471,6 +533,10 @@ mod tests {
         pub(super) static GIVEN: Cell<usize> = const { Cell::new(0) };
     }
 
+    /// The least units of a run of units that say no rate, as those of
+    /// [`framed`], and of one at 48 kHz.
+    const LEAST_UNITS: usize = LEAST_SAMPLES / 40;
+
     /// The object stream of the command line's tests.
     fn object_stream() -> Vec<u8> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -480,8 +546,20 @@ mod tests {
 
     /// Its units.
     fn objects() -> Vec<Unit> {
+        framed_of(&object_stream())
+    }
+
+    /// The units of a stream of the command line's tests.
+    fn units_of(name: &str) -> Vec<Unit> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oadec-cli/tests/fixtures")
+            .join(name);
+        framed_of(&std::fs::read(path).unwrap())
+    }
+
+    fn framed_of(stream: &[u8]) -> Vec<Unit> {
         let mut extractor = Extractor::new();
-        extractor.push(&object_stream());
+        extractor.push(stream);
         let mut units = Vec::new();
         while let Some(unit) = extractor.next_unit().unwrap() {
             units.push(unit);
@@ -571,6 +649,34 @@ mod tests {
         assert_eq!(lengths, [least, least, least, least, least + 6]);
     }
 
+    /// The least of a run is of its samples: at 192 kHz a quarter of the
+    /// units of 48 kHz have them, and what a run takes is counted at the rate
+    /// its first major sync says.
+    #[test]
+    fn a_run_is_as_long_at_every_rate() {
+        for (name, samples) in [
+            ("authored-scene.mlp", 40),
+            ("truehd-51-88k.thd", 80),
+            ("truehd-20-192k.thd", 160),
+            ("mlp-51-96k.mlp", 80),
+        ] {
+            let opens = units_of(name).remove(0);
+            let bytes = opens.bytes.len();
+            let mut sections = Sections::reading_with(2, 3, no_section).unwrap();
+            for mut unit in framed(LEAST_SAMPLES / samples * 2 + 1, |k| k % 8 == 0) {
+                if unit.has_major_sync {
+                    unit.bytes.clone_from(&opens.bytes);
+                }
+                sections.push(unit);
+            }
+            assert_eq!(sections.runs, 2, "{name}");
+            let least = LEAST_SAMPLES / samples;
+            let each = size_of::<Unit>() + Section::bytes_a_unit(samples);
+            let run = least * each + least / 8 * bytes + (least - least / 8);
+            assert_eq!(sections.held, run * 2, "{name}");
+        }
+    }
+
     /// A thread that met a panic reads the runs after it.
     #[test]
     fn a_thread_goes_on_after_a_panic() {
@@ -591,7 +697,7 @@ mod tests {
     #[test]
     fn units_come_out_in_order_and_are_not_held_without_limit() {
         type Syncs = fn(usize) -> bool;
-        let cases: [(&str, Syncs); 7] = [
+        let cases: [(&str, Syncs); 9] = [
             ("every unit", |_| true),
             ("every eighth", |k| k % 8 == 0),
             ("as far as a run", |k| k % LEAST_UNITS == 0),
@@ -599,6 +705,13 @@ mod tests {
             ("a unit further", |k| k % (MOST_UNITS + 1) == 0),
             ("the first alone", |k| k == 0),
             ("none", |_| false),
+            // every run on its way is taken and none comes after
+            ("none after three runs", |k| {
+                k % LEAST_UNITS == 0 && k <= LEAST_UNITS * 3
+            }),
+            ("none between two runs", |k| {
+                k <= LEAST_UNITS || (k >= 10_000 && k % LEAST_UNITS == 0)
+            }),
         ];
         for (what, syncs) in cases {
             for threads in [2, 3, 16] {
@@ -626,6 +739,11 @@ mod tests {
                     assert!(held <= MOST_UNITS, "{held} held for no major sync");
                     assert_eq!(sections.runs, 0);
                 }
+                if what == "none after three runs" {
+                    let most = LEAST_UNITS * 3 + MOST_UNITS + 1;
+                    assert!(held <= most, "{held} held for no major sync");
+                    assert_eq!(sections.runs, 3);
+                }
                 assert_eq!(
                     sections.runs > 0,
                     !matches!(what, "the first alone" | "none" | "a unit further"),
@@ -633,6 +751,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What the runs on their way take is bounded, and not only how many
+    /// there are: with the most threads and the largest units the decode
+    /// takes a run before there is one for each thread.
+    #[test]
+    fn the_runs_on_their_way_take_no_more_than_they_may() {
+        // 4 095 words are the most the length of a unit says
+        for (bytes, fewer) in [(2, false), (8190, true)] {
+            let mut sections = Sections::reading_with(MOST_THREADS, 3, no_section).unwrap();
+            let (mut away, mut held, mut run) = (0, 0, 0);
+            for k in 0..MOST_UNITS * 100 {
+                sections.push(Unit {
+                    offset: k as u64,
+                    bytes: vec![0; bytes],
+                    has_major_sync: k % MOST_UNITS == 0,
+                    resynced: false,
+                    gap_before: None,
+                });
+                while sections.next().is_some() {}
+                away = away.max(sections.away);
+                held = held.max(sections.held);
+                if sections.away == 1 {
+                    run = sections.held;
+                }
+            }
+            assert!(run > MOST_UNITS * bytes, "{run} bytes a run");
+            assert!(held <= MOST_HELD, "{held} bytes held");
+            assert_eq!(away < MOST_THREADS, fewer, "{away} runs of {run} bytes");
+            assert!(!fewer || held + run > MOST_HELD, "{held} held, {run} a run");
+            while sections.next_of_all().is_some() {}
+            assert_eq!((sections.away, sections.held), (0, 0));
+        }
+    }
+
+    /// The memory of sections done with is kept for the next ones, and no
+    /// more of it than those take.
+    #[test]
+    fn few_sections_done_with_are_kept() {
+        let units = objects();
+        let section = || Section::decode(units[..1].into(), 3, None);
+        let mut stock = Stock::default();
+        for _ in 0..MOST_SPENT + 3 {
+            stock.put_away(section());
+        }
+        stock.put_away(None);
+        assert_eq!(stock.spent.len(), MOST_SPENT);
     }
 
     /// The decode takes the sections the threads made, unit for unit: one
@@ -643,6 +808,8 @@ mod tests {
         static READ: AtomicUsize = AtomicUsize::new(0);
         fn counted(units: Units, presentation: usize, spent: Made) -> Made {
             let n = units.len();
+            // the decode comes to the run before it is read, and waits
+            std::thread::sleep(Duration::from_millis(20));
             let made = Section::decode(units, presentation, spent);
             if made.is_some() {
                 READ.fetch_add(n, Ordering::Relaxed);
@@ -674,6 +841,8 @@ mod tests {
         while let Some(unit) = sections.next_of_all() {
             take(&unit);
         }
+        // every run begun is read to its end and counted by then
+        drop(sections);
         let read = READ.load(Ordering::Relaxed);
         assert!(
             read > units.len() / 2,
@@ -792,6 +961,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A writer a little slower than the decode is waited for: one that had
+    /// the decode come to everything read so far at each of its pauses would
+    /// leave the threads no run, and nothing but the time would say so.
+    #[test]
+    fn a_writer_a_little_slow_leaves_the_threads_their_runs() {
+        use crate::api::PcmOptions;
+        use crate::stream::{PcmFrame, StreamEvent, StreamOptions, StreamSink, decode_reader};
+        struct Nowhere;
+        impl StreamSink for Nowhere {
+            fn event(&mut self, _: &StreamEvent) -> Result<()> {
+                Ok(())
+            }
+            fn pcm(&mut self, _: PcmFrame<'_>) -> Result<()> {
+                Ok(())
+            }
+        }
+        /// Two units or so at a time.
+        struct Slow(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Slow {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(1));
+                let most = buf.len().min(1000);
+                self.0.read(&mut buf[..most])
+            }
+        }
+        let mut bytes = object_stream();
+        bytes.truncate(400_000);
+        // a machine with other work to do may hold the writer up for longer
+        until("the sections given", || {
+            let before = GIVEN.get();
+            let options = StreamOptions {
+                pcm: PcmOptions {
+                    presentation: Some(3),
+                    threads: Some(3),
+                    ..PcmOptions::default()
+                },
+                ..StreamOptions::new("stream")
+            };
+            let from = Slow(std::io::Cursor::new(bytes.clone()));
+            decode_reader(Box::new(from), options, &mut Nowhere).unwrap();
+            // of eight runs, one is in the first 64 KiB, which the decode is
+            // given at once
+            GIVEN.get() - before > 3
+        });
+    }
+
     /// A run no thread has begun is taken back and not waited for.
     #[test]
     fn a_run_no_thread_begins_is_read_by_the_decode() {
@@ -803,10 +1018,18 @@ mod tests {
         let units = framed(LEAST_UNITS * 4 + 1, |k| k % LEAST_UNITS == 0);
         let mut sections = Sections::reading_with(2, 3, held).unwrap();
         let holding = lock(&HELD);
-        for unit in units {
+        let taken = objects();
+        let mut push = |unit: Unit| {
+            if unit.offset as usize == LEAST_UNITS * 2 {
+                // the memory of a section goes with the second run
+                let spent = Section::decode(taken[..1].into(), 3, None);
+                lock(&sections.stock).put_away(spent);
+            }
             sections.push(unit);
-        }
+        };
+        units.into_iter().for_each(&mut push);
         assert_eq!(sections.runs, 4);
+        assert_eq!(lock(&sections.stock).spent.len(), 0);
         // the one thread is in the first run, and does not come out of it
         until("the first run begun", || {
             lock(&sections.shared.jobs).waiting.len() == 3
@@ -820,6 +1043,8 @@ mod tests {
             assert_eq!(sections.next_of_all().unwrap().offset, k as u64);
         }
         assert!(lock(&sections.shared.jobs).waiting.is_empty());
+        // and the memory comes back with it
+        assert_eq!(lock(&sections.stock).spent.len(), 1);
         drop(holding);
     }
 

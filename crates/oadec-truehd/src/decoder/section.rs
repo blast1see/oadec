@@ -140,6 +140,14 @@ impl Section {
         Some(section)
     }
 
+    /// The memory a section takes for each unit of `samples_per_au` samples,
+    /// beside the unit's own bytes: its output rows and what the decode takes
+    /// of it.
+    #[must_use]
+    pub const fn bytes_a_unit(samples_per_au: usize) -> usize {
+        samples_per_au * size_of::<[i32; MAX_CHANNELS]>() + size_of::<Option<Read>>()
+    }
+
     /// Where the first unit begins in the stream.
     #[must_use]
     pub fn offset(&self) -> u64 {
@@ -557,17 +565,28 @@ mod tests {
     /// what it held shows in it, whatever stream that was.
     #[test]
     fn a_section_in_spent_memory_is_the_one_in_new() {
-        let units = units_of("authored-scene.mlp");
-        let other = units_of("truehd-51-88k.thd");
-        let spent = Section::decode(other[..].into(), 1, None).unwrap();
-        let held = spent.rows.as_ptr();
-        let again = Section::decode(units[..40].into(), 1, Some(spent)).unwrap();
-        assert_eq!(again.rows.as_ptr(), held, "new memory");
-        let new = Section::decode(units[..40].into(), 1, None).unwrap();
-        assert_eq!(again.rows, new.rows);
-        assert_eq!(format!("{:?}", again.reads), format!("{:?}", new.reads));
-        assert_eq!(again.wrote, new.wrote);
-        assert_eq!(again.taken, 0);
+        for (before, name) in [
+            ("truehd-51-88k.thd", "authored-scene.mlp"),
+            // five channels after six
+            ("truehd-51-88k.thd", "mlp-41-48k.mlp"),
+        ] {
+            let units = units_of(name);
+            let other = units_of(before);
+            let spent = Section::decode(other[..].into(), 1, None).unwrap();
+            let held = spent.rows.as_ptr();
+            let again = Section::decode(units[..40].into(), 1, Some(spent)).unwrap();
+            assert_eq!(again.rows.as_ptr(), held, "new memory");
+            let new = Section::decode(units[..40].into(), 1, None).unwrap();
+            // the cells past the channels are nobody's
+            let channels = new.engine.sub[1].max_matrix_chan + 1;
+            assert_eq!(again.rows.len(), new.rows.len());
+            for (row, want) in again.rows.iter().zip(&new.rows) {
+                assert_eq!(row[..channels], want[..channels], "{name}");
+            }
+            assert_eq!(format!("{:?}", again.reads), format!("{:?}", new.reads));
+            assert_eq!(again.wrote, new.wrote);
+            assert_eq!(again.taken, 0);
+        }
     }
 
     /// A channel no substream codes keeps what the matrices made of it in the
