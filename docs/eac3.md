@@ -170,7 +170,9 @@ four are the same specification, and for enhanced coupling they disagree.
   coded with the hybrid transform, the fill takes the next draws of those
   states as it takes them in an independent one. In 2/0 the right channel
   takes the sign of the phase flags (A/52 clause 7.4.1) on the fill as on
-  every coupled coefficient. Neither was put to Dolby's decoder.
+  every coupled coefficient. Neither was read off Dolby's decoder; the 2.0
+  streams of the exam below saw no harm from the fill, which does not show
+  the sign.
 
   The fill is the default, in standard coupling only, of the library
   (`AhtCouplingFill`, `Decoder`, `ProgramConfig`, `PcmOptions` and the
