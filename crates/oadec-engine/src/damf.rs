@@ -113,7 +113,8 @@ pub(crate) fn note_no_warp_mode(why: &str, remarks: &mut dyn Write) -> io::Resul
 }
 
 /// [`note_no_warp_mode`] for the output `opts` asks for: a render follows
-/// warping itself, and says so only where it downmixes (5.1 and 2.0).
+/// warping itself, and says so only where it follows a mode (5.1, 2.0, 5.1.2
+/// and 5.1.4).
 pub(crate) fn note_no_warp_mode_for(
     opts: &Options,
     why: &str,
@@ -3115,8 +3116,8 @@ mod tests {
     /// DAMF set: an ADM file and a render are given none (a render applies
     /// the stream's trims itself and takes no `--trim-mode`). The stream's
     /// warp mode is taken by the three where they use one: by a DAMF set,
-    /// an ADM file and the downmixes of 5.1 and 2.0, and not by a render to
-    /// a layout rendered as it is, 7.1.4 or binaural (round 11).
+    /// an ADM file and a render to 5.1, 2.0, 5.1.2 or 5.1.4, and not by one
+    /// to a layout that follows none, 7.1.4 or binaural (round 11).
     #[test]
     fn the_stream_defaults_keep_the_trim_configurations_for_a_damf_set_only() {
         let speakers = |name: &str| {

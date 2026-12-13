@@ -265,7 +265,8 @@ enum Command {
         /// output is 32-bit float samples in the layout's channel order, or
         /// left and right (--format wav, pcm, caf or w64; --sample-format
         /// for integers, --split-mono for a file of each); 5.1 and 2.0 are the
-        /// downmixes the stream's warp mode names, or --warp-mode. The
+        /// downmixes the stream's warp mode names, or --warp-mode, and 5.1.2
+        /// and 5.1.4 have their surrounds where it puts them. The
         /// loudspeakers are the panner targets of ETSI TS 103 448 annex A,
         /// and objects behind the front and away from ear level are trimmed
         /// as its clause 5.3 says, by the stream's trims (2.0 by those of the
@@ -363,8 +364,8 @@ enum Command {
         /// payload), a given one, or `none`, which Dolby's encoders read as
         /// warping. Without this the output names the stream's (since round
         /// 10; `none` is the output of 0.12.0). See docs/dolby-tools.md.
-        /// --render 5.1 or 2.0: the warp mode the downmix follows, the
-        /// stream's when this is absent (docs/render.md).
+        /// --render 5.1, 2.0, 5.1.2 or 5.1.4: the warp mode the render
+        /// follows, the stream's when this is absent (docs/render.md).
         #[arg(long, value_enum, value_name = "MODE")]
         warp_mode: Option<WarpArg>,
         /// DAMF: the trim configurations the header writes: the stream's

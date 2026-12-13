@@ -16,7 +16,9 @@
 //!   up to 5.7 dB away on the quiet side of a pair);
 //! - the surround pair of 5.1.2 and 5.1.4 is at the side, y = 0; the 5.1
 //!   itself keeps it at the back and reaches annex A's 5.1 by the warp of
-//!   its downmix ([`crate::SmallLayout`]): the warp of
+//!   its downmix ([`crate::SmallLayout`]), and objects under the warp mode
+//!   `normal` are panned with the pair of 5.1.2 and 5.1.4 at the back too
+//!   (the same place); the warp of
 //!   [`crate::WarpMode::Warping`] takes the room's front half to the front
 //!   row and the surround row, which is where annex A puts the surrounds;
 //! - 5.1.2 has a top middle pair (`Ltm`, `Rtm`, U+090), as annex A's 3/2/2,

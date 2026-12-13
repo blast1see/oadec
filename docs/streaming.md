@@ -321,20 +321,19 @@ mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o fil
 
 A render is the object decode with the renderer behind it, and what is
 said above of an object output from standard input holds of it, with one
-difference, of the warp mode. A render to 5.1 or 2.0 follows the stream's
-warp mode, which it reads, as `--warp-mode stream` does, from the first
-whole payload, looked for in the first 64 MiB of a stream read once; where
-none is in them, the render reads the stream as warping after the note
+difference, of the warp mode. A render to 5.1, 2.0, 5.1.2 or 5.1.4 follows the
+stream's warp mode, which it reads, as `--warp-mode stream` does, from the
+first whole payload, looked for in the first 64 MiB of a stream read once;
+where none is in them, the render reads the stream as warping after the note
 `no whole Object Audio Metadata payload in the first 64 MiB of a stream read
 as it arrives`, where the render of the file would have looked further and
-might have followed another mode, and only there can the two differ. A
-render to the other layouts uses no warp mode and looks for none: of a
-TrueHD stream it holds the first second at most, while it looks for the first
-payload. Before, standard input was taken into memory whole and then read
-as a file. The files written and the exit code are those of the render of
-the file; a test holds it on both object fixtures and every target, and on
-a stream longer than the memory a decode is allowed (`cli_output.rs`,
-`cli_stdin.rs`).
+might have followed another mode, and only there can the two differ. A render
+to the other layouts uses no warp mode and looks for none: of a TrueHD stream
+it holds the first second at most, while it looks for the first payload.
+Before, standard input was taken into memory whole and then read as a file.
+The files written and the exit code are those of the render of the file; a
+test holds it on both object fixtures and every target, and on a stream longer
+than the memory a decode is allowed (`cli_output.rs`, `cli_stdin.rs`).
 
 Memory of a whole film, the peak of the private bytes of the process (round
 11): a TrueHD film of 2.6 GB rendered to 7.1.4 took 9.9 MiB from a
