@@ -364,6 +364,9 @@ impl Seeds {
         // the one pass, under each policy of a change of configuration
         self.push("truehd_multi", [&[0u8][..], &run].concat());
         self.push("truehd_multi", [&[1u8][..], &run].concat());
+        // sections of one unit and of seven, under each policy
+        self.push("truehd_threads", [&[0u8][..], &run].concat());
+        self.push("truehd_threads", [&[13u8][..], &run].concat());
         self.push("stream_push", [&[7u8][..], &run].concat());
         self.push("pipeline_push", [&[7u8][..], &run].concat());
         // a limit the run passes, and one it stays under
