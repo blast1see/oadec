@@ -113,6 +113,8 @@ pub(crate) struct Asked {
     pub(crate) channel_options: bool,
     pub(crate) keep_duplicates: bool,
     pub(crate) on_error: Option<OnErrorArg>,
+    /// `--threads`.
+    pub(crate) threads: Option<usize>,
     pub(crate) no_dither: bool,
     pub(crate) no_tpnp: bool,
     pub(crate) ecpl_spec: bool,
@@ -243,6 +245,8 @@ pub(crate) fn decode(
             Some(api::ON_ERROR_IS_TRUEHD)
         } else if asked.keep_duplicates {
             Some(api::KEEP_DUPLICATES_IS_TRUEHD)
+        } else if asked.threads.is_some() {
+            Some(api::THREADS_ARE_TRUEHD)
         } else {
             None
         }
@@ -282,6 +286,7 @@ pub(crate) fn decode(
             oadec_eac3::frame::AhtCouplingFill::None
         },
         on_error: asked.on_error.map(OnError::from),
+        threads: asked.threads,
         render: Some(to),
         ..damf::Options::default()
     };

@@ -317,6 +317,16 @@ enum Command {
         /// queue across frames, so a frame is not a clean entry point.
         #[arg(long, value_name = "SECONDS")]
         start: Option<f64>,
+        /// TrueHD: decode on N threads, 1 to 16: this one and N - 1 that read
+        /// runs of access units ahead of it, each from a major sync. 1 when
+        /// absent: no other thread decodes. What is written and said is the
+        /// same for every N. 3 is about as fast as it gets, because the
+        /// checks of the stream beside the decode then take longer than the
+        /// decode; more threads take more memory. Presentation 0 is decoded
+        /// on one thread whatever N is (docs/truehd.md). -p all and an AC-3
+        /// or E-AC-3 stream refuse it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=oadec_engine::threads::MOST_THREADS as i64))]
+        threads: Option<u8>,
         /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
         #[arg(long)]
         no_bed_conform: bool,
@@ -716,6 +726,10 @@ const EVERY_TAKES_LITTLE: &str = "-p all decodes a TrueHD stream to samples: it 
      --order and --keep-duplicates, and none of the options of an object output or of an AC-3 \
      family decode";
 
+/// What `-p all` with `--threads` is told.
+const EVERY_IS_ON_ONE_THREAD: &str = "-p all decodes every presentation in one pass on one \
+     thread: --threads reads ahead for the decode of one presentation";
+
 /// What `--sample-format` or `--split-mono` with an object output is told.
 const SAMPLE_FORM_IS_SAMPLES: &str = "--sample-format and --split-mono shape a decode to \
      samples: they apply to --format pcm, wav, caf or w64 and to --render; an object output \
@@ -921,6 +935,7 @@ where
             keep_duplicates,
             on_error,
             start,
+            threads,
             no_bed_conform,
             all_events,
             dolby_origin_tag,
@@ -974,6 +989,7 @@ where
                 dolby_origin_tag || adm_allow_non_profile_rate || adm_interpolation.is_some();
             let given_for_damf = fps.is_some();
             let given_for_samples = order.is_some();
+            let threads = threads.map(usize::from);
             let (presentation, every) = match presentation {
                 Some(PresentationArg::One(p)) => (Some(p), false),
                 Some(PresentationArg::All) => (None, true),
@@ -1041,6 +1057,7 @@ where
                     channel_options: core_only || decorrelate || programme.is_some(),
                     keep_duplicates,
                     on_error,
+                    threads,
                     no_dither,
                     no_tpnp,
                     ecpl_spec,
@@ -1084,7 +1101,11 @@ where
                     || on_layout_change.is_some()
                 {
                     Some(every::PROGRAMMES_ARE_FILES)
-                } else if given_beyond_samples || on_error.is_some() || keep_duplicates {
+                } else if given_beyond_samples
+                    || on_error.is_some()
+                    || keep_duplicates
+                    || threads.is_some()
+                {
                     // nor what a TrueHD decode takes besides its samples
                     Some(every::PROGRAMMES_TAKE_LITTLE)
                 } else {
@@ -1130,6 +1151,8 @@ where
                     Some(EVERY_CONCEALS)
                 } else if (pipeline_stats.is_some() && !reported) || on_layout_change.is_some() {
                     Some(EVERY_IS_FILES)
+                } else if threads.is_some() {
+                    Some(EVERY_IS_ON_ONE_THREAD)
                 } else {
                     None
                 };
@@ -1294,6 +1317,7 @@ where
                         programme,
                         decorrelate,
                         aht_coupling_fill,
+                        threads,
                     },
                     on_layout_change,
                     json,
@@ -1401,6 +1425,8 @@ where
                     Err(anyhow::anyhow!(api::JOC_READINGS_ARE_EAC3_OBJECTS))
                 } else if keep_duplicates && eac3::is_eac3(&source).unwrap_or(false) {
                     Err(anyhow::anyhow!(api::KEEP_DUPLICATES_IS_TRUEHD))
+                } else if threads.is_some() && eac3::is_eac3(&source).unwrap_or(false) {
+                    Err(anyhow::anyhow!(api::THREADS_ARE_TRUEHD))
                 } else if presentation.is_some()
                     && eac3::is_eac3(&source).unwrap_or(false)
                     && !matches!(format, Format::Damf | Format::Adm)
@@ -1459,6 +1485,8 @@ where
                             render: None,
                             // refused below for E-AC-3
                             split: false,
+                            // and above
+                            threads: None,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1558,6 +1586,7 @@ where
                         on_error,
                         render: None,
                         split: on_layout_change == Some(LayoutChange::Split),
+                        threads,
                     };
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)
@@ -1578,6 +1607,7 @@ where
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
                                 bext,
+                                threads: threads.unwrap_or(1),
                             },
                             err,
                         )
