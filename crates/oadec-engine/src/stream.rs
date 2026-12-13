@@ -2094,6 +2094,12 @@ fn read_through(
             Err(TryRecvError::Disconnected) => break,
         };
         received += 1;
+        if piece.is_err() {
+            // what was read before the error is told before it is given,
+            // however far the decode and the checks were behind
+            decoder.flush_to(sink)?;
+            sink.flush()?;
+        }
         let piece = piece.with_context(|| format!("reading {name}"))?;
         decoder.push_to(&piece, sink)?;
     }
