@@ -143,11 +143,13 @@ pub const NO_OBJECTS: &str = "--render renders an object programme (TrueHD prese
      --format wav or pcm";
 
 /// Whether a render to `layout` follows the warp mode
-/// (`SmallLayout::for_warp_mode`): the downmixes of 5.1 and 2.0, which the
-/// mode names, and 5.1.2 and 5.1.4, whose surrounds it places. It is the
-/// rule [`RenderTo::follows_warp`] gives, for a caller that has the layout
-/// and no render yet, as a command line that refuses `--warp-mode` with the
-/// other layouts before it makes one.
+/// (`SmallLayout::for_warp_mode`), and not whether it is a downmix, as the
+/// name has it from when the two were one: true of 5.1 and 2.0, the
+/// downmixes the mode names, and of 5.1.2 and 5.1.4, which are no downmix
+/// but whose surrounds the mode places; false of every other layout. It is
+/// the rule [`RenderTo::follows_warp`] gives, for a caller that has the
+/// layout and no render yet, as a command line that refuses `--warp-mode`
+/// with the other layouts before it makes one.
 #[must_use]
 pub fn downmixes(layout: &Layout) -> bool {
     matches!(layout.name, "2.0" | "5.1") || moves_surrounds(layout)

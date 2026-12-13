@@ -3053,8 +3053,8 @@ mod tests {
     }
 
     /// That a stream declares no warp mode is said by an object output, and
-    /// by a render where it follows one (5.1, 2.0) that it reads the stream
-    /// as warping; a render to a layout rendered as it is (7.1.4, 9.1.6,
+    /// by a render where it follows one (5.1, 2.0, 5.1.2, 5.1.4) that it
+    /// reads the stream as warping; a render to a layout rendered as it is (7.1.4, 9.1.6,
     /// binaural) has no use for a mode and says nothing of it. The command
     /// line asks such a render for no mode since round 11, so only a caller
     /// of the library that asks for `stream` reaches the last case.
@@ -3079,7 +3079,7 @@ mod tests {
             String::from_utf8(out).unwrap()
         };
         assert!(said(None).contains("an encoder will assume warping"));
-        for name in ["5.1", "2.0"] {
+        for name in ["5.1", "2.0", "5.1.2", "5.1.4"] {
             assert_eq!(
                 said(Some(name)),
                 "note: why, so the render reads it as warping; give --warp-mode a mode to choose\n",
@@ -3136,6 +3136,8 @@ mod tests {
             (true, None, None, Some(Warp::Stream)),
             (false, Some(speakers("5.1")), None, Some(Warp::Stream)),
             (false, Some(speakers("2.0")), None, Some(Warp::Stream)),
+            (false, Some(speakers("5.1.2")), None, Some(Warp::Stream)),
+            (false, Some(speakers("5.1.4")), None, Some(Warp::Stream)),
             (false, Some(speakers("7.1.4")), None, None),
             (false, Some(speakers("9.1.6")), None, None),
             (false, Some(binaural), None, None),

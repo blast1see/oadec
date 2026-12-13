@@ -12,8 +12,9 @@
 //!   position code: 15/62 and 47/62 of the room (x = ∓16/31, y = ±16/31),
 //!   not 0.25 and 0.75 as the tables print it. This is measured Dolby
 //!   behaviour (round 12, package P1: an object at 40 points under the four
-//!   layouts, every loudspeaker within 0.01 dB, where 0.25 and 0.75 were
-//!   up to 5.7 dB away on the quiet side of a pair);
+//!   layouts, every loudspeaker within 0.01 dB; 0.25 and 0.75 have the
+//!   quiet side of a pair up to 5.7 dB too low, counting the loudspeakers
+//!   they have above −35 dB, and more below that);
 //! - the surround pair of 5.1.2 and 5.1.4 is at the side, y = 0; the 5.1
 //!   itself keeps it at the back and reaches annex A's 5.1 by the warp of
 //!   its downmix ([`crate::SmallLayout`]), and objects under the warp mode
@@ -153,7 +154,7 @@ const RTM: Speaker = sp("Rtm", "U-090", 1.0, 0.0, 1.0);
 // TS 103 448 annex A: the surrounds of 3/2/2 and 3/2/4 (tables A.7 and A.8)
 const LS_SIDE: Speaker = sp("Ls", "M+110", -1.0, 0.0, 0.0);
 const RS_SIDE: Speaker = sp("Rs", "M-110", 1.0, 0.0, 0.0);
-/// How far in from the middle the panner targets of the top loudspeakers of
+/// How far out from the middle the panner targets of the top loudspeakers of
 /// annex A's layouts are, on either axis: 1 − 2·15/62. Annex A gives a
 /// quarter of the room (0.25 and 0.75, so 0.5 here); Dolby's render was
 /// measured to have them at 15/62 and 47/62 of it, the points of the OAMD
