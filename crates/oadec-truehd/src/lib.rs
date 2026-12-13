@@ -43,7 +43,9 @@ pub use census::Census;
 pub use channel::{
     ChannelLabel, ChannelMeaning, ExtraChannelMeaning, IsfChannel, IsfFormat, sixteen_channel_isf,
 };
-pub use decoder::{ConfigChange, DecodeStats, Decoded, Decoder, Following, OnConfigChange, Strict};
+pub use decoder::{
+    ConfigChange, DecodeStats, Decoded, Decoder, Following, OnConfigChange, Section, Strict,
+};
 pub use diag::{Finding, Location, RuleTally, Severity, Tally};
 pub use error::{Error, Result};
 pub use extra::{ExtraData, ExtraKind};

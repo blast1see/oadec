@@ -6,8 +6,11 @@
 
 use std::path::PathBuf;
 
+use oadec_truehd::restart::RestartHeader;
+use oadec_truehd::segment::Segment;
+use oadec_truehd::state::ParserState;
 use oadec_truehd::{
-    AccessUnit, Decoder, Error, Extractor, MajorSync, OnConfigChange, StreamConfig,
+    AccessUnit, Decoder, Error, Extractor, MajorSync, OnConfigChange, SampleBuffer, StreamConfig,
 };
 
 /// Every TrueHD and MLP fixture of the command line's tests.
@@ -250,6 +253,80 @@ pub fn scramble_segment(units: &mut [Vec<u8>], unit: usize, substream: usize) {
     for b in &mut units[unit][range.start..range.start + 4] {
         *b = 0xFF;
     }
+}
+
+/// The units after the first one whose segment of every substream opens
+/// with a restart header that reads whole.
+pub fn restart_units(units: &[Vec<u8>]) -> Vec<usize> {
+    let configs = configs(units);
+    (1..units.len())
+        .filter(|&k| {
+            let (au, _) = AccessUnit::parse(&units[k], Some(&configs[k])).expect("the unit parses");
+            (0..au.directory.len()).all(|i| {
+                RestartHeader::peek(&units[k][au.segment_range(i)], &configs[k], i).is_some()
+            })
+        })
+        .collect()
+}
+
+/// `units` with the output timing of the restart header that opens the
+/// segment of `substream` in unit `unit` moved on by `by`, and the header's
+/// CRC and the segment's parity and CRC made good again: a header that
+/// reads whole and tells another time than the others of its unit.
+pub fn retime_restart(units: &mut [Vec<u8>], unit: usize, substream: usize, by: u16) {
+    let config = configs(units)[unit].clone();
+    let (au, _) = AccessUnit::parse(&units[unit], Some(&config)).expect("the unit parses");
+    assert!(
+        au.directory[substream].crc_present,
+        "a segment with a check"
+    );
+    let range = au.segment_range(substream);
+    let mut seg = units[unit][range.clone()].to_vec();
+    let old = RestartHeader::peek(&seg, &config, substream).expect("a restart header");
+    // after `block_header_exists` and `restart_header_exists`, the 14 bits
+    // of the sync word and the 16 of the output timing
+    assert_eq!(u16::from_be_bytes([seg[2], seg[3]]), old.output_timing);
+    let timing = old.output_timing.wrapping_add(by);
+    let mut changed = seg[2] ^ seg[3];
+    [seg[2], seg[3]] = timing.to_be_bytes();
+    changed ^= seg[2] ^ seg[3];
+    // the CRC follows the 113 bits after the timing's start and the six of
+    // each channel assigned (`RestartHeader::read`)
+    let crc_bit = 2 + 113 + 6 * (usize::from(old.max_matrix_chan) + 1);
+    let byte = crc_bit / 8;
+    let shift = 8 - crc_bit % 8;
+    let crc_of = |seg: &[u8]| (u16::from_be_bytes([seg[byte], seg[byte + 1]]) >> shift) as u8;
+    assert_eq!(crc_of(&seg), old.crc, "the CRC where it is read");
+    let before = [seg[byte], seg[byte + 1]];
+    let new = (0..=255u8)
+        .find_map(|crc| {
+            let mut word = u16::from_be_bytes(before);
+            word &= !(0xFF << shift);
+            word |= u16::from(crc) << shift;
+            [seg[byte], seg[byte + 1]] = word.to_be_bytes();
+            RestartHeader::peek(&seg, &config, substream)
+        })
+        .expect("a CRC that holds");
+    let mut want = old.clone();
+    want.output_timing = timing;
+    want.crc = new.crc;
+    assert_eq!(new, want, "nothing else of the header changed");
+    changed ^= before[0] ^ before[1] ^ seg[byte] ^ seg[byte + 1];
+    // the trailer: a parity byte over the data before it, then its CRC
+    let end = seg.len();
+    seg[end - 2] ^= changed;
+    let check = |seg: &[u8]| {
+        let mut state = ParserState::new(&config);
+        let mut buf = SampleBuffer::default();
+        Segment::parse(seg, &mut state, substream, true, &mut buf)
+            .is_ok_and(|s| s.parity_ok && s.crc_ok && s.end_ok)
+    };
+    let found = (0..=255u8).any(|crc| {
+        seg[end - 1] = crc;
+        check(&seg)
+    });
+    assert!(found, "a segment CRC that holds");
+    units[unit][range].copy_from_slice(&seg);
 }
 
 /// `units` with the check nibble of the header of unit `unit` turned over.

@@ -35,6 +35,9 @@ use crate::state::{
 use crate::sync::MajorSync;
 use crate::timing::{StreamTiming, TimingModel};
 
+mod section;
+pub use section::Section;
+
 /// Taps kept for each prediction filter.
 pub const FILTER_ORDER: usize = 8;
 
@@ -873,7 +876,7 @@ impl Lane {
     /// A restart header of substream `i` that this presentation reads: the
     /// timing of every substream, and for `top` the lossless check of the
     /// section it closes and the state of the matrices' dither.
-    fn restart_header(&mut self, i: usize, rh: &RestartHeader, ss: &SubstreamState) {
+    fn restart_header(&mut self, i: usize, rh: &RestartHeader) {
         let rt = self.timing.restart_header(i, rh.output_timing);
         if i != self.top {
             return;
@@ -908,7 +911,7 @@ impl Lane {
             }
         }
         self.top_active = true;
-        self.dither_seed = ss.dither_seed;
+        self.dither_seed = rh.dither_seed;
         self.dither_table = [0; 256];
         self.lossless_au = 0;
         self.lossless_accum = 0;
@@ -1197,7 +1200,7 @@ fn on_block(
     if let Some(rh) = &block.restart {
         for (k, lane) in lanes.iter_mut().enumerate() {
             if (reading >> k) & 1 == 1 {
-                lane.restart_header(i, rh, ss);
+                lane.restart_header(i, rh);
             }
         }
         sub[i].restart(ss, rh.output_timing);
@@ -1286,6 +1289,12 @@ pub(crate) struct Engine {
     /// would not parse): what a duplicate is held to (round 8, K8).
     prev_unit: Vec<u8>,
     prev_segments: Vec<core::ops::Range<usize>>,
+    /// The section in hand ([`Decoder::give`]), and the row of it the
+    /// samples of the last unit begin at, where that unit was one of it.
+    section: Option<Box<Section>>,
+    lent: Option<usize>,
+    /// The last section done with.
+    spent: Option<Box<Section>>,
 }
 
 /// Whether the labels of presentation `top` under major sync `old` are not
@@ -1325,6 +1334,9 @@ impl Engine {
             sync: major_sync.clone(),
             prev_unit: Vec::new(),
             prev_segments: Vec::new(),
+            section: None,
+            lent: None,
+            spent: None,
         })
     }
 
@@ -1507,7 +1519,12 @@ impl Engine {
                 None => Outcome::Pending,
             };
         }
-        let (au, config) = match AccessUnit::parse(unit, Some(&self.config)) {
+        let mut ahead = self.read_ahead(unit);
+        let parsed = match ahead.as_mut().and_then(|read| read.parsed.take()) {
+            Some(parsed) => Ok(parsed),
+            None => AccessUnit::parse(unit, Some(&self.config)),
+        };
+        let (au, config) = match parsed {
             Ok(parsed) => parsed,
             Err(e) => {
                 self.prev_segments.clear();
@@ -1609,7 +1626,9 @@ impl Engine {
                 lane.outcome = Outcome::Gone;
                 continue;
             }
-            if let Some(extra) = &au.extra {
+            if let Some(extra) = &au.extra
+                && ahead.as_ref().is_none_or(|read| !read.extra_sound)
+            {
                 lane.stats.take_extra(lane.unit_index, extra);
             }
             lane.duplicate_timing = false;
@@ -1624,7 +1643,9 @@ impl Engine {
         }
         let needed = self.needed();
         let spa = self.samples_per_au;
-        for i in 0..4 {
+        // a unit of a section has its segments read, and none is left to
+        let taken = ahead.is_some_and(|read| self.take_read(&read));
+        for i in if taken { 4..4 } else { 0..4 } {
             let mut reading = 0u8;
             for (k, lane) in self.lanes.iter_mut().enumerate() {
                 if !lane.reads(i) {
@@ -1896,7 +1917,10 @@ impl Engine {
     fn lend(&self, lane: usize, out: UnitOut) -> Decoded<'_> {
         let lane = &self.lanes[lane];
         Decoded {
-            pcm: &lane.output[..out.len],
+            pcm: match (&self.section, self.lent) {
+                (Some(section), Some(at)) => &section.rows_from(at)[..out.len],
+                _ => &lane.output[..out.len],
+            },
             channels: out.channels,
             duplicate: out.duplicate,
             concealed: out.concealed,
@@ -1988,6 +2012,27 @@ impl Decoder {
 
     fn lane(&self) -> &Lane {
         &self.engine.lanes[0]
+    }
+
+    /// Gives the decoder the units to come already read: the next call is for
+    /// the first unit of `section`. What the decoder makes of them, and of
+    /// any other unit, is what it makes of them without; a section of
+    /// another presentation is put away.
+    pub fn give(&mut self, section: Box<Section>) {
+        self.engine.give(section);
+    }
+
+    /// Whether every unit of the section given last was taken, or none was
+    /// given.
+    #[must_use]
+    pub fn wants_section(&self) -> bool {
+        self.engine.wants_section()
+    }
+
+    /// The last section done with, whose memory another can take
+    /// ([`Section::decode`]).
+    pub fn spent(&mut self) -> Option<Box<Section>> {
+        self.engine.spent.take()
     }
 
     /// Keeps access units flagged as duplicates instead of marking them.
