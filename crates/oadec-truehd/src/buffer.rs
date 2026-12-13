@@ -75,6 +75,9 @@ pub const MIN_FIFO_BYTES: u32 = 120_000;
 /// second (Dolby, section 2.7).
 pub const FBA_PEAK_RATE: u64 = 18_000_000;
 
+/// One turn of the stream's sixteen-bit clocks, in samples.
+const TURN: u64 = 1 << 16;
+
 /// A peak of one accumulator and the unit where it was reached.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Peak {
@@ -149,6 +152,9 @@ pub struct BufferModel {
     declared_peak_bps: u64,
     /// Decoder masks: presentations 0 to 3 as carried, and the whole stream.
     decoder_masks: [u8; 4],
+    /// The turns of the input clock so far, in samples. The first is
+    /// [`TURN`], not 0: an output time may be stated before the input time of
+    /// the first unit, and there has to be a clock for it to fall on.
     input_base: u64,
     last_input: Option<u64>,
     output: Option<u64>,
@@ -188,7 +194,7 @@ impl BufferModel {
             spa: u64::from(spa),
             declared_peak_bps,
             decoder_masks,
-            input_base: 0,
+            input_base: TURN,
             last_input: None,
             output: None,
             live: BinaryHeap::new(),
@@ -259,20 +265,20 @@ impl BufferModel {
         // or damage) and the model starts again from the next restart
         let coded = u64::from(unit.input_timing);
         let input = match self.last_input {
-            None => coded,
+            None => self.input_base + coded,
             Some(last) => {
                 let mut t = self.input_base + coded;
-                if t + 32_768 < last {
-                    self.input_base += 65_536;
-                    t += 65_536;
+                if t + TURN / 2 < last {
+                    self.input_base += TURN;
+                    t += TURN;
                 }
                 if t < last {
                     self.reset();
-                    self.input_base = last - (last % 65_536);
+                    self.input_base = last - (last % TURN);
                     t = self.input_base + coded;
                     if t < last {
-                        self.input_base += 65_536;
-                        t += 65_536;
+                        self.input_base += TURN;
+                        t += TURN;
                     }
                 }
                 t
@@ -306,12 +312,12 @@ impl BufferModel {
         let stated = unit.output_timing.iter().flatten().next().copied();
         let output = match (stated, self.output) {
             (Some(ot), _) => {
-                let mut t = input - (input % 65_536) + u64::from(ot);
-                while t + 32_768 < input {
-                    t += 65_536;
+                let mut t = input - (input % TURN) + u64::from(ot);
+                while t + TURN / 2 < input {
+                    t += TURN;
                 }
-                while t > input + 32_768 {
-                    t -= 65_536;
+                while t > input + TURN / 2 {
+                    t -= TURN;
                 }
                 t
             }
@@ -558,10 +564,39 @@ mod tests {
         m.take(&unit(0, 65_500, Some(65_520), [10, 0]));
         m.take(&unit(1, 4, None, [10, 0]));
         assert_eq!(m.restarts, 0, "a wrap is not a discontinuity");
-        assert_eq!(m.last_input, Some(65_540));
+        assert_eq!(m.last_input, Some(TURN + 65_540));
         assert_eq!(
             m.max_latency.value, 20,
             "65 520 less 65 500, then 65 560 less 65 540"
         );
+    }
+
+    /// An output time before the input time of the stream's first unit, as
+    /// damage or a cut may leave one, is what it is anywhere else in the
+    /// stream: no delay. The clock used to begin at nought, with nothing
+    /// before it for such a time to fall on, and the search for it did not
+    /// end.
+    #[test]
+    fn an_output_time_before_the_first_input_is_placed() {
+        for (input, output) in [(0, 32_769), (10, 65_535), (10, 40_000), (32_766, 65_535)] {
+            let mut first = BufferModel::new(48_000, 40, 0, [1, 0, 0, 0]);
+            let found = first.take(&unit(0, input, Some(output), [10, 0]));
+            assert_eq!(found, [], "{input}, {output}");
+            assert_eq!(first.min_latency, None, "{input}, {output}");
+            assert!(first.output < first.last_input, "{input}, {output}");
+
+            // the same unit one turn of the clock into a stream
+            let mut later = BufferModel::new(48_000, 40, 0, [1, 0, 0, 0]);
+            later.take(&unit(0, 65_000, None, [10, 0]));
+            let found = later.take(&unit(1, input, Some(output), [10, 0]));
+            assert_eq!(found, [], "{input}, {output}");
+            assert_eq!(later.min_latency, None, "{input}, {output}");
+            let before = |m: &BufferModel| m.last_input.unwrap() - m.output.unwrap();
+            assert_eq!(before(&later), before(&first), "{input}, {output}");
+        }
+        // half a turn after the input is the last that is after it
+        let mut m = BufferModel::new(48_000, 40, 0, [1, 0, 0, 0]);
+        let found = m.take(&unit(0, 0, Some(32_768), [10, 0]));
+        assert_eq!(found, [Excess::LatencyOver75ms { samples: 32_768 }]);
     }
 }
