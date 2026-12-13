@@ -1167,7 +1167,9 @@ of `--require-disc bd`. A TrueHD stream refuses it.
 - `atsc` (`profile.atsc`): the access unit of A/52:2018 Annex G, 3.3, six
   blocks of every substream the stream carries, beginning with independent
   substream 0 of stream type 0 (G.3.3 has it of the first syncframe of a PES
-  payload). Where a frame has fewer than six blocks, the first access
+  payload). A dependent substream is of the independent one it follows, and
+  each independent substream numbers its own from 0 (E.2.3.1.2). Where a
+  frame has fewer than six blocks, the first access
   unit opens at a frame of independent substream 0 with `convsync` set, and
   each next one where the one before has its six blocks. A/52 asks
   `convsync` of the first syncframe of a PES payload, which can hold more

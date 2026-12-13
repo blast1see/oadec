@@ -2058,6 +2058,12 @@ fn note(reasons: &mut Reasons, kind: &'static str, why: impl FnOnce() -> String)
     }
 }
 
+/// A substream of the stream, after the id of the independent substream it
+/// is of: its own for an independent one, and for a dependent one that of the
+/// independent substream it follows, each of which numbers its dependent
+/// substreams from 0 (A/52 E.2.3.1.2).
+type StreamKey = (u8, SubstreamKey);
+
 /// What the profiles of [`Profile`] ask of a stream of the family, and what
 /// of it the stream has. Followed on every run, a few comparisons a
 /// syncframe and a parse of the `bsi` of a syncframe of independent
@@ -2082,17 +2088,21 @@ struct ProfileFit {
     syncframes: u64,
     /// Syncframes before the first access unit opens.
     before_first: u64,
+    /// The independent substream last seen, which the dependent substreams
+    /// after it are of.
+    independent: u8,
     /// The access unit open: its number from 0, and the blocks of each
     /// substream in it so far, independent substream 0 first.
-    unit: Option<(u64, Vec<(SubstreamKey, u8)>)>,
+    unit: Option<(u64, Vec<(StreamKey, u8)>)>,
     /// The substreams of the first access unit closed, in key order.
-    first_set: Option<Vec<SubstreamKey>>,
+    first_set: Option<Vec<StreamKey>>,
     /// The header fields Annex F and J.1.5.1 keep constant, of the first
     /// syncframe of each substream: bsid, acmod, lfeon, the sample rate and
     /// frmsizecod (`u32::MAX` for none).
-    params: Vec<(SubstreamKey, [u32; 5])>,
+    params: Vec<(StreamKey, [u32; 5])>,
     /// bsmod (where a syncframe carries it) and chanmap of each substream
-    /// of the programme, as first decoded.
+    /// of the programme, as first decoded: a decode is of one programme, so
+    /// no dependent substream here is another's.
     coded: Vec<(SubstreamKey, Option<u8>, Option<u16>)>,
     /// The blocks of the syncframe of independent substream 0 last seen.
     blocks0: Option<u8>,
@@ -2122,6 +2132,10 @@ impl ProfileFit {
         let key = (header.stream_type as u8, header.substream_id);
         let opens = header.syntax == Syntax::Ac3
             || (header.stream_type != StreamType::Dependent && header.substream_id == 0);
+        if header.stream_type != StreamType::Dependent {
+            self.independent = header.substream_id;
+        }
+        let key = (self.independent, key);
         self.header(n, key, opens, header);
         if opens {
             let have = self.unit.as_ref().map(|(_, parts)| parts[0].1);
@@ -2191,8 +2205,9 @@ impl ProfileFit {
     }
 
     /// What Annex J asks of the header of syncframe `n`, of substream `key`.
-    fn header(&mut self, n: u64, key: SubstreamKey, opens: bool, header: &FrameHeader) {
+    fn header(&mut self, n: u64, of: StreamKey, opens: bool, header: &FrameHeader) {
         use oadec_eac3::StreamType;
+        let (_, key) = of;
         let why = &mut self.cmaf_why;
         if header.stream_type == StreamType::Converted {
             note(why, "strmtyp", || {
@@ -2235,8 +2250,8 @@ impl ProfileFit {
             header.sample_rate,
             header.frmsizecod.map_or(u32::MAX, u32::from),
         ];
-        match self.params.iter().find(|(k, _)| *k == key) {
-            None => self.params.push((key, now)),
+        match self.params.iter().find(|(k, _)| *k == of) {
+            None => self.params.push((of, now)),
             Some((_, was)) => {
                 const NAMES: [&str; 5] =
                     ["bsid", "acmod", "lfeon", "the sample rate", "frmsizecod"];
@@ -2257,19 +2272,19 @@ impl ProfileFit {
     }
 
     /// The access unit `number`, closed: the blocks of each substream in it.
-    fn judge(&mut self, number: u64, parts: &[(SubstreamKey, u8)]) {
+    fn judge(&mut self, number: u64, parts: &[(StreamKey, u8)]) {
         for &(key, blocks) in parts {
             if blocks != 6 {
                 note(&mut self.unit_why, "blocks", || {
                     format!(
                         "access unit {number} has {blocks} blocks of {}, where G.3.3 and F.2 \
                          have six of every substream",
-                        substream(key)
+                        substream_of(key)
                     )
                 });
             }
         }
-        let mut set: Vec<SubstreamKey> = parts.iter().map(|(key, _)| *key).collect();
+        let mut set: Vec<StreamKey> = parts.iter().map(|(key, _)| *key).collect();
         set.sort_unstable();
         match &self.first_set {
             None => self.first_set = Some(set),
@@ -2394,7 +2409,7 @@ impl ProfileFit {
                     let bsid = |key: SubstreamKey| {
                         self.params
                             .iter()
-                            .find(|(k, _)| *k == key)
+                            .find(|((_, k), _)| *k == key)
                             .map(|(_, params)| params[0])
                     };
                     let independent = (oadec_eac3::StreamType::Independent as u8, 0);
@@ -2466,6 +2481,16 @@ fn substream((stream_type, id): SubstreamKey) -> String {
         _ => "converted",
     };
     format!("{kind} substream {id}")
+}
+
+/// [`substream`], and of a dependent substream of another programme than that
+/// of independent substream 0, which one it is of.
+fn substream_of((independent, key): StreamKey) -> String {
+    if independent != 0 && key.0 == oadec_eac3::StreamType::Dependent as u8 {
+        format!("{} of independent substream {independent}", substream(key))
+    } else {
+        substream(key)
+    }
 }
 
 /// Decodes the programme carried by independent substream 0 and the dependent
@@ -8825,6 +8850,76 @@ mod r11_profile {
         assert_eq!(judged(&frames, Profile::Atsc, 2), (vec![], 0));
     }
 
+    /// `units` access units of two programmes of three blocks a syncframe,
+    /// each of an independent substream and its own dependent substream 0
+    /// (E.2.3.1.2), the second's with an LFE channel.
+    fn two_programmes(units: usize) -> Vec<Syncframe> {
+        let mut frames = Vec::new();
+        for _ in 0..units {
+            for i in 0..2 {
+                frames.push(opener(3, i == 0, 200));
+                frames.push(dependent(3));
+                frames.push(other(StreamType::Independent, 1, 3));
+                let (bytes, header) = dependent(3);
+                frames.push((
+                    bytes,
+                    FrameHeader {
+                        lfeon: true,
+                        ..header
+                    },
+                ));
+            }
+        }
+        frames
+    }
+
+    /// A dependent substream is of the independent one it follows: dependent
+    /// substream 0 of each of two programmes is a substream of its own.
+    #[test]
+    fn r12_p5_each_programme_has_its_own_dependent_substreams() {
+        let frames = two_programmes(3);
+        assert_eq!(judged(&frames, Profile::Atsc, 2), (vec![], 0));
+        // a CMAF track has one programme, and nothing else is wrong with
+        // this one: the parameters of neither dependent substream change
+        assert_eq!(
+            said(&frames, Profile::Cmaf),
+            "CMAF no: independent substream 1 in syncframe 2, where J.1.5.2.1 has independent \
+             substream 0 and at most dependent substream 0"
+        );
+    }
+
+    /// A syncframe lost of a dependent substream is told of the programme it
+    /// is of.
+    #[test]
+    fn r12_p5_a_loss_is_told_of_the_dependent_substream_of_its_programme() {
+        for (lost, whose) in [
+            (9, "dependent substream 0"),
+            (11, "dependent substream 0 of independent substream 1"),
+        ] {
+            let mut frames = two_programmes(3);
+            frames.remove(lost);
+            assert_eq!(
+                said(&frames, Profile::Atsc),
+                format!(
+                    "ATSC no: access unit 1 has 3 blocks of {whose}, where G.3.3 and F.2 have \
+                     six of every substream"
+                )
+            );
+        }
+        // one programme's dependent substream gone from an access unit is
+        // one substream fewer, the other's being there or not
+        let mut frames = two_programmes(3);
+        frames.remove(15);
+        frames.remove(11);
+        assert!(
+            said(&frames, Profile::Cmaf).contains(
+                "access unit 1 has 3 substreams and the first one 4, where F.1 keeps their number"
+            ),
+            "{}",
+            said(&frames, Profile::Cmaf)
+        );
+    }
+
     #[test]
     fn every_substream_has_six_blocks_in_an_access_unit() {
         let mut frames = units(2, 3);
@@ -9136,7 +9231,10 @@ mod r11_profile {
         assert_eq!(p.profile.syncframes, p.independent + p.dependent);
         assert_eq!(
             p.profile.first_set,
-            Some(vec![(StreamType::Independent as u8, 0), dependent])
+            Some(vec![
+                (0, (StreamType::Independent as u8, 0)),
+                (0, dependent)
+            ])
         );
     }
 
