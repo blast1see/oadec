@@ -11,6 +11,9 @@
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use oadec_engine::api::{self, ObjectOptions, OnError, PcmBytes, PcmOptions, Source};
 use oadec_engine::output::{Container, PcmForm};
@@ -349,6 +352,166 @@ fn a_read_that_fails_comes_after_what_was_read() {
         one.holds(&objects(threads), &format!("{threads} threads"));
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a sink was told, for a reader that waits for it.
+#[derive(Debug, Default)]
+struct Progress {
+    units: AtomicUsize,
+    failed: AtomicBool,
+}
+
+/// Waits for `done`, a minute at most.
+fn wait_for(done: impl Fn() -> bool) -> bool {
+    let began = Instant::now();
+    while !done() {
+        if began.elapsed() > Duration::from_secs(60) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// Gives `bytes`, and after the first `first` of them falls silent until
+/// `units` units have been told.
+struct Silent {
+    bytes: Vec<u8>,
+    at: usize,
+    first: usize,
+    units: usize,
+    progress: Arc<Progress>,
+}
+
+impl Read for Silent {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.at == self.first
+            && !wait_for(|| self.progress.units.load(Ordering::Relaxed) >= self.units)
+        {
+            return Err(io::Error::other("what was written is never told"));
+        }
+        let end = if self.at < self.first {
+            self.first
+        } else {
+            self.bytes.len()
+        };
+        let n = buf.len().min(end - self.at);
+        buf[..n].copy_from_slice(&self.bytes[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// Counts the units it is told.
+struct Counts(Arc<Progress>);
+
+impl StreamSink for Counts {
+    fn event(&mut self, _: &StreamEvent) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn pcm(&mut self, _: PcmFrame<'_>) -> anyhow::Result<()> {
+        self.0.units.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// A program that writes a part of a stream and waits to hear it is
+/// answered, on threads too, which then hold units for a run whose end has
+/// not come.
+#[test]
+fn a_writer_that_falls_silent_is_told_what_it_wrote() {
+    let units = objects(1000);
+    for at in [500, 700] {
+        let first = joined(&units[..at]).len();
+        assert!(first > LOOK_AHEAD);
+        for threads in [1, 2, 3, 16] {
+            let progress = Arc::new(Progress::default());
+            let from = Silent {
+                bytes: joined(&units),
+                at: 0,
+                first,
+                // the last unit waits for what follows it
+                units: at - 1,
+                progress: Arc::clone(&progress),
+            };
+            let mut sink = Counts(Arc::clone(&progress));
+            decode_reader(Box::new(from), stream_options(threads, 3, false), &mut sink)
+                .unwrap_or_else(|e| panic!("{threads} threads, {at} units: {e:#}"));
+            assert_eq!(progress.units.load(Ordering::Relaxed), units.len());
+        }
+    }
+}
+
+/// Fails at the end of `bytes`, and says so.
+struct Fails {
+    bytes: io::Cursor<Vec<u8>>,
+    progress: Arc<Progress>,
+}
+
+impl Read for Fails {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.bytes.read(buf)? {
+            0 => {
+                self.progress.failed.store(true, Ordering::Relaxed);
+                Err(io::Error::other("the cable is out"))
+            }
+            n => Ok(n),
+        }
+    }
+}
+
+/// Holds its samples back until it is flushed, and has the decode wait at
+/// the first of them until the read has failed, so that the decode finds no
+/// empty queue on its way to the error.
+struct HoldsBack {
+    progress: Arc<Progress>,
+    held: usize,
+    out: usize,
+}
+
+impl StreamSink for HoldsBack {
+    fn event(&mut self, _: &StreamEvent) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn pcm(&mut self, _: PcmFrame<'_>) -> anyhow::Result<()> {
+        if self.held + self.out == 0 {
+            assert!(wait_for(|| self.progress.failed.load(Ordering::Relaxed)));
+            // it is put in the queue right after
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.held += 1;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> anyhow::Result<()> {
+        self.out += std::mem::take(&mut self.held);
+        Ok(())
+    }
+}
+
+/// What was read before a read that fails is out when the error is given:
+/// the sink is flushed after the last of it.
+#[test]
+fn a_sink_is_flushed_before_a_read_error_is_given() {
+    let units = objects(1000);
+    for threads in [1, 2, 3] {
+        let progress = Arc::new(Progress::default());
+        let from = Fails {
+            bytes: io::Cursor::new(joined(&units)),
+            progress: Arc::clone(&progress),
+        };
+        let mut sink = HoldsBack {
+            progress,
+            held: 0,
+            out: 0,
+        };
+        decode_reader(Box::new(from), stream_options(threads, 3, false), &mut sink)
+            .expect_err("the read fails");
+        assert_eq!(sink.held, 0, "{threads} threads: samples held back");
+        assert!(sink.out + 1 >= units.len(), "{} units out", sink.out);
+    }
 }
 
 fn temp(tag: &str) -> PathBuf {
