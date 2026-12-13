@@ -1179,7 +1179,8 @@ of `--require-disc bd`. A TrueHD stream refuses it.
   from the next frame with `convsync`. That is a reading: Annex G sets the
   flag where a payload, and so an access unit, begins, and E.2.3.1.64 gives
   it to the device that converts the stream to AC-3 to synchronize by;
-  neither says in words that it is clear elsewhere. The
+  neither, nor J.1.4.1, which asks it of the first frame of every CMAF
+  sample, says in words that it is clear elsewhere. The
   frames before the first with `convsync` are in no access unit, and the
   access unit the stream ends in is not judged: a stream cut anywhere is
   judged on its whole units, and a stream of fewer than two access units is
