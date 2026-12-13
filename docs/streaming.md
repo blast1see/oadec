@@ -499,6 +499,9 @@ that fails ends the decode, what was read before it goes out.
 What tells the codecs apart is the first 64 KiB of the stream, all of it where
 the stream is shorter: what a decode of a file reads of its head to do the
 same. It is decoded as the rest of the stream is, once the codec is known.
+Until then nothing goes out, neither where the decode waits for more nor
+before a read that fails: a stream that breaks off with an error inside its
+first 64 KiB gives that error and no samples.
 
 A TrueHD access unit goes to the decoder and to the checks of `verify`, which
 run on a thread of their own, in batches of 64 units and 1 024 units behind
