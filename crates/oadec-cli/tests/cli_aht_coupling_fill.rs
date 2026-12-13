@@ -316,7 +316,11 @@ fn objects(file: &Path, extra: &[&str]) -> Run {
 }
 
 /// The objects of an E-AC-3 JOC stream, and of a TrueHD stream, where the
-/// fill has nothing to act on.
+/// fill has nothing to act on. No fixture has both JOC objects and a coupling
+/// channel coded with the hybrid transform, so that the option reaches the
+/// decode is held by what is said: the line is of the fill in the options the
+/// decode is given, and a decode given none where `dolby` was asked says
+/// nothing.
 #[test]
 fn asked_or_not_the_objects_of_a_stream_are_the_same() {
     for name in ["authored-scene.ec3", "authored-scene.mlp"] {
@@ -333,7 +337,8 @@ fn asked_or_not_the_objects_of_a_stream_are_the_same() {
 }
 
 /// A render of the objects says the fill where it is given, as a decode to
-/// objects does, and says nothing of the default.
+/// objects does, and says nothing of the default. The line is of the fill in
+/// the options the decode is given, as there, which holds that it gets there.
 #[test]
 fn a_render_says_the_fill_only_where_it_is_given() {
     for name in ["authored-scene.ec3", "authored-scene.mlp"] {

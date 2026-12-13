@@ -288,7 +288,9 @@ pub(crate) fn decode(
         ..damf::Options::default()
     };
     if ac3 {
-        crate::args::say_aht_coupling_fill(err, asked.fill_given, true, !asked.no_dither)?;
+        // what the decode was given, not what was asked
+        let said = asked.fill_given.map(|_| options.aht_coupling_fill);
+        crate::args::say_aht_coupling_fill(err, said, true, !asked.no_dither)?;
         eac3_objects::run_as(
             &source,
             &asked.output,

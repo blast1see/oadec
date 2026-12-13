@@ -7116,8 +7116,16 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'match given.unwrap_or_default() {'),
     ('r12-p7-a-render-says-the-default',
      'crates/oadec-cli/src/render.rs',
-     'say_aht_coupling_fill(err, asked.fill_given, true,',
-     'say_aht_coupling_fill(err, Some(asked.aht_coupling_fill), true,'),
+     'let said = asked.fill_given.map(|_| options.aht_coupling_fill);',
+     'let said = Some(options.aht_coupling_fill);'),
+    ('r12-p7-the-fill-not-to-objects',
+     'crates/oadec-cli/src/lib.rs',
+     '                            aht_coupling_fill,\n                            // refused above for E-AC-3\n',
+     '                            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,\n                            // refused above for E-AC-3\n'),
+    ('r12-p7-the-fill-not-to-a-render',
+     'crates/oadec-cli/src/render.rs',
+     '        aht_coupling_fill: if ac3 {\n            asked.aht_coupling_fill\n',
+     '        aht_coupling_fill: if ac3 {\n            oadec_eac3::frame::AhtCouplingFill::None\n'),
 ]
 
 

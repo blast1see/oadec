@@ -1478,7 +1478,9 @@ where
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
                         // said once the dump is allowed
                         let free = free.and_then(|()| {
-                            crate::args::say_aht_coupling_fill(err, fill_given, true, !no_dither)
+                            // what the decode was given, not what was asked
+                            let said = fill_given.map(|_| options.aht_coupling_fill);
+                            crate::args::say_aht_coupling_fill(err, said, true, !no_dither)
                                 .map_err(Into::into)
                         });
                         match free {
