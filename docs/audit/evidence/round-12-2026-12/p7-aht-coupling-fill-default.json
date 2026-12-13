@@ -1,0 +1,219 @@
+{
+ "question": "May the dither that Dolby Reference Player 4.3 was measured to draw in the coefficients without bits of a coupling channel coded with the adaptive hybrid transform (`--aht-coupling-fill dolby`) be the default of a decode?",
+ "method": "An exam sealed before its material was decoded by Reference Player 4.3: the streams, the first frame of each cut, the measures, the thresholds and the binary (v0.14.0) were fixed first, and the scoring scripts were frozen, after being checked on earlier streams, before the one batch of 13 decodes. Each cut is 9375 frames of six blocks, 300 s at 48 kHz. The Dolby decodes were made with dynamic range control off; they stand 256 samples later than ours in every cut and no gain was applied to either side. SNR is the power of Dolby's decode over the power of what is left of it once ours is taken out. The streams are media and are not in the repository; their ids are neutral.",
+ "tested": {
+  "5.1": "256 kbit/s, seven streams",
+  "2.0": "128 kbit/s, six streams"
+ },
+ "result": {
+  "5.1": {
+   "verdict": "passed, 7 of 7 (5 needed)",
+   "thresholds": {
+    "coupled_band_gain_of_the_centre_db": 20,
+    "whole_band_of_the_centre": "no loss",
+    "whole_band_of_the_other_channels_db": -0.5,
+    "lfe": "identical",
+    "without_dither": "identical"
+   },
+   "streams": {
+    "AHT03": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 3993,
+     "centre_coupled_band_snr_db": {
+      "none": 55.15,
+      "dolby": 111.09,
+      "gain": 55.93
+     },
+     "centre_whole_band_change_db": 0.32,
+     "worst_other_channel_whole_band_change_db": -9e-05,
+     "lfe_identical": true,
+     "identical_without_dither": true
+    },
+    "AHT08": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 5728,
+     "centre_coupled_band_snr_db": {
+      "none": 45.56,
+      "dolby": 104.77,
+      "gain": 59.21
+     },
+     "centre_whole_band_change_db": 13.89,
+     "worst_other_channel_whole_band_change_db": -6e-05,
+     "lfe_identical": true,
+     "identical_without_dither": true
+    },
+    "AHT09": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 5648,
+     "centre_coupled_band_snr_db": {
+      "none": 49.2,
+      "dolby": 96.18,
+      "gain": 46.97
+     },
+     "centre_whole_band_change_db": 0.03,
+     "worst_other_channel_whole_band_change_db": 0.00021,
+     "lfe_identical": true,
+     "identical_without_dither": true
+    },
+    "AHT10": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 7844,
+     "centre_coupled_band_snr_db": {
+      "none": 38.62,
+      "dolby": 109.23,
+      "gain": 70.6
+     },
+     "centre_whole_band_change_db": 21.78,
+     "worst_other_channel_whole_band_change_db": 1e-05,
+     "lfe_identical": true,
+     "identical_without_dither": true
+    },
+    "AHT11": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 6571,
+     "centre_coupled_band_snr_db": {
+      "none": 53.43,
+      "dolby": 108.65,
+      "gain": 55.23
+     },
+     "centre_whole_band_change_db": 10.86,
+     "worst_other_channel_whole_band_change_db": 2e-05,
+     "lfe_identical": true,
+     "identical_without_dither": true
+    },
+    "AHT12": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 6593,
+     "centre_coupled_band_snr_db": {
+      "none": 42.59,
+      "dolby": 98.68,
+      "gain": 56.09
+     },
+     "centre_whole_band_change_db": 9.59,
+     "worst_other_channel_whole_band_change_db": 0.00019,
+     "lfe_identical": true,
+     "identical_without_dither": true
+    },
+    "AHT13": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 7495,
+     "centre_coupled_band_snr_db": {
+      "none": 43.36,
+      "dolby": 106.55,
+      "gain": 63.19
+     },
+     "centre_whole_band_change_db": 11.48,
+     "worst_other_channel_whole_band_change_db": 7e-05,
+     "lfe_identical": true,
+     "identical_without_dither": true
+    }
+   }
+  },
+  "2.0": {
+   "verdict": "passed, 6 of 6 (4 needed). It means that no harm was seen; no gain is claimed",
+   "thresholds": {
+    "whole_band_of_each_channel_db": -0.5,
+    "without_dither": "identical"
+   },
+   "streams": {
+    "AHT01": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 5689,
+     "whole_band_snr_without_the_fill_db": {
+      "L": 28.59,
+      "R": 29.66
+     },
+     "whole_band_change_db": {
+      "L": 0.00056,
+      "R": 0.00047
+     },
+     "identical_without_dither": true
+    },
+    "AHT02": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 2289,
+     "whole_band_snr_without_the_fill_db": {
+      "L": 26.94,
+      "R": 27.22
+     },
+     "whole_band_change_db": {
+      "L": 0.00089,
+      "R": 0.00096
+     },
+     "identical_without_dither": true
+    },
+    "AHT04": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 4225,
+     "whole_band_snr_without_the_fill_db": {
+      "L": 25.67,
+      "R": 25.56
+     },
+     "whole_band_change_db": {
+      "L": 0.00077,
+      "R": 0.00131
+     },
+     "identical_without_dither": true
+    },
+    "AHT05": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 5306,
+     "whole_band_snr_without_the_fill_db": {
+      "L": 17.39,
+      "R": 16.87
+     },
+     "whole_band_change_db": {
+      "L": 0.00018,
+      "R": 0.00018
+     },
+     "identical_without_dither": true
+    },
+    "AHT06": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 4535,
+     "whole_band_snr_without_the_fill_db": {
+      "L": 28.71,
+      "R": 28.23
+     },
+     "whole_band_change_db": {
+      "L": 0.0013,
+      "R": 0.00142
+     },
+     "identical_without_dither": true
+    },
+    "AHT07": {
+     "frames_with_coupling_coded_with_the_hybrid_transform": 5546,
+     "whole_band_snr_without_the_fill_db": {
+      "L": 24.47,
+      "R": 24.57
+     },
+     "whole_band_change_db": {
+      "L": 0.00077,
+      "R": 0.00059
+     },
+     "identical_without_dither": true
+    }
+   }
+  },
+  "what_the_fill_does_not_do": "Alone it does not bring L, R, Ls and Rs of 5.1, or L and R of 2.0, closer to Dolby's decode in the coupled band: Dolby's decoder decorrelates those channels, which the default decode does not."
+ },
+ "the_change_of_the_default": {
+  "corpus_streams": 127,
+  "formats": "WAVE and headerless PCM of the 127; the DAMF set of the 24 with JOC objects",
+  "default_equals_v0_14_0_with_the_option_dolby": {
+   "wav": 127,
+   "pcm": 127,
+   "damf": 24
+  },
+  "option_none_equals_the_default_of_v0_14_0": {
+   "wav": 127,
+   "pcm": 127,
+   "damf": 24
+  },
+  "default_equals_the_default_of_v0_14_0": {
+   "wav": 118,
+   "pcm": 118,
+   "damf": 23
+  },
+  "the_streams_that_change": "9 of 80 AC-3 and E-AC-3 streams, each with a coupling channel coded with the hybrid transform; the other 71 and the 47 TrueHD streams do not. One of the 9 has JOC objects, and its DAMF set changes"
+ },
+ "not_measured": [
+  "7.1 with dependent substreams",
+  "frames of fewer than six blocks",
+  "enhanced coupling, which takes no fill",
+  "in the exam, any rate but the two above",
+  "whether the streams come from different encoding chains: five of the seven 5.1 streams look to share one"
+ ],
+ "held_by": [
+  "crates/oadec-eac3/tests/aht_coupling_fill.rs",
+  "crates/oadec-cli/tests/cli_aht_coupling_fill.rs"
+ ]
+}

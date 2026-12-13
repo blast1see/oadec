@@ -122,10 +122,10 @@ flag is off by default and the DAMF output needs no such marker.
 `decode --decorrelate` is experimental and off by default: it decorrelates the
 coupled channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 by a rule whose
 structure published patents describe and whose figures were measured on Dolby's
-decoder; it is best given with `--aht-coupling-fill dolby`. A decode with it is
-not claimed to equal Dolby's: on eleven held-out streams the coupled range stands
-at 33 to 102 dB against Dolby's decode, where a decode without it stands at -0,2
-to 7,0 ([`docs/eac3.md`](docs/eac3.md)). An AC-3 stream and a programme with
+decoder; it is best with the default of `--aht-coupling-fill`, `dolby`. A decode
+with it is not claimed to equal Dolby's: on eleven held-out streams the coupled
+range stands at 33 to 102 dB against Dolby's decode, where a decode without it
+stands at -0,2 to 7,0 ([`docs/eac3.md`](docs/eac3.md)). An AC-3 stream and a programme with
 dependent substreams in any other arrangement are decoded as without it; where a
 further dependent substream follows the one of 7.1, the core and the 7.1
 substream are decorrelated and the further one is not, which was not measured.
