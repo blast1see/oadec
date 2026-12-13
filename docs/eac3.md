@@ -1167,12 +1167,22 @@ of `--require-disc bd`. A TrueHD stream refuses it.
 - `atsc` (`profile.atsc`): the access unit of A/52:2018 Annex G, 3.3, six
   blocks of every substream the stream carries, beginning with independent
   substream 0 of stream type 0 (G.3.3 has it of the first syncframe of a PES
-  payload). Where a frame has fewer than six blocks, the first access
+  payload). A dependent substream is of the independent one it follows, and
+  each independent substream numbers its own from 0 (E.2.3.1.2). Where a
+  frame has fewer than six blocks, the first access
   unit opens at a frame of independent substream 0 with `convsync` set, and
   each next one where the one before has its six blocks. A/52 asks
   `convsync` of the first syncframe of a PES payload, which can hold more
   than one access unit, and an elementary stream does not show where the
-  payloads begin: an access unit that opens without it is no fault here. The
+  payloads begin: an access unit that opens without it is no fault here. A
+  frame of independent substream 0 that sets it before the six blocks are in
+  begins the next access unit there (round 12): the unit it cuts is a fault,
+  named with the blocks it has, and after a loss the units are counted again
+  from the next frame with `convsync`. That is a reading: Annex G sets the
+  flag where a payload, and so an access unit, begins, and E.2.3.1.64 gives
+  it to the device that converts the stream to AC-3 to synchronize by;
+  neither, nor J.1.4.1, which asks it of the first frame of every CMAF
+  sample, says in words that it is clear elsewhere. The
   frames before the first with `convsync` are in no access unit, and the
   access unit the stream ends in is not judged: a stream cut anywhere is
   judged on its whole units, and a stream of fewer than two access units is

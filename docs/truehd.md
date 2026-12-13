@@ -907,8 +907,13 @@ at 96 kHz, 186 ms at 176.4 kHz and 171 ms at 192 kHz. A jump at a change of
 the configuration is not judged (the timing model starts over there), so a
 gap at one is not named either. The rule rests on section 2.7
 alone, which gives each unit its time and says nothing of a gap between two
-of them; what a decoder does in one is not written down. This decoder gives
-the units on either side one after the other, as it does at every jump. The
+of them; what a decoder does in one is not written down. `timing.gap` only
+reports: no decode adds silence on its account. With no bytes skipped
+between them, this decoder gives the units on either side one after the
+other, as it does at every jump. Where bytes were skipped there, a decode
+under `--on-error conceal`, the default, fills the time they took with
+silence if the clock and the bytes agree on it (*Damaged access units*,
+below), whether the jump reads as a gap or not. The
 output clock that goes back, or forward by half its range or more, is no gap
 (an overlap, which branches where only the output time jumps are, or a jump
 read the other way round); nor is a jump of the input clock alone, or one in

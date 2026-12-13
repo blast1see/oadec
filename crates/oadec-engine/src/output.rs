@@ -592,10 +592,10 @@ impl Output {
 }
 
 /// In the tests, a file of an output whose file name holds this (not a
-/// directory above it) is opened for reading once it is made, so that writing it fails as a full disk makes
-/// it fail: the failure is the system's, at the write it comes at. The
-/// feature `fails-to-write`, test only, puts it in a build for the tests of
-/// the command.
+/// directory above it) is opened for reading once it is made, so that
+/// writing it fails as a full disk makes it fail: the failure is the
+/// system's, at the write it comes at. The feature `fails-to-write`, test
+/// only, puts it in a build for the tests of the command.
 #[cfg(any(test, feature = "fails-to-write"))]
 pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 
