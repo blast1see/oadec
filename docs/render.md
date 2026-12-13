@@ -21,9 +21,13 @@ from its making ([The exam of round 11](#the-exam-of-round-11)). A render of
 a TrueHD stream, to any layout, and a render to any other layout (5.1.2,
 5.1.4, 7.1, 7.1.2, 9.1.6, binaural) are experimental: the exam could not
 measure TrueHD, and did not take the other layouts. What the renderer does
-is taken from open documents only, and where it was measured against Dolby's
-own object renderer the result is in [What was measured](#what-was-measured),
-including where it is only approximate.
+is taken from open documents, and, where Dolby's render was measured to differ
+from their text, from that measurement: a stream's own trims, the bed
+channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
+5.1.4 under the warp mode `normal`
+([which part is from where](#what-the-renderer-does-and-from-which-document)).
+How near it comes to Dolby's own object renderer is in [What was
+measured](#what-was-measured), including where it is only approximate.
 
 ## The command
 

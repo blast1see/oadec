@@ -287,7 +287,11 @@ GPL-3.0-only. The code was written from the public specifications (ETSI
 TS 102 366, ETSI TS 103 420, ITU-R BS.2076, EBU Tech 3285, the Dolby Atmos
 master ADM profile) and from format facts established by reading other
 public decoders, which are cited in `docs/` and used as test oracles; no
-code was copied from them. One 256-entry noise table that is part of the
+code was copied from them. The renderer is written from ETSI TS 103 448 and
+ITU-R BS.2127 besides. Where the text is silent, or Dolby's output was measured
+to differ from it, some rules of the renderer, the JOC decoder and the options
+named after Dolby are from measurements of that output, and `docs/` says
+which. One 256-entry noise table that is part of the
 format appears identically in FFmpeg and truehdd and is carried here as
 format data. No Dolby binaries, templates, keys, licence files or media are
 part of this repository. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
