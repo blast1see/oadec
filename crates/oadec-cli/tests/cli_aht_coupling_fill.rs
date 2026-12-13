@@ -1,14 +1,14 @@
-//! `decode --aht-coupling-fill none|dolby`: the experimental fill of a
-//! coupling channel coded with the hybrid transform, from the command line.
+//! `decode --aht-coupling-fill none|dolby`: the fill of a coupling channel
+//! coded with the hybrid transform, from the command line.
 //!
 //! What the fill draws is held in the library
 //! (`oadec-eac3/src/frame.rs`, `aht_coupling_zero_bins_follow_the_identified_fill`);
-//! what is held here is the switch. Unasked and asked `none`, the decode is
-//! the decode without it; asked `dolby`, it says so on one line of the
-//! error stream, and a stream whose coupling channel is not coded with the
-//! hybrid transform (every fixture here: AC-3, E-AC-3 5.1 and 7.1, JOC and
-//! TrueHD) decodes to the same bytes, to PCM, to every programme and to
-//! objects. Where the fill has nothing to act on -- a TrueHD stream, a
+//! what is held here is the switch. Unasked, the decode is the one asked
+//! `dolby`, and says nothing of it; asked `dolby`, it says so on one line of
+//! the error stream; asked `none`, the fill is left out. A stream whose
+//! coupling channel is not coded with the hybrid transform (every fixture
+//! but one: AC-3, E-AC-3 5.1 and 7.1, JOC and TrueHD) decodes to the same
+//! bytes whatever is asked, to PCM, to every programme and to objects. Where the fill has nothing to act on -- a TrueHD stream, a
 //! decode without dither -- the line says so instead (decision D24 of
 //! round 8, as `--joc-compat dolby` does where it has none); and a command
 //! line that is refused, or a stream that cannot be opened, says nothing of
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 /// What `dolby` says where it acts: an AC-3 family decode with dither.
-const DOLBY: &str = "aht coupling fill: dolby (experimental): the coefficients without bits of \
+const DOLBY: &str = "aht coupling fill: dolby, the default: the coefficients without bits of \
                      an E-AC-3 coupling channel coded with the hybrid transform take the dither \
                      Dolby's decoder was measured to draw; enhanced coupling takes none\n";
 
@@ -54,10 +54,13 @@ fn steady(bytes: &[u8]) -> String {
         .fold(String::new(), |all, l| all + l + "\n")
 }
 
+/// A folder of its own for every test, which run side by side, and the same
+/// one for the runs of one test: a run prints where it wrote.
 fn temp(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "oadec-aht-coupling-fill-{tag}-{}",
-        std::process::id()
+        "oadec-aht-coupling-fill-{tag}-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("test")
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -195,6 +198,76 @@ fn asked_or_not_a_stream_without_it_decodes_to_the_same_bytes() {
     }
 }
 
+/// On a stream whose coupling channel is coded with the hybrid transform, in
+/// every way a decode to samples is made: unasked, the decode is the one
+/// asked `dolby`, without its line, and not the one asked `none`; without
+/// dither the three are the same.
+#[test]
+fn unasked_a_stream_with_it_takes_dolbys_fill() {
+    let name = "eac3-51-hybrid-coupled.ec3";
+    for scope in [
+        &[][..],
+        &["--json"],
+        &["--programme", "all"],
+        &["--programme", "all", "--json"],
+        &["--no-dither"],
+        &["--no-dither", "--json"],
+    ] {
+        let [plain, none, dolby] = ASKED.map(|asked| {
+            let extra: Vec<&str> = scope.iter().chain(asked.iter()).copied().collect();
+            pcm(name, &extra)
+        });
+        assert!(plain.files == dolby.files, "{scope:?}: not dolby's");
+        assert_eq!(
+            plain.files != none.files,
+            !scope.contains(&"--no-dither"),
+            "{scope:?}: against none"
+        );
+        holds(
+            &none.stderr,
+            &plain.stderr,
+            None,
+            &format!("{scope:?} none"),
+        );
+        let line = said(name, scope, &["dolby"]);
+        holds(
+            &dolby.stderr,
+            &plain.stderr,
+            line,
+            &format!("{scope:?} dolby"),
+        );
+    }
+}
+
+/// `compare` decodes as `decode` does when nothing is asked of it: the
+/// decode of the same command line is its reference to the bit, and a decode
+/// without the fill is not.
+#[test]
+fn compare_takes_the_fill_decode_takes() {
+    let name = "eac3-51-hybrid-coupled.ec3";
+    let dir = temp("compare");
+    let reference = dir.join("ref.pcm");
+    let equal_channels = [&[][..], &["--aht-coupling-fill", "none"]].map(|asked| {
+        let run = pcm(name, asked);
+        std::fs::write(&reference, &run.files[0].1).unwrap();
+        let run = oadec(&[
+            "compare",
+            fixture(name).to_str().unwrap(),
+            "--reference",
+            reference.to_str().unwrap(),
+        ]);
+        let said = text(&run.stdout);
+        assert_eq!(run.status.code(), Some(0), "{asked:?}: {said}");
+        // the channels whose SNR against the reference is infinite
+        said.lines()
+            .filter(|l| l.split_whitespace().nth(3) == Some("inf"))
+            .count()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    // without the fill, the LFE alone, which is never coupled
+    assert_eq!(equal_channels, [6, 1]);
+}
+
 /// Every file a run wrote under `dir`, by name, with its bytes.
 fn written(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
@@ -254,6 +327,22 @@ fn asked_or_not_the_objects_of_a_stream_are_the_same() {
             let run = objects(&file, asked);
             assert!(run.files == plain.files, "{what}: the objects changed");
             assert_eq!(run.stdout, plain.stdout, "{what}: stdout");
+            holds(&run.stderr, &plain.stderr, said(name, &[], asked), &what);
+        }
+    }
+}
+
+/// A render of the objects says the fill where it is given, as a decode to
+/// objects does, and says nothing of the default.
+#[test]
+fn a_render_says_the_fill_only_where_it_is_given() {
+    for name in ["authored-scene.ec3", "authored-scene.mlp"] {
+        let render = ["--render", "5.1"];
+        let plain = pcm(name, &render);
+        for asked in ASKED {
+            let what = format!("{name} {asked:?}");
+            let run = pcm(name, &[&render[..], asked].concat());
+            assert!(run.files == plain.files, "{what}: the render changed");
             holds(&run.stderr, &plain.stderr, said(name, &[], asked), &what);
         }
     }

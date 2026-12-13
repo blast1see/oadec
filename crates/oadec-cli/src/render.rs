@@ -126,6 +126,8 @@ pub(crate) struct Asked {
     pub(crate) joc_low_fir: Option<JocLowFir>,
     pub(crate) joc_tap: bool,
     pub(crate) aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
+    /// The fill `--aht-coupling-fill` names, where it is given.
+    pub(crate) fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
 }
 
 impl Asked {
@@ -286,7 +288,7 @@ pub(crate) fn decode(
         ..damf::Options::default()
     };
     if ac3 {
-        crate::args::say_aht_coupling_fill(err, asked.aht_coupling_fill, true, !asked.no_dither)?;
+        crate::args::say_aht_coupling_fill(err, asked.fill_given, true, !asked.no_dither)?;
         eac3_objects::run_as(
             &source,
             &asked.output,
@@ -296,7 +298,7 @@ pub(crate) fn decode(
             err,
         )
     } else {
-        crate::say_aht_coupling_fill_of_truehd(err, asked.aht_coupling_fill, &source)?;
+        crate::say_aht_coupling_fill_of_truehd(err, asked.fill_given, &source)?;
         crate::joc_compat_does_nothing(given, err, |err| {
             damf::run(&source, &asked.output, &options, err)
         })

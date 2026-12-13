@@ -668,7 +668,7 @@ pub struct Options {
     pub core: oadec_eac3::Options,
     /// E-AC-3 only: what the coefficients without bits of a coupling channel
     /// of the core coded with the hybrid transform give
-    /// ([`oadec_eac3::frame::AhtCouplingFill`]); zero by default.
+    /// ([`oadec_eac3::frame::AhtCouplingFill`]); Dolby's dither by default.
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// E-AC-3 JOC: the hidden measurement overrides (`--joc-lag`,
     /// `--joc-low-band`, `--joc-phase`), none by default.
@@ -750,7 +750,7 @@ impl Default for Options {
             sparse_as_printed: false,
             steep_as_printed: false,
             core: oadec_eac3::Options::default(),
-            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::default(),
             joc: crate::eac3_objects::JocOverrides::default(),
             keep_duplicates: false,
             bed_conform: true,

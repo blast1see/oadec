@@ -38,6 +38,9 @@ pub(crate) struct Asked {
     /// The container, the samples and the files written.
     pub form: PcmForm,
     pub pcm: PcmOptions,
+    /// The fill `--aht-coupling-fill` names, where it is given: what the
+    /// decode takes is in `pcm`, and only a fill that is named is said.
+    pub fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
     pub on_layout_change: Option<LayoutChange>,
     /// The report as JSON instead of the summary in text.
     pub json: bool,
@@ -270,10 +273,10 @@ struct Sink<'a> {
     events: Vec<StreamEvent>,
     /// Bytes written to standard output.
     written: u64,
-    /// The fill of a hybrid-transform coupling channel asked for, and the
+    /// The fill of a hybrid-transform coupling channel, where given, and the
     /// dither, until the stream has told what it is and the fill is said
     /// ([`crate::args::aht_coupling_fill_said`]).
-    aht_coupling_fill: Option<(oadec_eac3::frame::AhtCouplingFill, bool)>,
+    aht_coupling_fill: Option<(Option<oadec_eac3::frame::AhtCouplingFill>, bool)>,
 }
 
 impl Sink<'_> {
@@ -447,7 +450,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         err,
         events: Vec::new(),
         written: 0,
-        aht_coupling_fill: Some((asked.pcm.aht_coupling_fill, asked.pcm.dither)),
+        aht_coupling_fill: Some((asked.fill_given, asked.pcm.dither)),
     };
     let decoded = decode_reader(reader, options, &mut sink).and_then(|end| {
         sink.finish()?;

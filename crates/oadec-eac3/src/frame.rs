@@ -193,14 +193,14 @@ impl Default for Options {
 /// with the adaptive hybrid transform gives the channels coupled to it.
 ///
 /// Annex E gives such a coefficient no value: the transform across the six
-/// blocks has nothing to give it, and the standard decode leaves it at zero.
-/// Dolby's Reference Player 4.3 puts a value there, which was read off its
-/// decodes (`docs/eac3.md`). Which of the two a decode takes is the caller's
-/// choice ([`crate::Decoder::set_aht_coupling_fill`]); zero is the default.
+/// blocks has nothing to give it, and a decode as the standard has it leaves
+/// it at zero. Dolby's Reference Player 4.3 puts a value there, which was
+/// read off its decodes (`docs/eac3.md`). Which of the two a decode takes is
+/// the caller's choice ([`crate::Decoder::set_aht_coupling_fill`]); Dolby's
+/// is the default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AhtCouplingFill {
     /// Zero, and nothing drawn: the decode as the standard has it.
-    #[default]
     None,
     /// As Dolby's decoder was measured to fill it: in each coupled channel
     /// that asks for dither, block by block, the next draw of the channel's
@@ -209,6 +209,7 @@ pub enum AhtCouplingFill {
     /// ([`crate::dither::Dither::coupled_hybrid`]), times the coupling
     /// channel's exponent and the channel's coordinate. Not with enhanced
     /// coupling, which was not measured, and nothing with the dither off.
+    #[default]
     Dolby,
 }
 
@@ -2753,8 +2754,7 @@ impl Frame {
 
     /// Like [`Frame::parse`], with `fill` for the coefficients without bits
     /// of a coupling channel coded with the hybrid transform
-    /// ([`AhtCouplingFill`]); [`Frame::parse`] is this with
-    /// [`AhtCouplingFill::None`].
+    /// ([`AhtCouplingFill`]); [`Frame::parse`] is this with the default.
     pub fn parse_with(
         bytes: &[u8],
         noise: &mut Noise,
@@ -2771,7 +2771,7 @@ impl Frame {
         noise: &mut Noise,
         opts: Options,
     ) -> std::result::Result<Self, Box<Partial>> {
-        Self::parse_partial_with(bytes, noise, opts, AhtCouplingFill::None)
+        Self::parse_partial_with(bytes, noise, opts, AhtCouplingFill::default())
     }
 
     /// [`Frame::parse_partial`] with `fill` ([`Frame::parse_with`]).
@@ -3522,14 +3522,14 @@ mod tests {
     /// A coupling channel coded with the hybrid transform, in a frame of a 5.1
     /// E-AC-3 stream: what its coefficients without bits (`hebap` 0) give
     /// the coupled channels with the dither off, whatever fill is chosen,
-    /// and as the decoder is made.
+    /// and with no fill.
     ///
     /// Annex E says nothing of these coefficients. This decoder gives the
     /// coupled channels zero there and draws nothing unless
     /// [`AhtCouplingFill::Dolby`] is chosen and the dither is on
     /// (`aht_coupling_zero_bins_follow_the_identified_fill`): with the dither
-    /// off a decode stays what it is to the bit, and as the decoder is made
-    /// it stays so.
+    /// off a decode is the same to the bit whatever is chosen, and with
+    /// [`AhtCouplingFill::None`] it is the one the standard has.
     #[test]
     #[allow(
         clippy::needless_range_loop,

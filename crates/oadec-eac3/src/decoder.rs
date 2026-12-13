@@ -117,21 +117,22 @@ impl Decoder {
             decorrelator: Decorrelator::new(),
             decorrelation_status: Status::NotApplied(NotApplied::Off),
             ecpl_model: ecpl::Model::Off,
-            aht_coupling_fill: AhtCouplingFill::None,
+            aht_coupling_fill: AhtCouplingFill::default(),
         }
     }
 
     /// What the coefficients without bits of a coupling channel coded with
     /// the hybrid transform give the channels coupled to it, in the frames
-    /// decoded from now on ([`AhtCouplingFill`]). [`AhtCouplingFill::None`],
-    /// the default, is the decode as it is without the call; with
-    /// [`Options::dither`] off it is so whatever is chosen.
+    /// decoded from now on ([`AhtCouplingFill`]). [`AhtCouplingFill::Dolby`],
+    /// the default, is the decode as it is without the call;
+    /// [`AhtCouplingFill::None`] leaves them at zero, and so does every
+    /// choice with [`Options::dither`] off.
     pub fn set_aht_coupling_fill(&mut self, fill: AhtCouplingFill) {
         self.aht_coupling_fill = fill;
     }
 
     /// The fill [`Self::set_aht_coupling_fill`] gave last;
-    /// [`AhtCouplingFill::None`] for a decoder never told one.
+    /// [`AhtCouplingFill::Dolby`] for a decoder never told one.
     #[must_use]
     pub fn aht_coupling_fill(&self) -> AhtCouplingFill {
         self.aht_coupling_fill

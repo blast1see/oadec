@@ -98,6 +98,9 @@ pub(crate) struct Asked {
     /// How the samples of every member are decoded; neither a programme
     /// nor a presentation is named.
     pub pcm: PcmOptions,
+    /// The fill `--aht-coupling-fill` names, where it is given: what the
+    /// decode takes is in `pcm`, and only a fill that is named is said.
+    pub fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
     /// Programmes or presentations.
     pub every: Every,
     /// The report as JSON on standard output, instead of the summaries in
@@ -138,10 +141,10 @@ struct Members<'a> {
     asked: &'a Asked,
     err: &'a mut dyn Write,
     by_id: BTreeMap<u8, Member>,
-    /// The fill of a hybrid-transform coupling channel asked for, and the
+    /// The fill of a hybrid-transform coupling channel, where given, and the
     /// dither, until the first member has opened and the fill is said
     /// ([`crate::args::aht_coupling_fill_said`]).
-    aht_coupling_fill: Option<(oadec_eac3::frame::AhtCouplingFill, bool)>,
+    aht_coupling_fill: Option<(Option<oadec_eac3::frame::AhtCouplingFill>, bool)>,
 }
 
 impl std::fmt::Debug for Members<'_> {
@@ -236,7 +239,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         asked,
         err,
         by_id: BTreeMap::new(),
-        aht_coupling_fill: Some((asked.pcm.aht_coupling_fill, asked.pcm.dither)),
+        aht_coupling_fill: Some((asked.fill_given, asked.pcm.dither)),
     };
     let end = decode_reader_every(reader, options, asked.every, &mut members)?;
     let Members { by_id, err, .. } = members;
