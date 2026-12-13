@@ -115,14 +115,15 @@ python tools/old_new.py --old old/oadec --new target/release/oadec \
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
-whatever bytes they are given, as sixteen plain functions (`src/targets.rs`): the
+whatever bytes they are given, as seventeen plain functions (`src/targets.rs`): the
 TrueHD extractor, the access-unit and segment parsers, the TrueHD decoder, the
 EMDF container in both its carriages, the OAMD and JOC payloads, and the frame
 decoder and the programme decoder of the AC-3 family; and, added since, the
 verdicts every command gives of the same bytes (`verdict_parity`), every presentation
 decoded in one pass (`truehd_multi`), a stream pushed in pieces
-(`stream_push`) and the programme decoder under each of its configurations
-(`eac3_program_config`). The unit parser and the
+(`stream_push`), the programme decoder under each of its configurations
+(`eac3_program_config`) and a stream decoded on one thread and on more
+(`truehd_threads`). The unit parser and the
 TrueHD decoder are there twice, the second time on the input with its
 checksums put right first (below), which is what gets a changed field past
 the checksum over it and into the code behind. A function takes bytes

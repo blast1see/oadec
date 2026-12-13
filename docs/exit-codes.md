@@ -283,6 +283,7 @@ for a measurement that is a wrong number under a right name.
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has one programme (`--core-only` writes the channels of its independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 | `--on-error` | a TrueHD stream | an AC-3 or E-AC-3 stream |
+| `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, and `-p all` |
 | `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, and an object output |
 | `--order` (`decode`) | a sample output | an object output, which has the order of its format |
 | `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf`, `--warp-mode` | an object output (`--format damf` or `adm`) | a sample output |
@@ -298,7 +299,7 @@ for a measurement that is a wrong number under a right name.
 | `--programme N` | an AC-3 or E-AC-3 stream, in `decode`, `compare`, `info` and `verify` | a TrueHD stream, an object output, and `-p all` |
 | `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output, and `-p all` |
 | `-p all` (`decode`) | a TrueHD stream to sample files, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `--on-error stop`, `--programme`, `--pipeline-stats` without a report, and an AC-3 or E-AC-3 stream |
-| `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--keep-duplicates`), and a TrueHD stream |
+| `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--keep-duplicates`, `--threads`), and a TrueHD stream |
 | `--reference-format` (`compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, whose reference is 32-bit float |
 | `--worst` (`compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream, whose comparison is exact and lists its mismatches (`--report`) |
 | `--require-disc bd` (`verify`) | either family | -- |

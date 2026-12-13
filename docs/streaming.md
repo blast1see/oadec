@@ -508,6 +508,11 @@ is told when its checks are in: its findings first, then what the decode said
 of it, then its samples. So the samples, the report and the order of its
 findings are the same on every run, whatever the threads did.
 
+With `--threads N` a run of units is gathered before the decode comes to it,
+so that other threads can read it ahead ([`truehd.md`](truehd.md#a-decode-on-threads)).
+A queue that stays empty for 20 milliseconds is one the decode waits on: what
+was gathered is then decoded as it would be without the option, and goes out.
+
 An AC-3 or E-AC-3 stream is checked by the pass that decodes it, as a decode
 of a file has always been. Its syncframes are cut from the bytes as the reader
 of a file cuts them, the reads of four megabytes it would make included, so
