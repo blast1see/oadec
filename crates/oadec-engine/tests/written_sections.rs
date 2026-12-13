@@ -178,7 +178,7 @@ fn shortened(units: &mut [Unit], n: u16) -> usize {
 }
 
 /// A stream whose last unit leaves samples out ends as many short from a
-/// section.
+/// section, and so does one that goes on after it.
 #[test]
 fn samples_left_out_at_the_end_are_left_out_of_a_section() {
     let mut ended = 0;
@@ -200,6 +200,10 @@ fn samples_left_out_at_the_end_are_left_out_of_a_section() {
             continue;
         }
         assert_eq!(rows(&units) + 7, whole, "{}", recipe.name);
+        // once at the end of a section, and once in the middle of one that
+        // goes on into the stream again
+        units.extend(units.clone());
+        assert_eq!(rows(&units) + 14, 2 * whole, "{}", recipe.name);
         assert!(holds(recipe.name, &units) > 0, "{}", recipe.name);
         ended += 1;
     }
