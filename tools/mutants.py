@@ -7402,6 +7402,16 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'every frame given to a decoder comes out of its decode or its flush, and each '
         'one taken out pops its entry, so the list is empty after a full flush: the '
         'clear is defensive, for a frame lost inside a decoder (p4 report, R4)',
+    'r12-p4-section-across-an-assignment':
+        'the decoder takes every major sync through its own checks and stops at '
+        'a change of the assignment or follows it before it takes the samples, '
+        'and no sample depends on the labels: the section ends there so that '
+        'it holds one layout, and gives the same samples where it does not',
+    'r12-p4-section-with-a-late-restart':
+        'a block before the first restart header of a substream does not parse, '
+        'so a section cannot open with one, and later in it the headers are told '
+        'in the order the decoder would meet them: the run is refused because no '
+        'encoder writes one, and would decode the same',
 }
 
 
