@@ -850,6 +850,22 @@ mod tests {
         assert_eq!(push(&mut sections), 0);
     }
 
+    /// Nothing is read ahead of where `--start` has the output begin: the
+    /// decode passes over it, and only the time would say so.
+    #[test]
+    fn nothing_is_read_ahead_of_a_start() {
+        for (start, wanted) in [(None, true), (Some(0.5), false)] {
+            let sections = Sections::new(2, 3).unwrap();
+            let order = crate::decode::Order::Interchange;
+            let mut session = crate::decode::Session::new(3, false, order);
+            if let Some(seconds) = start {
+                session.start_at(seconds);
+            }
+            session.take_from(sections.ahead());
+            assert_eq!(sections.wanted(), wanted, "{start:?}");
+        }
+    }
+
     /// Sections of units the decode passed over are put away.
     #[test]
     fn a_section_the_decode_passed_over_is_not_given() {
