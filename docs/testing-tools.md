@@ -112,6 +112,48 @@ python tools/old_new.py --old old/oadec --new target/release/oadec \
     --decode-all --tmp <a directory with room> --out old-new.json <streams or directories>
 ```
 
+# A slower build or slower code
+
+Code that a command never runs can still change its time: it moves the hot loops
+behind it across the boundaries the processor fetches by. Two builds of one
+source from two paths have read 2.7% apart that way. When `tools/bench.py
+--compare` shows a difference of that size, compare a second pair in which every
+function, and every block not fallen into, starts at a multiple of 64 bytes.
+
+Build both revisions in one tree and one target directory, because the path is
+part of what moves, and with one compiler, because a revision's own
+`rust-toolchain.toml` may name another. In bash, from the repository, with `OLD`
+and `NEW` set to the two revisions:
+
+```sh
+git worktree add --detach ../oadec-aligned "$OLD"
+(
+  set -e
+  cd ../oadec-aligned
+  export RUSTUP_TOOLCHAIN=1.99.1 CARGO_TARGET_DIR=target/aligned
+  export RUSTFLAGS="-C llvm-args=-align-all-functions=6 -C llvm-args=-align-all-nofallthru-blocks=6"
+  for side in old new; do
+    if [ $side = old ]; then git checkout -q --detach "$OLD"; else git checkout -q --detach "$NEW"; fi
+    cargo build --release --locked -p oadec-cli
+    mkdir -p bin/$side && cp target/aligned/release/oadec* bin/$side/
+  done
+)
+python tools/bench.py --compare ../oadec-aligned/bin/old/oadec ../oadec-aligned/bin/new/oadec \
+    --runs 41 --out aligned.json <streams or directories>
+```
+
+The 6 is a power of two: 64 bytes. On Windows the binaries are `oadec.exe`. Give
+the revisions as commits or tags; `HEAD` would be read in the new tree.
+
+- A difference that stays in the aligned pair is in the code. Look for it there.
+- One that goes away or turns round came with the layout, and no line of the change
+  will be found to cost it.
+
+The aligned build answers only that question. It is larger, the precompiled
+standard library in it is not aligned, its times are not the release's, and the
+release profile does not use these flags. The pair a release is judged by is still
+the two default builds.
+
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
