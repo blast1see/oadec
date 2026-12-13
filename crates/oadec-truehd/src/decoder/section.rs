@@ -112,6 +112,12 @@ impl Section {
             wrote,
             ..
         } = &mut *section;
+        if !engine.lanes[0].reads(engine.lanes[0].top) {
+            // The major sync gives the presentation substreams without the
+            // top one, whose matrices it is all the same: no restart header
+            // of it is asked for, so the samples hang on what came before.
+            return None;
+        }
         let spa = engine.samples_per_au;
         reads.reserve(units.len());
         rows.reserve(units.len() * spa);
@@ -233,6 +239,8 @@ impl Engine {
             for (k, block) in segment.blocks.into_iter().enumerate() {
                 if let Some(header) = block.restart {
                     if k > 0 {
+                        // its check word is of the blocks before it, in this
+                        // unit too, and a section tells a header before them
                         return None;
                     }
                     let sd = &self.sub[i];
@@ -600,5 +608,81 @@ mod tests {
         decoder.decode(&units[at].bytes).unwrap();
         assert!(decoder.config_change().is_some());
         assert!(decoder.engine.lent.is_some());
+    }
+
+    /// A restart header in the second block of a unit holds the check word of
+    /// everything before it, the first block of its own unit too: the decode
+    /// reads such a unit itself, and says the same of the word. Every word is
+    /// tried, and one is the right one.
+    #[test]
+    fn a_late_restart_is_the_same_from_a_section() {
+        use crate::block::tests::push_plain_block_header;
+        use crate::restart::tests::push_restart_header_saying;
+        use crate::testutil::{BitWriter, build_au, fbb_major_sync};
+        /// `n` samples of two channels, of four bits each.
+        fn push_samples(w: &mut BitWriter, n: usize) {
+            for k in 0..n * 2 {
+                w.push(4, (k * k * 5 + k / 3) as u64 % 16);
+            }
+        }
+        fn ended(mut w: BitWriter) -> Vec<u8> {
+            w.push(1, 1); // last_block_in_segment
+            while !w.len.is_multiple_of(16) {
+                w.push(1, 0);
+            }
+            w.bytes
+        }
+        let restart = |w: &mut BitWriter, output, word| {
+            w.push(2, 0b11); // a block header, and a restart header in it
+            push_restart_header_saying(w, SYNC_A, [0, 1, 1], false, output, word);
+        };
+        let mut right = 0;
+        for word in 0..=u8::MAX {
+            let mut first = BitWriter::default();
+            restart(&mut first, 1000, 0);
+            push_plain_block_header(&mut first, 40, 0, 1, 4);
+            push_samples(&mut first, 40);
+            let mut second = BitWriter::default();
+            second.push(2, 0b10); // a block header, and no restart header
+            push_plain_block_header(&mut second, 16, 0, 1, 4);
+            push_samples(&mut second, 16);
+            second.push(1, 0); // not the last block
+            restart(&mut second, 1040, word);
+            push_plain_block_header(&mut second, 24, 0, 1, 4);
+            push_samples(&mut second, 24);
+            let units: Vec<Unit> = [
+                build_au(Some(&fbb_major_sync()), &[&ended(first)], &[], 0),
+                build_au(None, &[&ended(second)], &[], 40),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(k, bytes)| Unit {
+                offset: k as u64,
+                bytes,
+                has_major_sync: k == 0,
+                resynced: false,
+                gap_before: None,
+            })
+            .collect();
+            assert!(Section::decode(units[..1].into(), 0, None).is_some());
+            let mut alone = decoder_at(&units[0], 0);
+            let mut given = decoder_at(&units[0], 0);
+            if let Some(section) = Section::decode(units[..].into(), 0, None) {
+                given.give(section);
+            }
+            for unit in &units {
+                let want = alone.decode(&unit.bytes).unwrap();
+                assert_eq!(want.pcm, given.decode(&unit.bytes).unwrap().pcm);
+            }
+            let stats = alone.stats();
+            assert_eq!(stats.lossless_checks, 1);
+            right += usize::from(stats.lossless_mismatches == 0);
+            assert_eq!(
+                format!("{stats:?}"),
+                format!("{:?}", given.stats()),
+                "{word:#04x}"
+            );
+        }
+        assert_eq!(right, 1, "check words that were the right one");
     }
 }

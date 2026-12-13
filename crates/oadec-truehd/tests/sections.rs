@@ -14,7 +14,7 @@ use common::{
     FIXTURES, Fnv, OBJECTS, SPLICES, break_framing, damage_framing, damage_substream, first_sync,
     fixture_units, presentations, restart_units, retime_restart, scramble_segment, splice,
 };
-use oadec_truehd::{AccessUnit, Decoded, Decoder, OnConfigChange, Section, Unit};
+use oadec_truehd::{AccessUnit, Decoded, Decoder, OnConfigChange, Repairer, Section, Unit};
 
 /// The units of a stream as the extractor hands them out.
 fn framed(units: &[Vec<u8>]) -> Vec<Unit> {
@@ -170,16 +170,22 @@ fn same(what: &str, alone: &Came, given: &Came) {
     assert_eq!(alone.end, given.end, "{what}: counters and timing");
 }
 
-/// Every decode of `units` with sections of `read` against the one without;
-/// gives back how many sections there were.
-fn holds_reading(what: &str, units: &[Vec<u8>], read: &[Vec<u8>], policy: OnConfigChange) -> usize {
+/// Every decode of `units` with sections of `read`, cut each way of `cuts`,
+/// against the one without; gives back how many sections there were.
+fn holds_cut(
+    what: &str,
+    units: &[Vec<u8>],
+    read: &[Vec<u8>],
+    policy: OnConfigChange,
+    cuts: &[Cut],
+) -> usize {
     let all = presentations(units);
     let (units, read) = (framed(units), framed(read));
     let mut sections = 0;
     for conceal in [true, false] {
         for &p in &all {
             let alone = came(&units, &read, p, policy, conceal, None);
-            for cut in CUTS {
+            for &cut in cuts {
                 let given = came(&units, &read, p, policy, conceal, Some(cut));
                 same(
                     &format!("{what}, presentation {p}, conceal {conceal}, {cut:?}"),
@@ -191,6 +197,10 @@ fn holds_reading(what: &str, units: &[Vec<u8>], read: &[Vec<u8>], policy: OnConf
         }
     }
     sections
+}
+
+fn holds_reading(what: &str, units: &[Vec<u8>], read: &[Vec<u8>], policy: OnConfigChange) -> usize {
+    holds_cut(what, units, read, policy, &CUTS)
 }
 
 fn holds(what: &str, units: &[Vec<u8>], policy: OnConfigChange) -> usize {
@@ -272,6 +282,95 @@ fn damaged_object_streams_decode_the_same_from_sections() {
     damage_framing(&mut units, 50);
     break_framing(&mut units, 200);
     holds_damaged("framing", &units, &clean);
+}
+
+/// Units of the object stream that hold four major syncs.
+const FOUR_SYNCS: usize = 380;
+
+/// A section from each major sync to the next, and one over all of them.
+const FEW_CUTS: [Cut; 2] = [Cut::AtSync(1), Cut::After(10_000)];
+
+/// `units` with `change` made to those with a major sync that `which` names
+/// by their number, given where the directory begins, and every checksum it
+/// reaches put right.
+fn with_syncs(
+    units: &[Vec<u8>],
+    which: impl Fn(usize) -> bool,
+    change: impl Fn(&mut [u8], usize),
+) -> Vec<Vec<u8>> {
+    let mut repairer = Repairer::new();
+    let mut syncs = 0;
+    let mut units = units.to_vec();
+    for unit in &mut units {
+        if let Ok((au, _)) = AccessUnit::parse(unit, None)
+            && let Some(sync) = au.major_sync
+        {
+            if which(syncs) {
+                change(unit, 4 + sync.len_bytes);
+            }
+            syncs += 1;
+        }
+        repairer.repair(unit);
+    }
+    assert!(syncs > 3, "{syncs} major syncs");
+    units
+}
+
+/// A major sync that is sound and at odds with its stream, which no encoder
+/// writes and damage seldom leaves: it gives a presentation other substreams,
+/// the top one of its own left out among them (`substream_info`), or the
+/// 16-channel one fewer of those under it (`extended_substream_info`). A
+/// decoder goes on with the substreams it began with where only the second
+/// differs, so a section that begins at another major sync may have read
+/// others than it would.
+#[test]
+fn major_syncs_with_other_substreams_decode_the_same_from_sections() {
+    // four bytes of the unit's header, then bytes 16 and 17 of the major sync
+    const EXTENDED: (usize, std::ops::Range<u8>) = (4 + 16, 0..2);
+    const INFO: (usize, std::ops::Range<u8>) = (4 + 17, 2..8);
+    for (name, fields) in [
+        ("truehd-51-88k.thd", &[INFO][..]),
+        (OBJECTS, &[EXTENDED, INFO]),
+    ] {
+        let mut units = fixture_units(name, true);
+        units.truncate(FOUR_SYNCS);
+        for (at, bit) in fields
+            .iter()
+            .flat_map(|(at, bits)| bits.clone().map(|bit| (*at, bit)))
+        {
+            let turned = |unit: &mut [u8], _: usize| unit[at] ^= 1 << bit;
+            for (which, units) in [
+                ("every", with_syncs(&units, |_| true, turned)),
+                ("the first", with_syncs(&units, |n| n == 0, turned)),
+                ("the second", with_syncs(&units, |n| n == 1, turned)),
+                ("all from the third", with_syncs(&units, |n| n >= 2, turned)),
+            ] {
+                for policy in [OnConfigChange::Continue, OnConfigChange::Stop] {
+                    let what = format!("{name}: byte {at} bit {bit} of {which}, {policy:?}");
+                    holds_cut(&what, &units, &units, policy, &FEW_CUTS);
+                }
+            }
+        }
+    }
+}
+
+/// A directory entry that says its segment has no restart header, where it
+/// opens with one (`restart_nonexistent`): the decoder skips the substream
+/// until one is announced, and a section cannot know from when on.
+#[test]
+fn a_restart_header_the_directory_denies_decodes_the_same_from_sections() {
+    let units = fixture_units(OBJECTS, true)[..FOUR_SYNCS].to_vec();
+    for substream in 0..4 {
+        let denied = |unit: &mut [u8], at: usize| unit[at + 2 * substream] ^= 0x40;
+        for (which, units) in [
+            ("the first", with_syncs(&units, |n| n == 0, denied)),
+            ("the third", with_syncs(&units, |n| n == 2, denied)),
+            ("every", with_syncs(&units, |_| true, denied)),
+        ] {
+            let what = format!("restart of substream {substream} denied at {which}");
+            holds_cut(&what, &units, &units, OnConfigChange::Stop, &FEW_CUTS);
+        }
+    }
 }
 
 /// Bytes turned all over the object stream, by a fixed draw.
