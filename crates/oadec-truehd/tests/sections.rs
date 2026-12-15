@@ -116,7 +116,9 @@ fn hash(decoder: &mut Decoder, unit: &[u8], conceal: bool) -> (u64, bool) {
 
 /// A decode of `units`, given sections of `read` -- the same units, or what
 /// the test has the sections made of -- cut by `cut`; none where that is
-/// `None`.
+/// `None`. Where `warm` is given, the first section opens in the memory of
+/// one a decoder of it took ([`taken`]), as a decode on threads hands a
+/// section the memory of one done with.
 fn came(
     units: &[Unit],
     read: &[Unit],
@@ -124,7 +126,9 @@ fn came(
     policy: OnConfigChange,
     conceal: bool,
     cut: Option<Cut>,
+    warm: Option<&[Unit]>,
 ) -> Came {
+    let mut warm = warm.and_then(|units| taken(units, presentation));
     let bytes: Vec<Vec<u8>> = vec![units[0].bytes.clone()];
     let mut decoder = Decoder::new(&first_sync(&bytes), presentation).expect("the presentation");
     decoder.on_config_change(policy);
@@ -136,7 +140,7 @@ fn came(
             && read[k].has_major_sync
         {
             let run: Arc<[Unit]> = read[k..cut.end(read, k)].into();
-            let spent = decoder.spent();
+            let spent = decoder.spent().or_else(|| warm.take());
             if let Some(section) = Section::decode(run, presentation, spent) {
                 assert_eq!(section.offset(), read[k].offset);
                 decoder.give(section);
@@ -184,9 +188,9 @@ fn holds_cut(
     let mut sections = 0;
     for conceal in [true, false] {
         for &p in &all {
-            let alone = came(&units, &read, p, policy, conceal, None);
+            let alone = came(&units, &read, p, policy, conceal, None, None);
             for &cut in cuts {
-                let given = came(&units, &read, p, policy, conceal, Some(cut));
+                let given = came(&units, &read, p, policy, conceal, Some(cut), None);
                 same(
                     &format!("{what}, presentation {p}, conceal {conceal}, {cut:?}"),
                     &alone,
@@ -235,7 +239,7 @@ fn a_sound_stream_is_all_sections() {
     for p in 0..4 {
         for conceal in [true, false] {
             let cut = Some(Cut::AtSync(1));
-            let given = came(&units, &units, p, OnConfigChange::Stop, conceal, cut);
+            let given = came(&units, &units, p, OnConfigChange::Stop, conceal, cut, None);
             assert_eq!(given.sections, syncs, "presentation {p}");
         }
     }
@@ -352,6 +356,110 @@ fn major_syncs_with_other_substreams_decode_the_same_from_sections() {
             }
         }
     }
+}
+
+/// The same major syncs where the first section opens in the memory of one
+/// made of the sound stream before them. A section in new memory and one in
+/// spent memory are refused alike: the memory of the one before holds a
+/// presentation that read its top substream.
+#[test]
+fn major_syncs_with_other_substreams_decode_the_same_from_sections_in_spent_memory() {
+    // four bytes of the unit's header, then byte 17 of the major sync
+    const INFO: usize = 4 + 17;
+    for name in ["truehd-51-88k.thd", OBJECTS] {
+        let mut sound = fixture_units(name, true);
+        sound.truncate(FOUR_SYNCS);
+        let mut sections = 0;
+        let mut refused = 0;
+        // one bit, and two at once of those that give the presentations
+        let masks = (2..8)
+            .map(|bit| 1 << bit)
+            .chain([0x30, 0x50, 0x90, 0x60, 0xa0, 0xc0]);
+        for mask in masks {
+            let turned = |unit: &mut [u8], _: usize| unit[INFO] ^= mask;
+            for (which, units) in [
+                ("every", with_syncs(&sound, |_| true, turned)),
+                ("the first", with_syncs(&sound, |n| n == 0, turned)),
+            ] {
+                refused +=
+                    refused_alike(&format!("{name}: {mask:#04x} of {which}"), &units, &sound);
+                for policy in [OnConfigChange::Continue, OnConfigChange::Stop] {
+                    let what = format!("{name}: {mask:#04x} of {which}, {policy:?}, spent memory");
+                    sections += holds_in_spent(&what, &units, &sound, policy);
+                }
+            }
+        }
+        assert!(sections > 0, "{name}: no section opened in spent memory");
+        assert!(refused > 0, "{name}: no section refused");
+    }
+}
+
+/// The first section of `units`, in new memory and in the memory of a
+/// section of `sound` a decoder took: refused alike, made alike. Gives back
+/// how many presentations were refused.
+fn refused_alike(what: &str, units: &[Vec<u8>], sound: &[Vec<u8>]) -> usize {
+    let (units, sound) = (framed(units), framed(sound));
+    let end = Cut::AtSync(1).end(&units, 0);
+    let mut refused = 0;
+    for p in presentations(&[units[0].bytes.clone()]) {
+        let Some(warm) = taken(&sound, p) else {
+            continue;
+        };
+        let new = Section::decode(units[..end].into(), p, None).is_some();
+        let spent = Section::decode(units[..end].into(), p, Some(warm)).is_some();
+        assert_eq!(new, spent, "{what}, presentation {p}: made in new memory");
+        refused += usize::from(!new);
+    }
+    refused
+}
+
+/// The memory of a section of the first major sync of `units` to the next,
+/// done with by a decoder that took it: what the decoder left in it, as a
+/// decode on threads has it, and none of what made it.
+fn taken(units: &[Unit], presentation: usize) -> Option<Box<Section>> {
+    let first = Cut::AtSync(1).end(units, 0);
+    let second = Cut::AtSync(1).end(units, first);
+    let bytes = vec![units[0].bytes.clone()];
+    let mut decoder = Decoder::new(&first_sync(&bytes), presentation).ok()?;
+    decoder.give(Section::decode(units[..first].into(), presentation, None)?);
+    for unit in &units[..first] {
+        decoder.decode(&unit.bytes).ok()?;
+    }
+    decoder.give(Section::decode(
+        units[first..second].into(),
+        presentation,
+        None,
+    )?);
+    decoder.spent()
+}
+
+/// Every decode of `units` with sections cut each way of [`FEW_CUTS`], the
+/// first of them in the memory of a section of `sound` a decoder took,
+/// against the one without; gives back how many sections there were.
+fn holds_in_spent(
+    what: &str,
+    units: &[Vec<u8>],
+    sound: &[Vec<u8>],
+    policy: OnConfigChange,
+) -> usize {
+    let all = presentations(units);
+    let (units, sound) = (framed(units), framed(sound));
+    let mut sections = 0;
+    for conceal in [true, false] {
+        for &p in &all {
+            let alone = came(&units, &units, p, policy, conceal, None, None);
+            for &cut in &FEW_CUTS {
+                let given = came(&units, &units, p, policy, conceal, Some(cut), Some(&sound));
+                same(
+                    &format!("{what}, presentation {p}, conceal {conceal}, {cut:?}"),
+                    &alone,
+                    &given,
+                );
+                sections += given.sections;
+            }
+        }
+    }
+    sections
 }
 
 /// A directory entry that says its segment has no restart header, where it

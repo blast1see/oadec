@@ -589,6 +589,34 @@ mod tests {
         }
     }
 
+    /// What a section is counted to take for each unit is what it takes: a
+    /// row of sixteen channels of four bytes for every sample, worked out by
+    /// hand at each rate, and what the decode keeps of the unit.
+    #[test]
+    fn a_section_takes_what_it_is_counted_to_take() {
+        let read = size_of::<Option<Read>>();
+        assert_eq!(Section::bytes_a_unit(0), read);
+        for (samples, rows) in [(40, 2560), (80, 5120), (160, 10_240)] {
+            assert_eq!(Section::bytes_a_unit(samples), rows + read, "{samples}");
+        }
+        for (name, samples) in [
+            ("authored-scene.mlp", 40),
+            ("truehd-51-88k.thd", 80),
+            ("truehd-20-192k.thd", 160),
+        ] {
+            let units = units_of(name);
+            let n = units.len().min(64);
+            let section = (1..4)
+                .rev()
+                .find_map(|p| Section::decode(units[..n].into(), p, None))
+                .unwrap();
+            assert_eq!(section.engine.samples_per_au, samples, "{name}");
+            let took = section.rows.capacity() * size_of::<[i32; MAX_CHANNELS]>()
+                + section.reads.capacity() * size_of::<Option<Read>>();
+            assert_eq!(took, n * Section::bytes_a_unit(samples), "{name}");
+        }
+    }
+
     /// A channel no substream codes keeps what the matrices made of it in the
     /// unit before, which a section does not know: none is made. Here the
     /// presentation is told not to read the substream that codes the first

@@ -682,6 +682,34 @@ mod tests {
         }
     }
 
+    /// A run is as long after its rate falls as it is at that rate from the
+    /// first: its least is counted at the rate its own first major sync
+    /// says, and not at the highest rate before it.
+    #[test]
+    fn a_run_is_as_long_after_its_rate_falls() {
+        let mut sections = Sections::reading_with(2, 3, no_section).unwrap();
+        let mut want = Vec::new();
+        for (name, samples) in [("truehd-20-192k.thd", 160), ("authored-scene.mlp", 40)] {
+            let opens = units_of(name).remove(0);
+            let least = LEAST_SAMPLES / samples;
+            for mut unit in framed(least * 2, |k| k % 8 == 0) {
+                if unit.has_major_sync {
+                    unit.bytes.clone_from(&opens.bytes);
+                }
+                sections.push(unit);
+            }
+            want.extend([least, least]);
+        }
+        sections.push(framed(1, |_| true).remove(0));
+        let lengths: Vec<usize> = (sections.pieces.iter())
+            .filter_map(|piece| match piece {
+                Piece::Run { units, .. } => Some(units.len()),
+                Piece::Unit(_) => None,
+            })
+            .collect();
+        assert_eq!(lengths, want);
+    }
+
     /// A thread that met a panic reads the runs after it.
     #[test]
     fn a_thread_goes_on_after_a_panic() {
