@@ -6,8 +6,68 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_engine::api::PcmOptions`, `api::ObjectOptions` (the same type as
+  `damf::Options`) and `decode::Options` take `threads`**, the threads of a
+  TrueHD decode. Code outside the workspace that builds one with every field
+  named must name it.
+- **`oadec_spatial::remove_taken_back` returns the line of a file it could
+  not remove (`Option<String>`) instead of printing it, and `DamfError` has a
+  new variant `NotTakenBack`** that `DamfWriter::create` returns with the
+  files of a half-made set it could not remove. The engine carries such lines
+  with its error: `api::not_taken_back(&error)` gives them, `output::causes`
+  walks the chain beneath them, and `PcmFile::given_up()` hands over those of
+  a file. A `PcmFile` or object sink dropped without handing them over still
+  prints them on standard error. What the command line writes, and in what
+  order, does not change.
+
+### Added
+
+- **`decode --threads N`**: a TrueHD presentation decoded on N threads (1 to
+  16, the decode's own among them; 1 when absent, and no thread is begun
+  then). To samples, DAMF, ADM and with `--render`, from a file or standard
+  input. What is written, what is said and the exit code do not depend on N.
+  On the streams measured, 16 channels to PCM take 0.47 of the time with
+  `--threads 3`, and no more than 1.02 of it on one processor. More than three
+  gain little. What is held for them is bounded: at most 44 MiB more on the
+  lawful streams measured, at 16 threads. Presentation 0 is decoded on one
+  thread whatever N is; `-p all` and an AC-3 or E-AC-3 stream refuse the
+  option (`docs/truehd.md`).
+- `oadec_truehd::Section`, with `Decoder::give`, `Decoder::wants_section`,
+  `Decoder::spent` and `Section::bytes_a_unit`: a run of access units decoded
+  apart from what is before it. `Segment::is_sound`.
+- `oadec_engine::threads`: `MOST_THREADS`, and `quiet_threads`, which a
+  program may call once so that a panic in a thread of a decode is told once,
+  by the thread that called the decode. The library itself sets no panic
+  hook. `api::THREADS_ARE_TRUEHD`.
+- Two fuzz targets, `truehd_threads` and `truehd_threads_repaired`.
+
 ### Changed
 
+- **The default decode of some E-AC-3 streams changes.** The coefficients
+  without bits of a coupling channel coded with the adaptive hybrid
+  transform take the dither Dolby Reference Player 4.3 was measured to draw
+  there: `--aht-coupling-fill dolby` is the default, of `decode` and of the
+  library (`AhtCouplingFill`, `Decoder`, `ProgramConfig`, `Frame::parse`,
+  `PcmOptions`, the options of an object decode), and no longer
+  experimental. `--aht-coupling-fill none` gives the decode of 0.14.0 byte
+  for byte, and `--no-dither` draws nothing whichever is chosen. In an exam
+  sealed beforehand the coupled band of the centre came 47 to 71 dB closer
+  to Dolby's decode on seven of seven 5.1 streams at 256 kbit/s; on six 2.0
+  streams at 128 kbit/s no harm was seen, and no gain is claimed. Not
+  measured: 7.1 with dependent substreams, and enhanced coupling, which
+  takes no fill. `compare`, which has no such option, takes the fill too: a
+  reference decoded with `none`, or by 0.14.0, is no longer equal to it on
+  such a stream, and differs at the level of the dither. The line on stderr
+  is said only where the option is given. Of the 127 streams of the corpus
+  nine change.
+- A decode of a stream as it arrives writes everything read before a read
+  error, and then gives the error. How much came out used to depend on how far
+  the checks were behind. A stream that breaks off inside its first 64 KiB
+  still gives the error and no samples.
 - **`--render` pans the top loudspeakers where Dolby's render has them**: at
   15/62 and 47/62 of the room and not at 0.25 and 0.75, the figures TS 103 448
   annex A prints. It changes the top loudspeakers of 5.1.2, 5.1.4, 7.1.2 and
@@ -44,6 +104,10 @@ Semantic Versioning.
 
 ### Fixed
 
+- **`info`, `verify` and every decode hung on a damaged TrueHD stream** whose
+  first restart header states an output time before its first input. The time
+  is now placed, and the stream is judged like any other. 0.14.0 hangs on it
+  too.
 - **`verify --require-profile atsc` no longer refuses a stream of two
   programmes that each have a dependent substream 0.** Each independent
   substream numbers its dependent substreams from 0 (A/52 E.2.3.1.2), and the
