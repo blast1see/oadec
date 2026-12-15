@@ -493,7 +493,8 @@ slowly holds the reading back and the memory of the run does not grow with
 the stream. The decode takes the pieces in turn and frames them into access
 units or syncframes. Whenever the queue is empty, what is waiting to go to
 standard output goes out before the decode waits for more; and before a read
-that fails ends the decode, what was read before it goes out.
+that fails ends the decode, what was read before it goes out, but for the
+access unit the error cuts.
 
 What tells the codecs apart is the first 64 KiB of the stream, all of it where
 the stream is shorter: what a decode of a file reads of its head to do the

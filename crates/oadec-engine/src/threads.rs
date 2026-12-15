@@ -17,9 +17,12 @@
 //! - **What is held is bounded** by its number and by its size: a run has
 //!   [`MOST_UNITS`] units at most, one run more than there are threads is on
 //!   its way, no more than another [`MOST_UNITS`] units wait behind them, and
-//!   all of it takes [`MOST_HELD`] bytes and one run, whatever the rate and
-//!   the number of threads. Past any of these the decode takes the next run,
-//!   read or not. A stream whose next major sync does not come, or that has
+//!   what is on its way takes [`MOST_HELD`] bytes and one run, whatever the
+//!   rate and the number of threads. Past any of these the decode takes the
+//!   next run, read or not. A section handed over that the decode has not
+//!   taken yet is no longer counted in those bytes: no run is begun while
+//!   two such wait, so there are no more of them than that and the runs that
+//!   were on their way then. A stream whose next major sync does not come, or that has
 //!   none after its first, is decoded alone from there until one comes.
 //! - **What goes wrong goes wrong in the decode.** A run with a fault has no
 //!   section and the decode reads it. A run whose thread panics has none

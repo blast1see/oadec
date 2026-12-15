@@ -18,11 +18,18 @@ Changes to the library's public items. The command line is not among them.
   not remove (`Option<String>`) instead of printing it, and `DamfError` has a
   new variant `NotTakenBack`** that `DamfWriter::create` returns with the
   files of a half-made set it could not remove. The engine carries such lines
-  with its error: `api::not_taken_back(&error)` gives them, `output::causes`
+  with its error, in an `api::NotTakenBack` that `output::carrying` puts on
+  top of it: `api::not_taken_back(&error)` gives them, `output::causes`
   walks the chain beneath them, and `PcmFile::given_up()` hands over those of
   a file. A `PcmFile` or object sink dropped without handing them over still
   prints them on standard error. What the command line writes, and in what
   order, does not change.
+- **Some defaults of the library change, with nothing to see when building.**
+  `AhtCouplingFill::default()` is now `Dolby`, and so is the fill that
+  `Decoder`, `ProgramConfig`, `Frame::parse`, `PcmOptions` and the options of
+  an object decode take when none is given; and `render::downmixes` and
+  `render::RenderTo::follows_warp` are now true of 5.1.2 and 5.1.4. What is
+  decoded or rendered changes; see *Changed*.
 
 ### Added
 
@@ -63,7 +70,9 @@ Changes to the library's public items. The command line is not among them.
   reference decoded with `none`, or by 0.14.0, is no longer equal to it on
   such a stream, and differs at the level of the dither. The line on stderr
   is said only where the option is given. Of the 127 streams of the corpus
-  nine change.
+  nine change. On a stream the fill changes, `decode` and `verify` take 2 to
+  3 per cent more time than in 0.14.0 (measured on a short stream: about
+  3 ms); `decode --aht-coupling-fill none` is as quick as 0.14.0.
 - **`decode --render` of a TrueHD stream to 5.1 and 7.1.4 is no longer
   experimental.** Round 12 set it against Dolby's renderer on titles held out
   from the making of the renderer, by rules sealed beforehand: 18 of 18
@@ -75,9 +84,10 @@ Changes to the library's public items. The command line is not among them.
   render writes is unchanged; the help of `--render`, the README and
   `docs/render.md` (*The TrueHD exam of round 12*) say the split.
 - A decode of a stream as it arrives writes everything read before a read
-  error, and then gives the error. How much came out used to depend on how far
-  the checks were behind. A stream that breaks off inside its first 64 KiB
-  still gives the error and no samples.
+  error but the access unit the error cuts, and then gives the error. How
+  much came out used to depend on how far the checks were behind. A stream
+  that breaks off inside its first 64 KiB still gives the error and no
+  samples.
 - **`--render` pans the top loudspeakers where Dolby's render has them**: at
   15/62 and 47/62 of the room and not at 0.25 and 0.75, the figures TS 103 448
   annex A prints. It changes the top loudspeakers of 5.1.2, 5.1.4, 7.1.2 and
