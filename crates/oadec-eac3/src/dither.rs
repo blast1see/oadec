@@ -42,8 +42,8 @@
 //!   Reference Player 4.3 gives its coefficients without bits, in each
 //!   coupled channel that asks for dither, block by block, the next draw of
 //!   the channel's coupled state at the size of the hybrid transform
-//!   ([`Dither::coupled_hybrid`]). A decode draws it only where it is asked
-//!   to ([`crate::frame::AhtCouplingFill::Dolby`]); annex E gives those
+//!   ([`Dither::coupled_hybrid`]). A decode draws it unless it is told not
+//!   to ([`crate::frame::AhtCouplingFill::None`]); annex E gives those
 //!   coefficients no value.
 //! - **The noise of spectral extension.** Not dither, but drawn from the same
 //!   states: the channel's own state of the block goes on from where the

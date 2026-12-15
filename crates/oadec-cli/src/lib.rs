@@ -509,7 +509,7 @@ enum Command {
         /// channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 (a 3/2 core and
         /// a dependent substream of the side and rear pairs), by a rule
         /// measured on Dolby's decoder; a decode with it is not claimed to
-        /// equal Dolby's. Best given with --aht-coupling-fill dolby, which
+        /// equal Dolby's. Best with the default of --aht-coupling-fill, which
         /// it does not set. Off when absent; the report says where it was
         /// applied and why not elsewhere. An AC-3 stream and a programme
         /// with dependent substreams in any other arrangement are decoded as
@@ -520,13 +520,15 @@ enum Command {
         /// and a TrueHD stream refuse it.
         #[arg(long)]
         decorrelate: bool,
-        /// E-AC-3, EXPERIMENTAL: what the coefficients without bits of a
-        /// coupling channel coded with the hybrid transform give the coupled
-        /// channels. none (the default) leaves them at zero, as the standard
-        /// has them; dolby draws the dither Dolby Reference Player 4.3 was
-        /// measured to draw there, and is said on stderr. Enhanced coupling
-        /// takes none. With --no-dither and in a TrueHD stream it is not
-        /// refused: it says on stderr that it changes nothing there.
+        /// E-AC-3: what the coefficients without bits of a coupling channel
+        /// coded with the hybrid transform give the coupled channels. dolby
+        /// (the default) draws the dither Dolby Reference Player 4.3 was
+        /// measured to draw there; none leaves them at zero, as the standard
+        /// has them and as every version up to 0.14.0 did unasked. Enhanced
+        /// coupling takes none, and with --no-dither nothing is drawn,
+        /// whichever is chosen. dolby is said on stderr where it is given;
+        /// with --no-dither and in a TrueHD stream it is not refused, and
+        /// says that it changes nothing there.
         #[arg(long, value_enum, value_name = "FILL")]
         aht_coupling_fill: Option<crate::args::AhtCouplingFillArg>,
     },
@@ -775,11 +777,14 @@ fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
 /// opened ends on that error alone.
 fn say_aht_coupling_fill_of_truehd(
     err: &mut dyn std::io::Write,
-    fill: oadec_eac3::frame::AhtCouplingFill,
+    given: Option<oadec_eac3::frame::AhtCouplingFill>,
     source: &Source,
 ) -> std::io::Result<()> {
+    let Some(fill) = given else {
+        return Ok(());
+    };
     if fill != oadec_eac3::frame::AhtCouplingFill::None && eac3::is_eac3(source).is_ok() {
-        crate::args::say_aht_coupling_fill(err, fill, false, true)?;
+        crate::args::say_aht_coupling_fill(err, given, false, true)?;
     }
     Ok(())
 }
@@ -974,8 +979,10 @@ where
             // is said once the command line is accepted and the stream has
             // told what it is: below, where a decode of a file begins, and by
             // the decode itself where the stream is read as it arrives.
-            let aht_coupling_fill =
-                aht_coupling_fill.map_or(oadec_eac3::frame::AhtCouplingFill::None, Into::into);
+            // The default is the library's, and says nothing.
+            let fill_given: Option<oadec_eac3::frame::AhtCouplingFill> =
+                aht_coupling_fill.map(Into::into);
+            let aht_coupling_fill = fill_given.unwrap_or_default();
             // An option that is absent is told from one given at its default,
             // which is what lets one that does not apply be refused.
             let given_for_objects = no_bed_conform
@@ -1075,6 +1082,7 @@ where
                     joc_low_fir,
                     joc_tap: joc_tap.is_some(),
                     aht_coupling_fill,
+                    fill_given,
                 };
                 break 'decode render::decode(asked, joc_compat, joc_compat_given, err).map(
                     |verdict| {
@@ -1132,6 +1140,7 @@ where
                         aht_coupling_fill,
                         ..api::PcmOptions::default()
                     },
+                    fill_given,
                     every: oadec_engine::stream::Every::Programmes,
                     json,
                     report,
@@ -1189,6 +1198,7 @@ where
                             aht_coupling_fill,
                             ..api::PcmOptions::default()
                         },
+                        fill_given,
                         every: oadec_engine::stream::Every::Presentations,
                         json,
                         report,
@@ -1212,7 +1222,7 @@ where
                         {
                             Err(anyhow::anyhow!(EVERY_TAKES_LITTLE))
                         } else {
-                            say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                            say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                             joc_compat_does_nothing(joc_compat_given, err, |err| {
                                 decode::run_every(
                                     &source,
@@ -1323,6 +1333,7 @@ where
                         aht_coupling_fill,
                         threads,
                     },
+                    fill_given,
                     on_layout_change,
                     json,
                     report,
@@ -1499,13 +1510,10 @@ where
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
                         // said once the dump is allowed
                         let free = free.and_then(|()| {
-                            crate::args::say_aht_coupling_fill(
-                                err,
-                                aht_coupling_fill,
-                                true,
-                                !no_dither,
-                            )
-                            .map_err(Into::into)
+                            // what the decode was given, not what was asked
+                            let said = fill_given.map(|_| options.aht_coupling_fill);
+                            crate::args::say_aht_coupling_fill(err, said, true, !no_dither)
+                                .map_err(Into::into)
                         });
                         match free {
                             Err(e) => Err(e),
@@ -1538,7 +1546,7 @@ where
                         }
                     }
                 } else if eac3::is_eac3(&source).unwrap_or(false) {
-                    crate::args::say_aht_coupling_fill(err, aht_coupling_fill, true, !no_dither)?;
+                    crate::args::say_aht_coupling_fill(err, fill_given, true, !no_dither)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
                             &source,
@@ -1563,7 +1571,7 @@ where
                     })
                     .map(Verdict::from_clean)
                 } else if matches!(format, Format::Damf | Format::Adm) {
-                    say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                    say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     // a TrueHD stream carries no JOC
                     let options = damf::Options {
                         keep_duplicates,
@@ -1596,7 +1604,7 @@ where
                         damf::run(&source, &output, &options, err)
                     })
                 } else {
-                    say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                    say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         decode::run(
                             &source,

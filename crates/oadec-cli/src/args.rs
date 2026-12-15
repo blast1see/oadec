@@ -322,10 +322,10 @@ impl From<LayoutChangeArg> for LayoutChange {
 /// channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum AhtCouplingFillArg {
-    /// Zero, as the standard has them (the default).
+    /// Zero, as the standard has them; the default up to 0.14.0.
     None,
-    /// EXPERIMENTAL: the dither Dolby Reference Player 4.3 was measured to
-    /// draw there.
+    /// The dither Dolby Reference Player 4.3 was measured to draw there (the
+    /// default).
     Dolby,
 }
 
@@ -339,7 +339,7 @@ impl From<AhtCouplingFillArg> for oadec_eac3::frame::AhtCouplingFill {
 }
 
 /// What `--aht-coupling-fill dolby` says on stderr where it acts.
-pub(crate) const AHT_COUPLING_FILL_DOLBY: &str = "aht coupling fill: dolby (experimental): the \
+pub(crate) const AHT_COUPLING_FILL_DOLBY: &str = "aht coupling fill: dolby, the default: the \
      coefficients without bits of an E-AC-3 coupling channel coded with the hybrid transform \
      take the dither Dolby's decoder was measured to draw; enhanced coupling takes none";
 
@@ -351,15 +351,16 @@ pub(crate) const AHT_COUPLING_FILL_NOTHING_TO_DO: &str = "aht coupling fill: dol
 
 /// What `--aht-coupling-fill` says of a decode of an AC-3 family stream
 /// (`ac3_family`, or else TrueHD or MLP), with the dither on or off: nothing
-/// for `none`; for `dolby`, [`AHT_COUPLING_FILL_DOLBY`] where it can act and
+/// where the option is not given, though the decode takes `dolby` then, and
+/// nothing for `none`; for `dolby`, [`AHT_COUPLING_FILL_DOLBY`] where it can act and
 /// [`AHT_COUPLING_FILL_NOTHING_TO_DO`] where it cannot. It is said once the
 /// command line is accepted and the stream has told what it is.
 pub(crate) fn aht_coupling_fill_said(
-    fill: oadec_eac3::frame::AhtCouplingFill,
+    given: Option<oadec_eac3::frame::AhtCouplingFill>,
     ac3_family: bool,
     dither: bool,
 ) -> Option<&'static str> {
-    match fill {
+    match given? {
         oadec_eac3::frame::AhtCouplingFill::None => None,
         oadec_eac3::frame::AhtCouplingFill::Dolby if ac3_family && dither => {
             Some(AHT_COUPLING_FILL_DOLBY)
@@ -371,11 +372,11 @@ pub(crate) fn aht_coupling_fill_said(
 /// Says on `err` what [`aht_coupling_fill_said`] gives, if anything.
 pub(crate) fn say_aht_coupling_fill(
     err: &mut dyn std::io::Write,
-    fill: oadec_eac3::frame::AhtCouplingFill,
+    given: Option<oadec_eac3::frame::AhtCouplingFill>,
     ac3_family: bool,
     dither: bool,
 ) -> std::io::Result<()> {
-    match aht_coupling_fill_said(fill, ac3_family, dither) {
+    match aht_coupling_fill_said(given, ac3_family, dither) {
         Some(line) => writeln!(err, "{line}"),
         None => Ok(()),
     }

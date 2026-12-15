@@ -8115,8 +8115,8 @@ mod r8_aht_coupling_fill {
     }
 
     /// The programme decoder a decode walks with is made with the fill
-    /// asked for, and with nothing else changed: without it, it is the
-    /// programme it always was.
+    /// asked for, and with nothing else changed: with the default, it is the
+    /// programme every other pass decodes.
     #[test]
     fn the_fill_asked_for_reaches_the_programme_decoder() {
         for fill in [
@@ -8129,7 +8129,7 @@ mod r8_aht_coupling_fill {
             assert_eq!(walk.config().aht_coupling_fill, fill, "{fill:?}");
         }
         assert_eq!(
-            program_config(&options(oadec_eac3::frame::AhtCouplingFill::None)),
+            program_config(&options(oadec_eac3::frame::AhtCouplingFill::Dolby)),
             ProgramConfig {
                 decorrelation: decorrelation(false),
                 ..programme(None)

@@ -3230,7 +3230,7 @@ mod r8_aht_coupling_fill {
     use super::*;
 
     /// The programme the object paths decode is programme 0 as it always
-    /// was, with the fill asked for.
+    /// was, with the fill asked for, and Dolby's where none is.
     #[test]
     fn the_core_of_an_object_decode_takes_the_fill_asked_for() {
         for fill in [
@@ -3245,7 +3245,7 @@ mod r8_aht_coupling_fill {
             assert_eq!(config.aht_coupling_fill, fill);
             assert_eq!(
                 oadec_eac3::ProgramConfig {
-                    aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                    aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::Dolby,
                     ..config
                 },
                 oadec_eac3::ProgramConfig::default()
@@ -3253,5 +3253,9 @@ mod r8_aht_coupling_fill {
             let decoder = ProgramDecoder::with_config(opts.core, config);
             assert_eq!(decoder.config().aht_coupling_fill, fill);
         }
+        assert_eq!(
+            core_config(&Options::default()).aht_coupling_fill,
+            oadec_eac3::frame::AhtCouplingFill::Dolby
+        );
     }
 }

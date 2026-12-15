@@ -564,9 +564,10 @@ pub struct PcmOptions {
     pub decorrelate: bool,
     /// AC-3 family: what the coefficients without bits of a coupling channel
     /// coded with the hybrid transform give
-    /// ([`oadec_eac3::frame::AhtCouplingFill`]); zero, as the standard has
-    /// them, by default. A TrueHD stream has none, and it changes nothing
-    /// there.
+    /// ([`oadec_eac3::frame::AhtCouplingFill`]): by default the dither
+    /// Dolby's decoder was measured to draw; `None` leaves them at zero, as
+    /// the standard has them. A TrueHD stream has none, and it changes
+    /// nothing there.
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// TrueHD: the threads the decode runs on, the calling one among them
     /// ([`crate::threads`]); `None`, the default, for that one alone. What
@@ -591,7 +592,7 @@ impl Default for PcmOptions {
             ecpl_full: false,
             programme: None,
             decorrelate: false,
-            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+            aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::default(),
             threads: None,
         }
     }
@@ -890,7 +891,7 @@ mod tests {
         }
         assert_eq!(
             PcmOptions::default().aht_coupling_fill,
-            oadec_eac3::frame::AhtCouplingFill::None
+            oadec_eac3::frame::AhtCouplingFill::Dolby
         );
     }
 }

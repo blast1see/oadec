@@ -126,11 +126,11 @@ four are the same specification, and for enhanced coupling they disagree.
     coupling in E-AC-3, most of them with spectral extension or the hybrid
     transform as well, gain in the channels' own region and stand where
     they stood above it.
-  - **A coupling channel coded with the hybrid transform** gets no dither
-    for its coefficients without bits (`hebap` 0) by default: annex E gives
-    them no value, and the transform across the blocks has nothing to give
-    them. What Dolby's decoder gives them has since been read, and is drawn
-    when it is asked for (below).
+  - **A coupling channel coded with the hybrid transform** is given no value
+    by annex E for its coefficients without bits (`hebap` 0), and the
+    transform across the blocks has nothing to give them. What Dolby's
+    decoder gives them has since been read, and a decode draws it unless it
+    is told not to (below).
   - **Frames of fewer than six blocks** and **a substream converted from
     AC-3** are in no stream at hand. The first take the states of the blocks
     they have; the second is taken as the independent substream it is.
@@ -170,23 +170,31 @@ four are the same specification, and for enhanced coupling they disagree.
   coded with the hybrid transform, the fill takes the next draws of those
   states as it takes them in an independent one. In 2/0 the right channel
   takes the sign of the phase flags (A/52 clause 7.4.1) on the fill as on
-  every coupled coefficient. Neither was put to Dolby's decoder.
+  every coupled coefficient. Neither was read off Dolby's decoder; the 2.0
+  streams of the exam below saw no harm from the fill, which does not show
+  the sign.
 
-  `Decoder::set_aht_coupling_fill(AhtCouplingFill::Dolby)` (and
-  `ProgramConfig::aht_coupling_fill`) draws it, in standard coupling only;
-  on the command line, `decode --aht-coupling-fill dolby`, which says so on
-  stderr once the command line is accepted and the stream has opened. It is
-  off by default: the default decode leaves the coefficients at zero, as the
-  standard has them, and with the dither off (`--no-dither`) a decode is the
-  same to the bit whatever is chosen. It is not refused where it has nothing
-  to act on, a TrueHD stream or a decode without dither: it says there, in
-  one line on stderr, that it changes nothing.
+  The fill is the default, in standard coupling only, of the library
+  (`AhtCouplingFill`, `Decoder`, `ProgramConfig`, `PcmOptions` and the
+  options of an object decode alike) and of the command line: an object
+  decode, a render and `compare` take it as a decode to samples does.
+  `Decoder::set_aht_coupling_fill(AhtCouplingFill::None)` (and
+  `ProgramConfig::aht_coupling_fill`), or `decode --aht-coupling-fill none`,
+  leaves the coefficients at zero, as the standard has them and as the
+  default did up to 0.14.0; `compare` has no such option. With the dither off
+  (`--no-dither`) nothing is drawn and a decode is the same to the bit
+  whatever is chosen. A decode does not say the default; with
+  `--aht-coupling-fill dolby` given it decodes the same and says so on
+  stderr, once the command line is accepted and the stream has opened. It is
+  not refused where it has nothing to act on, a TrueHD stream or a decode
+  without dither: it says there, in one line on stderr, that it changes
+  nothing.
   `tools/aht_cpl_fill.py` states the rule again in Python, checks it against
   values read off Dolby's decodes, and sets a decode with the fill and one
   without against a reference decode.
 
-  What the fill gains, and why it is not the default (round 8, rows M9.8
-  and M9.8b, whose thresholds were written down before they were run). On
+  What the fill gains was first measured in round 8 (rows M9.8 and M9.8b,
+  whose thresholds were written down before they were run). On
   the five primary streams of the first row, each with a coupling channel
   coded with the hybrid transform, the fill brought the centre's coupled band
   28,72 to 58,94 dB closer to Dolby's decode; with the dither off, and on
@@ -201,9 +209,29 @@ four are the same specification, and for enhanced coupling they disagree.
   (42,82 dB); the other has the hybrid transform in 741 of its 750 frames
   and no coefficient without bits in a coupled band, so the fill never drew
   there and the row could not be measured, which is not a pass. The
-  thresholds were not loosened: the fill stays an option, and the default
-  decode leaves those coefficients at zero
+  thresholds were not loosened, and the fill stayed an option
   (`docs/audit/evidence/round-8-2026-12/m9-coupling.json`).
+
+  Why it is the default since then (round 12): an exam of other streams,
+  300 seconds of each of 13, whose streams, places, measures and thresholds
+  were fixed and sealed before any of them was decoded by Reference Player
+  4.3.
+
+  | measured | 5.1 at 256 kbit/s, 7 streams | 2.0 at 128 kbit/s, 6 streams |
+  |---|---|---|
+  | coupled band of the centre against Dolby's decode | 38,62 to 55,15 dB without the fill, 96,18 to 111,09 with it; gain 46,97 to 70,60 (20 asked) | no centre |
+  | whole band of the centre | +0,03 to +21,78 dB (no loss allowed) | no centre |
+  | whole band of the other channels, the worst | -0,00009 dB (-0,5 allowed) | +0,00018 dB |
+  | LFE | the same bytes | none |
+  | with `--no-dither` | the same bytes | the same bytes |
+
+  In 5.1 that is a gain in the centre. In 2.0 it says only that no harm was
+  seen. In neither does the fill alone bring the channels Dolby's decoders
+  decorrelate closer to Dolby's decode (L, R, Ls and Rs; the next point).
+  Not measured: 7.1 with dependent substreams, enhanced coupling, and other
+  rates than these two in the exam. The thirteen streams are not thirteen
+  encoders: five of the 5.1 ones look to come from one encoding chain
+  (`docs/audit/evidence/round-12-2026-12/p7-aht-coupling-fill-default.json`).
 
   Before this the decoder drew an even spread within 0,5 from a generator of
   its own. The scale had been measured, as a power ratio of 2,00 to a spread
@@ -290,8 +318,8 @@ four are the same specification, and for enhanced coupling they disagree.
   substream `c = (0,3628, 0,2546737, 0,4212551)`, the side pair `+ -` and
   the rear pair `- +`. The coupling channel coded with the hybrid
   transform is decorrelated as any other; the mode does not set
-  `--aht-coupling-fill`, and is best given with `--aht-coupling-fill dolby`,
-  without which those coefficients are not the ones Dolby's decoder
+  `--aht-coupling-fill`, and is best with its default, `dolby`, without
+  which those coefficients are not the ones Dolby's decoder
   decorrelates.
 
   How it stands against Dolby's decode, the SNR in dB of the coupled range

@@ -37,8 +37,8 @@ prints, block by block, the first `--count` values the rule draws for the
 coefficients without bits of channel `--channel` of a frame whose tail word
 is `--tail`, in units of `2^-15`.
 
-    oadec decode stream.ec3 none.wav
-    oadec decode --aht-coupling-fill dolby stream.ec3 dolby.wav
+    oadec decode --aht-coupling-fill none stream.ec3 -o none.wav
+    oadec decode --aht-coupling-fill dolby stream.ec3 -o dolby.wav
     python tools/aht_cpl_fill.py measure reference.f32 none.wav dolby.wav --channels 6 --first 109 --sub-bands 7
 
 sets the two decodes of this decoder, without the fill and with it, against
