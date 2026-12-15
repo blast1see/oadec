@@ -15,13 +15,15 @@ oadec decode film.thd --render 5.1.4 --format pcm -o film-514.f32
 oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
 ```
 
-**Status.** A render of an E-AC-3 JOC stream to 2.0, 5.1 or 7.1.4 is not
-experimental: it passed an exam against Dolby's renderer on titles held out
-from its making ([The exam of round 11](#the-exam-of-round-11)), taken with
-the top loudspeakers' targets of 0.14.0, which have moved since. A render of
-a TrueHD stream, to any layout, and a render to any other layout (5.1.2,
-5.1.4, 7.1, 7.1.2, 9.1.6, binaural) are experimental: the exam could not
-measure TrueHD, and did not take the other layouts. What the renderer does
+**Status.** A render of an E-AC-3 JOC stream to 2.0, 5.1 or 7.1.4, and of a
+TrueHD stream to 5.1 or 7.1.4, is not experimental: each passed an exam
+against Dolby's renderer on titles held out from its making ([The exam of
+round 11](#the-exam-of-round-11), taken with the top loudspeakers' targets
+of 0.14.0, which have moved since; [The TrueHD exam of round
+12](#the-truehd-exam-of-round-12)). A render of a TrueHD stream to 2.0, and
+a render to any other layout (5.1.2, 5.1.4, 7.1, 7.1.2, 9.1.6, binaural), are
+experimental: TrueHD to 2.0 did not pass its exam, and the exams did not take
+the other layouts. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
@@ -622,6 +624,32 @@ there is the render or the reading of the metadata, not the decoded
 objects (round 12 found it in the render: [the top
 targets](#the-top-targets-round-12)). The objects themselves, set against Dolby's decoded objects, were
 at the floor in every measured window of both codecs.
+
+### The TrueHD exam of round 12
+
+Round 12 took the exam of TrueHD again, with the targets of the top
+loudspeakers of round 12 and rules sealed before it as in round 11, the
+thresholds the same: twelve titles and six spares, held out from the making of
+the renderer and chosen and sealed beforehand, two windows of 30 seconds each.
+Dolby's reference refused to give the objects of 9 of the 18 titles, so 9
+were measured: 18 of the 24 planned windows in each layout, the fewest the
+rule accepts. A second scorer, written apart from the first, reached the same
+verdicts.
+
+| | 2.0 | 5.1 | 7.1.4 |
+|---|---|---|---|
+| TrueHD | 15 of 18 windows pass | 18 of 18 | 18 of 18 |
+| Verdict | experimental | not experimental | not experimental |
+
+2.0 fell short on two titles. In one window Dolby's reference clips at full
+scale and oadec, whose output is floating point, does not: the left
+loudspeaker is at 24.6 dB, below the 25 dB the rule allows any
+window, and almost all of its difference lies in the samples above full
+scale. The 5.1 and 7.1.4 of that window pass (48.4 and 34.2 dB). On the
+other title the 2.0 render ended with an error (exit 7), and the rule counts
+both its windows as failed; its 5.1 and 7.1.4, each a render of its own,
+passed. Every other window passed, most of them with every loudspeaker at
+the floor.
 
 ### The top targets (round 12)
 

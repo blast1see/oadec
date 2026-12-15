@@ -64,6 +64,16 @@ Changes to the library's public items. The command line is not among them.
   such a stream, and differs at the level of the dither. The line on stderr
   is said only where the option is given. Of the 127 streams of the corpus
   nine change.
+- **`decode --render` of a TrueHD stream to 5.1 and 7.1.4 is no longer
+  experimental.** Round 12 set it against Dolby's renderer on titles held out
+  from the making of the renderer, by rules sealed beforehand: 18 of 18
+  windows of 30 seconds passed in each of the two layouts. 2.0 stays
+  experimental: 15 of 18 passed, and one window fell below the 25 dB the
+  rule allows any window. Dolby's reference refused to give the objects of
+  9 of the 18 titles chosen, so 18 of the 24 planned windows were measured,
+  the fewest the rule accepts. The other layouts stay experimental. What a
+  render writes is unchanged; the help of `--render`, the README and
+  `docs/render.md` (*The TrueHD exam of round 12*) say the split.
 - A decode of a stream as it arrives writes everything read before a read
   error, and then gives the error. How much came out used to depend on how far
   the checks were behind. A stream that breaks off inside its first 64 KiB
