@@ -45,8 +45,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use oadec_diag::{Rule, Tally};
@@ -56,6 +56,7 @@ use oadec_truehd::{Extractor, Unit};
 use crate::api::{
     CORE_DECODE_IS_AC3, DECORRELATE_IS_AC3_SAMPLES, KEEP_DUPLICATES_IS_TRUEHD, ON_ERROR_IS_TRUEHD,
     OnError, PRESENTATION_IS_TRUEHD, PROGRAMME_IS_AC3, PcmOptions, START_IS_TRUEHD_SAMPLES,
+    THREADS_ARE_TRUEHD,
 };
 use crate::calls::{Format, refusal};
 use crate::decode::{self, ConfigStop, Delivery, Taken, WavSample, WavSpec};
@@ -64,6 +65,7 @@ use crate::input::PassSummary;
 use crate::integrity::{Findings, Verdict};
 use crate::scan::Scan;
 use crate::source::{Walking, Watcher};
+use crate::threads::{Handed, Sections};
 
 /// How many bytes [`decode_reader`] reads at a time, and the size of one
 /// piece in its queue.
@@ -73,6 +75,11 @@ pub const PIECE: usize = 64 << 10;
 /// [`PIECE`] that is a megabyte between the reader and the decode, whatever
 /// the length of the stream.
 pub const QUEUE_PIECES: usize = 16;
+
+/// How long [`decode_reader`] waits for the next piece before it has a decode
+/// on threads come to everything read so far: longer than a program takes
+/// that writes as fast as it can, and shorter than anyone waits for.
+const PATIENCE: Duration = Duration::from_millis(20);
 
 /// The most a stream is read ahead of its decode to tell the codecs apart:
 /// what a decode of a file reads of its head to do the same.
@@ -703,7 +710,7 @@ impl StreamDecoder {
     fn flush_to(&mut self, sink: &mut dyn EverySink) -> Result<()> {
         self.going()?;
         let flushed = match &mut self.codec {
-            Some(Codec::TrueHd(t)) => t.tell(sink, true),
+            Some(Codec::TrueHd(t)) => t.flush(sink),
             Some(Codec::Ac3(_)) | None => Ok(()),
         };
         self.failed = flushed.is_err();
@@ -738,6 +745,9 @@ impl StreamDecoder {
             }
             if pcm.keep_duplicates {
                 return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
+            }
+            if pcm.threads.is_some() {
+                return Err(refusal(THREADS_ARE_TRUEHD));
             }
             if pcm.presentation.is_some() {
                 return Err(refusal(PRESENTATION_IS_TRUEHD));
@@ -879,11 +889,11 @@ struct Waiting {
 /// their own.
 #[derive(Debug)]
 struct Checks {
-    to: Option<SyncSender<Vec<Unit>>>,
+    to: Option<SyncSender<Vec<Handed>>>,
     from: Receiver<Vec<Vec<Finding>>>,
     thread: Option<std::thread::JoinHandle<Box<Scan>>>,
     /// Units that go to the checks together, once there are [`BATCH`].
-    batch: Vec<Unit>,
+    batch: Vec<Handed>,
     /// The findings of each unit the checks have told and the decode has
     /// not, in order.
     found: VecDeque<Vec<Finding>>,
@@ -891,7 +901,7 @@ struct Checks {
 
 impl Checks {
     fn spawn(name: &str, gate: Option<Arc<Gate>>) -> Self {
-        let (to, batches) = mpsc::sync_channel::<Vec<Unit>>(UNITS_AHEAD / BATCH);
+        let (to, batches) = mpsc::sync_channel::<Vec<Handed>>(UNITS_AHEAD / BATCH);
         let (found, from) = mpsc::channel();
         let name = name.to_string();
         let thread = std::thread::spawn(move || {
@@ -927,7 +937,7 @@ impl Checks {
     }
 
     /// The next unit, checked with the units of its batch.
-    fn take(&mut self, unit: Unit) -> Result<()> {
+    fn take(&mut self, unit: Handed) -> Result<()> {
         self.batch.push(unit);
         if self.batch.len() >= BATCH {
             self.send()?;
@@ -1025,6 +1035,8 @@ struct TrueHd {
     split: bool,
     /// The members, once the first unit has said which they are.
     lanes: Vec<ThdLane>,
+    /// The units on their way to the decode, where it has threads.
+    sections: Option<Sections>,
     checks: Checks,
     waiting: VecDeque<Waiting>,
     /// Units framed so far.
@@ -1182,8 +1194,10 @@ impl TrueHd {
                 sample_format: None,
                 split_mono: false,
                 bext: false,
+                threads: pcm.threads.unwrap_or(1),
             },
             lanes: Vec::new(),
+            sections: None,
             checks: Checks::spawn(&options.name, gate.clone()),
             waiting: VecDeque::new(),
             units: 0,
@@ -1267,9 +1281,9 @@ impl TrueHd {
         }
     }
 
+    /// The next unit of the stream, which is decoded now or, on threads,
+    /// once what they read ahead is to be had.
     fn unit(&mut self, unit: Unit, sink: &mut dyn EverySink) -> Result<()> {
-        let index = self.units;
-        self.units += 1;
         if self.lanes.is_empty() {
             if unit.has_major_sync
                 && unit.bytes.get(4..8) == Some(&oadec_truehd::sync::SYNC_FBB.to_be_bytes()[..])
@@ -1277,7 +1291,36 @@ impl TrueHd {
                 self.format = Format::Mlp;
             }
             self.lanes = self.lanes_of(&unit, sink)?;
+            if !self.every {
+                let lane = &mut self.lanes[0];
+                self.sections = Sections::new(self.opts.threads, lane.presentation);
+                if let Some(sections) = &self.sections {
+                    lane.delivery.session.take_from(sections.ahead());
+                }
+            }
         }
+        let Some(sections) = &mut self.sections else {
+            return self.decode(Handed::Alone(unit), sink);
+        };
+        sections.push(unit);
+        while let Some(unit) = self.sections.as_mut().and_then(Sections::next) {
+            self.decode(unit, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Decodes the units that wait for more of the stream, and tells `sink`
+    /// everything decoded.
+    fn flush(&mut self, sink: &mut dyn EverySink) -> Result<()> {
+        while let Some(unit) = self.sections.as_mut().and_then(Sections::next_of_all) {
+            self.decode(unit, sink)?;
+        }
+        self.tell(sink, true)
+    }
+
+    fn decode(&mut self, unit: Handed, sink: &mut dyn EverySink) -> Result<()> {
+        let index = self.units;
+        self.units += 1;
         let mut told = Vec::with_capacity(self.lanes.len());
         for k in 0..self.lanes.len() {
             let lane = &mut self.lanes[k];
@@ -1358,7 +1401,7 @@ impl TrueHd {
         for unit in rest {
             self.unit(unit, sink)?;
         }
-        self.tell(sink, true)?;
+        self.flush(sink)?;
         let pass = PassSummary {
             stats: self.extractor.stats,
             trailing_bytes,
@@ -2075,13 +2118,29 @@ fn read_through(
             }
         })
     };
+    // A decode on threads has what it holds decoded here alone when it is
+    // flushed, so it does not take a writer that is a little slower than it
+    // for one that has nothing more to give yet.
+    let patience = match decoder.options.pcm.threads {
+        Some(2..) => PATIENCE,
+        _ => Duration::ZERO,
+    };
     let mut received = 0usize;
     let mut high_water = 0usize;
     loop {
         // what the queue holds as the decode comes to it
         let held = sent.load(Ordering::Acquire).saturating_sub(received);
         high_water = high_water.max(held);
-        let piece = match pieces.try_recv() {
+        let next = match pieces.try_recv() {
+            Err(TryRecvError::Empty) if !patience.is_zero() => {
+                pieces.recv_timeout(patience).map_err(|e| match e {
+                    RecvTimeoutError::Timeout => TryRecvError::Empty,
+                    RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+                })
+            }
+            next => next,
+        };
+        let piece = match next {
             Ok(piece) => piece,
             Err(TryRecvError::Empty) => {
                 decoder.flush_to(sink)?;
@@ -2094,6 +2153,12 @@ fn read_through(
             Err(TryRecvError::Disconnected) => break,
         };
         received += 1;
+        if piece.is_err() {
+            // what was read before the error is told before it is given,
+            // however far the decode and the checks were behind
+            decoder.flush_to(sink)?;
+            sink.flush()?;
+        }
         let piece = piece.with_context(|| format!("reading {name}"))?;
         decoder.push_to(&piece, sink)?;
     }

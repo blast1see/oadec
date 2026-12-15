@@ -1918,3 +1918,30 @@ fn one_pass_that_conceals_stops_a_presentation_alone_and_says_why() {
         ConfigChange::CHANNEL_ASSIGNMENT,
     );
 }
+
+/// A stream whose first unit states an output time before its own input
+/// time, as damage may leave it: the model of the decoder buffer began its
+/// clock at nought, found no place for such a time and looked for one without
+/// end, in `info`, in `verify` and in every decode. It is placed before the
+/// input, where a later unit of a stream has it, and is no delay.
+#[test]
+fn an_output_time_before_the_first_input_ends_no_scan() {
+    for (input, output) in [(10u16, 60_000u16), (0, 32_769), (32_766, 65_535)] {
+        let mut units = units_of(&made("plain"));
+        let (au, _) = AccessUnit::parse(&units[0], None).expect("the first unit parses");
+        for i in 0..au.directory.len() {
+            // two flags and the fourteen bits of the restart sync word, then
+            // the output time
+            let at = au.segment_range(i).start + 2;
+            units[0][at..at + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        units[0][2..4].copy_from_slice(&input.to_be_bytes());
+        let units = repaired(&units);
+        let scan =
+            scan::scan_keeping(&Source::memory("early", units.concat()), 0, true).expect("scanned");
+        let first = scan.layouts.as_ref().expect("the layouts are kept")[0];
+        assert_eq!(first.input_timing, input);
+        assert_eq!(first.output_timing[0], Some(output));
+        assert_eq!(scan.units, units.len() as u64, "{input}, {output}");
+    }
+}

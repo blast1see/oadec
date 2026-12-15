@@ -124,15 +124,16 @@ pub(crate) fn writing(path: &std::path::Path, e: std::io::Error) -> std::io::Err
 
 /// Removes a file of an output a failed write takes back
 /// (docs/output.md). A file that cannot be removed, which another program
-/// holds open, say, is said on standard error with the reason: it is not
-/// the decode, and nothing else would say it is still there. The run's
-/// exit code is that of the failure. A file already gone is nothing to say.
-pub fn remove_taken_back(path: &std::path::Path) {
+/// holds open, say, is not the decode, and nothing else would say it is
+/// still there: the line that says so, with the reason, is returned, for
+/// the caller to say before the error of the failure (the command line says
+/// it on standard error, the exit code that of the failure). A file already
+/// gone is nothing to say.
+#[must_use]
+pub fn remove_taken_back(path: &std::path::Path) -> Option<String> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            eprintln!("{}", not_taken_back(path, &e));
-        }
-        _ => {}
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(not_taken_back(path, &e)),
+        _ => None,
     }
 }
 
@@ -147,6 +148,30 @@ fn not_taken_back(path: &std::path::Path, e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file taken back is removed and nothing is said of it, nor of a file
+    /// already gone; one that cannot be removed (a directory in its place
+    /// here, which no removal of a file takes) is returned as the line that
+    /// says it, with the reason, and stays.
+    #[test]
+    fn r12_p5_a_file_not_taken_back_is_returned_not_said() {
+        let dir = std::env::temp_dir().join(format!("oadec-taken-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("held.wav")).unwrap();
+        std::fs::write(dir.join("made.wav"), b"x").unwrap();
+        assert_eq!(remove_taken_back(&dir.join("made.wav")), None);
+        assert!(!dir.join("made.wav").exists());
+        assert_eq!(remove_taken_back(&dir.join("gone.wav")), None);
+        let held = dir.join("held.wav");
+        let line = remove_taken_back(&held).expect("a directory is not removed");
+        let want = format!(
+            "warning: {} could not be taken back after the failed write: ",
+            held.display()
+        );
+        assert!(line.starts_with(&want) && line.len() > want.len(), "{line}");
+        assert!(held.is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A sample inside the 24-bit range passes unchanged; one outside it
     /// saturates at the nearer end and says so.

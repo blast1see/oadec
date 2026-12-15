@@ -53,7 +53,7 @@ measured](#what-was-measured), including where it is only approximate.
   `--split-mono` writes a mono file of each loudspeaker, named by it
   (`film.Ltf.wav`), with its own speaker bit (below).
 - **Options that apply**: those of the object decode of the stream:
-  `--keep-duplicates` and `--on-error` for TrueHD; `--no-dither`, `--no-tpnp`,
+  `--keep-duplicates`, `--on-error` and `--threads` for TrueHD; `--no-dither`, `--no-tpnp`,
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
   E-AC-3; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4 (below). `-p` may be given only as 3.
 - **Refused**: `--format damf` or `adm`, `-o -`, `-p all` and

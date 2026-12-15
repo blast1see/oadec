@@ -1,6 +1,7 @@
 //! `oadec decode --format damf|adm`: the object presentation and its metadata
 //! as a Dolby Atmos Master Format set or an ADM BWF file.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -24,11 +25,12 @@ use oadec_truehd::{
 };
 use serde_json::json;
 
-use crate::behind::Behind;
+use crate::behind::{Behind, Joined};
 use crate::decode::{ConfigStop, Format, Order, Session, format_duration, print_summary};
 use crate::input;
 use crate::integrity::Verdict;
 use crate::source::Source;
+use crate::threads::Sections;
 
 /// The object formats always decode the object presentation (3); a
 /// `--presentation` that says otherwise used to be accepted and ignored.
@@ -714,6 +716,10 @@ pub struct Options {
     /// (`--on-layout-change split`, round 11; [`Sets`]). `false`, the
     /// default, ends the output at the change. A render refuses it.
     pub split: bool,
+    /// TrueHD: the threads the decode runs on, the calling one among them
+    /// ([`crate::threads`]); `None`, the default, for that one alone. An
+    /// E-AC-3 decode is not to be handed any.
+    pub threads: Option<usize>,
 }
 
 impl Options {
@@ -768,6 +774,7 @@ impl Default for Options {
             on_error: None,
             render: None,
             split: false,
+            threads: None,
         }
     }
 }
@@ -962,11 +969,21 @@ enum Writer {
 }
 
 impl Drop for Sink {
+    #[allow(
+        clippy::print_stderr,
+        reason = "a file left behind is said, and a drop has no caller to tell"
+    )]
     fn drop(&mut self) {
         if let Some(w) = self.writer.take() {
             // nothing to report an error to; the run is already failing.
-            // Files whose closing fails go, as a failed finish takes them
-            let _ = Sink::close_or_take_back(w, 0, None);
+            // Files whose closing fails go, as a failed finish takes them,
+            // and one that cannot be removed is said here: there is no one
+            // to hand it to
+            if let Err(e) = Sink::close_or_take_back(w, 0, None) {
+                for line in crate::output::not_taken_back(&e) {
+                    eprintln!("{line}");
+                }
+            }
         }
     }
 }
@@ -1058,6 +1075,11 @@ impl Sink {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
                 Err(DamfError::Io(e)) => Err(e.into()),
+                // and a file made before it that could not be taken back is
+                // said before the error
+                Err(DamfError::NotTakenBack { error, lines }) => {
+                    Err(crate::output::carrying(error.into(), lines))
+                }
                 Err(e) => Err(e.into()),
             }
         }
@@ -1120,16 +1142,27 @@ impl Sink {
 
     /// Closes the files of the sink and takes them away: a stream refused
     /// after the output opened leaves nothing written, and neither does a
-    /// write that failed (docs/output.md).
-    pub(crate) fn discard(mut self) {
-        if let Some(w) = self.writer.take() {
-            let paths = Self::paths(&w);
-            // what closing them says no longer matters: they go
-            let _ = Self::close(w, 0, None);
-            for path in paths {
-                oadec_spatial::remove_taken_back(&path);
-            }
-        }
+    /// write that failed (docs/output.md). Returns a line for each file
+    /// that could not be removed, for the error it goes with
+    /// ([`crate::output::carrying`]).
+    pub(crate) fn discard(mut self) -> Vec<String> {
+        let Some(w) = self.writer.take() else {
+            return Vec::new();
+        };
+        let paths = Self::paths(&w);
+        // what closing them says no longer matters: they go. A render
+        // whose write failed took its file back then, and its close says
+        // what it could not remove
+        let mut lines = match Self::close(w, 0, None) {
+            Ok(_) => Vec::new(),
+            Err(e) => crate::output::not_taken_back(&e),
+        };
+        lines.extend(
+            paths
+                .iter()
+                .filter_map(|p| oadec_spatial::remove_taken_back(p)),
+        );
+        lines
     }
 
     /// Every file the writer made.
@@ -1142,17 +1175,20 @@ impl Sink {
     }
 
     /// [`Sink::close`], and where closing fails, the files taken away: a
-    /// file whose closing failed is not the decode.
+    /// file whose closing failed is not the decode. The error carries what
+    /// could not be removed ([`crate::output::NotTakenBack`]).
     fn close_or_take_back(
         w: Writer,
         events: u64,
         left_out: Option<(u64, String)>,
     ) -> Result<SinkSummary> {
         let paths = Self::paths(&w);
-        Self::close(w, events, left_out).inspect_err(|_| {
-            for path in paths {
-                oadec_spatial::remove_taken_back(&path);
-            }
+        Self::close(w, events, left_out).map_err(|e| {
+            let lines = paths
+                .iter()
+                .filter_map(|p| oadec_spatial::remove_taken_back(p))
+                .collect();
+            crate::output::carrying(e, lines)
         })
     }
 
@@ -1621,11 +1657,18 @@ impl Sets {
     ) -> Result<()> {
         // what the writer failed with comes first (`Behind::join`)
         let joined = w.join(remarks).inspect_err(|_| self.failed = true)?;
-        let Some(sink) = joined else {
-            // a writer that failed took its files away, and its error was
-            // handed out already, which ends the decode before a set closes
-            self.failed = true;
-            bail!("the writer of an object set failed");
+        let sink = match joined {
+            Joined::Sink(sink) => sink,
+            Joined::Discarded(lines) => {
+                // a writer that failed took its files away, and its error
+                // was handed out already, which ends the decode before a
+                // set closes
+                self.failed = true;
+                return Err(crate::output::carrying(
+                    anyhow::anyhow!("the writer of an object set failed"),
+                    lines,
+                ));
+            }
         };
         self.files.extend(sink.files());
         // a set whose closing fails is taken back by it, and the sets
@@ -1660,19 +1703,24 @@ impl Sets {
 
     /// Takes away the files of the sets closed: a file that cannot be
     /// removed is said, as [`Sets::take_back`] says it.
-    fn discard(&self) {
-        for path in &self.files {
-            oadec_spatial::remove_taken_back(path);
-        }
+    fn discard(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .filter_map(|path| oadec_spatial::remove_taken_back(path))
+            .collect()
     }
 
     /// Takes back the files of the sets closed where the writing of a set
-    /// failed ([`Sets::failed`]): a file that cannot be removed is said.
-    fn take_back(&self) {
+    /// failed ([`Sets::failed`]). Returns a line for each file that cannot
+    /// be removed, for the error it goes with.
+    fn take_back(&self) -> Vec<String> {
         if self.failed {
-            for path in &self.files {
-                oadec_spatial::remove_taken_back(path);
-            }
+            self.files
+                .iter()
+                .filter_map(|path| oadec_spatial::remove_taken_back(path))
+                .collect()
+        } else {
+            Vec::new()
         }
     }
 }
@@ -1681,7 +1729,7 @@ impl Sets {
 /// writing to it or closing it. Refusals of the stream and of the options
 /// are not.
 fn is_failed_write(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| c.is::<io::Error>())
+    crate::output::causes(e).any(|c| c.is::<io::Error>())
 }
 
 /// Opens the next set of an object output for `program` at a unit whose
@@ -1958,6 +2006,10 @@ pub fn write(
     session.on_error(on_error);
     if opts.split {
         session.follow_changes();
+    }
+    let sections = Sections::new(opts.threads.unwrap_or(1), 3);
+    if let Some(sections) = &sections {
+        session.take_from(sections.ahead());
     }
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
@@ -2259,12 +2311,11 @@ pub fn write(
         unseen: &unseen,
     };
     let passed = if streamed {
-        let mut run = || -> Result<_> {
+        let run = || -> Result<_> {
             // A stream read once is read once: the pass ahead reads the
             // units the decode is held back from, and the decode takes them
             // after it (round 10, R2).
             feed.hold = Some((held(opts, feed.whole_too), false));
-            let mut walk = |unit: &oadec_truehd::Unit| feed.take(unit, &mut on_unit);
             let reader = source
                 .open()
                 .with_context(|| format!("opening {}", source.name()))?;
@@ -2274,11 +2325,18 @@ pub fn write(
             let once = crate::pipeline::Once::new(reader)
                 .map_err(|e| crate::pipeline::read_error(source.name(), e))?
                 .framed_as(crate::pipeline::Codec::TrueHd);
-            let end = crate::pipeline::Pass::run(
-                once,
-                source.name(),
-                source.watcher(),
-                &mut [&mut crate::pipeline::OnUnit(&mut walk)],
+            let end = crate::threads::walk(
+                sections,
+                |unit| feed.take(unit, &mut on_unit),
+                |each| {
+                    let mut walk = |unit: &oadec_truehd::Unit| each(Cow::Borrowed(unit));
+                    crate::pipeline::Pass::run(
+                        once,
+                        source.name(),
+                        source.watcher(),
+                        &mut [&mut crate::pipeline::OnUnit(&mut walk)],
+                    )
+                },
             )?;
             // a stream that ended while it was held: what the pass ahead
             // read of all of it, which is what it reads of a file of it
@@ -2290,28 +2348,36 @@ pub fn write(
         };
         run()
     } else {
-        input::for_each_unit(source, |unit| feed.take(&unit, &mut on_unit))
-            .and_then(|pass| feed.end(&mut on_unit).map(|()| pass))
-            .map(|pass| {
-                (
-                    pass,
-                    Checked::Thread(check.expect("a stream read again has its checks on a thread")),
-                )
-            })
+        crate::threads::walk(
+            sections,
+            |unit| feed.take(unit, &mut on_unit),
+            |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
+        )
+        .and_then(|pass| feed.end(&mut on_unit).map(|()| pass))
+        .map(|pass| {
+            (
+                pass,
+                Checked::Thread(check.expect("a stream read again has its checks on a thread")),
+            )
+        })
     };
     // the writes the writer still holds come before whatever the pass
     // failed on after them
     // A writer that failed took its files away, and a failed write takes
     // back the sets before too, under split (docs/output.md).
+    // What could not be removed goes with the error the run ends on, in
+    // the order the files were taken back.
+    let mut lines = Vec::new();
     let sink = match sink.map(|w| w.join(remarks)) {
         Some(Err(e)) => {
             sets.failed = true;
-            sets.take_back();
-            return Err(e);
+            let lines = sets.take_back();
+            return Err(crate::output::carrying(e, lines));
         }
-        Some(Ok(Some(sink))) => Some(sink),
-        Some(Ok(None)) => {
+        Some(Ok(Joined::Sink(sink))) => Some(sink),
+        Some(Ok(Joined::Discarded(discarded))) => {
             sets.failed = true;
+            lines = discarded;
             None
         }
         None => None,
@@ -2323,13 +2389,13 @@ pub fn write(
         Err(e) => {
             if e.is::<Moved>() {
                 if let Some(s) = sink {
-                    s.discard();
+                    lines.extend(s.discard());
                 }
-                sets.discard();
+                lines.extend(sets.discard());
             } else {
-                sets.take_back();
+                lines.extend(sets.take_back());
             }
-            return Err(e);
+            return Err(crate::output::carrying(e, lines));
         }
     };
 
@@ -2341,13 +2407,18 @@ pub fn write(
             Ok(last) => last,
             Err(e) => {
                 sets.failed = true;
-                sets.take_back();
-                return Err(e);
+                let lines = sets.take_back();
+                return Err(crate::output::carrying(e, lines));
             }
         },
         None => match sets.done.pop() {
             Some(last) => last,
-            None => bail!("no access units found"),
+            None => {
+                return Err(crate::output::carrying(
+                    anyhow::anyhow!("no access units found"),
+                    lines,
+                ));
+            }
         },
     };
     let mut losses = last.losses.clone();
@@ -2571,6 +2642,7 @@ mod tests {
             on_error: Some(crate::decode::OnError::Stop),
             render: None,
             split: false,
+            threads: None,
         }
     }
 
@@ -3295,7 +3367,7 @@ mod tests {
                     match (wrote.is_ok(), end) {
                         (true, "finish") => assert!(sink.finish(0).is_err()),
                         (true, _) => drop(sink),
-                        (false, _) => sink.discard(),
+                        (false, _) => assert_eq!(sink.discard(), Vec::<String>::new()),
                     }
                     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
                     assert!(left.is_empty(), "{split} {frames} {end}: {left:?}");
@@ -3332,7 +3404,7 @@ mod tests {
                     match (wrote.is_ok(), end) {
                         (true, "finish") => assert!(sink.finish(0).is_err()),
                         (true, _) => drop(sink),
-                        (false, _) => sink.discard(),
+                        (false, _) => assert_eq!(sink.discard(), Vec::<String>::new()),
                     }
                     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
                     assert!(left.is_empty(), "adm {adm} {frames} {end}: {left:?}");
@@ -3342,30 +3414,94 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The sets a refused stream takes away (`Sets::discard`) say a file
-    /// that cannot be removed on standard error, as a failed write says it
-    /// (review İ7b İ2); here the file is a directory, which no removal of a
-    /// file takes. The test runs itself in a process of its own to read
-    /// what it says there.
+    /// What a sink could not remove is handed over: by `discard`, of a
+    /// render that took its file back as its write failed and of a DAMF
+    /// set or an ADM file whose files it removes itself, and in the error
+    /// of a `finish` whose close fails. A sink dropped says it on standard
+    /// error, where no one could be told; the test runs itself in a process
+    /// of its own to read what it says there.
+    #[cfg(windows)]
     #[test]
-    fn r11_p9_sets_taken_away_say_a_file_they_cannot_remove() {
-        const CHILD: &str = "OADEC_R11_P9_DISCARD_DIR";
-        if let Some(dir) = std::env::var_os(CHILD) {
-            let sets = Sets {
-                files: vec![PathBuf::from(dir).join("held.atmos")],
-                ..Sets::new(false)
+    fn r12_p5_a_sink_hands_over_what_it_could_not_remove() {
+        use crate::output::{held, not_taken_back_line};
+        const CHILD: &str = "OADEC_R12_P5_SINK_DROPPED";
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let name = crate::output::FAILS_TO_WRITE;
+        let layout = crate::render::layout_named("2.0").unwrap();
+        let open = |dir: &Path, kind: &str| {
+            let mut opts = sink_options(kind == "adm");
+            let kept = match kind {
+                "render" => {
+                    opts.render = Some(crate::render::RenderTo::speakers(
+                        layout,
+                        crate::output::PcmForm::of(crate::output::Container::Wav),
+                    ));
+                    dir.join(name)
+                }
+                "adm" => dir.join(format!("{name}.wav")),
+                _ => dir.join(format!("{name}.atmos")),
             };
-            sets.discard();
+            let hold = held(&kept);
+            let sink = Sink::create(dir, name, &program, 48_000, &opts, None, None).unwrap();
+            (sink, kept, hold)
+        };
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            for kind in ["damf", "render"] {
+                let (mut sink, _kept, hold) = open(&dir.join(kind), kind);
+                let rows = [[1000i32, -1000]; 10];
+                sink.write_frames(rows.iter().map(|r| &r[..]), 2).unwrap();
+                drop(sink);
+                drop(hold);
+            }
             return;
         }
-        let dir = std::env::temp_dir().join(format!("oadec-discard-said-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("oadec-sink-handed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let held = dir.join("held.atmos");
-        std::fs::create_dir_all(&held).unwrap();
+        for (kind, frames) in [
+            ("render", 400_000),
+            ("damf", 1_000_000),
+            ("adm", 1_000_000),
+            ("render", 10),
+            ("damf", 10),
+            ("adm", 10),
+        ] {
+            let sub = dir.join(format!("{kind}{frames}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            let (mut sink, kept, hold) = open(&sub, kind);
+            let rows = vec![[1000i32, -1000]; frames];
+            let lines = match sink.write_frames(rows.iter().map(|r| &r[..]), 2) {
+                Err(_) => sink.discard(),
+                Ok(()) => crate::output::not_taken_back(&sink.finish(0).unwrap_err()),
+            };
+            // a render whose close fails takes its file back itself, and
+            // the sink tries it again: its line comes twice, as it did
+            // before the lines were handed over
+            let times = if (kind, frames) == ("render", 10) {
+                2
+            } else {
+                1
+            };
+            assert_eq!(lines.len(), times, "{kind} {frames}: {lines:?}");
+            for line in &lines {
+                assert!(line.starts_with(&not_taken_back_line(&kept)), "{lines:?}");
+            }
+            drop(hold);
+            assert!(kept.exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // dropped
+        std::fs::create_dir_all(dir.join("damf")).unwrap();
+        std::fs::create_dir_all(dir.join("render")).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "damf::tests::r11_p9_sets_taken_away_say_a_file_they_cannot_remove",
+                "damf::tests::r12_p5_a_sink_hands_over_what_it_could_not_remove",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -3374,8 +3510,46 @@ mod tests {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{said}");
-        let line = format!("warning: {} could not be taken back", held.display());
-        assert!(said.contains(&line), "{said}");
+        for (kind, file, times) in [
+            ("damf", format!("{name}.atmos"), 1),
+            ("render", name.to_string(), 2),
+        ] {
+            let kept = dir.join(kind).join(file);
+            assert_eq!(
+                said.matches(&not_taken_back_line(&kept)).count(),
+                times,
+                "{kind}: {said}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The sets a refused stream takes away (`Sets::discard`), and those a
+    /// failed write takes back (`Sets::take_back`), say a file that cannot
+    /// be removed, as a failed write says it (review İ7b İ2): they return
+    /// its line, for the error the run ends on (round 12, P5). Here the
+    /// file is a directory, which no removal of a file takes; a file that
+    /// is gone already is nothing to say. Sets whose writing did not fail
+    /// take nothing back.
+    #[test]
+    fn r11_p9_sets_taken_away_say_a_file_they_cannot_remove() {
+        let dir = std::env::temp_dir().join(format!("oadec-discard-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let held = dir.join("held.atmos");
+        std::fs::create_dir_all(&held).unwrap();
+        let mut sets = Sets {
+            files: vec![dir.join("gone.atmos"), held.clone()],
+            ..Sets::new(false)
+        };
+        let said = |lines: Vec<String>| {
+            let line = format!("warning: {} could not be taken back", held.display());
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].starts_with(&line), "{lines:?}");
+        };
+        said(sets.discard());
+        assert_eq!(sets.take_back(), Vec::<String>::new());
+        sets.failed = true;
+        said(sets.take_back());
         assert!(held.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }

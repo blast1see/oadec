@@ -364,6 +364,21 @@ impl Seeds {
         // the one pass, under each policy of a change of configuration
         self.push("truehd_multi", [&[0u8][..], &run].concat());
         self.push("truehd_multi", [&[1u8][..], &run].concat());
+        // sections of one unit and of seven, under each policy
+        self.push("truehd_threads", [&[0u8][..], &run].concat());
+        self.push("truehd_threads", [&[13u8][..], &run].concat());
+        // the same with nothing changed, and with each bit that says which
+        // substreams a presentation has: the last two of byte 12 past
+        // `format_info` and the first six of the one after it
+        for (k, bit) in [u8::MAX].into_iter().chain(102..110).enumerate() {
+            for which in 1..3 {
+                let how = if k % 2 == 0 { 0 } else { 13 };
+                self.push(
+                    "truehd_threads_repaired",
+                    [&[bit, which, how][..], &run].concat(),
+                );
+            }
+        }
         self.push("stream_push", [&[7u8][..], &run].concat());
         self.push("pipeline_push", [&[7u8][..], &run].concat());
         // a limit the run passes, and one it stays under

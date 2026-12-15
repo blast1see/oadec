@@ -4185,7 +4185,7 @@ fn programme_missing(e: Eac3Error) -> anyhow::Error {
 /// Whether `e` says the stream holds nothing to deliver: no stream at all, or
 /// not the programme asked for.
 pub(crate) fn holds_nothing(e: &anyhow::Error) -> bool {
-    e.chain().any(|cause| cause.is::<crate::calls::NoStream>())
+    crate::output::causes(e).any(|cause| cause.is::<crate::calls::NoStream>())
 }
 
 /// Reads the whole stream to gather what `info` and `verify` report, and
@@ -4551,7 +4551,8 @@ pub fn decode(
             if holds_nothing(&e) {
                 crate::decode::PcmSink::nothing(&mut file);
             }
-            return Err(e);
+            // what the file could not take back goes with the error
+            return Err(crate::output::carrying(e, file.given_up()));
         }
     };
     report.print(false, out, err)?;
@@ -7934,6 +7935,43 @@ mod r7_core_only {
 
     fn end_to_end(first: &[u8], then: &[u8]) -> Source {
         Source::memory("two fixtures", [first, then].concat())
+    }
+
+    /// An E-AC-3 decode to a file whose write fails hands what it could
+    /// not take back over with its error (round 12, P5).
+    #[cfg(windows)]
+    #[test]
+    fn r12_p5_an_eac3_decode_hands_over_with_its_error_what_it_could_not_take_back() {
+        use crate::output::{held, not_taken_back, not_taken_back_line};
+        let dir = std::env::temp_dir().join(format!("oadec-eac3-handed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Source::file(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"),
+        );
+        let out = dir.join(format!("h.{}.wav", crate::output::FAILS_TO_WRITE));
+        let hold = held(&out);
+        let opts = DecodeOptions {
+            format: Format::Wav,
+            ..options(false)
+        };
+        let e = decode(
+            &source,
+            &out,
+            &opts,
+            &mut std::io::sink(),
+            &mut std::io::sink(),
+        )
+        .unwrap_err();
+        let lines = not_taken_back(&e);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&not_taken_back_line(&out)),
+            "{lines:?}"
+        );
+        drop(hold);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn options(core_only: bool) -> DecodeOptions {

@@ -27,7 +27,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use oadec_emdf::oamd::{BedChannel, Gain};
-use oadec_spatial::damf::{DamfOptions, DamfWriter};
+use oadec_spatial::damf::{DamfError, DamfOptions, DamfWriter};
 use oadec_spatial::program::{ElementState, Event, ObjectState, Program, WarpMode, zones_name};
 use serde::{Deserialize, Serialize};
 
@@ -317,7 +317,15 @@ pub fn run(scene_path: &Path, base: &Path) -> Result<()> {
             warp_mode: warp,
             ..DamfOptions::default()
         },
-    )?;
+    )
+    .map_err(|e| match e {
+        // a file made before the one that could not be made, and that
+        // could not be taken back, is said before the error
+        DamfError::NotTakenBack { error, lines } => {
+            oadec_engine::output::carrying(error.into(), lines)
+        }
+        e => e.into(),
+    })?;
 
     // metadata first: every element states itself at sample 0, then changes
     let bed_count = program.bed_channels().len();

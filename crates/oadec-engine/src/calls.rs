@@ -27,6 +27,7 @@ use crate::api::{
     VerifyOptions,
 };
 use crate::eac3;
+use crate::output::causes;
 use crate::source::Source;
 
 /// The syntax of a stream: what its first access unit or syncframe is.
@@ -150,11 +151,14 @@ impl From<anyhow::Error> for Error {
 }
 
 fn sort(e: anyhow::Error) -> Error {
-    if e.chain().any(|cause| cause.is::<Refusal>()) {
+    // through the lines of files a failure could not take back, to what it
+    // is (`output::NotTakenBack`)
+    let is = |kind: fn(&(dyn std::error::Error + 'static)) -> bool| causes(&e).any(kind);
+    if is(|cause| cause.is::<Refusal>()) {
         Error::Refused(e)
-    } else if e.chain().any(|cause| cause.is::<NoStream>()) {
+    } else if is(|cause| cause.is::<NoStream>()) {
         Error::NoStream(e)
-    } else if e.chain().any(|cause| cause.is::<std::io::Error>()) {
+    } else if is(|cause| cause.is::<std::io::Error>()) {
         Error::Io(e)
     } else {
         Error::Stream(e)

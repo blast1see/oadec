@@ -134,3 +134,17 @@ path = "fuzz_targets/spool_merge.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "truehd_threads"
+path = "fuzz_targets/truehd_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "truehd_threads_repaired"
+path = "fuzz_targets/truehd_threads_repaired.rs"
+test = false
+doc = false
+bench = false

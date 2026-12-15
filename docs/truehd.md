@@ -1226,6 +1226,65 @@ stops at its first fault as a decoder of its own does, makes the checks
 `verify --decode` makes, which a test holds on every fixture and recipe,
 damaged and cut.
 
+## A decode on threads
+
+`decode --threads N` decodes one presentation on N threads: the one that
+decodes without the option, and N - 1 that read ahead of it. N is 1 to 16,
+and 1 when the option is absent: no thread is begun then, and the decode is
+the one it always was. The checks of `verify` have a thread of their own
+beside the decode in either case, which N does not count.
+
+A restart header sets everything its substream carries (*Restart header*,
+above), so a run of access units that opens with a major sync and a restart of
+every substream the presentation reads can be decoded from nothing. The units
+are gathered into such runs, of 5 120 samples or more (128 units at 48 kHz, 32
+at 192 kHz) up to the next major sync. A thread reads a run whole, its
+segments, its filters and its matrices, into a `Section`; then the decode takes
+the units of the stream in order, as it always does, and where a unit is the
+next one of a section it takes the samples and the state from there and does
+not read its segments. What reads across the first unit of a run is therefore
+the decode's alone and is never put together from parts: the lossless check
+word of the section before, the timing and the branches, the duplicates, the
+damage, the changes of configuration, the counters, the messages and their
+order.
+
+A section holds sound units only. A run in which a segment fails a check, the
+configuration or the channels change, a restart is not where streams have it,
+or the first major sync leaves the top substream of the presentation out of
+it has no section, and the decode reads it itself. So what is written, what
+is said and the exit code are the same for every N, on a sound stream and on
+a damaged one; the tests and two fuzz targets (`truehd_threads` and
+`truehd_threads_repaired`) hold the decodes to each other.
+
+* **What N does.** The decode itself is one of the N threads. Where it comes
+  to a run no thread has begun it reads that run and does not wait, so
+  threads that get no processor cost next to nothing. Past N = 3 the decode
+  gains little or nothing: the checks of the stream beside it are then the
+  longest part.
+* **Memory** grows with N, by the runs that are on their way: one more than
+  there are threads, and 32 MiB and one run at most, units and samples
+  together, whatever N and the sampling frequency are. Past either the decode
+  takes the next run whether a thread has read it or not. Where no run
+  follows the ones on their way, after the last major sync of a stream or
+  where the decode has stopped, 256 units wait behind them at most.
+* **Presentation 0** is decoded on one thread whatever N is. Its two
+  channels decode faster than the stream is checked, and there is nothing to
+  gain.
+* **Major syncs far apart.** A run has 256 units at most, which a stream with
+  the major syncs the format asks for never comes to. Where the next one is
+  further than that, or does not come, the units gathered are decoded as they
+  are without the option, and so are those after them up to a major sync: a
+  stream that has one major sync alone is decoded on one thread.
+* **Which decodes.** To samples, to a DAMF set or an ADM file, and with
+  `--render`, from a file and from standard input. `-p all`, which decodes
+  each substream once for every presentation, and an AC-3 or E-AC-3 stream
+  refuse the option.
+* **A panic** of the decoder, which is a fault in it, ends the decode as it
+  does without the option. A thread that read ahead has met it before, and
+  would tell it a second time through the panic hook of the process. `oadec`
+  asks for it to be told once (`oadec_engine::threads::quiet_threads`); the
+  library sets no hook by itself, and a program that uses it may ask too.
+
 ## FBB (DVD-Audio)
 
 DVD-Audio carries MLP in the FBB syntax, the one TrueHD's FBA grew out of.

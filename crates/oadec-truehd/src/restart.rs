@@ -263,9 +263,22 @@ pub(crate) mod tests {
         max_matrix_chan: u8,
         error_protect: bool,
     ) {
+        let channels = [min_chan, max_chan, max_matrix_chan];
+        push_restart_header_saying(w, sync_word, channels, error_protect, 0x0123, 0x5A);
+    }
+
+    /// The same with its output time and its lossless check word.
+    pub(crate) fn push_restart_header_saying(
+        w: &mut BitWriter,
+        sync_word: u16,
+        [min_chan, max_chan, max_matrix_chan]: [u8; 3],
+        error_protect: bool,
+        output_timing: u16,
+        lossless_check: u8,
+    ) {
         let start = w.len;
         w.push(14, u64::from(sync_word));
-        w.push(16, 0x0123); // output_timing
+        w.push(16, u64::from(output_timing));
         w.push(4, u64::from(min_chan));
         w.push(4, u64::from(max_chan));
         w.push(4, u64::from(max_matrix_chan));
@@ -276,7 +289,7 @@ pub(crate) mod tests {
         w.push(5, 24); // max_bits
         w.push(5, 24); // repeat
         w.push(1, u64::from(error_protect));
-        w.push(8, 0x5A); // lossless_check
+        w.push(8, u64::from(lossless_check));
         w.push(1, 0); // hires_output_timing
         w.push(2, 0);
         w.push(1, 0); // heavy_drc_present

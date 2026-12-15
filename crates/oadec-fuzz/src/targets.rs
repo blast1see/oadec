@@ -666,6 +666,180 @@ pub fn truehd_multi(data: &[u8]) {
     }
 }
 
+/// What a decoder of presentation `p` came to over `units`, given sections
+/// of at most `cut` units from each major sync it comes to without one: what
+/// each unit came to, up to the first failure, and the counters and the
+/// timing at the end.
+fn from_sections(
+    units: &[Unit],
+    sync: &oadec_truehd::MajorSync,
+    p: usize,
+    policy: oadec_truehd::OnConfigChange,
+    strict: bool,
+    cut: Option<usize>,
+) -> (Vec<Came>, String) {
+    let Ok(mut decoder) = Decoder::new(sync, p) else {
+        unreachable!("a presentation the stream carries");
+    };
+    decoder.on_config_change(policy);
+    let mut came = Vec::new();
+    for (k, unit) in units.iter().enumerate() {
+        if let Some(cut) = cut
+            && unit.has_major_sync
+            && decoder.wants_section()
+        {
+            let run = &units[k..(k + cut).min(units.len())];
+            let spent = decoder.spent();
+            if let Some(section) = oadec_truehd::Section::decode(run.into(), p, spent) {
+                decoder.give(section);
+            }
+        }
+        let one = if strict {
+            match decoder.decode(&unit.bytes) {
+                Ok(d) => Came::samples(&d, None),
+                Err(oadec_truehd::Error::PresentationGone { .. }) => Came::Gone,
+                Err(e) => Came::Failed(e.to_string()),
+            }
+        } else {
+            match decoder.decode_following(&unit.bytes) {
+                Ok(f) => Came::samples(&f.decoded, f.fault.map(|e| e.to_string())),
+                Err(oadec_truehd::Error::PresentationGone { .. }) => Came::Gone,
+                Err(e) => Came::Failed(e.to_string()),
+            }
+        };
+        // a strict decoder goes on past a fault, and its state after one is
+        // held to be the same too
+        let failed = matches!(one, Came::Failed(_));
+        came.push(one);
+        if failed && !strict {
+            break;
+        }
+    }
+    let end = format!("{:?}\n{:?}", decoder.stats(), decoder.timing());
+    (came, end)
+}
+
+/// Units of the stream [`truehd_threads`] decodes on threads: some runs of
+/// them, which are 128 units at least.
+const THREADED_UNITS: usize = 600;
+
+/// A TrueHD or MLP stream decoded on one thread and on more.
+///
+/// By a decoder given sections of the units to come, as the threads of a
+/// decode give them, against one given none: at every presentation,
+/// concealing and strict, unit for unit the same samples, flags, faults and
+/// errors, and at the end the same counters and timing. And by a decode of
+/// the stream as it arrives, on one thread and on three, the units laid end
+/// to end until they make runs: the same events, samples and verdict. The
+/// first byte of the input says whether a change of configuration is
+/// followed, and how long a section is.
+pub fn truehd_threads(data: &[u8]) {
+    use oadec_engine::stream::{LayoutChange, StreamOptions};
+    use oadec_truehd::OnConfigChange;
+    let Some((&first, stream)) = data.split_first() else {
+        return;
+    };
+    let follow = first & 1 == 1;
+    let policy = if follow {
+        OnConfigChange::Continue
+    } else {
+        OnConfigChange::Stop
+    };
+    let cut = 1 + usize::from(first >> 1) % MAX_UNITS;
+    let Some((units, sync)) = units_from_sync(stream) else {
+        return;
+    };
+    let carried: Vec<usize> = (0..4).filter(|&p| Decoder::new(&sync, p).is_ok()).collect();
+    for strict in [false, true] {
+        for &p in &carried {
+            let one = from_sections(&units, &sync, p, policy, strict, None);
+            let more = from_sections(&units, &sync, p, policy, strict, Some(cut));
+            assert_eq!(
+                one, more,
+                "presentation {p}, strict {strict}: sections of {cut} units differ from none"
+            );
+        }
+    }
+    let Some(&widest) = carried.last() else {
+        return;
+    };
+    let long: Vec<u8> = units
+        .iter()
+        .cycle()
+        .take(THREADED_UNITS)
+        .flat_map(|unit| unit.bytes.iter().copied())
+        .collect();
+    let on = |threads: usize| {
+        let mut options = StreamOptions::new("<fuzz>");
+        options.pcm.presentation = Some(widest);
+        options.pcm.threads = Some(threads);
+        if follow {
+            options.on_layout_change = Some(LayoutChange::Split);
+        }
+        pushed_as(options, &long, || 1 << 16)
+    };
+    assert!(
+        on(1) == on(3),
+        "presentation {widest}: three threads differ from one"
+    );
+}
+
+/// The bits of a major sync, from its `format_info` to its channel meaning,
+/// that [`truehd_threads_repaired`] turns, by their place in the unit.
+const SYNC_FIELDS: std::ops::Range<usize> = 8 * 8..30 * 8;
+
+/// [`truehd_threads`] on the input with a field of its major syncs changed
+/// and its checksums put right. A section is made of a run that opens with a
+/// major sync, and one with a changed field is dropped with its unit while
+/// its CRC says so: only with the CRC right is there a section under a
+/// layout no encoder writes. A change anywhere in a stream seldom meets one
+/// of those fields, and what it does shows where the major syncs of a stream
+/// do not agree. So the first two bytes of the input name the bit to turn
+/// and the major syncs to turn it in (every one, the first, or all the
+/// others), the rest is an input of [`truehd_threads`], and its units are
+/// laid end to end three times before the bit is turned.
+pub fn truehd_threads_repaired(data: &[u8]) {
+    let Some((&[bit, which, how], stream)) = data.split_first_chunk() else {
+        return;
+    };
+    let mut ends = Vec::new();
+    let mut at = 0;
+    while let Some(unit) = stream.get(at..) {
+        let len = oadec_truehd::AuHeader::parse(unit).map_or(0, |header| header.length_bytes());
+        if len < 4 || len > unit.len() || ends.len() == MAX_UNITS {
+            break;
+        }
+        at += len;
+        ends.push(at);
+    }
+    let mut long = stream[..at].repeat(3);
+    // a bit past the fields is none: the input as it is, repaired
+    let bit = SYNC_FIELDS.start + usize::from(bit);
+    let mut syncs = 0;
+    for start in (0..3).flat_map(|k| {
+        let starts = std::iter::once(0).chain(ends.iter().copied());
+        starts.take(ends.len()).map(move |start| k * at + start)
+    }) {
+        let unit = &mut long[start..];
+        if unit.len() <= SYNC_FIELDS.end / 8
+            || oadec_truehd::MajorSync::pattern_at(&unit[4..]).is_none()
+        {
+            continue;
+        }
+        let turned = match which % 3 {
+            0 => true,
+            1 => syncs == 0,
+            _ => syncs > 0,
+        };
+        if turned && SYNC_FIELDS.contains(&bit) {
+            unit[bit / 8] ^= 0x80 >> (bit % 8);
+        }
+        syncs += 1;
+    }
+    oadec_truehd::repair_stream(&mut long);
+    truehd_threads(&[&[how][..], &long].concat());
+}
+
 /// What a stream decoder told, in order: its events, and its samples by
 /// unit.
 #[derive(Debug, Default, PartialEq)]
@@ -694,10 +868,23 @@ impl oadec_engine::stream::StreamSink for Told {
 }
 
 /// Pushes `stream` in pieces whose lengths `cut` gives, and finishes.
-fn pushed(stream: &[u8], mut cut: impl FnMut() -> usize) -> (Told, Result<String, String>) {
-    use oadec_engine::stream::{StreamDecoder, StreamOptions};
+fn pushed(stream: &[u8], cut: impl FnMut() -> usize) -> (Told, Result<String, String>) {
+    pushed_as(
+        oadec_engine::stream::StreamOptions::new("<fuzz>"),
+        stream,
+        cut,
+    )
+}
+
+/// [`pushed`], decoded as `options` ask.
+fn pushed_as(
+    options: oadec_engine::stream::StreamOptions,
+    stream: &[u8],
+    mut cut: impl FnMut() -> usize,
+) -> (Told, Result<String, String>) {
+    use oadec_engine::stream::StreamDecoder;
     let mut told = Told::default();
-    let mut decoder = StreamDecoder::new(StreamOptions::new("<fuzz>"));
+    let mut decoder = StreamDecoder::new(options);
     let mut at = 0;
     while at < stream.len() {
         let end = (at + cut().max(1)).min(stream.len());

@@ -83,6 +83,10 @@ struct Parts {
     /// Writing a part failed: the making of its file, a write, or its
     /// closing.
     failed: bool,
+    /// A line for each file taken back that could not be removed, in the
+    /// order they were tried, until the error of the failure takes them
+    /// ([`Parts::given_up`]).
+    not_taken_back: Vec<String>,
     /// Where the part being written begins, as a sample of its rate
     /// counted from the first of the stream: the time reference of its
     /// `bext` chunk.
@@ -134,6 +138,7 @@ impl Parts {
             said: Vec::new(),
             clipped: None,
             failed: false,
+            not_taken_back: Vec::new(),
             first: 0,
             rate: 0,
             frame_bytes: 0,
@@ -170,6 +175,8 @@ impl Parts {
         if let Some(mut file) = self.file.take() {
             if let Err(e) = file.finish() {
                 self.failed = true;
+                // it took itself back
+                self.not_taken_back.extend(file.given_up());
                 return Err(e.into());
             }
             self.made.extend_from_slice(file.paths());
@@ -245,16 +252,39 @@ impl Parts {
     fn take_back(&mut self) {
         if let Some(mut file) = self.file.take() {
             file.nothing();
+            self.not_taken_back.extend(file.given_up());
         }
         for path in self.made.drain(..) {
-            oadec_spatial::remove_taken_back(&path);
+            self.not_taken_back
+                .extend(oadec_spatial::remove_taken_back(&path));
         }
+    }
+
+    /// The decode failed and the parts were dealt with
+    /// ([`Parts::end_failed`]): a line for each file that could not be
+    /// taken back, for the error to carry.
+    fn given_up(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.not_taken_back)
     }
 
     fn file(&mut self) -> Result<&mut PcmFile> {
         self.file
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("samples came where no part of the output was open"))
+    }
+}
+
+impl Drop for Parts {
+    /// A file taken back that could not be removed, and that no error
+    /// took, is said here, where nothing else could say it.
+    #[allow(
+        clippy::print_stderr,
+        reason = "a file left behind is said, and a drop has no caller to tell"
+    )]
+    fn drop(&mut self) {
+        for line in self.given_up() {
+            eprintln!("{line}");
+        }
     }
 }
 
@@ -472,10 +502,15 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
                 oadec_engine::Error::Refused(e) | oadec_engine::Error::NoStream(e) => (true, e),
                 oadec_engine::Error::Io(e) | oadec_engine::Error::Stream(e) => (false, e),
             };
-            if let Target::File(parts) = &mut sink.target {
-                parts.end_failed(gone);
-            }
-            return Err(e);
+            let lines = match &mut sink.target {
+                Target::File(parts) => {
+                    parts.end_failed(gone);
+                    parts.given_up()
+                }
+                Target::Stdout(..) => Vec::new(),
+            };
+            // what could not be taken back is said before the error
+            return Err(oadec_engine::output::carrying(e, lines));
         }
     };
     let parts = match &sink.target {
@@ -674,6 +709,58 @@ mod tests {
         assert_eq!(name("take.one.wav", 3), Path::new("take.one.003.wav"));
         assert_eq!(name("out", 2), Path::new("out.002"));
         assert_eq!(name("dir/out", 1000), Path::new("dir/out.1000"));
+    }
+
+    /// The parts a failed write takes back that cannot be removed are
+    /// handed over once, for the error: the part being written, whose close
+    /// failed, then the part closed before it. Held open here without
+    /// letting them be deleted, which only Windows refuses a removal for.
+    #[cfg(windows)]
+    #[test]
+    fn r12_p5_parts_hand_over_what_they_could_not_take_back() {
+        use oadec_engine::api::{WavSample, WavSpec};
+        use oadec_engine::output::Container;
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = std::env::temp_dir().join(format!("oadec-parts-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hold = |path: &Path| {
+            std::fs::write(path, b"").unwrap();
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1 | 0x2)
+                .open(path)
+                .unwrap()
+        };
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        let names = ["C".to_string()];
+        let first = dir.join("out.wav");
+        let second = dir.join("out.fails-to-write.002.wav");
+        let held = [hold(&first), hold(&second)];
+        let mut parts = Parts::new(&first, PcmForm::of(Container::Wav)).unwrap();
+        parts.open(spec, &names, &[0x4], 0).unwrap();
+        parts.write(&[1, 2, 3]).unwrap();
+        parts.name = dir.join("out.fails-to-write.wav");
+        parts.next(spec, &names, &[0x4]).unwrap();
+        parts.write(&[4, 5, 6]).unwrap();
+        parts.end_failed(false);
+        let lines = parts.given_up();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, path) in lines.iter().zip([&second, &first]) {
+            let want = format!(
+                "warning: {} could not be taken back after the failed write: ",
+                path.display()
+            );
+            assert!(line.starts_with(&want), "{line}");
+        }
+        assert!(parts.given_up().is_empty());
+        drop((parts, held));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A decode that fails on its stream closes the part being written with

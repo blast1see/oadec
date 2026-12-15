@@ -157,16 +157,17 @@ the two default builds.
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
-whatever bytes they are given, as sixteen plain functions (`src/targets.rs`): the
+whatever bytes they are given, as eighteen plain functions (`src/targets.rs`): the
 TrueHD extractor, the access-unit and segment parsers, the TrueHD decoder, the
 EMDF container in both its carriages, the OAMD and JOC payloads, and the frame
 decoder and the programme decoder of the AC-3 family; and, added since, the
 verdicts every command gives of the same bytes (`verdict_parity`), every presentation
 decoded in one pass (`truehd_multi`), a stream pushed in pieces
-(`stream_push`) and the programme decoder under each of its configurations
-(`eac3_program_config`). The unit parser and the
-TrueHD decoder are there twice, the second time on the input with its
-checksums put right first (below), which is what gets a changed field past
+(`stream_push`), the programme decoder under each of its configurations
+(`eac3_program_config`) and a stream decoded on one thread and on more
+(`truehd_threads`). The unit parser, the
+TrueHD decoder and the decode on threads are there twice, the second time on
+the input with its checksums put right first (below), which is what gets a changed field past
 the checksum over it and into the code behind. A function takes bytes
 and asserts; one that returns has found nothing. "No panic" is the least of
 what they assert. The rest is what two routes to one answer have to agree on:
@@ -301,6 +302,15 @@ object outputs are files whoever asks, because a DAMF set and an ADM file are
 closed by going back over what was written. What a decode says while it runs
 goes to `remarks`, a line at a time: `std::io::stderr()` to hear it as the
 command says it, `std::io::sink()` not to.
+
+A failed write takes back the files it made ([`output.md`](output.md), *When
+writing fails*). A file it cannot remove is not said by the engine: the
+error carries a line for each, `api::not_taken_back(&error)` (of an
+`oadec_engine::Error`, of its `cause()`), and the command says them on
+standard error before the line of the error. A
+`PcmFile` of the caller's own hands its lines over with `given_up()`; one
+dropped with lines nobody took says them on standard error, as an object
+output dropped unfinished does.
 
 ```rust
 use oadec_engine::api::{self, PcmBytes, PcmOptions, Source, VerifyOptions};
