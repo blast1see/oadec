@@ -48,11 +48,13 @@ pub(crate) trait Target: Send + 'static {
     fn takes_payloads(&self) -> bool {
         false
     }
-    /// Closes the files and takes them away: a write failed.
-    fn discard(self)
+    /// Closes the files and takes them away: a write failed. Returns a
+    /// line for each file that could not be removed.
+    fn discard(self) -> Vec<String>
     where
         Self: Sized,
     {
+        Vec::new()
     }
 }
 
@@ -77,8 +79,8 @@ impl Target for Sink {
         self.is_render()
     }
 
-    fn discard(self) {
-        Sink::discard(self);
+    fn discard(self) -> Vec<String> {
+        Sink::discard(self)
     }
 }
 
@@ -297,16 +299,19 @@ impl<S: Target> Behind<S> {
     }
 
     /// Sends what is left, waits for the writer to write it, says what the
-    /// decode said, and gives the sink back; `None` where the writer failed
-    /// and that was handed out already, the sink discarded.
+    /// decode said, and gives the sink back; [`Joined::Discarded`] where
+    /// the writer failed and that was handed out already, the sink
+    /// discarded.
     ///
     /// # Errors
     /// What the writer failed with, if that was not handed out already:
     /// a failed write comes before anything the decode failed on after it.
     /// A sink whose writer failed is discarded, its files taken away
-    /// ([`Target::discard`], docs/output.md); one that is given up for
-    /// another error is dropped, which closes its files.
-    pub(crate) fn join(mut self, remarks: &mut dyn Write) -> Result<Option<S>> {
+    /// ([`Target::discard`], docs/output.md), and what it could not remove
+    /// goes with the error ([`crate::output::carrying`]), or with
+    /// [`Joined::Discarded`] for the error handed out before; one that is
+    /// given up for another error is dropped, which closes its files.
+    pub(crate) fn join(mut self, remarks: &mut dyn Write) -> Result<Joined<S>> {
         let mut error = None;
         if !self.failed && (self.batch.units > 0 || !self.batch.ops.is_empty()) {
             self.batch.units = self.units;
@@ -325,12 +330,15 @@ impl<S: Target> Behind<S> {
         }
         let sink = self.join_thread();
         if self.failed {
-            sink.discard();
-            return error.map_or(Ok(None), Err);
+            let lines = sink.discard();
+            return match error {
+                Some(e) => Err(crate::output::carrying(e, lines)),
+                None => Ok(Joined::Discarded(lines)),
+            };
         }
         match error {
             Some(e) => Err(e),
-            None => Ok(Some(sink)),
+            None => Ok(Joined::Sink(sink)),
         }
     }
 
@@ -352,6 +360,16 @@ impl<S: Target> Drop for Behind<S> {
             let _ = thread.join();
         }
     }
+}
+
+/// What [`Behind::join`] gives back.
+pub(crate) enum Joined<S> {
+    /// The sink, everything handed to it written.
+    Sink(S),
+    /// The writer failed, and its error was handed out before: the sink
+    /// was discarded, and these are the lines of the files it could not
+    /// remove, for whatever error the run ends on.
+    Discarded(Vec<String>),
 }
 
 /// What the decode says, held in its place among the writes.
@@ -464,8 +482,9 @@ mod tests {
             self.call(format!("event {} {}", event.id, event.sample_pos))
         }
 
-        fn discard(self) {
+        fn discard(self) -> Vec<String> {
             *self.discarded.lock().unwrap() = true;
+            vec![HELD.to_string()]
         }
     }
 
@@ -510,9 +529,24 @@ mod tests {
         }
     }
 
+    /// What a discarded [`Kept`] could not remove.
+    const HELD: &str = "warning: held could not be taken back";
+
+    /// What a run ends on: the error, written as the command line writes
+    /// it, and the lines that go before it.
+    type Ended = (String, Vec<String>);
+
+    fn ended(result: &Result<()>) -> Ended {
+        match result {
+            Ok(()) => ("Ok(())".to_string(), Vec::new()),
+            Err(e) => (format!("{e:#}"), crate::output::not_taken_back(e)),
+        }
+    }
+
     /// What the decode loop did before: every call in place, the first error
-    /// ends it.
-    fn at_once(steps: &[Step], fail_at: usize) -> (Vec<String>, Vec<String>, String) {
+    /// ends it, and a sink whose write failed is discarded, which says the
+    /// file it cannot remove before the error.
+    fn at_once(steps: &[Step], fail_at: usize) -> (Vec<String>, Vec<String>, Ended) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut sink = Kept {
             log: Arc::clone(&log),
@@ -541,11 +575,15 @@ mod tests {
             Ok(())
         })();
         let log = log.lock().unwrap().clone();
-        (heard.0, log, format!("{result:?}"))
+        let mut end = ended(&result);
+        if end.0.contains("call") {
+            end.1.push(HELD.to_string());
+        }
+        (heard.0, log, end)
     }
 
     /// The same through [`Behind`], as the object outputs drive it.
-    fn behind(steps: &[Step], fail_at: usize, units: usize) -> (Vec<String>, Vec<String>, String) {
+    fn behind(steps: &[Step], fail_at: usize, units: usize) -> (Vec<String>, Vec<String>, Ended) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = Kept {
             log: Arc::clone(&log),
@@ -577,16 +615,17 @@ mod tests {
         })();
         let result = match w.join(&mut heard) {
             Err(e) => Err(e),
-            Ok(_) => pass,
+            Ok(Joined::Discarded(lines)) => pass.map_err(|e| crate::output::carrying(e, lines)),
+            Ok(Joined::Sink(_)) => pass,
         };
         let log = log.lock().unwrap().clone();
-        let result = format!("{result:?}");
+        let result = ended(&result);
         // a sink whose write failed is discarded, its files taken away, and
         // no other is
         assert_eq!(
             *discarded.lock().unwrap(),
-            result.contains("call"),
-            "{result}"
+            result.0.contains("call"),
+            "{result:?}"
         );
         (heard.0, log, result)
     }
@@ -595,7 +634,9 @@ mod tests {
     /// lines with the same write calls, makes the same calls of the sink,
     /// and ends on the same error as the decode that wrote in place: a write
     /// that failed before a decode error comes first, and nothing said after
-    /// a failed write is said.
+    /// a failed write is said. The error carries what the discarded sink
+    /// could not remove, whether the writer's failure was handed out at the
+    /// join or before it (round 12, P5).
     #[test]
     fn the_writer_behind_does_and_says_what_the_decode_did() {
         let mut seed = 0xD1B5_4A32_D192_ED03u64;
@@ -640,7 +681,7 @@ mod tests {
             let want = at_once(&steps, fail_at);
             let got = behind(&steps, fail_at, batch);
             assert_eq!(got, want, "trial {trial}");
-            failures[match want.2.as_str() {
+            failures[match want.2.0.as_str() {
                 "Ok(())" => 0,
                 e if e.contains("call") => 1,
                 _ => 2,

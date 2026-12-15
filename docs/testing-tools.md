@@ -261,6 +261,15 @@ closed by going back over what was written. What a decode says while it runs
 goes to `remarks`, a line at a time: `std::io::stderr()` to hear it as the
 command says it, `std::io::sink()` not to.
 
+A failed write takes back the files it made ([`output.md`](output.md), *When
+writing fails*). A file it cannot remove is not said by the engine: the
+error carries a line for each, `api::not_taken_back(&error)` (of an
+`oadec_engine::Error`, of its `cause()`), and the command says them on
+standard error before the line of the error. A
+`PcmFile` of the caller's own hands its lines over with `given_up()`; one
+dropped with lines nobody took says them on standard error, as an object
+output dropped unfinished does.
+
 ```rust
 use oadec_engine::api::{self, PcmBytes, PcmOptions, Source, VerifyOptions};
 

@@ -1775,6 +1775,10 @@ where
     match result {
         Ok(code) => code,
         Err(err) => {
+            // the files the failure could not take back, before its error
+            for line in oadec_engine::output::not_taken_back(&err) {
+                eprintln!("{line}");
+            }
             eprintln!("error: {err:#}");
             ExitCode::from(2)
         }

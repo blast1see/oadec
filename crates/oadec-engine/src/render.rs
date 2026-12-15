@@ -445,8 +445,16 @@ impl RenderWriter {
         self.out.paths()
     }
 
-    /// Closes the file and says what was rendered.
-    pub(crate) fn finish(mut self) -> io::Result<Rendered> {
+    /// Closes the file and says what was rendered. A close that fails
+    /// takes the files back, and the error carries what could not be
+    /// removed ([`crate::output::NotTakenBack`]), as it does where a write
+    /// failed before and took them back then.
+    pub(crate) fn finish(mut self) -> anyhow::Result<Rendered> {
+        self.close()
+            .map_err(|e| crate::output::carrying(e.into(), self.out.given_up()))
+    }
+
+    fn close(&mut self) -> io::Result<Rendered> {
         self.flush()?;
         let mut said = Vec::new();
         let ears = self.binaural.is_some();
