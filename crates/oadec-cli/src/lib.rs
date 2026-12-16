@@ -215,6 +215,9 @@ enum Command {
         /// are decoded (--format pcm or wav; see docs/streaming.md). Nothing
         /// else is written to standard output then: the summary, the
         /// warnings and the verdict go to standard error.
+        ///
+        /// A sample output file can replace an existing file. If the file is
+        /// opened and the input contains no stream, the output file is removed.
         #[arg(short, long)]
         output: PathBuf,
         /// Presentation to decode (0 = 2ch, 1 = 6ch, 2 = 8ch, 3 = 16ch objects);
@@ -788,6 +791,64 @@ fn say_aht_coupling_fill_of_truehd(
         crate::args::say_aht_coupling_fill(err, given, false, true)?;
     }
     Ok(())
+}
+
+/// Keeps early remarks until the engine announces an open object programme.
+/// On acceptance the fill line still comes first. On refusal only the
+/// engine's remarks are released.
+struct ObjectRemarks<'a> {
+    err: &'a mut dyn std::io::Write,
+    fill: Option<&'static str>,
+    pending: Vec<u8>,
+}
+
+impl std::io::Write for ObjectRemarks<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let Some(fill) = self.fill else {
+            return self.err.write(bytes);
+        };
+        self.pending.extend_from_slice(bytes);
+        // `write_as` announces the programme after validating JOC and opening
+        // the sink. Write calls can split the announcement across chunks.
+        if self
+            .pending
+            .split(|&b| b == b'\n')
+            .any(|line| line.starts_with(b"program: "))
+        {
+            self.fill = None;
+            let pending = std::mem::take(&mut self.pending);
+            writeln!(self.err, "{fill}")?;
+            self.err.write_all(&pending)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.err.flush()
+    }
+}
+
+fn run_eac3_objects(
+    source: &Source,
+    output: &std::path::Path,
+    options: &damf::Options,
+    compat: JocCompat,
+    compat_given: bool,
+    fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
+    err: &mut dyn std::io::Write,
+) -> anyhow::Result<Verdict> {
+    let fill = args::aht_coupling_fill_said(fill_given, true, options.core.dither);
+    let Some(fill) = fill else {
+        return eac3_objects::run_as(source, output, options, compat, compat_given, err);
+    };
+    let mut remarks = ObjectRemarks {
+        err,
+        fill: Some(fill),
+        pending: Vec::new(),
+    };
+    let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);
+    remarks.err.write_all(&remarks.pending)?;
+    result
 }
 
 /// Standard input, where the command line names it (`-`), to be read once as
@@ -1509,22 +1570,16 @@ where
                         let free = joc_tap
                             .as_deref()
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
-                        // said once the dump is allowed
-                        let free = free.and_then(|()| {
-                            // what the decode was given, not what was asked
-                            let said = fill_given.map(|_| options.aht_coupling_fill);
-                            crate::args::say_aht_coupling_fill(err, said, true, !no_dither)
-                                .map_err(Into::into)
-                        });
                         match free {
                             Err(e) => Err(e),
                             Ok(()) => {
-                                eac3_objects::run_as(
+                                run_eac3_objects(
                                     &source,
                                     &output,
                                     &options,
                                     joc_compat,
                                     joc_compat_given.is_some(),
+                                    fill_given.map(|_| options.aht_coupling_fill),
                                     err,
                                 )
                                 .and_then(|verdict| {
