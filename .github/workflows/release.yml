@@ -1,8 +1,8 @@
 name: Release
 
-# CI builds the binary on every push but keeps it as a short-lived workflow
-# artifact. A tag `v*` builds the command-line tool on Windows and Linux and
-# publishes the archives and their SHA-256 sums as a release.
+# CI builds the binary to check that it compiles. A tag `v*` builds the
+# command-line tool for Windows x64, Linux x64 and arm64, and macOS arm64,
+# then publishes the archives and their SHA-256 sums as a release.
 #
 # Three jobs, each needing the one before it:
 #
@@ -13,7 +13,7 @@ name: Release
 #   holds the binary in it to the recorded transcripts of the fixtures: what
 #   is tested is the file a person downloads, not the one cargo left behind.
 # - `publish` is the only job that may write. It checks the sums once more
-#   and creates the release with all four files at once. It cannot replace a
+#   and creates the release with all eight files at once. It cannot replace a
 #   file of a release that exists: `gh release create` fails there.
 #
 # There is no manual run. A run that failed before `publish` can be run again
@@ -101,6 +101,12 @@ jobs:
           - os: ubuntu-latest
             suffix: linux-x64
             exe: oadec
+          - os: ubuntu-24.04-arm
+            suffix: linux-arm64
+            exe: oadec
+          - os: macos-26
+            suffix: macos-arm64
+            exe: oadec
     env:
       NAME: oadec-${{ github.ref_name }}-${{ matrix.suffix }}
       EXE: ${{ matrix.exe }}
@@ -130,10 +136,14 @@ jobs:
             7z a "$NAME.zip" "$NAME" > /dev/null
             asset="$NAME.zip"
           else
-            tar czf "$NAME.tar.gz" "$NAME"
+            COPYFILE_DISABLE=1 tar czf "$NAME.tar.gz" "$NAME"
             asset="$NAME.tar.gz"
           fi
-          sha256sum "$asset" > "$asset.sha256"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            shasum -a 256 "$asset" > "$asset.sha256"
+          else
+            sha256sum "$asset" > "$asset.sha256"
+          fi
           rm -r "$NAME"
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
@@ -144,7 +154,11 @@ jobs:
         env:
           ASSET: ${{ steps.archive.outputs.asset }}
         run: |
-          sha256sum -c "$ASSET.sha256"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            shasum -a 256 -c "$ASSET.sha256"
+          else
+            sha256sum -c "$ASSET.sha256"
+          fi
           mkdir unpacked
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z x "$ASSET" -ounpacked > /dev/null
@@ -204,12 +218,17 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: The four files, and the sums hold
+      - name: The eight files, and the sums hold
         working-directory: dist
         run: |
-          found=$(ls | LC_ALL=C sort | tr '\n' ' ')
-          wanted=$(printf '%s\n' "oadec-$TAG-linux-x64.tar.gz" "oadec-$TAG-linux-x64.tar.gz.sha256" \
-            "oadec-$TAG-windows-x64.zip" "oadec-$TAG-windows-x64.zip.sha256" | LC_ALL=C sort | tr '\n' ' ')
+          archives=(
+            "oadec-$TAG-linux-arm64.tar.gz"
+            "oadec-$TAG-linux-x64.tar.gz"
+            "oadec-$TAG-macos-arm64.tar.gz"
+            "oadec-$TAG-windows-x64.zip"
+          )
+          found=$(ls -A | LC_ALL=C sort | tr '\n' ' ')
+          wanted=$(printf '%s\n' "${archives[@]}" "${archives[@]/%/.sha256}" | LC_ALL=C sort | tr '\n' ' ')
           echo "to publish: $found"
           test "$found" = "$wanted"
           for sum in *.sha256; do
@@ -219,7 +238,7 @@ jobs:
             echo "### SHA-256 of $TAG"
             echo
             echo '```'
-            sha256sum "oadec-$TAG-linux-x64.tar.gz" "oadec-$TAG-windows-x64.zip"
+            sha256sum "${archives[@]}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

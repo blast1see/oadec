@@ -6,6 +6,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Experimental macOS arm64 and Linux arm64 release archives, tested only in CI.
+
 ## [0.15.0] - 2026-12-16
 
 ### Breaking
