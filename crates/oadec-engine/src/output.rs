@@ -1163,8 +1163,8 @@ pub(crate) fn held(path: &Path) -> File {
 
 /// In the tests, how the line of a file that could not be taken back
 /// begins ([`oadec_spatial::remove_taken_back`]); the system's reason
-/// follows.
-#[cfg(test)]
+/// follows. Only the tests on Windows can keep a file from being removed.
+#[cfg(all(test, windows))]
 pub(crate) fn not_taken_back_line(path: &Path) -> String {
     format!(
         "warning: {} could not be taken back after the failed write: ",
