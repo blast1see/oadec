@@ -874,6 +874,10 @@ seamless branch; one that does not is `timing.invalid_branch`. Dolby's
 high-level description has no clause on a join: section 2.7 gives the buffer
 and a frame for each access unit, and says nothing of a jump.
 
+A synthetic timing test checks that the previous access unit can fill the
+branch delivery interval exactly and that one more word fails both the FIFO
+duration and data-rate conditions.
+
 A jump that is not a valid branch, at which both clocks move on, the input
 one by more than 75 ms (the longest interval the model lets two units of one
 stretch arrive apart, so the units stopped arriving for that long) and the
