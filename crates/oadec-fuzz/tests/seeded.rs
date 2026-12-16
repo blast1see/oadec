@@ -150,6 +150,8 @@ targets!(
     eac3_program_config,
     pipeline_push,
     spool_merge,
+    truehd_threads,
+    truehd_threads_repaired,
 );
 
 /// A target added to the crate and not to the list above would never run.

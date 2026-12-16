@@ -112,19 +112,62 @@ python tools/old_new.py --old old/oadec --new target/release/oadec \
     --decode-all --tmp <a directory with room> --out old-new.json <streams or directories>
 ```
 
+# A slower build or slower code
+
+Code that a command never runs can still change its time: it moves the hot loops
+behind it across the boundaries the processor fetches by. Two builds of one
+source from two paths have read 2.7% apart that way. When `tools/bench.py
+--compare` shows a difference of that size, compare a second pair in which every
+function, and every block not fallen into, starts at a multiple of 64 bytes.
+
+Build both revisions in one tree and one target directory, because the path is
+part of what moves, and with one compiler, because a revision's own
+`rust-toolchain.toml` may name another. In bash, from the repository, with `OLD`
+and `NEW` set to the two revisions:
+
+```sh
+git worktree add --detach ../oadec-aligned "$OLD"
+(
+  set -e
+  cd ../oadec-aligned
+  export RUSTUP_TOOLCHAIN=1.99.1 CARGO_TARGET_DIR=target/aligned
+  export RUSTFLAGS="-C llvm-args=-align-all-functions=6 -C llvm-args=-align-all-nofallthru-blocks=6"
+  for side in old new; do
+    if [ $side = old ]; then git checkout -q --detach "$OLD"; else git checkout -q --detach "$NEW"; fi
+    cargo build --release --locked -p oadec-cli
+    mkdir -p bin/$side && cp target/aligned/release/oadec* bin/$side/
+  done
+)
+python tools/bench.py --compare ../oadec-aligned/bin/old/oadec ../oadec-aligned/bin/new/oadec \
+    --runs 41 --out aligned.json <streams or directories>
+```
+
+The 6 is a power of two: 64 bytes. On Windows the binaries are `oadec.exe`. Give
+the revisions as commits or tags; `HEAD` would be read in the new tree.
+
+- A difference that stays in the aligned pair is in the code. Look for it there.
+- One that goes away or turns round came with the layout, and no line of the change
+  will be found to cost it.
+
+The aligned build answers only that question. It is larger, the precompiled
+standard library in it is not aligned, its times are not the release's, and the
+release profile does not use these flags. The pair a release is judged by is still
+the two default builds.
+
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
-whatever bytes they are given, as sixteen plain functions (`src/targets.rs`): the
+whatever bytes they are given, as eighteen plain functions (`src/targets.rs`): the
 TrueHD extractor, the access-unit and segment parsers, the TrueHD decoder, the
 EMDF container in both its carriages, the OAMD and JOC payloads, and the frame
 decoder and the programme decoder of the AC-3 family; and, added since, the
 verdicts every command gives of the same bytes (`verdict_parity`), every presentation
 decoded in one pass (`truehd_multi`), a stream pushed in pieces
-(`stream_push`) and the programme decoder under each of its configurations
-(`eac3_program_config`). The unit parser and the
-TrueHD decoder are there twice, the second time on the input with its
-checksums put right first (below), which is what gets a changed field past
+(`stream_push`), the programme decoder under each of its configurations
+(`eac3_program_config`) and a stream decoded on one thread and on more
+(`truehd_threads`). The unit parser, the
+TrueHD decoder and the decode on threads are there twice, the second time on
+the input with its checksums put right first (below), which is what gets a changed field past
 the checksum over it and into the code behind. A function takes bytes
 and asserts; one that returns has found nothing. "No panic" is the least of
 what they assert. The rest is what two routes to one answer have to agree on:
@@ -259,6 +302,15 @@ object outputs are files whoever asks, because a DAMF set and an ADM file are
 closed by going back over what was written. What a decode says while it runs
 goes to `remarks`, a line at a time: `std::io::stderr()` to hear it as the
 command says it, `std::io::sink()` not to.
+
+A failed write takes back the files it made ([`output.md`](output.md), *When
+writing fails*). A file it cannot remove is not said by the engine: the
+error carries a line for each, `api::not_taken_back(&error)` (of an
+`oadec_engine::Error`, of its `cause()`), and the command says them on
+standard error before the line of the error. A
+`PcmFile` of the caller's own hands its lines over with `given_up()`; one
+dropped with lines nobody took says them on standard error, as an object
+output dropped unfinished does.
 
 ```rust
 use oadec_engine::api::{self, PcmBytes, PcmOptions, Source, VerifyOptions};

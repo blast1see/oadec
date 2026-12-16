@@ -6,6 +6,135 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_engine::api::PcmOptions`, `api::ObjectOptions` (the same type as
+  `damf::Options`) and `decode::Options` take `threads`**, the threads of a
+  TrueHD decode. Code outside the workspace that builds one with every field
+  named must name it.
+- **`oadec_spatial::remove_taken_back` returns the line of a file it could
+  not remove (`Option<String>`) instead of printing it, and `DamfError` has a
+  new variant `NotTakenBack`** that `DamfWriter::create` returns with the
+  files of a half-made set it could not remove. The engine carries such lines
+  with its error, in an `api::NotTakenBack` that `output::carrying` puts on
+  top of it: `api::not_taken_back(&error)` gives them, `output::causes`
+  walks the chain beneath them, and `PcmFile::given_up()` hands over those of
+  a file. A `PcmFile` or object sink dropped without handing them over still
+  prints them on standard error. What the command line writes, and in what
+  order, does not change.
+- **Some defaults of the library change, with nothing to see when building.**
+  `AhtCouplingFill::default()` is now `Dolby`, and so is the fill that
+  `Decoder`, `ProgramConfig`, `Frame::parse`, `PcmOptions` and the options of
+  an object decode take when none is given; and `render::downmixes` and
+  `render::RenderTo::follows_warp` are now true of 5.1.2 and 5.1.4. What is
+  decoded or rendered changes; see *Changed*.
+
+### Added
+
+- **`decode --threads N`**: a TrueHD presentation decoded on N threads (1 to
+  16, the decode's own among them; 1 when absent, and no thread is begun
+  then). To samples, DAMF, ADM and with `--render`, from a file or standard
+  input. What is written, what is said and the exit code do not depend on N.
+  On the streams measured, 16 channels to PCM take 0.47 of the time with
+  `--threads 3`, and no more than 1.02 of it on one processor. More than three
+  gain little. What is held for them is bounded: at most 44 MiB more on the
+  lawful streams measured, at 16 threads. Presentation 0 is decoded on one
+  thread whatever N is; `-p all` and an AC-3 or E-AC-3 stream refuse the
+  option (`docs/truehd.md`).
+- `oadec_truehd::Section`, with `Decoder::give`, `Decoder::wants_section`,
+  `Decoder::spent` and `Section::bytes_a_unit`: a run of access units decoded
+  apart from what is before it. `Segment::is_sound`.
+- `oadec_engine::threads`: `MOST_THREADS`, and `quiet_threads`, which a
+  program may call once so that a panic in a thread of a decode is told once,
+  by the thread that called the decode. The library itself sets no panic
+  hook. `api::THREADS_ARE_TRUEHD`.
+- Two fuzz targets, `truehd_threads` and `truehd_threads_repaired`.
+
+### Changed
+
+- **The default decode of some E-AC-3 streams changes.** The coefficients
+  without bits of a coupling channel coded with the adaptive hybrid
+  transform take the dither Dolby Reference Player 4.3 was measured to draw
+  there: `--aht-coupling-fill dolby` is the default, of `decode` and of the
+  library (`AhtCouplingFill`, `Decoder`, `ProgramConfig`, `Frame::parse`,
+  `PcmOptions`, the options of an object decode), and no longer
+  experimental. `--aht-coupling-fill none` gives the decode of 0.14.0 byte
+  for byte, and `--no-dither` draws nothing whichever is chosen. In an exam
+  sealed beforehand the coupled band of the centre came 47 to 71 dB closer
+  to Dolby's decode on seven of seven 5.1 streams at 256 kbit/s; on six 2.0
+  streams at 128 kbit/s no harm was seen, and no gain is claimed. Not
+  measured: 7.1 with dependent substreams, and enhanced coupling, which
+  takes no fill. `compare`, which has no such option, takes the fill too: a
+  reference decoded with `none`, or by 0.14.0, is no longer equal to it on
+  such a stream, and differs at the level of the dither. The line on stderr
+  is said only where the option is given. Of the 127 streams of the corpus
+  nine change. On a stream the fill changes, `decode` and `verify` take 2 to
+  3 per cent more time than in 0.14.0 (measured on a short stream: about
+  3 ms); `decode --aht-coupling-fill none` is as quick as 0.14.0.
+- **`decode --render` of a TrueHD stream to 5.1 and 7.1.4 is no longer
+  experimental.** Round 12 set it against Dolby's renderer on titles held out
+  from the making of the renderer, by rules sealed beforehand: 18 of 18
+  windows of 30 seconds passed in each of the two layouts. 2.0 stays
+  experimental: 15 of 18 passed, and one window fell below the 25 dB the
+  rule allows any window. Dolby's reference refused to give the objects of
+  9 of the 18 titles chosen, so 18 of the 24 planned windows were measured,
+  the fewest the rule accepts. The other layouts stay experimental. What a
+  render writes is unchanged; the help of `--render`, the README and
+  `docs/render.md` (*The TrueHD exam of round 12*) say the split.
+- A decode of a stream as it arrives writes everything read before a read
+  error but the access unit the error cuts, and then gives the error. How
+  much came out used to depend on how far the checks were behind. A stream
+  that breaks off inside its first 64 KiB still gives the error and no
+  samples.
+- **`--render` pans the top loudspeakers where Dolby's render has them**: at
+  15/62 and 47/62 of the room and not at 0.25 and 0.75, the figures TS 103 448
+  annex A prints. It changes the top loudspeakers of 5.1.2, 5.1.4, 7.1.2 and
+  7.1.4, and binaural. The quiet side of a pair was up to 5.7 dB too low,
+  counting the loudspeakers the old render had above −35 dB, and up to 11.5 dB
+  too low below that. The one coefficient was fitted to Dolby's output and
+  then confirmed on new material: 40 points, within 0.0082 dB
+  (`docs/render.md`, *The top targets*).
+- **`--render 5.1.2` and `5.1.4` follow the stream's warp mode**: under
+  `normal` the surrounds are panned at the back of the room for objects, as
+  Dolby's render has them, and not at the side. An object below the ceiling
+  can change by up to 11.7 dB on the loudspeakers the old render had above
+  −35 dB, and front loudspeakers it left silent now play, at up to about
+  −5 dB of the object, as they do in Dolby's render. Bed channels, the top
+  loudspeakers and the render of streams of another mode are not changed by
+  this: under Lo/Ro and Pro Logic IIx the surrounds stay at the side, and
+  Dolby's Lo/Ro was seen to differ. Measured on E-AC-3 JOC; applied to TrueHD
+  by inference (`docs/render.md`, *The surrounds of 5.1.2 and 5.1.4*).
+- With these two layouts `--warp-mode` is now taken, and the render says which
+  mode it followed. A stream that declares no mode is read as warping, with
+  the surrounds at the side as before, and the run now says so in a `note:`; a
+  mode given that is not the stream's is counted as `approximations: 1 warp
+  mode setting`; and a render from standard input looks for the mode in at
+  most the first 64 MiB of the stream, as 5.1 and 2.0 do
+  (`docs/streaming.md`). In the library, `render::downmixes` and
+  `render::RenderTo::follows_warp` are now true of 5.1.2 and 5.1.4 too, which
+  are no downmix but follow the warp mode; the name of the first is kept.
+- **`verify --require-profile atsc` and `cmaf` take a `convsync` of 1 inside
+  an access unit for the beginning of the next.** The first access unit cut
+  this way is named with the blocks it has, and after a lost syncframe the
+  access units are counted again from the next `convsync`, where every later
+  one used to be counted out of step. Streams of six blocks a syncframe, which
+  carry no `convsync`, are judged by this as before (`docs/eac3.md`).
+
+### Fixed
+
+- **`info`, `verify` and every decode hung on a damaged TrueHD stream** whose
+  first restart header states an output time before its first input. The time
+  is now placed, and the stream is judged like any other. 0.14.0 hangs on it
+  too.
+- **`verify --require-profile atsc` no longer refuses a stream of two
+  programmes that each have a dependent substream 0.** Each independent
+  substream numbers its dependent substreams from 0 (A/52 E.2.3.1.2), and the
+  blocks of both were summed ("12 blocks of dependent substream 0"). A
+  dependent substream is now of the independent one it follows, and one that
+  lacks blocks is named with it where that is not independent substream 0.
+
 ## [0.14.0] - 2026-12-12
 
 ### Breaking

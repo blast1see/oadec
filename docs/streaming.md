@@ -321,20 +321,19 @@ mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o fil
 
 A render is the object decode with the renderer behind it, and what is
 said above of an object output from standard input holds of it, with one
-difference, of the warp mode. A render to 5.1 or 2.0 follows the stream's
-warp mode, which it reads, as `--warp-mode stream` does, from the first
-whole payload, looked for in the first 64 MiB of a stream read once; where
-none is in them, the render reads the stream as warping after the note
+difference, of the warp mode. A render to 5.1, 2.0, 5.1.2 or 5.1.4 follows the
+stream's warp mode, which it reads, as `--warp-mode stream` does, from the
+first whole payload, looked for in the first 64 MiB of a stream read once;
+where none is in them, the render reads the stream as warping after the note
 `no whole Object Audio Metadata payload in the first 64 MiB of a stream read
 as it arrives`, where the render of the file would have looked further and
-might have followed another mode, and only there can the two differ. A
-render to the other layouts uses no warp mode and looks for none: of a
-TrueHD stream it holds the first second at most, while it looks for the first
-payload. Before, standard input was taken into memory whole and then read
-as a file. The files written and the exit code are those of the render of
-the file; a test holds it on both object fixtures and every target, and on
-a stream longer than the memory a decode is allowed (`cli_output.rs`,
-`cli_stdin.rs`).
+might have followed another mode, and only there can the two differ. A render
+to the other layouts uses no warp mode and looks for none: of a TrueHD stream
+it holds the first second at most, while it looks for the first payload.
+Before, standard input was taken into memory whole and then read as a file.
+The files written and the exit code are those of the render of the file; a
+test holds it on both object fixtures and every target, and on a stream longer
+than the memory a decode is allowed (`cli_output.rs`, `cli_stdin.rs`).
 
 Memory of a whole film, the peak of the private bytes of the process (round
 11): a TrueHD film of 2.6 GB rendered to 7.1.4 took 9.9 MiB from a
@@ -493,11 +492,16 @@ One thread reads the stream into pieces of 64 KiB and puts them in a queue of
 slowly holds the reading back and the memory of the run does not grow with
 the stream. The decode takes the pieces in turn and frames them into access
 units or syncframes. Whenever the queue is empty, what is waiting to go to
-standard output goes out before the decode waits for more.
+standard output goes out before the decode waits for more; and before a read
+that fails ends the decode, what was read before it goes out, but for the
+access unit the error cuts.
 
 What tells the codecs apart is the first 64 KiB of the stream, all of it where
 the stream is shorter: what a decode of a file reads of its head to do the
 same. It is decoded as the rest of the stream is, once the codec is known.
+Until then nothing goes out, neither where the decode waits for more nor
+before a read that fails: a stream that breaks off with an error inside its
+first 64 KiB gives that error and no samples.
 
 A TrueHD access unit goes to the decoder and to the checks of `verify`, which
 run on a thread of their own, in batches of 64 units and 1 024 units behind
@@ -506,6 +510,11 @@ are made on the units the decode reads, and on no copy of the stream. A unit
 is told when its checks are in: its findings first, then what the decode said
 of it, then its samples. So the samples, the report and the order of its
 findings are the same on every run, whatever the threads did.
+
+With `--threads N` a run of units is gathered before the decode comes to it,
+so that other threads can read it ahead ([`truehd.md`](truehd.md#a-decode-on-threads)).
+A queue that stays empty for 20 milliseconds is one the decode waits on: what
+was gathered is then decoded as it would be without the option, and goes out.
 
 An AC-3 or E-AC-3 stream is checked by the pass that decodes it, as a decode
 of a file has always been. Its syncframes are cut from the bytes as the reader

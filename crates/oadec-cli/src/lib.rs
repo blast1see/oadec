@@ -265,7 +265,8 @@ enum Command {
         /// output is 32-bit float samples in the layout's channel order, or
         /// left and right (--format wav, pcm, caf or w64; --sample-format
         /// for integers, --split-mono for a file of each); 5.1 and 2.0 are the
-        /// downmixes the stream's warp mode names, or --warp-mode. The
+        /// downmixes the stream's warp mode names, or --warp-mode, and 5.1.2
+        /// and 5.1.4 have their surrounds where it puts them. The
         /// loudspeakers are the panner targets of ETSI TS 103 448 annex A,
         /// and objects behind the front and away from ear level are trimmed
         /// as its clause 5.3 says, by the stream's trims (2.0 by those of the
@@ -275,9 +276,10 @@ enum Command {
         /// positions and trimmed there, as Dolby's renderer was measured to,
         /// where that was measured; elsewhere they are untrimmed, by table 6
         /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
-        /// programme is refused. E-AC-3 JOC to 2.0, 5.1 and 7.1.4 passed an
-        /// exam against Dolby's renderer; a TrueHD stream, and every other
-        /// layout, are EXPERIMENTAL: see docs/render.md for what is measured.
+        /// programme is refused. E-AC-3 JOC to 2.0, 5.1 and 7.1.4, and TrueHD
+        /// to 5.1 and 7.1.4, passed an exam against Dolby's renderer; TrueHD
+        /// to 2.0, and every other layout, are EXPERIMENTAL: see
+        /// docs/render.md for what is measured.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
         /// --render binaural: the head-related impulse responses to fold the
@@ -317,6 +319,16 @@ enum Command {
         /// queue across frames, so a frame is not a clean entry point.
         #[arg(long, value_name = "SECONDS")]
         start: Option<f64>,
+        /// TrueHD: decode on N threads, 1 to 16: this one and N - 1 that read
+        /// runs of access units ahead of it, each from a major sync. 1 when
+        /// absent: no other thread decodes. What is written and said is the
+        /// same for every N. 3 is about as fast as it gets, because the
+        /// checks of the stream beside the decode then take longer than the
+        /// decode; more threads take more memory. Presentation 0 is decoded
+        /// on one thread whatever N is (docs/truehd.md). -p all and an AC-3
+        /// or E-AC-3 stream refuse it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=oadec_engine::threads::MOST_THREADS as i64))]
+        threads: Option<u8>,
         /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
         #[arg(long)]
         no_bed_conform: bool,
@@ -363,8 +375,8 @@ enum Command {
         /// payload), a given one, or `none`, which Dolby's encoders read as
         /// warping. Without this the output names the stream's (since round
         /// 10; `none` is the output of 0.12.0). See docs/dolby-tools.md.
-        /// --render 5.1 or 2.0: the warp mode the downmix follows, the
-        /// stream's when this is absent (docs/render.md).
+        /// --render 5.1, 2.0, 5.1.2 or 5.1.4: the warp mode the render
+        /// follows, the stream's when this is absent (docs/render.md).
         #[arg(long, value_enum, value_name = "MODE")]
         warp_mode: Option<WarpArg>,
         /// DAMF: the trim configurations the header writes: the stream's
@@ -498,7 +510,7 @@ enum Command {
         /// channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 (a 3/2 core and
         /// a dependent substream of the side and rear pairs), by a rule
         /// measured on Dolby's decoder; a decode with it is not claimed to
-        /// equal Dolby's. Best given with --aht-coupling-fill dolby, which
+        /// equal Dolby's. Best with the default of --aht-coupling-fill, which
         /// it does not set. Off when absent; the report says where it was
         /// applied and why not elsewhere. An AC-3 stream and a programme
         /// with dependent substreams in any other arrangement are decoded as
@@ -509,13 +521,15 @@ enum Command {
         /// and a TrueHD stream refuse it.
         #[arg(long)]
         decorrelate: bool,
-        /// E-AC-3, EXPERIMENTAL: what the coefficients without bits of a
-        /// coupling channel coded with the hybrid transform give the coupled
-        /// channels. none (the default) leaves them at zero, as the standard
-        /// has them; dolby draws the dither Dolby Reference Player 4.3 was
-        /// measured to draw there, and is said on stderr. Enhanced coupling
-        /// takes none. With --no-dither and in a TrueHD stream it is not
-        /// refused: it says on stderr that it changes nothing there.
+        /// E-AC-3: what the coefficients without bits of a coupling channel
+        /// coded with the hybrid transform give the coupled channels. dolby
+        /// (the default) draws the dither Dolby Reference Player 4.3 was
+        /// measured to draw there; none leaves them at zero, as the standard
+        /// has them and as every version up to 0.14.0 did unasked. Enhanced
+        /// coupling takes none, and with --no-dither nothing is drawn,
+        /// whichever is chosen. dolby is said on stderr where it is given;
+        /// with --no-dither and in a TrueHD stream it is not refused, and
+        /// says that it changes nothing there.
         #[arg(long, value_enum, value_name = "FILL")]
         aht_coupling_fill: Option<crate::args::AhtCouplingFillArg>,
     },
@@ -716,6 +730,10 @@ const EVERY_TAKES_LITTLE: &str = "-p all decodes a TrueHD stream to samples: it 
      --order and --keep-duplicates, and none of the options of an object output or of an AC-3 \
      family decode";
 
+/// What `-p all` with `--threads` is told.
+const EVERY_IS_ON_ONE_THREAD: &str = "-p all decodes every presentation in one pass on one \
+     thread: --threads reads ahead for the decode of one presentation";
+
 /// What `--sample-format` or `--split-mono` with an object output is told.
 const SAMPLE_FORM_IS_SAMPLES: &str = "--sample-format and --split-mono shape a decode to \
      samples: they apply to --format pcm, wav, caf or w64 and to --render; an object output \
@@ -760,11 +778,14 @@ fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
 /// opened ends on that error alone.
 fn say_aht_coupling_fill_of_truehd(
     err: &mut dyn std::io::Write,
-    fill: oadec_eac3::frame::AhtCouplingFill,
+    given: Option<oadec_eac3::frame::AhtCouplingFill>,
     source: &Source,
 ) -> std::io::Result<()> {
+    let Some(fill) = given else {
+        return Ok(());
+    };
     if fill != oadec_eac3::frame::AhtCouplingFill::None && eac3::is_eac3(source).is_ok() {
-        crate::args::say_aht_coupling_fill(err, fill, false, true)?;
+        crate::args::say_aht_coupling_fill(err, given, false, true)?;
     }
     Ok(())
 }
@@ -921,6 +942,7 @@ where
             keep_duplicates,
             on_error,
             start,
+            threads,
             no_bed_conform,
             all_events,
             dolby_origin_tag,
@@ -958,8 +980,10 @@ where
             // is said once the command line is accepted and the stream has
             // told what it is: below, where a decode of a file begins, and by
             // the decode itself where the stream is read as it arrives.
-            let aht_coupling_fill =
-                aht_coupling_fill.map_or(oadec_eac3::frame::AhtCouplingFill::None, Into::into);
+            // The default is the library's, and says nothing.
+            let fill_given: Option<oadec_eac3::frame::AhtCouplingFill> =
+                aht_coupling_fill.map(Into::into);
+            let aht_coupling_fill = fill_given.unwrap_or_default();
             // An option that is absent is told from one given at its default,
             // which is what lets one that does not apply be refused.
             let given_for_objects = no_bed_conform
@@ -974,6 +998,10 @@ where
                 dolby_origin_tag || adm_allow_non_profile_rate || adm_interpolation.is_some();
             let given_for_damf = fps.is_some();
             let given_for_samples = order.is_some();
+            let threads = threads.map(usize::from);
+            if threads.is_some_and(|n| n > 1) {
+                oadec_engine::threads::quiet_threads();
+            }
             let (presentation, every) = match presentation {
                 Some(PresentationArg::One(p)) => (Some(p), false),
                 Some(PresentationArg::All) => (None, true),
@@ -1041,6 +1069,7 @@ where
                     channel_options: core_only || decorrelate || programme.is_some(),
                     keep_duplicates,
                     on_error,
+                    threads,
                     no_dither,
                     no_tpnp,
                     ecpl_spec,
@@ -1054,6 +1083,7 @@ where
                     joc_low_fir,
                     joc_tap: joc_tap.is_some(),
                     aht_coupling_fill,
+                    fill_given,
                 };
                 break 'decode render::decode(asked, joc_compat, joc_compat_given, err).map(
                     |verdict| {
@@ -1084,7 +1114,11 @@ where
                     || on_layout_change.is_some()
                 {
                     Some(every::PROGRAMMES_ARE_FILES)
-                } else if given_beyond_samples || on_error.is_some() || keep_duplicates {
+                } else if given_beyond_samples
+                    || on_error.is_some()
+                    || keep_duplicates
+                    || threads.is_some()
+                {
                     // nor what a TrueHD decode takes besides its samples
                     Some(every::PROGRAMMES_TAKE_LITTLE)
                 } else {
@@ -1107,6 +1141,7 @@ where
                         aht_coupling_fill,
                         ..api::PcmOptions::default()
                     },
+                    fill_given,
                     every: oadec_engine::stream::Every::Programmes,
                     json,
                     report,
@@ -1130,6 +1165,8 @@ where
                     Some(EVERY_CONCEALS)
                 } else if (pipeline_stats.is_some() && !reported) || on_layout_change.is_some() {
                     Some(EVERY_IS_FILES)
+                } else if threads.is_some() {
+                    Some(EVERY_IS_ON_ONE_THREAD)
                 } else {
                     None
                 };
@@ -1162,6 +1199,7 @@ where
                             aht_coupling_fill,
                             ..api::PcmOptions::default()
                         },
+                        fill_given,
                         every: oadec_engine::stream::Every::Presentations,
                         json,
                         report,
@@ -1185,7 +1223,7 @@ where
                         {
                             Err(anyhow::anyhow!(EVERY_TAKES_LITTLE))
                         } else {
-                            say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                            say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                             joc_compat_does_nothing(joc_compat_given, err, |err| {
                                 decode::run_every(
                                     &source,
@@ -1294,7 +1332,9 @@ where
                         programme,
                         decorrelate,
                         aht_coupling_fill,
+                        threads,
                     },
+                    fill_given,
                     on_layout_change,
                     json,
                     report,
@@ -1401,6 +1441,8 @@ where
                     Err(anyhow::anyhow!(api::JOC_READINGS_ARE_EAC3_OBJECTS))
                 } else if keep_duplicates && eac3::is_eac3(&source).unwrap_or(false) {
                     Err(anyhow::anyhow!(api::KEEP_DUPLICATES_IS_TRUEHD))
+                } else if threads.is_some() && eac3::is_eac3(&source).unwrap_or(false) {
+                    Err(anyhow::anyhow!(api::THREADS_ARE_TRUEHD))
                 } else if presentation.is_some()
                     && eac3::is_eac3(&source).unwrap_or(false)
                     && !matches!(format, Format::Damf | Format::Adm)
@@ -1459,6 +1501,8 @@ where
                             render: None,
                             // refused below for E-AC-3
                             split: false,
+                            // and above
+                            threads: None,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1467,13 +1511,10 @@ where
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
                         // said once the dump is allowed
                         let free = free.and_then(|()| {
-                            crate::args::say_aht_coupling_fill(
-                                err,
-                                aht_coupling_fill,
-                                true,
-                                !no_dither,
-                            )
-                            .map_err(Into::into)
+                            // what the decode was given, not what was asked
+                            let said = fill_given.map(|_| options.aht_coupling_fill);
+                            crate::args::say_aht_coupling_fill(err, said, true, !no_dither)
+                                .map_err(Into::into)
                         });
                         match free {
                             Err(e) => Err(e),
@@ -1506,7 +1547,7 @@ where
                         }
                     }
                 } else if eac3::is_eac3(&source).unwrap_or(false) {
-                    crate::args::say_aht_coupling_fill(err, aht_coupling_fill, true, !no_dither)?;
+                    crate::args::say_aht_coupling_fill(err, fill_given, true, !no_dither)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
                             &source,
@@ -1531,7 +1572,7 @@ where
                     })
                     .map(Verdict::from_clean)
                 } else if matches!(format, Format::Damf | Format::Adm) {
-                    say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                    say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     // a TrueHD stream carries no JOC
                     let options = damf::Options {
                         keep_duplicates,
@@ -1558,12 +1599,13 @@ where
                         on_error,
                         render: None,
                         split: on_layout_change == Some(LayoutChange::Split),
+                        threads,
                     };
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)
                     })
                 } else {
-                    say_aht_coupling_fill_of_truehd(err, aht_coupling_fill, &source)?;
+                    say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         decode::run(
                             &source,
@@ -1578,6 +1620,7 @@ where
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
                                 bext,
+                                threads: threads.unwrap_or(1),
                             },
                             err,
                         )
@@ -1742,6 +1785,10 @@ where
     match result {
         Ok(code) => code,
         Err(err) => {
+            // the files the failure could not take back, before its error
+            for line in oadec_engine::output::not_taken_back(&err) {
+                eprintln!("{line}");
+            }
             eprintln!("error: {err:#}");
             ExitCode::from(2)
         }

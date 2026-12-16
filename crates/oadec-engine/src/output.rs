@@ -592,10 +592,10 @@ impl Output {
 }
 
 /// In the tests, a file of an output whose file name holds this (not a
-/// directory above it) is opened for reading once it is made, so that writing it fails as a full disk makes
-/// it fail: the failure is the system's, at the write it comes at. The
-/// feature `fails-to-write`, test only, puts it in a build for the tests of
-/// the command.
+/// directory above it) is opened for reading once it is made, so that
+/// writing it fails as a full disk makes it fail: the failure is the
+/// system's, at the write it comes at. The feature `fails-to-write`, test
+/// only, puts it in a build for the tests of the command.
 #[cfg(any(test, feature = "fails-to-write"))]
 pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 
@@ -628,6 +628,104 @@ const MONO_BUFFER: usize = 1 << 20;
 /// The standard library's own buffer, which a writer of large blocks takes.
 const SMALL_BUFFER: usize = 8 << 10;
 
+/// A failure whose output could not all be taken back: the error, and the
+/// line of each file that could not be removed, as
+/// [`oadec_spatial::remove_taken_back`] returns it (docs/output.md, *When
+/// writing fails*). The command line says the lines on standard error
+/// before the line of the error, and its exit code is that of the error.
+///
+/// It stands first in the chain of the error, in the place of the error it
+/// carries: written in that error's words, with that error's source after
+/// it, so that an error with lines is written as it would be without them,
+/// `{:#}` too. [`causes`] goes through it to the error it stands for, for
+/// what asks of what kind a cause is; [`not_taken_back`] finds the lines.
+#[derive(Debug)]
+pub struct NotTakenBack {
+    lines: Vec<String>,
+    error: anyhow::Error,
+}
+
+impl NotTakenBack {
+    /// A line for each file that could not be taken back, in the order the
+    /// run tried to remove them.
+    #[must_use]
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    /// The failure, as it would be without the lines.
+    #[must_use]
+    pub const fn error(&self) -> &anyhow::Error {
+        &self.error
+    }
+}
+
+impl std::fmt::Display for NotTakenBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for NotTakenBack {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.error.source()
+    }
+}
+
+/// `error`, carrying `lines` after any lines it carries already: what a
+/// failure that took files back could not remove ([`NotTakenBack`]). An
+/// error with no line to carry is `error` itself.
+#[must_use]
+pub fn carrying(error: anyhow::Error, lines: Vec<String>) -> anyhow::Error {
+    if lines.is_empty() {
+        return error;
+    }
+    // only a carrier on top takes them: a downcast would find one under a
+    // context too, and take the context away
+    let on_top = error.chain().next().is_some_and(|c| c.is::<NotTakenBack>());
+    if !on_top {
+        return anyhow::Error::new(NotTakenBack { lines, error });
+    }
+    match error.downcast::<NotTakenBack>() {
+        Ok(mut carried) => {
+            carried.lines.extend(lines);
+            anyhow::Error::new(carried)
+        }
+        Err(error) => anyhow::Error::new(NotTakenBack { lines, error }),
+    }
+}
+
+/// The lines `error` carries ([`NotTakenBack`]) in the order the run tried
+/// to remove the files: those carried deeper in its chain were taken back
+/// first.
+#[must_use]
+pub fn not_taken_back(error: &anyhow::Error) -> Vec<String> {
+    let carried: Vec<&NotTakenBack> = error
+        .chain()
+        .filter_map(|c| c.downcast_ref::<NotTakenBack>())
+        .collect();
+    carried
+        .into_iter()
+        .rev()
+        .flat_map(|c| c.lines.iter().cloned())
+        .collect()
+}
+
+/// The chain of `error`, as [`anyhow::Error::chain`] gives it, with the
+/// cause a [`NotTakenBack`] stands for in its place: for what asks of what
+/// kind a cause is.
+pub fn causes(error: &anyhow::Error) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
+    error
+        .chain()
+        .map(|c| match c.downcast_ref::<NotTakenBack>() {
+            Some(carried) => {
+                let cause: &(dyn std::error::Error + 'static) = &**carried.error();
+                cause
+            }
+            None => c,
+        })
+}
+
 /// A file of samples, or a file of each channel, in the form asked for.
 ///
 /// # The files it removes
@@ -648,7 +746,10 @@ const SMALL_BUFFER: usize = 8 << 10;
 ///   closing one of them fails.
 ///
 /// A `PcmFile` finished, or dropped with its files closed, removes nothing.
-/// A file it cannot remove stays, and is said on standard error. The file
+/// A file it cannot remove stays; the line that says so is kept for
+/// [`PcmFile::given_up`] to hand over, and a `PcmFile` dropped with
+/// lines nobody took says them on standard error, where nothing else could
+/// say them. The file
 /// [`PcmFile::create_as`] makes at once, over one of the same name, is a new
 /// file: the one there before is gone whatever happens next.
 #[derive(Debug)]
@@ -672,6 +773,9 @@ pub struct PcmFile {
     /// Writing the output failed, and every file of it was taken back
     /// ([`PcmFile::failed`]).
     failed: bool,
+    /// A line for each file that could not be taken back, until
+    /// [`PcmFile::given_up`] hands them over.
+    not_taken_back: Vec<String>,
     /// The sample of the stream the output begins at
     /// ([`PcmSink::first_sample`]).
     first_sample: u64,
@@ -739,6 +843,7 @@ impl PcmFile {
             begun: false,
             long_form: false,
             failed: false,
+            not_taken_back: Vec::new(),
             first_sample: 0,
             labels_last: false,
             converted: Vec::new(),
@@ -802,13 +907,29 @@ impl PcmFile {
         }
     }
 
-    /// Closes the files, whatever closing them says, and removes them.
+    /// Closes the files, whatever closing them says, and removes them. A
+    /// file that cannot be removed is kept to be said
+    /// ([`PcmFile::given_up`]).
     fn take_back(&mut self) {
         // closed before they are removed, which Windows needs
         self.outs.clear();
         for path in self.made.drain(..) {
-            oadec_spatial::remove_taken_back(&path);
+            self.not_taken_back
+                .extend(oadec_spatial::remove_taken_back(&path));
         }
+    }
+
+    /// The output is given up, as a decode that fails gives it up: a file
+    /// still open is closed with the samples it holds, as a `PcmFile`
+    /// dropped closes it (a close that fails takes every file back). Hands
+    /// over a line for each file a failure or [`PcmSink::nothing`] took back
+    /// and could not remove, in the order it tried, and keeps none: the
+    /// caller says them, before the error of the failure ([`carrying`]).
+    pub fn given_up(&mut self) -> Vec<String> {
+        if !self.outs.is_empty() {
+            let _ = PcmSink::finish(self);
+        }
+        std::mem::take(&mut self.not_taken_back)
     }
 
     /// What a conversion from floats to integers clipped, where there was
@@ -972,10 +1093,17 @@ impl Drop for PcmFile {
     /// A file still open, of a decode that failed on something other than
     /// writing it, is closed with the samples it holds, as it always was;
     /// one whose closing fails is taken back with every other file of the
-    /// output, as a failed [`PcmSink::finish`] takes them.
+    /// output, as a failed [`PcmSink::finish`] takes them. A file that could
+    /// not be taken back, and that nobody was told of
+    /// ([`PcmFile::given_up`]), is said here on standard error: there
+    /// is no one to hand it to.
+    #[allow(
+        clippy::print_stderr,
+        reason = "a file left behind is said, and a drop has no caller to tell"
+    )]
     fn drop(&mut self) {
-        if !self.outs.is_empty() {
-            let _ = PcmSink::finish(self);
+        for line in self.given_up() {
+            eprintln!("{line}");
         }
     }
 }
@@ -1017,6 +1145,31 @@ impl PcmFile {
         }
         Ok(())
     }
+}
+
+/// In the tests, `path` made empty and held open for reading, writing
+/// shared and deleting not: the code under test makes it again and writes
+/// it, and cannot remove it, which only Windows refuses a removal for.
+#[cfg(all(test, windows))]
+pub(crate) fn held(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    std::fs::write(path, b"").unwrap();
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(path)
+        .unwrap()
+}
+
+/// In the tests, how the line of a file that could not be taken back
+/// begins ([`oadec_spatial::remove_taken_back`]); the system's reason
+/// follows. Only the tests on Windows can keep a file from being removed.
+#[cfg(all(test, windows))]
+pub(crate) fn not_taken_back_line(path: &Path) -> String {
+    format!(
+        "warning: {} could not be taken back after the failed write: ",
+        path.display()
+    )
 }
 
 #[cfg(test)]
@@ -1861,6 +2014,146 @@ mod tests {
             assert_eq!(u64_at(16), b.len() as u64);
             assert_eq!(b.len() as u64, at as u64 + 24 + data + pad);
             std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An error that carries the lines of files not taken back is written
+    /// as it was, `{:#}` too, and sorted into the kind it was: the lines
+    /// are beside it, not in its words. Lines added later go after those it
+    /// carries, whether it carries them on top or under a context added
+    /// since; no line is no carrier.
+    #[test]
+    fn r12_p5_an_error_carries_its_lines_beside_it() {
+        let io = || io::Error::new(io::ErrorKind::PermissionDenied, "writing x: denied");
+        let plain = anyhow::Error::new(io()).context("decoding");
+        let words = format!("{plain:#}");
+        let carried = carrying(plain, vec!["a".into()]);
+        assert_eq!(format!("{carried:#}"), words);
+        assert_eq!(carried.to_string(), "decoding");
+        assert_eq!(not_taken_back(&carried), ["a"]);
+        let carried = carrying(carried, vec!["b".into()]);
+        assert_eq!(not_taken_back(&carried), ["a", "b"]);
+        assert_eq!(format!("{carried:#}"), words);
+        let carried = carrying(carried.context("outer"), vec!["c".into()]);
+        assert_eq!(not_taken_back(&carried), ["a", "b", "c"]);
+        assert_eq!(format!("{carried:#}"), format!("outer: {words}"));
+        let none = carrying(anyhow::Error::new(io()), Vec::new());
+        assert!(none.is::<io::Error>());
+        assert!(not_taken_back(&none).is_empty());
+        // the cause it stands in for is still found, and sorted by
+        let carried = carrying(anyhow::Error::new(io()), vec!["a".into()]);
+        assert!(!carried.chain().any(|c| c.is::<io::Error>()));
+        assert!(causes(&carried).any(|c| c.is::<io::Error>()));
+        assert!(matches!(
+            crate::calls::Error::from(carried),
+            crate::calls::Error::Io(_)
+        ));
+        let refused = carrying(crate::calls::refusal("no"), vec!["a".into()]);
+        assert!(matches!(
+            crate::calls::Error::from(refused),
+            crate::calls::Error::Refused(_)
+        ));
+        let none = carrying(crate::calls::no_stream("none"), vec!["a".into()]);
+        assert!(matches!(
+            crate::calls::Error::from(none),
+            crate::calls::Error::NoStream(_)
+        ));
+    }
+
+    /// A file a failed write takes back that cannot be removed is handed
+    /// over once, by [`PcmFile::given_up`], with the system's reason, and
+    /// is not said: whole or split, at a write or at the close. An output
+    /// still open is closed by it and kept, with nothing to hand over.
+    #[cfg(windows)]
+    #[test]
+    fn r12_p5_a_file_not_taken_back_is_handed_over_once() {
+        let dir = temp("handed-over");
+        for split in [false, true] {
+            for (bytes, at) in [(600, "finish"), (6 << 20, "write")] {
+                let form = PcmForm {
+                    split,
+                    ..PcmForm::of(Container::Wav)
+                };
+                let path = dir.join(format!("{FAILS_TO_WRITE}.wav"));
+                let kept = if split {
+                    dir.join(format!("{FAILS_TO_WRITE}.R.wav"))
+                } else {
+                    path.clone()
+                };
+                let hold = held(&kept);
+                let (mut file, failed) = write_through(&path, form, bytes);
+                assert_eq!(failed, Some(at), "{split} {bytes}");
+                let lines = file.given_up();
+                assert_eq!(lines.len(), 1, "{split} {bytes}: {lines:?}");
+                assert!(
+                    lines[0].starts_with(&not_taken_back_line(&kept)),
+                    "{lines:?}"
+                );
+                assert!(file.given_up().is_empty());
+                drop(file);
+                drop(hold);
+                assert!(kept.exists());
+                std::fs::remove_file(&kept).unwrap();
+            }
+        }
+        // open, it is closed and kept
+        let path = dir.join("open.wav");
+        let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+        file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+        file.write(&[1, 2, 3]).unwrap();
+        assert!(file.given_up().is_empty());
+        assert!(file.paths() == [path.clone()] && !file.failed());
+        drop(file);
+        assert!(path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `PcmFile` dropped with lines nobody took says them on standard
+    /// error, where nothing else could: one whose write failed, and one
+    /// dropped open whose close then fails. The test runs itself in a
+    /// process of its own to read what it says there.
+    #[cfg(windows)]
+    #[test]
+    fn r12_p5_a_file_dropped_says_what_it_could_not_take_back() {
+        const CHILD: &str = "OADEC_R12_P5_DROPPED";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let failed = dir.join(format!("w.{FAILS_TO_WRITE}.wav"));
+            let open = dir.join(format!("o.{FAILS_TO_WRITE}.wav"));
+            let holds = [held(&failed), held(&open)];
+            let (file, at) = write_through(&failed, PcmForm::of(Container::Wav), 6 << 20);
+            assert_eq!(at, Some("write"));
+            drop(file);
+            let mut file = PcmFile::create_as(&open, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+            file.write(&[1, 2, 3]).unwrap();
+            drop(file);
+            drop(holds);
+            return;
+        }
+        let dir = temp("dropped");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "output::tests::r12_p5_a_file_dropped_says_what_it_could_not_take_back",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        let lines: Vec<&str> = said
+            .lines()
+            .filter(|l| l.contains("could not be taken back"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{said}");
+        for (line, name) in lines.iter().zip(["w", "o"]) {
+            let path = dir.join(format!("{name}.{FAILS_TO_WRITE}.wav"));
+            assert!(line.starts_with(&not_taken_back_line(&path)), "{said}");
+            assert!(path.exists());
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

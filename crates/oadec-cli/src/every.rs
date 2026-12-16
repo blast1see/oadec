@@ -98,6 +98,9 @@ pub(crate) struct Asked {
     /// How the samples of every member are decoded; neither a programme
     /// nor a presentation is named.
     pub pcm: PcmOptions,
+    /// The fill `--aht-coupling-fill` names, where it is given: what the
+    /// decode takes is in `pcm`, and only a fill that is named is said.
+    pub fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
     /// Programmes or presentations.
     pub every: Every,
     /// The report as JSON on standard output, instead of the summaries in
@@ -138,10 +141,10 @@ struct Members<'a> {
     asked: &'a Asked,
     err: &'a mut dyn Write,
     by_id: BTreeMap<u8, Member>,
-    /// The fill of a hybrid-transform coupling channel asked for, and the
+    /// The fill of a hybrid-transform coupling channel, where given, and the
     /// dither, until the first member has opened and the fill is said
     /// ([`crate::args::aht_coupling_fill_said`]).
-    aht_coupling_fill: Option<(oadec_eac3::frame::AhtCouplingFill, bool)>,
+    aht_coupling_fill: Option<(Option<oadec_eac3::frame::AhtCouplingFill>, bool)>,
 }
 
 impl std::fmt::Debug for Members<'_> {
@@ -197,15 +200,35 @@ impl EverySink for Members<'_> {
         } = event
         {
             member.out.channel_names(names, masks);
-            member.out.begin(layout.spec(*rate))?;
+            if let Err(e) = member.out.begin(layout.spec(*rate)) {
+                say_not_taken_back(member.out.given_up())?;
+                return Err(e.into());
+            }
         }
         member.events.push(event.clone());
         Ok(())
     }
 
     fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> Result<()> {
-        Ok(self.member(id)?.out.write(frame.bytes)?)
+        let member = self.member(id)?;
+        if let Err(e) = member.out.write(frame.bytes) {
+            say_not_taken_back(member.out.given_up())?;
+            return Err(e.into());
+        }
+        Ok(())
     }
+}
+
+/// Says the lines of the files a member's failed write could not take back,
+/// as it fails, on standard error itself: the remarks of the run may hold a
+/// line back ([`oadec_engine::api::JocCompat`]), and these come where the
+/// failure does.
+fn say_not_taken_back(lines: Vec<String>) -> io::Result<()> {
+    let mut stderr = io::stderr();
+    for line in lines {
+        writeln!(stderr, "{line}")?;
+    }
+    Ok(())
 }
 
 /// Runs the decode of every member, says what it says, and returns the
@@ -236,15 +259,20 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         asked,
         err,
         by_id: BTreeMap::new(),
-        aht_coupling_fill: Some((asked.pcm.aht_coupling_fill, asked.pcm.dither)),
+        aht_coupling_fill: Some((asked.fill_given, asked.pcm.dither)),
     };
     let end = decode_reader_every(reader, options, asked.every, &mut members)?;
     let Members { by_id, err, .. } = members;
     let mut finished = BTreeMap::new();
     let mut written = BTreeMap::new();
     for (id, mut member) in by_id {
-        // a file that cannot be finished is its member's failure
-        finished.insert(id, member.out.finish());
+        // a file that cannot be finished is its member's failure, and what
+        // it could not take back is said as it fails
+        let end = member.out.finish();
+        if end.is_err() {
+            say_not_taken_back(member.out.given_up())?;
+        }
+        finished.insert(id, end);
         written.insert(
             id,
             Written {

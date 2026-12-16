@@ -68,7 +68,7 @@ oadec decode  film.thd -p all -o film.wav         # every presentation in one pa
 oadec decode  film.thd -p 2 --on-layout-change split -o film.wav   # a new file where the stream changes
 oadec decode  film.thd --format damf -o out/film  # objects + metadata as a DAMF set
 oadec decode  film.thd --format adm  -o out/film  # objects + metadata as ADM BWF
-oadec decode  film.thd --render 7.1.4 -o film-714.wav   # EXPERIMENTAL: the objects rendered to 7.1.4 as they are decoded
+oadec decode  film.thd --render 7.1.4 -o film-714.wav   # the objects rendered to 7.1.4 as they are decoded (TrueHD 5.1 and 7.1.4 are not experimental)
 oadec decode  film.thd --render binaural --hrir set.wav -o film-hp.wav   # EXPERIMENTAL: for headphones, through an HRIR set
 oadec decode  film.ec3 --render 5.1 -o film-51.wav     # JOC objects rendered to 5.1 (2.0, 5.1 and 7.1.4 of JOC are not experimental)
 oadec thd-demux dump.thd -o film.thd --core core.ac3   # a Blu-ray dump with its core inside
@@ -122,10 +122,10 @@ flag is off by default and the DAMF output needs no such marker.
 `decode --decorrelate` is experimental and off by default: it decorrelates the
 coupled channels of an E-AC-3 programme in 2/0, 3/2 or 7.1 by a rule whose
 structure published patents describe and whose figures were measured on Dolby's
-decoder; it is best given with `--aht-coupling-fill dolby`. A decode with it is
-not claimed to equal Dolby's: on eleven held-out streams the coupled range stands
-at 33 to 102 dB against Dolby's decode, where a decode without it stands at -0,2
-to 7,0 ([`docs/eac3.md`](docs/eac3.md)). An AC-3 stream and a programme with
+decoder; it is best with the default of `--aht-coupling-fill`, `dolby`. A decode
+with it is not claimed to equal Dolby's: on eleven held-out streams the coupled
+range stands at 33 to 102 dB against Dolby's decode, where a decode without it
+stands at -0,2 to 7,0 ([`docs/eac3.md`](docs/eac3.md)). An AC-3 stream and a programme with
 dependent substreams in any other arrangement are decoded as without it; where a
 further dependent substream follows the one of 7.1, the core and the 7.1
 substream are decorrelated and the further one is not, which was not measured.
@@ -276,8 +276,9 @@ channel presentation and no encoding. Rendering the objects to speaker layouts
 (`decode --render`) renders points, beds, gains and ramps only, to
 loudspeakers or, through a set of head-related impulse responses the user
 provides, to headphones ([docs/render.md](docs/render.md)); it is
-experimental but for an E-AC-3 JOC stream rendered to 2.0, 5.1 or 7.1.4,
-which passed an exam against Dolby's renderer on held-out titles. Every other output is the decoded
+experimental but for an E-AC-3 JOC stream rendered to 2.0, 5.1 or 7.1.4 and
+a TrueHD stream rendered to 5.1 or 7.1.4, which passed an exam against
+Dolby's renderer on held-out titles. Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to
 the licensed encoders, whose metadata protection keys are not public.
 
@@ -287,7 +288,11 @@ GPL-3.0-only. The code was written from the public specifications (ETSI
 TS 102 366, ETSI TS 103 420, ITU-R BS.2076, EBU Tech 3285, the Dolby Atmos
 master ADM profile) and from format facts established by reading other
 public decoders, which are cited in `docs/` and used as test oracles; no
-code was copied from them. One 256-entry noise table that is part of the
+code was copied from them. The renderer is written from ETSI TS 103 448 and
+ITU-R BS.2127 besides. Where the text is silent, or Dolby's output was measured
+to differ from it, some rules of the renderer, the JOC decoder and the options
+named after Dolby are from measurements of that output, and `docs/` says
+which. One 256-entry noise table that is part of the
 format appears identically in FFmpeg and truehdd and is carried here as
 format data. No Dolby binaries, templates, keys, licence files or media are
 part of this repository. See [CONTRIBUTING.md](CONTRIBUTING.md) for the

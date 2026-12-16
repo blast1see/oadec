@@ -274,9 +274,11 @@ mod tests {
     }
 
     /// A point inside the 7.1.4 room: each axis balanced on its own, the
-    /// gains the products of the cosine law (clause 7.3.10). The point is
-    /// below the top front left target of TS 103 448 annex A, which takes
-    /// the whole of the top layer's share.
+    /// gains the products of the cosine law (clause 7.3.10). The point is a
+    /// quarter in from the front and the left, and the top targets 1/62 of
+    /// the half room further out (15/62 of the room), so the top front left
+    /// takes nearly the whole of the top layer's share and the other three
+    /// a little, as Dolby's render was measured to have it.
     #[test]
     fn an_inside_point_of_7_1_4() {
         let (names, pos) = positions("7.1.4");
@@ -286,15 +288,55 @@ mod tests {
             std::f64::consts::FRAC_PI_8.cos(),
             std::f64::consts::FRAC_PI_8.sin(),
         );
+        // from 15/62 to 47/62 of the room, a quarter is 1/64 of the way
+        let top = std::f64::consts::PI / 128.0;
         let want = |n: &str| match n {
             "L" | "C" => h * h * h,
             "Lss" => h * h * c,
             "Rss" => h * h * s,
-            "Ltf" => h,
+            "Ltf" => h * top.cos() * top.cos(),
+            "Rtf" | "Ltb" => h * top.cos() * top.sin(),
+            "Rtb" => h * top.sin() * top.sin(),
             _ => 0.0,
         };
         for (n, v) in names.iter().zip(&g) {
             assert!((v - want(n)).abs() < 1e-12, "{n} {v}");
+        }
+    }
+
+    /// The quiet side of a top pair as Dolby's render was measured to have it
+    /// (round 12): an object 16/62 of the way in on both axes, one step of
+    /// the position code inside the top front left target, reaches its two
+    /// neighbours at 0.049, where a target at a quarter of the room gives
+    /// 0.025; one at the target or further out reaches neither.
+    #[test]
+    fn the_quiet_side_of_a_top_pair() {
+        let at = |k: f64| 1.0 - 2.0 * k / 62.0;
+        for (layout, wanted) in [
+            (
+                "7.1.4",
+                &[("Ltf", 0.9976), ("Rtf", 0.0490), ("Ltb", 0.0490)][..],
+            ),
+            (
+                "5.1.4",
+                &[("Ltf", 0.9976), ("Rtf", 0.0490), ("Ltb", 0.0490)][..],
+            ),
+            ("7.1.2", &[("Ltm", 0.9988), ("Rtm", 0.0490)][..]),
+            ("5.1.2", &[("Ltm", 0.9988), ("Rtm", 0.0490)][..]),
+        ] {
+            let (names, pos) = positions(layout);
+            let of = |g: &[f64], n: &str| g[names.iter().position(|m| *m == n).unwrap()];
+            let g = point_gains(&pos, [-at(16.0), at(16.0), 1.0]);
+            for (n, v) in wanted {
+                assert!((of(&g, n) - v).abs() < 1e-4, "{layout} {n} {}", of(&g, n));
+            }
+            for k in [15.0, 14.0, 0.0] {
+                let g = point_gains(&pos, [-at(k), at(k), 1.0]);
+                assert!((of(&g, wanted[0].0) - 1.0).abs() < 1e-12, "{layout} {k}");
+                for (n, _) in &wanted[1..] {
+                    assert!(of(&g, n).abs() < 1e-12, "{layout} {k} {n}");
+                }
+            }
         }
     }
 
@@ -306,7 +348,7 @@ mod tests {
         let ltm = names.iter().position(|n| *n == "Ltm").unwrap();
         for y in [-1.0, -0.3, 0.0, 0.5, 1.0] {
             // beyond the end of the row too: the outermost loudspeaker
-            for x in [-1.0, -0.5] {
+            for x in [-1.0, -16.0 / 31.0] {
                 let g = point_gains(&pos, [x, y, 1.0]);
                 assert!((g[ltm] - 1.0).abs() < 1e-12, "{y} {g:?}");
             }

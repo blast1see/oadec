@@ -61,6 +61,13 @@ pub struct Segment {
 }
 
 impl Segment {
+    /// The segment passes its parity, CRC, end-pointer and sample-count
+    /// checks.
+    #[must_use]
+    pub fn is_sound(&self) -> bool {
+        self.parity_ok && self.crc_ok && self.end_ok && self.sample_count_ok
+    }
+
     /// Parses the segment in `bytes` (the byte range given by the directory) for
     /// `substream`, leaving the samples in `buf`.
     pub fn parse(

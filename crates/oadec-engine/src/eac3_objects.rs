@@ -26,7 +26,7 @@ use oadec_joc::{
 use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
-use crate::behind::Behind;
+use crate::behind::{Behind, Joined};
 use crate::damf::{Options, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
@@ -2062,20 +2062,25 @@ pub fn write_as(
     let _ = &mut handle;
     // the writes the writer still holds come before whatever the pass
     // failed on after them
-    let sink = match sink.map(|w| w.join(remarks)) {
+    // a writer that failed took its files away (docs/output.md), and what
+    // it could not remove goes with the error the run ends on
+    let (sink, lines) = match sink.map(|w| w.join(remarks)) {
         Some(Err(e)) => return Err(e),
-        // a writer that failed took its files away (docs/output.md)
-        Some(Ok(sink)) => sink,
-        None => None,
+        Some(Ok(Joined::Sink(sink))) => (Some(sink), Vec::new()),
+        Some(Ok(Joined::Discarded(lines))) => (None, lines),
+        None => (None, Vec::new()),
     };
-    let (sync_errors, skipped) = pass?;
+    let (sync_errors, skipped) = pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
     let stats = decoder.stats().clone();
     tally.decode_errors = stats.decode_errors.values().sum();
     tally.sync_errors = sync_errors;
     tally.skipped = skipped;
 
     let (Some(mut pl), Some(sink)) = (pipeline, sink) else {
-        bail!("no decodable frames");
+        return Err(crate::output::carrying(
+            anyhow::anyhow!("no decodable frames"),
+            lines,
+        ));
     };
     pl.flush();
     // the output is as long as the core minus the decoder delay
@@ -2093,8 +2098,8 @@ pub fn write_as(
         let elements = pl.take_rows(remaining, &mut rows);
         if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
             // a write that fails takes the files away (docs/output.md)
-            sink.discard();
-            return Err(e.into());
+            let lines = sink.discard();
+            return Err(crate::output::carrying(e.into(), lines));
         }
         rows_written += remaining as u64;
     }
@@ -3225,7 +3230,7 @@ mod r8_aht_coupling_fill {
     use super::*;
 
     /// The programme the object paths decode is programme 0 as it always
-    /// was, with the fill asked for.
+    /// was, with the fill asked for, and Dolby's where none is.
     #[test]
     fn the_core_of_an_object_decode_takes_the_fill_asked_for() {
         for fill in [
@@ -3240,7 +3245,7 @@ mod r8_aht_coupling_fill {
             assert_eq!(config.aht_coupling_fill, fill);
             assert_eq!(
                 oadec_eac3::ProgramConfig {
-                    aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                    aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::Dolby,
                     ..config
                 },
                 oadec_eac3::ProgramConfig::default()
@@ -3248,5 +3253,9 @@ mod r8_aht_coupling_fill {
             let decoder = ProgramDecoder::with_config(opts.core, config);
             assert_eq!(decoder.config().aht_coupling_fill, fill);
         }
+        assert_eq!(
+            core_config(&Options::default()).aht_coupling_fill,
+            oadec_eac3::frame::AhtCouplingFill::Dolby
+        );
     }
 }

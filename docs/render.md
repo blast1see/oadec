@@ -15,15 +15,22 @@ oadec decode film.thd --render 5.1.4 --format pcm -o film-514.f32
 oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
 ```
 
-**Status.** A render of an E-AC-3 JOC stream to 2.0, 5.1 or 7.1.4 is not
-experimental: it passed an exam against Dolby's renderer on titles held out
-from its making ([The exam of round 11](#the-exam-of-round-11)). A render of
-a TrueHD stream, to any layout, and a render to any other layout (5.1.2,
-5.1.4, 7.1, 7.1.2, 9.1.6, binaural) are experimental: the exam could not
-measure TrueHD, and did not take the other layouts. What the renderer does
-is taken from open documents only, and where it was measured against Dolby's
-own object renderer the result is in [What was measured](#what-was-measured),
-including where it is only approximate.
+**Status.** A render of an E-AC-3 JOC stream to 2.0, 5.1 or 7.1.4, and of a
+TrueHD stream to 5.1 or 7.1.4, is not experimental: each passed an exam
+against Dolby's renderer on titles held out from its making ([The exam of
+round 11](#the-exam-of-round-11), taken with the top loudspeakers' targets
+of 0.14.0, which have moved since; [The TrueHD exam of round
+12](#the-truehd-exam-of-round-12)). A render of a TrueHD stream to 2.0, and
+a render to any other layout (5.1.2, 5.1.4, 7.1, 7.1.2, 9.1.6, binaural), are
+experimental: TrueHD to 2.0 did not pass its exam, and the exams did not take
+the other layouts. What the renderer does
+is taken from open documents, and, where Dolby's render was measured to differ
+from their text, from that measurement: a stream's own trims, the bed
+channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
+5.1.4 under the warp mode `normal`
+([which part is from where](#what-the-renderer-does-and-from-which-document)).
+How near it comes to Dolby's own object renderer is in [What was
+measured](#what-was-measured), including where it is only approximate.
 
 ## The command
 
@@ -48,21 +55,21 @@ including where it is only approximate.
   `--split-mono` writes a mono file of each loudspeaker, named by it
   (`film.Ltf.wav`), with its own speaker bit (below).
 - **Options that apply**: those of the object decode of the stream:
-  `--keep-duplicates` and `--on-error` for TrueHD; `--no-dither`, `--no-tpnp`,
+  `--keep-duplicates`, `--on-error` and `--threads` for TrueHD; `--no-dither`, `--no-tpnp`,
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
-  E-AC-3; `--warp-mode` for 5.1 and 2.0 (below). `-p` may be given only as 3.
+  E-AC-3; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4 (below). `-p` may be given only as 3.
 - **Refused**: `--format damf` or `adm`, `-o -`, `-p all` and
   `--programme all`, the options of an object file (`--no-bed-conform`,
   `--all-events`, `--dolby-origin-tag`, `--loss-report`, `--isf`,
   `--adm-allow-non-profile-rate`, `--fps`, `--adm-interpolation`,
   `--trim-mode`), `--order`, `--warp-mode none` (which names no mode in an
-  object file) and any `--warp-mode` of a layout other than 5.1 and 2.0, the
+  object file) and any `--warp-mode` of a layout other than these four, the
   reports and stream options of a decode of
   channels (`--json`, `--report`, `--pipeline-stats`, `--on-layout-change`,
   `--start`), `--core-only`, `--decorrelate`, `--programme` and `--joc-tap`.
 - **What it says**: the summary of the object decode, with the line of what
   was written beginning `render LAYOUT:`, and lines beginning `render:` for
-  the warp mode a 5.1 or 2.0 followed, a WAVE mask that could not be written,
+  the warp mode a 5.1, 2.0, 5.1.2 or 5.1.4 followed, a WAVE mask that could not be written,
   the trims of the stream a layout does not apply ([Trims](#trims)),
   intermediate-spatial-format objects that were not rendered, events of
   elements the audio has no column of ([below](#where-a-render-stops)),
@@ -70,8 +77,8 @@ including where it is only approximate.
   that the programme model does not carry (distance, divergence, a change of
   warp mode) is counted in the loss lines, under `render:`. None of it is a
   declared loss: a render does not exit 4 (`docs/exit-codes.md`). The warp
-  mode is of the 5.1 and 2.0 downmixes; a layout rendered as it is, 7.1.4 and
-  binaural among them, does not use it, so what the stream says of it, or a
+  mode is of the 5.1 and 2.0 downmixes and of the surrounds of 5.1.2 and
+  5.1.4; any other layout, 7.1.4 and binaural among them, does not use it, so what the stream says of it, or a
   change of it, is no loss to it and is not counted. The trims of a stream
   are applied ([Trims](#trims)), so they are not counted as lost either.
 
@@ -140,7 +147,7 @@ Wave64 and mono files carry them too.
 
 | Part | Source |
 |---|---|
-| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 at a quarter of the room in from the walls (x = ∓0.5, y = ±0.5), the top middle pair of 5.1.2 and 7.1.2 at x = ∓0.5, y = 0, the surrounds of 5.1.2 and 5.1.4 at the sides. The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; the bed channels rendered as objects take that path whatever the warp mode but Pro Logic IIx (below) |
+| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 a quarter of the room in from the walls, the top middle pair of 5.1.2 and 7.1.2 a quarter in from the side walls, the surrounds of 5.1.2 and 5.1.4 at the sides, but for objects under the warp mode `normal`, which has them at the back ([below](#the-surrounds-of-512-and-514-round-12)). The quarter is measured Dolby behaviour; the text says otherwise: 15/62 and 47/62 of the room (x = ∓16/31, y = ±16/31), the points of the OAMD position code, where the tables print 0.25 and 0.75 ([below](#the-top-targets-round-12)). The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; the bed channels rendered as objects take that path whatever the warp mode but Pro Logic IIx (below) |
 | 9.1.6, which neither BS.2051 nor annex A defines | the positions of ITU-R BS.2127-1 clause 11.2, with the top middle and wide pairs where ETSI TS 103 420 annex B (table B.10) puts the bed channels of the same role |
 | Objects | the Cartesian point source panner of ITU-R BS.2127-1 clause 7.3.10, which is the point source panner of TS 103 448 clause 5.2.2 (the same steps and tolerance), the object's gain and its trim applied |
 | Trims | TS 103 448 clause 5.3, of objects and of the bed channels rendered as objects: the automatic trim of pseudocode 16, or the stream's own of pseudocode 17 with the surround trim giving way to the height trim away from ear level, as Dolby's render was measured to apply it ([Trims](#trims)) |
@@ -148,13 +155,14 @@ Wave64 and mono files carry them too.
 | Timing | BS.2127-1 clauses 6.4.1 and 7.2: an element is silent until its first event, which takes effect at once; a later event moves the gains linearly over its ramp (`ramp_duration`, TS 103 420 clause 5.3.2) |
 | 5.1 | the option of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2) the programme's `warp_mode` names: "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it, the back half of the room to the surrounds), "Lo/Ro" and "Dolby Pro Logic IIx" (rendered to 7.1 and folded as the guide gives) |
 | 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
+| Ear level of 5.1.2 and 5.1.4 | under the stream's warp mode `normal`, measured Dolby behaviour (on E-AC-3 JOC) that the text does not have: objects panned with the surrounds at the back, as in the 5.1 of `normal`. Under any other mode the surrounds are at the sides (annex A), measured for `warping`; for Lo/Ro and Pro Logic IIx no rule has been confirmed; they are rendered as before, and Dolby's Lo/Ro was seen, in one unsealed look, to differ by up to 2.9 dB in the rear half of the room ([below](#the-surrounds-of-512-and-514-round-12)) |
 
-The warp mode of 5.1 and 2.0 is the stream's: that of its first Object Audio
+The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
 Metadata payload (of a TrueHD stream, the first whose elements fit their
 sizes). A stream that declares none is read as warping, as Dolby's encoders
 read a DAMF set that names none (`docs/dolby-tools.md`), and the run says so.
-`--warp-mode` chooses another. The other layouts are rendered directly and
-take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 publishes
+`--warp-mode` chooses another. The other layouts are the same whatever the
+mode and take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 publishes
 for the warp mode, the same for every object; there is no screen-related
 warping and no adaptive warping.
 
@@ -165,9 +173,15 @@ reference and an object's own trim bypass. Snap (TS 103 448 clause 5.1.4) is
 not applied either: an object that asks to snap to a loudspeaker is panned at
 its position. Intermediate-spatial-format objects are silent: no public
 source gives their positions (the run counts them). An Atmos renderer of
-Dolby's does more than this one, and no coefficient here was fitted to
-Dolby's output: where the documents leave a choice, a measurement chose
-between documented readings and nothing else.
+Dolby's does more than this one.
+
+Where the documents leave a choice, a measurement chose between documented
+readings. Where Dolby's render was measured to differ from the text, the
+measured rule is used and said to be one: the top targets and the surrounds
+of 5.1.2 and 5.1.4 under `normal` (round 12, below), the trims and the beds.
+One figure was fitted to Dolby's output: the top targets, a single
+coefficient fitted to renders kept from round 11, written as the point of
+the OAMD position code it fell on, and then confirmed on new material.
 
 ### Trims
 
@@ -447,7 +461,7 @@ is not met. **Not measured**: no stream that would show it was measured.
 |---|---|---|
 | Points at ear level | meets | 2.0 meets; 5.1: 13 of 14 slices, the 14th at 57.9 dB, on a difference 91 dB below full scale |
 | Points above ear level, on the edges of the room | meets | meets |
-| Points above ear level, inside the room (for example (0.5, 0.5, 0.25)) | approximate: 9 of 10 slices meet; at (0.5, 0.5, 0.25) Dolby's render puts a little on three top loudspeakers that this one leaves silent (71 dB and more below full scale) | 2.0 meets; 5.1: 9 of 10, the 10th at 58.6 dB, on a difference 92 dB below full scale |
+| Points above ear level, inside the room (for example (0.5, 0.5, 0.25)) | approximate when measured: 9 of 10 slices met; at (0.5, 0.5, 0.25) Dolby's render put a little on three top loudspeakers that this one left silent (71 dB and more below full scale). The targets of the top loudspeakers were the cause, and have been Dolby's since round 12: every loudspeaker within 0.01 dB at 40 other points ([below](#the-top-targets-round-12)) | 2.0 meets; 5.1: 9 of 10, the 10th at 58.6 dB, on a difference 92 dB below full scale |
 | Gain ramps, TrueHD | approximate: linear in gain; the slowest and fastest ramp slices are below the threshold, the circle meets it | approximate, as for 7.1.4 |
 | Gain ramps, E-AC-3 JOC | not judged: the reference chain applied the metadata about 1504 samples late (below) | not judged |
 | Beds of 7.1.2, which the encoder carried as objects at the bed positions | meets | meets |
@@ -548,8 +562,12 @@ no offset applied.
 
 Against an independent implementation of the same documents, written apart
 from this one, the gains of 225 points and 17 bed channels in every layout
-agree to 10⁻¹², and four rendered streams in every layout to one or two
-least significant bits of the 32-bit float output.
+agreed to 10⁻¹², and four rendered streams in every layout to one or two
+least significant bits of the 32-bit float output. That check is of the
+first version of the renderer (round 10), with the loudspeakers where
+BS.2127-1 has them, the top ones on the walls: before the targets of
+TS 103 448 annex A and before the changes of round 12. It has not been
+repeated since.
 
 ### The exam of round 11
 
@@ -572,6 +590,29 @@ reached the same six verdicts and the same failing windows.
 | E-AC-3 JOC | 16 of 16 windows pass | 16 of 16 | 16 of 16 (worst loudspeaker of any window 38.2 dB) | not experimental |
 | TrueHD | 14 of 14 measured pass | 14 of 14 | 12 of 14 | not measurable: experimental |
 
+The exam was taken with the targets of the top loudspeakers that 0.14.0 has,
+0.25 and 0.75 of the room, and not with those of round 12 ([The top
+targets](#the-top-targets-round-12)). It could not be scored again with them:
+the windows of Dolby's render of the JOC titles had not been kept. Round 12
+rendered the 48 JOC windows again instead, with the build of the exam, with
+0.14.0 and with the new targets, as a check for a regression on material
+already spent, and no new verdict. The first two give the same samples in every
+window. The new targets change none in 2.0 and 5.1, and in 7.1.4 none in 14 of
+the 16 windows, so the figures of the exam hold for those 46. The other two
+change on the top loudspeakers alone. For one of them, what the exam had
+recorded of the old difference, with the change measured now, bounds the new
+SNR: 60 dB or more on each of the four, so the window passes. For the other,
+the window with the 38.2 dB of the table, such bounds did not settle it, and
+Dolby's render of that title was made once more, with the call of the exam.
+Against it the build of the exam gives the figures the exam had recorded for
+both windows of the title, to the last digit. With the new targets the
+difference in that window falls from -99.6 to -141.6 dBFS on Ltf and from
+-101.4 to -144.9 dBFS on Rtf (38.2 to 80.2 dB and 39.3 to 82.8 dB of SNR), and
+on the top rear pair the SNR rises from 9 to 64 dB; every loudspeaker is at the
+floor, and the window passes. So the rule of the exam would still hold for
+E-AC-3 JOC in 7.1.4 with the new targets: 16 of 16 windows pass, and no
+loudspeaker above the floor is below 60 dB.
+
 TrueHD could not be measured: the reference tool stops early on long
 streams, before the second window of four titles, and it refused one title
 for which no spare was left, so 14 of 20 planned windows were measured,
@@ -580,8 +621,110 @@ fewer than the 75% the rule asks. Of those, 2.0 and 5.1 pass every one; in
 dB, and 6 dB in a quiet passage), and do the same when Dolby's decoded
 objects are rendered with oadec's reading of the metadata: what differs
 there is the render or the reading of the metadata, not the decoded
-objects. The objects themselves, set against Dolby's decoded objects, were
+objects (round 12 found it in the render: [the top
+targets](#the-top-targets-round-12)). The objects themselves, set against Dolby's decoded objects, were
 at the floor in every measured window of both codecs.
+
+### The TrueHD exam of round 12
+
+Round 12 took the exam of TrueHD again, with the targets of the top
+loudspeakers of round 12 and rules sealed before it as in round 11, the
+thresholds the same: twelve titles and six spares, held out from the making of
+the renderer and chosen and sealed beforehand, two windows of 30 seconds each.
+Dolby's reference refused to give the objects of 9 of the 18 titles, so 9
+were measured: 18 of the 24 planned windows in each layout, the fewest the
+rule accepts. A second scorer, written apart from the first, reached the same
+verdicts.
+
+| | 2.0 | 5.1 | 7.1.4 |
+|---|---|---|---|
+| TrueHD | 15 of 18 windows pass | 18 of 18 | 18 of 18 |
+| Verdict | experimental | not experimental | not experimental |
+
+2.0 fell short on two titles. In one window Dolby's reference clips at full
+scale and oadec, whose output is floating point, does not: the left
+loudspeaker is at 24.6 dB, below the 25 dB the rule allows any
+window, and almost all of its difference lies in the samples above full
+scale. The 5.1 and 7.1.4 of that window pass (48.4 and 34.2 dB). On the
+other title the 2.0 render ended with an error (exit 7), and the rule counts
+both its windows as failed; its 5.1 and 7.1.4, each a render of its own,
+passed. Every other window passed, most of them with every loudspeaker at
+the floor.
+
+### The top targets (round 12)
+
+The two windows that fell short in round 11 differed in level alone, on the
+quiet side of a pair of top loudspeakers: an object near the top front pair
+reached the top rear at −26.2 dB of the front in Dolby's render and −31.9 dB
+in this one. Every such level, in those windows and in the renders kept from
+round 11, is that of the same panner with the top targets at 15/62 and 47/62
+of the room, the points of the OAMD position code (x and y in 62nds), in
+place of the 0.25 and 0.75 of TS 103 448 tables A.5 to A.8. An object at
+15/62 or further out sounds the one top loudspeaker, and one a step further
+in, at 16/62, its neighbour at 0.049, where 0.25 gave 0.025.
+
+That rule and the gains it gives were written down before a measurement on
+new material: one object of noise at 40 points (the ceiling, and three
+heights below it) and the reference at the start and the end, encoded to
+TrueHD by Dolby's encoder and rendered by Dolby's consumer renderer to
+7.1.4, 5.1.4, 7.1.2 and 5.1.2. Every loudspeaker at every point was within
+0.0082 dB of the rule, and the silent ones within 0.00001 of nothing. With
+the targets at 0.25 and 0.75 the quiet loudspeakers were up to 5.7 dB too
+low, counting those that such a render has above −35 dB of the object; below
+that the error is larger, up to 11.5 dB on a loudspeaker that Dolby's render
+has at −52 dB.
+
+With it the two windows, rendered again (a development measurement and not a
+test, as the title had been opened), agree on every loudspeaker: the worst
+at 83 dB, where it had been 32 dB, and at 61 dB, where it had been 6 dB. It
+changes the top loudspeakers alone, in those four layouts and in binaural,
+whose virtual layout is 7.1.4. 9.1.6 is not changed.
+
+### The surrounds of 5.1.2 and 5.1.4 (round 12)
+
+TS 103 448 annex A pans 5.1.2 and 5.1.4 with the surround pair at the sides,
+and says nothing of a warp mode. Dolby's render has the pair there for a
+stream that declares `warping`, and at the back wall for one that declares
+`normal`: the ear level of both layouts is then that of the 5.1 of `normal`.
+An object between the two heights is shared between ear level and ceiling as
+ever, by its height alone, and the share of ear level is spread so. The top
+loudspeakers and the trims are the same under both.
+
+The rule, the points and what would count as a pass were sealed before the
+first measurement: one object of noise at 38 new points and the reference at
+the start and the end, encoded to E-AC-3 JOC by Dolby's encoder once under
+`normal` and once under `warping`, and rendered by Dolby's consumer renderer
+to both layouts. Every loudspeaker at every point was within 0.0081 dB of
+the rule, the top loudspeakers were the same under the two modes, and the
+control under `warping` was within 0.0079 dB of the surrounds at the sides.
+
+With the surrounds at the sides, as this render had them before, a `normal`
+stream was up to 11.7 dB away on the loudspeakers that such a render has
+above −35 dB of the object. That figure leaves out the loudspeakers it had
+silent: at 19 of the 40 points it gave nothing to a front loudspeaker that
+Dolby's render has above −35 dB, the loudest at −5.8 dB in 5.1.2 and at
+−5.1 dB in 5.1.4, for an object by the side wall just behind the middle of
+the room.
+
+This was measured on E-AC-3 JOC alone. A TrueHD stream that declares
+`normal` is rendered by the same rule by inference and not by measurement:
+the renderer here is given the objects and the warp mode and does not know
+the codec, and whether Dolby's does the same with TrueHD was not measured.
+
+Bed channels are not moved: rendered as objects, they were measured in round
+11 on a stream that declares `normal`, with the pair at the sides.
+
+**Under `LoRo` 5.1.2 and 5.1.4 are rendered as before, and are known to
+differ from Dolby's render**: with the pair at the sides, as for a stream
+that declares no mode. One look at Dolby's render of a third stream, under
+`LoRo`, for which no rule had been sealed, had the surrounds up to 2.9 dB
+louder than here in the rear half of the room. No rule has been confirmed for
+it. Pro Logic IIx was not measured on these layouts and is rendered the same
+way.
+
+The figures of this section and of the one above it are of Dolby's output set
+against the input that was encoded; the targets they are compared with are
+those of TS 103 448 annex A.
 
 ### Speed
 

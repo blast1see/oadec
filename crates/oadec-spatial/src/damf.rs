@@ -161,6 +161,17 @@ pub enum DamfError {
         "bed channel {0:?} is carried by more than one bed instance, and a Dolby Atmos master file has one channel for it"
     )]
     RepeatedBedChannel(BedChannel),
+    /// A file of the set could not be made, as [`DamfError::Io`] says it,
+    /// and a file made before it could not be taken back: `lines` says
+    /// each such file, as [`crate::remove_taken_back`] returns it, for the
+    /// caller to say before the error. Written as `error` alone.
+    #[error("{error}")]
+    NotTakenBack {
+        /// What making the file failed with.
+        error: io::Error,
+        /// A line for each file left, in the order they were made.
+        lines: Vec<String>,
+    },
 }
 
 /// The bed channels of a set and their ids, in the order they are written,
@@ -341,11 +352,15 @@ impl DamfWriter {
         })();
         let (metadata, audio) = match files {
             Ok(files) => files,
-            Err(e) => {
-                for path in made {
-                    crate::remove_taken_back(path);
+            Err(error) => {
+                let lines: Vec<String> = made
+                    .into_iter()
+                    .filter_map(crate::remove_taken_back)
+                    .collect();
+                if lines.is_empty() {
+                    return Err(error.into());
                 }
-                return Err(e.into());
+                return Err(DamfError::NotTakenBack { error, lines });
             }
         };
         Ok(Self {
@@ -732,6 +747,57 @@ mod tests {
             std::fs::read(dir.join("u.atmos.audio")).unwrap(),
             b"another run's"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file of the set made before the one that cannot be made, and that
+    /// cannot be taken back, is handed over with the error, a line for
+    /// each such file in the order they were made; the error is written as
+    /// the one of a set whose files all went. Held open here without
+    /// letting it be deleted, which only Windows refuses a removal for.
+    #[cfg(windows)]
+    #[test]
+    fn r12_p5_a_set_half_made_hands_over_what_it_could_not_take_back() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = std::env::temp_dir().join(format!("oadec-damf-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("t.atmos.audio")).unwrap();
+        let hold = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"").unwrap();
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1 | 0x2)
+                .open(&path)
+                .unwrap();
+            (path, file)
+        };
+        let held = [hold("t.atmos"), hold("t.atmos.metadata")];
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let Err(made) = DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default())
+        else {
+            panic!("the audio file cannot be made")
+        };
+        let DamfError::NotTakenBack { error, lines } = &made else {
+            panic!("nor the others taken back: {made}")
+        };
+        let named = dir.join("t.atmos.audio").display().to_string();
+        assert!(error.to_string().contains(&named), "{error}");
+        assert_eq!(made.to_string(), error.to_string());
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, (path, _)) in lines.iter().zip(&held) {
+            let want = format!(
+                "warning: {} could not be taken back after the failed write: ",
+                path.display()
+            );
+            assert!(line.starts_with(&want), "{line}");
+        }
+        drop(held);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

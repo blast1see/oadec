@@ -734,8 +734,9 @@ pub struct ProgramConfig {
     pub decorrelation: Decorrelation,
     /// What the coefficients without bits of a coupling channel coded with
     /// the hybrid transform give, in every substream of the programme
-    /// ([`Decoder::set_aht_coupling_fill`]); [`AhtCouplingFill::None`], the
-    /// default, leaves them at zero as the standard has them.
+    /// ([`Decoder::set_aht_coupling_fill`]): [`AhtCouplingFill::Dolby`], the
+    /// default, gives them the dither Dolby's decoder was measured to draw,
+    /// [`AhtCouplingFill::None`] leaves them at zero as the standard has them.
     pub aht_coupling_fill: AhtCouplingFill,
 }
 
@@ -2034,14 +2035,14 @@ mod tests {
 
     /// The fill of a hybrid-transform coupling channel reaches the decoder
     /// of every substream of the programme: as the programme is told it,
-    /// and [`AhtCouplingFill::None`] where it is told nothing.
+    /// and [`AhtCouplingFill::Dolby`] where it is told nothing.
     #[test]
     fn every_substream_decoder_takes_the_fill_of_the_programme() {
         assert_eq!(
             ProgramDecoder::new(Options::default())
                 .new_decoder()
                 .aht_coupling_fill(),
-            AhtCouplingFill::None
+            AhtCouplingFill::Dolby
         );
         for fill in [AhtCouplingFill::None, AhtCouplingFill::Dolby] {
             let config = ProgramConfig {

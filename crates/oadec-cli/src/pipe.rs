@@ -136,7 +136,7 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
 /// end; each of those is the receiver gone, and none is a failure of the
 /// decode.
 pub(crate) fn receiver_closed(err: &anyhow::Error) -> bool {
-    err.chain()
+    oadec_engine::output::causes(err)
         .filter_map(|cause| cause.downcast_ref::<io::Error>())
         .any(is_receiver_closed)
 }
