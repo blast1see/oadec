@@ -1,0 +1,164 @@
+name: Release packaging check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: v0.15.0
+
+jobs:
+  build:
+    name: build (${{ matrix.suffix }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            suffix: windows-x64
+            exe: oadec.exe
+          - os: ubuntu-latest
+            suffix: linux-x64
+            exe: oadec
+          - os: ubuntu-24.04-arm
+            suffix: linux-arm64
+            exe: oadec
+          - os: macos-26
+            suffix: macos-arm64
+            exe: oadec
+    env:
+      NAME: oadec-v0.15.0-${{ matrix.suffix }}
+      EXE: ${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # rust-toolchain.toml names the toolchain
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - run: cargo build --release -p oadec-cli --locked
+
+      - name: The binary answers for itself, with the tagged version
+        shell: bash
+        run: |
+          reported=$("./target/release/$EXE" --version | awk '{print $2}')
+          echo "tag $TAG, binary $reported"
+          test "v$reported" = "$TAG"
+
+      - name: Archive, and record what it hashes to
+        id: archive
+        shell: bash
+        run: |
+          mkdir "$NAME"
+          cp "target/release/$EXE" README.md LICENSE CHANGELOG.md "$NAME/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "$NAME.zip" "$NAME" > /dev/null
+            asset="$NAME.zip"
+          else
+            COPYFILE_DISABLE=1 tar czf "$NAME.tar.gz" "$NAME"
+            asset="$NAME.tar.gz"
+          fi
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            shasum -a 256 "$asset" > "$asset.sha256"
+          else
+            sha256sum "$asset" > "$asset.sha256"
+          fi
+          rm -r "$NAME"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      # From here on the archive is all there is: the directory it was packed
+      # from is gone, and what is checked is what comes out of it.
+      - name: The archive holds the four files, as the tag has them
+        shell: bash
+        env:
+          ASSET: ${{ steps.archive.outputs.asset }}
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            shasum -a 256 -c "$ASSET.sha256"
+          else
+            sha256sum -c "$ASSET.sha256"
+          fi
+          mkdir unpacked
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z x "$ASSET" -ounpacked > /dev/null
+          else
+            tar xzf "$ASSET" -C unpacked
+          fi
+          found=$(cd unpacked && find . -type f | LC_ALL=C sort | tr '\n' ' ')
+          wanted=$(printf './%s/%s\n' "$NAME" CHANGELOG.md "$NAME" LICENSE "$NAME" README.md "$NAME" "$EXE" \
+            | LC_ALL=C sort | tr '\n' ' ')
+          echo "in the archive: $found"
+          test "$found" = "$wanted"
+          for f in README.md LICENSE CHANGELOG.md; do
+            cmp "$f" "unpacked/$NAME/$f"
+          done
+          cmp "target/release/$EXE" "unpacked/$NAME/$EXE"
+
+      - name: The binary of the archive writes the recorded transcripts
+        shell: bash
+        run: |
+          export OADEC_TRANSCRIPT_BIN="$GITHUB_WORKSPACE/unpacked/$NAME/$EXE"
+          "$OADEC_TRANSCRIPT_BIN" --version
+          cargo test -p oadec-cli --test transcripts --locked
+
+      - name: What the binary asks of the system it runs on
+        if: runner.os == 'Linux'
+        run: |
+          glibc=$(objdump -T "unpacked/$NAME/$EXE" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          {
+            echo "### $NAME"
+            echo
+            echo "Newest glibc symbol version the binary needs: \`$glibc\`"
+            echo
+            echo '```'
+            ldd "unpacked/$NAME/$EXE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ matrix.suffix }}
+          path: |
+            ${{ steps.archive.outputs.asset }}
+            ${{ steps.archive.outputs.asset }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: Verify all eight release files
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: The eight files, and the sums hold
+        working-directory: dist
+        run: |
+          archives=(
+            "oadec-$TAG-linux-arm64.tar.gz"
+            "oadec-$TAG-linux-x64.tar.gz"
+            "oadec-$TAG-macos-arm64.tar.gz"
+            "oadec-$TAG-windows-x64.zip"
+          )
+          found=$(ls -A | LC_ALL=C sort | tr '\n' ' ')
+          wanted=$(printf '%s\n' "${archives[@]}" "${archives[@]/%/.sha256}" | LC_ALL=C sort | tr '\n' ' ')
+          echo "to publish: $found"
+          test "$found" = "$wanted"
+          for sum in *.sha256; do
+            sha256sum -c "$sum"
+          done
+          {
+            echo "### SHA-256 of $TAG"
+            echo
+            echo '```'
+            sha256sum "${archives[@]}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -47,6 +47,28 @@ written for it, which FFmpeg's decoder and Dolby's read as this one does
 Design and milestones:
 [`docs/superpowers/specs/2026-09-06-oadec-design.md`](docs/superpowers/specs/2026-09-06-oadec-design.md).
 
+## Downloads
+
+Download the archive for your platform and its matching `.sha256` file from
+the repository's Releases page.
+
+| Platform | Archive |
+|---|---|
+| Windows x64 | `oadec-vX.Y.Z-windows-x64.zip` |
+| Linux x64 | `oadec-vX.Y.Z-linux-x64.tar.gz` |
+| Linux arm64 | `oadec-vX.Y.Z-linux-arm64.tar.gz` |
+| macOS arm64 (Apple silicon) | `oadec-vX.Y.Z-macos-arm64.tar.gz` |
+
+The arm64 archives are **experimental**. Testing has been limited to CI. The
+macOS build has yet to be tested on physical Mac hardware, and the 127-stream
+compatibility suite has yet to run on either arm64 platform.
+
+The macOS executable has no Developer ID signature or notarization. Verify
+the download against its SHA-256 file. If Gatekeeper blocks `oadec`, run
+`xattr -d com.apple.quarantine oadec` in the extracted directory, or select
+**Open Anyway** in **System Settings → Privacy & Security** after trying to
+run it.
+
 ## Quick start
 
 ```text
