@@ -15,15 +15,13 @@ oadec decode film.thd --render 5.1.4 --format pcm -o film-514.f32
 oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
 ```
 
-**Status.** A render of an E-AC-3 JOC stream to 2.0, 5.1 or 7.1.4, and of a
-TrueHD stream to 5.1 or 7.1.4, is not experimental: each passed an exam
-against Dolby's renderer on titles held out from its making ([The exam of
-round 11](#the-exam-of-round-11), taken with the top loudspeakers' targets
-of 0.14.0, which have moved since; [The TrueHD exam of round
-12](#the-truehd-exam-of-round-12)). A render of a TrueHD stream to 2.0, and
-a render to any other layout (5.1.2, 5.1.4, 7.1, 7.1.2, 9.1.6, binaural), are
-experimental: TrueHD to 2.0 did not pass its exam, and the exams did not take
-the other layouts. What the renderer does
+**Status.** For TrueHD Atmos, 2.0, 7.1, 5.1.2, 7.1.2 and 5.1.4 are no longer
+experimental after [the round 13 exam](#the-truehd-exam-of-round-13).
+5.1 and 7.1.4 had already passed [the round 12 exam](#the-truehd-exam-of-round-12).
+9.1.6 and binaural remain experimental. For E-AC-3 JOC, 2.0, 5.1 and 7.1.4
+passed [the round 11 exam](#the-exam-of-round-11), taken with the top
+loudspeakers' targets of 0.14.0, which have moved since. The other JOC
+layouts are experimental. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
@@ -650,6 +648,30 @@ other title the 2.0 render ended with an error (exit 7), and the rule counts
 both its windows as failed; its 5.1 and 7.1.4, each a render of its own,
 passed. Every other window passed, most of them with every loudspeaker at
 the floor.
+
+### The TrueHD exam of round 13
+
+Round 13 scored three 30-second windows from each of 12 held-out titles,
+giving 36 windows per layout. The selection and thresholds were sealed
+before any title was opened. The reference refused one of the 13 titles
+tried, and the next title in the sealed order took its place. Two
+independent scorers agreed.
+
+| Layout | Windows passed | Verdict |
+|---|---|---|
+| 2.0 | 36 of 36 | No longer experimental |
+| 7.1 | 36 of 36 | No longer experimental |
+| 5.1.2 | 36 of 36 | No longer experimental |
+| 7.1.2 | 36 of 36 | No longer experimental |
+| 5.1.4 | 36 of 36 | No longer experimental |
+| 9.1.6 | 28 of 36 | Remains experimental |
+
+The lowest speaker score across the five passing layouts was 49.9 dB in
+5.1.4. In 9.1.6, eight windows had a speaker below 25 dB. The reference
+output clips at full scale, so the scorers clipped oadec's floating-point
+output to the same range. They also recorded the unclipped scores. Without
+clipping, one 2.0 window would fall to 24.8 dB. The round 12 verdict for 2.0
+still stands for that exam.
 
 ### The top targets (round 12)
 
