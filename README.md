@@ -127,10 +127,11 @@ or `wav` to standard output unit by unit. `info`, `verify`, `emdf` and
 2.6 GB TrueHD stream). For AC-3 and E-AC-3, `au` takes a file
 ([`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
 and `adm` read it once too, since round 10, holding only what they read ahead
-of a TrueHD stream's first payloads. `decode --render` reads standard input
-once since round 11. `compare` and `eac3-blocks` hold standard input in memory
-for as long as they run. Every check `verify` makes, on TrueHD and on AC-3 and E-AC-3, is a named rule with a default
-severity and a source (a public specification, a measurement, or another
+of a TrueHD stream's first payloads. Since round 11, `decode --render` reads
+standard input once, as it arrives. `compare` and `eac3-blocks` hold standard
+input in memory for as long as they run. Every check `verify` makes, on
+TrueHD and on AC-3 and E-AC-3, is a named rule with a default severity and a
+source (a public specification, a measurement, or another
 implementation), listed in [`docs/conformance-rules.md`](docs/conformance-rules.md);
 a finding says where it is (access unit or frame, byte and bit, substream, time), and
 for TrueHD the report says which stretch of the programme each fault leaves
