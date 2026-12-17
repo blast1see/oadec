@@ -119,10 +119,12 @@ masks, how the mono files are named, the one rule that turns floats into
 integers, and which programs were measured to read each. Where a command reads a stream, `-` is standard input, so a track
 can go from its container to a verdict without a file in between. A `decode`
 to samples (`--format pcm`, `wav`, `caf` or `w64`) reads it once, as it
-arrives, and `-o -` writes the samples of `pcm` or `wav` to standard output
-unit by unit, and `info`, `verify`, `emdf`, `oamd`
-and `au` read it once as well, without holding it whole (17 MiB for a stream
-of 2.6 GB; [`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
+arrives, except that TrueHD `decode -p all` without `--json` or `--report`
+takes standard input into memory whole. `-o -` writes the samples of `pcm`
+or `wav` to standard output unit by unit. `info`, `verify`, `emdf` and
+`oamd` also read standard input once, as does `au` for TrueHD (17 MiB for a
+2.6 GB TrueHD stream). For AC-3 and E-AC-3, `au` takes a file
+([`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
 and `adm` read it once too, since round 10, holding only what they read ahead
 of a TrueHD stream's first payloads. `decode --render` reads standard input
 once since round 11. `compare` and `eac3-blocks` hold standard input in memory

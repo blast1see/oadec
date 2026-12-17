@@ -113,7 +113,7 @@ enum Command {
         /// rules` lists every rule with its severity and source.
         #[arg(long, value_name = "SEVERITY", value_parser = ["info", "warning", "error", "fatal"])]
         fail_on: Option<String>,
-        /// TrueHD: list at most N findings of each rule in full (default 20,
+        /// List at most N findings of each rule in full (default 20,
         /// 0 for all). Every finding is counted whatever the limit, so the
         /// counts and the verdict never change with it.
         #[arg(long, value_name = "N")]
@@ -169,8 +169,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List the checks verify makes on a TrueHD stream, with the severity each
-    /// carries by default and the source each rests on, or explain one.
+    /// List the checks verify makes on TrueHD, AC-3 and E-AC-3 streams, with
+    /// each rule's default severity and source, or explain one.
     Rules {
         /// The rule to explain, such as segment.parity.
         id: Option<String>,
@@ -747,8 +747,8 @@ const BEXT_IS_WAVE_FILES: &str = "--bext writes a chunk of a WAVE file: it appli
      --format wav, the default, to a file (not -o -), and to --render";
 
 /// What `--warp-mode` with a sample output is told.
-const WARP_IS_OBJECTS: &str =
-    "--warp-mode names a warp mode in an object output: it applies to --format damf or adm";
+const WARP_IS_OBJECTS: &str = "--warp-mode applies to --format damf or adm, and to \
+     --render 2.0, 5.1, 5.1.2 or 5.1.4";
 
 /// What `--joc-tap` on anything but the object decode of an E-AC-3 stream is
 /// told.

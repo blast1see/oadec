@@ -2,7 +2,9 @@
 
 `oadec decode` to samples (`--format pcm`, `wav`, `caf` or `w64`) reads its
 stream once, as it arrives, from standard input (`-`), and writes its samples
-to a file or, as `pcm` or `wav`, to standard output (`-o -`) unit by unit:
+to a file or, as `pcm` or `wav`, to standard output (`-o -`) unit by unit.
+`decode -p all` takes standard input into memory whole unless `--json` or
+`--report` selects its streaming path.
 
 ```text
 mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --format wav -o - | ffplay -
@@ -38,11 +40,12 @@ damaged.
 
 | Command | Standard input |
 |---|---|
-| `decode --format pcm`, `wav`, `caf`, `w64` | read as a stream, once |
-| `info`, `verify` (with and without `--decode`), `emdf`, `oamd`, `au` | read once, as it comes (below) |
+| `decode --format pcm`, `wav`, `caf`, `w64` | read as a stream, once, except for `-p all` without `--json` or `--report` |
+| `info`, `verify` (with and without `--decode`), `emdf`, `oamd` | read once, as it comes (below) |
+| `au` | read once as TrueHD. For AC-3 and E-AC-3, give a file |
 | `decode --format damf`, `decode --format adm` | read once, as a stream, since round 10 (*Object outputs from standard input*, below) |
 | `decode --render` | read once, as a stream, since round 11 (*A render from standard input*, below) |
-| `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
+| `decode -p all` without `--json` or `--report`, `compare`, `eac3-blocks`, and an object output with the hidden `--joc-tap` | taken into memory whole, then read as often as the command reads a file |
 
 The commands of the last row read their stream more than once, and a pipe can
 be read once; they hold standard input in memory for as long as they run, as
@@ -56,14 +59,16 @@ standard input.
 `info`, `verify`, `emdf`, `oamd` and `au` read standard input once, on the
 thread that runs the command, and hold no copy of it: what they hold is
 bounded but for what a report keeps of every unit, which is small and grows
-with the length of the stream (below):
+with the length of the stream (below). `au` treats that input as TrueHD.
+Pass AC-3 or E-AC-3 to `au` by file name.
 
 ```text
 mkvextract tracks input.mkv 1:/dev/stdout | oadec verify -
 ```
 
-The first 64 KiB tell the codecs apart, as they do for a file; a pipe that
-gives them a little at a time is read until they are all there. Then the
+For the commands that detect the codec, the first 64 KiB tell the codecs
+apart. A pipe that gives them a little at a time is read until they are
+all there. Then the
 stream is framed by the framer a walk over a file uses (an AC-3 family stream
 cut where the reads of four megabytes of a file would cut it), and every
 access unit or syncframe is lent in turn to each part of the command: the

@@ -212,9 +212,10 @@ round 5 `info`, `verify`, `emdf`, `oamd` and `au` read a pipe once: of the
 same stream they hold 16.8 to 17.1 MiB, in the time of the file, and of
 500 MB of E-AC-3 17.3 to 17.5 MiB. `emdf` and `oamd` of an E-AC-3 stream take
 1.8 times as long from a pipe as from a file, where two threads walk the file
-side by side. `decode --format damf` and `adm`, `compare` and `eac3-blocks`
-still hold a piped stream whole
-(`docs/audit/evidence/round-5-2026-11/p4-streaming.json`).
+side by side. In round 5, `decode --format damf` and `adm`, `compare` and
+`eac3-blocks` still held a piped stream whole
+(`docs/audit/evidence/round-5-2026-11/p4-streaming.json`). DAMF and ADM have
+read standard input as a stream since round 10.
 
 So the order of work for speed is the AC-3 core first, then the object path,
 of which the filter banks are the half that is known, then the presentations

@@ -136,11 +136,13 @@ printed once per run, one line per class:
   importance, a bed event, a screen reference and a trim bypass are not
   written. Dolby's own converters drop them the same way. Printed, exit 0.
 - **not representable in DAMF or the ADM profile** -- distance, divergence,
-  trim configurations; additional table data, alternate object data, an
+  additional table data, alternate object data, an
   element without a syntax or one kept as its bytes, the bed channel
   distribution, reserved data (a reserved `object_size_idx` or
   `object_div_mode` among it), and a reserved zone index read as all.
   Printed, exit 0.
+- **trim configurations** -- DAMF writes the stream's trims by default
+  (`--trim-mode stream`). ADM and DAMF with `--trim-mode none` drop them.
 - **approximations** -- oadec's own choice where the formats leave room:
   a warp mode other than the one the output reads as (the outputs name
   the stream's unless `--warp-mode` names another or `none`; with none an
@@ -286,7 +288,9 @@ for a measurement that is a wrong number under a right name.
 | `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, and `-p all` |
 | `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, and an object output |
 | `--order` (`decode`) | a sample output | an object output, which has the order of its format |
-| `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf`, `--warp-mode` | an object output (`--format damf` or `adm`) | a sample output |
+| `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf` | an object output (`--format damf` or `adm`) | a sample output |
+| `--warp-mode` | `--format damf` or `adm`, and `--render 2.0`, `5.1`, `5.1.2` or `5.1.4` | channel sample outputs and other render layouts |
+| `--trim-mode` | `--format damf` | `--format adm`, sample outputs and `--render` |
 | `--dolby-origin-tag`, `--adm-allow-non-profile-rate`, `--adm-interpolation` | `--format adm` | `--format damf`, and a sample output |
 | `--fps` | `--format damf` | `--format adm`, and a sample output |
 | `--json`, `--report` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
@@ -337,11 +341,13 @@ follow the one before it, and a metadata container that declares another
 syntax version, the reserved length of its primary word, or another key or
 word length than the container before it
 ([`eac3.md`](eac3.md#what-a-metadata-container-declares-and-the-joc-sequence-counter)).
-The Evolution frames of a TrueHD stream are filed the same way, and so is a
-bit of a major sync or of a restart header that the description reserves
+The Evolution syntax version and changes of protection identifier or word
+length are `info` findings in TrueHD. A reserved primary protection length
+in an Evolution container (`evo.protection_reserved`) is a `warning`.
+A bit of a major sync or restart header that the description reserves
 ([`truehd.md`](truehd.md#the-bits-the-description-reserves)), and a delay
 through the decoder buffer that changes in a stream whose major sync says it
-is constant ([`truehd.md`](truehd.md#decoder-buffer)).
+is constant ([`truehd.md`](truehd.md#decoder-buffer)), are also reported.
 `--fail-on fatal` passes a stream whose only faults
 left it readable, which for the AC-3 family is every stream that has a frame,
 since none of its rules is fatal. `--max-per-rule` changes what is listed and

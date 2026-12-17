@@ -185,10 +185,11 @@ four are the same specification, and for enhanced coupling they disagree.
   (`--no-dither`) nothing is drawn and a decode is the same to the bit
   whatever is chosen. A decode does not say the default; with
   `--aht-coupling-fill dolby` given it decodes the same and says so on
-  stderr, once the command line is accepted and the stream has opened. It is
-  not refused where it has nothing to act on, a TrueHD stream or a decode
-  without dither: it says there, in one line on stderr, that it changes
-  nothing.
+  stderr once the command line is accepted and the stream has opened. For
+  an E-AC-3 object output or render, the line appears when the object
+  programme has opened. A refused object request prints no fill line.
+  An accepted TrueHD decode or a decode without dither reports that the
+  option changes nothing.
   `tools/aht_cpl_fill.py` states the rule again in Python, checks it against
   values read off Dolby's decodes, and sets a decode with the fill and one
   without against a reference decode.
@@ -542,7 +543,7 @@ extend it. Four clauses settle everything a decoder needs.
   14 LFE2, 15 LFE. A pair bit stands for two adjacent coded channels, and the
   number of locations shall equal the substream's coded channel count.
 - **A second programme is legal.** Clause E.2.8.3: another independent substream
-  is another programme. The default is programme 1, and the rest are skipped,
+  is another programme. The default is programme 0, and the rest are skipped,
   dependents included.
 - **Choosing a programme.** `ProgramConfig::programme` names the programme by
   the `substreamid` of its independent substream. `None` is programme 0, the
@@ -851,13 +852,20 @@ line is nothing:
 
 ```text
 amp    walk | sweep-frames | all | <0-31>
+amp    pattern <c0>,<c1>,...  # 1 to 64 amplitude codes, cycled one per block
 angle  walk | sweep-frames | all | <0-63>
 chaos  walk | walk:<max> | sweep-frames | all | <0-7>
 interp 0 | 1 | alternate
 trans  never | always | walk | alternate
 reuse  every <n>          # the codes of the block before, where block % n == n - 1
 frames all | every <n>    # convert the frames f with f % n == 0, copy the rest
+seed   zero               # pad rewritten frames so their dither seed is zero
+target enhanced | standard
 ```
+
+`target standard` keeps standard coupling and writes coordinates whose
+amplitudes equal the enhanced coupling codes selected by the plan. Use
+`seed zero` to give the paired streams the same dither seed.
 
 - **A code** writes that code in every band of every channel; `sweep-frames`
   writes the frame's number modulo the size of the table, one code a frame;

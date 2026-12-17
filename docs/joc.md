@@ -503,8 +503,9 @@ that the decoder relies on. Clause numbers refer to that document.
 - **The sequence counter, a splice and a gap** (clause 6.3.3.3).
   `joc_seq_count` goes up by one every frame and wraps from 1 023 to 1; zero
   marks the first frame of a bitstream or the first frame after a splice. The
-  clause says no more. Clause 6.6.5 starts the first frame from a zero
-  history, and oadec does the same after a splice: the matrices from before a
+  clause says no more. Under `--joc-compat standard`, oadec starts the first
+  frame from a zero history as in clause 6.6.5 and does the same after a
+  splice: the matrices from before a
   zero after the first frame are forgotten and the frame that restarts the
   counter ramps from zero. A counter that skips without a zero (a gap) is
   counted (`splices:` on stderr, `seq_count_gaps` in `verify --json`) and

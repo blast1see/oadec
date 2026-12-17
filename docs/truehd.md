@@ -552,8 +552,9 @@ front of the decoders again; and they hold the decoder to the samples, `verify`
 to finding nothing, and the census of each stream to the tools its recipe
 says it carries.
 
-What the 51 recipes cover is one to three substreams in the TrueHD syntax
-and one in the DVD-Audio syntax. Under the channels: no filter and no
+The record now has 52 recipes and 66 presentations. The recipes cover one
+to three substreams in the TrueHD syntax and one in the DVD-Audio syntax.
+Under the channels: no filter and no
 book, the three books, the offset at both ends of its range, `huff_lsbs` wider
 than the samples need, filter A at every order and precision, filter B at
 every order with and without a state, both filters on a channel in every
@@ -590,12 +591,12 @@ never undone and may weigh the channel it writes by anything, as the matrices
 of real downmixes do; in the top substream it has to keep its channel at 1 or
 -1.
 
-Measured (`docs/audit/evidence/engine-round-2026-11/10-synthetic-truehd.json`
+The November 2026 measurements (`docs/audit/evidence/engine-round-2026-11/10-synthetic-truehd.json`
 for the first 26, `11-synthetic-matrices.json` for the 12 over the channels,
 `12-probes.json` for the next three and the first probes,
-`15-synthetic-substreams.json` for the 11 of several substreams): every one
-of the 65 presentations of the 51 recipes is confirmed by two decoders at
-least, and 45 recipes by every decoder asked. The 11 of several substreams
+`15-synthetic-substreams.json` for the 11 of several substreams) confirmed
+all 65 presentations of the 51 recipes at the time with at least two
+decoders, and 45 recipes with every decoder asked. The 11 of several substreams
 are among those: FFmpeg, `truehdd` and Dolby's decoder each give all 25 of
 their presentations. Until they were written nothing in the repository held
 the dither of a `0x31EB` matrix to anything, only real streams in tests that
