@@ -681,6 +681,10 @@ fn the_help_names_every_sample_output() {
     for words in ["PCM/WAV:", "A PCM or WAVE output", "to wav or pcm"] {
         assert!(!said.contains(words), "{words}");
     }
+    let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains(
+        "A sample output file can replace an existing file. If the file is opened and the input contains no stream, the output file is removed."
+    ));
 }
 
 #[test]

@@ -697,17 +697,29 @@ pub fn carrying(error: anyhow::Error, lines: Vec<String>) -> anyhow::Error {
 
 /// The lines `error` carries ([`NotTakenBack`]) in the order the run tried
 /// to remove the files: those carried deeper in its chain were taken back
-/// first.
+/// first. If an enclosing output tried the same file again, keep its first
+/// warning.
 #[must_use]
 pub fn not_taken_back(error: &anyhow::Error) -> Vec<String> {
     let carried: Vec<&NotTakenBack> = error
         .chain()
         .filter_map(|c| c.downcast_ref::<NotTakenBack>())
         .collect();
+    let mut seen = std::collections::HashSet::new();
     carried
         .into_iter()
         .rev()
-        .flat_map(|c| c.lines.iter().cloned())
+        .flat_map(|c| &c.lines)
+        .filter(|&line| {
+            // This is the prefix of a warning from `remove_taken_back`.
+            // The system's reason can change between attempts.
+            line.strip_prefix("warning: ")
+                .and_then(|warning| {
+                    warning.rsplit_once(" could not be taken back after the failed write: ")
+                })
+                .is_none_or(|(file, _)| seen.insert(file))
+        })
+        .cloned()
         .collect()
 }
 
@@ -2016,6 +2028,24 @@ mod tests {
             std::fs::remove_file(&path).unwrap();
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_warns_once_per_file_across_output_sets() {
+        let warning = |file, reason| {
+            format!("warning: {file} could not be taken back after the failed write: {reason}")
+        };
+        let part = warning("part.002.wav", "sharing violation");
+        let earlier = warning("part.wav", "access denied");
+        let close = carrying(
+            anyhow::anyhow!("closing the second part"),
+            vec![part.clone()],
+        );
+        let all = carrying(
+            close.context("split output"),
+            vec![earlier.clone(), warning("part.002.wav", "access denied")],
+        );
+        assert_eq!(not_taken_back(&all), [part, earlier]);
     }
 
     /// An error that carries the lines of files not taken back is written

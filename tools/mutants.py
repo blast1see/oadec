@@ -7610,6 +7610,24 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-truehd/src/timing.rs',
      '<= u64::from(self.prev_peak_data_rate) * u64::from(interval),',
      '< u64::from(self.prev_peak_data_rate) * u64::from(interval),'),
+    # Round 13, P6: the CLI says each cleanup warning once, reports the fill
+    # for accepted object jobs, and documents loss of an existing output.
+    ('r13-p6-repeat-a-cleanup-warning',
+     'crates/oadec-engine/src/output.rs',
+     '.is_none_or(|(file, _)| seen.insert(file))',
+     '.is_none_or(|(file, _)| { seen.insert(file); true })'),
+    ('r13-p6-say-the-fill-before-checking-joc',
+     'crates/oadec-cli/src/lib.rs',
+     '    let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);',
+     '    use std::io::Write as _;\n    writeln!(remarks.err, "{fill}")?;\n    remarks.fill = None;\n    let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);'),
+    ('r13-p6-drop-the-fill-on-an-accepted-job',
+     'crates/oadec-cli/src/lib.rs',
+     '            writeln!(self.err, "{fill}")?;',
+     '            let _ = fill;'),
+    ('r13-p6-keep-the-help-silent-about-an-existing-file',
+     'crates/oadec-cli/src/lib.rs',
+     '        /// A sample output file can replace an existing file. If the file is\n        /// opened and the input contains no stream, the output file is removed.\n',
+     ''),
 ]
 
 
