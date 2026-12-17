@@ -205,6 +205,12 @@ same, the bytes of the presentation it copies; `decode -p all` leaves it out
 ([`streaming.md`](streaming.md#every-presentation-in-one-pass)). Other
 decoders differ here: truehdd 0.7.1 writes no file for a copy (round 10).
 
+In a startup test, another player rejected the object presentation of a track
+whose first OAMD arrived after the opening access unit, then opened it after
+128 unmodified access units from later in the same track were prepended.
+It rejected a second track's object presentation until the major-sync level
+fields and header CRCs were updated, while oadec opened both original tracks.
+
 A block of a substream states `quant_step_size` for every channel from 0 to
 its `max_chan`, the ones under its own included, and its matrices are cut to
 what it states for the channel they write, whatever the substream that codes
@@ -873,6 +879,10 @@ the delivery rate across it. A jump that meets its four conditions is a valid
 seamless branch; one that does not is `timing.invalid_branch`. Dolby's
 high-level description has no clause on a join: section 2.7 gives the buffer
 and a frame for each access unit, and says nothing of a jump.
+
+A synthetic timing test checks that the previous access unit can fill the
+branch delivery interval exactly and that one more word fails both the FIFO
+duration and data-rate conditions.
 
 A jump that is not a valid branch, at which both clocks move on, the input
 one by more than 75 ms (the longest interval the model lets two units of one

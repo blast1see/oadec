@@ -561,6 +561,53 @@ mod tests {
     }
 
     #[test]
+    fn seamless_branch_accepts_exact_delivery_capacity() {
+        let c = StreamTiming {
+            peak_data_rate: 13 * 128,
+            ..cfg()
+        };
+        let spa = c.samples_per_au as u16;
+        let prev_input = 1000;
+        let prev_advance = 100;
+        let advance = prev_advance + 16;
+        // The advance grows by 16 samples, leaving 40 - 16 = 24 samples to
+        // deliver the previous unit. At this rate 156 words (312 bytes) fit
+        // exactly, and 157 words need 25 samples of FIFO duration.
+        for (prev_words, fits) in [(156, true), (157, false)] {
+            let mut m = TimingModel::new(c);
+            assert!(!m.begin_unit(prev_input, prev_words));
+            let first = m.restart_header(0, prev_input + spa + prev_advance);
+            assert!(first.branch.is_none());
+            m.end_unit();
+
+            let input = prev_input + spa;
+            assert!(!m.begin_unit(input, 100));
+            let b = m
+                .restart_header(0, input + spa + advance)
+                .branch
+                .expect("the output jump is judged");
+            assert!(b.output_jump);
+            assert_eq!(b.prev_advance, u32::from(prev_advance));
+            assert_eq!(b.advance, u32::from(advance));
+            assert_eq!(
+                b.conditions,
+                BranchConditions {
+                    advance_step: true,
+                    fifo_duration: fits,
+                    within_75ms: true,
+                    data_rate: fits,
+                },
+                "previous unit of {prev_words} words"
+            );
+            assert_eq!(b.is_valid(), fits);
+            assert_eq!(m.valid_branch(), fits);
+            m.end_unit();
+            assert_eq!(m.valid_branches(), usize::from(fits));
+            assert_eq!(m.invalid_branches(), usize::from(!fits));
+        }
+    }
+
+    #[test]
     fn a_seamless_branch_is_recognised_when_the_conditions_hold() {
         let mut m = TimingModel::new(cfg());
         run_continuous(&mut m, 1000, 4000, 16);
