@@ -21,8 +21,9 @@ experimental after [the round 13 exam](#the-truehd-exam-of-round-13).
 For E-AC-3 JOC, 7.1, 5.1.2, 7.1.2 and 5.1.4 are no longer experimental
 after [the round 13 JOC exam](#the-e-ac-3-joc-exam-of-round-13). 2.0, 5.1 and
 7.1.4 passed [the round 11 exam](#the-exam-of-round-11), taken with the top
-loudspeakers' targets of 0.14.0, which have moved since. 9.1.6 and binaural
-remain experimental for both codecs. What the renderer does
+loudspeakers' targets of 0.14.0, which have moved since. 9.1.6 remains
+experimental for both codecs because some windows differ on its top
+speakers. Binaural remains experimental. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
@@ -678,22 +679,22 @@ still stands for that exam.
 
 Round 13 scored two 30-second windows from each of ten held-out titles,
 giving 20 windows per layout. The selection and thresholds were sealed
-before the exam. The reference accepted all ten titles and two independent
-scorers agreed.
+before any title was opened. The reference accepted all ten titles. Two
+independent scorers agreed.
 
-| Layout | Windows passed | Lowest speaker score | Verdict |
-|---|---|---|---|
-| 7.1 | 20 of 20 | 63.48 dB | No longer experimental |
-| 5.1.2 | 20 of 20 | 65.13 dB | No longer experimental |
-| 7.1.2 | 20 of 20 | 64.93 dB | No longer experimental |
-| 5.1.4 | 20 of 20 | 63.34 dB | No longer experimental |
-| 9.1.6 | 15 of 20 | −∞ dB | Remains experimental |
+| Layout | Windows passed | Verdict |
+|---|---|---|
+| 7.1 | 20 of 20 | No longer experimental |
+| 5.1.2 | 20 of 20 | No longer experimental |
+| 7.1.2 | 20 of 20 | No longer experimental |
+| 5.1.4 | 20 of 20 | No longer experimental |
+| 9.1.6 | 15 of 20 | Remains experimental |
 
-In 9.1.6, five windows had a speaker below 25 dB. One window had silent
-top-middle speakers in the reference and differences above the scoring
-floor. The eight windows that carried the Lo/Ro warp mode passed in both
-5.1.2 and 5.1.4. Scoring used a fixed alignment of 1,473 samples and applied
-no gain.
+The lowest speaker score across the four passing layouts was 63.3 dB.
+In 9.1.6, five windows had a speaker below 25 dB. Four titles asked for
+the Lo/Ro downmix warp mode. All eight of their windows passed in both
+5.1.2 and 5.1.4. The reference output was floating point. Scoring applied
+no gain or clipping.
 
 ### The top targets (round 12)
 
