@@ -17,13 +17,12 @@
 //! - **What is held is bounded** by its number and by its size: a run has
 //!   [`MOST_UNITS`] units at most, one run more than there are threads is on
 //!   its way, no more than another [`MOST_UNITS`] units wait behind them, and
-//!   what is on its way takes [`MOST_HELD`] bytes and one run, whatever the
-//!   rate and the number of threads. Past any of these the decode takes the
-//!   next run, read or not. A section handed over that the decode has not
-//!   taken yet is no longer counted in those bytes: no run is begun while
-//!   two such wait, so there are no more of them than that and the runs that
-//!   were on their way then. A stream whose next major sync does not come, or that has
-//!   none after its first, is decoded alone from there until one comes.
+//!   what is on its way is charged up to [`MOST_HELD`] bytes and one run,
+//!   whatever the rate and the number of threads. Past any of these the
+//!   decode takes the next run, read or not. A section handed over still
+//!   counts until the decode takes it or passes over it. A stream whose next
+//!   major sync does not come, or that has none after its first, is decoded
+//!   alone until one comes.
 //! - **What goes wrong goes wrong in the decode.** A run with a fault has no
 //!   section and the decode reads it. A run whose thread panics has none
 //!   either, and the decode, reading it, panics where it would have alone.
@@ -35,13 +34,20 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(test))]
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::Result;
 use oadec_truehd::{Decoder, MajorSync, Section, Unit};
+
+#[cfg(test)]
+use tests::RunReceiver as Receiver;
 
 /// The most threads a decode can be asked for.
 pub const MOST_THREADS: usize = 16;
@@ -57,8 +63,9 @@ const LEAST_SAMPLES: usize = 128 * 40;
 /// stream that keeps to the format: in 127 units and 128 more.
 const MOST_UNITS: usize = 256;
 
-/// Bytes the runs on their way may take, of the units and of what is read of
-/// them, before the decode takes the next one whatever the number of threads.
+/// Bytes charged for the access units and the sections read from them before
+/// the decode takes the next run whatever the number of threads. The charge
+/// for a section estimates the space needed for its rows and reads.
 /// Three threads come to a tenth of it with a stream of 16 channels; only
 /// many threads with the highest rates come near it.
 const MOST_HELD: usize = 32 << 20;
@@ -98,7 +105,9 @@ impl std::ops::Deref for Handed {
 /// The sections that are read and not yet taken, and the ones done with.
 #[derive(Debug, Default)]
 struct Stock {
-    sections: VecDeque<Box<Section>>,
+    sections: VecDeque<(Box<Section>, usize)>,
+    /// Bytes charged for sections the decode has yet to take.
+    held: usize,
     spent: Vec<Box<Section>>,
     /// The last unit the decode came to was not decoded: the output has not
     /// begun, or the presentation is gone. Nothing is read ahead then.
@@ -106,6 +115,11 @@ struct Stock {
 }
 
 impl Stock {
+    fn hold(&mut self, section: Box<Section>, size: usize) {
+        self.sections.push_back((section, size));
+        self.held += size;
+    }
+
     /// Keeps the memory of a section for the next, where none is short of it.
     fn put_away(&mut self, section: Made) {
         if self.spent.len() < MOST_SPENT {
@@ -136,10 +150,11 @@ impl Ahead {
         }
         let mut stock = lock(&self.stock);
         stock.put_away(decoder.spent());
-        while let Some(section) = stock
+        while let Some((section, size)) = stock
             .sections
-            .pop_front_if(|section| section.offset() <= unit.offset)
+            .pop_front_if(|(section, _)| section.offset() <= unit.offset)
         {
+            stock.held -= size;
             if section.offset() == unit.offset {
                 decoder.give(section);
                 #[cfg(test)]
@@ -177,6 +192,7 @@ struct Jobs {
 struct Shared {
     jobs: Mutex<Jobs>,
     some: Condvar,
+    quieted: AtomicBool,
 }
 
 /// What comes out next, in order.
@@ -244,6 +260,7 @@ impl Sections {
             shared: Arc::new(Shared {
                 jobs: Mutex::default(),
                 some: Condvar::new(),
+                quieted: AtomicBool::new(false),
             }),
             threads: Vec::new(),
             gathered: Vec::new(),
@@ -268,6 +285,9 @@ impl Sections {
     /// taken those made before.
     fn wanted(&self) -> bool {
         let stock = lock(&self.stock);
+        if stock.held > MOST_HELD {
+            return false;
+        }
         !stock.idle && stock.sections.len() < 2
     }
 
@@ -308,6 +328,8 @@ impl Sections {
         let units: Units = std::mem::take(&mut self.gathered).into();
         let size = self.size(&units);
         let (made, from) = sync_channel(1);
+        #[cfg(test)]
+        let from = Receiver(from);
         let job = Job {
             run: self.runs,
             units: Arc::clone(&units),
@@ -331,7 +353,7 @@ impl Sections {
     /// units, and the section that is made of them.
     fn size(&self, units: &[Unit]) -> usize {
         let each = size_of::<Unit>() + Section::bytes_a_unit(self.samples_per_au);
-        units.iter().map(|unit| unit.bytes.len() + each).sum()
+        units.iter().map(|unit| unit.bytes.capacity() + each).sum()
     }
 
     /// Whether as much is on its way as is to be: as many runs as there are
@@ -341,6 +363,7 @@ impl Sections {
         self.away > self.helpers + 1
             || self.held > MOST_HELD
             || self.pieces.len() - self.away > MOST_UNITS
+            || lock(&self.stock).held > MOST_HELD.saturating_sub(self.held)
     }
 
     /// Begins the threads, the first time. One the system does not give is
@@ -400,7 +423,7 @@ impl Sections {
                     self.held -= size;
                     let section = self.take(run, &made);
                     if let Some(section) = section {
-                        lock(&self.stock).sections.push_back(section);
+                        lock(&self.stock).hold(section, size);
                     }
                     self.handing = Some((units, 0));
                 }
@@ -466,6 +489,9 @@ impl Drop for Sections {
             // a thread catches the panics of what it reads
             let _ = thread.join();
         }
+        if self.shared.quieted.load(Ordering::Relaxed) && !std::thread::panicking() {
+            let _ = writeln!(std::io::stderr().lock(), "a thread panicked during decode");
+        }
     }
 }
 
@@ -493,6 +519,9 @@ fn serve(shared: &Shared, presentation: usize, read: Read) {
         } = job;
         // nothing of what a panic leaves half done is used again
         let section = catch_unwind(AssertUnwindSafe(|| read(units, presentation, spent)));
+        if QUIETED.replace(false) && section.is_err() {
+            shared.quieted.store(true, Ordering::Relaxed);
+        }
         let _ = made.send(section.unwrap_or(None));
     }
 }
@@ -500,36 +529,63 @@ fn serve(shared: &Shared, presentation: usize, read: Read) {
 thread_local! {
     /// A panic of this thread is told by the decode, which meets it again.
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// Whether the hook passed over a panic of this thread.
+    static QUIETED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Has a panic of a decode on threads told once, where it is told twice: by
 /// the decode, and not by the thread that read ahead of it and met it first.
 ///
-/// For a program to call once, as it begins, where its decodes may have
+/// For a program to call as it begins, where its decodes may have
 /// threads; `oadec` does for `--threads`. It changes the panic hook of the
-/// process ([`std::panic::set_hook`]) to one that passes over those threads
+/// process once ([`std::panic::set_hook`]) to one that passes over those threads
 /// and tells every other panic as the hook in force before it does, so it is
 /// for the program to say and no decode does it: a hook set at the same time
 /// by another thread may be lost, and one set later tells both panics again.
-/// Either way the decode ends the same; what differs is what is said of it.
+/// A decode that ends without panicking reports any silenced panic once.
 /// In a program built to abort on a panic nothing is passed over, as no
 /// decode is left to tell it.
 ///
 /// # Panics
-/// On a thread that is panicking, which cannot change the hook.
+/// When installing the hook from a thread that is panicking.
 pub fn quiet_threads() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once_force(|_| install_quiet_hook());
+}
+
+/// Exercises the worker hook for command-line integration tests.
+///
+/// # Panics
+/// If the test worker cannot start or fails to handle its run.
+#[cfg(feature = "fails-to-write")]
+#[doc(hidden)]
+pub fn worker_panic_was_quieted() -> bool {
+    let mut sections = Sections::reading_with(2, 3, |_, _, _| panic!("test worker panic"))
+        .expect("a threaded decode");
+    sections.send();
+    let Some(Piece::Run { made, .. }) = sections.pieces.pop_front() else {
+        panic!("the worker's run was queued");
+    };
+    made.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the worker took its run");
+    sections.shared.quieted.swap(false, Ordering::Relaxed)
+}
+
+fn install_quiet_hook() {
     let told = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if !QUIET.get() || cfg!(panic = "abort") {
             told(info);
+        } else {
+            QUIETED.set(true);
         }
     }));
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvError;
     use std::time::{Duration, Instant};
 
     use oadec_truehd::{AccessUnit, Extractor};
@@ -539,6 +595,27 @@ mod tests {
     thread_local! {
         /// The sections given to the decoders of this thread.
         pub(super) static GIVEN: Cell<usize> = const { Cell::new(0) };
+        /// Opens the reader's gate only when the decode asks to wait for it.
+        static BEFORE_RECV: Cell<Option<SyncSender<()>>> = const { Cell::new(None) };
+    }
+
+    pub(super) struct RunReceiver<T>(pub(super) std::sync::mpsc::Receiver<T>);
+
+    impl<T> RunReceiver<T> {
+        pub(super) fn recv(&self) -> std::result::Result<T, RecvError> {
+            if let Some(open) = BEFORE_RECV.take() {
+                open.send(()).unwrap();
+            }
+            self.0.recv()
+        }
+    }
+
+    impl<T> std::ops::Deref for RunReceiver<T> {
+        type Target = std::sync::mpsc::Receiver<T>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
     }
 
     /// The least units of a run of units that say no rate, as those of
@@ -836,16 +913,64 @@ mod tests {
         assert_eq!(stock.spent.len(), MOST_SPENT);
     }
 
+    #[test]
+    fn a_run_still_counts_while_its_section_waits_for_the_decode() {
+        let mut sections = Sections::reading_with(2, 3, no_section).unwrap();
+        let mut units = objects();
+        let mut decoder = decoder(&units);
+        units.truncate(1);
+        units[0].bytes.reserve(MOST_HELD / 2);
+        let size = sections.size(&units);
+        assert_eq!(
+            size,
+            units[0].bytes.capacity() + size_of::<Unit>() + Section::bytes_a_unit(40)
+        );
+        let units: Units = units.into();
+        let (made, from) = sync_channel(1);
+        let section = Section::decode(Arc::clone(&units), 3, None).unwrap();
+        made.send(Some(section)).unwrap();
+        sections.pieces.push_back(Piece::Run {
+            run: 0,
+            units: Arc::clone(&units),
+            made: Receiver(from),
+            size,
+        });
+        sections.away = 1;
+        sections.held = size;
+        assert!(sections.next().is_none());
+        let unit = sections.next_of_all().unwrap();
+        assert_eq!(sections.held, 0);
+        assert_eq!(lock(&sections.stock).held, size);
+        sections.held = size;
+        assert!(sections.is_full(), "both runs count against the limit");
+        sections.ahead().give(&mut decoder, &unit);
+        assert_eq!(lock(&sections.stock).held, 0);
+        assert!(!sections.is_full(), "the decode has taken the section");
+    }
+
+    #[test]
+    fn a_section_alone_at_the_limit_stops_reading_ahead() {
+        let sections = Sections::reading_with(2, 3, no_section).unwrap();
+        let units = objects();
+        let section = Section::decode(units[..1].into(), 3, None).unwrap();
+        lock(&sections.stock).hold(section, MOST_HELD + 1);
+        assert!(!sections.wanted());
+    }
+
     /// The decode takes the sections the threads made, unit for unit: one
     /// that read everything itself would give the same samples and lose only
     /// time, and no other test would say so.
     #[test]
     fn the_decode_takes_what_the_threads_read() {
+        type Gate = (SyncSender<()>, std::sync::mpsc::Receiver<()>);
+        static GATE: Mutex<Option<Gate>> = Mutex::new(None);
         static READ: AtomicUsize = AtomicUsize::new(0);
         fn counted(units: Units, presentation: usize, spent: Made) -> Made {
             let n = units.len();
-            // the decode comes to the run before it is read, and waits
-            std::thread::sleep(Duration::from_millis(20));
+            let gate = lock(&GATE);
+            let (started, closed) = gate.as_ref().unwrap();
+            started.send(()).unwrap();
+            closed.recv().unwrap();
             let made = Section::decode(units, presentation, spent);
             if made.is_some() {
                 READ.fetch_add(n, Ordering::Relaxed);
@@ -853,7 +978,10 @@ mod tests {
             made
         }
         let units = objects();
-        let mut sections = Sections::reading_with(3, 3, counted).unwrap();
+        let mut sections = Sections::reading_with(2, 3, counted).unwrap();
+        let (started, begun) = sync_channel(0);
+        let (open, closed) = sync_channel(0);
+        *lock(&GATE) = Some((started, closed));
         let ahead = sections.ahead();
         let (mut alone, mut given) = (decoder(&units), decoder(&units));
         let mut from_sections = 0;
@@ -865,11 +993,18 @@ mod tests {
             assert_eq!(want.pcm, got.pcm, "at {}", unit.offset);
         };
         for unit in &units {
+            let runs = sections.runs;
             sections.push(unit.clone());
-            // the threads come to every run before the decode does
-            until("a run begun", || {
-                lock(&sections.shared.jobs).waiting.is_empty()
-            });
+            if sections.runs != runs {
+                begun.recv().unwrap();
+                BEFORE_RECV.set(Some(open.clone()));
+                let first = sections.hand(true);
+                if let Some(unopened) = BEFORE_RECV.take() {
+                    unopened.send(()).unwrap();
+                    panic!("the decode took the run without waiting for the reader");
+                }
+                take(&first.unwrap());
+            }
             while let Some(unit) = sections.next() {
                 take(&unit);
             }
@@ -879,6 +1014,7 @@ mod tests {
         }
         // every run begun is read to its end and counted by then
         drop(sections);
+        *lock(&GATE) = None;
         let read = READ.load(Ordering::Relaxed);
         assert!(
             read > units.len() / 2,
@@ -1105,9 +1241,9 @@ mod tests {
         assert_eq!(push(&mut sections), 2);
         let units = objects();
         let section = || Section::decode(units[..1].into(), 3, None).unwrap();
-        lock(&sections.stock).sections.push_back(section());
+        lock(&sections.stock).hold(section(), 1);
         assert_eq!(push(&mut sections), 2);
-        lock(&sections.stock).sections.push_back(section());
+        lock(&sections.stock).hold(section(), 1);
         assert_eq!(push(&mut sections), 0);
     }
 
@@ -1137,7 +1273,7 @@ mod tests {
             let mut units = units[..1].to_vec();
             units[0].offset = k;
             let section = Section::decode(units.into(), 3, None).unwrap();
-            lock(&sections.stock).sections.push_back(section);
+            lock(&sections.stock).hold(section, 1);
         }
         let mut decoder = decoder(&units);
         let mut unit = units[0].clone();
@@ -1146,6 +1282,7 @@ mod tests {
         assert!(!decoder.wants_section());
         let stock = lock(&sections.stock);
         assert_eq!((stock.sections.len(), stock.spent.len()), (0, 1));
+        assert_eq!(stock.held, 0);
     }
 
     /// However a decode ends, its threads have ended when it has: here with
@@ -1242,7 +1379,13 @@ mod tests {
             panic!("the run is bad");
         }
         let Some(asked) = std::env::var_os(CHILD) else {
-            for (asked, threads) in [("quiet", 0), ("no", 1)] {
+            for (asked, decode, threads, warning) in [
+                ("quiet", 1, 0, 0),
+                ("no", 1, 2, 0),
+                ("quiet-recovered", 0, 0, 1),
+                ("no-recovered", 0, 2, 0),
+                ("replaced-hook", 0, 2, 0),
+            ] {
                 let said = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "--nocapture", "--test-threads=1"])
                     .arg("threads::tests::a_panic_is_told_once_where_that_is_asked_for")
@@ -1250,14 +1393,22 @@ mod tests {
                     .output()
                     .unwrap();
                 let text = String::from_utf8_lossy(&said.stderr);
-                assert!(!said.status.success(), "{text}");
+                assert_eq!(said.status.success(), decode == 0, "{asked}: {text}");
                 let told = |of: &str| text.matches(&format!("<{of}: the run is bad>")).count();
-                assert_eq!(told("the decode"), 1, "{asked}: {text}");
+                assert_eq!(told("the decode"), decode, "{asked}: {text}");
                 assert_eq!(told("a thread"), threads, "{asked}: {text}");
-                assert_eq!(text.matches("the run is bad").count(), 1 + threads);
+                assert_eq!(text.matches("the run is bad").count(), decode + threads);
+                assert_eq!(
+                    text.matches("a thread panicked during decode").count(),
+                    warning
+                );
             }
             return;
         };
+        let asked = asked.to_str().unwrap();
+        if asked == "replaced-hook" {
+            quiet_threads();
+        }
         std::panic::set_hook(Box::new(|info| {
             let thread = std::thread::current();
             let of = match thread.name() {
@@ -1267,23 +1418,24 @@ mod tests {
             let said = info.payload_as_str().unwrap_or_default();
             let _ = writeln!(std::io::stderr(), "<{of}: {said}>");
         }));
-        if asked == "quiet" {
+        if asked.starts_with("quiet") || asked == "replaced-hook" {
             quiet_threads();
         }
-        // one run, which the thread begins before the decode comes to it
-        let units = framed(LEAST_UNITS + 1, |k| k % LEAST_UNITS == 0);
+        // Both runs panic in the reader. Only some serial decodes panic too.
+        let units = framed(LEAST_UNITS * 2 + 1, |k| k % LEAST_UNITS == 0);
         let mut sections = Sections::reading_with(2, 3, bad).unwrap();
         for unit in units {
             sections.push(unit);
         }
-        until("the run begun", || READ.load(Ordering::Relaxed) == 1);
+        until("both runs begun", || READ.load(Ordering::Relaxed) == 2);
         let mut told = 0;
         while let Some(unit) = sections.next_of_all() {
             assert_eq!(unit.offset, told);
             told += 1;
         }
-        assert_eq!(told as usize, LEAST_UNITS + 1);
-        drop(sections);
-        bad(Vec::new().into(), 3, None);
+        assert_eq!(told as usize, LEAST_UNITS * 2 + 1);
+        if matches!(asked, "quiet" | "no") {
+            bad(Vec::new().into(), 3, None);
+        }
     }
 }
