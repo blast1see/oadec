@@ -124,9 +124,9 @@ unit by unit, and `info`, `verify`, `emdf`, `oamd`
 and `au` read it once as well, without holding it whole (17 MiB for a stream
 of 2.6 GB; [`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
 and `adm` read it once too, since round 10, holding only what they read ahead
-of a TrueHD stream's first payloads; `decode --render`, `compare` and
-`eac3-blocks` still hold a stream on standard input in memory for as long as
-they run. Every check `verify` makes, on TrueHD and on AC-3 and E-AC-3, is a named rule with a default
+of a TrueHD stream's first payloads. `decode --render` reads standard input
+once since round 11. `compare` and `eac3-blocks` hold standard input in memory
+for as long as they run. Every check `verify` makes, on TrueHD and on AC-3 and E-AC-3, is a named rule with a default
 severity and a source (a public specification, a measurement, or another
 implementation), listed in [`docs/conformance-rules.md`](docs/conformance-rules.md);
 a finding says where it is (access unit or frame, byte and bit, substream, time), and
