@@ -44,8 +44,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -2055,14 +2056,10 @@ impl Ac3 {
 /// two. The reader is read once, and nothing is read that the decode does
 /// not take.
 ///
-/// When the decode ends with an error before the reader has ended, the
-/// reader is not waited for: it stops when it next has a piece to put in
-/// the queue. A read that does not return, of a pipe or a socket whose
-/// other end stays open and silent, holds its thread, and the reader with
-/// it, until the read returns; nothing safe can cut a read short. A caller
-/// that keeps running after an error, as a process that ends does not, is
-/// to close the source, the other end of the pipe or the socket, and the
-/// thread then ends.
+/// When the decode ends early, it closes the queue and waits for the reader
+/// to stop. A read already in progress must return before the reader can
+/// stop. If a pipe or socket stays open and silent, its producer needs to
+/// close it or make data available to finish that read.
 ///
 /// # Errors
 /// What reading gives, and what [`StreamDecoder::push`] and
@@ -2082,6 +2079,34 @@ pub fn decode_reader(
     Ok(end)
 }
 
+/// Owns the reader and the receiving end of its queue. Close the queue
+/// before joining so a reader waiting to send can stop.
+struct ReadQueue {
+    pieces: Option<Receiver<io::Result<Vec<u8>>>>,
+    reader: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for ReadQueue {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        drop(self.pieces.take());
+        if let Some(reader) = self.reader.take() {
+            join_reader(reader);
+        }
+    }
+}
+
+fn join_reader(reader: JoinHandle<()>) {
+    #[cfg(test)]
+    tests::BEFORE_READER_JOIN.with(|gate| {
+        if let Some(open) = gate.take() {
+            open.send(()).unwrap();
+        }
+    });
+    let _ = reader.join();
+}
+
 /// Reads `from` to its end on a thread of its own, as [`decode_reader`]
 /// does, and pushes what it reads to `decoder`, which tells `sink`: the
 /// decoder, the most pieces the queue held at once, and the bytes read.
@@ -2094,11 +2119,13 @@ fn read_through(
     let (to, pieces) = mpsc::sync_channel::<io::Result<Vec<u8>>>(QUEUE_PIECES);
     let sent = Arc::new(AtomicUsize::new(0));
     let read = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
     let reader = {
         let (sent, read) = (Arc::clone(&sent), Arc::clone(&read));
+        let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             let mut from = from;
-            loop {
+            while !stop.load(Ordering::Relaxed) {
                 let mut piece = vec![0u8; PIECE];
                 let n = match from.read(&mut piece) {
                     Ok(0) => return,
@@ -2118,6 +2145,12 @@ fn read_through(
             }
         })
     };
+    let queue = ReadQueue {
+        pieces: Some(pieces),
+        reader: Some(reader),
+        stop,
+    };
+    let pieces = queue.pieces.as_ref().expect("the reader queue");
     // A decode on threads has what it holds decoded here alone when it is
     // flushed, so it does not take a writer that is a little slower than it
     // for one that has nothing more to give yet.
@@ -2162,7 +2195,7 @@ fn read_through(
         let piece = piece.with_context(|| format!("reading {name}"))?;
         decoder.push_to(&piece, sink)?;
     }
-    let _ = reader.join();
+    drop(queue);
     Ok((decoder, high_water, read.load(Ordering::Relaxed)))
 }
 
@@ -2359,6 +2392,63 @@ pub fn decode_reader_every(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        pub(super) static BEFORE_READER_JOIN: std::cell::Cell<Option<SyncSender<()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn a_failed_sink_waits_for_the_reader_to_end() {
+        struct BlockedDrop {
+            gate: Receiver<()>,
+            ended: mpsc::Sender<()>,
+        }
+
+        impl Read for BlockedDrop {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("the read failed"))
+            }
+        }
+
+        impl Drop for BlockedDrop {
+            fn drop(&mut self) {
+                self.gate.recv().unwrap();
+                self.ended.send(()).unwrap();
+            }
+        }
+
+        struct FailedSink;
+        impl StreamSink for FailedSink {
+            fn event(&mut self, _: &StreamEvent) -> Result<()> {
+                Ok(())
+            }
+
+            fn pcm(&mut self, _: PcmFrame<'_>) -> Result<()> {
+                Ok(())
+            }
+
+            fn flush(&mut self) -> Result<()> {
+                anyhow::bail!("the sink failed")
+            }
+        }
+
+        let (open, gate) = mpsc::sync_channel(1);
+        let (ended, end) = mpsc::channel();
+        BEFORE_READER_JOIN.set(Some(open));
+        let result = decode_reader(
+            Box::new(BlockedDrop { gate, ended }),
+            StreamOptions::new("reader"),
+            &mut FailedSink,
+        );
+        let joined = end.try_recv().is_ok();
+        if let Some(open) = BEFORE_READER_JOIN.take() {
+            open.send(()).unwrap();
+            end.recv().unwrap();
+        }
+        assert!(joined, "the decode returned before joining its reader");
+        assert_eq!(result.unwrap_err().to_string(), "the sink failed");
+    }
 
     /// A TrueHD stream of 2 400 access units, with four bytes changed.
     fn damaged_truehd() -> Vec<u8> {

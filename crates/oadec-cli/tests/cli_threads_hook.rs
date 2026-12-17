@@ -1,7 +1,7 @@
 //! `decode --threads N` with N of 2 and more has the threads of the decode
 //! tell no panic of their own (`oadec_engine::threads::quiet_threads`): the
-//! command line changes the panic hook of the process then, and only then,
-//! and every other panic is told as the hook in force before it tells it.
+//! command line installs the process hook on its first threaded decode.
+//! That hook passes every other panic to the hook that was in force before.
 //! The test is a file of its own: the hook is the whole process's.
 
 use std::path::Path;
@@ -22,18 +22,21 @@ fn the_command_line_quiets_the_threads_of_a_decode_on_threads() {
     let dir = std::env::temp_dir().join(format!("oadec-cli-threads-hook-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("out.pcm");
-    for (threads, changed) in [
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&told);
+    std::panic::set_hook(Box::new(move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+    }));
+    for (run, (threads, changed)) in [
         (None, false),
         (Some("1"), false),
         (Some("2"), true),
-        (Some("16"), true),
-    ] {
-        let told = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&told);
-        std::panic::set_hook(Box::new(move |_| {
-            count.fetch_add(1, Ordering::Relaxed);
-        }));
-        let ours = hook_in_force();
+        (Some("16"), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = hook_in_force();
         let mut args = vec![
             "oadec",
             "decode",
@@ -51,10 +54,10 @@ fn the_command_line_quiets_the_threads_of_a_decode_on_threads() {
             format!("{:?}", std::process::ExitCode::SUCCESS),
             "{threads:?}"
         );
-        assert_eq!(hook_in_force() != ours, changed, "{threads:?}");
-        // a panic of any other thread is told once, by the hook before
+        assert_eq!(hook_in_force() != before, changed, "{threads:?}");
+        // The initial hook still tells each panic of another thread once.
         let _ = std::thread::spawn(|| panic!("told once")).join();
-        assert_eq!(told.load(Ordering::Relaxed), 1, "{threads:?}");
+        assert_eq!(told.load(Ordering::Relaxed), run + 1, "{threads:?}");
     }
     let _ = std::panic::take_hook();
     let _ = std::fs::remove_dir_all(&dir);

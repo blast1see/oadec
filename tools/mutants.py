@@ -7618,6 +7618,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/threads.rs',
      '    INSTALL.call_once_force(|_| install_quiet_hook());',
      '    install_quiet_hook();'),
+    ('r13-p5-stdin-reader-left-running-on-error',
+     'crates/oadec-engine/src/stream.rs',
+     '            join_reader(reader);\n',
+     '            drop(reader);\n'),
 ]
 
 
