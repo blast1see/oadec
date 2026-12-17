@@ -18,10 +18,11 @@ oadec decode film.thd --render binaural --hrir sadie-d1-48k.wav -o film-hp.wav
 **Status.** For TrueHD Atmos, 2.0, 7.1, 5.1.2, 7.1.2 and 5.1.4 are no longer
 experimental after [the round 13 exam](#the-truehd-exam-of-round-13).
 5.1 and 7.1.4 had already passed [the round 12 exam](#the-truehd-exam-of-round-12).
-9.1.6 and binaural remain experimental. For E-AC-3 JOC, 2.0, 5.1 and 7.1.4
-passed [the round 11 exam](#the-exam-of-round-11), taken with the top
-loudspeakers' targets of 0.14.0, which have moved since. The other JOC
-layouts are experimental. What the renderer does
+For E-AC-3 JOC, 7.1, 5.1.2, 7.1.2 and 5.1.4 are no longer experimental
+after [the round 13 JOC exam](#the-e-ac-3-joc-exam-of-round-13). 2.0, 5.1 and
+7.1.4 passed [the round 11 exam](#the-exam-of-round-11), taken with the top
+loudspeakers' targets of 0.14.0, which have moved since. 9.1.6 and binaural
+remain experimental for both codecs. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
@@ -672,6 +673,27 @@ output clips at full scale, so the scorers clipped oadec's floating-point
 output to the same range. They also recorded the unclipped scores. Without
 clipping, one 2.0 window would fall to 24.8 dB. The round 12 verdict for 2.0
 still stands for that exam.
+
+### The E-AC-3 JOC exam of round 13
+
+Round 13 scored two 30-second windows from each of ten held-out titles,
+giving 20 windows per layout. The selection and thresholds were sealed
+before the exam. The reference accepted all ten titles and two independent
+scorers agreed.
+
+| Layout | Windows passed | Lowest speaker score | Verdict |
+|---|---|---|---|
+| 7.1 | 20 of 20 | 63.48 dB | No longer experimental |
+| 5.1.2 | 20 of 20 | 65.13 dB | No longer experimental |
+| 7.1.2 | 20 of 20 | 64.93 dB | No longer experimental |
+| 5.1.4 | 20 of 20 | 63.34 dB | No longer experimental |
+| 9.1.6 | 15 of 20 | −∞ dB | Remains experimental |
+
+In 9.1.6, five windows had a speaker below 25 dB. One window had silent
+top-middle speakers in the reference and differences above the scoring
+floor. The eight windows that carried the Lo/Ro warp mode passed in both
+5.1.2 and 5.1.4. Scoring used a fixed alignment of 1,473 samples and applied
+no gain.
 
 ### The top targets (round 12)
 

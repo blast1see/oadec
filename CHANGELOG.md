@@ -18,6 +18,9 @@ Semantic Versioning.
 - **`--render` of TrueHD Atmos to 2.0, 7.1, 5.1.2, 7.1.2 and 5.1.4 is no
   longer experimental.** All 36 held-out windows passed in each layout.
   See [The TrueHD exam of round 13](docs/render.md#the-truehd-exam-of-round-13).
+- **`--render` of E-AC-3 JOC to 7.1, 5.1.2, 7.1.2 and 5.1.4 is no longer
+  experimental.** All 20 held-out windows passed in each layout. See
+  [The E-AC-3 JOC exam of round 13](docs/render.md#the-e-ac-3-joc-exam-of-round-13).
 - The `decode` help explains that opening a sample output file can replace
   an existing file and that an input with no stream can then remove it.
 

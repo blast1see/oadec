@@ -92,7 +92,7 @@ oadec decode  film.thd --format damf -o out/film  # objects + metadata as a DAMF
 oadec decode  film.thd --format adm  -o out/film  # objects + metadata as ADM BWF
 oadec decode  film.thd --render 7.1.4 -o film-714.wav   # TrueHD objects rendered to 7.1.4 as they are decoded
 oadec decode  film.thd --render binaural --hrir set.wav -o film-hp.wav   # EXPERIMENTAL: for headphones, through an HRIR set
-oadec decode  film.ec3 --render 5.1 -o film-51.wav     # JOC objects rendered to 5.1 (2.0, 5.1 and 7.1.4 of JOC are not experimental)
+oadec decode  film.ec3 --render 5.1 -o film-51.wav     # JOC objects rendered to 5.1 as they are decoded
 oadec thd-demux dump.thd -o film.thd --core core.ac3   # a Blu-ray dump with its core inside
 oadec compare film.thd -p 2 -r ref.s32            # sample-by-sample against a reference
 oadec oamd    film.thd --dump 3                   # the object metadata payloads
@@ -297,10 +297,9 @@ No dynamic range control, no dialogue normalisation, no downmixing of a
 channel presentation and no encoding. Rendering the objects to speaker layouts
 (`decode --render`) renders points, beds, gains and ramps only, to
 loudspeakers or, through a set of head-related impulse responses the user
-provides, to headphones. In TrueHD Atmos, 2.0, 5.1, 5.1.2, 5.1.4, 7.1,
-7.1.2 and 7.1.4 passed exams against Dolby's renderer on held-out titles.
-TrueHD 9.1.6 and binaural remain experimental. In E-AC-3 JOC, 2.0, 5.1 and
-7.1.4 passed the exam and the other layouts are experimental
+provides, to headphones. With both TrueHD Atmos and E-AC-3 JOC, 2.0, 5.1,
+5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4 passed exams against Dolby's renderer on
+held-out titles. 9.1.6 and binaural remain experimental
 ([docs/render.md](docs/render.md)). Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to
 the licensed encoders, whose metadata protection keys are not public.
