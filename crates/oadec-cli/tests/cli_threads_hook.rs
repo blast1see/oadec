@@ -55,6 +55,13 @@ fn the_command_line_quiets_the_threads_of_a_decode_on_threads() {
             "{threads:?}"
         );
         assert_eq!(hook_in_force() != before, changed, "{threads:?}");
+        if matches!(threads, Some("2" | "16")) {
+            assert!(
+                oadec_engine::threads::worker_panic_was_quieted(),
+                "{threads:?}"
+            );
+            assert_eq!(told.load(Ordering::Relaxed), run, "{threads:?}");
+        }
         // The initial hook still tells each panic of another thread once.
         let _ = std::thread::spawn(|| panic!("told once")).join();
         assert_eq!(told.load(Ordering::Relaxed), run + 1, "{threads:?}");

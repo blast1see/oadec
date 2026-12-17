@@ -553,6 +553,24 @@ pub fn quiet_threads() {
     INSTALL.call_once_force(|_| install_quiet_hook());
 }
 
+/// Exercises the worker hook for command-line integration tests.
+///
+/// # Panics
+/// If the test worker cannot start or fails to handle its run.
+#[cfg(feature = "fails-to-write")]
+#[doc(hidden)]
+pub fn worker_panic_was_quieted() -> bool {
+    let mut sections = Sections::reading_with(2, 3, |_, _, _| panic!("test worker panic"))
+        .expect("a threaded decode");
+    sections.send();
+    let Some(Piece::Run { made, .. }) = sections.pieces.pop_front() else {
+        panic!("the worker's run was queued");
+    };
+    made.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the worker took its run");
+    sections.shared.quieted.swap(false, Ordering::Relaxed)
+}
+
 fn install_quiet_hook() {
     let told = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

@@ -2056,10 +2056,8 @@ impl Ac3 {
 /// two. The reader is read once, and nothing is read that the decode does
 /// not take.
 ///
-/// When the decode ends early, it closes the queue and waits for the reader
-/// to stop. A read already in progress must return before the reader can
-/// stop. If a pipe or socket stays open and silent, its producer needs to
-/// close it or make data available to finish that read.
+/// When the decode ends early, it closes the queue and asks the reader to
+/// stop. A read already in progress can outlive the decode until it returns.
 ///
 /// # Errors
 /// What reading gives, and what [`StreamDecoder::push`] and
@@ -2079,8 +2077,9 @@ pub fn decode_reader(
     Ok(end)
 }
 
-/// Owns the reader and the receiving end of its queue. Close the queue
-/// before joining so a reader waiting to send can stop.
+/// Owns the reader and the receiving end of its queue. Closing the queue
+/// wakes a reader waiting to send. A reader still in a read stops when that
+/// read returns.
 struct ReadQueue {
     pieces: Option<Receiver<io::Result<Vec<u8>>>>,
     reader: Option<JoinHandle<()>>,
@@ -2091,20 +2090,10 @@ impl Drop for ReadQueue {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         drop(self.pieces.take());
-        if let Some(reader) = self.reader.take() {
-            join_reader(reader);
+        if let Some(reader) = self.reader.take().filter(JoinHandle::is_finished) {
+            let _ = reader.join();
         }
     }
-}
-
-fn join_reader(reader: JoinHandle<()>) {
-    #[cfg(test)]
-    tests::BEFORE_READER_JOIN.with(|gate| {
-        if let Some(open) = gate.take() {
-            open.send(()).unwrap();
-        }
-    });
-    let _ = reader.join();
 }
 
 /// Reads `from` to its end on a thread of its own, as [`decode_reader`]
@@ -2393,32 +2382,33 @@ pub fn decode_reader_every(
 mod tests {
     use super::*;
 
-    thread_local! {
-        pub(super) static BEFORE_READER_JOIN: std::cell::Cell<Option<SyncSender<()>>> =
-            const { std::cell::Cell::new(None) };
-    }
-
     #[test]
-    fn a_failed_sink_waits_for_the_reader_to_end() {
-        struct BlockedDrop {
+    fn a_failed_sink_returns_while_the_reader_is_blocked() {
+        struct BlockedRead {
+            reading: SyncSender<()>,
             gate: Receiver<()>,
-            ended: mpsc::Sender<()>,
+            ended: SyncSender<()>,
         }
 
-        impl Read for BlockedDrop {
+        impl Read for BlockedRead {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::other("the read failed"))
-            }
-        }
-
-        impl Drop for BlockedDrop {
-            fn drop(&mut self) {
+                self.reading.send(()).unwrap();
                 self.gate.recv().unwrap();
-                self.ended.send(()).unwrap();
+                Ok(0)
             }
         }
 
-        struct FailedSink;
+        impl Drop for BlockedRead {
+            fn drop(&mut self) {
+                let _ = self.ended.send(());
+            }
+        }
+
+        struct FailedSink {
+            reading: Receiver<()>,
+            panics: bool,
+        }
+
         impl StreamSink for FailedSink {
             fn event(&mut self, _: &StreamEvent) -> Result<()> {
                 Ok(())
@@ -2429,25 +2419,50 @@ mod tests {
             }
 
             fn flush(&mut self) -> Result<()> {
+                self.reading.recv().unwrap();
+                assert!(!self.panics, "the sink panicked");
                 anyhow::bail!("the sink failed")
             }
         }
 
-        let (open, gate) = mpsc::sync_channel(1);
-        let (ended, end) = mpsc::channel();
-        BEFORE_READER_JOIN.set(Some(open));
-        let result = decode_reader(
-            Box::new(BlockedDrop { gate, ended }),
-            StreamOptions::new("reader"),
-            &mut FailedSink,
-        );
-        let joined = end.try_recv().is_ok();
-        if let Some(open) = BEFORE_READER_JOIN.take() {
+        let limit = Duration::from_secs(5);
+        for panics in [false, true] {
+            let (reading, in_read) = mpsc::sync_channel(0);
+            let (open, gate) = mpsc::sync_channel(1);
+            let (ended, end) = mpsc::sync_channel(1);
+            let (returned, result) = mpsc::sync_channel(1);
+            let decode = std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(|| {
+                    decode_reader(
+                        Box::new(BlockedRead {
+                            reading,
+                            gate,
+                            ended,
+                        }),
+                        StreamOptions::new("reader"),
+                        &mut FailedSink {
+                            reading: in_read,
+                            panics,
+                        },
+                    )
+                });
+                returned.send(result).unwrap();
+            });
+            let result = result.recv_timeout(limit);
+            // Let even a reader waited for by mistake finish before asserting.
             open.send(()).unwrap();
-            end.recv().unwrap();
+            end.recv_timeout(limit).unwrap();
+            decode.join().unwrap();
+            let result = result.expect("the decode waited for its blocked reader");
+            if panics {
+                assert_eq!(
+                    *result.unwrap_err().downcast::<&str>().unwrap(),
+                    "the sink panicked"
+                );
+            } else {
+                assert_eq!(result.unwrap().unwrap_err().to_string(), "the sink failed");
+            }
         }
-        assert!(joined, "the decode returned before joining its reader");
-        assert_eq!(result.unwrap_err().to_string(), "the sink failed");
     }
 
     /// A TrueHD stream of 2 400 access units, with four bytes changed.
