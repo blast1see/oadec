@@ -67,6 +67,8 @@ jobs:
           # RUNNER_OS set to the local runner name (Windows, Linux or macOS).
           # Review the actual hashes printed by diff on the reference
           # Windows build, update this list, and check it on the full matrix.
+          # If only one system differs, investigate the platform discrepancy
+          # and keep the reference hashes.
           diff -u - "$out/actual" <<'EXPECTED'
           eac3.wav a44b6c6e29d1ab98dea80589040c5dda1b767f8d
           eac3.pcm f962e34d83e06aa4a5834843d6ba2c195d52e540

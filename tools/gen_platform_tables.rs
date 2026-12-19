@@ -12,6 +12,8 @@
 //! expression order, including the rounded binary64 value of pi. When
 //! changing a table, compare decoded bytes against the Windows release.
 //! The generated tables supply the decoder's coefficients on every target.
+//! Regenerate with UCRT 10.0.26100 and FMA3 enabled on the host processor.
+//! UCRT's trigonometric rounding can differ on its non-FMA3 path.
 
 use std::f64::consts::PI;
 use std::fmt::Write as _;

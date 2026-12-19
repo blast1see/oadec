@@ -557,6 +557,9 @@ impl JocDecoder {
 }
 
 #[cfg(test)]
+mod platform_bits;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use oadec_emdf::joc::{Joc, JocObject};

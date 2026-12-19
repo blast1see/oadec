@@ -28,3 +28,16 @@ pub use crc::{CRC8_RESTART, CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, CRC16_MAJOR_SYN
 pub use parity::{fold_nibble, fold_u32, xor_bytes};
 pub use reader::{BitError, BitReader};
 pub use writer::BitWriter;
+
+#[cfg(test)]
+#[test]
+fn platform_bits_unit_twiddles() {
+    let hash = phase_data::UNIT
+        .iter()
+        .flat_map(|&(re, im)| [re, im])
+        .flat_map(|value| value.to_bits().to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    assert_eq!(hash, 0xa4e1_22f1_be5d_ac17);
+}

@@ -45,3 +45,6 @@ pub use program::{
     independent_locations,
 };
 pub use rules::RuleId;
+
+#[cfg(test)]
+mod platform_bits;

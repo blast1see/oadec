@@ -408,16 +408,49 @@ mod tests {
     /// Check the fixed short-block phase against the original formula.
     #[test]
     fn short_real_twiddle_matches_its_formula() {
-        struct Reference {
-            x2_re: [f64; 64],
-        }
-        let angle = |k: usize, of: f64| 2.0 * PI * (8.0 * k as f64 + 1.0) / (of * 512.0);
-        let reference = Reference {
-            x2_re: core::array::from_fn(|k| -angle(k, 4.0).cos()),
-        };
-        for (actual, expected) in Imdct::new().x2_re.into_iter().zip(reference.x2_re) {
+        for (k, actual) in Imdct::new().x2_re.into_iter().enumerate() {
+            let angle = 2.0 * PI * (8.0 * k as f64 + 1.0) / (4.0 * 512.0);
+            let expected = -angle.cos();
             assert!((actual - expected).abs() <= f64::EPSILON);
         }
+    }
+
+    #[test]
+    fn platform_bits_imdct_outputs() {
+        let imdct = Imdct::new();
+        let mut seed = 417;
+        let input: [[f64; N2]; 3] =
+            core::array::from_fn(|_| core::array::from_fn(|_| lcg(&mut seed)));
+        let transform = |short| {
+            let mut delay = [0.0; N2];
+            let mut out = [0.0; N2];
+            crate::platform_bits::fingerprint(input.iter().flat_map(|block| {
+                imdct.process(block, short, &mut delay, &mut out);
+                out.into_iter()
+                    .flat_map(|value| value.to_bits().to_le_bytes())
+            }))
+        };
+        assert_eq!(
+            [transform(false), transform(true)],
+            [0xb7f3_26de_1cfd_084a, 0xa311_584a_9481_2926],
+            "long and short overlap-add PCM",
+        );
+    }
+
+    #[test]
+    fn platform_bits_dft512_output() {
+        let mut seed = 613;
+        let mut spectrum = core::array::from_fn(|_| Complex {
+            re: lcg(&mut seed),
+            im: lcg(&mut seed),
+        });
+        Dft512::new().forward(&mut spectrum);
+        let hash = crate::platform_bits::fingerprint(spectrum.into_iter().flat_map(|value| {
+            [value.re, value.im]
+                .into_iter()
+                .flat_map(|part| part.to_bits().to_le_bytes())
+        }));
+        assert_eq!(hash, 0xb6c5_9aa8_c392_acd9);
     }
 
     /// Clause 6.9.4.1, steps 1 to 5, as the clause writes them.

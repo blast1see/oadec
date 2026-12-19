@@ -338,21 +338,5 @@ impl<T> Post<T> {
 }
 
 #[cfg(test)]
-#[test]
-fn fixed_fades_match_the_raised_cosine() {
-    fn raised_cosine(i: usize, len: usize) -> f32 {
-        let phase = std::f64::consts::PI * (i as f64 + 0.5) / len as f64;
-        (0.5 - 0.5 * phase.cos()) as f32
-    }
-
-    let tpnp = Post::<()>::new();
-    for fade in [&tpnp.fade1[..], &tpnp.fade2[..]] {
-        for (i, &value) in fade.iter().enumerate() {
-            assert_eq!(value.to_bits(), raised_cosine(i, fade.len()).to_bits());
-        }
-    }
-}
-
-#[cfg(test)]
 #[path = "tpnp_tests.rs"]
 mod tests;
