@@ -205,6 +205,12 @@ same, the bytes of the presentation it copies; `decode -p all` leaves it out
 ([`streaming.md`](streaming.md#every-presentation-in-one-pass)). Other
 decoders differ here: truehdd 0.7.1 writes no file for a copy (round 10).
 
+In a startup test, another player rejected the object presentation of a track
+whose first OAMD arrived after the opening access unit, then opened it after
+128 unmodified access units from later in the same track were prepended.
+It rejected a second track's object presentation until the major-sync level
+fields and header CRCs were updated, while oadec opened both original tracks.
+
 A block of a substream states `quant_step_size` for every channel from 0 to
 its `max_chan`, the ones under its own included, and its matrices are cut to
 what it states for the channel they write, whatever the substream that codes
@@ -546,8 +552,9 @@ front of the decoders again; and they hold the decoder to the samples, `verify`
 to finding nothing, and the census of each stream to the tools its recipe
 says it carries.
 
-What the 51 recipes cover is one to three substreams in the TrueHD syntax
-and one in the DVD-Audio syntax. Under the channels: no filter and no
+The record now has 52 recipes and 66 presentations. The recipes cover one
+to three substreams in the TrueHD syntax and one in the DVD-Audio syntax.
+Under the channels: no filter and no
 book, the three books, the offset at both ends of its range, `huff_lsbs` wider
 than the samples need, filter A at every order and precision, filter B at
 every order with and without a state, both filters on a channel in every
@@ -584,12 +591,12 @@ never undone and may weigh the channel it writes by anything, as the matrices
 of real downmixes do; in the top substream it has to keep its channel at 1 or
 -1.
 
-Measured (`docs/audit/evidence/engine-round-2026-11/10-synthetic-truehd.json`
+The November 2026 measurements (`docs/audit/evidence/engine-round-2026-11/10-synthetic-truehd.json`
 for the first 26, `11-synthetic-matrices.json` for the 12 over the channels,
 `12-probes.json` for the next three and the first probes,
-`15-synthetic-substreams.json` for the 11 of several substreams): every one
-of the 65 presentations of the 51 recipes is confirmed by two decoders at
-least, and 45 recipes by every decoder asked. The 11 of several substreams
+`15-synthetic-substreams.json` for the 11 of several substreams) confirmed
+all 65 presentations of the 51 recipes at the time with at least two
+decoders, and 45 recipes with every decoder asked. The 11 of several substreams
 are among those: FFmpeg, `truehdd` and Dolby's decoder each give all 25 of
 their presentations. Until they were written nothing in the repository held
 the dither of a `0x31EB` matrix to anything, only real streams in tests that
@@ -873,6 +880,10 @@ the delivery rate across it. A jump that meets its four conditions is a valid
 seamless branch; one that does not is `timing.invalid_branch`. Dolby's
 high-level description has no clause on a join: section 2.7 gives the buffer
 and a frame for each access unit, and says nothing of a jump.
+
+A synthetic timing test checks that the previous access unit can fill the
+branch delivery interval exactly and that one more word fails both the FIFO
+duration and data-rate conditions.
 
 A jump that is not a valid branch, at which both clocks move on, the input
 one by more than 75 ms (the longest interval the model lets two units of one

@@ -314,7 +314,9 @@ fn warp_mode_reaches_the_damf_header_and_the_adm_dbmd() {
         "a sample output has no warp mode to carry"
     );
     assert!(
-        String::from_utf8_lossy(&o.stderr).contains("--warp-mode"),
+        String::from_utf8_lossy(&o.stderr).contains(
+            "--warp-mode applies to --format damf or adm, and to --render 2.0, 5.1, 5.1.2 or 5.1.4"
+        ),
         "{}",
         String::from_utf8_lossy(&o.stderr)
     );

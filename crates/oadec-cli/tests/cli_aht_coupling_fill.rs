@@ -331,7 +331,11 @@ fn asked_or_not_the_objects_of_a_stream_are_the_same() {
             let run = objects(&file, asked);
             assert!(run.files == plain.files, "{what}: the objects changed");
             assert_eq!(run.stdout, plain.stdout, "{what}: stdout");
-            holds(&run.stderr, &plain.stderr, said(name, &[], asked), &what);
+            let fill = said(name, &[], asked);
+            holds(&run.stderr, &plain.stderr, fill, &what);
+            if let Some(line) = fill {
+                assert!(run.stderr.starts_with(line), "{what}: {}", run.stderr);
+            }
         }
     }
 }
@@ -394,6 +398,22 @@ fn dolby_says_nothing_before_a_refusal() {
             "--decorrelate",
         ),
         (
+            vec![eac3, "-o", out, "--format", "damf"],
+            "the first frame carries no JOC payload",
+        ),
+        (
+            vec![eac3, "-o", out, "--format", "adm"],
+            "the first frame carries no JOC payload",
+        ),
+        (
+            vec![eac3, "-o", out, "--render", "5.1"],
+            "the first frame carries no JOC payload",
+        ),
+        (
+            vec![eac3, "-o", out, "--format", "damf", "--joc-lag", "0"],
+            "the first frame carries no JOC payload",
+        ),
+        (
             vec![eac3, "-o", "-", "--format", "pcm", "--programme", "all"],
             "--programme all",
         ),
@@ -412,6 +432,7 @@ fn dolby_says_nothing_before_a_refusal() {
     ] {
         let mut line = vec!["decode"];
         line.extend(args);
+        let plain = oadec(&line);
         line.extend(["--aht-coupling-fill", "dolby"]);
         let run = oadec(&line);
         let err = text(&run.stderr);
@@ -419,6 +440,7 @@ fn dolby_says_nothing_before_a_refusal() {
         assert_eq!(run.status.code(), Some(2), "{what}: {err}");
         assert!(err.contains(error), "{what}: {err}");
         assert!(!err.contains("aht coupling fill"), "{what}: {err}");
+        assert_eq!(err, text(&plain.stderr), "{what}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

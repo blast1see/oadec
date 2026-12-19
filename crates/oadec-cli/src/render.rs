@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use oadec_engine::damf::{self, Warp};
 use oadec_engine::decode::{Format, OnError};
-use oadec_engine::eac3_objects::{self, JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
+use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
 use oadec_engine::output::PcmForm;
 use oadec_engine::render::{LFE_DB, Layout, RenderTo, Target};
@@ -62,9 +62,9 @@ pub(crate) const WARP_IS_SMALL_RENDER: &str = "--warp-mode with --render picks t
 
 /// What `--render` with a report or the stream options of a decode to
 /// samples is told.
-pub(crate) const RENDER_HAS_NO_REPORT: &str = "--render is the object decode, which reads a \
-     file and says what it did on stderr: --json, --report, --pipeline-stats, \
-     --on-layout-change and --start are of a decode of channels to samples";
+pub(crate) const RENDER_HAS_NO_REPORT: &str = "--render is the object decode, which says \
+     what it did on stderr: --json, --report, --pipeline-stats, --on-layout-change and \
+     --start are of a decode of channels to samples";
 
 /// What `--render` with options of an AC-3 family decode of channels is
 /// told.
@@ -295,13 +295,13 @@ pub(crate) fn decode(
     if ac3 {
         // what the decode was given, not what was asked
         let said = asked.fill_given.map(|_| options.aht_coupling_fill);
-        crate::args::say_aht_coupling_fill(err, said, true, !asked.no_dither)?;
-        eac3_objects::run_as(
+        crate::run_eac3_objects(
             &source,
             &asked.output,
             &options,
             compat,
             given.is_some(),
+            said,
             err,
         )
     } else {

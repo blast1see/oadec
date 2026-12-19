@@ -30,8 +30,9 @@ Real-media tests remain ignored unless explicitly requested as described in
 # Transcripts
 
 `crates/oadec-cli/tests/transcripts.rs` runs every reporting command (`info`,
-`verify`, `verify --decode`, `emdf`, `oamd`, `au`, `rules`) and every delivery
-over each stream under `tests/fixtures` and holds the exit code, what was
+`verify`, `verify --decode`, `emdf`, `oamd`, `au`, `rules`) and covers the
+sample and object file deliveries. The render has separate tests. For streams
+under `tests/fixtures`, the transcript holds the exit code, what was
 printed and what was written to `tests/golden/<fixture>.txt`. A report is
 recorded twice, as the text a person reads and as the JSON a program does,
 because the two are printed by different code. The tests that
@@ -61,7 +62,8 @@ The transcripts are taken from the binary cargo built for the test.
 `OADEC_TRANSCRIPT_BIN=<path>` names another one, and the test fails if the
 path is not a file. The release workflow uses it: after it has packed an
 archive it unpacks it again and holds the binary that came out to the
-transcripts, on Windows and on Linux, before anything is published.
+transcripts on `windows-x64`, `linux-x64`, `linux-arm64` and `macos-arm64`
+before anything is published.
 
 ```sh
 OADEC_TRANSCRIPT_BIN=/path/to/unpacked/oadec cargo test -p oadec-cli --test transcripts --locked
@@ -504,7 +506,7 @@ the first stream of each such kind is written there.
 
 `crates/oadec-cli/tests/found` keeps the streams these turned up, with a test
 that holds every command to what it says of each: two that the commands told
-two stories of, and four that show what the policy lets one command say and
+two stories of, and five that show what the policy lets one command say and
 another not.
 
 # Streams written from a recipe

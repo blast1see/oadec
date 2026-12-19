@@ -1,7 +1,8 @@
 # Dolby tool command lines on the development machine
 
-Captured 2026-09-09 by `tools/capture_dolby_help.py`. These outputs
-are the ground truth for the flags used by the verification scripts.
+Captured 2026-09-09 by `tools/capture_dolby_help.py`. These dumps describe
+the tools in use before 2026-11-21 and the flags used by the scripts of that
+period.
 Notes below the marker at the end are written by hand and are kept.
 
 ## `dee.exe --help`
@@ -843,13 +844,14 @@ Dolby Media Encoder and Reference Player were replaced by 4.0.0 and 4.3.0; DEE 5
 and Reference Player 3.2.0 are no longer installed, so no measurement taken with them
 can be repeated with them. The standalone DEE 5.2.1 is unchanged.
 
-A result on this page or in `docs/audit/evidence/` that names no version is one of
-the older tools'. The round 5 evidence says per file what it knows: `p1-joc.json`
+A result from before round 6 on this page or in `docs/audit/evidence/` that
+names no version is one of the older tools'. The round 5 evidence says per file
+what it knows: `p1-joc.json`
 (`tools`: encodes with DEE 5.7.2, reference decodes with the player that reports
 4.3.0), `p2-ecpl.json` (`tools_and_versions`: measured before the upgrade, the
-player's version not read at the time), `p3.json` (`tool_version`: unknown). Nothing
-here has been measured again with the tools installed now; the paths and options
-captured above may not hold for them.
+player's version not read at the time), `p3.json` (`tool_version`: unknown).
+Sections dated round 6 and later used the tools installed for those rounds.
+The older dumps describe the paths and options of the earlier tools.
 
 ## DEE 5.2.1 `ddp_decode` as a reference decoder
 
@@ -1483,8 +1485,7 @@ Read on 2026-11-22 with identity calls only (`--help`, `--version`,
 SHA-256 of every tool and the answers below are in
 `docs/audit/evidence/round-6-2026-11/m0-tool-identity.json`, written by
 `tools/measure/` from a lock of every `.exe` and `.dll` of each tool. The help
-dumps at the top of this page are still the old tools'; they are not recaptured
-until the scripts that use them move to the new paths.
+dumps at the top of this page are from before 2026-11-21.
 
 | Tool | Version | Against the evidence before 2026-11-21 |
 |---|---|---|

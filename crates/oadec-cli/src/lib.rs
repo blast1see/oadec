@@ -113,7 +113,7 @@ enum Command {
         /// rules` lists every rule with its severity and source.
         #[arg(long, value_name = "SEVERITY", value_parser = ["info", "warning", "error", "fatal"])]
         fail_on: Option<String>,
-        /// TrueHD: list at most N findings of each rule in full (default 20,
+        /// List at most N findings of each rule in full (default 20,
         /// 0 for all). Every finding is counted whatever the limit, so the
         /// counts and the verdict never change with it.
         #[arg(long, value_name = "N")]
@@ -169,8 +169,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List the checks verify makes on a TrueHD stream, with the severity each
-    /// carries by default and the source each rests on, or explain one.
+    /// List the checks verify makes on TrueHD, AC-3 and E-AC-3 streams, with
+    /// each rule's default severity and source, or explain one.
     Rules {
         /// The rule to explain, such as segment.parity.
         id: Option<String>,
@@ -215,6 +215,10 @@ enum Command {
         /// are decoded (--format pcm or wav; see docs/streaming.md). Nothing
         /// else is written to standard output then: the summary, the
         /// warnings and the verdict go to standard error.
+        ///
+        /// A sample output file replaces an existing file, and is opened
+        /// before the input: an input that cannot be opened leaves it empty,
+        /// and an input that contains no stream has it removed.
         #[arg(short, long)]
         output: PathBuf,
         /// Presentation to decode (0 = 2ch, 1 = 6ch, 2 = 8ch, 3 = 16ch objects);
@@ -276,10 +280,10 @@ enum Command {
         /// positions and trimmed there, as Dolby's renderer was measured to,
         /// where that was measured; elsewhere they are untrimmed, by table 6
         /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
-        /// programme is refused. E-AC-3 JOC to 2.0, 5.1 and 7.1.4, and TrueHD
-        /// to 5.1 and 7.1.4, passed an exam against Dolby's renderer; TrueHD
-        /// to 2.0, and every other layout, are EXPERIMENTAL: see
-        /// docs/render.md for what is measured.
+        /// programme is refused. For both TrueHD Atmos and E-AC-3 JOC, 2.0,
+        /// 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4 passed exams against Dolby's
+        /// renderer. 9.1.6 and binaural remain EXPERIMENTAL. See docs/render.md
+        /// for the results.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
         /// --render binaural: the head-related impulse responses to fold the
@@ -744,8 +748,8 @@ const BEXT_IS_WAVE_FILES: &str = "--bext writes a chunk of a WAVE file: it appli
      --format wav, the default, to a file (not -o -), and to --render";
 
 /// What `--warp-mode` with a sample output is told.
-const WARP_IS_OBJECTS: &str =
-    "--warp-mode names a warp mode in an object output: it applies to --format damf or adm";
+const WARP_IS_OBJECTS: &str = "--warp-mode applies to --format damf or adm, and to \
+     --render 2.0, 5.1, 5.1.2 or 5.1.4";
 
 /// What `--joc-tap` on anything but the object decode of an E-AC-3 stream is
 /// told.
@@ -788,6 +792,64 @@ fn say_aht_coupling_fill_of_truehd(
         crate::args::say_aht_coupling_fill(err, given, false, true)?;
     }
     Ok(())
+}
+
+/// Keeps early remarks until the engine announces an open object programme.
+/// On acceptance the fill line still comes first. On refusal only the
+/// engine's remarks are released.
+struct ObjectRemarks<'a> {
+    err: &'a mut dyn std::io::Write,
+    fill: Option<&'static str>,
+    pending: Vec<u8>,
+}
+
+impl std::io::Write for ObjectRemarks<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let Some(fill) = self.fill else {
+            return self.err.write(bytes);
+        };
+        self.pending.extend_from_slice(bytes);
+        // `write_as` announces the programme after validating JOC and opening
+        // the sink. Write calls can split the announcement across chunks.
+        if self
+            .pending
+            .split(|&b| b == b'\n')
+            .any(|line| line.starts_with(b"program: "))
+        {
+            self.fill = None;
+            let pending = std::mem::take(&mut self.pending);
+            writeln!(self.err, "{fill}")?;
+            self.err.write_all(&pending)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.err.flush()
+    }
+}
+
+fn run_eac3_objects(
+    source: &Source,
+    output: &std::path::Path,
+    options: &damf::Options,
+    compat: JocCompat,
+    compat_given: bool,
+    fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
+    err: &mut dyn std::io::Write,
+) -> anyhow::Result<Verdict> {
+    let fill = args::aht_coupling_fill_said(fill_given, true, options.core.dither);
+    let Some(fill) = fill else {
+        return eac3_objects::run_as(source, output, options, compat, compat_given, err);
+    };
+    let mut remarks = ObjectRemarks {
+        err,
+        fill: Some(fill),
+        pending: Vec::new(),
+    };
+    let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);
+    remarks.err.write_all(&remarks.pending)?;
+    result
 }
 
 /// Standard input, where the command line names it (`-`), to be read once as
@@ -1509,22 +1571,16 @@ where
                         let free = joc_tap
                             .as_deref()
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
-                        // said once the dump is allowed
-                        let free = free.and_then(|()| {
-                            // what the decode was given, not what was asked
-                            let said = fill_given.map(|_| options.aht_coupling_fill);
-                            crate::args::say_aht_coupling_fill(err, said, true, !no_dither)
-                                .map_err(Into::into)
-                        });
                         match free {
                             Err(e) => Err(e),
                             Ok(()) => {
-                                eac3_objects::run_as(
+                                run_eac3_objects(
                                     &source,
                                     &output,
                                     &options,
                                     joc_compat,
                                     joc_compat_given.is_some(),
+                                    fill_given.map(|_| options.aht_coupling_fill),
                                     err,
                                 )
                                 .and_then(|verdict| {

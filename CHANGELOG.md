@@ -6,6 +6,38 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- A synthetic TrueHD timing test for an exact-fit seamless branch and a
+  previous access unit one word over capacity.
+- The TrueHD notes describe two observed object startup refusals and the
+  changes that let the other player open the tracks.
+
+### Changed
+
+- **`--render` of TrueHD Atmos to 2.0, 7.1, 5.1.2, 7.1.2 and 5.1.4 is no
+  longer experimental.** All 36 held-out windows passed in each layout.
+  See [The TrueHD exam of round 13](docs/render.md#the-truehd-exam-of-round-13).
+- **`--render` of E-AC-3 JOC to 7.1, 5.1.2, 7.1.2 and 5.1.4 is no longer
+  experimental.** All 20 held-out windows passed in each layout. See
+  [The E-AC-3 JOC exam of round 13](docs/render.md#the-e-ac-3-joc-exam-of-round-13).
+- The `decode` help explains that a sample output file replaces an existing
+  file and is opened before the input: an input that cannot be opened leaves
+  it empty, and one with no stream has it removed.
+- When streaming decode ends early, it asks the reader to stop and joins it
+  only if it has already finished. As before, a silent pipe does not delay
+  the exit.
+
+### Fixed
+
+- Report each output file once if a failed write cannot remove it.
+- Show the AHT coupling fill only after an E-AC-3 object decode or render
+  accepts its input.
+- TrueHD read-ahead counts allocated access-unit buffers and sections still
+  waiting for the decoder.
+- The worker panic hook is installed once, and a decode that recovers from
+  a silenced worker panic reports it once.
+
 ## [0.15.1] - 2026-12-17
 
 ### Added

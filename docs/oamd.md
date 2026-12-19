@@ -603,8 +603,8 @@ What these parts of round 5 do not do, said so that no one reads more into them:
   runs once per file, after the chunk is written, on a string the writer
   already holds; its cost on a feature-length chunk has not been measured.
 - **`Timeline.trim` is what the last trim element said.** It changes only when a
-  payload carries a trim element: a payload without one leaves it as it was,
-  and a TrueHD stream, which carries none, leaves it `None`. It is the
+  payload carries a trim element. A payload without one leaves it as it was,
+  and a stream without trim elements leaves it `None`. It is the
   configurations last seen, not a statement that they still hold.
 - **Which elements `MAX_ELEMENT_COUNT` limits** is read from the profile's wording,
   not from its table (above).

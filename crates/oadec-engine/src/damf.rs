@@ -3479,15 +3479,8 @@ mod tests {
                 Err(_) => sink.discard(),
                 Ok(()) => crate::output::not_taken_back(&sink.finish(0).unwrap_err()),
             };
-            // a render whose close fails takes its file back itself, and
-            // the sink tries it again: its line comes twice, as it did
-            // before the lines were handed over
-            let times = if (kind, frames) == ("render", 10) {
-                2
-            } else {
-                1
-            };
-            assert_eq!(lines.len(), times, "{kind} {frames}: {lines:?}");
+            // The render and its sink can both try to remove the file.
+            assert_eq!(lines.len(), 1, "{kind} {frames}: {lines:?}");
             for line in &lines {
                 assert!(line.starts_with(&not_taken_back_line(&kept)), "{lines:?}");
             }
@@ -3510,14 +3503,14 @@ mod tests {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{said}");
-        for (kind, file, times) in [
-            ("damf", format!("{name}.atmos"), 1),
-            ("render", name.to_string(), 2),
+        for (kind, file) in [
+            ("damf", format!("{name}.atmos")),
+            ("render", name.to_string()),
         ] {
             let kept = dir.join(kind).join(file);
             assert_eq!(
                 said.matches(&not_taken_back_line(&kept)).count(),
-                times,
+                1,
                 "{kind}: {said}"
             );
         }

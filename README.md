@@ -26,6 +26,7 @@ Atmos track can become an E-AC-3 Atmos track without losing the objects.
 | ADM BWF writer | done | structurally identical to the Dolby converter's own output; semantic fidelity audited against Dolby's converters and the audit's findings closed ([report](docs/audit/adm-remediation-report.md)) |
 | E-AC-3 / AC-3 core decoder (ETSI TS 102 366) | done | 19 streams, 3.3 million frames, zero CRC or parse failures; closer to a Dolby decode than FFmpeg is on every channel of the hardest streams, and of two fresh DD+ 5.1 cores once FFmpeg's default dynamic range compression is off (`-drc_scale 0`) |
 | JOC objects (ETSI TS 103 420) to DAMF / ADM | done | 380,000 payloads parse to the byte; against the Dolby decoder's own object output, over 127 library tracks, the median object of a track sits at 104.2 dB over the whole band at the median (quartiles 96.2 and 112.4, least 80.5, most 122.7) and at 115.2 dB in the lowest 375 Hz subband, at lag zero. What is left is highest up: 74.1 dB at the median in the band at 12 kHz and 61.4 dB in the band at 18 kHz, which is the 24-bit rounding of the DAMF output against Dolby's 32-bit float, not a difference of the decoders (round 10, `docs/joc.md`). The figures of September 2026 (the worst object of a title at 29.6 to 50.5 dB over twelve titles) are from before the operator on the lowest subband, the clip gain in the downmix and Dolby's dither were measured; the [conformance matrix](docs/audit/conformance-matrix.md) keeps both |
+| Object rendering (`decode --render`) | done for TrueHD Atmos and E-AC-3 JOC in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4. 9.1.6 and binaural remain experimental | Both codecs passed sealed exams against Dolby's renderer on held-out titles. Two independent scorers agreed on the round 13 results ([docs/render.md](docs/render.md)). |
 | Enhanced coupling (clause E.3.5.5) | done | no stream of a library carries it, so `oadec eac3-ecpl-inject` makes one; both Dolby decoders accept it, and ignore its angle and chaos codes as the default decode here does. A sweep of the amplitude codes is **not met**: in 50 of 128 code and channel pairs the enhanced coupling decode is further from Dolby's than the standard coupling of the same frames, because Dolby decorrelates enhanced coupled channels by an amount that varies with the code and that is not modelled. `--ecpl-spec` decodes the angle and chaos terms as ATSC A/52:2018 prints them, checked against an independent reference and not against Dolby. An encoder that writes it from the lowest sub-band showed two things in the bit allocation that the standard does not print; four of its streams decode clean, 2 879 frames, a median frame within 89 dB of the Dolby decode where each channel codes its own bins |
 | Transient pre-noise processing (clause E.3.7) | done | the corrections are where two Dolby decoders have them, to the sample, and fade as theirs do; inside them a stream of Dolby's encoder is 20.9 dB closer to the Dolby decode with the tool than without; FFmpeg applies nothing |
 | JOC clip gain (clause 6.3.3.2) | done | the standard defines the value and not its use; a two-level encode shows the encoder divides the downmix by it, and the Dolby object decoder agrees on a title that changes it mid-reel |
@@ -90,9 +91,9 @@ oadec decode  film.thd -p all -o film.wav         # every presentation in one pa
 oadec decode  film.thd -p 2 --on-layout-change split -o film.wav   # a new file where the stream changes
 oadec decode  film.thd --format damf -o out/film  # objects + metadata as a DAMF set
 oadec decode  film.thd --format adm  -o out/film  # objects + metadata as ADM BWF
-oadec decode  film.thd --render 7.1.4 -o film-714.wav   # the objects rendered to 7.1.4 as they are decoded (TrueHD 5.1 and 7.1.4 are not experimental)
+oadec decode  film.thd --render 7.1.4 -o film-714.wav   # TrueHD objects rendered to 7.1.4 as they are decoded
 oadec decode  film.thd --render binaural --hrir set.wav -o film-hp.wav   # EXPERIMENTAL: for headphones, through an HRIR set
-oadec decode  film.ec3 --render 5.1 -o film-51.wav     # JOC objects rendered to 5.1 (2.0, 5.1 and 7.1.4 of JOC are not experimental)
+oadec decode  film.ec3 --render 5.1 -o film-51.wav     # JOC objects rendered to 5.1 as they are decoded
 oadec thd-demux dump.thd -o film.thd --core core.ac3   # a Blu-ray dump with its core inside
 oadec compare film.thd -p 2 -r ref.s32            # sample-by-sample against a reference
 oadec oamd    film.thd --dump 3                   # the object metadata payloads
@@ -119,15 +120,18 @@ masks, how the mono files are named, the one rule that turns floats into
 integers, and which programs were measured to read each. Where a command reads a stream, `-` is standard input, so a track
 can go from its container to a verdict without a file in between. A `decode`
 to samples (`--format pcm`, `wav`, `caf` or `w64`) reads it once, as it
-arrives, and `-o -` writes the samples of `pcm` or `wav` to standard output
-unit by unit, and `info`, `verify`, `emdf`, `oamd`
-and `au` read it once as well, without holding it whole (17 MiB for a stream
-of 2.6 GB; [`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
+arrives, except that TrueHD `decode -p all` without `--json` or `--report`
+takes standard input into memory whole. `-o -` writes the samples of `pcm`
+or `wav` to standard output unit by unit. `info`, `verify`, `emdf` and
+`oamd` also read standard input once, as does `au` for TrueHD (17 MiB for a
+2.6 GB TrueHD stream). For AC-3 and E-AC-3, `au` takes a file
+([`docs/streaming.md`](docs/streaming.md)). `decode --format damf`
 and `adm` read it once too, since round 10, holding only what they read ahead
-of a TrueHD stream's first payloads; `decode --render`, `compare` and
-`eac3-blocks` still hold a stream on standard input in memory for as long as
-they run. Every check `verify` makes, on TrueHD and on AC-3 and E-AC-3, is a named rule with a default
-severity and a source (a public specification, a measurement, or another
+of a TrueHD stream's first payloads. Since round 11, `decode --render` reads
+standard input once, as it arrives. `compare` and `eac3-blocks` hold standard
+input in memory for as long as they run. Every check `verify` makes, on
+TrueHD and on AC-3 and E-AC-3, is a named rule with a default severity and a
+source (a public specification, a measurement, or another
 implementation), listed in [`docs/conformance-rules.md`](docs/conformance-rules.md);
 a finding says where it is (access unit or frame, byte and bit, substream, time), and
 for TrueHD the report says which stretch of the programme each fault leaves
@@ -297,10 +301,10 @@ No dynamic range control, no dialogue normalisation, no downmixing of a
 channel presentation and no encoding. Rendering the objects to speaker layouts
 (`decode --render`) renders points, beds, gains and ramps only, to
 loudspeakers or, through a set of head-related impulse responses the user
-provides, to headphones ([docs/render.md](docs/render.md)); it is
-experimental but for an E-AC-3 JOC stream rendered to 2.0, 5.1 or 7.1.4 and
-a TrueHD stream rendered to 5.1 or 7.1.4, which passed an exam against
-Dolby's renderer on held-out titles. Every other output is the decoded
+provides, to headphones. With both TrueHD Atmos and E-AC-3 JOC, 2.0, 5.1,
+5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4 passed exams against Dolby's renderer on
+held-out titles. 9.1.6 and binaural remain experimental
+([docs/render.md](docs/render.md)). Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to
 the licensed encoders, whose metadata protection keys are not public.
 
