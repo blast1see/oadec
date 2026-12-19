@@ -3286,63 +3286,6 @@ MUTANTS = [
         if flags & 1 != 0 {'''),
     ('round 6: M2 obj_render_info position and screen swapped',
      'crates/oadec-emdf/src/oamd.rs',
-     '''        if flags & 8 != 0 {
-            r.differential = if block == 0 {
-                false
-            } else {
-                reader.read_bool()?
-            };
-            if r.differential {
-                let dx = reader.read_signed(3)? as i8;
-                let dy = reader.read_signed(3)? as i8;
-                let dz = reader.read_signed(3)? as i8;
-                r.position_code = [
-                    (prev.position_code[0] + dx).clamp(0, 62),
-                    (prev.position_code[1] + dy).clamp(0, 62),
-                    (prev.position_code[2] + dz).clamp(-15, 15),
-                ];
-            } else {
-                let x = (reader.read(6)? as i8).min(62);
-                let y = (reader.read(6)? as i8).min(62);
-                let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
-                let z = reader.read(4)? as i8;
-                r.position_code = [x, y, sign * z];
-            }
-            r.distance = if reader.read_bool()? {
-                if reader.read_bool()? {
-                    Distance::Infinity
-                } else {
-                    Distance::Factor(DISTANCE_FACTOR[reader.read(4)? as usize])
-                }
-            } else {
-                Distance::Unspecified
-            };
-        }
-        if flags & 4 != 0 {
-            r.zone_constraints = reader.read(3)? as u8;
-            r.enable_elevation = reader.read_bool()?;
-        }
-        if flags & 2 != 0 {
-            let size_idx = reader.read(2)?;
-            r.size_reserved = size_idx == 3;
-            r.size = match size_idx {
-                0 => [0.0; 3],
-                1 => {
-                    let s = reader.read(5)? as f32 / 31.0;
-                    [s, s, s]
-                }
-                2 => [
-                    reader.read(5)? as f32 / 31.0,
-                    reader.read(5)? as f32 / 31.0,
-                    reader.read(5)? as f32 / 31.0,
-                ],
-                // Table 17 reserves 3 and the syntax reads nothing for it:
-                // the rest of the payload is where it should be, and only the
-                // size is unknown. It reads as table 29's default and is flagged.
-                _ => [0.0; 3],
-            };
-        }
-        if flags & 1 != 0 {''',
      '''        if flags & 1 != 0 {
             r.differential = if block == 0 {
                 false
@@ -3375,11 +3318,11 @@ MUTANTS = [
                 Distance::Unspecified
             };
         }
-        if flags & 4 != 0 {
+        if flags & 2 != 0 {
             r.zone_constraints = reader.read(3)? as u8;
             r.enable_elevation = reader.read_bool()?;
         }
-        if flags & 2 != 0 {
+        if flags & 4 != 0 {
             let size_idx = reader.read(2)?;
             r.size_reserved = size_idx == 3;
             r.size = match size_idx {
@@ -3399,7 +3342,64 @@ MUTANTS = [
                 _ => [0.0; 3],
             };
         }
-        if flags & 8 != 0 {'''),
+        if flags & 8 != 0 {''',
+     '''        if flags & 8 != 0 {
+            r.differential = if block == 0 {
+                false
+            } else {
+                reader.read_bool()?
+            };
+            if r.differential {
+                let dx = reader.read_signed(3)? as i8;
+                let dy = reader.read_signed(3)? as i8;
+                let dz = reader.read_signed(3)? as i8;
+                r.position_code = [
+                    (prev.position_code[0] + dx).clamp(0, 62),
+                    (prev.position_code[1] + dy).clamp(0, 62),
+                    (prev.position_code[2] + dz).clamp(-15, 15),
+                ];
+            } else {
+                let x = (reader.read(6)? as i8).min(62);
+                let y = (reader.read(6)? as i8).min(62);
+                let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
+                let z = reader.read(4)? as i8;
+                r.position_code = [x, y, sign * z];
+            }
+            r.distance = if reader.read_bool()? {
+                if reader.read_bool()? {
+                    Distance::Infinity
+                } else {
+                    Distance::Factor(DISTANCE_FACTOR[reader.read(4)? as usize])
+                }
+            } else {
+                Distance::Unspecified
+            };
+        }
+        if flags & 2 != 0 {
+            r.zone_constraints = reader.read(3)? as u8;
+            r.enable_elevation = reader.read_bool()?;
+        }
+        if flags & 4 != 0 {
+            let size_idx = reader.read(2)?;
+            r.size_reserved = size_idx == 3;
+            r.size = match size_idx {
+                0 => [0.0; 3],
+                1 => {
+                    let s = reader.read(5)? as f32 / 31.0;
+                    [s, s, s]
+                }
+                2 => [
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                ],
+                // Table 17 reserves 3 and the syntax reads nothing for it:
+                // the rest of the payload is where it should be, and only the
+                // size is unknown. It reads as table 29's default and is flagged.
+                _ => [0.0; 3],
+            };
+        }
+        if flags & 1 != 0 {'''),
     ('round 6: M3 content_description highest index first',
      'crates/oadec-emdf/src/oamd.rs',
      '''        if p.content_description & 1 != 0 {
@@ -7819,6 +7819,33 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/damf.rs',
      'if e.is::<Moved>() || opts.metadata_only {',
      'if e.is::<Moved>() {'),
+    ('r14-p9-render-mask-reversed',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''        // The indices in clause 5.5.11 are bit numbers in this field.
+        let flags = if status == Status::Full {
+            15
+        } else {
+            reader.read(4)?
+        };''',
+     '''        let flags = if status == Status::Full {
+            15
+        } else {
+            reader.read(4)?.reverse_bits() >> 28
+        };'''),
+    ('r14-p9-render-mask-zone-and-size-swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''        // The indices in clause 5.5.11 are bit numbers in this field.
+        let flags = if status == Status::Full {
+            15
+        } else {
+            reader.read(4)?
+        };''',
+     '''        let flags = if status == Status::Full {
+            15
+        } else {
+            let mask = reader.read(4)?;
+            (mask & 0b1001) | ((mask & 0b0010) << 1) | ((mask & 0b0100) >> 1)
+        };'''),
 ]
 
 

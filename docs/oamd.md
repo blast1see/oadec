@@ -7,25 +7,17 @@ implements the whole syntax; `oadec oamd` walks a TrueHD stream and reports.
 
 ## Conventions pinned on real streams
 
-* **Flag arrays are transmitted from element 0.** `content_description[]`,
-  `obj_basic_info[]`, `obj_render_info[]`, `trim_balance_presence[]`,
+* **Six other flag arrays are transmitted from element 0.** `content_description[]`,
+  `obj_basic_info[]`, `trim_balance_presence[]`,
   `ext_prec_pos_presence[]`, `bed_channel_assignment[]` and
   `nonstd_bed_channel_assignment[]` are read as unsigned integers; element `k`
   of an `n`-bit array is bit `n − 1 − k`. TS 103 420 does not print the order
-  of the bits of an array; this is the repository's rule, and Dolby data has
-  measured it for **one array alone**, `ext_prec_pos_presence[]` (next item, one
-  title), and there for two of its three elements: reversing an array of three
-  bits leaves the middle one where it is, so what is measured tells x from z
-  and says nothing of y. For every other array it is inferred from the rule, with no Dolby
-  stream to hold it: the streams of the corpus do not send them. Every one of
-  the 64 OAMD streams the round 6 lead measured is dynamic objects and an LFE
-  (`b_dyn_object_only_program`, so no `content_description[]` or bed
-  assignment is sent), with no mixed status (so `obj_basic_info[]` and
-  `obj_render_info[]`, which status `0b01` sets to all true without sending,
-  are never sent) and no extended object element. An earlier
-  version of this note said the opposite reading makes the object element of
-  every payload overrun its size; no array is read in those payloads, so that
-  could not have been measured.
+  of the bits of an array. The extended-precision measurement below tells x
+  from z in `ext_prec_pos_presence[]`. Reversing three bits leaves y in the
+  middle. The repository infers the other five orders using the same rule.
+  The 64 OAMD streams measured in round 6 carried only dynamic objects and an
+  LFE, with neither mixed status nor an extended object element. Round 14 found
+  real E-AC-3 streams carrying mixed render updates.
 * **`obj_basic_info[]` is pinned by table 30 and the rule, without a Dolby
   anchor.** Table 30 and the syntax of clause 5.5.10 agree: element 1 is
   `object_gain_idx`, element 0 `b_default_object_priority`, so the gain is bit 0
@@ -33,19 +25,20 @@ implements the whole syntax; `oadec oamd` walks a TrueHD stream and reports.
   way round until round 6, and its own test had been written to the parser
   (`reuse_mixed_and_differential_updates_follow_the_previous_block` sent `0b10`
   for "gain only"). An independent writer that read the standard from its text
-  alone chose the reverse order too. A stream with a mixed update would settle
-  it; none is known (`crates/oadec-emdf/tests/oamd_r6_standard.rs`, H1, builds
-  one by hand from the standard).
+  alone chose the reverse order too. H1 in
+  `crates/oadec-emdf/tests/oamd_r6_standard.rs` builds a mixed basic update by
+  hand from the standard.
 * **Table 31 disagrees with its own syntax.** Clause 5.5.11 asks
   `obj_render_info[0]` for the position, `[1]` for the zones, `[2]` for the size
   and `[3]` for the screen reference; table 31 lists the position at index 3,
   the zones at 2, the size at 1 and the screen reference at 0 (PDF page 49).
-  The parser follows the syntax and the rule (position is bit 3). Read as bit
-  numbers, table 31 says the same thing; read as element indices, it
-  contradicts the syntax. Tables are read as element indices here: table 43
-  read as bit numbers would put x at bit 2, which the measured stream refutes,
-  and table 30 read as bit numbers would put the gain at bit 1, against the
-  syntax it agrees with as written.
+  Input/output measurements on Dolby's consumer renderer matched mixed and
+  equivalent full updates for all 15 nonempty masks with both snap values in
+  three scenes (90 of 90). Reading the syntax indices as bit numbers puts
+  position and distance at bit 0, zones and elevation at bit 1, size at bit 2
+  and screen reference at bit 3, as measured. Table 31 gives the reverse
+  mapping when read as bit numbers. Groups are read in syntax order, followed
+  by `b_object_snap`.
 * **Two presence arrays name their elements from the top.** The syntax asks
   `ext_prec_pos_presence[2]` for x and `[0]` for z, and `trim_balance_presence[4]`
   for the centre trim and `[0]` for the surround balance (table 34). By the rule
@@ -216,12 +209,10 @@ Known limits of this parser, kept as they are:
   `evo.oamd`).
 * **`intermediate_spatial_format_idx` 6 and 7** are reserved (table 11b) and
   give the programme no object count; the payload is refused, as before.
-* **The order of the flag arrays has one Dolby anchor.** The standard does not
-  say which element of a flag array is sent first. Element 0 first is measured
-  on Dolby-written `ext_prec_pos_presence[]` alone (above, and again on the
-  streams Dolby Media Encoder 4.0 writes with `legacy_authoring=0`); for the
-  other six arrays it is the same rule applied. The encoders write neither a
-  bed programme nor a partial update, so no stream could say otherwise.
+* **Five flag array orders follow an inference.** The general element-0-first
+  rule is based on the x and z bits of `ext_prec_pos_presence[]` (above, and
+  again on streams Dolby Media Encoder 4.0 writes with `legacy_authoring=0`).
+  Mixed render updates have a separately measured bit mapping (above).
 * **The order of the bed objects is an assumption.** The objects of a standard
   bed are taken in the order L/R, C, LFE, … (table 12 from index 9 down).
   Clause 5.6.1.1.4 orders the labels "like the array elements, starting with

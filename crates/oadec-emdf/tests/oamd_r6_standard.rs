@@ -12,8 +12,9 @@
 //! a flag array such as `obj_basic_info[]`. This file uses the repository's
 //! rule (`docs/oamd.md`): an `n`-bit array is sent element 0 first, so element
 //! `k` is bit `n - 1 - k` of the field read as an unsigned integer. The parser
-//! applies that same rule to `obj_render_info[]`, `ext_prec_pos_presence[]`
-//! and `trim_balance_presence[]`.
+//! applies that rule to `ext_prec_pos_presence[]` and `trim_balance_presence[]`.
+//! `obj_render_info[]` instead uses the syntax indices as bit numbers, as
+//! established by render measurements (round 14).
 //!
 //! H1 and H2 follow the standard. Where the standard is silent or reserves a
 //! code (H3, H4, H5) each test is named after the option chosen for it: H3 C,
@@ -143,10 +144,14 @@ const EXTENDED_OBJECT_ELEMENT: u64 = 5;
 /// with a dynamic-object-only program without an LFE (clause 5.5.3), so every
 /// object is a dynamic object.
 fn header(w: &mut W, version: u64, objects: u64, elements: u64) {
+    dynamic_program_header(w, version, objects, elements, false);
+}
+
+fn dynamic_program_header(w: &mut W, version: u64, objects: u64, elements: u64, lfe: bool) {
     w.f("oa_md_version_bits", 2, version, "5.5.2, 5.6.0.1");
     w.f("object_count_bits", 5, objects - 1, "5.5.2, 5.6.0.2");
     w.f("b_dyn_object_only_program", 1, 1, "5.5.3, 5.6.0.5");
-    w.f("b_lfe_present", 1, 0, "5.5.3, 5.6.0.6");
+    w.f("b_lfe_present", 1, u64::from(lfe), "5.5.3, 5.6.0.6");
     w.f("b_alternate_object_data_present", 1, 0, "5.5.2, 5.6.0.3");
     w.f("oa_element_count_bits", 4, elements, "5.5.2, 5.6.0.4");
 }
@@ -155,12 +160,21 @@ fn header(w: &mut W, version: u64, objects: u64, elements: u64) {
 /// discard flag, the element and its padding in whole bytes (clause 5.6.4.3).
 fn element(w: &mut W, id: u64, body: &W) {
     let size = (1 + body.len).div_ceil(8);
-    assert!((1..=16).contains(&size), "one size group only");
+    assert!((1..=256).contains(&size), "at most two size groups");
     w.f("oa_element_id_idx", 4, id, "5.5.4, table 26");
+    if size > 16 {
+        w.f(
+            "oa_element_size_bits.read",
+            4,
+            (size as u64 - 1) / 16 - 1,
+            "5.5.1",
+        );
+        w.f("oa_element_size_bits.b_read_more", 1, 1, "5.5.1");
+    }
     w.f(
         "oa_element_size_bits.read",
         4,
-        size as u64 - 1,
+        (size as u64 - 1) % 16,
         "5.5.1, 5.6.4.3",
     );
     w.f("oa_element_size_bits.b_read_more", 1, 0, "5.5.1");
@@ -267,6 +281,153 @@ fn parse(bytes: &[u8]) -> Oamd {
     match Oamd::parse(bytes) {
         Ok(o) => o,
         Err(e) => panic!("the payload does not parse: {e}"),
+    }
+}
+
+/// Render group bodies in syntax order. `updated` selects a second set of
+/// distinct values, so a full block can spell out the expected mixed result.
+fn render_groups(w: &mut W, present: u64, updated: u64, x: u64, later_block: bool) {
+    if present & 1 != 0 {
+        if later_block {
+            w.f("b_differential_position_specified", 1, 0, "5.5.11");
+        }
+        let moved = updated & 1 != 0;
+        w.f("pos3D_X_bits", 6, if moved { 55 } else { x }, "5.5.11");
+        w.f("pos3D_Y_bits", 6, if moved { 9 } else { 40 }, "5.5.11");
+        w.f("pos3D_Z_sign_bits", 1, u64::from(moved), "5.5.11");
+        w.f("pos3D_Z_bits", 4, if moved { 14 } else { 3 }, "5.5.11");
+        w.f("b_object_distance_specified", 1, u64::from(moved), "5.5.11");
+        if moved {
+            w.f("b_object_at_infinity", 1, 1, "5.5.11");
+        }
+    }
+    if present & 2 != 0 {
+        let changed = updated & 2 != 0;
+        w.f(
+            "zone_constraints_idx",
+            3,
+            if changed { 3 } else { 0 },
+            "5.5.11",
+        );
+        w.f("b_enable_elevation", 1, u64::from(!changed), "5.5.11");
+    }
+    if present & 4 != 0 {
+        let changed = updated & 4 != 0;
+        w.f("object_size_idx", 2, u64::from(changed), "5.5.11");
+        if changed {
+            w.f("object_size_bits", 5, 23, "5.5.11");
+        }
+    }
+    if present & 8 != 0 {
+        let enabled = updated & 8 == 0;
+        w.f("b_object_use_screen_ref", 1, u64::from(enabled), "5.5.11");
+        if enabled {
+            w.f("screen_factor_idx", 3, 5, "5.5.11");
+            w.f("depth_factor_idx", 2, 2, "5.5.11");
+        }
+    }
+}
+
+fn render_pair(w: &mut W, x: u64, mask: u64, snap: u64, mixed: bool) {
+    w.f("b_object_not_active", 1, 0, "5.5.9");
+    w.f("object_gain_idx", 2, 0, "5.5.10");
+    w.f("b_default_object_priority", 1, 1, "5.5.10");
+    render_groups(w, 15, 0, x, false);
+    w.f("b_object_snap", 1, 0, "5.5.11");
+    w.f("b_additional_table_data_exists", 1, 0, "5.5.9");
+
+    w.f("b_object_not_active", 1, 0, "5.5.9");
+    w.f("object_basic_info_status_idx", 2, 2, "5.5.9");
+    w.f(
+        "object_render_info_status_idx",
+        2,
+        if mixed { 3 } else { 1 },
+        "5.5.9",
+    );
+    if mixed {
+        w.f("obj_render_info[]", 4, mask, "5.5.11, measured bit order");
+    }
+    render_groups(w, if mixed { mask } else { 15 }, mask, x, true);
+    w.f("b_object_snap", 1, snap, "5.5.11");
+    w.f("b_additional_table_data_exists", 1, 0, "5.5.9");
+}
+
+fn render_mask_payload(mask: u64, snap: u64, mixed: bool) -> Vec<u8> {
+    let mut body = W::default();
+    timing(&mut body, 2);
+    render_pair(&mut body, 10, mask, snap, mixed);
+    render_pair(&mut body, 27, 6, 1, false);
+
+    let mut w = W::default();
+    header(&mut w, 0, 2, 1);
+    element(&mut w, OBJECT_ELEMENT, &body);
+    w.finish(&format!(
+        "render mask {mask:04b}, snap {snap}, mixed {mixed}"
+    ))
+}
+
+#[test]
+fn mixed_render_matches_full_for_every_nonempty_mask_and_snap() {
+    for mask in 1..=15 {
+        for snap in 0..=1 {
+            let full = parse(&render_mask_payload(mask, snap, false));
+            let mixed = parse(&render_mask_payload(mask, snap, true));
+            assert_tight(&full);
+            assert_tight(&mixed);
+            let mut expected = full.object_element().unwrap().clone();
+            assert_eq!(expected.objects[0][1].render_status, Status::Full);
+            assert_eq!(expected.objects[0][1].render.snap, snap != 0);
+            assert_eq!(expected.objects[1][1].render.position_code, [27, 40, -3]);
+            expected.objects[0][1].render_status = Status::Mixed;
+            assert_eq!(
+                mixed.object_element().unwrap(),
+                &expected,
+                "mask {mask:04b}, snap {snap}"
+            );
+        }
+    }
+}
+
+#[test]
+fn screen_only_mixed_update_fills_two_blocks_of_lfe_and_fifteen_objects() {
+    let mut body = W::default();
+    timing(&mut body, 2);
+    body.f("b_object_not_active", 1, 0, "5.5.9");
+    body.f("object_gain_idx", 2, 0, "5.5.10");
+    body.f("b_default_object_priority", 1, 1, "5.5.10");
+    body.f("b_additional_table_data_exists", 1, 0, "5.5.9");
+    body.f("b_object_not_active", 1, 0, "5.5.9");
+    body.f("object_basic_info_status_idx", 2, 2, "5.5.9");
+    body.f("b_additional_table_data_exists", 1, 0, "5.5.9");
+    for x in 1..=15 {
+        render_pair(&mut body, x, 8, x % 2, true);
+    }
+
+    let mut w = W::default();
+    dynamic_program_header(&mut w, 0, 16, 1, true);
+    element(&mut w, OBJECT_ELEMENT, &body);
+    let parsed = parse(&w.finish("LFE and fifteen objects with screen-only mixed updates"));
+    assert_tight(&parsed);
+    assert_eq!(parsed.elements[0].size_bytes, 94);
+    assert_eq!(parsed.elements[0].padding_bits, 0);
+    let objects = &parsed.object_element().unwrap().objects;
+    assert_eq!(objects.len(), 16);
+    assert_eq!(objects[0].len(), 2);
+    assert!(
+        objects[0]
+            .iter()
+            .all(|b| b.in_bed_or_isf && b.render_status == Status::Default)
+    );
+    for (index, blocks) in objects.iter().enumerate().skip(1) {
+        assert_eq!(blocks.len(), 2);
+        assert!(!blocks[0].in_bed_or_isf);
+        let mut expected = blocks[0].render;
+        assert_eq!(expected.position_code, [index as i8, 40, -3]);
+        assert!(expected.screen_ref.is_some());
+        expected.screen_ref = None;
+        expected.snap = index % 2 != 0;
+        assert_eq!(blocks[1].render_status, Status::Mixed);
+        assert_eq!(blocks[1].render, expected);
     }
 }
 
@@ -593,9 +754,8 @@ fn h4_option_d_verify_has_a_rule_for_the_version() {
 /// `object_size_idx` 1 and `object_size_bits` 31 (table 17 and clause
 /// 5.6.1.2.2: 31 / 31 = 1 on all three axes); block 1 reuses the basic info
 /// (table 28, status 2) and is a mixed render update (table 29, status 3)
-/// whose `obj_render_info[]` names the size alone (clause 5.5.11 asks element
-/// 2 for the size; table 31 lists it at index 1 and the position at 3, against
-/// its own syntax; sent element 0 first, `0b0010`), `object_size_idx` 3 --
+/// whose `obj_render_info[]` names the size alone (bit 2, `0b0100`),
+/// `object_size_idx` 3 --
 /// "Reserved" in table 17,
 /// for which clause 5.5.11 reads no further bits -- and `b_object_snap` 1.
 /// Object 1 is an ordinary object at x = 10 that reuses both in block 1.
@@ -612,7 +772,7 @@ fn h5_size_payload() -> Vec<u8> {
     o.f("b_object_not_active", 1, 0, "5.5.9, 5.6.4.6");
     o.f("object_basic_info_status_idx", 2, 0b10, "5.5.9, table 28");
     o.f("object_render_info_status_idx", 2, 0b11, "5.5.9, table 29");
-    o.f("obj_render_info[]", 4, 0b0010, "5.5.11, table 31");
+    o.f("obj_render_info[]", 4, 0b0100, "5.5.11, measured bit order");
     o.f("object_size_idx", 2, 3, "5.5.11, table 17 (Reserved)");
     o.f("b_object_snap", 1, 1, "5.5.11, 5.6.1.5.1");
     o.f("b_additional_table_data_exists", 1, 0, "5.5.9, 5.6.4.10");
