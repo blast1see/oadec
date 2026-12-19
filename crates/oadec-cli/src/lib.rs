@@ -276,7 +276,9 @@ enum Command {
         /// for integers, --split-mono for a file of each); 5.1 and 2.0 are the
         /// downmixes the stream's warp mode names, or --warp-mode, and 5.1.2
         /// and 5.1.4 have their surrounds where it puts them. The
-        /// loudspeakers are the panner targets of ETSI TS 103 448 annex A,
+        /// loudspeakers are the panner targets of ETSI TS 103 448 annex A
+        /// (for objects, the 9.1.6 tops take the measured front and rear
+        /// targets of 7.1.4 and middle targets of 7.1.2),
         /// and objects behind the front and away from ear level are trimmed
         /// as its clause 5.3 says, by the stream's trims (2.0 by those of the
         /// 5.1 it folds; 7.1.4 and 9.1.6 only by trims the stream gives; a

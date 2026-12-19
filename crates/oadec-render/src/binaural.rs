@@ -521,7 +521,7 @@ impl Convolver {
     }
 
     /// A convolver whose filters are one partition each, in transforms four
-    /// times the longest filter's length (at least [`SHORTEST_TRANSFORM`]),
+    /// times the longest filter's length (at least `SHORTEST_TRANSFORM`),
     /// rounded up to a power of two, and blocks of what is left of them.
     ///
     /// # Panics

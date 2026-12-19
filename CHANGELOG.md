@@ -6,6 +6,58 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_engine::damf::Options` (the same type as `api::ObjectOptions`)
+  takes `metadata_only`**, `false` in `Options::default()`. Code outside the
+  workspace that builds it with every field named must name it.
+
+### Added
+
+- `decode --format damf --metadata-only` writes the header and the object
+  metadata of a DAMF set without decoding audio, for TrueHD Atmos and
+  E-AC-3 JOC. See [docs/output.md](docs/output.md#damf-metadata-only).
+- `decode --events` and `verify --events` write progress, warnings, errors
+  and the exit code as JSON Lines, to a file or to standard output. See
+  [docs/streaming.md](docs/streaming.md#machine-readable-progress-and-delivery-reports).
+- `decode --json` and `--report` describe DAMF, ADM and `--render` outputs.
+- CI compares synthetic PCM, WAVE, DAMF and 7.1.4 render outputs with shared
+  hashes on Windows, Linux and macOS, and builds the documentation of the
+  whole workspace. A release checks the architecture of each binary.
+
+### Changed
+
+- **`--render 9.1.6` places objects at measured ceiling targets**: the front
+  and rear tops of 7.1.4 and the middle tops of 7.1.2. Outputs with sound in
+  the ceiling change. Bed channels and every other layout are unchanged. See
+  [docs/render.md](docs/render.md).
+- AC-3, E-AC-3 and JOC transforms, transient fades and the integer dB gains
+  of the renderer use fixed coefficients on every platform: those the Windows
+  build of 0.16.0 computed with FMA3. Windows output is unchanged there. The
+  renderer still uses the sine and power functions of the system, so a render
+  is not promised to be the same bytes on every platform.
+- A decode to samples opens its output after it accepts the input stream.
+  An input that cannot be opened, or that holds no stream, leaves an existing
+  output file as it was.
+- `oadec_spatial::remove_taken_back` leaves a name that is no longer a plain
+  file and returns a line that says so.
+- The README is shorter. The detailed status, verification and limits are in
+  [docs/status.md](docs/status.md).
+
+### Fixed
+
+- Mixed object updates in E-AC-3 JOC streams read the position, zone, size
+  and screen-reference flags in their measured bit order. Affected streams
+  could not be rendered or exported, or gave wrong object metadata. Streams
+  without such updates decode as before.
+- A decode refuses an output, or a report, that is the named input file,
+  through a link as well. The library's object decodes refuse it too.
+- A failed render takes back its unfinished files when closing them fails.
+- A panic of the reader thread is returned as a decoding error.
+- `tools/mutants.py` keeps the Cargo log when its baseline tests fail.
+
 ## [0.16.0] - 2026-12-19
 
 ### Added

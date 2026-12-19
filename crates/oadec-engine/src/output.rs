@@ -182,7 +182,7 @@ pub(crate) fn mono_mask(masks: &[u32], mask: u32, channels: usize, k: usize) -> 
 /// What a decode split into a file of each channel warns of: the channels,
 /// `names` in the order written, whose speaker bit in `masks`
 /// ([`PcmSink::channel_names`]) is none, so that their files carry an
-/// unassigned mask ([`mono_mask`]), in the words of a render's note; `None`
+/// unassigned mask (`mono_mask`), in the words of a render's note; `None`
 /// where every file carries its bit. The mask of the whole output, and the
 /// order it is written in, say nothing of the files.
 #[must_use]
@@ -252,7 +252,7 @@ impl Clipping {
     /// The gain in dB, in hundredths rounded down, that would have kept
     /// every sample inside the range, applied to the floats before their
     /// conversion as a 32-bit factor or in double precision: one that brings
-    /// the peak to the largest float kept ([`largest_kept`]), and a hundredth
+    /// the peak to the largest float kept (`largest_kept`), and a hundredth
     /// lower where the rounding of the factor or of the product would still
     /// land past it. `None` where nothing was clipped.
     #[must_use]

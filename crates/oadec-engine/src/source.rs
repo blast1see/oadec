@@ -204,7 +204,7 @@ impl Source {
     }
 
     /// A stream that is read once, as it arrives, under the name a report
-    /// is to give it. Its first [`HEAD`] bytes are read here and held: every
+    /// is to give it. Its first `HEAD` bytes are read here and held: every
     /// reader of the source starts with them, so the codecs are told apart
     /// as often as a command asks. The first reader that reads past them
     /// takes the rest of the stream; a reader after it that reads past them

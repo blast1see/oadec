@@ -26,6 +26,8 @@ The arm64 archives are **experimental**. Testing has been limited to CI. The
 macOS build has yet to be tested on physical Mac hardware, and the 127-stream
 compatibility suite has yet to run on either arm64 platform.
 
+The Linux executables of 0.16.0 need glibc 2.34 or newer.
+
 The macOS executable has no Developer ID signature or notarization. Verify
 the download against its SHA-256 file. If Gatekeeper blocks `oadec`, run
 `xattr -d com.apple.quarantine oadec` in the extracted directory, or select
@@ -76,6 +78,16 @@ and the experimental headphone output.
 ```text
 oadec decode film.thd --render 7.1.4 -o film-714.wav
 oadec decode film.ec3 --render 5.1 -o film-51.wav
+```
+
+Write only the object metadata of a DAMF set, without decoding audio. Follow
+progress from a script with `--events`, one JSON record per line. See
+[metadata only](docs/output.md#damf-metadata-only) and
+[events and reports](docs/streaming.md#machine-readable-progress-and-delivery-reports).
+
+```text
+oadec decode film.thd -p 3 --format damf --metadata-only -o out/film
+oadec verify film.thd --events progress.jsonl
 ```
 
 See [more command examples](docs/status.md#more-command-examples) for
