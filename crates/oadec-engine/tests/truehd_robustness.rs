@@ -1294,8 +1294,12 @@ fn block_bits(stream: &Stream, k: usize, s: usize, block: usize) -> (usize, usiz
 /// the second block of its segment. Each block is followed by the bit that
 /// says whether it is the segment's last. Returns the units and unit 16.
 fn ten_in_the_second_block() -> (Vec<Vec<u8>>, usize) {
+    restart_in_the_second_block(AFTER)
+}
+
+fn restart_in_the_second_block(channels: usize) -> (Vec<Vec<u8>>, usize) {
     let twelve = objects_in_two_blocks(BEFORE - 8, 1, 16);
-    let ten = objects_in_two_blocks(AFTER - 8, 101, 16);
+    let ten = objects_in_two_blocks(channels - 8, 101, 16);
     let (a, b) = (units(&twelve), units(&ten));
     let at = a.len();
     let (from, to) = block_bits(&twelve, 1, 3, 0);
@@ -1355,6 +1359,341 @@ fn a_channel_count_changed_in_a_later_block_is_met() {
         .get(RuleId::ConfigChanged)
         .expect("config.changed");
     assert_eq!((changed.count, changed.first.at.unit), (1, Some(at as u64)));
+}
+
+fn compare_damf_metadata(tag: &str, units: &[Vec<u8>], split: bool, sets: usize, frames: u64) {
+    compare_damf_paths(tag, units, split, sets, frames, false);
+}
+
+fn compare_damf_paths(
+    tag: &str,
+    units: &[Vec<u8>],
+    split: bool,
+    sets: usize,
+    frames: u64,
+    damaged: bool,
+) {
+    let source = Source::memory(tag, units.concat());
+    let dir = std::env::temp_dir().join(format!("oadec-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("scene");
+    let audio = dir.join("scene.atmos.audio");
+    let decode = |metadata_only| {
+        let mut remarks = Vec::new();
+        let result = api::decode_objects(
+            &source,
+            &base,
+            &api::ObjectOptions {
+                metadata_only,
+                split,
+                ..api::ObjectOptions::default()
+            },
+            &mut remarks,
+        )
+        .unwrap_or_else(|e| panic!("{tag}, metadata only {metadata_only}: {e:#}"));
+        let api::Objects::TrueHd(result) = result else {
+            panic!("expected TrueHD")
+        };
+        let mut summary = Vec::new();
+        result.print_summary(&mut summary).unwrap();
+        let summary = String::from_utf8(summary).unwrap();
+        let clean = result.findings().unwrap().is_clean();
+        let lengths: Vec<u64> = summary
+            .lines()
+            .filter(|line| line.starts_with("DAMF"))
+            .map(|line| {
+                line.split_once(": ")
+                    .unwrap()
+                    .1
+                    .split_once(" frames x ")
+                    .unwrap()
+                    .0
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        let mut output = Vec::new();
+        for name in ["scene", "scene.002"].into_iter().take(lengths.len()) {
+            for suffix in ["atmos", "atmos.metadata"] {
+                let path = dir.join(format!("{name}.{suffix}"));
+                output.push(std::fs::read(&path).unwrap());
+                std::fs::remove_file(path).unwrap();
+            }
+            if !metadata_only {
+                std::fs::remove_file(dir.join(format!("{name}.atmos.audio"))).unwrap();
+            }
+        }
+        (lengths, output, clean)
+    };
+    let full = decode(false);
+    assert_eq!(full.0.len(), sets);
+    assert_eq!(full.0.iter().sum::<u64>(), frames);
+    std::fs::write(&audio, b"existing audio").unwrap();
+    let metadata = decode(true);
+    assert_eq!(std::fs::read(&audio).unwrap(), b"existing audio");
+    if full == metadata {
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+    std::fs::remove_file(audio).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert_eq!(metadata.0, full.0, "{tag}");
+    assert!(metadata.1 == full.1, "{tag}: DAMF files differ");
+    if damaged {
+        assert!(!full.2, "{tag}: expected a damage finding");
+        assert!(!metadata.2, "{tag}: metadata must report damage");
+    }
+}
+
+fn trim_object_unit(units: &[Vec<u8>], at: usize, count: u32) -> Vec<Vec<u8>> {
+    let config = StreamConfig::from_major_sync(&first_sync(units)).unwrap();
+    let (au, _) = AccessUnit::parse(&units[at], Some(&config)).unwrap();
+    let mut segment = units[at][au.segment_range(OBJECTS)].to_vec();
+    let tail = segment.len() - usize::from(au.directory[OBJECTS].crc_present) * 2;
+    let marker = oadec_truehd::segment::TERMINATOR;
+    let word = ((marker << 14) | (1 << 13) | count).to_be_bytes();
+    if u32::from_be_bytes(segment[tail - 4..tail].try_into().unwrap()) >> 14 == marker {
+        segment[tail - 4..tail].copy_from_slice(&word);
+    } else {
+        segment.splice(tail..tail, word);
+    }
+    with_segment(units, at, OBJECTS, &segment)
+}
+
+fn break_segment_crc(units: &mut [Vec<u8>], at: usize, substream: usize) {
+    let config = StreamConfig::from_major_sync(&first_sync(units)).unwrap();
+    let (au, _) = AccessUnit::parse(&units[at], Some(&config)).unwrap();
+    assert!(au.directory[substream].crc_present);
+    units[at][au.segment_range(substream).end - 1] ^= 1;
+}
+
+#[test]
+fn metadata_conceals_bad_segments_through_their_next_restart() {
+    let units = units_of(&with_objects(BEFORE - 8, 1, 64));
+    let trimmed = trim_object_unit(&units, 14, 7);
+    let trimmed = trim_object_unit(&trimmed, 15, 7);
+    for substream in 0..=OBJECTS {
+        let mut damaged = trimmed.clone();
+        break_segment_crc(&mut damaged, 12, substream);
+        compare_damf_paths(
+            &format!("metadata-crc-{substream}"),
+            &damaged,
+            false,
+            1,
+            (units.len() * SPA) as u64,
+            true,
+        );
+    }
+    let mut damaged = trimmed;
+    let (au, _) = AccessUnit::parse(&damaged[8], None).unwrap();
+    damaged[8][au.segment_range(OBJECTS).start] ^= 8;
+    compare_damf_paths("metadata-bad-restart", &damaged, false, 1, 2560, true);
+}
+
+#[test]
+fn metadata_drops_only_sound_duplicate_units() {
+    let units = units_of(&with_objects(BEFORE - 8, 1, 32));
+    let mut duplicate = units.clone();
+    duplicate.insert(9, units[8].clone());
+    compare_damf_metadata("metadata-duplicate", &duplicate, false, 1, 1280);
+    break_segment_crc(&mut duplicate, 8, 0);
+    break_segment_crc(&mut duplicate, 9, 0);
+    compare_damf_paths("metadata-bad-duplicate", &duplicate, false, 1, 1320, true);
+}
+
+fn unparse_object_unit(units: &mut [Vec<u8>], at: usize) {
+    let (au, _) = AccessUnit::parse(&units[at], None).unwrap_or_else(|_| {
+        let config = StreamConfig::from_major_sync(&first_sync(units)).unwrap();
+        AccessUnit::parse(&units[at], Some(&config)).unwrap()
+    });
+    let unit = &mut units[at];
+    let dir = au.segments_start - 2 * au.directory.len();
+    assert!(au.directory.iter().all(|entry| !entry.extra_word));
+    let old = [unit[dir], unit[dir + 1]];
+    let new = [old[0] | 0x0f, 0xff];
+    unit[dir..dir + 2].copy_from_slice(&new);
+    let diff = old[0] ^ old[1] ^ new[0] ^ new[1];
+    unit[0] ^= (diff ^ (diff << 4)) & 0xf0;
+}
+
+#[test]
+fn metadata_keeps_unreadable_units_and_fills_the_next_gap() {
+    let units = units_of(&with_objects(BEFORE - 8, 1, 320));
+    let mut bad = trim_object_unit(&units, 211, 7);
+    unparse_object_unit(&mut bad, 209);
+    compare_damf_paths("metadata-unreadable", &bad, false, 1, 12800, true);
+    let mut gap = units;
+    let hole = 218..224;
+    let bytes = gap[hole.clone()].iter().map(Vec::len).sum();
+    gap.splice(hole, [vec![0; bytes]]);
+    compare_damf_paths("metadata-gap", &gap, false, 1, 12800, true);
+    unparse_object_unit(&mut gap, 209);
+    compare_damf_paths("metadata-unreadable-gap", &gap, false, 1, 12800, true);
+}
+
+#[test]
+fn metadata_stops_at_a_major_sync_configuration_change() {
+    let object = units_of(&with_objects(BEFORE - 8, 1, 32));
+    let plain = units_of(&made("plain"));
+    let units = [object, plain].concat();
+    compare_damf_paths("metadata-config-stop", &units, false, 1, 1280, true);
+}
+
+#[test]
+fn metadata_counts_malformed_extra_data() {
+    let mut units = units_of(&with_objects(BEFORE - 8, 1, 32));
+    let unit = &mut units[17];
+    unit.extend([0xe0, 1]); // a word is declared, but its body is missing
+    let words = (unit.len() / 2) as u16;
+    unit[..2].copy_from_slice(&words.to_be_bytes());
+    let units = repaired(&units);
+    compare_damf_paths("metadata-bad-extra", &units, false, 1, 1280, true);
+}
+
+#[test]
+fn metadata_reads_a_terminator_without_a_crc_trailer() {
+    let mut model = with_objects(BEFORE - 8, 1, 32);
+    model.layout.trailer = false;
+    let units = trim_object_unit(&units_of(&model), 31, 7);
+    compare_damf_metadata("metadata-no-crc", &units, false, 1, 1273);
+}
+
+#[test]
+fn metadata_keeps_bounded_replay_past_a_missing_major_sync() {
+    let mut model = with_objects(BEFORE - 8, 1, 144);
+    model.layout.sync_interval = 128;
+    let mut units = units_of(&model);
+    units.remove(128);
+    let units = trim_object_unit(&units, 142, 7);
+    compare_damf_metadata("metadata-replay-after-missing-sync", &units, false, 1, 5713);
+}
+
+#[test]
+fn metadata_takes_back_its_outputs_after_a_read_error() {
+    use io::Read;
+    let dir =
+        std::env::temp_dir().join(format!("oadec-metadata-read-error-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("scene");
+    let header = dir.join("scene.atmos");
+    let metadata = dir.join("scene.atmos.metadata");
+    let audio = dir.join("scene.atmos.audio");
+    for path in [&header, &metadata, &audio] {
+        std::fs::write(path, b"existing").unwrap();
+    }
+    let bytes = with_objects(BEFORE - 8, 1, 1440).stream().unwrap().bytes;
+    let reader = io::Cursor::new(bytes).chain(ReadFailure(header.clone()));
+    let source = Source::once("metadata-read-error", reader).unwrap();
+    let error = api::decode_objects(
+        &source,
+        &base,
+        &api::ObjectOptions {
+            metadata_only: true,
+            warp: Some(api::Warp::None),
+            trim_mode: Some(oadec_engine::damf::TrimMode::None),
+            ..Default::default()
+        },
+        &mut Vec::new(),
+    )
+    .expect_err("the read failed after opening the set");
+    assert!(format!("{error:#}").contains("injected read failure"));
+    assert!(!header.exists() && !metadata.exists());
+    assert_eq!(std::fs::read(&audio).unwrap(), b"existing");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+struct ReadFailure(std::path::PathBuf);
+
+impl io::Read for ReadFailure {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        assert_ne!(std::fs::read(&self.0)?, b"existing", "the set was opened");
+        Err(io::Error::other("injected read failure"))
+    }
+}
+
+#[test]
+fn metadata_follows_a_restart_in_the_second_block() {
+    let (units, at) = restart_in_the_second_block(AFTER);
+    compare_damf_metadata("late-restart-stop", &units, false, 1, (at * SPA) as u64);
+    compare_damf_metadata(
+        "late-restart-split",
+        &units,
+        true,
+        2,
+        (units.len() * SPA) as u64,
+    );
+    let (units, _) = restart_in_the_second_block(BEFORE);
+    compare_damf_metadata(
+        "late-restart-same",
+        &units,
+        true,
+        1,
+        (units.len() * SPA) as u64,
+    );
+}
+
+#[test]
+fn metadata_counts_only_terminators_after_the_last_audio_block() {
+    use oadec_truehd::{ParserState, SampleBuffer, Segment, segment::TERMINATOR};
+
+    let stream = with_objects(BEFORE - 8, 1, 32).stream().unwrap();
+    let units = units(&stream);
+    let config = StreamConfig::from_major_sync(&first_sync(&units)).unwrap();
+    let top = OBJECTS;
+    let mut false_footer = None;
+    for (i, bytes) in units.iter().enumerate().take(units.len() - 1) {
+        let (au, _) = AccessUnit::parse(bytes, Some(&config)).unwrap();
+        let section = &bytes[au.segment_range(top)];
+        let end = section.len() - 2; // parity and CRC
+        let word = u32::from_be_bytes(section[end - 4..end].try_into().unwrap());
+        let padding = word.trailing_zeros(); // the final-block bit precedes the alignment zeroes
+        if padding <= 5 {
+            let mut section = section.to_vec();
+            let candidate = (TERMINATOR << 14) | (1 << 13) | (1 << padding);
+            section[end - 4..end].copy_from_slice(&candidate.to_be_bytes());
+            false_footer = Some(with_segment(&units, i, top, &section));
+            break;
+        }
+    }
+    let false_footer = false_footer.expect("a last-block bit in the low six bits");
+    compare_damf_metadata(
+        "false-terminator",
+        &false_footer,
+        false,
+        1,
+        (units.len() * SPA) as u64,
+    );
+
+    let last = units.len() - 1;
+    let (au, _) = AccessUnit::parse(&units[last], Some(&config)).unwrap();
+    let mut section = units[last][au.segment_range(top)].to_vec();
+    let end = section.len() - 2;
+    let word = (TERMINATOR << 14) | (1 << 13) | 7;
+    section[end - 4..end].copy_from_slice(&word.to_be_bytes());
+    let true_footer = with_segment(&units, last, top, &section);
+    let mut state = ParserState::new(&config);
+    let mut buffer = SampleBuffer::default();
+    for (index, bytes) in true_footer.iter().enumerate() {
+        let (au, _) = AccessUnit::parse(bytes, Some(&config)).unwrap();
+        let segment = Segment::parse(
+            &bytes[au.segment_range(top)],
+            &mut state,
+            top,
+            true,
+            &mut buffer,
+        )
+        .unwrap();
+        assert_eq!(
+            segment.terminator.map(|t| t.zero_samples),
+            (index == last).then_some(7)
+        );
+    }
+    compare_damf_metadata(
+        "true-terminator",
+        &true_footer,
+        false,
+        1,
+        (units.len() * SPA) as u64 - 7,
+    );
 }
 
 /// The directory of the unit that changes the channels of the object

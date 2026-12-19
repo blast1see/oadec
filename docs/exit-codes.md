@@ -16,11 +16,20 @@ avoids them ([`output.md`](output.md)), and exits as it would have. Every comman
 with the same list of faults that `verify` uses; `emdf` and `oamd`, which walk
 only the metadata they report, run the checks of `verify` over the stream
 beside their walk and take its verdict with their own, and every TrueHD
-delivery does the same beside its decode, which reads only the substreams its
-presentation needs. That was not true before: `verify` read every counter and
+delivery with audio does the same beside its decode, which reads only the
+substreams its presentation needs. That was not true before: `verify` read every counter and
 exited 7, while `decode` re-derived a narrower rule of its own and exited 0
 while printing the very CRC failure it had just found, and the object path
 read no integrity flag at all.
+
+TrueHD DAMF with `--metadata-only` checks the parity and CRC of every
+segment that carries a trailer, including substreams outside the selected
+presentation. It exits 7 for those failures and for concealed units.
+Concealed units count at their full length in the metadata clock. Segments
+without a trailer have no segment checksum to test. A malformed audio header
+with a valid segment checksum, a missing unit or a repeated unit can escape
+these checks and the command can exit 0. Run `oadec verify` for stream
+integrity checking, or `oadec verify --decode` to also check decoded audio.
 
 ## What counts as a fault
 

@@ -216,9 +216,9 @@ enum Command {
         /// else is written to standard output then: the summary, the
         /// warnings and the verdict go to standard error.
         ///
-        /// A sample output file replaces an existing file, and is opened
-        /// before the input: an input that cannot be opened leaves it empty,
-        /// and an input that contains no stream has it removed.
+        /// A decode opens its output after accepting the input stream.
+        /// An existing output stays intact if the input cannot be opened
+        /// or contains no usable stream.
         #[arg(short, long)]
         output: PathBuf,
         /// Presentation to decode (0 = 2ch, 1 = 6ch, 2 = 8ch, 3 = 16ch objects);
@@ -333,6 +333,11 @@ enum Command {
         /// or E-AC-3 stream refuse it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=oadec_engine::threads::MOST_THREADS as i64))]
         threads: Option<u8>,
+        /// DAMF: write only .atmos and .atmos.metadata. Audio damage may go
+        /// undetected. Dolby tools require the .atmos.audio file to open the set.
+        #[arg(long)]
+        metadata_only: bool,
+
         /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
         #[arg(long)]
         no_bed_conform: bool,
@@ -829,6 +834,14 @@ impl std::io::Write for ObjectRemarks<'_> {
     }
 }
 
+impl Drop for ObjectRemarks<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.err.write_all(&self.pending);
+        }
+    }
+}
+
 fn run_eac3_objects(
     source: &Source,
     output: &std::path::Path,
@@ -838,6 +851,15 @@ fn run_eac3_objects(
     fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<Verdict> {
+    use anyhow::Context as _;
+
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
+    if let Some(dir) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    damf::check_object_output(&input, output, options)?;
     let fill = args::aht_coupling_fill_said(fill_given, true, options.core.dither);
     let Some(fill) = fill else {
         return eac3_objects::run_as(source, output, options, compat, compat_given, err);
@@ -850,6 +872,26 @@ fn run_eac3_objects(
     let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);
     remarks.err.write_all(&remarks.pending)?;
     result
+}
+
+#[cfg(test)]
+#[test]
+fn r14_p1_a_panic_releases_pending_object_remarks() {
+    use std::io::Write as _;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut err = Vec::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut remarks = ObjectRemarks {
+            err: &mut err,
+            fill: Some("accepted job"),
+            pending: Vec::new(),
+        };
+        writeln!(remarks, "early remark").unwrap();
+        panic!("before acceptance");
+    }));
+    assert!(result.is_err());
+    assert_eq!(err, b"early remark\n");
 }
 
 /// Standard input, where the command line names it (`-`), to be read once as
@@ -1005,6 +1047,7 @@ where
             on_error,
             start,
             threads,
+            metadata_only,
             no_bed_conform,
             all_events,
             dolby_origin_tag,
@@ -1037,6 +1080,60 @@ where
             decorrelate,
             aht_coupling_fill,
         } => 'decode: {
+            if metadata_only {
+                let conflict = [
+                    (
+                        format != FormatArg::Damf || render.is_some(),
+                        "requires --format damf without --render",
+                    ),
+                    (
+                        output.as_os_str() == pipe::STDOUT,
+                        "requires a named output base",
+                    ),
+                    (split_mono, "cannot be combined with --split-mono"),
+                    (start.is_some(), "cannot be combined with --start"),
+                    (report.is_some(), "cannot be combined with --report"),
+                    (
+                        loss_report.is_some(),
+                        "cannot be combined with --loss-report",
+                    ),
+                    (joc_tap.is_some(), "cannot be combined with --joc-tap"),
+                    (joc_compat.is_some(), "cannot be combined with --joc-compat"),
+                    (no_clip_gain, "cannot be combined with --no-clip-gain"),
+                    (flat_quadrature, "cannot be combined with --flat-quadrature"),
+                    (
+                        steep_as_printed,
+                        "cannot be combined with --steep-as-printed",
+                    ),
+                    (no_dither, "cannot be combined with --no-dither"),
+                    (no_tpnp, "cannot be combined with --no-tpnp"),
+                    (ecpl_spec, "cannot be combined with --ecpl-spec"),
+                    (
+                        aht_coupling_fill.is_some(),
+                        "cannot be combined with --aht-coupling-fill",
+                    ),
+                    (joc_lag.is_some(), "cannot be combined with --joc-lag"),
+                    (
+                        joc_low_band.is_some(),
+                        "cannot be combined with --joc-low-band",
+                    ),
+                    (joc_phase.is_some(), "cannot be combined with --joc-phase"),
+                    (
+                        joc_low_fir.is_some(),
+                        "cannot be combined with --joc-low-fir",
+                    ),
+                    (on_error.is_some(), "cannot be combined with --on-error"),
+                    (threads.is_some(), "cannot be combined with --threads"),
+                    (json, "cannot be combined with --json"),
+                    (
+                        pipeline_stats.is_some(),
+                        "cannot be combined with --pipeline-stats",
+                    ),
+                ];
+                if let Some((_, reason)) = conflict.into_iter().find(|(given, _)| *given) {
+                    break 'decode Err(anyhow::anyhow!("--metadata-only {reason}"));
+                }
+            }
             // The fill reaches every decode of an AC-3 family core and is
             // refused nowhere. What it says (`args::aht_coupling_fill_said`)
             // is said once the command line is accepted and the stream has
@@ -1528,6 +1625,7 @@ where
                         ))
                     } else {
                         let options = damf::Options {
+                            metadata_only,
                             keep_duplicates,
                             bed_conform: !no_bed_conform,
                             all_events,
@@ -1631,6 +1729,7 @@ where
                     say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     // a TrueHD stream carries no JOC
                     let options = damf::Options {
+                        metadata_only,
                         keep_duplicates,
                         bed_conform: !no_bed_conform,
                         all_events,
@@ -1644,13 +1743,17 @@ where
                         warp: warp_mode,
                         trim_mode,
                         // TrueHD carries no JOC, so neither of these apply.
-                        clip_gain: false,
+                        clip_gain: metadata_only,
                         flat_quadrature: false,
                         sparse_as_printed: false,
                         steep_as_printed: false,
                         // TrueHD carries no E-AC-3 core.
                         core: oadec_eac3::Options::default(),
-                        aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                        aht_coupling_fill: if metadata_only {
+                            Default::default()
+                        } else {
+                            oadec_eac3::frame::AhtCouplingFill::None
+                        },
                         joc: JocOverrides::default(),
                         on_error,
                         render: None,

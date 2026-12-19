@@ -131,6 +131,18 @@ impl Source {
         }
     }
 
+    /// Protects a named file input when the decode opens an output. The
+    /// guard has no file to protect for in-memory and one-pass readers.
+    ///
+    /// # Errors
+    /// When the file input cannot be inspected or held for reading.
+    pub fn output_guard(&self) -> io::Result<crate::output::OutputGuard> {
+        match &self.from {
+            From::File(path) => crate::output::OutputGuard::for_input(path),
+            _ => Ok(crate::output::OutputGuard::default()),
+        }
+    }
+
     /// Bytes in memory, under the name a report is to give them.
     #[must_use]
     pub fn memory(name: impl Into<String>, bytes: impl Into<Arc<[u8]>>) -> Self {

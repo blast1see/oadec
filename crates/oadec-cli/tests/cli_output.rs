@@ -59,6 +59,284 @@ fn s(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
+#[test]
+fn r14_p1_an_unaccepted_input_preserves_existing_outputs() {
+    let dir = temp("unaccepted");
+    let missing = dir.join("missing.thd");
+    let empty = dir.join("empty.thd");
+    let noise = dir.join("noise.thd");
+    std::fs::write(&empty, []).unwrap();
+    std::fs::write(&noise, [0; 70_000]).unwrap();
+    for (options, names) in [
+        (&[][..], &["out.wav"][..]),
+        (&["--format", "pcm"], &["out.wav"]),
+        (&["--format", "caf"], &["out.wav"]),
+        (&["--format", "w64"], &["out.wav"]),
+        (&["--split-mono"], &["out.L.wav"]),
+        (
+            &["--on-layout-change", "split"],
+            &["out.wav", "out.002.wav"],
+        ),
+        (&["-p", "all"], &["out.p0.wav"]),
+        (&["--programme", "all"], &["out.g0.wav"]),
+        (&["--render", "2.0"], &["out.wav"]),
+        (
+            &["--format", "damf"],
+            &[
+                "out.wav.atmos",
+                "out.wav.atmos.audio",
+                "out.wav.atmos.metadata",
+            ],
+        ),
+        (&["--format", "adm"], &["out.wav.wav"]),
+        (
+            &["--report", s(&dir.join("unused.json"))],
+            &["out.wav", "unused.json"],
+        ),
+        (
+            &[
+                "--format",
+                "adm",
+                "--loss-report",
+                s(&dir.join("loss.json")),
+            ],
+            &["out.wav.wav", "loss.json"],
+        ),
+    ] {
+        for input in [&missing, &empty, &noise, &dir] {
+            for name in names {
+                std::fs::write(dir.join(name), b"old output").unwrap();
+            }
+            let output = dir.join("out.wav");
+            let mut args = vec!["decode", s(input), "-o", s(&output)];
+            args.extend_from_slice(options);
+            let got = oadec(&args);
+            assert_eq!(got.status.code(), Some(2), "{args:?}: {}", stderr(&got));
+            for name in names {
+                let path = dir.join(name);
+                assert_eq!(
+                    std::fs::read(&path).as_deref().ok(),
+                    Some(&b"old output"[..]),
+                    "{args:?}, {name}"
+                );
+                std::fs::remove_file(path).unwrap();
+            }
+            let got = oadec(&args);
+            assert_eq!(got.status.code(), Some(2), "{args:?}: {}", stderr(&got));
+            assert!(!output.is_file(), "{args:?}");
+            for name in names {
+                assert!(!dir.join(name).exists(), "{args:?}, {name}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn r14_p1_an_output_cannot_replace_the_input() {
+    let dir = temp("same-input");
+    let input = dir.join("input.mlp");
+    let alias = dir.join("same.wav");
+    let original = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    std::fs::write(&input, &original).unwrap();
+    std::fs::hard_link(&input, &alias).unwrap();
+    let mut outputs = vec![input.clone(), alias.clone()];
+    if cfg!(windows) {
+        outputs.push(dir.join("INPUT.MLP"));
+    }
+    for output in &outputs {
+        let got = oadec(&["decode", s(&input), "-o", s(output)]);
+        refused(&got, "is the input file");
+        assert_eq!(std::fs::read(&input).unwrap(), original);
+        assert_eq!(std::fs::read(&alias).unwrap(), original);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTimesExt as _;
+
+        let other = dir.join("separate.wav");
+        let file = std::fs::File::create(&other).unwrap();
+        let created = std::fs::metadata(&input).unwrap().created().unwrap();
+        file.set_times(std::fs::FileTimes::new().set_created(created))
+            .unwrap();
+        drop(file);
+        ok(&oadec(&["decode", s(&input), "-o", s(&other)]));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn r14_p1_a_decode_shares_the_input_with_a_writer() {
+    let dir = temp("shared-input");
+    let input = dir.join("input.mlp");
+    let original = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    std::fs::write(&input, &original).unwrap();
+    let writer = std::fs::File::options().append(true).open(&input).unwrap();
+    let output = dir.join("out.wav");
+    for options in [&[][..], &["--json"][..], &["-p", "all", "--json"][..]] {
+        let mut args = vec!["decode", s(&input), "-o", s(&output)];
+        args.extend_from_slice(options);
+        ok(&oadec(&args));
+    }
+    let alias = dir.join("input-link.mlp");
+    std::fs::hard_link(&input, &alias).unwrap();
+    refused(
+        &oadec(&["decode", s(&input), "-o", s(&alias)]),
+        "is the input file",
+    );
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    drop(writer);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn r14_p1_reports_can_be_written_to_the_null_device() {
+    #[cfg(windows)]
+    let devices = ["NUL", r"\\.\NUL"];
+    #[cfg(unix)]
+    let devices = ["/dev/null"];
+    let dir = temp("null-report");
+    let input = fixture("authored-scene.mlp");
+    let wave = dir.join("out.wav");
+    let adm = dir.join("adm");
+    for device in devices {
+        for option in ["--report", "--pipeline-stats"] {
+            ok(&oadec(&[
+                "decode",
+                s(&input),
+                "-o",
+                s(&wave),
+                option,
+                device,
+            ]));
+            assert!(std::fs::metadata(&wave).unwrap().len() > 104);
+        }
+        ok(&oadec(&[
+            "decode",
+            s(&input),
+            "-o",
+            s(&adm),
+            "--format",
+            "adm",
+            "--loss-report",
+            device,
+        ]));
+        assert!(adm.with_extension("wav").is_file());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn r14_p1_a_render_close_error_takes_back_its_files() {
+    assert_render_close_rollback("render-close", false);
+}
+
+#[test]
+fn r14_p1_a_split_render_close_error_takes_back_its_files() {
+    assert_render_close_rollback("render-close-split", true);
+}
+
+fn assert_render_close_rollback(tag: &str, split: bool) {
+    let dir = temp(tag);
+    let input = dir.join("short.ec3");
+    let data = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    std::fs::write(&input, &data[..4000]).unwrap();
+    let directions: Vec<_> = (0..360)
+        .step_by(30)
+        .flat_map(|a| [0.0, 45.0].map(|e| [f64::from(a), e, 1.2]))
+        .collect();
+    let taps = 64;
+    let hrir = hrir::write(
+        &dir,
+        "overflow",
+        48_000,
+        taps,
+        &directions,
+        &vec![3e38; taps * 2 * directions.len()],
+    );
+    let output = dir.join("out.wav");
+    let mut args = vec![
+        "decode",
+        s(&input),
+        "-o",
+        s(&output),
+        "--render",
+        "binaural",
+        "--hrir",
+        s(&hrir),
+    ];
+    if split {
+        args.push("--split-mono");
+    }
+    refused(&oadec(&args), "not a finite number");
+    assert!(!output.exists());
+    assert!(!dir.join("out.L.wav").exists());
+    assert!(!dir.join("out.R.wav").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn r14_p1_generated_outputs_and_reports_cannot_replace_the_input() {
+    let dir = temp("generated-input");
+    let output = dir.join("out");
+    let report = dir.join("report.json");
+    let input = dir.join("input");
+    for (source, options, name) in [
+        ("authored-scene.mlp", &["--split-mono"][..], "out.L"),
+        ("authored-scene.mlp", &["-p", "all"][..], "out.p2"),
+        ("authored-scene.ec3", &["--programme", "all"][..], "out.g0"),
+        ("authored-scene.mlp", &["--render", "2.0"][..], "out"),
+        (
+            "authored-scene.mlp",
+            &["--format", "damf"][..],
+            "out.atmos.metadata",
+        ),
+        ("authored-scene.mlp", &["--format", "adm"][..], "out.wav"),
+        (
+            "authored-scene.ec3",
+            &["--format", "damf"][..],
+            "out.atmos.audio",
+        ),
+        (
+            "authored-scene.mlp",
+            &["--report", s(&report)][..],
+            "report.json",
+        ),
+        (
+            "authored-scene.mlp",
+            &["--format", "adm", "--loss-report", s(&report)][..],
+            "report.json",
+        ),
+    ] {
+        let fixture = std::fs::read(fixture(source)).unwrap();
+        std::fs::write(&input, &fixture).unwrap();
+        let alias = dir.join(name);
+        std::fs::hard_link(&input, &alias).unwrap();
+        let another_presentation = dir.join("out.p0");
+        if name == "out.p2" {
+            std::fs::write(&another_presentation, b"previous presentation").unwrap();
+        }
+        let mut args = vec!["decode", s(&input), "-o", s(&output)];
+        args.extend_from_slice(options);
+        let got = oadec(&args);
+        refused(&got, "is the input file");
+        assert_eq!(std::fs::read(&input).unwrap(), fixture, "{args:?}");
+        assert_eq!(std::fs::read(&alias).unwrap(), fixture, "{args:?}");
+        if name == "out.p2" {
+            assert_eq!(
+                std::fs::read(another_presentation).unwrap(),
+                b"previous presentation"
+            );
+        }
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a file of samples holds, as its header says.
 #[derive(Debug)]
 struct Samples {
@@ -683,7 +961,7 @@ fn the_help_names_every_sample_output() {
     }
     let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains(
-        "A sample output file replaces an existing file, and is opened before the input: an input that cannot be opened leaves it empty, and an input that contains no stream has it removed."
+        "An existing output stays intact if the input cannot be opened or contains no usable stream."
     ));
 }
 

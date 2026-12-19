@@ -122,15 +122,25 @@ pub(crate) fn writing(path: &std::path::Path, e: std::io::Error) -> std::io::Err
     std::io::Error::new(e.kind(), format!("writing {}: {e}", path.display()))
 }
 
-/// Removes a file of an output a failed write takes back
+/// Removes a regular file of an output a failed write takes back
 /// (docs/output.md). A file that cannot be removed, which another program
 /// holds open, say, is not the decode, and nothing else would say it is
 /// still there: the line that says so, with the reason, is returned, for
 /// the caller to say before the error of the failure (the command line says
-/// it on standard error, the exit code that of the failure). A file already
-/// gone is nothing to say.
+/// it on standard error, the exit code that of the failure). A symbolic
+/// link or other special file stays in place, and a file already gone is
+/// nothing to say.
 #[must_use]
 pub fn remove_taken_back(path: &std::path::Path) -> Option<String> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => {
+            let reason = std::io::Error::other("the path is not a regular file");
+            return Some(not_taken_back(path, &reason));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(not_taken_back(path, &e)),
+    }
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(not_taken_back(path, &e)),
         _ => None,
@@ -148,6 +158,33 @@ fn not_taken_back(path: &std::path::Path, e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn r14_p1_a_fifo_and_a_symbolic_link_are_not_taken_back() {
+        use std::os::unix::fs::{FileTypeExt as _, symlink};
+        let dir = std::env::temp_dir().join(format!("oadec-special-output-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let link = dir.join("link");
+        symlink("/dev/null", &link).unwrap();
+        let warnings = [remove_taken_back(&fifo), remove_taken_back(&link)];
+        let kept = (
+            fifo.symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_fifo()),
+            link.symlink_metadata().is_ok_and(|m| m.is_symlink()),
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(kept, (true, true));
+        assert!(warnings.iter().all(Option::is_some));
+    }
 
     /// A file taken back is removed and nothing is said of it, nor of a file
     /// already gone; one that cannot be removed (a directory in its place
@@ -168,7 +205,7 @@ mod tests {
             "warning: {} could not be taken back after the failed write: ",
             held.display()
         );
-        assert!(line.starts_with(&want) && line.len() > want.len(), "{line}");
+        assert_eq!(line, format!("{want}the path is not a regular file"));
         assert!(held.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }

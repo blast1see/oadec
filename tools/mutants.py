@@ -7028,8 +7028,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # damf::tests::r11_p9_sets_taken_away_say_a_file_they_cannot_remove.
     ('r11-p9-sets-taken-away-say-nothing',
      'crates/oadec-engine/src/damf.rs',
-     '    fn discard(&self) -> Vec<String> {\n        self.files\n            .iter()\n            .filter_map(|path| oadec_spatial::remove_taken_back(path))\n            .collect()',
-     '    fn discard(&self) -> Vec<String> {\n        for path in &self.files {\n            let _ = std::fs::remove_file(path);\n        }\n        Vec::new()'),
+     '    fn discard(&mut self) -> Vec<String> {\n        self.files\n            .drain(..)\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))\n            .collect()',
+     '    fn discard(&mut self) -> Vec<String> {\n        for path in self.files.drain(..) {\n            let _ = oadec_spatial::remove_taken_back(&path);\n        }\n        Vec::new()'),
     # round 12, P1: the top targets of annex A at the points of the OAMD
     # position code (15/62 and 47/62 of the room), as Dolby's render has them
     ('r12-p1-top-targets-at-a-printed-quarter',
@@ -7627,7 +7627,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            let _ = fill;'),
     ('r13-p6-keep-the-help-silent-about-an-existing-file',
      'crates/oadec-cli/src/lib.rs',
-     '        /// A sample output file replaces an existing file, and is opened\n        /// before the input: an input that cannot be opened leaves it empty,\n        /// and an input that contains no stream has it removed.\n',
+     '        /// A decode opens its output after accepting the input stream.\n        /// An existing output stays intact if the input cannot be opened\n        /// or contains no usable stream.\n',
      ''),
     # Round 13, package 5: held bytes and worker panic reporting.
     ('r13-p5-unit-bytes-counted-at-length',
@@ -7716,6 +7716,109 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'LTM_A,\n            RTM_A, LW, RW,',
      'Speaker { position: [-1.0, 0.0, 1.0], ..LTM_A },\n'
      '            Speaker { position: [1.0, 0.0, 1.0], ..RTM_A }, LW, RW,'),
+    # Round 14, P1: output acceptance, rollback and reader failures.
+    ('r14-p1-open-the-output-before-acceptance',
+     'crates/oadec-engine/src/decode.rs',
+     'PcmFile::deferred(output, opts.pcm_form(), input)',
+     '{ let _ = input; PcmFile::create_as(output, opts.pcm_form())? }'),
+    ('r14-p1-replace-the-input-through-a-link-on-windows',
+     'crates/oadec-engine/src/output.rs',
+     '.share_mode(SHARE_WRITE_AND_DELETE)',
+     '.share_mode(SHARE_WRITE_AND_DELETE | 0x1)'),
+    ('r14-p1-lock-the-named-input-again',
+     'crates/oadec-engine/src/output.rs',
+     'input: Some(std::sync::Arc::new(File::open(path)?)),',
+     'input: Some(std::sync::Arc::new({\n'
+     '    use std::os::windows::fs::OpenOptionsExt as _;\n'
+     '    File::options().read(true).share_mode(0x1 | 0x4).open(path)?\n'
+     '})),'),
+    ('r14-p1-reject-a-report-device-at-the-metadata-check',
+     'crates/oadec-engine/src/output.rs',
+     '            // A device can refuse the metadata query (for example NUL or\n'
+     '            // CON). The actual open will report any write error.\n'
+     '            _ => {}',
+     '            Err(e) => return Err(e),\n'
+     '            _ => {}'),
+    ('r14-p1-leave-a-render-when-its-close-fails',
+     'crates/oadec-engine/src/render.rs',
+     'self.close().map_err(|e| {\n            self.out.nothing();',
+     'self.close().map_err(|e| {'),
+    ('r14-p1-treat-a-readers-panic-as-end-of-stream',
+     'crates/oadec-engine/src/stream.rs',
+     'if let Err(panic) = reader.join() {',
+     'if let Err(panic) = reader.join().or::<Box<dyn std::any::Any + Send>>(Ok(())) {'),
+    ('r14-p1-take-back-a-special-file-on-unix',
+     'crates/oadec-spatial/src/lib.rs',
+     'Ok(m) if m.is_file() => {}',
+     'Ok(_) => {}'),
+    ('r14-p1-take-back-the-same-path-again',
+     'crates/oadec-engine/src/damf.rs',
+     '.drain(..)\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))',
+     '.iter().cloned()\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))'),
+    ('r14-p1-drop-pending-remarks-during-a-panic',
+     'crates/oadec-cli/src/lib.rs',
+     'if std::thread::panicking() {\n            let _ = self.err.write_all(&self.pending);',
+     'if false {\n            let _ = self.err.write_all(&self.pending);'),
+    # Round 14, P3: metadata-only DAMF.
+    ('r14-p3-open-the-audio-file',
+     'crates/oadec-spatial/src/damf.rs',
+     'Self::create_files(dir, base, program, sample_rate, options, false)',
+     'Self::create_files(dir, base, program, sample_rate, options, true)'),
+    ('r14-p3-check-the-unwritten-audio-path',
+     'crates/oadec-engine/src/damf.rs',
+     '            &["atmos", "atmos.metadata"]',
+     '            &["atmos", "atmos.metadata", "atmos.audio"]'),
+    ('r14-p3-count-the-joc-decoder-delay-in-the-metadata-length',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'sink.finish_metadata(timeline.events, target)?',
+     'sink.finish_metadata(timeline.events, core_samples)?'),
+    ('r14-p3-ignore-the-unread-restart',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let late_channel_change = visible_channels.is_some() && self.channels != visible_channels;',
+     'let late_channel_change = false;'),
+    ('r14-p3-trust-the-footer-shaped-audio-word',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let trimmed = if !concealed {',
+     'let trimmed = if looks_like_trim(segment, entry.crc_present) {\n'
+     '            let end = segment.len() - usize::from(entry.crc_present) * 2;\n'
+     '            u16::from_be_bytes(segment[end - 2..end].try_into().unwrap()) & 0x1fff\n'
+     '        } else if !concealed {'),
+    ('r14-p3-ignore-the-confirmed-trim-count',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'trim.map_or(0, |t| t.zero_samples)',
+     'trim.map_or(0, |_| 1)'),
+    ('r14-p3-buffer-past-the-major-sync-limit',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'if self.segments.len() == REPLAY_UNITS {',
+     'if self.segments.len() == REPLAY_UNITS + 1 {'),
+    ('r14-p3-never-fill-timing-gaps',
+     'crates/oadec-engine/src/damf_clock.rs',
+     '(Some(gap), Some(delta)) if self.given != 0 => gap_samples(',
+     '(Some(gap), Some(delta)) if self.given == u64::MAX => gap_samples('),
+    ('r14-p3-never-drop-duplicate-units',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let repeated = !concealed',
+     'let repeated = false && !concealed'),
+    ('r14-p3-trim-a-concealed-unit',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let trimmed = if !concealed {',
+     'let trimmed = if true {'),
+    ('r14-p3-skip-an-unreadable-unit',
+     'crates/oadec-engine/src/damf.rs',
+     'samples: u64::from(cfg.samples_per_au),\n                        late_channel_change: false,',
+     'samples: 0,\n                        late_channel_change: false,'),
+    ('r14-p3-ignore-major-sync-config-change',
+     'crates/oadec-engine/src/damf.rs',
+     'changed.or(metadata_channels.change(&au, &unit.bytes, &cfg))',
+     'metadata_channels.change(&au, &unit.bytes, &cfg)'),
+    ('r14-p3-ignore-extra-data-integrity',
+     'crates/oadec-engine/src/damf.rs',
+     'if bad {\n                    payload_errors += 1;',
+     'if bad && false {\n                    payload_errors += 1;'),
+    ('r14-p3-keep-files-after-read-error',
+     'crates/oadec-engine/src/damf.rs',
+     'if e.is::<Moved>() || opts.metadata_only {',
+     'if e.is::<Moved>() {'),
 ]
 
 
@@ -7890,7 +7993,7 @@ def run(cmd, env=None, timeout=1800):
     own: a suite that never ends, a mutation that loops, is not left running
     behind the pass, nor holding the files the next run of it builds."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=env, start_new_session=os.name != 'nt')
+                            errors='backslashreplace', env=env, start_new_session=os.name != 'nt')
     try:
         out, err = proc.communicate(timeout=timeout)
         timed_out = False
@@ -7981,8 +8084,23 @@ def main():
     began = time.monotonic()
     base = suite(args)
     if base.returncode != 0:
+        target = os.environ.get('CARGO_TARGET_DIR') or os.path.join(ROOT, 'target')
+        log = os.path.abspath(os.path.join(target, 'mutants-baseline.log'))
         print('the suite does not pass before any mutation'
-              + (f' (it did not end in {args.timeout} s)' if base.timed_out else ''))
+              + (f' (it did not end in {args.timeout} s)' if base.timed_out else ''),
+              file=sys.stderr)
+        try:
+            os.makedirs(target, exist_ok=True)
+            with open(log, 'w', encoding='utf-8') as report:
+                report.write(f'cargo exit: {base.returncode}; timed out: {base.timed_out}\n')
+                report.write(f'\n--- stdout ---\n{base.stdout}\n--- stderr ---\n{base.stderr}')
+        except OSError as error:
+            print(f'could not save cargo output to {log}: {error}', file=sys.stderr)
+        else:
+            print(f'cargo output: {log}', file=sys.stderr)
+        for channel, output in (('stdout', base.stdout), ('stderr', base.stderr)):
+            print(f'--- end of cargo {channel} ---', file=sys.stderr)
+            print('\n'.join(output.splitlines()[-25:]), file=sys.stderr)
         return 2
     print(f'baseline green [{round(time.monotonic() - began)} s]\n')
 

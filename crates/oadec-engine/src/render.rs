@@ -483,8 +483,16 @@ impl RenderWriter {
     /// removed ([`crate::output::NotTakenBack`]), as it does where a write
     /// failed before and took them back then.
     pub(crate) fn finish(mut self) -> anyhow::Result<Rendered> {
-        self.close()
-            .map_err(|e| crate::output::carrying(e.into(), self.out.given_up()))
+        self.close().map_err(|e| {
+            self.out.nothing();
+            crate::output::carrying(e.into(), self.out.given_up())
+        })
+    }
+
+    pub(crate) fn discard(mut self) -> Vec<String> {
+        let _ = self.close();
+        self.out.nothing();
+        self.out.given_up()
     }
 
     fn close(&mut self) -> io::Result<Rendered> {

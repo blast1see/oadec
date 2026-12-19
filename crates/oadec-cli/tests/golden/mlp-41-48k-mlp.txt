@@ -1136,13 +1136,13 @@ $ oadec decode tests/fixtures/mlp-41-48k.mlp -p 2 --format pcm -o <out>/p2.pcm
 exit 2
 [stderr]
 error: presentation 2 is not available
-[file] p2.pcm: 0 bytes, FNV-1a 64 0xcbf29ce484222325
+[file] p2.pcm: not written
 
 $ oadec decode tests/fixtures/mlp-41-48k.mlp -p 3 --format pcm -o <out>/p3.pcm
 exit 2
 [stderr]
 error: presentation 3 is not available
-[file] p3.pcm: 0 bytes, FNV-1a 64 0xcbf29ce484222325
+[file] p3.pcm: not written
 
 $ oadec decode tests/fixtures/mlp-41-48k.mlp --format wav -o <out>/default.wav
 exit 0
