@@ -519,7 +519,7 @@ fn location(path: &Path) -> io::Result<PathBuf> {
     }
     // A pipe behind /dev/fd has no path to resolve, and is no file to lose.
     if path.metadata().is_ok_and(|m| !m.is_file() && !m.is_dir()) {
-        return Ok(std::path::absolute(path)?);
+        return std::path::absolute(path);
     }
     // A dangling link can become the same destination once the log is made.
     // Refuse it while the link is still safe to leave untouched.
