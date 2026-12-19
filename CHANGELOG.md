@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-19
+
 ### Added
 
 - A synthetic TrueHD timing test for an exact-fit seamless branch and a
