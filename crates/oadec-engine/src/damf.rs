@@ -32,6 +32,9 @@ use crate::integrity::Verdict;
 use crate::source::Source;
 use crate::threads::Sections;
 
+#[path = "damf_clock.rs"]
+mod clock;
+
 /// The object formats always decode the object presentation (3); a
 /// `--presentation` that says otherwise used to be accepted and ignored.
 pub fn check_presentation(format: Format, presentation: Option<usize>) -> Result<()> {
@@ -241,6 +244,8 @@ fn check_object_files(
             .context("output base name")?;
         let suffixes: &[&str] = if opts.adm {
             &["wav"]
+        } else if opts.metadata_only {
+            &["atmos", "atmos.metadata"]
         } else {
             &["atmos", "atmos.metadata", "atmos.audio"]
         };
@@ -288,6 +293,24 @@ pub(crate) fn payload_start(at: u64, offset: u64, oamd: &Oamd) -> u64 {
         + oamd
             .object_element()
             .map_or(0, |o| u64::from(o.timing.sample_offset))
+}
+
+/// An OAMD update placed on the output's sample clock, before its own
+/// internal event offsets. Both object decoders deliver these to the same
+/// timeline irrespective of whether they also deliver samples.
+pub(crate) struct TimedOamd<'a> {
+    pub(crate) payload: &'a Oamd,
+    pub(crate) sample: u64,
+}
+
+impl TimedOamd<'_> {
+    pub(crate) fn push(
+        self,
+        timeline: &mut Timeline,
+        sink: &mut Behind,
+    ) -> Result<usize, oadec_spatial::program::ProgramError> {
+        timeline.push(self.payload, self.sample, 0, |event| sink.push_event(event))
+    }
 }
 
 /// Whether every element of `oamd` fits the size it declares. An encoder
@@ -476,7 +499,8 @@ impl std::error::Error for Enough {}
 struct AheadPass {
     /// The first whole payload is wanted ([`wants_whole`]).
     whole_too: bool,
-    session: Session,
+    session: Option<Session>,
+    clock: Option<(clock::Clock, bool)>,
     config: Option<StreamConfig>,
     /// The programme of the first major sync, which the output is laid out
     /// by; `None` where the first unit declares none, which the decode
@@ -531,7 +555,10 @@ impl AheadPass {
         session.on_error(opts.on_error.unwrap_or(crate::decode::OnError::Conceal));
         Self {
             whole_too,
-            session,
+            session: (!opts.metadata_only).then_some(session),
+            clock: opts
+                .metadata_only
+                .then(|| (clock::Clock::default(), opts.keep_duplicates)),
             config: None,
             sync: None,
             refused: false,
@@ -548,7 +575,7 @@ impl AheadPass {
         let au = match AccessUnit::parse(&unit.bytes, self.config.as_ref()) {
             Ok((au, cfg)) => {
                 let changed = self.channels.changed_by(&au, &unit.bytes, &cfg);
-                if past
+                if (past || self.clock.is_some())
                     && (changed
                         || self
                             .config
@@ -568,9 +595,20 @@ impl AheadPass {
                 .and_then(|au| au.major_sync.as_ref())
                 .and_then(|ms| program_from_major_sync(ms).ok());
         }
-        if !past {
-            match self.session.decode(unit, &mut io::sink()) {
+        if !past && let Some(session) = &mut self.session {
+            match session.decode(unit, &mut io::sink()) {
                 Ok(Some(_)) => {}
+                Ok(None) => return self.reads_on(),
+                Err(_) => return false,
+            }
+        }
+        if !past && let Some((clock, keep_duplicates)) = &mut self.clock {
+            let Some((au, config)) = au.as_ref().zip(self.config.as_ref()) else {
+                return self.reads_on();
+            };
+            match clock.take(unit, au, config, *keep_duplicates) {
+                Ok(Some(span)) if !span.late_channel_change => {}
+                Ok(Some(_)) => return false,
                 Ok(None) => return self.reads_on(),
                 Err(_) => return false,
             }
@@ -710,6 +748,8 @@ fn open(
 /// Options of the object output.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// Write the DAMF header and events without producing audio samples.
+    pub metadata_only: bool,
     /// E-AC-3 JOC: restore the level the encoder took off the downmix to keep
     /// it from clipping (`joc_clipgain`, clause 6.3.3.2).
     pub clip_gain: bool,
@@ -812,6 +852,7 @@ impl Default for Options {
     /// What `decode --format damf` does when it is given no option.
     fn default() -> Self {
         Self {
+            metadata_only: false,
             clip_gain: true,
             flat_quadrature: false,
             sparse_as_printed: false,
@@ -837,6 +878,27 @@ impl Default for Options {
             threads: None,
         }
     }
+}
+
+pub(crate) fn check_metadata_options(opts: &Options) -> Result<()> {
+    if opts.metadata_only {
+        if opts.adm || opts.render.is_some() {
+            return Err(crate::calls::refusal(
+                "--metadata-only requires --format damf without --render",
+            ));
+        }
+        if opts.loss_report.is_some() {
+            return Err(crate::calls::refusal(
+                "--metadata-only cannot be combined with --loss-report",
+            ));
+        }
+        if opts.threads.is_some() || opts.on_error.is_some() {
+            return Err(crate::calls::refusal(
+                "--metadata-only cannot be combined with --on-error or --threads",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The message of a refused ISF programme, with the way out.
@@ -1143,7 +1205,12 @@ impl Sink {
                 trim,
                 ..DamfOptions::default()
             };
-            match DamfWriter::create(dir, name, program, rate, &options) {
+            let create = if opts.metadata_only {
+                DamfWriter::create_metadata
+            } else {
+                DamfWriter::create
+            };
+            match create(dir, name, program, rate, &options) {
                 Ok(w) => Ok(Self::new(Writer::Damf(w), program)),
                 Err(DamfError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
@@ -1244,7 +1311,7 @@ impl Sink {
     /// Every file the writer made.
     fn paths(w: &Writer) -> Vec<PathBuf> {
         match w {
-            Writer::Damf(w) => w.paths().to_vec(),
+            Writer::Damf(w) => w.written_paths().to_vec(),
             Writer::Adm(w) => vec![w.path().to_path_buf()],
             Writer::Render(w) => w.paths().to_vec(),
         }
@@ -1289,13 +1356,19 @@ impl Sink {
         Self::close_or_take_back(w, events, left_out)
     }
 
+    pub(crate) fn finish_metadata(self, events: u64, frames: u64) -> Result<SinkSummary> {
+        let mut summary = self.finish(events)?;
+        summary.frames = frames;
+        Ok(summary)
+    }
+
     /// `left_out`: how many events of elements the audio has no column of
     /// were left out, and the line that says so.
     fn close(w: Writer, events: u64, left_out: Option<(u64, String)>) -> Result<SinkSummary> {
         let (skipped, said) = left_out.map_or((0, Vec::new()), |(n, line)| (n, vec![line]));
         match w {
             Writer::Damf(w) => {
-                let shown = w.paths().last().cloned().unwrap_or_default();
+                let shown = w.written_paths().last().cloned().unwrap_or_default();
                 let s = w.finish()?;
                 Ok(SinkSummary {
                     frames: s.frames,
@@ -1370,6 +1443,7 @@ pub struct Written {
     losses: LossLedger,
     pass: input::PassSummary,
     check: Checked,
+    footer_counts: Option<clock::FooterCounts>,
     /// Under `--on-layout-change split`, the sets before the last, whose
     /// summary is `sink` and whose losses are `losses`; and where each
     /// ended.
@@ -1384,6 +1458,7 @@ pub struct Written {
 enum Checked {
     Thread(crate::verify::StreamChecking),
     Done(Box<Result<crate::verify::StreamCheck>>),
+    Metadata,
 }
 
 impl Checked {
@@ -1391,6 +1466,10 @@ impl Checked {
         match self {
             Self::Thread(check) => crate::verify::join_stream_check(check),
             Self::Done(verdict) => *verdict,
+            Self::Metadata => Ok(crate::verify::StreamCheck {
+                clean: true,
+                first_problem: None,
+            }),
         }
     }
 }
@@ -1466,6 +1545,7 @@ pub(crate) fn output_name(opts: &Options) -> String {
     match &opts.render {
         Some(to) => format!("render {}", to.name()),
         None if opts.adm => "ADM BWF".to_string(),
+        None if opts.metadata_only => "DAMF metadata".to_string(),
         None => "DAMF".to_string(),
     }
 }
@@ -1506,7 +1586,16 @@ impl Written {
             };
             stop.print(written, err)?;
         }
-        print_summary(&self.session, self.elapsed, err)?;
+        if !self.opts.metadata_only {
+            print_summary(&self.session, self.elapsed, err)?;
+        }
+        if let Some(counts) = &self.footer_counts {
+            writeln!(
+                err,
+                "TrueHD terminators: {} candidates, {} confirmed, {} unread",
+                counts.candidates, counts.real, counts.unread
+            )?;
+        }
         let rate = f64::from(self.session.sampling_frequency.max(1));
         for (k, sink) in self.sets().enumerate() {
             writeln!(
@@ -1697,6 +1786,7 @@ struct SetPlace<'a> {
 /// the set, and the change that brings it back begins the next.
 #[derive(Debug, Default)]
 struct Sets {
+    metadata_frames: Option<u64>,
     all_events: bool,
     /// The sets closed, in order.
     done: Vec<SetDone>,
@@ -1779,7 +1869,10 @@ impl Sets {
     /// again.
     fn finish(&self, sink: Sink, timeline: &mut Timeline) -> Result<SetDone> {
         let t = std::mem::replace(timeline, Timeline::new(self.all_events));
-        let summary = sink.finish(t.events)?;
+        let summary = match self.metadata_frames {
+            Some(frames) => sink.finish_metadata(t.events, frames)?,
+            None => sink.finish(t.events)?,
+        };
         let mut losses = t.losses.clone();
         losses.merge(&summary.losses);
         Ok(SetDone {
@@ -2063,6 +2156,7 @@ pub fn write(
     opts: &Options,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
+    check_metadata_options(opts)?;
     // refused before anything is read or made, as the sink would refuse it
     if opts.adm && opts.trim_mode.is_some() {
         return Err(crate::calls::refusal(TRIM_MODE_IS_DAMF));
@@ -2085,7 +2179,8 @@ pub fn write(
     // parse the object metadata. A stream read once, as it arrives, is read
     // once: the checks are handed the bytes the decode's pass reads.
     let streamed = source.is_once();
-    let check = (!streamed).then(|| crate::verify::spawn_stream_check_of(source, opts.split));
+    let check = (!streamed && !opts.metadata_only)
+        .then(|| crate::verify::spawn_stream_check_of(source, opts.split));
     let dir = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -2130,6 +2225,9 @@ pub fn write(
     // not written (review R2)
     let mut shown: Option<Vec<String>> = None;
     let mut summary: Option<crate::decode::Summary> = None;
+    let mut metadata_clock = clock::Clock::default();
+    let mut metadata_channels = Channels::default();
+    let mut metadata_rate = 0;
 
     // `given` is what the pass ahead read where the caller ran it already
     // (a stream read once, held while it read, or the units from a change
@@ -2146,10 +2244,25 @@ pub fn write(
         }
         let unit_index = index;
         index += 1;
+        let mut metadata_change = None;
         // A unit that will not parse is concealed by the decode below once
         // the output has begun; its metadata, if it had any, is lost with it.
         let au = match AccessUnit::parse(&unit.bytes, config.as_ref()) {
             Ok((au, cfg)) => {
+                if opts.metadata_only {
+                    let changed = config.as_ref().and_then(|old| old.incompatible_with(&cfg));
+                    if opts.split {
+                        if changed.is_some() {
+                            metadata_clock.begin_again();
+                        }
+                    } else {
+                        metadata_change = changed;
+                        if metadata_channels.changed_by(&au, &unit.bytes, &cfg) {
+                            metadata_change =
+                                metadata_change.or(Some(oadec_truehd::ConfigChange::CHANNEL_COUNT));
+                        }
+                    }
+                }
                 config = Some(cfg);
                 Some(au)
             }
@@ -2162,6 +2275,14 @@ pub fn write(
             Err(e) => return Err(e.into()),
         };
         let rate = config.as_ref().map_or(0, |c| c.sampling_frequency);
+        if let Some(what) = metadata_change {
+            stopped = Some(ConfigStop {
+                unit: unit_index,
+                offset: unit.offset,
+                what,
+            });
+            return Ok(());
+        }
         if opts.split
             && let Some(ms) = au.as_ref().and_then(|au| au.major_sync.as_ref())
         {
@@ -2170,6 +2291,9 @@ pub fn write(
         if begins && let Some(w) = sink.take() {
             sets.close(w, unit_index, unit.offset, &mut timeline, remarks)?;
             (emitted, program_from_sync, program_mismatch) = (0, None, false);
+            if opts.metadata_only {
+                sets.metadata_frames = Some(0);
+            }
         }
         // between two sets: nothing is written until a change brings the
         // presentation back, which begins the next set
@@ -2224,36 +2348,72 @@ pub fn write(
             }
         }
 
-        let decoded = match sink.as_mut() {
-            Some(w) => session.decode(unit, &mut w.remarks()),
-            None => session.decode(unit, remarks),
-        };
-        let frame = match decoded {
-            Ok(Some(frame)) => frame,
-            Ok(None) => {
-                // A change that takes the presentation away is one of the
-                // configuration, which the watch saw ahead of the decode:
-                // the set ended before this unit, and the change that brings
-                // the presentation back begins the next.
-                return Ok(()); // duplicate: its audio and metadata are dropped
+        let (frame, before, samples, late_channel_change) = if opts.metadata_only {
+            let cfg = config.as_ref().context("no stream configuration")?;
+            if sets.between {
+                return Ok(());
             }
-            Err(e) => {
-                return match ConfigStop::from_error(&e, unit_index, unit.offset) {
-                    Some(stop) if emitted > 0 => {
-                        stopped = Some(stop);
-                        Ok(())
+            let span = match au.as_ref() {
+                Some(au) => match metadata_clock.take(unit, au, cfg, opts.keep_duplicates)? {
+                    Some(span) => span,
+                    None => return Ok(()),
+                },
+                None => {
+                    payload_errors += 1;
+                    first_payload_error.get_or_insert_with(|| {
+                        format!("access unit {unit_index} could not be parsed")
+                    });
+                    clock::Span {
+                        before: 0,
+                        samples: u64::from(cfg.samples_per_au),
+                        late_channel_change: false,
                     }
-                    _ => Err(e),
-                };
-            }
+                }
+            };
+            metadata_rate = rate;
+            (None, span.before, span.samples, span.late_channel_change)
+        } else {
+            let decoded = match sink.as_mut() {
+                Some(w) => session.decode(unit, &mut w.remarks()),
+                None => session.decode(unit, remarks),
+            };
+            let frame = match decoded {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return Ok(()),
+                Err(e) => {
+                    return match ConfigStop::from_error(&e, unit_index, unit.offset) {
+                        Some(stop) if emitted > 0 => {
+                            stopped = Some(stop);
+                            Ok(())
+                        }
+                        _ => Err(e),
+                    };
+                }
+            };
+            let (before, samples) = (frame.lead_silence as u64, frame.pcm.len() as u64);
+            (Some(frame), before, samples, false)
         };
         // a change the decode followed that was not seen ahead of it (the
         // channels of a later block): the set ends here all the same, and
         // the next one opens without a pass ahead
-        if opts.split && frame.changed && !opened_now {
+        if late_channel_change && !opts.split {
+            stopped = Some(ConfigStop {
+                unit: unit_index,
+                offset: unit.offset,
+                what: oadec_truehd::ConfigChange::CHANNEL_COUNT,
+            });
+            return Ok(());
+        }
+        if opts.split
+            && !opened_now
+            && (late_channel_change || frame.as_ref().is_some_and(|f| f.changed))
+        {
             if let Some(w) = sink.take() {
                 sets.close(w, unit_index, unit.offset, &mut timeline, remarks)?;
                 (emitted, program_mismatch) = (0, false);
+                if opts.metadata_only {
+                    sets.metadata_frames = Some(0);
+                }
             }
             let program = match au
                 .as_ref()
@@ -2275,8 +2435,11 @@ pub fn write(
                         if sets.splits.last().is_some_and(|s| s.unit == unit_index) {
                             sets.splits.pop();
                         }
-                        let samples = frame.pcm.len() as u64;
-                        summary = Some(before_unit(session.summary(), samples, shown.as_deref()));
+                        if let Some(frame) = &frame {
+                            let samples = frame.pcm.len() as u64;
+                            summary =
+                                Some(before_unit(session.summary(), samples, shown.as_deref()));
+                        }
                         stopped = Some(ConfigStop {
                             unit: unit_index,
                             offset: unit.offset,
@@ -2314,13 +2477,36 @@ pub fn write(
 
         // A gap before this unit is filled with the silence it took, so the
         // unit's metadata lands where its audio does.
-        if frame.lead_silence > 0 {
+        if let Some(frame) = &frame
+            && frame.lead_silence > 0
+        {
             let zeros = [0i32; 16];
             w.write_frames(
                 std::iter::repeat_n(&zeros[..frame.channels], frame.lead_silence),
                 frame.channels,
             );
-            emitted += frame.lead_silence as u64;
+        }
+        emitted += before;
+
+        if opts.metadata_only
+            && let Some(extra) = au.as_ref().and_then(|au| au.extra.as_ref())
+        {
+            let problems = [
+                (!extra.header_parity_ok, "extra-data header parity mismatch"),
+                (!extra.padding_zero, "non-zero extra-data padding"),
+                (extra.parity_ok == Some(false), "Evolution parity mismatch"),
+                (
+                    matches!(extra.kind, ExtraKind::Truncated),
+                    "truncated extra data",
+                ),
+            ];
+            for (bad, problem) in problems {
+                if bad {
+                    payload_errors += 1;
+                    first_payload_error
+                        .get_or_insert_with(|| format!("access unit {unit_index}: {problem}"));
+                }
+            }
         }
 
         // Metadata of this access unit applies from its first emitted sample.
@@ -2330,7 +2516,14 @@ pub fn write(
         if let Some(extra) = au.as_ref().and_then(|au| au.extra.as_ref())
             && let ExtraKind::Evolution { frame: evo, .. } = &extra.kind
             && !evo.is_empty()
-            && let Ok(c) = container::parse_evolution(evo)
+            && let Ok(c) = container::parse_evolution(evo).inspect_err(|error| {
+                if opts.metadata_only {
+                    payload_errors += 1;
+                    first_payload_error.get_or_insert_with(|| {
+                        format!("access unit {unit_index}: Evolution frame: {error}")
+                    });
+                }
+            })
         {
             let mut any = false;
             for p in c.payloads.iter().filter(|p| p.id == PAYLOAD_ID_OAMD) {
@@ -2360,8 +2553,11 @@ pub fn write(
                             same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
-                        let result =
-                            timeline.push(&oamd, emitted, offset, |event| w.push_event(event));
+                        let result = TimedOamd {
+                            payload: &oamd,
+                            sample: emitted + offset,
+                        }
+                        .push(&mut timeline, w);
                         if result.is_ok() {
                             w.note_payload(&oamd, payload_start(emitted, offset, &oamd));
                         }
@@ -2386,13 +2582,18 @@ pub fn write(
             }
         }
 
-        w.write_frames(
-            frame.pcm.iter().map(|row| &row[..frame.channels]),
-            frame.channels,
-        );
-        emitted += frame.pcm.len() as u64;
-        if opts.split && (frame.changed || shown.is_none()) {
-            shown = Some(session.output_labels());
+        if let Some(frame) = frame {
+            w.write_frames(
+                frame.pcm.iter().map(|row| &row[..frame.channels]),
+                frame.channels,
+            );
+            if opts.split && (frame.changed || shown.is_none()) {
+                shown = Some(session.output_labels());
+            }
+        }
+        emitted += samples;
+        if opts.metadata_only {
+            sets.metadata_frames = Some(emitted);
         }
         w.end_unit(remarks)
     };
@@ -2408,7 +2609,15 @@ pub fn write(
         opts,
         unseen: &unseen,
     };
-    let passed = if streamed {
+    let passed = if opts.metadata_only {
+        if streamed {
+            feed.hold = Some((held(opts, feed.whole_too), false));
+        }
+        input::for_each_unit(source, |unit| feed.take(&unit, &mut on_unit)).and_then(|pass| {
+            feed.end(&mut on_unit)?;
+            Ok((pass, Checked::Metadata))
+        })
+    } else if streamed {
         let run = || -> Result<_> {
             // A stream read once is read once: the pass ahead reads the
             // units the decode is held back from, and the decode takes them
@@ -2485,7 +2694,7 @@ pub fn write(
     let (pass, check) = match passed {
         Ok(passed) => passed,
         Err(e) => {
-            if e.is::<Moved>() {
+            if e.is::<Moved>() || opts.metadata_only {
                 if let Some(s) = sink {
                     lines.extend(s.discard());
                 }
@@ -2525,6 +2734,11 @@ pub fn write(
     }
     let earlier = std::mem::take(&mut sets.done);
     let total = |f: fn(&SetDone) -> u64| earlier.iter().map(f).sum::<u64>() + f(&last);
+    if opts.metadata_only {
+        let mut header_summary = session.summary();
+        header_summary.sampling_frequency = metadata_rate;
+        summary = Some(header_summary);
+    }
     Ok(Written {
         opts: opts.clone(),
         input: if opts.loss_report.is_some() {
@@ -2546,6 +2760,7 @@ pub fn write(
         losses,
         pass,
         check,
+        footer_counts: opts.metadata_only.then_some(metadata_clock.footer_counts),
         earlier,
         splits: sets.splits,
     })
@@ -2723,6 +2938,7 @@ mod tests {
 
     fn sink_options(adm: bool) -> Options {
         Options {
+            metadata_only: false,
             joc: crate::eac3_objects::JocOverrides::default(),
             clip_gain: false,
             flat_quadrature: false,

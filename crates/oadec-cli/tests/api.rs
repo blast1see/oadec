@@ -78,6 +78,164 @@ fn is_ac3(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "ec3")
 }
 
+#[test]
+fn metadata_only_damf_matches_the_full_decode_and_never_opens_the_audio() {
+    let dir = temp("metadata-only");
+    for stream in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with(stream))
+            .unwrap();
+        let base = dir.join("scene");
+        let args = [
+            "decode",
+            "--format",
+            "damf",
+            "-o",
+            base.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ];
+        let full = oadec(&args);
+        assert!(full.status.success(), "{stream}: {}", text(&full.stderr));
+        let metadata = ["scene.atmos", "scene.atmos.metadata"];
+        let expected = metadata.map(|name| std::fs::read(dir.join(name)).unwrap());
+        let audio = dir.join("scene.atmos.audio");
+        std::fs::remove_file(&audio).unwrap();
+        for bytes in [None, Some(b"keep this audio".as_slice())] {
+            if let Some(bytes) = bytes {
+                std::fs::write(&audio, bytes).unwrap();
+            }
+            for name in metadata {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            let mut silent = args.to_vec();
+            silent.push("--metadata-only");
+            let out = oadec(&silent);
+            assert!(out.status.success(), "{stream}: {}", text(&out.stderr));
+            assert_eq!(
+                metadata.map(|name| std::fs::read(dir.join(name)).unwrap()),
+                expected
+            );
+            assert_eq!(std::fs::read(&audio).ok().as_deref(), bytes);
+            assert_eq!(damf_frames(&out.stderr), damf_frames(&full.stderr));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn damf_frames(stderr: &[u8]) -> u64 {
+    text(stderr)
+        .lines()
+        .find_map(|line| {
+            let (_, summary) = line.split_once(": ")?;
+            let (frames, _) = summary.split_once(" frames x ")?;
+            (line.starts_with("DAMF")).then(|| frames.parse().unwrap())
+        })
+        .expect("DAMF frames")
+}
+
+#[test]
+fn metadata_only_damf_uses_the_input_guard_and_rolls_back_only_its_files() {
+    let dir = temp("metadata-output-guard");
+    let base = dir.join("scene");
+    let header = dir.join("scene.atmos");
+    let metadata = dir.join("scene.atmos.metadata");
+    let audio = dir.join("scene.atmos.audio");
+    for stream in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with(stream))
+            .unwrap();
+        let bytes = std::fs::read(input).unwrap();
+        let decode = |input: &Path| {
+            oadec(&[
+                "decode",
+                "--format",
+                "damf",
+                "--metadata-only",
+                "-o",
+                base.to_str().unwrap(),
+                input.to_str().unwrap(),
+            ])
+        };
+        std::fs::write(&header, &bytes).unwrap();
+        let refused = decode(&header);
+        assert!(!refused.status.success());
+        assert!(text(&refused.stderr).contains("input"));
+        assert_eq!(std::fs::read(&header).unwrap(), bytes);
+        assert!(!metadata.exists());
+        std::fs::remove_file(&header).unwrap();
+
+        // The audio file can itself be the input, and survives a failed open
+        // of the metadata file after the header has been written.
+        std::fs::write(&audio, &bytes).unwrap();
+        std::fs::create_dir(&metadata).unwrap();
+        let failed = decode(&audio);
+        assert!(!failed.status.success());
+        assert!(!header.exists());
+        assert!(metadata.is_dir());
+        std::fs::remove_dir(&metadata).unwrap();
+        std::fs::hard_link(&audio, &header).unwrap();
+        std::fs::hard_link(&audio, &metadata).unwrap();
+        // Use a separate input here: the earlier case already exercised the
+        // refusal of aliases of a named input.
+        let input = dir
+            .join("input")
+            .with_extension(stream.split('.').next_back().unwrap());
+        std::fs::write(&input, &bytes).unwrap();
+        let wrote = decode(&input);
+        assert!(wrote.status.success(), "{}", text(&wrote.stderr));
+        assert_eq!(std::fs::read(&audio).unwrap(), bytes);
+        std::fs::remove_file(&input).unwrap();
+        std::fs::remove_file(&header).unwrap();
+        std::fs::remove_file(&metadata).unwrap();
+        let wrote = decode(&audio);
+        assert!(wrote.status.success(), "{}", text(&wrote.stderr));
+        assert_eq!(std::fs::read(&audio).unwrap(), bytes);
+        assert!(header.is_file() && metadata.is_file());
+        std::fs::remove_file(&header).unwrap();
+        std::fs::remove_file(&metadata).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn metadata_only_refuses_other_outputs_before_reading_the_input() {
+    for (format, extra, why) in [
+        ("adm", vec![], "requires --format damf"),
+        ("wav", vec![], "requires --format damf"),
+        ("damf", vec!["--render", "7.1"], "without --render"),
+        ("damf", vec!["--split-mono"], "--split-mono"),
+        ("damf", vec!["--start", "1"], "--start"),
+        ("damf", vec!["--report", "report.json"], "--report"),
+        (
+            "damf",
+            vec!["--loss-report", "losses.json"],
+            "--loss-report",
+        ),
+        ("damf", vec!["-o", "-"], "requires a named output base"),
+    ] {
+        let mut args = vec![
+            "decode",
+            "--format",
+            format,
+            "--metadata-only",
+            "missing.thd",
+        ];
+        if !extra.contains(&"-o") {
+            args.extend(["-o", "unused"]);
+        }
+        args.extend(extra);
+        let out = oadec(&args);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("--metadata-only") && stderr.contains(why),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 /// A report without what the clock put in it.
 fn timeless(mut report: Value) -> Value {
     if let Some(map) = report.as_object_mut() {

@@ -12,6 +12,26 @@ each configuration (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`,
 `OUT.002.wav`, ... for ADM), named as the parts of a sample output are
 ([`streaming.md`](streaming.md#an-object-output-that-splits)).
 
+## DAMF metadata only
+
+`oadec decode -p 3 --format damf --metadata-only -o OUT INPUT` writes
+`OUT.atmos` and `OUT.atmos.metadata` for TrueHD Atmos and E-AC-3 JOC.
+The header still names `OUT.atmos.audio`, as it does in a complete set. This
+command leaves any existing audio file untouched. Dolby tools need the audio
+file to open the set. This mode produces no audio output and may miss audio
+damage. On TrueHD it reads up to one buffered major-sync interval of object
+audio blocks when the last word could discard samples or a declared restart
+is beyond the first block.
+
+| Input, output or option | Behaviour with `--metadata-only` |
+|---|---|
+| Named input or stdin (`-`) | Both accepted |
+| Named output base | Required. `-o -` is refused |
+| `--no-bed-conform`, `--warp-mode`, `--trim-mode`, `--fps`, `--all-events`, `--isf` | Apply to the header and events as in a complete set |
+| `--on-layout-change split`, `--keep-duplicates` | TrueHD only, as for a complete set |
+| ADM, other sample formats, `--render`, `--split-mono`, `--start` | Refused |
+| `--report`, `--loss-report`, `--json`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |
+
 ## Containers: `--format`
 
 | `--format` | What is written | Sizes | To standard output (`-o -`) |

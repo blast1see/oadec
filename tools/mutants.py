@@ -7708,6 +7708,38 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/lib.rs',
      'if std::thread::panicking() {\n            let _ = self.err.write_all(&self.pending);',
      'if false {\n            let _ = self.err.write_all(&self.pending);'),
+    # Round 14, P3: metadata-only DAMF.
+    ('r14-p3-open-the-audio-file',
+     'crates/oadec-spatial/src/damf.rs',
+     'Self::create_files(dir, base, program, sample_rate, options, false)',
+     'Self::create_files(dir, base, program, sample_rate, options, true)'),
+    ('r14-p3-check-the-unwritten-audio-path',
+     'crates/oadec-engine/src/damf.rs',
+     '            &["atmos", "atmos.metadata"]',
+     '            &["atmos", "atmos.metadata", "atmos.audio"]'),
+    ('r14-p3-count-the-joc-decoder-delay-in-the-metadata-length',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'sink.finish_metadata(timeline.events, target)?',
+     'sink.finish_metadata(timeline.events, core_samples)?'),
+    ('r14-p3-ignore-the-unread-restart',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let late_channel_change = visible_channels.is_some() && self.channels != visible_channels;',
+     'let late_channel_change = false;'),
+    ('r14-p3-trust-the-footer-shaped-audio-word',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let trimmed = if parsed.as_ref().is_some_and(Segment::is_sound) {',
+     'let trimmed = if footer {\n'
+     '            let end = segment.len() - usize::from(entry.crc_present) * 2;\n'
+     '            u16::from_be_bytes(segment[end - 2..end].try_into().unwrap()) & 0x1fff\n'
+     '        } else if parsed.as_ref().is_some_and(Segment::is_sound) {'),
+    ('r14-p3-ignore-the-confirmed-trim-count',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'trim.map_or(0, |t| t.zero_samples)',
+     'trim.map_or(0, |_| 1)'),
+    ('r14-p3-buffer-past-the-major-sync-limit',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'if self.segments.len() == REPLAY_UNITS {',
+     'if self.segments.len() == REPLAY_UNITS + 1 {'),
 ]
 
 

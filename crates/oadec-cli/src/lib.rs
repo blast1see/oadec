@@ -333,6 +333,11 @@ enum Command {
         /// or E-AC-3 stream refuse it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=oadec_engine::threads::MOST_THREADS as i64))]
         threads: Option<u8>,
+        /// DAMF: write only .atmos and .atmos.metadata. Audio damage may go
+        /// undetected. Dolby tools require the .atmos.audio file to open the set.
+        #[arg(long)]
+        metadata_only: bool,
+
         /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
         #[arg(long)]
         no_bed_conform: bool,
@@ -1042,6 +1047,7 @@ where
             on_error,
             start,
             threads,
+            metadata_only,
             no_bed_conform,
             all_events,
             dolby_origin_tag,
@@ -1074,6 +1080,36 @@ where
             decorrelate,
             aht_coupling_fill,
         } => 'decode: {
+            if metadata_only {
+                let conflict = [
+                    (
+                        format != FormatArg::Damf || render.is_some(),
+                        "requires --format damf without --render",
+                    ),
+                    (
+                        output.as_os_str() == pipe::STDOUT,
+                        "requires a named output base",
+                    ),
+                    (split_mono, "cannot be combined with --split-mono"),
+                    (start.is_some(), "cannot be combined with --start"),
+                    (report.is_some(), "cannot be combined with --report"),
+                    (
+                        loss_report.is_some(),
+                        "cannot be combined with --loss-report",
+                    ),
+                    (joc_tap.is_some(), "cannot be combined with --joc-tap"),
+                    (on_error.is_some(), "cannot be combined with --on-error"),
+                    (threads.is_some(), "cannot be combined with --threads"),
+                    (json, "cannot be combined with --json"),
+                    (
+                        pipeline_stats.is_some(),
+                        "cannot be combined with --pipeline-stats",
+                    ),
+                ];
+                if let Some((_, reason)) = conflict.into_iter().find(|(given, _)| *given) {
+                    break 'decode Err(anyhow::anyhow!("--metadata-only {reason}"));
+                }
+            }
             // The fill reaches every decode of an AC-3 family core and is
             // refused nowhere. What it says (`args::aht_coupling_fill_said`)
             // is said once the command line is accepted and the stream has
@@ -1565,6 +1601,7 @@ where
                         ))
                     } else {
                         let options = damf::Options {
+                            metadata_only,
                             keep_duplicates,
                             bed_conform: !no_bed_conform,
                             all_events,
@@ -1668,6 +1705,7 @@ where
                     say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     // a TrueHD stream carries no JOC
                     let options = damf::Options {
+                        metadata_only,
                         keep_duplicates,
                         bed_conform: !no_bed_conform,
                         all_events,

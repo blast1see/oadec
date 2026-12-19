@@ -1294,8 +1294,12 @@ fn block_bits(stream: &Stream, k: usize, s: usize, block: usize) -> (usize, usiz
 /// the second block of its segment. Each block is followed by the bit that
 /// says whether it is the segment's last. Returns the units and unit 16.
 fn ten_in_the_second_block() -> (Vec<Vec<u8>>, usize) {
+    restart_in_the_second_block(AFTER)
+}
+
+fn restart_in_the_second_block(channels: usize) -> (Vec<Vec<u8>>, usize) {
     let twelve = objects_in_two_blocks(BEFORE - 8, 1, 16);
-    let ten = objects_in_two_blocks(AFTER - 8, 101, 16);
+    let ten = objects_in_two_blocks(channels - 8, 101, 16);
     let (a, b) = (units(&twelve), units(&ten));
     let at = a.len();
     let (from, to) = block_bits(&twelve, 1, 3, 0);
@@ -1355,6 +1359,159 @@ fn a_channel_count_changed_in_a_later_block_is_met() {
         .get(RuleId::ConfigChanged)
         .expect("config.changed");
     assert_eq!((changed.count, changed.first.at.unit), (1, Some(at as u64)));
+}
+
+fn compare_damf_metadata(tag: &str, units: &[Vec<u8>], split: bool, sets: usize, frames: u64) {
+    let source = Source::memory(tag, units.concat());
+    let dir = std::env::temp_dir().join(format!("oadec-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("scene");
+    let audio = dir.join("scene.atmos.audio");
+    let decode = |metadata_only| {
+        let mut remarks = Vec::new();
+        let result = api::decode_objects(
+            &source,
+            &base,
+            &api::ObjectOptions {
+                metadata_only,
+                split,
+                ..api::ObjectOptions::default()
+            },
+            &mut remarks,
+        )
+        .unwrap_or_else(|e| panic!("{tag}, metadata only {metadata_only}: {e:#}"));
+        let api::Objects::TrueHd(result) = result else {
+            panic!("expected TrueHD")
+        };
+        let mut summary = Vec::new();
+        result.print_summary(&mut summary).unwrap();
+        let summary = String::from_utf8(summary).unwrap();
+        let lengths: Vec<u64> = summary
+            .lines()
+            .filter(|line| line.starts_with("DAMF"))
+            .map(|line| {
+                line.split_once(": ")
+                    .unwrap()
+                    .1
+                    .split_once(" frames x ")
+                    .unwrap()
+                    .0
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        let mut output = Vec::new();
+        for name in ["scene", "scene.002"].into_iter().take(lengths.len()) {
+            for suffix in ["atmos", "atmos.metadata"] {
+                let path = dir.join(format!("{name}.{suffix}"));
+                output.push(std::fs::read(&path).unwrap());
+                std::fs::remove_file(path).unwrap();
+            }
+            if !metadata_only {
+                std::fs::remove_file(dir.join(format!("{name}.atmos.audio"))).unwrap();
+            }
+        }
+        (lengths, output)
+    };
+    let full = decode(false);
+    assert_eq!(full.0.len(), sets);
+    assert_eq!(full.0.iter().sum::<u64>(), frames);
+    std::fs::write(&audio, b"existing audio").unwrap();
+    let metadata = decode(true);
+    assert_eq!(std::fs::read(&audio).unwrap(), b"existing audio");
+    if full == metadata {
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+    std::fs::remove_file(audio).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert_eq!(metadata.0, full.0, "{tag}");
+    assert!(metadata.1 == full.1, "{tag}: DAMF files differ");
+}
+
+#[test]
+fn metadata_follows_a_restart_in_the_second_block() {
+    let (units, at) = restart_in_the_second_block(AFTER);
+    compare_damf_metadata("late-restart-stop", &units, false, 1, (at * SPA) as u64);
+    compare_damf_metadata(
+        "late-restart-split",
+        &units,
+        true,
+        2,
+        (units.len() * SPA) as u64,
+    );
+    let (units, _) = restart_in_the_second_block(BEFORE);
+    compare_damf_metadata(
+        "late-restart-same",
+        &units,
+        true,
+        1,
+        (units.len() * SPA) as u64,
+    );
+}
+
+#[test]
+fn metadata_counts_only_terminators_after_the_last_audio_block() {
+    use oadec_truehd::{ParserState, SampleBuffer, Segment, segment::TERMINATOR};
+
+    let stream = with_objects(BEFORE - 8, 1, 32).stream().unwrap();
+    let units = units(&stream);
+    let config = StreamConfig::from_major_sync(&first_sync(&units)).unwrap();
+    let top = OBJECTS;
+    let mut false_footer = None;
+    for (i, bytes) in units.iter().enumerate().take(units.len() - 1) {
+        let (au, _) = AccessUnit::parse(bytes, Some(&config)).unwrap();
+        let section = &bytes[au.segment_range(top)];
+        let end = section.len() - 2; // parity and CRC
+        let word = u32::from_be_bytes(section[end - 4..end].try_into().unwrap());
+        let padding = word.trailing_zeros(); // the final-block bit precedes the alignment zeroes
+        if padding <= 5 {
+            let mut section = section.to_vec();
+            let candidate = (TERMINATOR << 14) | (1 << 13) | (1 << padding);
+            section[end - 4..end].copy_from_slice(&candidate.to_be_bytes());
+            false_footer = Some(with_segment(&units, i, top, &section));
+            break;
+        }
+    }
+    let false_footer = false_footer.expect("a last-block bit in the low six bits");
+    compare_damf_metadata(
+        "false-terminator",
+        &false_footer,
+        false,
+        1,
+        (units.len() * SPA) as u64,
+    );
+
+    let last = units.len() - 1;
+    let (au, _) = AccessUnit::parse(&units[last], Some(&config)).unwrap();
+    let mut section = units[last][au.segment_range(top)].to_vec();
+    let end = section.len() - 2;
+    let word = (TERMINATOR << 14) | (1 << 13) | 7;
+    section[end - 4..end].copy_from_slice(&word.to_be_bytes());
+    let true_footer = with_segment(&units, last, top, &section);
+    let mut state = ParserState::new(&config);
+    let mut buffer = SampleBuffer::default();
+    for (index, bytes) in true_footer.iter().enumerate() {
+        let (au, _) = AccessUnit::parse(bytes, Some(&config)).unwrap();
+        let segment = Segment::parse(
+            &bytes[au.segment_range(top)],
+            &mut state,
+            top,
+            true,
+            &mut buffer,
+        )
+        .unwrap();
+        assert_eq!(
+            segment.terminator.map(|t| t.zero_samples),
+            (index == last).then_some(7)
+        );
+    }
+    compare_damf_metadata(
+        "true-terminator",
+        &true_footer,
+        false,
+        1,
+        (units.len() * SPA) as u64 - 7,
+    );
 }
 
 /// The directory of the unit that changes the channels of the object
