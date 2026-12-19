@@ -377,7 +377,7 @@ fn what_a_render_cannot_do_is_refused() {
         (
             &["--json"],
             "5.1",
-            "--render is the object decode, which reads its stream once and says what it did on stderr: --json, --report",
+            "--render is the object decode, which says what it did on stderr: --json, --report",
         ),
         (&["--no-dither"], "5.1", "do not apply to a TrueHD stream"),
         (

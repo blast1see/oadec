@@ -683,7 +683,7 @@ fn the_help_names_every_sample_output() {
     }
     let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains(
-        "A sample output file can replace an existing file. If the file is opened and the input contains no stream, the output file is removed."
+        "A sample output file replaces an existing file, and is opened before the input: an input that cannot be opened leaves it empty, and an input that contains no stream has it removed."
     ));
 }
 

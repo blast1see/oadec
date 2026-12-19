@@ -216,8 +216,9 @@ enum Command {
         /// else is written to standard output then: the summary, the
         /// warnings and the verdict go to standard error.
         ///
-        /// A sample output file can replace an existing file. If the file is
-        /// opened and the input contains no stream, the output file is removed.
+        /// A sample output file replaces an existing file, and is opened
+        /// before the input: an input that cannot be opened leaves it empty,
+        /// and an input that contains no stream has it removed.
         #[arg(short, long)]
         output: PathBuf,
         /// Presentation to decode (0 = 2ch, 1 = 6ch, 2 = 8ch, 3 = 16ch objects);

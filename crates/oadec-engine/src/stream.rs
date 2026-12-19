@@ -2053,11 +2053,12 @@ impl Ac3 {
 
 /// Reads `from` to its end on a thread of its own and decodes what it reads
 /// into `sink`, with a queue of at most [`QUEUE_PIECES`] pieces between the
-/// two. The reader is read once, and nothing is read that the decode does
-/// not take.
+/// two. The reader is read once, and a decode that reaches the end of the
+/// stream takes all that is read.
 ///
 /// When the decode ends early, it closes the queue and asks the reader to
-/// stop. A read already in progress can outlive the decode until it returns.
+/// stop. A read already in progress can outlive the decode until it returns;
+/// what it reads is lost to the caller.
 ///
 /// # Errors
 /// What reading gives, and what [`StreamDecoder::push`] and

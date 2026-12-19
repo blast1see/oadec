@@ -21,8 +21,12 @@ Semantic Versioning.
 - **`--render` of E-AC-3 JOC to 7.1, 5.1.2, 7.1.2 and 5.1.4 is no longer
   experimental.** All 20 held-out windows passed in each layout. See
   [The E-AC-3 JOC exam of round 13](docs/render.md#the-e-ac-3-joc-exam-of-round-13).
-- The `decode` help explains that opening a sample output file can replace
-  an existing file and that an input with no stream can then remove it.
+- The `decode` help explains that a sample output file replaces an existing
+  file and is opened before the input: an input that cannot be opened leaves
+  it empty, and one with no stream has it removed.
+- When streaming decode ends early, it asks the reader to stop and joins it
+  only if it has already finished. As before, a silent pipe does not delay
+  the exit.
 
 ### Fixed
 
@@ -33,9 +37,6 @@ Semantic Versioning.
   waiting for the decoder.
 - The worker panic hook is installed once, and a decode that recovers from
   a silenced worker panic reports it once.
-- When streaming decode ends early, it closes the queue and asks the
-  reader to stop. It joins the reader only if the reader has already
-  finished, so a silent pipe cannot delay the exit.
 
 ## [0.15.1] - 2026-12-17
 

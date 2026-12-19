@@ -62,9 +62,9 @@ pub(crate) const WARP_IS_SMALL_RENDER: &str = "--warp-mode with --render picks t
 
 /// What `--render` with a report or the stream options of a decode to
 /// samples is told.
-pub(crate) const RENDER_HAS_NO_REPORT: &str = "--render is the object decode, which reads its \
-     stream once and says what it did on stderr: --json, --report, --pipeline-stats, \
-     --on-layout-change and --start are of a decode of channels to samples";
+pub(crate) const RENDER_HAS_NO_REPORT: &str = "--render is the object decode, which says \
+     what it did on stderr: --json, --report, --pipeline-stats, --on-layout-change and \
+     --start are of a decode of channels to samples";
 
 /// What `--render` with options of an AC-3 family decode of channels is
 /// told.

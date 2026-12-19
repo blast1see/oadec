@@ -7626,7 +7626,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            let _ = fill;'),
     ('r13-p6-keep-the-help-silent-about-an-existing-file',
      'crates/oadec-cli/src/lib.rs',
-     '        /// A sample output file can replace an existing file. If the file is\n        /// opened and the input contains no stream, the output file is removed.\n',
+     '        /// A sample output file replaces an existing file, and is opened\n        /// before the input: an input that cannot be opened leaves it empty,\n        /// and an input that contains no stream has it removed.\n',
      ''),
     # Round 13, package 5: held bytes and worker panic reporting.
     ('r13-p5-unit-bytes-counted-at-length',
