@@ -7027,8 +7027,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # damf::tests::r11_p9_sets_taken_away_say_a_file_they_cannot_remove.
     ('r11-p9-sets-taken-away-say-nothing',
      'crates/oadec-engine/src/damf.rs',
-     '    fn discard(&self) -> Vec<String> {\n        self.files\n            .iter()\n            .filter_map(|path| oadec_spatial::remove_taken_back(path))\n            .collect()',
-     '    fn discard(&self) -> Vec<String> {\n        for path in &self.files {\n            let _ = std::fs::remove_file(path);\n        }\n        Vec::new()'),
+     '    fn discard(&mut self) -> Vec<String> {\n        self.files\n            .drain(..)\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))\n            .collect()',
+     '    fn discard(&mut self) -> Vec<String> {\n        for path in self.files.drain(..) {\n            let _ = oadec_spatial::remove_taken_back(&path);\n        }\n        Vec::new()'),
     # round 12, P1: the top targets of annex A at the points of the OAMD
     # position code (15/62 and 47/62 of the room), as Dolby's render has them
     ('r12-p1-top-targets-at-a-printed-quarter',
@@ -7626,7 +7626,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            let _ = fill;'),
     ('r13-p6-keep-the-help-silent-about-an-existing-file',
      'crates/oadec-cli/src/lib.rs',
-     '        /// A sample output file replaces an existing file, and is opened\n        /// before the input: an input that cannot be opened leaves it empty,\n        /// and an input that contains no stream has it removed.\n',
+     '        /// A decode opens its output after accepting the input stream.\n        /// An existing output stays intact if the input cannot be opened\n        /// or contains no usable stream.\n',
      ''),
     # Round 13, package 5: held bytes and worker panic reporting.
     ('r13-p5-unit-bytes-counted-at-length',
@@ -7672,8 +7672,26 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '{ let _ = input; PcmFile::create_as(output, opts.pcm_form())? }'),
     ('r14-p1-replace-the-input-through-a-link-on-windows',
      'crates/oadec-engine/src/output.rs',
-     '.share_mode(SHARE_READ_AND_DELETE)',
-     '.share_mode(SHARE_READ_AND_DELETE | 0x2)'),
+     '.share_mode(SHARE_WRITE_AND_DELETE)',
+     '.share_mode(SHARE_WRITE_AND_DELETE | 0x1)'),
+    ('r14-p1-lock-the-named-input-again',
+     'crates/oadec-engine/src/output.rs',
+     'input: Some(std::sync::Arc::new(File::open(path)?)),',
+     'input: Some(std::sync::Arc::new({\n'
+     '    use std::os::windows::fs::OpenOptionsExt as _;\n'
+     '    File::options().read(true).share_mode(0x1 | 0x4).open(path)?\n'
+     '})),'),
+    ('r14-p1-reject-a-report-device-at-the-metadata-check',
+     'crates/oadec-engine/src/output.rs',
+     '            // A device can refuse the metadata query (for example NUL or\n'
+     '            // CON). The actual open will report any write error.\n'
+     '            _ => {}',
+     '            Err(e) => return Err(e),\n'
+     '            _ => {}'),
+    ('r14-p1-leave-a-render-when-its-close-fails',
+     'crates/oadec-engine/src/render.rs',
+     'self.close().map_err(|e| {\n            self.out.nothing();',
+     'self.close().map_err(|e| {'),
     ('r14-p1-treat-a-readers-panic-as-end-of-stream',
      'crates/oadec-engine/src/stream.rs',
      'if let Err(panic) = reader.join() {',

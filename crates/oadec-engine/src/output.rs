@@ -638,30 +638,87 @@ impl OutputGuard {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            // Windows enforces this share mode by file, including all hard
-            // links to it. Other readers and renames can still go ahead.
-            const SHARE_READ_AND_DELETE: u32 = 0x1 | 0x4;
-            let file = File::options()
-                .read(true)
-                .share_mode(SHARE_READ_AND_DELETE)
-                .open(path)?;
             Ok(Self {
-                input: Some(std::sync::Arc::new(file)),
+                input: Some(std::sync::Arc::new(File::open(path)?)),
             })
         }
         #[cfg(not(any(unix, windows)))]
         Ok(Self::default())
     }
 
-    #[cfg(unix)]
-    fn check_metadata(&self, path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
+    /// Protects an input opened for reading, using the same file the reader
+    /// has open. On Windows the duplicate keeps its normal share mode.
+    ///
+    /// # Errors
+    /// When the input cannot be inspected or its handle cannot be duplicated.
+    pub fn for_open_input(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Ok(Self::default());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Ok(Self {
+                identity: Some((metadata.dev(), metadata.ino())),
+            })
+        }
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                input: Some(std::sync::Arc::new(file.try_clone()?)),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(Self::default())
+    }
+
+    /// Checks metadata from an already opened regular destination.
+    fn check_regular(&self, path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
+        #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
+        #[cfg(unix)]
         if self.identity == Some((metadata.dev(), metadata.ino())) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} is the input file", path.display()),
-            ));
+            return Err(Self::input_alias(path));
+        }
+        #[cfg(windows)]
+        if let Some(input) = &self.input {
+            use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+            // Hard links share a creation time. When the times match, an
+            // open that denies read sharing collides with our input reader.
+            // A different file with the same time and an active reader
+            // can also be refused.
+            const SHARE_WRITE_AND_DELETE: u32 = 0x2 | 0x4;
+            const SHARING_VIOLATION: i32 = 32;
+            if metadata.creation_time() == input.metadata()?.creation_time()
+                && File::options()
+                    .write(true)
+                    .share_mode(SHARE_WRITE_AND_DELETE)
+                    .open(path)
+                    .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+            {
+                return Err(Self::input_alias(path));
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = (path, metadata);
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    fn input_alias(path: &Path) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is the input file", path.display()),
+        )
+    }
+
+    fn check_writable(&self, path: &Path) -> io::Result<()> {
+        let file = File::options().write(true).open(path)?;
+        if let Ok(metadata) = file.metadata()
+            && metadata.is_file()
+        {
+            self.check_regular(path, &metadata)?;
         }
         Ok(())
     }
@@ -671,20 +728,23 @@ impl OutputGuard {
     ///
     /// # Errors
     /// On an alias of the input file or an existing file that cannot be
-    /// opened for writing on Windows while the input is held.
+    /// opened for writing on Windows.
     pub fn check(&self, path: &Path) -> io::Result<()> {
         #[cfg(unix)]
         if self.identity.is_some()
             && let Ok(metadata) = path.metadata()
         {
-            self.check_metadata(path, &metadata)?;
+            self.check_regular(path, &metadata)?;
         }
         #[cfg(windows)]
         if self.input.is_some() && path.metadata().is_ok_and(|m| m.is_file()) {
-            File::options()
-                .write(true)
-                .open(path)
-                .map_err(|e| writing(path, e))?;
+            self.check_writable(path).map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    e
+                } else {
+                    io::Error::new(e.kind(), format!("creating {}: {e}", path.display()))
+                }
+            })?;
         }
         #[cfg(not(any(unix, windows)))]
         let _ = path;
@@ -698,17 +758,27 @@ impl OutputGuard {
     /// When the output cannot be opened or would overwrite the input.
     pub fn create(&self, path: &Path) -> io::Result<File> {
         #[cfg(unix)]
-        if self.identity.is_some() {
-            // Check the opened file itself, so changing a link between
-            // looking at the path and opening it cannot truncate the input.
+        let guarded = self.identity.is_some();
+        #[cfg(windows)]
+        let guarded = self.input.is_some();
+        #[cfg(not(any(unix, windows)))]
+        let guarded = false;
+        if guarded {
             let file = File::options()
                 .write(true)
                 .create(true)
                 .truncate(false)
                 .open(path)?;
-            let metadata = file.metadata()?;
-            self.check_metadata(path, &metadata)?;
-            if metadata.is_file() {
+            // Devices can have no file metadata. Truncate only regular files,
+            // using the same handle that was opened without truncation.
+            #[cfg(unix)]
+            let metadata = Some(file.metadata()?);
+            #[cfg(not(unix))]
+            let metadata = file.metadata().ok();
+            if let Some(metadata) = metadata
+                && metadata.is_file()
+            {
+                self.check_regular(path, &metadata)?;
                 file.set_len(0)?;
             }
             return Ok(file);
@@ -723,13 +793,8 @@ impl OutputGuard {
     /// On an input alias, an inaccessible existing file, or a missing or
     /// invalid parent directory.
     pub fn check_sidecar(&self, path: &Path) -> io::Result<()> {
-        #[cfg(unix)]
-        self.check(path)?;
         match path.metadata() {
-            Ok(m) if m.is_file() || m.is_dir() => {
-                File::options().write(true).open(path)?;
-            }
-            Ok(_) => {}
+            Ok(m) if m.is_file() || m.is_dir() => self.check_writable(path)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let parent = path
                     .parent()
@@ -742,7 +807,9 @@ impl OutputGuard {
                     ));
                 }
             }
-            Err(e) => return Err(e),
+            // A device can refuse the metadata query (for example NUL or
+            // CON). The actual open will report any write error.
+            _ => {}
         }
         Ok(())
     }

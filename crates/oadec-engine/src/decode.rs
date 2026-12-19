@@ -1960,6 +1960,64 @@ pub fn run_every(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn r14_p1_another_writer_can_open_the_input_during_decode() {
+        use crate::source::{Walk, Watcher};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct Probe {
+            path: PathBuf,
+            opened_for_writing: AtomicBool,
+        }
+
+        struct NoProgress;
+        impl Walk for NoProgress {
+            fn at(&mut self, _: u64) {}
+        }
+
+        impl Watcher for Probe {
+            fn begin(&self, what: &'static str, _: u64) -> Box<dyn Walk> {
+                if what == "reading" {
+                    let open = std::fs::File::options().append(true).open(&self.path);
+                    self.opened_for_writing
+                        .store(open.is_ok(), Ordering::Relaxed);
+                }
+                Box::new(NoProgress)
+            }
+        }
+
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oadec-cli/tests/fixtures/truehd-20-44k.thd");
+        let dir = std::env::temp_dir().join(format!("oadec-shared-input-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("input.thd");
+        std::fs::copy(fixture, &path).unwrap();
+        let probe = Arc::new(Probe {
+            path: path.clone(),
+            opened_for_writing: AtomicBool::new(false),
+        });
+        let source = Source::file(&path).watched(probe.clone());
+        let out = dir.join("output.wav");
+        let options = Options {
+            presentation: None,
+            format: Format::Wav,
+            order: Order::Interchange,
+            keep_duplicates: false,
+            start: None,
+            on_error: OnError::Conceal,
+            sample_format: None,
+            split_mono: false,
+            bext: false,
+            threads: 1,
+        };
+        assert!(run(&source, &out, &options, &mut Vec::new()).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(probe.opened_for_writing.load(Ordering::Relaxed));
+    }
+
     /// A programme's file is named as a presentation's is, with a `g`.
     #[test]
     fn a_member_is_numbered_before_the_extension_of_the_output() {

@@ -255,6 +255,26 @@ new output file is left uncreated. Reports are written after the decode
 produces their results. A destination that refers to the named input file
 is refused, including through a link.
 
+On Windows, oadec checks a named input without blocking other writers.
+A different destination that shares its creation time and is already
+open for reading can also be refused. Keep destination paths stable
+during the identity check. For DAMF, ADM and render, the
+destination names are checked before the writers open them. Keep those
+paths stable between the check and the open.
+
+On Windows, redirecting a file to standard input and passing the same
+file to `-o` can overwrite the input.
+
+With `-p all --split-mono`, the first decoded frame gives each
+presentation's actual output channels and thus its final file names.
+The channel paths are checked before opening the files of that
+presentation. A collision in a later presentation can take back the
+files already opened by the decode. With `-p all --json` or
+`--report`, a collision fails its member while the others can proceed.
+
+Library callers of `eac3_objects::write`, `write_with` and `write_as`
+are responsible for choosing destinations distinct from the input.
+
 ## When writing fails
 
 A write that fails takes back every file of what it ends, finished or not,
@@ -309,7 +329,8 @@ written: a write that fails there ends the run, as a receiver that closes it
 does ([`streaming.md`](streaming.md)).
 
 Only a regular file is removed during rollback. Directories, devices, named
-pipes and symbolic links stay where they are. A path is tried once. The run
+pipes and symbolic links stay where they are. A symbolic link's target may
+contain partial audio after a failed write. A path is tried once. The run
 reports a file it could not remove on standard error before the error that
 ended the decode:
 

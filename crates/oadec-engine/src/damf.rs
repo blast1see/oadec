@@ -1259,7 +1259,7 @@ impl Sink {
         left_out: Option<(u64, String)>,
     ) -> Result<SinkSummary> {
         if matches!(&w, Writer::Render(_)) {
-            // The PCM writer has already taken back a failed render.
+            // The render takes back its own files on a failed close.
             return Self::close(w, events, left_out);
         }
         let paths = Self::paths(&w);

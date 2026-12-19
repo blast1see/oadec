@@ -246,8 +246,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         } else {
             let name = asked.file.display().to_string();
             let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
-            input = oadec_engine::source::Source::file(&asked.file)
-                .output_guard()
+            input = oadec_engine::output::OutputGuard::for_open_input(&file)
                 .with_context(|| format!("opening {name}"))?;
             let size = file.metadata().ok().map(|m| m.len());
             (Box::new(file), name, size)

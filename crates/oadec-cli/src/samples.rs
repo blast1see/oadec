@@ -62,9 +62,8 @@ enum Target {
 
 /// The files of a decode to a file.
 ///
-/// The first is the output named. It is made before the stream is read, as
-/// it always was, and its WAVE header waits for the first samples, which say
-/// what it holds; a stream that holds none, or is refused, leaves no file.
+/// The first part is made at the named output when the first samples tell
+/// its shape.
 /// With `--on-layout-change split`, each change of layout the decode
 /// followed closes the file being written and opens the next part, named by
 /// [`part_name`], with a header of its own; a TrueHD presentation a change
@@ -458,8 +457,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             let name = asked.file.display().to_string();
             let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
             if !to_stdout || has_sidecars {
-                input = oadec_engine::source::Source::file(&asked.file)
-                    .output_guard()
+                input = oadec_engine::output::OutputGuard::for_open_input(&file)
                     .with_context(|| format!("opening {name}"))?;
             }
             let size = file.metadata().ok().map(|m| m.len());
