@@ -1,4 +1,4 @@
-//! Regenerate the decoder's fixed phase tables from the v0.16.0 formulas.
+//! Regenerate the fixed phase and renderer gain tables from their Windows formulas.
 //!
 //! Run with Rust 1.99.1 on x86_64-pc-windows-msvc from the workspace root:
 //!
@@ -9,9 +9,10 @@
 //! The compatibility reference is the released Windows decoder. The
 //! generator evaluates the original OADEC angle expressions and records
 //! their results as binary64 (binary32 for TPNP) bit patterns. Keep the
-//! expression order, including the rounded binary64 value of pi. When
-//! changing a table, compare decoded bytes against the Windows release.
-//! The generated tables supply the decoder's coefficients on every target.
+//! expression order, including the rounded binary64 value of pi. The renderer
+//! gain table records the original `powf` result for every integer dB value
+//! accepted by `Gain::Db(i8)`. When changing a table, compare decoded bytes
+//! against the Windows reference. The tables supply the same values on every target.
 //! Regenerate with UCRT 10.0.26100 and FMA3 enabled on the host processor.
 //! UCRT's trigonometric rounding can differ on its non-FMA3 path.
 
@@ -120,4 +121,15 @@ fn main() {
         joc.trim_end().to_owned() + "\n",
     )
     .unwrap();
+
+    let mut gain = String::from(HEADER);
+    gain.push_str("// Indexed by the unsigned bit representation of Gain::Db(i8).\n");
+    gain.push_str("pub(super) static DB_FACTORS: [f64; 256] = [\n");
+    for index in u8::MIN..=u8::MAX {
+        let db = black_box(index.cast_signed());
+        let factor = 10f64.powf(f64::from(db) / 20.0);
+        writeln!(gain, "    f64::from_bits(0x{:016x}),", factor.to_bits()).unwrap();
+    }
+    gain.push_str("];\n");
+    std::fs::write("crates/oadec-render/src/gain_data.rs", gain).unwrap();
 }

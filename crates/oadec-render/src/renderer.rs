@@ -41,6 +41,9 @@ use crate::layout::Layout;
 use crate::point::PointPanner;
 use crate::trim::{LayoutTrim, Trims};
 
+#[path = "gain_data.rs"]
+mod gain_data;
+
 /// What an input element is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Element {
@@ -481,7 +484,7 @@ fn trim_position(pos: [f32; 3]) -> [f64; 3] {
 /// element's audio).
 fn linear(gain: Gain) -> f64 {
     match gain {
-        Gain::Db(db) => 10f64.powf(f64::from(db) / 20.0),
+        Gain::Db(db) => gain_data::DB_FACTORS[usize::from(db.cast_unsigned())],
         Gain::MinusInfinity => 0.0,
     }
 }
@@ -972,6 +975,19 @@ mod tests {
     use crate::direct::bed_gains;
     use crate::layout::layout;
     use oadec_spatial::program::{BedState, ObjectState};
+
+    #[test]
+    fn integer_gain_bits_match_windows() {
+        let gains = (u8::MIN..=u8::MAX)
+            .map(|index| Gain::Db(index.cast_signed()))
+            .chain(std::iter::once(Gain::MinusInfinity));
+        let bytes = gains.flat_map(|gain| linear(gain).to_bits().to_le_bytes());
+        let digest = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        // FNV-1a of the former Windows UCRT powf results, followed by +0.0 for mute.
+        assert_eq!(digest, 0x377c_8ddb_484a_11c5);
+    }
 
     fn object(pos: [f32; 3], ramp: u32) -> ElementState {
         ElementState::Object(ObjectState {
