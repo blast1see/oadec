@@ -529,11 +529,22 @@ impl Channels {
     /// Reads `au`, a unit of `bytes` under `config`; whether it changes the
     /// channels of presentation 3 from those of the units before it.
     fn changed_by(&mut self, au: &AccessUnit, bytes: &[u8], config: &StreamConfig) -> bool {
+        self.change(au, bytes, config).is_some()
+    }
+
+    fn change(
+        &mut self,
+        au: &AccessUnit,
+        bytes: &[u8],
+        config: &StreamConfig,
+    ) -> Option<&'static str> {
         let top = crate::decode::source_of(config, 3);
-        let mut changed = false;
+        let mut changed = None;
         if let Some(ms) = &au.major_sync {
             let labels = ChannelLabel::presentation(ms, top);
-            changed |= self.labels.as_ref().is_some_and(|l| *l != labels);
+            if self.labels.as_ref().is_some_and(|old| *old != labels) {
+                changed = Some(oadec_truehd::ConfigChange::CHANNEL_ASSIGNMENT);
+            }
             self.labels = Some(labels);
         }
         // a configuration without the presentation has no segment of it
@@ -542,7 +553,9 @@ impl Channels {
                 .get(au.segment_range(top))
                 .and_then(|segment| RestartHeader::peek(segment, config, top))
         {
-            changed |= self.count.is_some_and(|c| c != rh.max_matrix_chan);
+            if self.count.is_some_and(|old| old != rh.max_matrix_chan) {
+                changed = Some(oadec_truehd::ConfigChange::CHANNEL_COUNT);
+            }
             self.count = Some(rh.max_matrix_chan);
         }
         changed
@@ -604,6 +617,7 @@ impl AheadPass {
         }
         if !past && let Some((clock, keep_duplicates)) = &mut self.clock {
             let Some((au, config)) = au.as_ref().zip(self.config.as_ref()) else {
+                clock.lost(unit);
                 return self.reads_on();
             };
             match clock.take(unit, au, config, *keep_duplicates) {
@@ -896,6 +910,28 @@ pub(crate) fn check_metadata_options(opts: &Options) -> Result<()> {
             return Err(crate::calls::refusal(
                 "--metadata-only cannot be combined with --on-error or --threads",
             ));
+        }
+        let flags = [
+            (!opts.clip_gain, "--no-clip-gain"),
+            (opts.flat_quadrature, "--flat-quadrature"),
+            (opts.steep_as_printed, "--steep-as-printed"),
+            (!opts.core.dither, "--no-dither"),
+            (!opts.core.tpnp, "--no-tpnp"),
+            (opts.core.ecpl_full, "--ecpl-spec"),
+            (opts.core.block_info, "core.block_info"),
+            (
+                opts.aht_coupling_fill != Default::default(),
+                "--aht-coupling-fill",
+            ),
+            (opts.joc.lag.is_some(), "--joc-lag"),
+            (opts.joc.low_band.is_some(), "--joc-low-band"),
+            (opts.joc.phase.is_some(), "--joc-phase"),
+            (opts.joc.low_fir.is_some(), "--joc-low-fir"),
+        ];
+        if let Some((_, flag)) = flags.into_iter().find(|(set, _)| *set) {
+            return Err(crate::calls::refusal(format!(
+                "--metadata-only cannot be combined with {flag}"
+            )));
         }
     }
     Ok(())
@@ -1443,7 +1479,7 @@ pub struct Written {
     losses: LossLedger,
     pass: input::PassSummary,
     check: Checked,
-    footer_counts: Option<clock::FooterCounts>,
+    segment_checksum_faults: u64,
     /// Under `--on-layout-change split`, the sets before the last, whose
     /// summary is `sink` and whose losses are `losses`; and where each
     /// ended.
@@ -1589,13 +1625,6 @@ impl Written {
         if !self.opts.metadata_only {
             print_summary(&self.session, self.elapsed, err)?;
         }
-        if let Some(counts) = &self.footer_counts {
-            writeln!(
-                err,
-                "TrueHD terminators: {} candidates, {} confirmed, {} unread",
-                counts.candidates, counts.real, counts.unread
-            )?;
-        }
         let rate = f64::from(self.session.sampling_frequency.max(1));
         for (k, sink) in self.sets().enumerate() {
             writeln!(
@@ -1702,6 +1731,10 @@ impl Written {
         let mut f =
             crate::decode::truehd_findings(&self.pass, self.session.stats.as_ref(), &stream);
         f.note(self.payload_errors, "metadata payload errors");
+        f.note(
+            self.segment_checksum_faults,
+            "segment parity or CRC failures",
+        );
         crate::decode::note_concealment(&self.session.concealment, &mut f);
         if let Some(stop) = &self.stopped {
             stop.note(&mut f);
@@ -2256,11 +2289,8 @@ pub fn write(
                             metadata_clock.begin_again();
                         }
                     } else {
-                        metadata_change = changed;
-                        if metadata_channels.changed_by(&au, &unit.bytes, &cfg) {
-                            metadata_change =
-                                metadata_change.or(Some(oadec_truehd::ConfigChange::CHANNEL_COUNT));
-                        }
+                        metadata_change =
+                            changed.or(metadata_channels.change(&au, &unit.bytes, &cfg));
                     }
                 }
                 config = Some(cfg);
@@ -2359,6 +2389,7 @@ pub fn write(
                     None => return Ok(()),
                 },
                 None => {
+                    metadata_clock.lost(unit);
                     payload_errors += 1;
                     first_payload_error.get_or_insert_with(|| {
                         format!("access unit {unit_index} could not be parsed")
@@ -2737,6 +2768,7 @@ pub fn write(
     if opts.metadata_only {
         let mut header_summary = session.summary();
         header_summary.sampling_frequency = metadata_rate;
+        header_summary.concealment.units = metadata_clock.concealed;
         summary = Some(header_summary);
     }
     Ok(Written {
@@ -2760,7 +2792,7 @@ pub fn write(
         losses,
         pass,
         check,
-        footer_counts: opts.metadata_only.then_some(metadata_clock.footer_counts),
+        segment_checksum_faults: metadata_clock.checksum_faults,
         earlier,
         splits: sets.splits,
     })

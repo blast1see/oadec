@@ -818,6 +818,11 @@ fn decode_objects_as(
     remarks: &mut dyn Write,
 ) -> Result<Objects> {
     damf::check_metadata_options(options)?;
+    if options.metadata_only && said {
+        return Err(refusal(
+            "--metadata-only cannot be combined with --joc-compat",
+        ));
+    }
     damf::check_interpolation(options.interpolation, options.dolby_origin_tag)?;
     // What a call can tell of an option is its value, so one left at its
     // default is one that was not given.

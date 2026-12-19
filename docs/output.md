@@ -18,10 +18,20 @@ each configuration (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`,
 `OUT.atmos` and `OUT.atmos.metadata` for TrueHD Atmos and E-AC-3 JOC.
 The header still names `OUT.atmos.audio`, as it does in a complete set. This
 command leaves any existing audio file untouched. Dolby tools need the audio
-file to open the set. This mode produces no audio output and may miss audio
-damage. On TrueHD it reads up to one buffered major-sync interval of object
-audio blocks when the last word could discard samples or a declared restart
-is beyond the first block.
+file to open the set. This mode replaces links at the two output names instead
+of opening their targets as the complete writer does. A failure after the
+metadata set opens removes the two newly opened files, so an older set at the
+same base name can be lost. A complete decode can leave partial output after
+a read failure.
+
+On TrueHD, this mode checks parity and CRC wherever the directory declares them.
+An unchecked segment without a trailer can still be read when its last word
+could discard samples or a declared restart is beyond the first block. Those
+cases read at most one buffered major-sync interval of object audio blocks.
+If a missing restart fills the buffer, the parser retains the state reached by
+reading that interval. Valid checksums can hide malformed audio headers, and
+missing or repeated units can escape detection. Use [`oadec verify`](exit-codes.md)
+for more thorough stream checks.
 
 | Input, output or option | Behaviour with `--metadata-only` |
 |---|---|
@@ -29,8 +39,11 @@ is beyond the first block.
 | Named output base | Required. `-o -` is refused |
 | `--no-bed-conform`, `--warp-mode`, `--trim-mode`, `--fps`, `--all-events`, `--isf` | Apply to the header and events as in a complete set |
 | `--on-layout-change split`, `--keep-duplicates` | TrueHD only, as for a complete set |
+| `--sparse-as-printed` | E-AC-3 JOC metadata parsing |
 | ADM, other sample formats, `--render`, `--split-mono`, `--start` | Refused |
 | `--report`, `--loss-report`, `--json`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |
+| `--joc-compat`, `--no-clip-gain`, `--flat-quadrature`, `--steep-as-printed`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--aht-coupling-fill` | Refused |
+| `--joc-lag`, `--joc-low-band`, `--joc-phase`, `--joc-low-fir` | Refused |
 
 ## Containers: `--format`
 

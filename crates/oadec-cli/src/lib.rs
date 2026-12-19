@@ -1098,6 +1098,30 @@ where
                         "cannot be combined with --loss-report",
                     ),
                     (joc_tap.is_some(), "cannot be combined with --joc-tap"),
+                    (joc_compat.is_some(), "cannot be combined with --joc-compat"),
+                    (no_clip_gain, "cannot be combined with --no-clip-gain"),
+                    (flat_quadrature, "cannot be combined with --flat-quadrature"),
+                    (
+                        steep_as_printed,
+                        "cannot be combined with --steep-as-printed",
+                    ),
+                    (no_dither, "cannot be combined with --no-dither"),
+                    (no_tpnp, "cannot be combined with --no-tpnp"),
+                    (ecpl_spec, "cannot be combined with --ecpl-spec"),
+                    (
+                        aht_coupling_fill.is_some(),
+                        "cannot be combined with --aht-coupling-fill",
+                    ),
+                    (joc_lag.is_some(), "cannot be combined with --joc-lag"),
+                    (
+                        joc_low_band.is_some(),
+                        "cannot be combined with --joc-low-band",
+                    ),
+                    (joc_phase.is_some(), "cannot be combined with --joc-phase"),
+                    (
+                        joc_low_fir.is_some(),
+                        "cannot be combined with --joc-low-fir",
+                    ),
                     (on_error.is_some(), "cannot be combined with --on-error"),
                     (threads.is_some(), "cannot be combined with --threads"),
                     (json, "cannot be combined with --json"),
@@ -1719,13 +1743,17 @@ where
                         warp: warp_mode,
                         trim_mode,
                         // TrueHD carries no JOC, so neither of these apply.
-                        clip_gain: false,
+                        clip_gain: metadata_only,
                         flat_quadrature: false,
                         sparse_as_printed: false,
                         steep_as_printed: false,
                         // TrueHD carries no E-AC-3 core.
                         core: oadec_eac3::Options::default(),
-                        aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                        aht_coupling_fill: if metadata_only {
+                            Default::default()
+                        } else {
+                            oadec_eac3::frame::AhtCouplingFill::None
+                        },
                         joc: JocOverrides::default(),
                         on_error,
                         render: None,

@@ -1,7 +1,8 @@
 //! The TrueHD object clock, with bounded segment replay for ambiguous headers.
 
 use anyhow::{Result, bail};
-use oadec_truehd::segment::TERMINATOR;
+use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, xor_bytes};
+use oadec_truehd::segment::{PARITY_XOR, TERMINATOR};
 use oadec_truehd::{
     AccessUnit, ParserState, RestartHeader, SampleBuffer, Segment, StreamConfig, StreamTiming,
     TimingModel, Unit,
@@ -15,17 +16,13 @@ pub(super) struct Clock {
     previous_segments: Vec<u8>,
     previous_ends: Vec<u16>,
     units: u64,
+    given: u64,
     bytes: u64,
     channels: Option<u8>,
     replay: Replay,
-    pub(super) footer_counts: FooterCounts,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct FooterCounts {
-    pub(super) candidates: u64,
-    pub(super) real: u64,
-    pub(super) unread: u64,
+    damaged: [bool; 4],
+    pub(super) concealed: u64,
+    pub(super) checksum_faults: u64,
 }
 
 pub(super) struct Span {
@@ -39,6 +36,25 @@ impl Clock {
         self.timing = None;
         self.channels = None;
         self.replay.reset();
+        self.damaged.fill(false);
+    }
+
+    /// Advance past a framed unit whose directory could not be read.
+    pub(super) fn lost(&mut self, unit: &Unit) {
+        self.damaged.fill(true);
+        self.replay.reset();
+        self.previous_segments.clear();
+        self.previous_ends.clear();
+        self.given += 1;
+        self.concealed += 1;
+        if let Some(timing) = &mut self.timing {
+            if let Some(header) = unit.bytes.get(..4) {
+                let length_words = u16::from_be_bytes([header[0], header[1]]) & 0xfff;
+                let input_timing = u16::from_be_bytes([header[2], header[3]]);
+                timing.begin_unit(input_timing, u32::from(length_words));
+            }
+            timing.end_unit();
+        }
     }
 
     pub(super) fn take(
@@ -66,38 +82,47 @@ impl Clock {
             );
         };
         let segment = &unit.bytes[au.segment_range(top)];
-        let first = RestartHeader::peek(segment, config, top);
+        let mask = config.presentations.mask(top);
+        let mut concealed = false;
+        for (i, entry) in au.directory.iter().enumerate() {
+            let sound = segment_checks(&unit.bytes[au.segment_range(i)], entry.crc_present);
+            self.checksum_faults += u64::from(!sound);
+            if mask & (1 << i) != 0 {
+                // A damaged substream stays silent up to its next restart.
+                self.damaged[i] = !sound || (self.damaged[i] && entry.restart_nonexistent);
+                concealed |= self.damaged[i];
+            }
+        }
+        let waiting = self.damaged[top] && entry.restart_nonexistent;
+        let first = (!waiting)
+            .then(|| RestartHeader::peek(segment, config, top))
+            .flatten();
         if first.is_some() {
             self.replay.start();
         }
         let visible_channels = first.as_ref().map(|h| h.max_matrix_chan).or(self.channels);
         let late_restart = first.is_none() && !entry.restart_nonexistent;
-        let footer = looks_like_trim(segment, entry.crc_present);
-        let parsed = if footer || late_restart {
-            self.replay.read(segment, config, top, entry.crc_present)?
+        let parsed = if self.damaged[top] {
+            self.replay.reset();
+            None
+        } else if late_restart || looks_like_trim(segment, entry.crc_present) {
+            let parsed = self.replay.read(segment, config, top, entry.crc_present);
+            if !parsed.as_ref().is_some_and(Segment::is_sound) {
+                self.damaged[top] = true;
+                concealed = true;
+            }
+            parsed
         } else {
-            self.replay.keep(segment, config, entry.crc_present);
+            self.replay.keep(segment, config, top, entry.crc_present);
             None
         };
-        if late_restart && !parsed.as_ref().is_some_and(|seg| seg.has_restart) {
-            bail!(
-                "the declared TrueHD restart at byte {} could not be read",
-                unit.offset
-            );
-        }
         let trim = parsed
             .as_ref()
             .and_then(|seg| seg.terminator)
             .filter(|t| t.zero_samples_indicated);
-        if footer {
-            self.footer_counts.candidates += 1;
-            self.footer_counts.real += u64::from(trim.is_some());
-            self.footer_counts.unread += u64::from(parsed.is_none());
-        }
-        // A segment with a failed integrity check is concealed, which keeps
-        // the entire unit. A sound terminator uses the decoder's saturating
-        // subtraction, including when the signalled count fills the unit.
-        let trimmed = if parsed.as_ref().is_some_and(Segment::is_sound) {
+        // A concealed unit keeps its entire length, even with a sound
+        // terminator in a different substream.
+        let trimmed = if !concealed {
             trim.map_or(0, |t| t.zero_samples)
         } else {
             0
@@ -127,7 +152,8 @@ impl Clock {
             false
         } else {
             let ends = au.directory.iter().map(|e| e.end_ptr_words);
-            let repeated = top_timing.is_some_and(|restart| restart.duplicate_timing)
+            let repeated = !concealed
+                && top_timing.is_some_and(|restart| restart.duplicate_timing)
                 && segments == self.previous_segments
                 && ends.clone().eq(self.previous_ends.iter().copied());
             self.previous_segments.clear();
@@ -137,7 +163,7 @@ impl Clock {
             repeated
         };
         let before = match (unit.gap_before, top_timing.and_then(|r| r.output_delta)) {
-            (Some(gap), Some(delta)) if self.units != 0 => gap_samples(
+            (Some(gap), Some(delta)) if self.given != 0 => gap_samples(
                 delta,
                 gap.bytes,
                 self.bytes as f64 / self.units as f64,
@@ -146,8 +172,13 @@ impl Clock {
             .unwrap_or_default(),
             _ => 0,
         };
-        self.units += 1;
-        self.bytes += unit.bytes.len() as u64;
+        self.given += 1;
+        if concealed {
+            self.concealed += 1;
+        } else {
+            self.units += 1;
+            self.bytes += unit.bytes.len() as u64;
+        }
         if repeated && before == 0 {
             return Ok(None);
         }
@@ -162,6 +193,17 @@ impl Clock {
             late_channel_change,
         }))
     }
+}
+
+fn segment_checks(segment: &[u8], crc_present: bool) -> bool {
+    if !crc_present {
+        return true;
+    }
+    let Some((body, &[parity, crc])) = segment.split_last_chunk::<2>() else {
+        return false;
+    };
+    (xor_bytes(body) ^ PARITY_XOR == parity)
+        && CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, body) == crc
 }
 
 fn looks_like_trim(segment: &[u8], crc_present: bool) -> bool {
@@ -210,9 +252,14 @@ impl Replay {
         self.anchored = true;
     }
 
-    fn keep(&mut self, bytes: &[u8], config: &StreamConfig, crc_present: bool) {
+    fn keep(&mut self, bytes: &[u8], config: &StreamConfig, top: usize, crc_present: bool) {
         if self.segments.len() == REPLAY_UNITS {
-            self.reset();
+            // A missing restart cannot grow the buffer. Keep just the
+            // parser state reached at the end of the buffered interval.
+            self.checkpoint = self.advance(top);
+            self.anchored = self.checkpoint.is_some();
+            self.bytes.clear();
+            self.segments.clear();
         }
         if self.anchored {
             self.bytes.extend_from_slice(bytes);
@@ -224,49 +271,57 @@ impl Replay {
         }
     }
 
+    fn advance(&mut self, top: usize) -> Option<Box<ParserState>> {
+        let mut state = match self.checkpoint.take() {
+            Some(state) => state,
+            None => Box::new(ParserState::new(&self.segments.first()?.config)),
+        };
+        let mut samples = SampleBuffer::default();
+        let mut start = 0;
+        for saved in &self.segments {
+            state.update(&saved.config);
+            Segment::parse(
+                &self.bytes[start..saved.end],
+                &mut state,
+                top,
+                saved.crc_present,
+                &mut samples,
+            )
+            .ok()
+            .filter(Segment::is_sound)?;
+            start = saved.end;
+        }
+        Some(state)
+    }
+
     fn read(
         &mut self,
         bytes: &[u8],
         config: &StreamConfig,
         top: usize,
         crc_present: bool,
-    ) -> Result<Option<Segment>> {
-        if !self.anchored {
-            bail!(
-                "the TrueHD object segment needs a restart within the previous {REPLAY_UNITS} access units"
-            );
-        }
-        let mut state = self.checkpoint.take().unwrap_or_else(|| {
-            let first = self.segments.first().map_or(config, |seg| &seg.config);
-            Box::new(ParserState::new(first))
-        });
-        let mut samples = SampleBuffer::default();
-        let mut start = 0;
-        for saved in &self.segments {
-            state.update(&saved.config);
-            match Segment::parse(
-                &self.bytes[start..saved.end],
-                &mut state,
-                top,
-                saved.crc_present,
-                &mut samples,
-            ) {
-                Ok(segment) if segment.is_sound() => {}
-                _ => {
-                    self.reset();
-                    return Ok(None);
-                }
-            }
-            start = saved.end;
-        }
-        state.update(config);
-        let parsed = Segment::parse(bytes, &mut state, top, crc_present, &mut samples).ok();
+    ) -> Option<Segment> {
+        let state = if self.segments.is_empty() && self.checkpoint.is_none() {
+            Some(Box::new(ParserState::new(config)))
+        } else {
+            self.advance(top)
+        };
         self.reset();
+        let mut state = state?;
+        state.update(config);
+        let parsed = Segment::parse(
+            bytes,
+            &mut state,
+            top,
+            crc_present,
+            &mut SampleBuffer::default(),
+        )
+        .ok();
         if parsed.as_ref().is_some_and(Segment::is_sound) {
             self.anchored = true;
             self.checkpoint = Some(state);
         }
-        Ok(parsed)
+        parsed
     }
 }
 
@@ -289,15 +344,15 @@ mod tests {
         let mut replay = Replay::default();
         replay.start();
         for _ in 0..REPLAY_UNITS {
-            replay.keep(&[0; 16], &config, false);
+            replay.keep(&[0; 16], &config, 3, false);
         }
         assert_eq!(replay.segments.len(), REPLAY_UNITS);
         assert_eq!(replay.bytes.len(), REPLAY_UNITS * 16);
-        replay.keep(&[0; 16], &config, false);
+        replay.keep(&[0; 16], &config, 3, false);
         assert!(replay.segments.is_empty() && replay.bytes.is_empty());
-        assert!(replay.read(&[0; 16], &config, 3, false).is_err());
+        assert!(replay.read(&[0; 16], &config, 3, false).is_none());
         replay.start();
-        replay.keep(&[0; 16], &config, false);
+        replay.keep(&[0; 16], &config, 3, false);
         assert_eq!(replay.segments.len(), 1);
     }
 }

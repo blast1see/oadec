@@ -214,6 +214,19 @@ fn metadata_only_refuses_other_outputs_before_reading_the_input() {
             "--loss-report",
         ),
         ("damf", vec!["-o", "-"], "requires a named output base"),
+        ("damf", vec!["--joc-compat", "dolby"], "--joc-compat"),
+        ("damf", vec!["--no-clip-gain"], "--no-clip-gain"),
+        ("damf", vec!["--flat-quadrature"], "--flat-quadrature"),
+        ("damf", vec!["--steep-as-printed"], "--steep-as-printed"),
+        ("damf", vec!["--no-dither"], "--no-dither"),
+        ("damf", vec!["--no-tpnp"], "--no-tpnp"),
+        ("damf", vec!["--ecpl-spec"], "--ecpl-spec"),
+        (
+            "damf",
+            vec!["--aht-coupling-fill", "dolby"],
+            "--aht-coupling-fill",
+        ),
+        ("damf", vec!["--joc-lag", "0"], "--joc-lag"),
     ] {
         let mut args = vec![
             "decode",
@@ -234,6 +247,35 @@ fn metadata_only_refuses_other_outputs_before_reading_the_input() {
             "{args:?}: {stderr}"
         );
     }
+}
+
+#[test]
+fn metadata_only_api_refuses_sound_options() {
+    let source = Source::memory(
+        "authored-scene.ec3",
+        include_bytes!("fixtures/authored-scene.ec3").as_slice(),
+    );
+    let opts = ObjectOptions {
+        metadata_only: true,
+        clip_gain: false,
+        ..Default::default()
+    };
+    let error = api::decode_objects(&source, Path::new("unused"), &opts, &mut Vec::new())
+        .expect_err("an audio option is refused before reading");
+    assert!(error.to_string().contains("--no-clip-gain"), "{error:#}");
+    let opts = ObjectOptions {
+        clip_gain: true,
+        ..opts
+    };
+    let error = api::decode_objects_with(
+        &source,
+        Path::new("unused"),
+        &opts,
+        api::JocCompat::Dolby,
+        &mut Vec::new(),
+    )
+    .expect_err("an explicit compatibility mode is refused");
+    assert!(error.to_string().contains("--joc-compat"), "{error:#}");
 }
 
 /// A report without what the clock put in it.
