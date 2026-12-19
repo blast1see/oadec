@@ -151,7 +151,7 @@ Wave64 and mono files carry them too.
 | 9.1.6, which neither BS.2051 nor annex A defines | the positions of ITU-R BS.2127-1 clause 11.2, with the top middle and wide pairs where ETSI TS 103 420 annex B (table B.10) puts the bed channels of the same role |
 | Objects | the Cartesian point source panner of ITU-R BS.2127-1 clause 7.3.10, which is the point source panner of TS 103 448 clause 5.2.2 (the same steps and tolerance), the object's gain and its trim applied |
 | Trims | TS 103 448 clause 5.3, of objects and of the bed channels rendered as objects: the automatic trim of pseudocode 16, or the stream's own of pseudocode 17 with the surround trim giving way to the height trim away from ear level, as Dolby's render was measured to apply it ([Trims](#trims)) |
-| Bed channels | measured Dolby behaviour; the text says otherwise. L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr, on 2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4 (and the virtual 7.1.4 of binaural): each rendered as an object at its nominal position (TS 103 420 table B.10) and trimmed as an object there, by the automatic trim or the stream's own (the stream's own measured on beds in configuration 1 alone, on 5.1 and 2.0; on 7.1 to 7.1.4 and binaural inferred from the object measurement, not measured on beds); on 5.1 and 2.0 through the 5.1 of room balance (`warping`) whatever the stream's warp mode, with 2.0 that 5.1's Lo/Ro; not measured under the Pro Logic IIx downmix, the downmix the render uses (so `--warp-mode` decides), whose 5.1 and 2.0 keep table 6. Measured on E-AC-3 JOC; applies to TrueHD beds by inference (the renderer is codec-independent after OAMD), not measured. TS 103 448 routes a bed channel by table 6 (clause 5.2.5) and does not trim it (clause 5.3.2); Dolby's render does neither ([Bed channels](#bed-channels)). Tsl, Tsr, Lw and Rw, which were not measured, by table 6 on those layouts, untrimmed: each to the loudspeaker of its role, or at fixed gains (√½, and ½ on 2.0) to one or two others, the 5.1 of a downmix by table 6's 5.1 and its 2.0 as that 5.1's Lo/Ro. On 9.1.6, which table A.1 does not have and where no bed was measured, every channel by BS.2127-1 clause 8 (DirectSpeakers) at the positions of TS 103 420 annex B, untrimmed. LFE beds to the LFE |
+| Bed channels | measured Dolby behaviour; the text says otherwise. L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr, on 2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4 (and the virtual 7.1.4 of binaural): each rendered as an object at its nominal position (TS 103 420 table B.10) and trimmed as an object there, by the automatic trim or the stream's own (the stream's own measured on beds in configuration 1 alone, on 5.1 and 2.0; on 7.1 to 7.1.4 and binaural inferred from the object measurement, not measured on beds); on 5.1 and 2.0 through the 5.1 of room balance (`warping`) whatever the stream's warp mode, with 2.0 that 5.1's Lo/Ro; not measured under the Pro Logic IIx downmix, the downmix the render uses (so `--warp-mode` decides), whose 5.1 and 2.0 keep table 6. Measured on E-AC-3 JOC; applies to TrueHD beds by inference (the renderer is codec-independent after OAMD), not measured. TS 103 448 routes a bed channel by table 6 (clause 5.2.5) and does not trim it (clause 5.3.2); Dolby's render does neither ([Bed channels](#bed-channels)). Tsl, Tsr, Lw and Rw, which were not measured, by table 6 on those layouts, untrimmed: each to the loudspeaker of its role, or at fixed gains (√½, and ½ on 2.0) to one or two others, the 5.1 of a downmix by table 6's 5.1 and its 2.0 as that 5.1's Lo/Ro. On 9.1.6, every channel by BS.2127-1 clause 8 (DirectSpeakers) at the positions of TS 103 420 annex B, untrimmed. The measured Dolby bed gains for this layout differ ([round 14](#the-916-targets-round-14)). LFE beds to the LFE |
 | Timing | BS.2127-1 clauses 6.4.1 and 7.2: an element is silent until its first event, which takes effect at once; a later event moves the gains linearly over its ramp (`ramp_duration`, TS 103 420 clause 5.3.2) |
 | 5.1 | the option of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2) the programme's `warp_mode` names: "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it, the back half of the room to the surrounds), "Lo/Ro" and "Dolby Pro Logic IIx" (rendered to 7.1 and folded as the guide gives) |
 | 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
@@ -313,7 +313,7 @@ its encoder carried as beds:
 
 The channels this does not cover were not measured and keep the reading of
 the text: Tsl, Tsr, Lw and Rw by table 6, untrimmed; every channel on 9.1.6
-by BS.2127-1 clause 8 at the positions of TS 103 420 annex B, untrimmed
+by BS.2127-1 clause 8 at the positions of TS 103 420 annex B, untrimmed ([round 14](#the-916-targets-round-14))
 (Dolby's render was seen to spread some of them over two loudspeakers there:
 not a rule yet); the LFE channels to the LFE. Beds were not measured
 under the Pro Logic IIx downmix (not measured for Pro Logic IIx
@@ -724,6 +724,25 @@ test, as the title had been opened), agree on every loudspeaker: the worst
 at 83 dB, where it had been 32 dB, and at 61 dB, where it had been 6 dB. It
 changes the top loudspeakers alone, in those four layouts and in binaural,
 whose virtual layout is 7.1.4. 9.1.6 is not changed.
+
+### The 9.1.6 targets (round 14)
+
+The 9.1.6 object panner uses the same top front and back targets as 7.1.4
+and the same top middle targets as 7.1.2. In room coordinates those are
+X = 15/62 and 47/62, and Y = 15/62, 31/62 and 47/62 from front to back.
+The wide targets are at the side walls, Y = 10/62.
+
+One noise object was encoded in TrueHD Atmos and in E-AC-3 JOC, at 40
+positions read back from each stream. Over the middle 0.5 seconds at each
+position, the measured Dolby gains agreed within 0.0082 dB on every
+speaker predicted above −35 dB of the decoded object. Every speaker
+predicted silent carried exactly zero samples over those intervals.
+
+On an E-AC-3 JOC bed with automatic trim, Dolby sent Ls to Lss at 0.894
+and Lw at 0.448. It sent Tfl to Ltf at 0.816 and Ltm at 0.578, and Tbl to
+Ltb at 0.816 and Ltm at 0.578. The render here sends each of those bed
+channels at unity to the speaker of its role. The measurements here cover
+automatic trim in 9.1.6.
 
 ### The surrounds of 5.1.2 and 5.1.4 (round 12)
 

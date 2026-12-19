@@ -7665,6 +7665,19 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/stream.rs',
      'self.reader.take().filter(JoinHandle::is_finished)',
      'self.reader.take()'),
+    # Round 14 P2: the measured 9.1.6 ceiling targets, in channel order.
+    ('r14-p2-front-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,',
+     'Speaker { position: [-1.0, 1.0, 1.0], ..LTF_045_A }, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,'),
+    ('r14-p2-back-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,',
+     'LTF_045_A, RTF_045_A, LTB_135_A, Speaker { position: [1.0, -1.0, 1.0], ..RTB_135_A }, LTM_A,'),
+    ('r14-p2-middle-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'RTM_A, LW, RW,',
+     'Speaker { position: [1.0, 0.0, 1.0], ..RTM_A }, LW, RW,'),
 ]
 
 
