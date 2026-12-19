@@ -200,6 +200,66 @@ pub(crate) fn open_sink_for(
     Ok(sink)
 }
 
+/// Checks the files of an object job, including its loss report, before
+/// any of them is opened for writing.
+///
+/// # Errors
+/// When a destination would overwrite the input, or a report cannot be
+/// written.
+pub fn check_object_output(
+    input: &crate::output::OutputGuard,
+    base: &Path,
+    opts: &Options,
+) -> Result<()> {
+    check_object_files(input, base, opts)?;
+    check_loss_report(input, opts.loss_report.as_deref())?;
+    Ok(())
+}
+
+fn check_object_files(
+    input: &crate::output::OutputGuard,
+    base: &Path,
+    opts: &Options,
+) -> Result<()> {
+    if let Some(to) = &opts.render {
+        if !to.form.split {
+            input.check(base)?;
+        } else {
+            let names = if to.binaural.is_some() {
+                vec!["L".to_string(), "R".to_string()]
+            } else {
+                to.layout.names().iter().map(ToString::to_string).collect()
+            };
+            for label in crate::output::file_labels(&names, names.len()) {
+                input.check(&crate::output::mono_file(base, &label))?;
+            }
+        }
+    } else {
+        let name = base
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("output base name")?;
+        let suffixes: &[&str] = if opts.adm {
+            &["wav"]
+        } else {
+            &["atmos", "atmos.metadata", "atmos.audio"]
+        };
+        for suffix in suffixes {
+            input.check(&base.with_file_name(format!("{name}.{suffix}")))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_loss_report(input: &crate::output::OutputGuard, report: Option<&Path>) -> Result<()> {
+    if let Some(path) = report {
+        input
+            .check_sidecar(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Opens the output of a TrueHD stream whose first whole payload is
 /// `first` (see [`read_ahead`]; `None` when it has none or the
 /// options do not ask for it): its warp mode and its trim configurations,
@@ -821,6 +881,17 @@ pub(crate) fn write_loss_report(
     overrides: &[serde_json::Value],
     policy: Option<&serde_json::Value>,
 ) -> Result<()> {
+    write_loss_report_guarded(target, losses, path, overrides, policy, &Default::default())
+}
+
+fn write_loss_report_guarded(
+    target: &str,
+    losses: &LossLedger,
+    path: Option<&Path>,
+    overrides: &[serde_json::Value],
+    policy: Option<&serde_json::Value>,
+    input: &crate::output::OutputGuard,
+) -> Result<()> {
     if let Some(p) = path {
         let kinds: Vec<serde_json::Value> = losses
             .iter()
@@ -855,7 +926,10 @@ pub(crate) fn write_loss_report(
         }
         let mut text = serde_json::to_string_pretty(&doc)?;
         text.push('\n');
-        std::fs::write(p, text).with_context(|| format!("writing {}", p.display()))?;
+        input
+            .create(p)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .with_context(|| format!("writing {}", p.display()))?;
     }
     Ok(())
 }
@@ -1149,10 +1223,12 @@ impl Sink {
         let Some(w) = self.writer.take() else {
             return Vec::new();
         };
+        let w = match w {
+            Writer::Render(w) => return w.discard(),
+            w => w,
+        };
         let paths = Self::paths(&w);
-        // what closing them says no longer matters: they go. A render
-        // whose write failed took its file back then, and its close says
-        // what it could not remove
+        // what closing them says no longer matters: they go
         let mut lines = match Self::close(w, 0, None) {
             Ok(_) => Vec::new(),
             Err(e) => crate::output::not_taken_back(&e),
@@ -1182,6 +1258,10 @@ impl Sink {
         events: u64,
         left_out: Option<(u64, String)>,
     ) -> Result<SinkSummary> {
+        if matches!(&w, Writer::Render(_)) {
+            // The PCM writer has already taken back a failed render.
+            return Self::close(w, events, left_out);
+        }
         let paths = Self::paths(&w);
         Self::close(w, events, left_out).map_err(|e| {
             let lines = paths
@@ -1275,6 +1355,7 @@ impl Sink {
 #[derive(Debug)]
 pub struct Written {
     opts: Options,
+    input: crate::output::OutputGuard,
     stopped: Option<ConfigStop>,
     emitted: u64,
     session: crate::decode::Summary,
@@ -1509,7 +1590,14 @@ impl Written {
         let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);
         for (k, losses) in ledgers.enumerate() {
             let path = self.opts.loss_report.as_deref().map(|p| set_path(p, k + 1));
-            write_loss_report(self.target(), losses, path.as_deref(), &[], None)?;
+            write_loss_report_guarded(
+                self.target(),
+                losses,
+                path.as_deref(),
+                &[],
+                None,
+                &self.input,
+            )?;
         }
         Ok(())
     }
@@ -1595,6 +1683,7 @@ struct SetPlace<'a> {
     name: &'a str,
     rate: u32,
     opts: &'a Options,
+    input: &'a crate::output::OutputGuard,
     asked_warp: Option<Warp>,
     asked_trim: Option<TrimMode>,
 }
@@ -1670,12 +1759,13 @@ impl Sets {
                 ));
             }
         };
-        self.files.extend(sink.files());
+        let files = sink.files();
         // a set whose closing fails is taken back by it, and the sets
         // before it with it
         let done = self
             .finish(sink, timeline)
             .inspect_err(|_| self.failed = true)?;
+        self.files.extend(files);
         self.done.push(done);
         self.splits.push(Split {
             unit,
@@ -1703,22 +1793,19 @@ impl Sets {
 
     /// Takes away the files of the sets closed: a file that cannot be
     /// removed is said, as [`Sets::take_back`] says it.
-    fn discard(&self) -> Vec<String> {
+    fn discard(&mut self) -> Vec<String> {
         self.files
-            .iter()
-            .filter_map(|path| oadec_spatial::remove_taken_back(path))
+            .drain(..)
+            .filter_map(|path| oadec_spatial::remove_taken_back(&path))
             .collect()
     }
 
     /// Takes back the files of the sets closed where the writing of a set
     /// failed ([`Sets::failed`]). Returns a line for each file that cannot
     /// be removed, for the error it goes with.
-    fn take_back(&self) -> Vec<String> {
+    fn take_back(&mut self) -> Vec<String> {
         if self.failed {
-            self.files
-                .iter()
-                .filter_map(|path| oadec_spatial::remove_taken_back(path))
-                .collect()
+            self.discard()
         } else {
             Vec::new()
         }
@@ -1766,6 +1853,12 @@ fn open_set(
     if let Some(o) = ahead.first.as_ref() {
         same_columns(program, &Program::from_oamd(o), opts.render.is_some())?;
     }
+    check_object_files(place.input, &place.dir.join(&set_name), opts)?;
+    let loss_report = opts
+        .loss_report
+        .as_deref()
+        .map(|p| set_path(p, sets.opened));
+    check_loss_report(place.input, loss_report.as_deref())?;
     let mut said = Vec::new();
     {
         let out: &mut dyn Write = if later { &mut said } else { &mut *remarks };
@@ -1984,6 +2077,9 @@ pub fn write(
     let asked_trim = opts.trim_mode;
     let opts = &opts.with_stream_defaults();
     let started = Instant::now();
+    let input_guard = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
     // the checks of `verify` read the stream in a pass of their own, beside the
     // decode: a presentation reads only its substreams, and only some outputs
     // parse the object metadata. A stream read once, as it arrives, is read
@@ -2112,6 +2208,7 @@ pub fn write(
                             name: &name,
                             rate,
                             opts,
+                            input: &input_guard,
                             asked_warp,
                             asked_trim,
                         },
@@ -2197,6 +2294,7 @@ pub fn write(
                     name: &name,
                     rate,
                     opts,
+                    input: &input_guard,
                     asked_warp,
                     asked_trim,
                 },
@@ -2429,6 +2527,11 @@ pub fn write(
     let total = |f: fn(&SetDone) -> u64| earlier.iter().map(f).sum::<u64>() + f(&last);
     Ok(Written {
         opts: opts.clone(),
+        input: if opts.loss_report.is_some() {
+            input_guard
+        } else {
+            Default::default()
+        },
         stopped,
         emitted,
         session: summary.unwrap_or_else(|| session.summary()),
@@ -3542,9 +3645,33 @@ mod tests {
         said(sets.discard());
         assert_eq!(sets.take_back(), Vec::<String>::new());
         sets.failed = true;
+        assert!(
+            sets.take_back().is_empty(),
+            "the same path must not be retried"
+        );
+        sets.files.push(held.clone());
         said(sets.take_back());
         assert!(held.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn r14_p1_rollback_does_not_remove_a_replacement_at_the_same_path() {
+        let dir = std::env::temp_dir().join(format!("oadec-set-replaced-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("out.atmos");
+        std::fs::write(&path, b"failed output").unwrap();
+        let mut sets = Sets {
+            files: vec![path.clone()],
+            failed: true,
+            ..Sets::default()
+        };
+        assert!(sets.take_back().is_empty());
+        assert!(!path.exists());
+        std::fs::write(&path, b"replacement").unwrap();
+        assert!(sets.take_back().is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A DAMF set, an ADM file or a render whose write fails, or whose

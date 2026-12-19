@@ -247,6 +247,14 @@ one without the chunk would, its `ds64` first as RF64 asks.
 the chunks of its own, `axml` and `chna`, as before), and `-o -`, whose
 WAVE header is the stream's ([`streaming.md`](streaming.md)).
 
+## When output files open
+
+A decode opens its output after it opens the input, recognizes the stream,
+and accepts the job. Until then an existing output keeps its bytes and a
+new output file is left uncreated. Reports are written after the decode
+produces their results. A destination that refers to the named input file
+is refused, including through a link.
+
 ## When writing fails
 
 A write that fails takes back every file of what it ends, finished or not,
@@ -277,10 +285,10 @@ it, a header written at the close says what was handed over and not what is
 on the disk, or says nothing where the close failed too. A program that reads
 it reads a shorter decode, or a broken one, as the decode. The run cannot
 mend it, since what failed is the writing; and the commonest failure, a full
-disk, is one the space of the files given back helps. A refused stream, and
-one that holds nothing, leave no file already: of the errors the run itself
-sees, a failed write was the one way left that a run ended on an error left a
-file of samples it could not stand behind. A run stopped from outside (Ctrl+C,
+disk, is one the space of the files given back helps. A refused stream or
+one that holds nothing leaves no output of the run. Without taking back a
+failed write, the run would leave a file of samples it could not stand
+behind. A run stopped from outside (Ctrl+C,
 a process killed, the power gone) sees nothing and takes nothing back: what
 it wrote stays, under a header whose sizes are those it went out with, 0 in
 a WAVE file.
@@ -300,9 +308,10 @@ presentation goes. Standard output (`-o -`) is one stream that is gone once
 written: a write that fails there ends the run, as a receiver that closes it
 does ([`streaming.md`](streaming.md)).
 
-**A file that cannot be removed** (another program holds it open without
-letting it be deleted, say) stays where it is, and the run says so on
-standard error, a line for each such file, before the line of its error:
+Only a regular file is removed during rollback. Directories, devices, named
+pipes and symbolic links stay where they are. A path is tried once. The run
+reports a file it could not remove on standard error before the error that
+ended the decode:
 
 ```text
 warning: film.wav could not be taken back after the failed write: <the system's reason>

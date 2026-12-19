@@ -600,8 +600,8 @@ impl Output {
 pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 
 /// Makes a file of an output.
-fn create_file(path: &Path) -> io::Result<File> {
-    let file = File::create(path)?;
+fn create_file(path: &Path, input: &OutputGuard) -> io::Result<File> {
+    let file = input.create(path)?;
     #[cfg(any(test, feature = "fails-to-write"))]
     if path
         .file_name()
@@ -611,6 +611,141 @@ fn create_file(path: &Path) -> io::Result<File> {
         return File::open(path);
     }
     Ok(file)
+}
+
+/// Guards a file input when opening the files a decode writes. A stream
+/// supplied in memory or on standard input uses the default, empty guard.
+#[derive(Clone, Debug, Default)]
+pub struct OutputGuard {
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
+    #[cfg(windows)]
+    input: Option<std::sync::Arc<File>>,
+}
+
+impl OutputGuard {
+    pub(crate) fn for_input(path: &Path) -> io::Result<Self> {
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_file() {
+            return Ok(Self::default());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Ok(Self {
+                identity: Some((metadata.dev(), metadata.ino())),
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // Windows enforces this share mode by file, including all hard
+            // links to it. Other readers and renames can still go ahead.
+            const SHARE_READ_AND_DELETE: u32 = 0x1 | 0x4;
+            let file = File::options()
+                .read(true)
+                .share_mode(SHARE_READ_AND_DELETE)
+                .open(path)?;
+            Ok(Self {
+                input: Some(std::sync::Arc::new(file)),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(Self::default())
+    }
+
+    #[cfg(unix)]
+    fn check_metadata(&self, path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+        if self.identity == Some((metadata.dev(), metadata.ino())) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is the input file", path.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks an existing target before opening any of a group of files.
+    /// Special files are opened only when the writer is ready to use them.
+    ///
+    /// # Errors
+    /// On an alias of the input file or an existing file that cannot be
+    /// opened for writing on Windows while the input is held.
+    pub fn check(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        if self.identity.is_some()
+            && let Ok(metadata) = path.metadata()
+        {
+            self.check_metadata(path, &metadata)?;
+        }
+        #[cfg(windows)]
+        if self.input.is_some() && path.metadata().is_ok_and(|m| m.is_file()) {
+            File::options()
+                .write(true)
+                .open(path)
+                .map_err(|e| writing(path, e))?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = path;
+        Ok(())
+    }
+
+    /// Creates or truncates an accepted output, preserving the input even
+    /// where its name can also reach the output.
+    ///
+    /// # Errors
+    /// When the output cannot be opened or would overwrite the input.
+    pub fn create(&self, path: &Path) -> io::Result<File> {
+        #[cfg(unix)]
+        if self.identity.is_some() {
+            // Check the opened file itself, so changing a link between
+            // looking at the path and opening it cannot truncate the input.
+            let file = File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)?;
+            let metadata = file.metadata()?;
+            self.check_metadata(path, &metadata)?;
+            if metadata.is_file() {
+                file.set_len(0)?;
+            }
+            return Ok(file);
+        }
+        File::create(path)
+    }
+
+    /// Checks a late-written report without creating it or truncating a
+    /// previous report. A device or pipe is only opened for the actual write.
+    ///
+    /// # Errors
+    /// On an input alias, an inaccessible existing file, or a missing or
+    /// invalid parent directory.
+    pub fn check_sidecar(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        self.check(path)?;
+        match path.metadata() {
+            Ok(m) if m.is_file() || m.is_dir() => {
+                File::options().write(true).open(path)?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                if !parent.metadata()?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "report parent is not a directory",
+                    ));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
 }
 
 /// `e`, what a write to `path`, or its closing, failed with, with the file
@@ -768,6 +903,8 @@ pub fn causes(error: &anyhow::Error) -> impl Iterator<Item = &(dyn std::error::E
 pub struct PcmFile {
     path: PathBuf,
     form: PcmForm,
+    input: OutputGuard,
+    buffer: usize,
     /// The channels' names, as the decode gave them before the first frame.
     names: Vec<String>,
     /// The WAVE speaker bit of each channel, as the decode gave them.
@@ -836,20 +973,30 @@ impl PcmFile {
     }
 
     fn create_buffered(path: &Path, form: PcmForm, buffer: usize) -> Result<Self> {
-        let mut outs = Vec::new();
-        let mut made = Vec::new();
+        let mut out = Self::configured(path, form, OutputGuard::default(), buffer);
         if !form.split {
-            let file = create_file(path).with_context(|| format!("creating {}", path.display()))?;
-            outs.push(Output::Raw(BufWriter::with_capacity(buffer, file)));
-            made.push(path.to_path_buf());
+            out.open_single()
+                .with_context(|| format!("creating {}", path.display()))?;
         }
-        Ok(Self {
+        Ok(out)
+    }
+
+    /// Prepares a decode output without touching any destination. The
+    /// first accepted frame's call to [`PcmSink::begin`] creates the files.
+    pub fn deferred(path: &Path, form: PcmForm, input: OutputGuard) -> Self {
+        Self::configured(path, form, input, BUFFER)
+    }
+
+    fn configured(path: &Path, form: PcmForm, input: OutputGuard, buffer: usize) -> Self {
+        Self {
             path: path.to_path_buf(),
             form,
+            input,
+            buffer,
             names: Vec::new(),
             masks: Vec::new(),
-            outs,
-            made,
+            outs: Vec::new(),
+            made: Vec::new(),
             converter: None,
             sample_bytes: 0,
             begun: false,
@@ -860,7 +1007,15 @@ impl PcmFile {
             labels_last: false,
             converted: Vec::new(),
             lanes: Vec::new(),
-        })
+        }
+    }
+
+    fn open_single(&mut self) -> io::Result<()> {
+        let file = create_file(&self.path, &self.input)?;
+        self.outs
+            .push(Output::Raw(BufWriter::with_capacity(self.buffer, file)));
+        self.made.push(self.path.clone());
+        Ok(())
     }
 
     /// The files of a split output are named with the label after the
@@ -981,13 +1136,18 @@ impl PcmFile {
     fn open_split(&mut self, spec: WavSpec) -> io::Result<()> {
         let channels = usize::from(spec.channels);
         let labels = file_labels(&self.names, channels);
-        for (k, label) in labels.iter().enumerate() {
+        let mut paths = Vec::with_capacity(labels.len());
+        for label in &labels {
             let path = if self.labels_last {
                 label_after(&self.path, label)
             } else {
                 mono_file(&self.path, label)
             };
-            let file = create_file(&path)
+            self.input.check(&path)?;
+            paths.push(path);
+        }
+        for (k, path) in paths.into_iter().enumerate() {
+            let file = create_file(&path, &self.input)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             self.made.push(path);
             let raw = BufWriter::with_capacity(MONO_BUFFER, file);
@@ -1034,6 +1194,13 @@ impl PcmSink for PcmFile {
         let begun = if self.form.split {
             self.open_split(written)
         } else {
+            if self.outs.is_empty()
+                && self.made.is_empty()
+                && let Err(e) = self.open_single()
+            {
+                let e = io::Error::new(e.kind(), format!("creating {}: {e}", self.path.display()));
+                return self.failing(Err(e));
+            }
             match self.outs.pop() {
                 Some(Output::Raw(raw)) => {
                     match Output::begin(raw, self.form.container, written, self.bext()) {

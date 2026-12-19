@@ -7,7 +7,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
 
 use crate::input;
@@ -1588,7 +1588,10 @@ impl Delivery {
 
 /// Runs the command.
 pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) -> Result<bool> {
-    let mut file = PcmFile::create_as(output, opts.pcm_form())?;
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
+    let mut file = PcmFile::deferred(output, opts.pcm_form(), input);
     // what the file could not take back goes with the error
     let decoded = decode(source, opts, &mut file, err).map_err(|e| carrying(e, file.given_up()))?;
     decoded.print_summary(err)?;
@@ -1769,6 +1772,9 @@ pub fn run_every(
     err: &mut dyn Write,
 ) -> Result<Verdict> {
     let started = Instant::now();
+    let input_guard = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
     // the checks of `verify`, beside the decode, as every TrueHD delivery runs
     // them
     let check = crate::verify::spawn_stream_check(source);
@@ -1790,20 +1796,13 @@ pub fn run_every(
             made.keep_duplicates(keep_duplicates);
             for &p in &carried {
                 let path = presentation_file(output, p);
+                if !form.split {
+                    input_guard.check(&path)?;
+                }
                 let mut shaper = Shaper::new(order, OnError::Conceal);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
-                let file = match PcmFile::create_as(&path, form) {
-                    Ok(file) => file,
-                    Err(e) => {
-                        // a file that cannot be made fails the output as a
-                        // write does: the others made before it go
-                        for w in &mut every {
-                            PcmSink::nothing(&mut w.file);
-                        }
-                        return Err(e);
-                    }
-                };
+                let file = PcmFile::deferred(&path, form, input_guard.clone());
                 every.push(Written {
                     presentation: p,
                     file,

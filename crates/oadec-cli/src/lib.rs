@@ -216,9 +216,9 @@ enum Command {
         /// else is written to standard output then: the summary, the
         /// warnings and the verdict go to standard error.
         ///
-        /// A sample output file replaces an existing file, and is opened
-        /// before the input: an input that cannot be opened leaves it empty,
-        /// and an input that contains no stream has it removed.
+        /// A decode opens its output after accepting the input stream.
+        /// An existing output stays intact if the input cannot be opened
+        /// or contains no usable stream.
         #[arg(short, long)]
         output: PathBuf,
         /// Presentation to decode (0 = 2ch, 1 = 6ch, 2 = 8ch, 3 = 16ch objects);
@@ -829,6 +829,14 @@ impl std::io::Write for ObjectRemarks<'_> {
     }
 }
 
+impl Drop for ObjectRemarks<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.err.write_all(&self.pending);
+        }
+    }
+}
+
 fn run_eac3_objects(
     source: &Source,
     output: &std::path::Path,
@@ -838,6 +846,15 @@ fn run_eac3_objects(
     fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<Verdict> {
+    use anyhow::Context as _;
+
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
+    if let Some(dir) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    damf::check_object_output(&input, output, options)?;
     let fill = args::aht_coupling_fill_said(fill_given, true, options.core.dither);
     let Some(fill) = fill else {
         return eac3_objects::run_as(source, output, options, compat, compat_given, err);
@@ -850,6 +867,26 @@ fn run_eac3_objects(
     let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);
     remarks.err.write_all(&remarks.pending)?;
     result
+}
+
+#[cfg(test)]
+#[test]
+fn r14_p1_a_panic_releases_pending_object_remarks() {
+    use std::io::Write as _;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut err = Vec::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut remarks = ObjectRemarks {
+            err: &mut err,
+            fill: Some("accepted job"),
+            pending: Vec::new(),
+        };
+        writeln!(remarks, "early remark").unwrap();
+        panic!("before acceptance");
+    }));
+    assert!(result.is_err());
+    assert_eq!(err, b"early remark\n");
 }
 
 /// Standard input, where the command line names it (`-`), to be read once as

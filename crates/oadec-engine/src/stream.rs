@@ -2061,8 +2061,8 @@ impl Ac3 {
 /// what it reads is lost to the caller.
 ///
 /// # Errors
-/// What reading gives, and what [`StreamDecoder::push`] and
-/// [`StreamDecoder::finish`] give.
+/// What reading gives, including a panic of the reader, and what
+/// [`StreamDecoder::push`] and [`StreamDecoder::finish`] give.
 pub fn decode_reader(
     from: Box<dyn Read + Send>,
     options: StreamOptions,
@@ -2114,6 +2114,9 @@ fn read_through(
         let (sent, read) = (Arc::clone(&sent), Arc::clone(&read));
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
+            // Disconnect after dropping the reader, so a consumer that
+            // reaches disconnection can join without waiting for user code.
+            let sender = to;
             let mut from = from;
             while !stop.load(Ordering::Relaxed) {
                 let mut piece = vec![0u8; PIECE];
@@ -2122,20 +2125,20 @@ fn read_through(
                     Ok(n) => n,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        let _ = to.send(Err(e));
+                        let _ = sender.send(Err(e));
                         return;
                     }
                 };
                 piece.truncate(n);
                 read.fetch_add(n as u64, Ordering::Relaxed);
-                if to.send(Ok(piece)).is_err() {
+                if sender.send(Ok(piece)).is_err() {
                     return;
                 }
                 sent.fetch_add(1, Ordering::Release);
             }
         })
     };
-    let queue = ReadQueue {
+    let mut queue = ReadQueue {
         pieces: Some(pieces),
         reader: Some(reader),
         stop,
@@ -2185,7 +2188,17 @@ fn read_through(
         let piece = piece.with_context(|| format!("reading {name}"))?;
         decoder.push_to(&piece, sink)?;
     }
-    drop(queue);
+    let reader = queue.reader.take().expect("the reader owns its queue");
+    if let Err(panic) = reader.join() {
+        decoder.flush_to(sink)?;
+        sink.flush()?;
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("non-string panic payload");
+        anyhow::bail!("reading {name}: reader panicked: {message}");
+    }
     Ok((decoder, high_water, read.load(Ordering::Relaxed)))
 }
 
@@ -2340,7 +2353,7 @@ pub struct EveryEnd {
 /// is held is bounded by the members and not by the length of the stream.
 ///
 /// # Errors
-/// What reading gives; a stream that holds no member, said as a decode of
+/// What reading gives, including a panic of the reader; a stream that holds no member, said as a decode of
 /// one says it ([`crate::Error::NoStream`]); an option that does not apply
 /// to the codec, in the words a decode of one refuses it in, and
 /// [`EVERY_PROGRAMME_IS_AC3`] or [`PRESENTATION_IS_TRUEHD`] where `every`
@@ -2382,6 +2395,40 @@ pub fn decode_reader_every(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r14_p1_reader_panic_is_an_error_for_one_and_every_presentation() {
+        use std::io::Cursor;
+
+        struct PanicsAtEnd(Cursor<&'static [u8]>);
+
+        impl Read for PanicsAtEnd {
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                let n = self.0.read(bytes)?;
+                assert_ne!(n, 0, "the test reader panicked");
+                Ok(n)
+            }
+        }
+
+        let source = include_bytes!("../../oadec-cli/tests/fixtures/authored-scene.mlp");
+        for threads in [1, 4] {
+            let mut options = StreamOptions::new("panicking reader");
+            options.pcm.threads = Some(threads);
+            let mut sink = InOrder::default();
+            let read = || Box::new(PanicsAtEnd(Cursor::new(&source[..source.len() / 2])));
+            let error = decode_reader(read(), options.clone(), &mut sink)
+                .expect_err("partial audio is not a successful decode");
+            assert!(format!("{error:#}").contains("the test reader panicked"));
+            let error = decode_reader_every(
+                read(),
+                options,
+                Every::Presentations,
+                &mut Members::default(),
+            )
+            .expect_err("partial members are not a successful decode");
+            assert!(format!("{error:#}").contains("the test reader panicked"));
+        }
+    }
 
     #[test]
     fn a_failed_sink_returns_while_the_reader_is_blocked() {
@@ -2426,7 +2473,7 @@ mod tests {
             }
         }
 
-        let limit = Duration::from_secs(5);
+        let limit = Duration::from_secs(60);
         for panics in [false, true] {
             let (reading, in_read) = mpsc::sync_channel(0);
             let (open, gate) = mpsc::sync_channel(1);

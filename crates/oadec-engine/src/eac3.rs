@@ -4534,7 +4534,10 @@ pub fn decode(
     let Some(container) = opts.format.container() else {
         bail!("object output of E-AC-3 JOC streams is not implemented yet");
     };
-    let mut file = crate::decode::PcmFile::create_as(
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
+    let mut file = crate::decode::PcmFile::deferred(
         output,
         crate::output::PcmForm {
             container,
@@ -4542,7 +4545,8 @@ pub fn decode(
             split: opts.split_mono,
             bext: opts.bext,
         },
-    )?;
+        input,
+    );
     let report = match decode_into(source, opts, &mut file, err) {
         Ok(report) => report,
         Err(e) => {

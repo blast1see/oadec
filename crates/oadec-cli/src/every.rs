@@ -140,6 +140,7 @@ struct Member {
 struct Members<'a> {
     asked: &'a Asked,
     err: &'a mut dyn Write,
+    input: oadec_engine::output::OutputGuard,
     by_id: BTreeMap<u8, Member>,
     /// The fill of a hybrid-transform coupling channel, where given, and the
     /// dither, until the first member has opened and the fill is said
@@ -163,7 +164,11 @@ impl Members<'_> {
 
 impl EverySink for Members<'_> {
     fn open(&mut self, id: u8) -> Result<()> {
-        let out = PcmFile::create_as(&file_of(self.asked, id), self.asked.form)?;
+        let out = PcmFile::deferred(
+            &file_of(self.asked, id),
+            self.asked.form,
+            self.input.clone(),
+        );
         self.by_id.insert(
             id,
             Member {
@@ -234,15 +239,24 @@ fn say_not_taken_back(lines: Vec<String>) -> io::Result<()> {
 /// Runs the decode of every member, says what it says, and returns the
 /// combined exit code.
 pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
+    let mut input = oadec_engine::output::OutputGuard::default();
     let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) =
         if asked.file.as_os_str() == STDIN {
             (Box::new(piped_stdin()?), STDIN_NAME.to_string(), None)
         } else {
             let name = asked.file.display().to_string();
             let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
+            input = oadec_engine::source::Source::file(&asked.file)
+                .output_guard()
+                .with_context(|| format!("opening {name}"))?;
             let size = file.metadata().ok().map(|m| m.len());
             (Box::new(file), name, size)
         };
+    crate::samples::check_reports(
+        &input,
+        asked.report.as_deref(),
+        asked.pipeline_stats.as_deref(),
+    )?;
     let watcher: Arc<dyn Watcher> = Arc::new(Terminal);
     let options = StreamOptions {
         name: name.clone(),
@@ -258,6 +272,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     let mut members = Members {
         asked,
         err,
+        input: input.clone(),
         by_id: BTreeMap::new(),
         aht_coupling_fill: Some((asked.fill_given, asked.pcm.dither)),
     };
@@ -307,8 +322,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             "units_waiting_bound": end.queue.units_bound,
             "units_waiting_high_water": end.queue.units_high_water,
         });
-        std::fs::write(path, format!("{stats:#}\n"))
-            .with_context(|| format!("writing {}", path.display()))?;
+        crate::samples::write_report(&input, path, format!("{stats:#}\n").as_bytes())?;
     }
     let combined = combined_exit_code(members.iter().map(|(_, m)| m.exit_code()));
     let report = report(
@@ -325,7 +339,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         if path.as_os_str() == crate::pipe::STDOUT {
             io::stdout().write_all(text.as_bytes())?;
         } else {
-            std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+            crate::samples::write_report(&input, path, text.as_bytes())?;
         }
     }
     if asked.json {

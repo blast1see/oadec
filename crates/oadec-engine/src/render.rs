@@ -487,6 +487,12 @@ impl RenderWriter {
             .map_err(|e| crate::output::carrying(e.into(), self.out.given_up()))
     }
 
+    pub(crate) fn discard(mut self) -> Vec<String> {
+        let _ = self.close();
+        self.out.nothing();
+        self.out.given_up()
+    }
+
     fn close(&mut self) -> io::Result<Rendered> {
         self.flush()?;
         let mut said = Vec::new();

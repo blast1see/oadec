@@ -7665,6 +7665,31 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/stream.rs',
      'self.reader.take().filter(JoinHandle::is_finished)',
      'self.reader.take()'),
+    # Round 14, P1: output acceptance, rollback and reader failures.
+    ('r14-p1-open-the-output-before-acceptance',
+     'crates/oadec-engine/src/decode.rs',
+     'PcmFile::deferred(output, opts.pcm_form(), input)',
+     '{ let _ = input; PcmFile::create_as(output, opts.pcm_form())? }'),
+    ('r14-p1-replace-the-input-through-a-link-on-windows',
+     'crates/oadec-engine/src/output.rs',
+     '.share_mode(SHARE_READ_AND_DELETE)',
+     '.share_mode(SHARE_READ_AND_DELETE | 0x2)'),
+    ('r14-p1-treat-a-readers-panic-as-end-of-stream',
+     'crates/oadec-engine/src/stream.rs',
+     'if let Err(panic) = reader.join() {',
+     'if let Err(panic) = reader.join().or::<Box<dyn std::any::Any + Send>>(Ok(())) {'),
+    ('r14-p1-take-back-a-special-file-on-unix',
+     'crates/oadec-spatial/src/lib.rs',
+     'Ok(m) if m.is_file() => {}',
+     'Ok(_) => {}'),
+    ('r14-p1-take-back-the-same-path-again',
+     'crates/oadec-engine/src/damf.rs',
+     '.drain(..)\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))',
+     '.iter().cloned()\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))'),
+    ('r14-p1-drop-pending-remarks-during-a-panic',
+     'crates/oadec-cli/src/lib.rs',
+     'if std::thread::panicking() {\n            let _ = self.err.write_all(&self.pending);',
+     'if false {\n            let _ = self.err.write_all(&self.pending);'),
 ]
 
 
@@ -7839,7 +7864,7 @@ def run(cmd, env=None, timeout=1800):
     own: a suite that never ends, a mutation that loops, is not left running
     behind the pass, nor holding the files the next run of it builds."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=env, start_new_session=os.name != 'nt')
+                            errors='backslashreplace', env=env, start_new_session=os.name != 'nt')
     try:
         out, err = proc.communicate(timeout=timeout)
         timed_out = False
@@ -7930,8 +7955,23 @@ def main():
     began = time.monotonic()
     base = suite(args)
     if base.returncode != 0:
+        target = os.environ.get('CARGO_TARGET_DIR') or os.path.join(ROOT, 'target')
+        log = os.path.abspath(os.path.join(target, 'mutants-baseline.log'))
         print('the suite does not pass before any mutation'
-              + (f' (it did not end in {args.timeout} s)' if base.timed_out else ''))
+              + (f' (it did not end in {args.timeout} s)' if base.timed_out else ''),
+              file=sys.stderr)
+        try:
+            os.makedirs(target, exist_ok=True)
+            with open(log, 'w', encoding='utf-8') as report:
+                report.write(f'cargo exit: {base.returncode}; timed out: {base.timed_out}\n')
+                report.write(f'\n--- stdout ---\n{base.stdout}\n--- stderr ---\n{base.stderr}')
+        except OSError as error:
+            print(f'could not save cargo output to {log}: {error}', file=sys.stderr)
+        else:
+            print(f'cargo output: {log}', file=sys.stderr)
+        for channel, output in (('stdout', base.stdout), ('stderr', base.stderr)):
+            print(f'--- end of cargo {channel} ---', file=sys.stderr)
+            print('\n'.join(output.splitlines()[-25:]), file=sys.stderr)
         return 2
     print(f'baseline green [{round(time.monotonic() - began)} s]\n')
 

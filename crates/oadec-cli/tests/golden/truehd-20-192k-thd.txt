@@ -1156,7 +1156,7 @@ $ oadec decode tests/fixtures/truehd-20-192k.thd -p 3 --format pcm -o <out>/p3.p
 exit 2
 [stderr]
 error: presentation 3 is not available
-[file] p3.pcm: 0 bytes, FNV-1a 64 0xcbf29ce484222325
+[file] p3.pcm: not written
 
 $ oadec decode tests/fixtures/truehd-20-192k.thd --format wav -o <out>/default.wav
 exit 0
