@@ -466,10 +466,23 @@ pub(crate) fn visit_diagnostics<R: oadec_diag::Rule>(
     }
 }
 
+/// The rules of `tally` with findings counted and not listed.
+pub(crate) fn visit_unlisted<R: oadec_diag::Rule>(
+    tally: &oadec_diag::Tally<R>,
+    mut visit: impl FnMut(&'static str, u64),
+) {
+    for (rule, findings) in tally.iter() {
+        if findings.suppressed() > 0 {
+            visit(rule.info().id, findings.suppressed());
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct DeliveryCheck {
     pub(crate) verdict: StreamCheck,
     diagnostics: Vec<(String, Severity, String)>,
+    unlisted: Vec<(&'static str, u64)>,
 }
 
 impl DeliveryCheck {
@@ -479,14 +492,17 @@ impl DeliveryCheck {
         verdict: StreamCheck,
     ) -> Self {
         let mut diagnostics = Vec::new();
+        let mut unlisted = Vec::new();
         if source.diagnostic_watcher().is_some() {
             visit_diagnostics(tally, |kind, severity, message| {
                 diagnostics.push((kind.to_owned(), severity, message.to_owned()));
             });
+            visit_unlisted(tally, |kind, count| unlisted.push((kind, count)));
         }
         Self {
             verdict,
             diagnostics,
+            unlisted,
         }
     }
 
@@ -494,6 +510,9 @@ impl DeliveryCheck {
         if let Some(watcher) = source.diagnostic_watcher() {
             for (kind, severity, message) in &self.diagnostics {
                 watcher.diagnostic(kind, *severity, message, member);
+            }
+            for (kind, count) in &self.unlisted {
+                watcher.unlisted(kind, *count, member);
             }
         }
     }
@@ -773,6 +792,7 @@ fn spawn_under(source: &Source, given_up: Arc<AtomicBool>, followed: bool) -> St
                     DeliveryCheck {
                         verdict,
                         diagnostics: Vec::new(),
+                        unlisted: Vec::new(),
                     }
                 });
             }

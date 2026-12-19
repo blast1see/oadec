@@ -1641,7 +1641,7 @@ impl Written {
         let mut report = output_report(&self.opts, self.sets(), &self.all_losses());
         report["units"] = serde_json::json!(self.pass.stats.units);
         report["bytes"] = serde_json::json!(self.pass.file_bytes);
-        report["format"] = serde_json::json!("truehd");
+        report["format"] = serde_json::json!("TrueHD");
         report
     }
 

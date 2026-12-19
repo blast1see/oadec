@@ -375,6 +375,8 @@ pub struct StreamEnd {
     /// How the queue between the reader and the decode was used; the
     /// default where the bytes were pushed.
     pub queue: QueueStats,
+    /// The rules with findings beyond those listed, and their number.
+    unlisted: Vec<(&'static str, u64)>,
     told: Told,
 }
 
@@ -394,6 +396,13 @@ enum Told {
 }
 
 impl StreamEnd {
+    /// The rules with findings the sink was not told of, as the list of a
+    /// rule is bounded, and the number of them.
+    #[must_use]
+    pub fn unlisted(&self) -> &[(&'static str, u64)] {
+        &self.unlisted
+    }
+
     /// Samples saturated during the TrueHD delivery, before output conversion.
     #[must_use]
     pub fn clipped_samples(&self) -> u64 {
@@ -1441,6 +1450,10 @@ impl TrueHd {
                 Self::fail(self.every, self.lanes.get_mut(k), at, e)?;
             }
         }
+        let mut unlisted = Vec::new();
+        crate::verify::visit_unlisted(&scan.diag.tally, |kind, count| {
+            unlisted.push((kind, count));
+        });
         let check = crate::verify::truehd_check_of(*scan, self.follow);
         if self.lanes.is_empty() {
             return Err(crate::info::no_stream_named(&options.name));
@@ -1488,6 +1501,7 @@ impl TrueHd {
                     units_high_water: self.waiting_high,
                     ..QueueStats::default()
                 },
+                unlisted: unlisted.clone(),
                 told: Told::TrueHd {
                     summary: Box::new(summary),
                     stopped: delivery.stopped,
@@ -1895,6 +1909,10 @@ impl Ac3Lane {
         let Some(report) = eac3::Report::delivered(&options.name, pass, elapsed) else {
             return Err(crate::info::no_stream_named(&options.name));
         };
+        let mut unlisted = Vec::new();
+        crate::verify::visit_unlisted(report.diagnostics(), |kind, count| {
+            unlisted.push((kind, count));
+        });
         Ok(StreamEnd {
             format: match report.syntax() {
                 Some(oadec_eac3::Syntax::Ac3) => Format::Ac3,
@@ -1905,6 +1923,7 @@ impl Ac3Lane {
             units: groups.groups,
             bytes: pushed,
             queue: QueueStats::default(),
+            unlisted,
             told: Told::Ac3 {
                 report: Box::new(report),
                 stopped: groups.stopped,

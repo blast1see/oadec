@@ -653,7 +653,8 @@ write a UTF-8 JSON Lines log. Use `--events -` for standard output. Ordinary
 text summaries then go to standard error. Standard output can carry only
 one stream, so `--events -` conflicts with `--json`, `-o -` and
 `--report -`. A named log requires a destination distinct from the input,
-outputs and reports. With stream-dependent output paths
+outputs and reports, and from a file any standard stream is redirected to.
+With stream-dependent output paths
 (channel decode with `--split-mono`, `--on-layout-change split`, or
 `--joc-tap`), use `--events -`.
 
@@ -663,10 +664,10 @@ records name the walk and count bytes. Streams from stdin omit `total`.
 Updates are limited to ten a second, with a final byte count for each
 walk. `warning` records carry the diagnostic kind and its severity
 (`info`, `warning`, `error`, or `fatal`). The log writes up to 20 warnings
-per kind and summarizes any further warnings of that kind with
+per kind, and per member where there are several, and counts the rest with
 `warnings_omitted`, `omitted_kind` and `omitted`. Member-specific warnings
 and errors carry `member.kind` (`presentation` or `programme`) and
-`member.id`. Omission totals count all members.
+`member.id`. `verify --max-per-rule` can lower the limit of 20.
 
 Diagnostics use the IDs in the [conformance rules](conformance-rules.md)
 and the names in the [loss report schema](schemas/loss-report.schema.json).

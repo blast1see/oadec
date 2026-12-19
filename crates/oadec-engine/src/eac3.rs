@@ -4591,6 +4591,9 @@ pub fn decode(
         crate::verify::visit_diagnostics(&report.pass.diag, |kind, severity, message| {
             watcher.diagnostic(kind, severity, message, None);
         });
+        crate::verify::visit_unlisted(&report.pass.diag, |kind, count| {
+            watcher.unlisted(kind, count, None);
+        });
         crate::decode::diagnose_clipping(watcher, file.clipping(), 0, None);
     }
     Ok(report.findings().report_clean(err)?)

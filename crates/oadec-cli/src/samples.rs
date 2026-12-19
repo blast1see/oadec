@@ -546,6 +546,9 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     if crate::events::active() {
         let packed = end.clipped_samples();
         crate::events::clipping(packed + clipped.map_or(0, |c| c.samples), packed, None);
+        for &(kind, count) in end.unlisted() {
+            crate::events::unlisted(kind, count, None);
+        }
     }
     let Sink { events, err, .. } = sink;
     if let Some(path) = &asked.pipeline_stats {

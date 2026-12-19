@@ -738,3 +738,137 @@ fn reports_describe_the_files_written_without_changing_them() {
         }
     }
 }
+
+/// Every finding a rule counts is in the log or in its omission record, by
+/// whatever path the stream is read and however few are listed.
+#[test]
+fn findings_not_listed_are_counted_in_the_log() {
+    let dir = Dir::new();
+    let input = dir.0.join("damaged.thd");
+    let mut bytes = fixture_bytes(PCM).repeat(6);
+    for at in (900..bytes.len()).step_by(400) {
+        bytes[at] ^= 0x5a;
+    }
+    fs::write(&input, bytes).unwrap();
+    let counted = run(&["verify", path(&input), "--json"]);
+    let counted: Value = serde_json::from_slice(&counted.stdout).unwrap();
+    let counts: Vec<(String, u64)> = counted["diagnostics"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_owned(),
+                r["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert!(counts.iter().any(|(_, n)| *n > 20), "{counts:?}");
+    let log = dir.0.join("events.jsonl");
+    let out = dir.0.join("audio.wav");
+    let report = dir.0.join("report.json");
+    let decode = ["decode", path(&input), "-o", path(&out)];
+    for (args, member) in [
+        (vec!["verify", path(&input)], false),
+        (vec!["verify", path(&input), "--max-per-rule", "1"], false),
+        (vec!["verify", path(&input), "--max-per-rule", "0"], false),
+        (decode.to_vec(), false),
+        ([&decode[..], &["--report", path(&report)]].concat(), false),
+        ([&decode[..], &["-p", "all"]].concat(), true),
+    ] {
+        let o = run(&[&args[..], &["--events", path(&log)]].concat());
+        let rows = records(&fs::read(&log).unwrap(), o.status.code().unwrap());
+        for (rule, count) in &counts {
+            let mine = |r: &&Value| !member || r["member"]["id"] == 0;
+            let written = rows
+                .iter()
+                .filter(|r| r["kind"] == rule.as_str())
+                .filter(mine)
+                .count() as u64;
+            let omitted: u64 = rows
+                .iter()
+                .filter(|r| r["omitted_kind"] == rule.as_str())
+                .filter(mine)
+                .map(|r| r["omitted"].as_u64().unwrap())
+                .sum();
+            assert!(written <= 20);
+            assert_eq!(written + omitted, *count, "{rule}: {args:?}");
+        }
+    }
+}
+
+#[test]
+fn a_redirected_event_log_takes_generated_outputs_and_no_other_stream() {
+    let dir = Dir::new();
+    let log = dir.0.join("events.jsonl");
+    let out = dir.0.join("audio.wav");
+    let args = ["decode", PCM, "-o", path(&out), "--split-mono", "--events"];
+    let o = cli(&[&args[..], &["-"]].concat())
+        .stdout(fs::File::create(&log).unwrap())
+        .output()
+        .unwrap();
+    status(&o, 0);
+    records(&fs::read(&log).unwrap(), 0);
+
+    fs::write(&log, b"keep").unwrap();
+    let o = cli(&["verify", PCM, "--events", path(&log)])
+        .stderr(fs::File::options().append(true).open(&log).unwrap())
+        .output()
+        .unwrap();
+    status(&o, 2);
+    assert!(fs::read(&log).unwrap().starts_with(b"keep"));
+}
+
+#[test]
+fn an_object_report_goes_into_the_folder_the_run_makes() {
+    let dir = Dir::new();
+    for (input, format) in [(OBJECTS, "TrueHD"), (JOC, "E-AC-3")] {
+        let new = dir.0.join(format);
+        let report = new.join("report.json");
+        let o = run(&[
+            "decode",
+            input,
+            "--format",
+            "damf",
+            "-o",
+            path(&new.join("film")),
+            "--report",
+            path(&report),
+        ]);
+        status(&o, 0);
+        let report: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        check_schema(
+            include_str!("../../../docs/schemas/decode-report.schema.json"),
+            &report,
+        );
+        assert_eq!(report["format"], format);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn an_object_report_cannot_replace_the_audio_under_another_name() {
+    let dir = Dir::new();
+    for (k, asked) in [&["--format", "adm"][..], &["--render", "5.1"][..]]
+        .iter()
+        .enumerate()
+    {
+        let wave = dir.0.join(format!("film{k}.wav"));
+        let base = if k == 0 {
+            dir.0.join("film0")
+        } else {
+            wave.clone()
+        };
+        let alias = format!("{}::$DATA", path(&wave));
+        let args = ["decode", OBJECTS, "-o", path(&base), "--report", &alias];
+        let o = run(&[&args[..], asked].concat());
+        status(&o, 2);
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(said.contains("the file is also"), "{said}");
+        let magic = fs::read(&wave).unwrap();
+        assert!(
+            magic.starts_with(b"RIFF") || magic.starts_with(b"RF64") || magic.starts_with(b"BW64"),
+            "the audio was replaced"
+        );
+    }
+}

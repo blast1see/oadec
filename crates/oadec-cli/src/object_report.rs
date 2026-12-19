@@ -1,9 +1,9 @@
 //! The CLI report of an existing object or render delivery.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use oadec_engine::damf::{self, Options};
 use oadec_engine::integrity::{Findings, Verdict};
 use oadec_engine::source::Source;
@@ -47,6 +47,10 @@ impl Asked<'_> {
         };
         outputs.extend(opts.loss_report.iter().cloned());
         crate::events::distinct(path, &outputs)?;
+        // the writer makes the folder of the output, and the check asks for it
+        if let Some(dir) = base.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
         crate::samples::check_reports(&source.output_guard()?, Some(path), None)
     }
 
@@ -54,6 +58,7 @@ impl Asked<'_> {
         self,
         source: &Source,
         data: Option<Value>,
+        loss_report: Option<&Path>,
         findings: Findings,
         err: &mut dyn Write,
     ) -> Result<Verdict> {
@@ -106,7 +111,22 @@ impl Asked<'_> {
                 if path.as_os_str() == crate::pipe::STDOUT {
                     io::stdout().write_all(text.as_bytes())?;
                 } else {
-                    crate::samples::write_report(&source.output_guard()?, path, text.as_bytes())?;
+                    // only now does every output have an identity, which an
+                    // alias of one shares whatever its name is
+                    let mut made: Vec<PathBuf> = report["parts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|part| part.as_str().map(PathBuf::from))
+                        .collect();
+                    made.extend(loss_report.map(Path::to_path_buf));
+                    source
+                        .output_guard()?
+                        .check_sidecar(path)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|()| crate::events::open_apart(path, &made, std::iter::empty()))
+                        .and_then(|mut file| Ok(file.write_all(text.as_bytes())?))
+                        .with_context(|| format!("writing {}", path.display()))?;
                 }
             }
             if self.json {
@@ -132,5 +152,11 @@ pub(crate) fn truehd(
     written.print_summary(err)?;
     written.write_loss_report()?;
     let data = (asked.enabled() || crate::events::active()).then(|| written.output_report());
-    asked.finish(source, data, written.findings()?, err)
+    asked.finish(
+        source,
+        data,
+        opts.loss_report.as_deref(),
+        written.findings()?,
+        err,
+    )
 }

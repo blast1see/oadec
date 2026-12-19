@@ -349,6 +349,11 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             if let MemberEnd::Failed { error, .. } = member {
                 crate::events::member_error(error.as_ref(), event_member(asked.every, *id));
             }
+            if let MemberEnd::Ended(end) = member {
+                for &(kind, count) in end.unlisted() {
+                    crate::events::unlisted(kind, count, Some(event_member(asked.every, *id)));
+                }
+            }
             let packed = match member {
                 MemberEnd::Ended(end) => end.clipped_samples(),
                 MemberEnd::Failed { .. } => 0,

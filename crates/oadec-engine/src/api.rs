@@ -272,25 +272,11 @@ impl Verified {
         }
     }
 
-    /// Visits the first warning or fault message for each rule that fired.
-    pub fn visit_findings(&self, mut visit: impl FnMut(&str, &str)) {
+    /// Visits the rules with findings beyond those listed, and their number.
+    pub fn visit_unlisted(&self, visit: impl FnMut(&str, u64)) {
         match self {
-            Self::TrueHd(report) => {
-                for (rule, tally) in report.diagnostics().iter() {
-                    let info = rule.info();
-                    if info.severity >= Severity::Warning {
-                        visit(info.id, &tally.first.message);
-                    }
-                }
-            }
-            Self::Ac3(report) => {
-                for (rule, tally) in report.diagnostics().iter() {
-                    let info = rule.info();
-                    if info.severity >= Severity::Warning {
-                        visit(info.id, &tally.first.message);
-                    }
-                }
-            }
+            Self::TrueHd(report) => crate::verify::visit_unlisted(report.diagnostics(), visit),
+            Self::Ac3(report) => crate::verify::visit_unlisted(report.diagnostics(), visit),
         }
     }
 

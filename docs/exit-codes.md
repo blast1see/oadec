@@ -302,7 +302,8 @@ for a measurement that is a wrong number under a right name.
 | `--trim-mode` | `--format damf` | `--format adm`, sample outputs and `--render` |
 | `--dolby-origin-tag`, `--adm-allow-non-profile-rate`, `--adm-interpolation` | `--format adm` | `--format damf`, and a sample output |
 | `--fps` | `--format damf` | `--format adm`, and a sample output |
-| `--json`, `--report` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
+| `--json`, `--report` (`decode`) | every output | a named `--report` with an object output and `--on-layout-change split` or `--joc-tap` |
+| `--events` (`decode`, `verify`) | every output | `--events -` with `--json`, `-o -` or `--report -`; a named file with `--split-mono` of channels, `--on-layout-change split` or `--joc-tap`; a log that cannot be written exits 2 |
 | `--on-layout-change stop`, `fixed` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
 | `--on-layout-change fixed` | an AC-3 or E-AC-3 stream | a TrueHD stream, whose decoder has no layout to keep |
 | `--on-layout-change split` | a sample output to a file, with `--split-mono` too, and the object output of a TrueHD stream | `-o -`, `--render`, and the object output of an E-AC-3 programme |

@@ -65,6 +65,9 @@ pub trait Watcher: std::fmt::Debug + Send + Sync {
     ) {
     }
 
+    /// Further diagnostics of `kind` that were counted and not listed.
+    fn unlisted(&self, _kind: &str, _count: u64, _member: Option<u8>) {}
+
     /// A failure scoped to one presentation of a delivery.
     fn member_failed(&self, _member: u8, _error: &(dyn std::error::Error + 'static)) {}
 }

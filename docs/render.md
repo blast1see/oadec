@@ -65,8 +65,7 @@ measured](#what-was-measured), including where it is only approximate.
   `--trim-mode`), `--order`, `--warp-mode none` (which names no mode in an
   object file) and any `--warp-mode` of a layout other than these four, the
   reports and stream options of a decode of
-  channels (`--json`, `--report`, `--pipeline-stats`, `--on-layout-change`,
-  `--start`), `--core-only`, `--decorrelate`, `--programme` and `--joc-tap`.
+  channels (`--pipeline-stats`, `--on-layout-change`, `--start`), `--core-only`, `--decorrelate`, `--programme` and `--joc-tap`.
 - **What it says**: the summary of the object decode, with the line of what
   was written beginning `render LAYOUT:`, and lines beginning `render:` for
   the warp mode a 5.1, 2.0, 5.1.2 or 5.1.4 followed, a WAVE mask that could not be written,

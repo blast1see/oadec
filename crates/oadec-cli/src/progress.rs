@@ -85,6 +85,10 @@ impl Watcher for DiagnosticTerminal {
             member.map(crate::events::Member::presentation),
         );
     }
+
+    fn unlisted(&self, kind: &str, count: u64, member: Option<u8>) {
+        crate::events::unlisted(kind, count, member.map(crate::events::Member::presentation));
+    }
 }
 
 pub(crate) fn diagnosed(source: &Source) -> std::borrow::Cow<'_, Source> {

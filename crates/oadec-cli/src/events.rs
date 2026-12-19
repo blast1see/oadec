@@ -19,11 +19,18 @@ thread_local! {
     static LOG: RefCell<Option<Log>> = const { RefCell::new(None) };
 }
 
+/// The warnings of one kind and member: those in the log, and all of them.
+#[derive(Default)]
+struct Told {
+    written: u64,
+    total: u64,
+}
+
 struct Log {
     writer: Box<dyn Write>,
     sequence: u64,
     error: Option<io::Error>,
-    warnings: BTreeMap<String, u64>,
+    warnings: BTreeMap<(String, Option<Member>), Told>,
     explained_fault: bool,
     explained_loss: bool,
     walking: bool,
@@ -63,7 +70,7 @@ pub(crate) fn stdout() -> bool {
 
 const WARNING_LIMIT: u64 = 20;
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub(crate) struct Member {
     kind: &'static str,
     id: u8,
@@ -121,6 +128,16 @@ pub(crate) fn finding(finding: &oadec_engine::stream::Finding, member: Option<Me
     }
 }
 
+/// Counts warnings the decode found and did not list.
+pub(crate) fn unlisted(kind: &str, count: u64, member: Option<Member>) {
+    with_log(|log| {
+        log.warnings
+            .entry((kind.to_owned(), member))
+            .or_default()
+            .total += count;
+    });
+}
+
 pub(crate) fn warning_at(
     kind: &str,
     severity: Severity,
@@ -130,11 +147,12 @@ pub(crate) fn warning_at(
     declared_loss: bool,
 ) {
     with_log(|log| {
-        let count = log.warnings.entry(kind.to_owned()).or_default();
-        *count += 1;
-        if *count > WARNING_LIMIT {
+        let told = log.warnings.entry((kind.to_owned(), member)).or_default();
+        told.total += 1;
+        if told.written >= WARNING_LIMIT {
             return;
         }
+        told.written += 1;
         let mut event = json!({"type": "warning", "kind": kind, "severity": severity.name(),
             "message": message});
         if let Some(member) = member {
@@ -191,6 +209,7 @@ pub(crate) fn start(command: &Command) -> Result<()> {
         None
     };
     let redirected_out = regular_handle(&io::stdout())?;
+    let redirected_err = regular_handle(&io::stderr())?;
     let check_paths = !stdout || redirected_out.is_some();
     let mut destinations = Vec::new();
     match command {
@@ -222,9 +241,10 @@ pub(crate) fn start(command: &Command) -> Result<()> {
                 );
             }
             if check_paths {
-                if (*split_mono && render.is_none())
-                    || on_layout_change == &Some(crate::args::LayoutChangeArg::Split)
-                    || joc_tap.is_some()
+                if !stdout
+                    && ((*split_mono && render.is_none())
+                        || on_layout_change == &Some(crate::args::LayoutChangeArg::Split)
+                        || joc_tap.is_some())
                 {
                     anyhow::bail!(
                         "a named --events file cannot be checked against generated output paths with --split-mono, --on-layout-change split or --joc-tap; use --events -"
@@ -275,17 +295,24 @@ pub(crate) fn start(command: &Command) -> Result<()> {
     }
     let writer: Box<dyn Write> = if stdout {
         if let Some(out) = &redirected_out {
-            check_open_log(out, &destinations, redirected_in.iter())?;
+            check_open_apart(
+                out,
+                &destinations,
+                redirected_in.iter().chain(&redirected_err),
+            )?;
         }
         Box::new(io::stdout())
     } else {
         distinct(path, &destinations)
             .with_context(|| format!("checking --events {}", path.display()))?;
         Box::new(
-            open_log(
+            open_apart(
                 path,
                 &destinations,
-                redirected_in.iter().chain(&redirected_out),
+                redirected_in
+                    .iter()
+                    .chain(&redirected_out)
+                    .chain(&redirected_err),
             )
             .with_context(|| format!("opening --events {}", path.display()))?,
         )
@@ -374,7 +401,7 @@ fn special_file(error: &io::Error) -> bool {
     )
 }
 
-fn check_open_log<'a>(
+fn check_open_apart<'a>(
     file: &File,
     paths: &[PathBuf],
     standard: impl Iterator<Item = &'a File>,
@@ -385,17 +412,25 @@ fn check_open_log<'a>(
     }
     let guard = OutputGuard::for_open_input(file)?;
     for other in paths {
-        guard.check_open_target(other)?;
+        guard.check_open_target(other).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidInput {
+                anyhow::anyhow!("the file is also {}", other.display())
+            } else {
+                error.into()
+            }
+        })?;
     }
     for other in standard {
         if OutputGuard::same_open_file(file, other)? {
-            anyhow::bail!("--events shares a file with redirected standard input or output");
+            anyhow::bail!("the file is also a redirected standard stream");
         }
     }
     Ok(())
 }
 
-fn open_log<'a>(
+/// Opens a side file and empties it, once the open file is known to be none
+/// of `paths` and `standard`. A file made here goes again when refused.
+pub(crate) fn open_apart<'a>(
     path: &Path,
     paths: &[PathBuf],
     standard: impl Iterator<Item = &'a File>,
@@ -416,7 +451,7 @@ fn open_log<'a>(
             false,
         ),
     };
-    let check = check_open_log(&file, paths, standard).and_then(|()| {
+    let check = check_open_apart(&file, paths, standard).and_then(|()| {
         if is_regular(&file)? {
             file.set_len(0)?;
         }
@@ -436,7 +471,7 @@ fn open_log<'a>(
                 }
                 std::fs::remove_file(name)
             });
-            rollback.with_context(|| format!("removing the event file after {error:#}"))?;
+            rollback.with_context(|| format!("removing the new file after {error:#}"))?;
         }
         return Err(error);
     }
@@ -482,6 +517,10 @@ fn location(path: &Path) -> io::Result<PathBuf> {
     if let Ok(resolved) = path.canonicalize() {
         return Ok(resolved);
     }
+    // A pipe behind /dev/fd has no path to resolve, and is no file to lose.
+    if path.metadata().is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        return Ok(std::path::absolute(path)?);
+    }
     // A dangling link can become the same destination once the log is made.
     // Refuse it while the link is still safe to leave untouched.
     if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
@@ -522,14 +561,17 @@ pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
             json!({"type": "warning", "kind": kind, "severity": severity, "message": message}),
         );
     }
-    for (kind, total) in std::mem::take(&mut log.warnings) {
-        if total > WARNING_LIMIT {
-            let omitted = total - WARNING_LIMIT;
-            log.write(
-                json!({"type": "warning", "kind": "warnings_omitted", "severity": "info",
+    for ((kind, member), told) in std::mem::take(&mut log.warnings) {
+        let omitted = told.total - told.written;
+        if omitted > 0 {
+            let mut event = json!({"type": "warning", "kind": "warnings_omitted",
+                "severity": "info",
                 "message": format!("{omitted} further {kind} warnings omitted"),
-                "omitted_kind": kind, "omitted": omitted}),
-            );
+                "omitted_kind": kind, "omitted": omitted});
+            if let Some(member) = member {
+                event["member"] = json!(member);
+            }
+            log.write(event);
         }
     }
     if number == pipe::EXIT_RECEIVER_CLOSED {

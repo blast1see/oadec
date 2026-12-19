@@ -1664,7 +1664,7 @@ impl Written {
             crate::damf::output_report(&self.opts, [&self.sink].into_iter(), &self.losses);
         report["units"] = serde_json::json!(self.frames);
         report["bytes"] = serde_json::json!(self.bytes);
-        report["format"] = serde_json::json!("eac3");
+        report["format"] = serde_json::json!("E-AC-3");
         report
     }
 

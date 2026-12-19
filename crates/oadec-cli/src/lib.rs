@@ -886,6 +886,7 @@ fn run_eac3_objects(
         report.finish(
             source,
             Some(written.output_report()),
+            options.loss_report.as_deref(),
             written.findings(),
             err,
         )
@@ -1061,6 +1062,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             false,
                         );
                     });
+                    report.visit_unlisted(|kind, count| events::unlisted(kind, count, None));
                 }
                 report.print(json, out, err)?;
                 Ok(if report.clean() {
