@@ -4129,8 +4129,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by cli_eac3::joc_compat_dolby_says_nothing_before_a_refusal
     ('round 8: WP1c --joc-compat dolby said before the first frame is checked',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '    std::fs::create_dir_all(dir)?;\n    if let Some(line) = opts.joc.line() {',
-     '    std::fs::create_dir_all(dir)?;\n    if compat == JocCompat::Dolby {\n        writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;\n    }\n    if let Some(line) = opts.joc.line() {'),
+     '        .to_string();\n    if let Some(line) = opts.joc.line() {',
+     '        .to_string();\n    if compat == JocCompat::Dolby {\n        writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;\n    }\n    if let Some(line) = opts.joc.line() {'),
     # caught by joc_tap::mute_keep_own_zeroes_one_frame_and_the_next_meets_its_matrix
     ('round 8: WP1 the tap takes the splice rule from nowhere',
      'crates/oadec-engine/src/eac3_objects.rs',
