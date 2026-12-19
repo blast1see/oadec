@@ -7690,6 +7690,24 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/tpnp.rs',
      '*out * (1.0 - w) + s * w',
      'f32::from_bits((*out * (1.0 - w) + s * w).to_bits() ^ 1)'),
+    # Round 14 P2: the measured 9.1.6 ceiling targets, in channel order.
+    ('r14-p2-front-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,',
+     'Speaker { position: [-1.0, 1.0, 1.0], ..LTF_045_A }, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,'),
+    ('r14-p2-back-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,',
+     'LTF_045_A, RTF_045_A, LTB_135_A, Speaker { position: [1.0, -1.0, 1.0], ..RTB_135_A }, LTM_A,'),
+    ('r14-p2-middle-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'RTM_A, LW, RW,',
+     'Speaker { position: [1.0, 0.0, 1.0], ..RTM_A }, LW, RW,'),
+    ('r14-p2-middle-ceiling-pair-at-the-walls',
+     'crates/oadec-render/src/layout.rs',
+     'LTM_A,\n            RTM_A, LW, RW,',
+     'Speaker { position: [-1.0, 0.0, 1.0], ..LTM_A },\n'
+     '            Speaker { position: [1.0, 0.0, 1.0], ..RTM_A }, LW, RW,'),
 ]
 
 
