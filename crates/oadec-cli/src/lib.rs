@@ -25,9 +25,11 @@ mod catalog;
 mod compare;
 mod eac3_fields;
 mod ecpl_inject;
+mod events;
 mod every;
 mod joc_config;
 mod joc_offset;
+mod object_report;
 mod pipe;
 mod progress;
 mod render;
@@ -97,6 +99,9 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Write JSON Lines events to FILE, or to standard output with `-`.
+        #[arg(long, value_name = "FILE")]
+        events: Option<PathBuf>,
         /// TrueHD: also decode every presentation the stream carries and
         /// evaluate the lossless check word of every restart header, which
         /// the integrity pass alone cannot; several times slower. AC-3 and
@@ -492,15 +497,18 @@ enum Command {
         /// ... for ADM); an E-AC-3 programme and --render refuse it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
-        /// PCM/WAV/CAF/W64: the report of the decode as JSON, instead of the
+        /// The report of the decode as JSON, instead of the
         /// summary in text: on standard output, or on standard error when the
         /// samples go to standard output (-o -).
         #[arg(long)]
         json: bool,
-        /// PCM/WAV/CAF/W64: write the JSON report of the decode to FILE, `-`
+        /// Write the JSON report of the decode to FILE, `-`
         /// for standard output, which -o - refuses.
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
+        /// Write JSON Lines events to FILE, or to standard output with `-`.
+        #[arg(long, value_name = "FILE")]
+        events: Option<PathBuf>,
         /// Measurement of a decode that reads or writes a pipe: write how the
         /// queue between the reader and the decode was used, and how many
         /// bytes were read, as JSON to FILE.
@@ -842,6 +850,10 @@ impl Drop for ObjectRemarks<'_> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the delivery and its existing diagnostic options"
+)]
 fn run_eac3_objects(
     source: &Source,
     output: &std::path::Path,
@@ -849,6 +861,7 @@ fn run_eac3_objects(
     compat: JocCompat,
     compat_given: bool,
     fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
+    report: object_report::Asked<'_>,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<Verdict> {
     use anyhow::Context as _;
@@ -861,14 +874,33 @@ fn run_eac3_objects(
     }
     damf::check_object_output(&input, output, options)?;
     let fill = args::aht_coupling_fill_said(fill_given, true, options.core.dither);
+    let run = |err: &mut dyn std::io::Write| {
+        if !report.enabled() && !events::active() {
+            return eac3_objects::run_as(source, output, options, compat, compat_given, err);
+        }
+        let written = eac3_objects::write_as(source, output, options, compat, compat_given, err)?;
+        written.print_summary(err)?;
+        written.write_loss_report()?;
+        report.finish(
+            source,
+            Some(written.output_report()),
+            written.findings(),
+            err,
+        )
+    };
     let Some(fill) = fill else {
-        return eac3_objects::run_as(source, output, options, compat, compat_given, err);
+        return run(err);
     };
     let mut remarks = ObjectRemarks {
         err,
         fill: Some(fill),
         pending: Vec::new(),
     };
+    if report.enabled() || events::active() {
+        let result = run(&mut remarks);
+        remarks.err.write_all(&remarks.pending)?;
+        return result;
+    }
     let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);
     remarks.err.write_all(&remarks.pending)?;
     result
@@ -939,11 +971,34 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     let cli = Cli::parse_from(args);
+    let result = events::start(&cli.command).and_then(|_| execute(cli.command));
+    let code = match result {
+        Ok(code) => code,
+        Err(err) => {
+            for line in oadec_engine::output::not_taken_back(&err) {
+                eprintln!("{line}");
+            }
+            eprintln!("error: {err:#}");
+            events::error(err);
+            ExitCode::from(2)
+        }
+    };
+    events::finish(code, &mut std::io::stderr())
+}
+
+#[allow(clippy::print_stderr, reason = "printing is what this one is for")]
+fn execute(command: Command) -> anyhow::Result<ExitCode> {
     // Where a command writes: what it reports to stdout, what it remarks to
     // stderr. Neither is held locked while the command runs, so each line
     // goes out as it did when it was printed.
-    let (out, err) = (&mut std::io::stdout(), &mut std::io::stderr());
-    let result = match cli.command {
+    let (mut stdout, mut summary_err, err) =
+        (std::io::stdout(), std::io::stderr(), &mut std::io::stderr());
+    let out: &mut dyn std::io::Write = if events::stdout() {
+        &mut summary_err
+    } else {
+        &mut stdout
+    };
+    match command {
         Command::Info {
             file,
             json,
@@ -967,6 +1022,7 @@ where
             require_profile,
             census,
             programme,
+            events: _,
         } => {
             let asked = api::VerifyOptions {
                 decode,
@@ -991,7 +1047,12 @@ where
                 None => stream_named(&file).and_then(|source| api::verify(&source, &asked)),
             }
         }
-        .and_then(|report| report.print(json, out, err).map(|()| report.clean()))
+        .and_then(|report| {
+            if events::active() {
+                report.visit_findings(events::warning);
+            }
+            report.print(json, out, err).map(|()| report.clean())
+        })
         .map(|clean| {
             if clean {
                 ExitCode::SUCCESS
@@ -1075,11 +1136,26 @@ where
             on_layout_change,
             json,
             report,
+            events: _,
             pipeline_stats,
             programme,
             decorrelate,
             aht_coupling_fill,
         } => 'decode: {
+            let object_report = object_report::Asked {
+                json,
+                path: report.as_deref(),
+            };
+            if (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
+                && json
+                && report
+                    .as_deref()
+                    .is_some_and(|p| p.as_os_str() == pipe::STDOUT)
+            {
+                break 'decode Err(anyhow::anyhow!(
+                    "--json and --report - both use standard output"
+                ));
+            }
             if metadata_only {
                 let conflict = [
                     (
@@ -1092,7 +1168,6 @@ where
                     ),
                     (split_mono, "cannot be combined with --split-mono"),
                     (start.is_some(), "cannot be combined with --start"),
-                    (report.is_some(), "cannot be combined with --report"),
                     (
                         loss_report.is_some(),
                         "cannot be combined with --loss-report",
@@ -1124,7 +1199,6 @@ where
                     ),
                     (on_error.is_some(), "cannot be combined with --on-error"),
                     (threads.is_some(), "cannot be combined with --threads"),
-                    (json, "cannot be combined with --json"),
                     (
                         pipeline_stats.is_some(),
                         "cannot be combined with --pipeline-stats",
@@ -1220,9 +1294,7 @@ where
                     object_options: given_for_objects || trim_mode.is_some(),
                     order: order.is_some(),
                     warp: warp_mode.map(Warp::from),
-                    sample_options: json
-                        || report.is_some()
-                        || pipeline_stats.is_some()
+                    sample_options: pipeline_stats.is_some()
                         || on_layout_change.is_some()
                         || start.is_some(),
                     channel_options: core_only || decorrelate || programme.is_some(),
@@ -1243,6 +1315,7 @@ where
                     joc_tap: joc_tap.is_some(),
                     aht_coupling_fill,
                     fill_given,
+                    report: object_report,
                 };
                 break 'decode render::decode(asked, joc_compat, joc_compat_given, err).map(
                     |verdict| {
@@ -1409,7 +1482,6 @@ where
             if let Err(e) = pipe::check(&pipe::Asked {
                 format: Format::from(format),
                 to_stdout,
-                json,
                 report: report.as_deref(),
                 stdout_is_terminal: to_stdout && std::io::stdout().is_terminal(),
                 on_layout_change,
@@ -1669,7 +1741,9 @@ where
                         let free = joc_tap
                             .as_deref()
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
-                        match free {
+                        match free.and_then(|()| {
+                            object_report.check(&source, &output, &options, joc_tap.as_deref())
+                        }) {
                             Err(e) => Err(e),
                             Ok(()) => {
                                 run_eac3_objects(
@@ -1679,6 +1753,7 @@ where
                                     joc_compat,
                                     joc_compat_given.is_some(),
                                     fill_given.map(|_| options.aht_coupling_fill),
+                                    object_report,
                                     err,
                                 )
                                 .and_then(|verdict| {
@@ -1760,6 +1835,11 @@ where
                         split: on_layout_change == Some(LayoutChange::Split),
                         threads,
                     };
+                    if object_report.enabled() || events::active() {
+                        return joc_compat_does_nothing(joc_compat_given, err, |err| {
+                            object_report::truehd(&source, &output, &options, object_report, err)
+                        });
+                    }
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)
                     })
@@ -1939,17 +2019,6 @@ where
         } => joc_offset::run(&file, &output, offset_ts_bits).map(|()| ExitCode::SUCCESS),
         Command::Repair { file, output, json } => {
             repair::run(&file, &output, json).map(|()| ExitCode::SUCCESS)
-        }
-    };
-    match result {
-        Ok(code) => code,
-        Err(err) => {
-            // the files the failure could not take back, before its error
-            for line in oadec_engine::output::not_taken_back(&err) {
-                eprintln!("{line}");
-            }
-            eprintln!("error: {err:#}");
-            ExitCode::from(2)
         }
     }
 }

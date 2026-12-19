@@ -1671,6 +1671,20 @@ speed: <masked>
 done
 [file] objects.wav: 3456104 bytes, FNV-1a 64 0x6dc3d60812664fd5
 
+$ oadec decode tests/fixtures/authored-scene.mlp --render 5.1 -o <out>/render.wav
+exit 0
+[stderr]
+note: the first payload of this stream declares no warp mode, so the render reads it as warping; give --warp-mode a mode to choose
+decoded 2400 access units, 96000 samples x 12 channels (0:00:02.000), 0 dropped duplicates
+lossless checks: 21 performed, 0 failed; max_bits violations: 0; segment problems: 0
+channels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11
+speed: <masked>
+render 5.1: 96000 frames x 6 channels (0:00:02.000) in <out>/render.wav
+render: the 5.1 of warp mode warping (docs/render.md)
+metadata: 63 payloads in 63 access units, 36 events (0 restating payloads, 0 out-of-order events), 0 payload errors
+done
+[file] render.wav: 2304116 bytes
+
 $ oadec decode tests/fixtures/authored-scene.mlp --format damf -o <out>/scene
 exit 0
 [stderr]

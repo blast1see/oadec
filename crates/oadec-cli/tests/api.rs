@@ -207,7 +207,7 @@ fn metadata_only_refuses_other_outputs_before_reading_the_input() {
         ("damf", vec!["--render", "7.1"], "without --render"),
         ("damf", vec!["--split-mono"], "--split-mono"),
         ("damf", vec!["--start", "1"], "--start"),
-        ("damf", vec!["--report", "report.json"], "--report"),
+        ("damf", vec!["--on-error", "stop"], "--on-error"),
         (
             "damf",
             vec!["--loss-report", "losses.json"],

@@ -55,6 +55,11 @@ pub trait Walk {
     /// The walk has read `done` bytes of its stream. It is told for every
     /// unit of the stream, so what is done here is done often.
     fn at(&mut self, done: u64);
+
+    /// The exact number of bytes at the end of a completed walk.
+    fn finish(&mut self, done: u64) {
+        let _ = done;
+    }
 }
 
 /// The telling of one walk: to the watcher of its source, or to nobody.
@@ -82,6 +87,13 @@ impl Walking {
     pub fn at(&mut self, done: u64) {
         if let Some(walk) = &mut self.0 {
             walk.at(done);
+        }
+    }
+
+    /// Reports the exact byte count after reading to the end.
+    pub fn finish(&mut self, done: u64) {
+        if let Some(walk) = &mut self.0 {
+            walk.finish(done);
         }
     }
 }

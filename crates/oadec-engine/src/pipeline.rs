@@ -430,6 +430,7 @@ impl Pass {
                 }
             }
         };
+        progress.finish(bytes);
         let end = PassEnd {
             codec,
             bytes,

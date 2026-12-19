@@ -1,0 +1,168 @@
+{
+  "title": "oadec event log record (version 1)",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "schema",
+        "version",
+        "command",
+        "input"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "start"
+          ]
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "schema": {
+          "enum": [
+            1
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "command": {
+          "enum": [
+            "decode",
+            "verify"
+          ]
+        },
+        "input": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "walk",
+        "bytes",
+        "final"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "progress"
+          ]
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "walk": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "final": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "kind",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "warning"
+          ]
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "kind",
+        "chain"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "error"
+          ]
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string"
+        },
+        "chain": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "exit_code"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "finish"
+          ]
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "exit_code": {
+          "enum": [
+            0,
+            2,
+            4,
+            7,
+            141
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

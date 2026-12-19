@@ -7846,6 +7846,26 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
             let mask = reader.read(4)?;
             (mask & 0b1001) | ((mask & 0b0010) << 1) | ((mask & 0b0100) >> 1)
         };'''),
+    ('r14-p6-sequence-starts-at-zero',
+     'crates/oadec-cli/src/events.rs',
+     'event["seq"] = json!(self.sequence);',
+     'event["seq"] = json!(self.sequence - 1);'),
+    ('r14-p6-never-finishes-the-log',
+     'crates/oadec-cli/src/events.rs',
+     'log.write(json!({"type": "finish", "exit_code": number}));',
+     'log.write(json!({"type": "progress", "walk": "reading", "bytes": 0, "final": true}));'),
+    ('r14-p6-invent-a-total-for-stdin',
+     'crates/oadec-cli/src/events.rs',
+     'total: (!log.stdin).then_some(total),',
+     'total: (log.stdin || total > 0).then_some(total),'),
+    ('r14-p6-swallow-event-write-failure',
+     'crates/oadec-cli/src/events.rs',
+     'return if code == ExitCode::SUCCESS {',
+     'return if code != ExitCode::SUCCESS {'),
+    ('r14-p6-claim-silent-damf-wrote-audio',
+     'crates/oadec-engine/src/damf.rs',
+     '"audio_written": !opts.metadata_only,',
+     '"audio_written": true,'),
 ]
 
 

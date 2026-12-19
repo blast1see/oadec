@@ -109,6 +109,26 @@ pub enum Target {
     Binaural,
 }
 
+/// File names a render writes, including the channel suffixes in mono mode.
+#[must_use]
+pub fn output_paths(
+    base: &std::path::Path,
+    target: Target,
+    split: bool,
+) -> Vec<std::path::PathBuf> {
+    if !split {
+        return vec![base.to_path_buf()];
+    }
+    let names = match target {
+        Target::Binaural => vec!["L".to_string(), "R".to_string()],
+        Target::Speakers(layout) => layout.names().iter().map(ToString::to_string).collect(),
+    };
+    crate::output::file_labels(&names, names.len())
+        .iter()
+        .map(|label| crate::output::mono_file(base, label))
+        .collect()
+}
+
 /// The target called `name`: a layout, or `binaural`.
 ///
 /// # Errors

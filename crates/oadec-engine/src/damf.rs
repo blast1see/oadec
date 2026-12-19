@@ -225,35 +225,43 @@ fn check_object_files(
     opts: &Options,
 ) -> Result<()> {
     if let Some(to) = &opts.render {
-        if !to.form.split {
-            input.check(base)?;
+        let target = if to.binaural.is_some() {
+            crate::render::Target::Binaural
         } else {
-            let names = if to.binaural.is_some() {
-                vec!["L".to_string(), "R".to_string()]
-            } else {
-                to.layout.names().iter().map(ToString::to_string).collect()
-            };
-            for label in crate::output::file_labels(&names, names.len()) {
-                input.check(&crate::output::mono_file(base, &label))?;
-            }
+            crate::render::Target::Speakers(to.layout)
+        };
+        for path in crate::render::output_paths(base, target, to.form.split) {
+            input.check(&path)?;
         }
     } else {
-        let name = base
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("output base name")?;
-        let suffixes: &[&str] = if opts.adm {
-            &["wav"]
-        } else if opts.metadata_only {
-            &["atmos", "atmos.metadata"]
-        } else {
-            &["atmos", "atmos.metadata", "atmos.audio"]
-        };
-        for suffix in suffixes {
-            input.check(&base.with_file_name(format!("{name}.{suffix}")))?;
+        for path in object_paths(base, opts.adm, opts.metadata_only)? {
+            input.check(&path)?;
         }
     }
     Ok(())
+}
+
+/// The files of a DAMF set or ADM file, before splitting into further sets.
+///
+/// # Errors
+/// An output base with no valid file name.
+pub fn object_paths(base: &Path, adm: bool, metadata_only: bool) -> Result<Vec<PathBuf>> {
+    base.file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| {
+            let suffixes: &[&str] = if adm {
+                &["wav"]
+            } else if metadata_only {
+                &["atmos", "atmos.metadata"]
+            } else {
+                &["atmos", "atmos.metadata", "atmos.audio"]
+            };
+            suffixes
+                .iter()
+                .map(|suffix| base.with_file_name(format!("{name}.{suffix}")))
+                .collect()
+        })
+        .context("output base name")
 }
 
 fn check_loss_report(input: &crate::output::OutputGuard, report: Option<&Path>) -> Result<()> {
@@ -1132,6 +1140,8 @@ pub(crate) struct Sink {
     ids: BTreeSet<u32>,
     left_out: u64,
     left_out_ids: BTreeSet<u32>,
+    rate: u32,
+    input_bed_channels: usize,
 }
 
 enum Writer {
@@ -1166,6 +1176,9 @@ pub(crate) struct SinkSummary {
     pub(crate) frames: u64,
     pub(crate) channels: usize,
     pub(crate) events: u64,
+    files: Vec<PathBuf>,
+    rate: u32,
+    input_bed_channels: usize,
     /// What the summary line names the output by: its last file, or the
     /// pattern of a render's mono files, which is no file (the files a
     /// refused stream takes away are the writer's own, [`Sink::discard`]).
@@ -1181,7 +1194,7 @@ pub(crate) struct SinkSummary {
 }
 
 impl Sink {
-    fn new(writer: Writer, program: &Program) -> Self {
+    fn new(writer: Writer, program: &Program, rate: u32) -> Self {
         Self {
             writer: Some(writer),
             ids: program_elements(program)
@@ -1190,6 +1203,8 @@ impl Sink {
                 .collect(),
             left_out: 0,
             left_out_ids: BTreeSet::new(),
+            rate,
+            input_bed_channels: program.beds.iter().map(Vec::len).sum(),
         }
     }
 
@@ -1204,7 +1219,7 @@ impl Sink {
     ) -> Result<Self> {
         if let Some(to) = &opts.render {
             let w = crate::render::RenderWriter::create(&dir.join(name), program, rate, to, warp)?;
-            return Ok(Self::new(Writer::Render(Box::new(w)), program));
+            return Ok(Self::new(Writer::Render(Box::new(w)), program, rate));
         }
         if opts.adm {
             let mut options = AdmOptions {
@@ -1220,7 +1235,7 @@ impl Sink {
             }
             let path = dir.join(format!("{name}.wav"));
             match AdmWriter::create(&path, program, rate, &options) {
-                Ok(w) => Ok(Self::new(Writer::Adm(w), program)),
+                Ok(w) => Ok(Self::new(Writer::Adm(w), program, rate)),
                 Err(AdmError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
@@ -1247,7 +1262,7 @@ impl Sink {
                 DamfWriter::create
             };
             match create(dir, name, program, rate, &options) {
-                Ok(w) => Ok(Self::new(Writer::Damf(w), program)),
+                Ok(w) => Ok(Self::new(Writer::Damf(w), program, rate)),
                 Err(DamfError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
                 }
@@ -1376,6 +1391,7 @@ impl Sink {
     }
 
     pub(crate) fn finish(mut self, events: u64) -> Result<SinkSummary> {
+        let files = self.files();
         let w = self.writer.take().expect("a sink is finished once");
         let left_out = (self.left_out > 0).then(|| {
             let ids: Vec<String> = self.left_out_ids.iter().map(u32::to_string).collect();
@@ -1389,7 +1405,11 @@ impl Sink {
                 ),
             )
         });
-        Self::close_or_take_back(w, events, left_out)
+        let mut summary = Self::close_or_take_back(w, events, left_out)?;
+        summary.files = files;
+        summary.rate = self.rate;
+        summary.input_bed_channels = self.input_bed_channels;
+        Ok(summary)
     }
 
     pub(crate) fn finish_metadata(self, events: u64, frames: u64) -> Result<SinkSummary> {
@@ -1407,6 +1427,9 @@ impl Sink {
                 let shown = w.written_paths().last().cloned().unwrap_or_default();
                 let s = w.finish()?;
                 Ok(SinkSummary {
+                    files: Vec::new(),
+                    rate: 0,
+                    input_bed_channels: 0,
                     frames: s.frames,
                     channels: s.channels,
                     events: s.events,
@@ -1421,6 +1444,9 @@ impl Sink {
                 let path = w.path().to_path_buf();
                 let s = w.finish()?;
                 Ok(SinkSummary {
+                    files: Vec::new(),
+                    rate: 0,
+                    input_bed_channels: 0,
                     frames: s.frames,
                     channels: s.channels,
                     events: events - skipped,
@@ -1440,6 +1466,9 @@ impl Sink {
                 let shown = w.path().to_path_buf();
                 let s = (*w).finish()?;
                 Ok(SinkSummary {
+                    files: Vec::new(),
+                    rate: 0,
+                    input_bed_channels: 0,
                     frames: s.frames,
                     channels: s.channels,
                     events: s.events,
@@ -1606,6 +1635,21 @@ pub(crate) fn print_said(sink: &SinkSummary, err: &mut dyn Write) -> io::Result<
 }
 
 impl Written {
+    /// Machine-readable details of the output, before the integrity verdict.
+    #[must_use]
+    pub fn output_report(&self) -> serde_json::Value {
+        let mut report = output_report(
+            &self.opts,
+            self.sets(),
+            &self.all_losses(),
+            self.session.sampling_frequency,
+        );
+        report["units"] = serde_json::json!(self.pass.stats.units);
+        report["bytes"] = serde_json::json!(self.pass.file_bytes);
+        report["format"] = serde_json::json!("truehd");
+        report
+    }
+
     fn target(&self) -> &'static str {
         target(&self.opts)
     }
@@ -1743,6 +1787,63 @@ impl Written {
         f.note_losses(&losses);
         Ok(f)
     }
+}
+
+pub(crate) fn output_report<'a>(
+    opts: &Options,
+    sets: impl Iterator<Item = &'a SinkSummary>,
+    losses: &LossLedger,
+    rate: u32,
+) -> serde_json::Value {
+    use serde_json::{Map, Value, json};
+
+    let mut parts = Vec::new();
+    let mut samples = 0;
+    let mut metadata_events = 0;
+    let mut channels = 0;
+    let mut duration_seconds = 0.0;
+    let mut bed_channels = Vec::new();
+    let mut adm_outside_profile = opts.interpolation == Interpolation::Real;
+    for sink in sets {
+        channels = sink.channels;
+        samples += sink.frames;
+        metadata_events += sink.events;
+        parts.extend(sink.files.iter().map(|path| path.to_string_lossy()));
+        duration_seconds += sink.frames as f64 / f64::from(sink.rate.max(1));
+        bed_channels.push(sink.input_bed_channels);
+        adm_outside_profile |=
+            sink.rate != oadec_spatial::adm::PROFILE_SAMPLE_RATE || !sink.profile.is_empty();
+    }
+    let losses: Map<String, Value> = losses
+        .iter()
+        .map(|(kind, count)| (kind.name().to_owned(), json!(count)))
+        .collect();
+    json!({
+        "schema": 1,
+        "output": {
+            "format": opts.render.as_ref().map_or_else(|| target(opts), |to| to.form.container.name()),
+            "channels": channels,
+            "rate": rate,
+        },
+        "samples": samples,
+        "parts": parts,
+        "events": [],
+        "object_output": {
+            "target": target(opts),
+            "render_layout": opts.render.as_ref().map(crate::render::RenderTo::name),
+            "audio_written": !opts.metadata_only,
+            "bed_conform": (opts.render.is_none()).then_some(opts.bed_conform),
+            "adm_profile": opts.adm.then_some(if adm_outside_profile {
+                "outside_profile"
+            } else {
+                "dolby_atmos"
+            }),
+            "duration_seconds": duration_seconds,
+            "input_bed_channels": bed_channels,
+            "metadata_events": metadata_events,
+            "losses": losses,
+        },
+    })
 }
 
 /// The name of set `k`, counted from 1, of a file named `path`: the name
@@ -2812,6 +2913,9 @@ mod tests {
     fn the_profile_guard_is_printed_and_read_by_nothing_else() {
         let line = "adm: profile limit: 124 audioObject elements, more than the 123 the profile allows (MAX_ELEMENT_COUNT)";
         let sink = SinkSummary {
+            files: Vec::new(),
+            rate: 0,
+            input_bed_channels: 0,
             frames: 0,
             channels: 0,
             events: 0,

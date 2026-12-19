@@ -1,0 +1,171 @@
+{
+  "title": "oadec decode report (version 1 for object outputs)",
+  "type": "object",
+  "required": [
+    "stream",
+    "format",
+    "output",
+    "samples",
+    "units",
+    "bytes",
+    "events",
+    "parts",
+    "findings",
+    "first_problem",
+    "verdict",
+    "exit_code"
+  ],
+  "properties": {
+    "schema": {
+      "enum": [
+        1
+      ]
+    },
+    "stream": {
+      "type": "string"
+    },
+    "format": {
+      "type": "string"
+    },
+    "output": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "format": {
+          "type": "string"
+        },
+        "channels": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rate": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "samples": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "units": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "first_problem": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "verdict": {
+      "enum": [
+        "clean",
+        "lossy",
+        "faulty"
+      ]
+    },
+    "exit_code": {
+      "enum": [
+        0,
+        4,
+        7
+      ]
+    },
+    "object_output": {
+      "type": "object",
+      "required": [
+        "target",
+        "render_layout",
+        "audio_written",
+        "bed_conform",
+        "adm_profile",
+        "duration_seconds",
+        "input_bed_channels",
+        "metadata_events",
+        "losses"
+      ],
+      "properties": {
+        "target": {
+          "enum": [
+            "damf",
+            "adm",
+            "render"
+          ]
+        },
+        "render_layout": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "audio_written": {
+          "type": "boolean"
+        },
+        "bed_conform": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "adm_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "input_bed_channels": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "metadata_events": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "losses": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true
+}

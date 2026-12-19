@@ -1649,6 +1649,7 @@ pub struct Written {
     seq_gaps: u64,
     frames: u64,
     rows_written: u64,
+    bytes: u64,
     losses: LossLedger,
     stats: oadec_eac3::ProgramStats,
     /// `--joc-compat`, for the loss report's `policy`.
@@ -1656,6 +1657,21 @@ pub struct Written {
 }
 
 impl Written {
+    /// Machine-readable details of the output, before the integrity verdict.
+    #[must_use]
+    pub fn output_report(&self) -> serde_json::Value {
+        let mut report = crate::damf::output_report(
+            &self.opts,
+            [&self.sink].into_iter(),
+            &self.losses,
+            self.rate,
+        );
+        report["units"] = serde_json::json!(self.frames);
+        report["bytes"] = serde_json::json!(self.bytes);
+        report["format"] = serde_json::json!("eac3");
+        report
+    }
+
     fn target(&self) -> &'static str {
         crate::damf::target(&self.opts)
     }
@@ -2078,8 +2094,10 @@ pub fn write_as(
         w.end_unit(remarks)
     };
 
+    let mut frame_bytes = 0;
     let pass = (|| -> Result<(u64, u64)> {
         let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
+            frame_bytes += bytes.len() as u64;
             decoder.push(bytes, header)?;
             while let Some(frame) = decoder.pop() {
                 handle(&frame)?;
@@ -2184,6 +2202,7 @@ pub fn write_as(
         seq_gaps,
         frames,
         rows_written,
+        bytes: frame_bytes + skipped,
         losses,
         stats,
         compat,

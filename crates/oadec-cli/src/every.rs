@@ -180,6 +180,9 @@ impl EverySink for Members<'_> {
     }
 
     fn event(&mut self, id: u8, event: &StreamEvent) -> Result<()> {
+        if let StreamEvent::Finding(f) = event {
+            crate::events::warning(&f.rule, &f.message);
+        }
         if let StreamEvent::Remark(line) = event {
             // what the decode of one says, said of its member
             let noun = noun(self.asked.every);
@@ -324,6 +327,13 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         crate::samples::write_report(&input, path, format!("{stats:#}\n").as_bytes())?;
     }
     let combined = combined_exit_code(members.iter().map(|(_, m)| m.exit_code()));
+    if crate::events::active() {
+        for (_, member) in &members {
+            if let MemberEnd::Failed { error, .. } = member {
+                crate::events::member_error(error);
+            }
+        }
+    }
     let report = report(
         &name,
         asked,
@@ -359,11 +369,17 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     }
     let noun = noun(asked.every);
     let mut stdout = io::stdout();
+    let mut summary_err = io::stderr();
+    let out: &mut dyn Write = if crate::events::stdout() {
+        &mut summary_err
+    } else {
+        &mut stdout
+    };
     for (id, member) in &members {
         writeln!(err, "{noun} {id}: {}", file_of(asked, *id).display())?;
         match member {
             MemberEnd::Ended(end) => {
-                end.print_summary(&mut stdout, &mut *err)?;
+                end.print_summary(out, &mut *err)?;
                 for line in written.get(id).map_or(&[][..], |w| w.said.as_slice()) {
                     writeln!(err, "{line}")?;
                 }

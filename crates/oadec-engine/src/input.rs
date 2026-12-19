@@ -46,6 +46,7 @@ pub fn for_each_unit_with(
     let mut progress = source.walk("reading", file_bytes);
     let mut extractor = Extractor::new();
     let mut buf = vec![0u8; chunk];
+    let mut bytes = 0;
     loop {
         let n = file
             .read(&mut buf)
@@ -53,6 +54,7 @@ pub fn for_each_unit_with(
         if n == 0 {
             break;
         }
+        bytes += n as u64;
         extractor.push(&buf[..n]);
         while let Some(unit) = extractor.next_unit()? {
             progress.at(unit.offset);
@@ -63,6 +65,7 @@ pub fn for_each_unit_with(
     for unit in rest {
         on_unit(unit)?;
     }
+    progress.finish(bytes);
     // The line is cleared when `progress` is dropped, which covers the `?`
     // paths above as well as this one.
     Ok(PassSummary {

@@ -691,6 +691,7 @@ impl StreamDecoder {
             Codec::Ac3(a) => a.finish(&self.options, self.pushed, sink, elapsed)?,
         };
         members.sort_by_key(|(id, _)| *id);
+        self.walking.finish(self.pushed);
         Ok((format, members))
     }
 

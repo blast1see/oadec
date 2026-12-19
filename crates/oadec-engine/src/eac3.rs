@@ -149,6 +149,7 @@ fn frames_and_gaps(
             if eof {
                 on_gap(base, false, window.len() as u64);
                 skipped += window.len() as u64;
+                base += window.len() as u64;
                 break;
             }
             continue;
@@ -188,6 +189,7 @@ fn frames_and_gaps(
             if eof {
                 on_gap(base, false, window.len() as u64);
                 skipped += window.len() as u64;
+                base += window.len() as u64;
                 break;
             }
             let most = (header.frame_bytes - window.len()).max(read_bytes);
@@ -216,6 +218,7 @@ fn frames_and_gaps(
     }
     // The line is cleared when `progress` is dropped, which also covers the
     // `?` on on_frame above.
+    progress.finish(base);
     Ok((frames, sync_errors, skipped))
 }
 
@@ -4375,6 +4378,10 @@ impl crate::pipeline::Stage for Checking {
 }
 
 impl Report {
+    pub(crate) fn diagnostics(&self) -> &Diag {
+        &self.pass.diag
+    }
+
     /// The report of a decode whose pass a stream drove, as [`decode_into`]
     /// gives it; `None` where the stream held no whole syncframe.
     pub(crate) fn delivered(

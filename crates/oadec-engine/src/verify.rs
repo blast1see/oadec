@@ -1455,6 +1455,10 @@ fn concluded(
 }
 
 impl Report {
+    pub(crate) fn diagnostics(&self) -> &oadec_diag::Tally<RuleId> {
+        &self.scan.diag.tally
+    }
+
     /// Whether the stream is of the FBB syntax, Meridian Lossless Packing as
     /// DVD-Audio carries it, and not Dolby TrueHD.
     #[must_use]

@@ -389,12 +389,14 @@ impl StreamSink for Sink<'_> {
             }
             StreamEvent::ConfigChange {
                 policy: LayoutChange::Split,
+                what,
                 new,
                 new_rate,
                 new_names,
                 new_masks,
                 ..
             } => {
+                crate::events::warning("layout_change", what);
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
                         (Some(layout), Some(rate)) => {
@@ -404,7 +406,8 @@ impl StreamSink for Sink<'_> {
                     }
                 }
             }
-            StreamEvent::ConfigChange { .. } | StreamEvent::Finding(_) => {}
+            StreamEvent::Finding(f) => crate::events::warning(&f.rule, &f.message),
+            StreamEvent::ConfigChange { what, .. } => crate::events::warning("layout_change", what),
         }
         self.events.push(event.clone());
         Ok(())
@@ -538,6 +541,11 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     };
     let said = sink.said();
     let clipped = sink.clipped();
+    if crate::events::active()
+        && let Some(clipped) = &clipped
+    {
+        crate::events::warning("clipping", &format!("{} samples clipped", clipped.samples));
+    }
     let Sink { events, err, .. } = sink;
     if let Some(path) = &asked.pipeline_stats {
         let stats = json!({
@@ -580,7 +588,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     // what a decode to a file prints on stdout goes to stderr when the
     // samples take stdout
     let mut stdout = io::stdout();
-    if to_stdout {
+    if to_stdout || crate::events::stdout() {
         let mut out = Vec::new();
         end.print_summary(&mut out, &mut *err)?;
         err.write_all(&out)?;

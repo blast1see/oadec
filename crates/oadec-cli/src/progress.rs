@@ -1,4 +1,4 @@
-//! A progress line on the terminal, and nothing at all anywhere else.
+//! A progress line on the terminal and optional JSON Lines progress.
 //!
 //! A decode of a feature film reads several gigabytes and takes minutes. This
 //! draws how far it has got, in place, on stderr:
@@ -50,7 +50,7 @@ pub struct Terminal;
 
 impl Watcher for Terminal {
     fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk> {
-        Box::new(Progress::new(what, total))
+        watched_walk(Progress::new(what, total), what, total)
     }
 }
 
@@ -67,7 +67,31 @@ pub struct Unmeasured;
 
 impl Watcher for Unmeasured {
     fn begin(&self, what: &'static str, _total: u64) -> Box<dyn Walk> {
-        Box::new(Progress::unmeasured(what))
+        watched_walk(Progress::unmeasured(what), what, 0)
+    }
+}
+
+struct LoggedWalk {
+    terminal: Progress,
+    events: crate::events::Walk,
+}
+
+impl Walk for LoggedWalk {
+    fn at(&mut self, done: u64) {
+        self.terminal.at(done);
+        self.events.at(done);
+    }
+
+    fn finish(&mut self, done: u64) {
+        self.events.finish(done);
+    }
+}
+
+fn watched_walk(terminal: Progress, what: &'static str, total: u64) -> Box<dyn Walk> {
+    if let Some(events) = crate::events::Walk::begin(what, total) {
+        Box::new(LoggedWalk { terminal, events })
+    } else {
+        Box::new(terminal)
     }
 }
 

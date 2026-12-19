@@ -264,6 +264,28 @@ pub enum Verified {
 }
 
 impl Verified {
+    /// Visits the first warning or fault message for each rule that fired.
+    pub fn visit_findings(&self, mut visit: impl FnMut(&str, &str)) {
+        match self {
+            Self::TrueHd(report) => {
+                for (rule, tally) in report.diagnostics().iter() {
+                    let info = rule.info();
+                    if info.severity >= Severity::Warning {
+                        visit(info.id, &tally.first.message);
+                    }
+                }
+            }
+            Self::Ac3(report) => {
+                for (rule, tally) in report.diagnostics().iter() {
+                    let info = rule.info();
+                    if info.severity >= Severity::Warning {
+                        visit(info.id, &tally.first.message);
+                    }
+                }
+            }
+        }
+    }
+
     /// Whether the stream is clean: exit code 0, where anything else is 7.
     #[must_use]
     pub fn clean(&self) -> bool {

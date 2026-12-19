@@ -645,3 +645,37 @@ a reader. What they stand on is `oadec_engine::pipeline`: a `Pass` reads a
 reader once and lends every unit to the `Stage`s it is given, in their order.
 A unit is lent for one call and a stage copies what it keeps; the compiler
 holds it to that.
+
+## Machine-readable progress and delivery reports
+
+`oadec decode INPUT --events FILE` and `oadec verify INPUT --events FILE`
+write a UTF-8 JSON Lines log. Use `--events -` for standard output. Ordinary
+text summaries then go to standard error. Standard output can carry only
+one stream, so `--events -` conflicts with `--json`, `-o -` and
+`--report -`. A named log requires a destination distinct from the input,
+outputs and reports. With stream-dependent output paths
+(channel decode with `--split-mono`, `--on-layout-change split`, or
+`--joc-tap`), use `--events -`.
+
+Every record has a `type` and a `seq` starting at 1. The `start` record
+identifies the schema, oadec version, command and input. `progress`
+records name the walk and count bytes. Streams from stdin omit `total`.
+Updates are limited to ten a second, with a final byte count for each
+walk. `warning` records identify diagnostics by rule or kind. `error`
+records contain a kind and a message chain. The `finish` record carries
+the exit code and ends the log. A destination rejected before opening,
+an interrupted process or a failed log write can leave no finish record.
+Each line is flushed. If a write fails after the log opens, decoding
+continues, the failure is reported once on stderr, and a successful
+decode exits 2. An unsuccessful decode retains its exit code.
+
+`decode --json` and `decode --report FILE` also describe DAMF, ADM and
+`--render` deliveries. These reports include the files written, whether
+they carry audio, the input bed channel counts for each set, the bed
+conformance setting, the ADM profile status,
+the render layout, the duration and counts keyed by loss kind. Use
+`--report -` for a report on standard output. For split object sets
+and JOC taps, use `--json` or `--report -`.
+
+The schemas cover [event records](schemas/events.schema.json) and
+[reports for one delivery](schemas/decode-report.schema.json).
