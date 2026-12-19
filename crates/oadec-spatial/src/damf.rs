@@ -559,12 +559,22 @@ impl DamfWriter {
 fn open_metadata_file(path: &Path) -> io::Result<File> {
     // Replace the name, rather than truncating its target. An existing
     // metadata name may be a link to the audio file of the set.
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(crate::making(path, e)),
-    }
-    File::create_new(path).map_err(|e| crate::making(path, e))
+    // A file closed to writing, a directory, a pipe or a device stays.
+    let cleared = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => File::options()
+            .write(true)
+            .open(path)
+            .and_then(|_| std::fs::remove_file(path)),
+        Ok(m) if m.is_symlink() => std::fs::remove_file(path),
+        Ok(_) => Err(io::Error::other(
+            "the name is taken by something other than a file",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    cleared
+        .and_then(|()| File::create_new(path))
+        .map_err(|e| crate::making(path, e))
 }
 
 fn gain_text(g: Gain) -> String {

@@ -57,6 +57,15 @@ impl Clock {
         }
     }
 
+    /// Count the failed segment checks of a unit between two object sets,
+    /// which has no place on the clock.
+    pub(super) fn check_segments(&mut self, unit: &Unit, au: &AccessUnit) {
+        for (i, entry) in au.directory.iter().enumerate() {
+            let sound = segment_checks(&unit.bytes[au.segment_range(i)], entry.crc_present);
+            self.checksum_faults += u64::from(!sound);
+        }
+    }
+
     pub(super) fn take(
         &mut self,
         unit: &Unit,

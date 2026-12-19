@@ -28,7 +28,7 @@ presentation. It exits 7 for those failures and for concealed units.
 Concealed units count at their full length in the metadata clock. Segments
 without a trailer have no segment checksum to test. A malformed audio header
 with a valid segment checksum, a missing unit or a repeated unit can escape
-these checks and the command can exit 0. Run `oadec verify` for stream
+these checks: the command can then exit 0, and event times can shift. Run `oadec verify` for stream
 integrity checking, or `oadec verify --decode` to also check decoded audio.
 
 ## What counts as a fault

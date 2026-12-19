@@ -30,7 +30,10 @@ could discard samples or a declared restart is beyond the first block. Those
 cases read at most one buffered major-sync interval of object audio blocks.
 If a missing restart fills the buffer, the parser retains the state reached by
 reading that interval. Valid checksums can hide malformed audio headers, and
-missing or repeated units can escape detection. Use [`oadec verify`](exit-codes.md)
+missing or repeated units can escape detection. After damage, a restart in
+the second block of a unit is seen at the next restart in a first block, so
+a change of channels there ends the set later than in a complete decode.
+Use [`oadec verify`](exit-codes.md)
 for more thorough stream checks.
 
 | Input, output or option | Behaviour with `--metadata-only` |
@@ -41,7 +44,8 @@ for more thorough stream checks.
 | `--on-layout-change split`, `--keep-duplicates` | TrueHD only, as for a complete set |
 | `--sparse-as-printed` | E-AC-3 JOC metadata parsing |
 | ADM, other sample formats, `--render`, `--split-mono`, `--start` | Refused |
-| `--report`, `--loss-report`, `--json`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |
+| `--report`, `--json`, `--events` | Accepted. The report says `"audio_written": false` |
+| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |
 | `--joc-compat`, `--no-clip-gain`, `--flat-quadrature`, `--steep-as-printed`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--aht-coupling-fill` | Refused |
 | `--joc-lag`, `--joc-low-band`, `--joc-phase`, `--joc-low-fir` | Refused |
 
@@ -295,8 +299,8 @@ during the identity check. For DAMF, ADM and render, the
 destination names are checked before the writers open them. Keep those
 paths stable between the check and the open.
 
-On Windows, redirecting a file to standard input and passing the same
-file to `-o` can overwrite the input.
+Redirecting a file to standard input and passing the same file to `-o`
+can overwrite the input.
 
 With `-p all --split-mono`, the first decoded frame gives each
 presentation's actual output channels and thus its final file names.
@@ -304,9 +308,6 @@ The channel paths are checked before opening the files of that
 presentation. A collision in a later presentation can take back the
 files already opened by the decode. With `-p all --json` or
 `--report`, a collision fails its member while the others can proceed.
-
-Library callers of `eac3_objects::write`, `write_with` and `write_as`
-are responsible for choosing destinations distinct from the input.
 
 ## When writing fails
 

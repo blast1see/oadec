@@ -203,11 +203,11 @@ pub fn info(source: &Source) -> Result<Info> {
 }
 
 /// `oadec info --programme`: what a stream declares, of programme
-/// `programme` of an AC-3 family stream; `None` is programme 0, as [`info`]
+/// `programme` of an AC-3 family stream; `None` is programme 0, as [`fn@info`]
 /// reads it.
 ///
 /// # Errors
-/// As [`info`]; a programme the stream does not carry, as a stream that
+/// As [`fn@info`]; a programme the stream does not carry, as a stream that
 /// holds nothing; a programme of a TrueHD stream, which has none.
 pub fn info_of(source: &Source, programme: Option<u8>) -> Result<Info> {
     Ok(if eac3::is_eac3(source)? {
@@ -501,10 +501,10 @@ pub fn verify_from(
     )
 }
 
-/// [`oamd`] of a stream read once from `reader`, as [`info_from`].
+/// [`fn@oamd`] of a stream read once from `reader`, as [`info_from`].
 ///
 /// # Errors
-/// As [`oamd`], and what reading gives.
+/// As [`fn@oamd`], and what reading gives.
 pub fn oamd_from(
     name: &str,
     reader: impl Read,
@@ -523,10 +523,10 @@ pub fn oamd_from(
     )
 }
 
-/// [`emdf`] of a stream read once from `reader`, as [`info_from`].
+/// [`fn@emdf`] of a stream read once from `reader`, as [`info_from`].
 ///
 /// # Errors
-/// As [`emdf`], and what reading gives.
+/// As [`fn@emdf`], and what reading gives.
 pub fn emdf_from(
     name: &str,
     reader: impl Read,
@@ -818,7 +818,8 @@ pub fn decode_objects(
 /// line.
 ///
 /// # Errors
-/// Those of [`decode_objects`].
+/// Those of [`decode_objects`], and `metadata_only` with any `compat`, on a
+/// TrueHD stream too.
 pub fn decode_objects_with(
     source: &Source,
     base: &Path,

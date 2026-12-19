@@ -1490,6 +1490,24 @@ fn metadata_conceals_bad_segments_through_their_next_restart() {
 }
 
 #[test]
+fn metadata_judges_the_units_between_two_object_sets() {
+    let before = units_of(&with_objects(4, 1, 24));
+    let plain = units_of(&made("plain"));
+    let after = units_of(&with_objects(2, 51, 24));
+    let frames = ((before.len() + after.len()) * SPA) as u64;
+    let at = before.len() + plain.len() / 2;
+    let mut unread = plain.clone();
+    unparse_object_unit(&mut unread, plain.len() / 2);
+    let unread = [before.clone(), unread, after.clone()].concat();
+    let units = [before, plain, after].concat();
+    compare_damf_paths("between-sound", &units, true, 2, frames, false);
+    let mut damaged = units;
+    *damaged[at].last_mut().unwrap() ^= 1;
+    compare_damf_paths("between-crc", &damaged, true, 2, frames, true);
+    compare_damf_paths("between-unread", &unread, true, 2, frames, true);
+}
+
+#[test]
 fn metadata_drops_only_sound_duplicate_units() {
     let units = units_of(&with_objects(BEFORE - 8, 1, 32));
     let mut duplicate = units.clone();

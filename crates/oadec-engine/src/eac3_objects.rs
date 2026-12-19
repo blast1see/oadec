@@ -1453,11 +1453,11 @@ pub struct JocPcm {
 }
 
 /// Decodes the JOC objects of an E-AC-3 stream into memory with the pipeline
-/// of [`write`], taking every object the first payload declares and no
+/// of [`fn@write`], taking every object the first payload declares and no
 /// programme from metadata.
 ///
 /// # Errors
-/// What [`write`] refuses, and [`MissingDownmix`] (as the error's source)
+/// What [`fn@write`] refuses, and [`MissingDownmix`] (as the error's source)
 /// when the programme does not carry the downmix.
 pub fn joc_pcm(source: &crate::source::Source, opts: &Options) -> Result<JocPcm> {
     joc_pcm_with(source, opts, TapOptions::default(), None)
@@ -1817,9 +1817,9 @@ pub fn write(
     write_as(source, base, opts, JocCompat::default(), false, remarks)
 }
 
-/// [`write`], the JOC objects following `compat` (`--joc-compat`): where the
+/// [`fn@write`], the JOC objects following `compat` (`--joc-compat`): where the
 /// first frame starts from, what a splice of the sequence counter does and
-/// what a gap in it does. [`write`] is [`write_as`] under the default mode,
+/// what a gap in it does. [`fn@write`] is [`write_as`] under the default mode,
 /// unsaid; this says a mode other than [`JocCompat::Standard`] on `remarks`
 /// ([`compat_line`]) once the first frame has passed its checks and the
 /// objects have a pipeline, before the `program:` line.
@@ -1845,13 +1845,9 @@ pub fn write_as(
     remarks: &mut dyn Write,
 ) -> Result<Written> {
     crate::damf::check_metadata_options(opts)?;
-    let _input = if opts.metadata_only {
-        let input = source.output_guard()?;
-        crate::damf::check_object_output(&input, base, opts)?;
-        Some(input)
-    } else {
-        None
-    };
+    // held until the output is written, so the input keeps its identity
+    let input = source.output_guard()?;
+    crate::damf::check_object_output(&input, base, opts)?;
     let started = Instant::now();
     let dir = base
         .parent()

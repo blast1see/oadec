@@ -200,6 +200,68 @@ fn metadata_only_damf_uses_the_input_guard_and_rolls_back_only_its_files() {
 }
 
 #[test]
+fn an_object_decode_call_refuses_to_overwrite_its_input() {
+    let dir = temp("object-call-input-guard");
+    let base = dir.join("film");
+    for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let fixture = fixtures().into_iter().find(|p| p.ends_with(name)).unwrap();
+        let bytes = std::fs::read(fixture).unwrap();
+        for suffix in ["atmos", "atmos.metadata", "atmos.audio"] {
+            let input = dir.join(format!("film.{suffix}"));
+            std::fs::write(&input, &bytes).unwrap();
+            let refused = api::decode_objects(
+                &Source::file(&input),
+                &base,
+                &api::ObjectOptions::default(),
+                &mut Vec::new(),
+            );
+            assert!(refused.is_err(), "{name} as film.{suffix}");
+            assert_eq!(std::fs::read(&input).unwrap(), bytes, "film.{suffix}");
+            std::fs::remove_file(&input).unwrap();
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn metadata_only_keeps_a_file_closed_to_writing() {
+    let dir = temp("metadata-read-only");
+    let metadata = dir.join("scene.atmos.metadata");
+    let fixture = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("authored-scene.mlp"))
+        .unwrap();
+    let source = Source::memory("scene", std::fs::read(fixture).unwrap());
+    std::fs::write(&metadata, b"kept").unwrap();
+    let open = std::fs::metadata(&metadata).unwrap().permissions();
+    let mut closed = open.clone();
+    closed.set_readonly(true);
+    std::fs::set_permissions(&metadata, closed).unwrap();
+    // a user the permission does not bind, such as root, can still write
+    let bound = std::fs::File::options()
+        .write(true)
+        .open(&metadata)
+        .is_err();
+    let result = api::decode_objects(
+        &source,
+        &dir.join("scene"),
+        &api::ObjectOptions {
+            metadata_only: true,
+            ..api::ObjectOptions::default()
+        },
+        &mut Vec::new(),
+    );
+    if bound {
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&metadata).unwrap(), b"kept");
+        assert!(!dir.join("scene.atmos").exists());
+        std::fs::set_permissions(&metadata, open).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn metadata_only_refuses_other_outputs_before_reading_the_input() {
     for (format, extra, why) in [
         ("adm", vec![], "requires --format damf"),

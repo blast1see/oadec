@@ -835,7 +835,7 @@ pub struct Options {
     pub render: Option<crate::render::RenderTo>,
     /// TrueHD: follow a change of the configuration, or of the channels of
     /// the presentation, and write what comes after it to a set of its own
-    /// (`--on-layout-change split`, round 11; [`Sets`]). `false`, the
+    /// (`--on-layout-change split`, round 11; `Sets`). `false`, the
     /// default, ends the output at the change. A render refuses it.
     pub split: bool,
     /// TrueHD: the threads the decode runs on, the calling one among them
@@ -2482,6 +2482,16 @@ pub fn write(
         let (frame, before, samples, late_channel_change) = if opts.metadata_only {
             let cfg = config.as_ref().context("no stream configuration")?;
             if sets.between {
+                // nothing is written here, and the verdict still covers it
+                match au.as_ref() {
+                    Some(au) => metadata_clock.check_segments(unit, au),
+                    None => {
+                        payload_errors += 1;
+                        first_payload_error.get_or_insert_with(|| {
+                            format!("access unit {unit_index} could not be parsed")
+                        });
+                    }
+                }
                 return Ok(());
             }
             let span = match au.as_ref() {
