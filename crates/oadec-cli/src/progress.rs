@@ -54,6 +54,47 @@ impl Watcher for Terminal {
     }
 }
 
+/// The usual progress line and the diagnostics of a file-to-file delivery.
+#[derive(Debug)]
+struct DiagnosticTerminal;
+
+impl Watcher for DiagnosticTerminal {
+    fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk> {
+        Terminal.begin(what, total)
+    }
+
+    fn wants_diagnostics(&self) -> bool {
+        true
+    }
+
+    fn member_failed(&self, member: u8, error: &(dyn std::error::Error + 'static)) {
+        crate::events::member_error(error, crate::events::Member::presentation(member));
+    }
+
+    fn diagnostic(
+        &self,
+        kind: &str,
+        severity: oadec_diag::Severity,
+        message: &str,
+        member: Option<u8>,
+    ) {
+        crate::events::diagnostic(
+            kind,
+            severity,
+            message,
+            member.map(crate::events::Member::presentation),
+        );
+    }
+}
+
+pub(crate) fn diagnosed(source: &Source) -> std::borrow::Cow<'_, Source> {
+    if crate::events::active() {
+        std::borrow::Cow::Owned(source.clone().watched(Arc::new(DiagnosticTerminal)))
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    }
+}
+
 impl Walk for Progress {
     fn at(&mut self, done: u64) {
         Progress::at(self, done);

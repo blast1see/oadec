@@ -661,19 +661,35 @@ Every record has a `type` and a `seq` starting at 1. The `start` record
 identifies the schema, oadec version, command and input. `progress`
 records name the walk and count bytes. Streams from stdin omit `total`.
 Updates are limited to ten a second, with a final byte count for each
-walk. `warning` records identify diagnostics by rule or kind. `error`
-records contain a kind and a message chain. The `finish` record carries
+walk. `warning` records carry the diagnostic kind and its severity
+(`info`, `warning`, `error`, or `fatal`). The log writes up to 20 warnings
+per kind and summarizes any further warnings of that kind with
+`warnings_omitted`, `omitted_kind` and `omitted`. Member-specific warnings
+and errors carry `member.kind` (`presentation` or `programme`) and
+`member.id`. Omission totals count all members.
+
+Diagnostics use the IDs in the [conformance rules](conformance-rules.md)
+and the names in the [loss report schema](schemas/loss-report.schema.json).
+The other warning kinds are `clipping`, `layout_change`, `declared_loss`,
+`integrity` and `warnings_omitted`. Error kinds are `io`, `no_stream`,
+`refused`, `error`, `member_failed` and `receiver_closed`. Error records
+carry a message chain. The `finish` record carries
 the exit code and ends the log. A destination rejected before opening,
 an interrupted process or a failed log write can leave no finish record.
 Each line is flushed. If a write fails after the log opens, decoding
 continues, the failure is reported once on stderr, and a successful
 decode exits 2. An unsuccessful decode retains its exit code.
+For a single-instance Windows named pipe, use `--events -` and connect
+the receiving program to standard output.
 
 `decode --json` and `decode --report FILE` also describe DAMF, ADM and
 `--render` deliveries. These reports include the files written, whether
 they carry audio, the input bed channel counts for each set, the bed
 conformance setting, the ADM profile status,
-the render layout, the duration and counts keyed by loss kind. Use
+the render layout, the duration and counts keyed by loss kind.
+`object_output.sets` lists the files, rate, channel count and samples
+for each set. At the top level, `output.rate` and `output.channels` are
+null when their values differ between sets. Use
 `--report -` for a report on standard output. For split object sets
 and JOC taps, use `--json` or `--report -`.
 

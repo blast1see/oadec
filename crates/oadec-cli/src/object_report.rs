@@ -59,14 +59,33 @@ impl Asked<'_> {
     ) -> Result<Verdict> {
         if crate::events::active() {
             for message in findings.entries() {
-                crate::events::warning("integrity", message);
+                crate::events::warning_at(
+                    "integrity",
+                    oadec_diag::Severity::Error,
+                    message,
+                    None,
+                    true,
+                    false,
+                );
             }
             if let Some(losses) = data
                 .as_ref()
                 .and_then(|value| value["object_output"]["losses"].as_object())
             {
                 for (kind, count) in losses {
-                    crate::events::warning(kind, &format!("{kind}: {count}"));
+                    use oadec_spatial::{LossClass, LossKind};
+                    if let Some(loss) = LossKind::ALL.iter().find(|loss| loss.name() == kind) {
+                        let (one, many) = loss.wording();
+                        let words = if count.as_u64() == Some(1) { one } else { many };
+                        crate::events::warning_at(
+                            kind,
+                            oadec_diag::Severity::Warning,
+                            &format!("{count} {words}."),
+                            None,
+                            false,
+                            loss.class() == LossClass::DeclaredLoss,
+                        );
+                    }
                 }
             }
         }

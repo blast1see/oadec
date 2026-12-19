@@ -1638,12 +1638,7 @@ impl Written {
     /// Machine-readable details of the output, before the integrity verdict.
     #[must_use]
     pub fn output_report(&self) -> serde_json::Value {
-        let mut report = output_report(
-            &self.opts,
-            self.sets(),
-            &self.all_losses(),
-            self.session.sampling_frequency,
-        );
+        let mut report = output_report(&self.opts, self.sets(), &self.all_losses());
         report["units"] = serde_json::json!(self.pass.stats.units);
         report["bytes"] = serde_json::json!(self.pass.file_bytes);
         report["format"] = serde_json::json!("truehd");
@@ -1793,24 +1788,32 @@ pub(crate) fn output_report<'a>(
     opts: &Options,
     sets: impl Iterator<Item = &'a SinkSummary>,
     losses: &LossLedger,
-    rate: u32,
 ) -> serde_json::Value {
     use serde_json::{Map, Value, json};
 
     let mut parts = Vec::new();
     let mut samples = 0;
     let mut metadata_events = 0;
-    let mut channels = 0;
+    let mut channels = Vec::new();
+    let mut rates = Vec::new();
+    let mut written_sets = Vec::new();
     let mut duration_seconds = 0.0;
     let mut bed_channels = Vec::new();
     let mut adm_outside_profile = opts.interpolation == Interpolation::Real;
     for sink in sets {
-        channels = sink.channels;
+        channels.push(sink.channels);
+        rates.push(sink.rate);
         samples += sink.frames;
         metadata_events += sink.events;
         parts.extend(sink.files.iter().map(|path| path.to_string_lossy()));
         duration_seconds += sink.frames as f64 / f64::from(sink.rate.max(1));
         bed_channels.push(sink.input_bed_channels);
+        written_sets.push(json!({
+            "parts": sink.files.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
+            "samples": sink.frames,
+            "channels": sink.channels,
+            "rate": sink.rate,
+        }));
         adm_outside_profile |=
             sink.rate != oadec_spatial::adm::PROFILE_SAMPLE_RATE || !sink.profile.is_empty();
     }
@@ -1822,8 +1825,8 @@ pub(crate) fn output_report<'a>(
         "schema": 1,
         "output": {
             "format": opts.render.as_ref().map_or_else(|| target(opts), |to| to.form.container.name()),
-            "channels": channels,
-            "rate": rate,
+            "channels": channels.first().filter(|&value| channels.iter().all(|n| n == value)),
+            "rate": rates.first().filter(|&value| rates.iter().all(|n| n == value)),
         },
         "samples": samples,
         "parts": parts,
@@ -1840,6 +1843,7 @@ pub(crate) fn output_report<'a>(
             }),
             "duration_seconds": duration_seconds,
             "input_bed_channels": bed_channels,
+            "sets": written_sets,
             "metadata_events": metadata_events,
             "losses": losses,
         },

@@ -1,5 +1,16 @@
 {
   "title": "oadec event log record (version 1)",
+  "$defs": {
+    "member": {
+      "type": "object",
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {"enum": ["presentation", "programme"]},
+        "id": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
+  },
   "oneOf": [
     {
       "type": "object",
@@ -83,7 +94,8 @@
         "type",
         "seq",
         "kind",
-        "message"
+        "message",
+        "severity"
       ],
       "properties": {
         "type": {
@@ -100,7 +112,11 @@
         },
         "message": {
           "type": "string"
-        }
+        },
+        "severity": {"enum": ["info", "warning", "error", "fatal"]},
+        "member": {"$ref": "#/$defs/member"},
+        "omitted_kind": {"type": "string"},
+        "omitted": {"type": "integer", "minimum": 1}
       },
       "additionalProperties": false
     },
@@ -131,7 +147,8 @@
             "type": "string"
           },
           "minItems": 1
-        }
+        },
+        "member": {"$ref": "#/$defs/member"}
       },
       "additionalProperties": false
     },

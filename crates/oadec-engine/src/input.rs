@@ -72,6 +72,6 @@ pub fn for_each_unit_with(
         stats: extractor.stats,
         trailing_bytes,
         final_gap: extractor.take_gap(),
-        file_bytes,
+        file_bytes: bytes,
     })
 }

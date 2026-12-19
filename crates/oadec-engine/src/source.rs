@@ -48,6 +48,25 @@ pub trait Watcher: std::fmt::Debug + Send + Sync {
     /// doing. What is handed back is told where the walk is, and is dropped
     /// when the walk is over, however it ends.
     fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk>;
+
+    /// Whether delivery diagnostics are requested.
+    fn wants_diagnostics(&self) -> bool {
+        false
+    }
+
+    /// A delivery diagnostic. The member identifies a presentation when
+    /// decoding all presentations.
+    fn diagnostic(
+        &self,
+        _kind: &str,
+        _severity: oadec_diag::Severity,
+        _message: &str,
+        _member: Option<u8>,
+    ) {
+    }
+
+    /// A failure scoped to one presentation of a delivery.
+    fn member_failed(&self, _member: u8, _error: &(dyn std::error::Error + 'static)) {}
 }
 
 /// One walk that is being watched.
@@ -251,6 +270,12 @@ impl Source {
     #[must_use]
     pub fn watcher(&self) -> Option<&Arc<dyn Watcher>> {
         self.watcher.as_ref()
+    }
+
+    pub(crate) fn diagnostic_watcher(&self) -> Option<&dyn Watcher> {
+        self.watcher
+            .as_deref()
+            .filter(|watcher| watcher.wants_diagnostics())
     }
 
     /// Whatever `from` gives until it ends, under the name a report is to

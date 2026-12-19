@@ -1048,20 +1048,28 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 }),
                 None => stream_named(&file).and_then(|source| api::verify(&source, &asked)),
             }
+            .and_then(|report| {
+                if events::active() {
+                    let threshold = asked.fail_on.unwrap_or(Severity::Error);
+                    report.visit_diagnostics(|kind, severity, message| {
+                        events::warning_at(
+                            kind,
+                            severity,
+                            message,
+                            None,
+                            severity >= threshold,
+                            false,
+                        );
+                    });
+                }
+                report.print(json, out, err)?;
+                Ok(if report.clean() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(EXIT_NONCONFORMANT)
+                })
+            })
         }
-        .and_then(|report| {
-            if events::active() {
-                report.visit_findings(events::warning);
-            }
-            report.print(json, out, err).map(|()| report.clean())
-        })
-        .map(|clean| {
-            if clean {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(EXIT_NONCONFORMANT)
-            }
-        }),
         Command::Emdf { file, json, dump } => {
             let asked = emdf::Options { json, dump };
             match piped(&file) {
@@ -1460,7 +1468,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                             joc_compat_does_nothing(joc_compat_given, err, |err| {
                                 decode::run_every(
-                                    &source,
+                                    &progress::diagnosed(&source),
                                     &output,
                                     form.expect("an object output is refused above"),
                                     order,
@@ -1781,7 +1789,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     crate::args::say_aht_coupling_fill(err, fill_given, true, !no_dither)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
-                            &source,
+                            &progress::diagnosed(&source),
                             &output,
                             &eac3::DecodeOptions {
                                 format,
@@ -1849,7 +1857,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         decode::run(
-                            &source,
+                            &progress::diagnosed(&source),
                             &output,
                             &decode::Options {
                                 presentation,

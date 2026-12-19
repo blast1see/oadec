@@ -1660,12 +1660,8 @@ impl Written {
     /// Machine-readable details of the output, before the integrity verdict.
     #[must_use]
     pub fn output_report(&self) -> serde_json::Value {
-        let mut report = crate::damf::output_report(
-            &self.opts,
-            [&self.sink].into_iter(),
-            &self.losses,
-            self.rate,
-        );
+        let mut report =
+            crate::damf::output_report(&self.opts, [&self.sink].into_iter(), &self.losses);
         report["units"] = serde_json::json!(self.frames);
         report["bytes"] = serde_json::json!(self.bytes);
         report["format"] = serde_json::json!("eac3");

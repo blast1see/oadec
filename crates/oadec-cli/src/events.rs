@@ -1,12 +1,15 @@
 //! The command's JSON Lines log. Only the thread running the command writes it.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use oadec_diag::{Rule as _, Severity};
 use serde_json::{Value, json};
 
 use crate::{Command, pipe};
@@ -20,7 +23,9 @@ struct Log {
     writer: Box<dyn Write>,
     sequence: u64,
     error: Option<io::Error>,
-    warned: bool,
+    warnings: BTreeMap<String, u64>,
+    explained_fault: bool,
+    explained_loss: bool,
     walking: bool,
     last_progress: Option<Instant>,
     stdout: bool,
@@ -56,10 +61,88 @@ pub(crate) fn stdout() -> bool {
     with_log(|log| log.stdout).unwrap_or(false)
 }
 
-pub(crate) fn warning(kind: &str, message: &str) {
+const WARNING_LIMIT: u64 = 20;
+
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) struct Member {
+    kind: &'static str,
+    id: u8,
+}
+
+impl Member {
+    pub(crate) const fn presentation(id: u8) -> Self {
+        Self {
+            kind: "presentation",
+            id,
+        }
+    }
+
+    pub(crate) const fn programme(id: u8) -> Self {
+        Self {
+            kind: "programme",
+            id,
+        }
+    }
+}
+
+pub(crate) fn warning(kind: &str, message: &str, member: Option<Member>) {
+    warning_at(kind, Severity::Warning, message, member, false, false);
+}
+
+pub(crate) fn diagnostic(kind: &str, severity: Severity, message: &str, member: Option<Member>) {
+    let fault = severity >= Severity::Error
+        && oadec_eac3::RuleId::named(kind).is_none_or(oadec_eac3::RuleId::faults_a_delivery);
+    warning_at(kind, severity, message, member, fault, false);
+}
+
+pub(crate) fn clipping(count: u64, packed: u64, member: Option<Member>) {
+    if count > 0 {
+        let severity = if packed > 0 {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        diagnostic(
+            "clipping",
+            severity,
+            &format!("{count} samples clipped"),
+            member,
+        );
+    }
+}
+
+pub(crate) fn finding(finding: &oadec_engine::stream::Finding, member: Option<Member>) {
+    if active() {
+        let severity = oadec_truehd::RuleId::named(&finding.rule)
+            .map(|rule| rule.info().severity)
+            .or_else(|| oadec_eac3::RuleId::named(&finding.rule).map(|rule| rule.info().severity))
+            .unwrap_or(Severity::Warning);
+        diagnostic(&finding.rule, severity, &finding.message, member);
+    }
+}
+
+pub(crate) fn warning_at(
+    kind: &str,
+    severity: Severity,
+    message: &str,
+    member: Option<Member>,
+    faults_delivery: bool,
+    declared_loss: bool,
+) {
     with_log(|log| {
-        log.warned = true;
-        log.write(json!({"type": "warning", "kind": kind, "message": message}));
+        let count = log.warnings.entry(kind.to_owned()).or_default();
+        *count += 1;
+        if *count > WARNING_LIMIT {
+            return;
+        }
+        let mut event = json!({"type": "warning", "kind": kind, "severity": severity.name(),
+            "message": message});
+        if let Some(member) = member {
+            event["member"] = json!(member);
+        }
+        log.explained_fault |= faults_delivery;
+        log.explained_loss |= declared_loss;
+        log.write(event);
     });
 }
 
@@ -78,10 +161,14 @@ pub(crate) fn error(error: anyhow::Error) {
     });
 }
 
-pub(crate) fn member_error(error: &anyhow::Error) {
+pub(crate) fn member_error(error: &(dyn std::error::Error + 'static), member: Member) {
     with_log(|log| {
-        let chain: Vec<String> = error.chain().map(ToString::to_string).collect();
-        log.write(json!({"type": "error", "kind": "member_failed", "chain": chain}));
+        let chain: Vec<String> = std::iter::successors(Some(error), |error| error.source())
+            .map(ToString::to_string)
+            .collect();
+        log.write(
+            json!({"type": "error", "kind": "member_failed", "chain": chain, "member": member}),
+        );
     });
 }
 
@@ -98,6 +185,13 @@ pub(crate) fn start(command: &Command) -> Result<()> {
     let Some(path) = events else { return Ok(()) };
     let stdout = path.as_os_str() == pipe::STDOUT;
     let stdin = input.as_os_str() == oadec_engine::source::STDIN;
+    let redirected_in = if stdin {
+        regular_handle(&io::stdin())?
+    } else {
+        None
+    };
+    let redirected_out = regular_handle(&io::stdout())?;
+    let check_paths = !stdout || redirected_out.is_some();
     let mut destinations = Vec::new();
     match command {
         Command::Verify { trace_fifo, .. } => destinations.extend(trace_fifo.iter().cloned()),
@@ -127,7 +221,7 @@ pub(crate) fn start(command: &Command) -> Result<()> {
                     "--events - requires standard output for the event log; -o - or --report - also uses it"
                 );
             }
-            if !stdout {
+            if check_paths {
                 if (*split_mono && render.is_none())
                     || on_layout_change == &Some(crate::args::LayoutChangeArg::Split)
                     || joc_tap.is_some()
@@ -176,24 +270,33 @@ pub(crate) fn start(command: &Command) -> Result<()> {
     if stdout && json_output {
         anyhow::bail!("--events - and --json both use standard output");
     }
-    if !stdin && !stdout {
+    if !stdin && check_paths {
         destinations.push(input.clone());
     }
     let writer: Box<dyn Write> = if stdout {
+        if let Some(out) = &redirected_out {
+            check_open_log(out, &destinations, redirected_in.iter())?;
+        }
         Box::new(io::stdout())
     } else {
         distinct(path, &destinations)
             .with_context(|| format!("checking --events {}", path.display()))?;
         Box::new(
-            std::fs::File::create(path)
-                .with_context(|| format!("opening --events {}", path.display()))?,
+            open_log(
+                path,
+                &destinations,
+                redirected_in.iter().chain(&redirected_out),
+            )
+            .with_context(|| format!("opening --events {}", path.display()))?,
         )
     };
     let mut log = Log {
         writer,
         sequence: 0,
         error: None,
-        warned: false,
+        warnings: BTreeMap::new(),
+        explained_fault: false,
+        explained_loss: false,
         walking: false,
         last_progress: None,
         stdout,
@@ -205,6 +308,139 @@ pub(crate) fn start(command: &Command) -> Result<()> {
     }));
     LOG.with_borrow_mut(|slot| *slot = Some(log));
     Ok(())
+}
+
+fn regular_handle(
+    #[cfg(unix)] stream: &impl std::os::fd::AsFd,
+    #[cfg(windows)] stream: &impl std::os::windows::io::AsHandle,
+    #[cfg(not(any(unix, windows)))] _stream: &impl Sized,
+) -> io::Result<Option<File>> {
+    #[cfg(unix)]
+    let owned = stream.as_fd().try_clone_to_owned();
+    #[cfg(windows)]
+    let owned = stream.as_handle().try_clone_to_owned();
+    #[cfg(any(unix, windows))]
+    {
+        // A closed standard channel is not a redirected regular file.
+        #[cfg(unix)]
+        const CLOSED: i32 = 9;
+        #[cfg(windows)]
+        const CLOSED: i32 = 6;
+        let owned = match owned {
+            Ok(owned) => owned,
+            Err(error) if error.raw_os_error() == Some(CLOSED) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let file = File::from(owned);
+        Ok(is_regular(&file)?.then_some(file))
+    }
+    #[cfg(not(any(unix, windows)))]
+    Ok(None)
+}
+
+fn is_regular(file: &File) -> io::Result<bool> {
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if special_file(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // Windows supplies synthetic file information for a pipe.
+        // It has no timestamps and rejects a file lock as unsupported.
+        if metadata.creation_time() == 0 {
+            match file.try_lock() {
+                Ok(()) => file.unlock()?,
+                Err(std::fs::TryLockError::Error(error)) if special_file(&error) => {
+                    return Ok(false);
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(metadata.is_file())
+}
+
+fn special_file(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(1 | 6 | 50 | 109 | 232 | 233)) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::BrokenPipe
+    )
+}
+
+fn check_open_log<'a>(
+    file: &File,
+    paths: &[PathBuf],
+    standard: impl Iterator<Item = &'a File>,
+) -> Result<()> {
+    // Devices and pipes have no regular-file identity or length to change.
+    if !is_regular(file)? {
+        return Ok(());
+    }
+    let guard = OutputGuard::for_open_input(file)?;
+    for other in paths {
+        guard.check_open_target(other)?;
+    }
+    for other in standard {
+        if OutputGuard::same_open_file(file, other)? {
+            anyhow::bail!("--events shares a file with redirected standard input or output");
+        }
+    }
+    Ok(())
+}
+
+fn open_log<'a>(
+    path: &Path,
+    paths: &[PathBuf],
+    standard: impl Iterator<Item = &'a File>,
+) -> Result<File> {
+    let (file, created) = match File::options().write(true).create_new(true).open(path) {
+        Ok(file) => (file, true),
+        Err(create_error) => (
+            File::options()
+                .write(true)
+                .open(path)
+                .map_err(|open_error| {
+                    if open_error.kind() == io::ErrorKind::NotFound {
+                        create_error
+                    } else {
+                        open_error
+                    }
+                })?,
+            false,
+        ),
+    };
+    let check = check_open_log(&file, paths, standard).and_then(|()| {
+        if is_regular(&file)? {
+            file.set_len(0)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = check {
+        drop(file);
+        if created {
+            let rollback = std::fs::remove_file(path);
+            #[cfg(windows)]
+            let rollback = rollback.or_else(|error| {
+                let Some((name, stream)) = path.to_str().and_then(|s| s.rsplit_once("::")) else {
+                    return Err(error);
+                };
+                if !stream.eq_ignore_ascii_case("$DATA") {
+                    return Err(error);
+                }
+                std::fs::remove_file(name)
+            });
+            rollback.with_context(|| format!("removing the event file after {error:#}"))?;
+        }
+        return Err(error);
+    }
+    Ok(file)
 }
 
 pub(crate) fn object_paths(
@@ -272,7 +508,7 @@ pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
         .into_iter()
         .find(|&n| ExitCode::from(n) == code)
         .unwrap_or(2);
-    if !log.warned && matches!(number, 4 | 7) {
+    if (number == 4 && !log.explained_loss) || (number == 7 && !log.explained_fault) {
         let (kind, message) = if number == 4 {
             (
                 "declared_loss",
@@ -281,7 +517,20 @@ pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
         } else {
             ("integrity", "The stream did not pass the integrity checks")
         };
-        log.write(json!({"type": "warning", "kind": kind, "message": message}));
+        let severity = if number == 4 { "warning" } else { "error" };
+        log.write(
+            json!({"type": "warning", "kind": kind, "severity": severity, "message": message}),
+        );
+    }
+    for (kind, total) in std::mem::take(&mut log.warnings) {
+        if total > WARNING_LIMIT {
+            let omitted = total - WARNING_LIMIT;
+            log.write(
+                json!({"type": "warning", "kind": "warnings_omitted", "severity": "info",
+                "message": format!("{omitted} further {kind} warnings omitted"),
+                "omitted_kind": kind, "omitted": omitted}),
+            );
+        }
     }
     if number == pipe::EXIT_RECEIVER_CLOSED {
         log.write(json!({"type": "error", "kind": "receiver_closed",

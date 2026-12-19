@@ -396,7 +396,7 @@ impl StreamSink for Sink<'_> {
                 new_masks,
                 ..
             } => {
-                crate::events::warning("layout_change", what);
+                crate::events::warning("layout_change", what, None);
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
                         (Some(layout), Some(rate)) => {
@@ -406,8 +406,10 @@ impl StreamSink for Sink<'_> {
                     }
                 }
             }
-            StreamEvent::Finding(f) => crate::events::warning(&f.rule, &f.message),
-            StreamEvent::ConfigChange { what, .. } => crate::events::warning("layout_change", what),
+            StreamEvent::Finding(f) => crate::events::finding(f, None),
+            StreamEvent::ConfigChange { what, .. } => {
+                crate::events::warning("layout_change", what, None)
+            }
         }
         self.events.push(event.clone());
         Ok(())
@@ -541,10 +543,9 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     };
     let said = sink.said();
     let clipped = sink.clipped();
-    if crate::events::active()
-        && let Some(clipped) = &clipped
-    {
-        crate::events::warning("clipping", &format!("{} samples clipped", clipped.samples));
+    if crate::events::active() {
+        let packed = end.clipped_samples();
+        crate::events::clipping(packed + clipped.map_or(0, |c| c.samples), packed, None);
     }
     let Sink { events, err, .. } = sink;
     if let Some(path) = &asked.pipeline_stats {

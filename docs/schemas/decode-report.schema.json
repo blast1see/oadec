@@ -37,11 +37,11 @@
           "type": "string"
         },
         "channels": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 0
         },
         "rate": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 0
         }
       }
@@ -109,6 +109,7 @@
         "adm_profile",
         "duration_seconds",
         "input_bed_channels",
+        "sets",
         "metadata_events",
         "losses"
       ],
@@ -150,6 +151,20 @@
           "items": {
             "type": "integer",
             "minimum": 0
+          }
+        },
+        "sets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["parts", "samples", "channels", "rate"],
+            "properties": {
+              "parts": {"type": "array", "items": {"type": "string"}},
+              "samples": {"type": "integer", "minimum": 0},
+              "channels": {"type": "integer", "minimum": 0},
+              "rate": {"type": "integer", "minimum": 0}
+            },
+            "additionalProperties": false
           }
         },
         "metadata_events": {

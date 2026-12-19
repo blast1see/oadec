@@ -394,6 +394,15 @@ enum Told {
 }
 
 impl StreamEnd {
+    /// Samples saturated during the TrueHD delivery, before output conversion.
+    #[must_use]
+    pub fn clipped_samples(&self) -> u64 {
+        match &self.told {
+            Told::TrueHd { summary, .. } => summary.clipped,
+            Told::Ac3 { .. } => 0,
+        }
+    }
+
     /// The verdict of the decode.
     #[must_use]
     pub fn verdict(&self) -> Verdict {

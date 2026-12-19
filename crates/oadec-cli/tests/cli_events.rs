@@ -92,6 +92,317 @@ fn path(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
+fn fixture_bytes(file: &str) -> Vec<u8> {
+    fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap()
+}
+
+#[test]
+fn file_decode_reports_typed_faults_and_clipping_with_or_without_a_report() {
+    let dir = Dir::new();
+    let file = dir.0.join("audio.wav");
+    let input = dir.0.join("trailing.thd");
+    let mut bytes = fixture_bytes(PCM);
+    bytes.extend_from_slice(&[1; 23]);
+    fs::write(&input, bytes).unwrap();
+    let log = dir.0.join("events.jsonl");
+    let arg = ["decode", path(&input), "-o", path(&file)];
+    let reference = run(&arg);
+    let reference_wave = fs::read(&file).unwrap();
+    let logged = run(&[&arg[..], &["--events", path(&log)]].concat());
+    status(&logged, 7);
+    assert_eq!(logged.stdout, reference.stdout);
+    assert_eq!(fs::read(&file).unwrap(), reference_wave);
+    let stable_remarks = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .filter(|line| !line.starts_with("speed:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        stable_remarks(&logged.stderr),
+        stable_remarks(&reference.stderr)
+    );
+    let mut reference_warnings = None;
+    for extra in [&[][..], &["--json"][..], &["-p", "all"][..]] {
+        let o = run(&[&arg[..], &["--events", path(&log)], extra].concat());
+        status(&o, 7);
+        let rows = records(&fs::read(&log).unwrap(), 7);
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "sync.trailing_bytes" && r["severity"] == "error")
+        );
+        if extra == ["-p", "all"] {
+            assert!(rows.iter().any(|r| r["kind"] == "sync.trailing_bytes"
+                && r["member"]["kind"] == "presentation"
+                && r["member"]["id"] == 0));
+        }
+        if extra != ["-p", "all"] {
+            let warnings: Vec<_> = rows
+                .iter()
+                .filter(|r| r["type"] == "warning")
+                .map(|r| (&r["kind"], &r["severity"], &r["message"]))
+                .map(|(kind, severity, text)| (kind.clone(), severity.clone(), text.clone()))
+                .collect();
+            if let Some(reference) = &reference_warnings {
+                assert_eq!(&warnings, reference);
+            } else {
+                reference_warnings = Some(warnings);
+            }
+        }
+    }
+    let input = dir.0.join("loud.ac3");
+    let (mut layout, mut frames) = oadec_synth::ac3_recipe::AC3_RECIPES[0].make();
+    layout.frame_size_code = 36;
+    for block in frames.iter_mut().flatten() {
+        for channel in &mut block.channels {
+            if let Some(exponents) = &mut channel.exponents {
+                exponents.fill(0);
+            }
+            channel.mantissas.fill(i16::MAX);
+        }
+        if let Some(offsets) = &mut block.offsets {
+            offsets.coarse = 16;
+        }
+    }
+    fs::write(
+        &input,
+        oadec_synth::ac3::write_ac3(&layout, &frames).unwrap().bytes,
+    )
+    .unwrap();
+    for extra in [&[][..], &["--json"][..], &["--programme", "all"][..]] {
+        let args = [
+            "decode",
+            path(&input),
+            "-o",
+            path(&file),
+            "--sample-format",
+            "s24",
+            "--events",
+            path(&log),
+        ];
+        let o = run(&[&args[..], extra].concat());
+        status(&o, 0);
+        let rows = records(&fs::read(&log).unwrap(), 0);
+        let clipping = rows
+            .iter()
+            .find(|r| r["kind"] == "clipping")
+            .expect("clipping event");
+        assert_eq!(clipping["severity"], "warning");
+        if extra == ["--programme", "all"] {
+            assert_eq!(clipping["member"]["id"], 0);
+            assert_eq!(clipping["member"]["kind"], "programme");
+        }
+    }
+}
+
+#[test]
+fn redirected_standard_files_are_protected() {
+    let dir = Dir::new();
+    let input = dir.0.join("input.thd");
+    let output = dir.0.join("sample.raw");
+    let source = fixture_bytes(PCM);
+    fs::write(&input, &source).unwrap();
+    fs::write(&output, b"keep").unwrap();
+    let out = cli(&["verify", "-", "--events", path(&input)])
+        .stdin(fs::File::open(&input).unwrap())
+        .output()
+        .unwrap();
+    status(&out, 2);
+    assert_eq!(fs::read(&input).unwrap(), source);
+    let out = cli(&[
+        "decode",
+        PCM,
+        "-o",
+        "-",
+        "--format",
+        "pcm",
+        "--events",
+        path(&output),
+    ])
+    .stdout(fs::File::options().write(true).open(&output).unwrap())
+    .output()
+    .unwrap();
+    status(&out, 2);
+    assert_eq!(fs::read(&output).unwrap(), b"keep");
+    let out = cli(&["verify", path(&input), "--events", "-"])
+        .stdout(fs::File::options().write(true).open(&input).unwrap())
+        .output()
+        .unwrap();
+    status(&out, 2);
+    assert_eq!(fs::read(&input).unwrap(), source);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_new_event_file_cannot_be_the_default_data_stream_of_an_output() {
+    let dir = Dir::new();
+    let output = dir.0.join("samples.wav");
+    let alias = format!("{}::$DATA", path(&output));
+    let out = run(&["decode", PCM, "-o", path(&output), "--events", &alias]);
+    status(&out, 2);
+    assert!(!output.exists());
+    fs::write(&output, b"preserved").unwrap();
+    status(
+        &run(&["decode", PCM, "-o", path(&output), "--events", &alias]),
+        2,
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"preserved");
+}
+
+#[test]
+#[cfg(windows)]
+fn an_administrative_share_cannot_alias_a_new_output() {
+    let dir = Dir::new();
+    let name = path(&dir.0);
+    let Some((drive, tail)) = name.split_once(":\\") else {
+        return;
+    };
+    let share = PathBuf::from(format!(r"\\localhost\{drive}$\{tail}"));
+    if !share.is_dir() {
+        return;
+    }
+    let output = dir.0.join("samples.wav");
+    let alias = share.join("samples.wav");
+    let out = run(&["decode", PCM, "-o", path(&output), "--events", path(&alias)]);
+    status(&out, 2);
+    assert!(!output.exists());
+}
+
+#[test]
+fn layout_warnings_are_bounded_with_one_omission_record() {
+    let dir = Dir::new();
+    let input = dir.0.join("alternating.ec3");
+    let mut data = fixture_bytes("../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3");
+    data.extend(fixture_bytes(
+        "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3",
+    ));
+    fs::write(&input, data.repeat(30)).unwrap();
+    let output = dir.0.join("fixed.wav");
+    let o = run(&[
+        "decode",
+        path(&input),
+        "-o",
+        path(&output),
+        "--on-layout-change",
+        "fixed",
+        "--events",
+        "-",
+    ]);
+    let code = o.status.code().unwrap();
+    let rows = records(&o.stdout, code);
+    assert_eq!(
+        rows.iter().filter(|r| r["kind"] == "layout_change").count(),
+        20
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["kind"] == "warnings_omitted" && r["omitted_kind"] == "layout_change")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn object_reports_count_piped_metadata_and_use_the_written_rate() {
+    let dir = Dir::new();
+    let base = dir.0.join("objects");
+    let source = fixture_bytes(OBJECTS);
+    let mut child = cli(&[
+        "decode",
+        "-",
+        "--format",
+        "damf",
+        "--metadata-only",
+        "-o",
+        path(&base),
+        "--json",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    child.stdin.take().unwrap().write_all(&source).unwrap();
+    let out = child.wait_with_output().unwrap();
+    status(&out, 0);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["bytes"], source.len());
+    let input = dir.0.join("rate-change.thd");
+    fs::write(&input, [source, fixture_bytes(PCM)].concat()).unwrap();
+    let out = run(&[
+        "decode",
+        path(&input),
+        "--format",
+        "damf",
+        "--on-layout-change",
+        "split",
+        "-o",
+        path(&base),
+        "--json",
+    ]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("the written set has a report");
+    assert_eq!(report["output"]["rate"], 48_000);
+    assert_eq!(report["object_output"]["sets"][0]["rate"], 48_000);
+    assert_eq!(
+        report["object_output"]["sets"][0]["samples"],
+        report["samples"]
+    );
+}
+
+#[test]
+fn receiver_and_member_failures_are_structured() {
+    let dir = Dir::new();
+    let log = dir.0.join("events.jsonl");
+    let mut child = cli(&["decode", OBJECTS, "-o", "-", "--events", path(&log)])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    status(&out, 141);
+    assert!(
+        records(&fs::read(&log).unwrap(), 141)
+            .iter()
+            .any(|r| r["kind"] == "receiver_closed")
+    );
+
+    let base = dir.0.join("audio.wav");
+    fs::create_dir(dir.0.join("audio.g0.wav")).unwrap();
+    let o = run(&[
+        "decode",
+        JOC,
+        "-o",
+        path(&base),
+        "--programme",
+        "all",
+        "--events",
+        path(&log),
+    ]);
+    status(&o, 2);
+    let rows = records(&fs::read(&log).unwrap(), 2);
+    assert!(rows.iter().any(|r| r["kind"] == "member_failed"
+        && r["member"]["id"] == 0
+        && r["member"]["kind"] == "programme"));
+    fs::create_dir(dir.0.join("audio.p0.wav")).unwrap();
+    let o = run(&[
+        "decode",
+        PCM,
+        "-o",
+        path(&base),
+        "-p",
+        "all",
+        "--events",
+        path(&log),
+    ]);
+    status(&o, 2);
+    let rows = records(&fs::read(&log).unwrap(), 2);
+    assert!(rows.iter().any(|r| r["kind"] == "member_failed"
+        && r["member"]["id"] == 0
+        && r["member"]["kind"] == "presentation"));
+}
+
 #[test]
 fn verify_reports_progress_and_errors() {
     let out = run(&["verify", PCM, "--events", "-"]);

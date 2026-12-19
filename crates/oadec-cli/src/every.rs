@@ -129,6 +129,13 @@ fn noun(every: Every) -> &'static str {
     }
 }
 
+fn event_member(every: Every, id: u8) -> crate::events::Member {
+    match every {
+        Every::Programmes => crate::events::Member::programme(id),
+        Every::Presentations => crate::events::Member::presentation(id),
+    }
+}
+
 /// One member as the run writes it.
 struct Member {
     out: PcmFile,
@@ -180,8 +187,18 @@ impl EverySink for Members<'_> {
     }
 
     fn event(&mut self, id: u8, event: &StreamEvent) -> Result<()> {
-        if let StreamEvent::Finding(f) = event {
-            crate::events::warning(&f.rule, &f.message);
+        match event {
+            StreamEvent::Finding(f) => {
+                crate::events::finding(f, Some(event_member(self.asked.every, id)))
+            }
+            StreamEvent::ConfigChange { what, .. } => {
+                crate::events::warning(
+                    "layout_change",
+                    what,
+                    Some(event_member(self.asked.every, id)),
+                );
+            }
+            _ => {}
         }
         if let StreamEvent::Remark(line) = event {
             // what the decode of one says, said of its member
@@ -328,10 +345,20 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     }
     let combined = combined_exit_code(members.iter().map(|(_, m)| m.exit_code()));
     if crate::events::active() {
-        for (_, member) in &members {
+        for (id, member) in &members {
             if let MemberEnd::Failed { error, .. } = member {
-                crate::events::member_error(error);
+                crate::events::member_error(error.as_ref(), event_member(asked.every, *id));
             }
+            let packed = match member {
+                MemberEnd::Ended(end) => end.clipped_samples(),
+                MemberEnd::Failed { .. } => 0,
+            };
+            let count = packed
+                + written
+                    .get(id)
+                    .and_then(|w| w.clipped)
+                    .map_or(0, |c| c.samples);
+            crate::events::clipping(count, packed, Some(event_member(asked.every, *id)));
         }
     }
     let report = report(

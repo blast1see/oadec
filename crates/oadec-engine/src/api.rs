@@ -264,6 +264,14 @@ pub enum Verified {
 }
 
 impl Verified {
+    /// Visits listed diagnostic messages and their catalog severities.
+    pub fn visit_diagnostics(&self, visit: impl FnMut(&str, Severity, &str)) {
+        match self {
+            Self::TrueHd(report) => crate::verify::visit_diagnostics(report.diagnostics(), visit),
+            Self::Ac3(report) => crate::verify::visit_diagnostics(report.diagnostics(), visit),
+        }
+    }
+
     /// Visits the first warning or fault message for each rule that fired.
     pub fn visit_findings(&self, mut visit: impl FnMut(&str, &str)) {
         match self {

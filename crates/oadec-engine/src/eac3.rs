@@ -4483,12 +4483,29 @@ pub fn stream_check(
     checked(check_pass(source, go_on)?)
 }
 
+pub(crate) fn delivery_check(
+    source: &Source,
+    go_on: &dyn Fn() -> bool,
+) -> Result<crate::verify::DeliveryCheck> {
+    let pass = check_pass(source, go_on)?;
+    let verdict = check_verdict(&pass);
+    Ok(crate::verify::DeliveryCheck::new(
+        source,
+        &pass.0.diag,
+        verdict,
+    ))
+}
+
 /// The verdict of `verify`'s checks from the pass they made.
-fn checked((p, sync_errors, skipped): (Pass, u64, u64)) -> Result<crate::verify::StreamCheck> {
-    Ok(crate::verify::StreamCheck {
-        clean: is_clean(&p, sync_errors, skipped),
+fn checked(pass: (Pass, u64, u64)) -> Result<crate::verify::StreamCheck> {
+    Ok(check_verdict(&pass))
+}
+
+fn check_verdict((p, sync_errors, skipped): &(Pass, u64, u64)) -> crate::verify::StreamCheck {
+    crate::verify::StreamCheck {
+        clean: is_clean(p, *sync_errors, *skipped),
         first_problem: p.first_error.clone().or_else(|| p.emdf.first_error.clone()),
-    })
+    }
 }
 
 /// The pass of [`stream_check`]. What it is read for is a verdict and the
@@ -4569,6 +4586,12 @@ pub fn decode(
     report.print(false, out, err)?;
     for line in file.said() {
         writeln!(err, "{line}")?;
+    }
+    if let Some(watcher) = source.diagnostic_watcher() {
+        crate::verify::visit_diagnostics(&report.pass.diag, |kind, severity, message| {
+            watcher.diagnostic(kind, severity, message, None);
+        });
+        crate::decode::diagnose_clipping(watcher, file.clipping(), 0, None);
     }
     Ok(report.findings().report_clean(err)?)
 }

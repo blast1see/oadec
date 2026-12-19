@@ -751,6 +751,79 @@ impl OutputGuard {
         Ok(())
     }
 
+    /// Checks a path against an open input or output handle. The target only
+    /// needs to be readable. On Windows either kind of existing access can
+    /// identify an alias, including a standard output opened for writing.
+    ///
+    /// # Errors
+    /// An alias, or a target whose identity cannot be checked.
+    pub fn check_open_target(&self, path: &Path) -> io::Result<()> {
+        let metadata = match path.metadata() {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        #[cfg(unix)]
+        self.check_regular(path, &metadata)?;
+        #[cfg(windows)]
+        if let Some(input) = &self.input {
+            use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+            if metadata.creation_time() == input.metadata()?.creation_time() {
+                const SHARE_DELETE: u32 = 0x4;
+                const SHARING_VIOLATION: i32 = 32;
+                match File::options()
+                    .read(true)
+                    .share_mode(SHARE_DELETE)
+                    .open(path)
+                {
+                    Ok(_) => {}
+                    Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => {
+                        return Err(Self::input_alias(path));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = metadata;
+        Ok(())
+    }
+
+    /// Whether two open regular file handles identify the same file.
+    ///
+    /// # Errors
+    /// If a handle cannot be inspected or the filesystem refuses a lock
+    /// used to distinguish open handles on Windows.
+    pub fn same_open_file(first: &File, second: &File) -> io::Result<bool> {
+        let (a, b) = (first.metadata()?, second.metadata()?);
+        if !a.is_file() || !b.is_file() {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if a.creation_time() != b.creation_time() {
+                return Ok(false);
+            }
+            first.try_lock().map_err(io::Error::from)?;
+            let same = match second.try_lock() {
+                Ok(()) => second.unlock().map(|()| false),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+                Err(e) => Err(e.into()),
+            };
+            first.unlock()?;
+            same
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(false)
+    }
+
     /// Creates or truncates an accepted output, preserving the input even
     /// where its name can also reach the output.
     ///

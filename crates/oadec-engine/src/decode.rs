@@ -1438,7 +1438,15 @@ impl Decoded {
     /// # Errors
     /// When the checks could not read the stream.
     pub fn findings(self) -> Result<Findings> {
-        let stream = crate::verify::join_stream_check(self.check)?;
+        self.findings_for(None)
+    }
+
+    fn findings_for(self, source: Option<&Source>) -> Result<Findings> {
+        let check = crate::verify::join_delivery_check(self.check)?;
+        if let Some(source) = source {
+            check.say(source, None);
+        }
+        let stream = check.verdict;
         let mut f = truehd_findings(&self.pass, self.summary.stats.as_ref(), &stream);
         f.note(self.summary.clipped, "samples clipped to 24 bits");
         note_concealment(&self.summary.concealment, &mut f);
@@ -1598,7 +1606,41 @@ pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) 
     for line in file.said() {
         writeln!(err, "{line}")?;
     }
+    if let Some(watcher) = source.diagnostic_watcher() {
+        diagnose_clipping(watcher, file.clipping(), decoded.summary.clipped, None);
+        if let Some(stop) = &decoded.stopped {
+            watcher.diagnostic(
+                "layout_change",
+                oadec_diag::Severity::Warning,
+                stop.what,
+                None,
+            );
+        }
+        return Ok(decoded.findings_for(Some(source))?.report_clean(err)?);
+    }
     Ok(decoded.findings()?.report_clean(err)?)
+}
+
+pub(crate) fn diagnose_clipping(
+    watcher: &dyn crate::source::Watcher,
+    conversion: Option<crate::output::Clipping>,
+    clipped: u64,
+    member: Option<u8>,
+) {
+    let count = clipped + conversion.map_or(0, |c| c.samples);
+    if count > 0 {
+        let severity = if clipped > 0 {
+            oadec_diag::Severity::Error
+        } else {
+            oadec_diag::Severity::Warning
+        };
+        watcher.diagnostic(
+            "clipping",
+            severity,
+            &format!("{count} samples clipped"),
+            member,
+        );
+    }
 }
 
 /// Decodes a presentation of a TrueHD stream into `sink` and prints nothing.
@@ -1782,6 +1824,14 @@ pub fn run_every(
     let mut decoder: Option<(oadec_truehd::MultiDecoder, u32)> = None;
     let mut every: Vec<Written> = Vec::new();
     let mut buf = Vec::with_capacity(160 * 16 * 3);
+    let member_failed = |presentation, error: &(dyn std::error::Error + 'static)| {
+        if let Some(watcher) = source.diagnostic_watcher() {
+            watcher.member_failed(
+                u8::try_from(presentation).expect("presentation index fits"),
+                error,
+            );
+        }
+    };
     let pass = input::for_each_unit(source, |unit| {
         if decoder.is_none() {
             let (au, _) = AccessUnit::parse(&unit.bytes, None)?;
@@ -1797,7 +1847,9 @@ pub fn run_every(
             for &p in &carried {
                 let path = presentation_file(output, p);
                 if !form.split {
-                    input_guard.check(&path)?;
+                    input_guard
+                        .check(&path)
+                        .inspect_err(|error| member_failed(p, error))?;
                 }
                 let mut shaper = Shaper::new(order, OnError::Conceal);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
@@ -1896,13 +1948,15 @@ pub fn run_every(
                         mask: frame.channel_mask,
                         sample: WavSample::Int24,
                     },
-                )?;
+                )
+                .inspect_err(|error| member_failed(w.presentation, error))?;
             }
             buf.clear();
             buf.resize(frame.lead_silence * frame.order.len() * 3, 0);
             let clipped = pack_24le(frame.pcm, frame.order, &mut buf);
             w.samples += (frame.lead_silence + frame.pcm.len()) as u64;
-            PcmSink::write(&mut w.file, &buf)?;
+            PcmSink::write(&mut w.file, &buf)
+                .inspect_err(|error| member_failed(w.presentation, error))?;
             w.shaper.clipped += clipped;
         }
         Ok(())
@@ -1917,6 +1971,7 @@ pub fn run_every(
     };
     for k in 0..every.len() {
         if let Err(e) = PcmSink::finish(&mut every[k].file) {
+            member_failed(every[k].presentation, &e);
             let lines = take_back_if_one_failed(
                 &mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>(),
             );
@@ -1926,7 +1981,8 @@ pub fn run_every(
     let Some((multi, _)) = decoder else {
         return Err(crate::info::no_stream(source));
     };
-    let stream = crate::verify::join_stream_check(check)?;
+    let checked = crate::verify::join_delivery_check(check)?;
+    let stream = checked.verdict.clone();
     let elapsed = started.elapsed().as_secs_f64();
     let mut worst = Verdict::Clean;
     for w in every {
@@ -1939,6 +1995,19 @@ pub fn run_every(
         print_summary(&summary, elapsed, err)?;
         for line in w.file.said() {
             writeln!(err, "{line}")?;
+        }
+        if let Some(watcher) = source.diagnostic_watcher() {
+            let member = u8::try_from(w.presentation).ok();
+            checked.say(source, member);
+            diagnose_clipping(watcher, w.file.clipping(), summary.clipped, member);
+            if let Some(stop) = &w.stopped {
+                watcher.diagnostic(
+                    "layout_change",
+                    oadec_diag::Severity::Warning,
+                    stop.what,
+                    member,
+                );
+            }
         }
         let mut f = truehd_findings(&pass, stats, &stream);
         f.note(summary.clipped, "samples clipped to 24 bits");
