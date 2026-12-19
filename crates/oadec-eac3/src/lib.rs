@@ -20,6 +20,7 @@ mod fixed;
 pub mod frame;
 pub mod header;
 pub mod imdct;
+mod phase_data;
 pub mod program;
 pub mod repair;
 pub mod rules;

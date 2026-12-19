@@ -24,7 +24,59 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo doc -p oadec-bits -p oadec-eac3 -p oadec-joc -p oadec-synth --locked --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo build --release -p oadec-cli --locked
+      - name: compare synthetic decodes with the shared output hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          decoder=target/release/oadec
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            decoder+=.exe
+          fi
+          out=$(mktemp -d)
+          trap 'rm -r -- "$out"' EXIT
+          sample() {
+            local fixture=$1 format=$2 name=$3
+            shift 3
+            "$decoder" decode "crates/oadec-cli/tests/fixtures/$fixture" \
+              --format "$format" -o "$out/$name" "$@" </dev/null >&2
+            if [[ "$format" == damf ]]; then
+              for suffix in atmos atmos.audio atmos.metadata; do
+                file_hash "$name.$suffix"
+              done
+            else
+              file_hash "$name"
+            fi
+          }
+          file_hash() {
+            printf '%s %s\n' "$1" "$(git hash-object --no-filters "$out/$1")"
+          }
+          {
+            sample authored-scene.ec3 wav eac3.wav
+            sample authored-scene.ec3 pcm eac3.pcm
+            sample authored-scene.ec3 damf joc
+            sample authored-scene.ec3 pcm joc-714.pcm --render 7.1.4
+            sample authored-scene.mlp wav truehd.wav
+            sample authored-scene.mlp pcm truehd.pcm
+          } > "$out/actual"
+          # To refresh after an intentional output change, build the release
+          # CLI and run this step in Bash from the repository root with
+          # RUNNER_OS set to the local runner name (Windows, Linux or macOS).
+          # Review the actual hashes printed by diff on the reference
+          # Windows build, update this list, and check it on the full matrix.
+          diff -u - "$out/actual" <<'EXPECTED'
+          eac3.wav a44b6c6e29d1ab98dea80589040c5dda1b767f8d
+          eac3.pcm f962e34d83e06aa4a5834843d6ba2c195d52e540
+          joc.atmos 88a2618cd0cb61321208ca8ae919a62b2954cbd6
+          joc.atmos.audio d305f3b7487ae8b7fa8ab58ada8d1185a8f8c7a4
+          joc.atmos.metadata 1bd3251faef34084e443fc7a7c0649aee7431cdb
+          joc-714.pcm e0453c8677048a654f8899dfae817502288a6d1b
+          truehd.wav 83961afabfe8556f6d5e0c746d3b7a61f44fb0e6
+          truehd.pcm 834ecfb8e0ed8c60c4ee30e162faa94a3be9c676
+          EXPECTED
 
   # The media suite decodes the real corpus and cannot run here: the streams are
   # films and are not in the repository. What can run here is the check that it

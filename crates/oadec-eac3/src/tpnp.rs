@@ -109,22 +109,14 @@ impl<T> Post<T> {
     /// 16. See `docs/eac3.md`.
     #[must_use]
     pub fn new() -> Self {
-        let mut fade1 = [0.0f32; TC1];
-        for (i, v) in fade1.iter_mut().enumerate() {
-            *v = raised_cosine(i, TC1);
-        }
-        let mut fade2 = [0.0f32; TC2];
-        for (i, v) in fade2.iter_mut().enumerate() {
-            *v = raised_cosine(i, TC2);
-        }
         Self {
             buf: Vec::new(),
             base: 0,
             end: 0,
             pending: VecDeque::new(),
             queue: VecDeque::new(),
-            fade1,
-            fade2,
+            fade1: crate::phase_data::TPNP_256,
+            fade2: crate::phase_data::TPNP_128,
             seen: false,
             listening: true,
         }
@@ -345,12 +337,20 @@ impl<T> Post<T> {
     }
 }
 
-/// Sample `i` of a fade in over `len` samples: half a period of a raised
-/// cosine, read at the middle of each sample, so that the fade out is the
-/// same window read backwards and the two add up to one.
-fn raised_cosine(i: usize, len: usize) -> f32 {
-    let phase = std::f64::consts::PI * (i as f64 + 0.5) / len as f64;
-    (0.5 - 0.5 * phase.cos()) as f32
+#[cfg(test)]
+#[test]
+fn fixed_fades_match_the_raised_cosine() {
+    fn raised_cosine(i: usize, len: usize) -> f32 {
+        let phase = std::f64::consts::PI * (i as f64 + 0.5) / len as f64;
+        (0.5 - 0.5 * phase.cos()) as f32
+    }
+
+    let tpnp = Post::<()>::new();
+    for fade in [&tpnp.fade1[..], &tpnp.fade2[..]] {
+        for (i, &value) in fade.iter().enumerate() {
+            assert_eq!(value.to_bits(), raised_cosine(i, fade.len()).to_bits());
+        }
+    }
 }
 
 #[cfg(test)]

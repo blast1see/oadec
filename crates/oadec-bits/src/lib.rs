@@ -5,8 +5,24 @@
 
 pub mod crc;
 pub mod parity;
+mod phase_data;
 pub mod reader;
 pub mod writer;
+
+/// Returns the cosine and sine of `pi * index / 512` on the first half-turn.
+///
+/// The table uses the decoder's v0.16.0 Windows coefficients. Subsampling it
+/// at power-of-two strides preserves the original radix-2 FFT angles, including
+/// rounding before evaluation. See `tools/gen_platform_tables.rs`.
+///
+/// # Panics
+///
+/// When `index >= 512`.
+#[inline]
+#[must_use]
+pub fn unit_twiddle(index: usize) -> (f64, f64) {
+    phase_data::UNIT[index]
+}
 
 pub use crc::{CRC8_RESTART, CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, CRC16_MAJOR_SYNC, Crc8, Crc16};
 pub use parity::{fold_nibble, fold_u32, xor_bytes};

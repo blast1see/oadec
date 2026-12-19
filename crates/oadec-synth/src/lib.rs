@@ -8,7 +8,7 @@
 //! carries the ones its recipe names, and its samples are known before any
 //! decoder has seen it.
 //!
-//! The writer shares no code with the decoder it tests. [`write`] holds the
+//! The writer shares no code with the decoder it tests. [`mod@write`] holds the
 //! syntax and the arithmetic a second time, written from the encoding side.
 //! What a stream written here is worth as a reference is settled outside
 //! this crate: by decoders that share nothing with either.
