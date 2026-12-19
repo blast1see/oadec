@@ -1,4 +1,5 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "oadec decode report (version 1 for object outputs)",
   "type": "object",
   "required": [

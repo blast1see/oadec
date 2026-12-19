@@ -1,4 +1,5 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "oadec event log record (version 1)",
   "$defs": {
     "member": {
