@@ -13,7 +13,7 @@ track can become an E-AC-3 Atmos track without losing its objects.
 ## Downloads
 
 Download the archive for your platform and its matching `.sha256` file from
-the repository's Releases page (github.com/blast1see/oadec/releases).
+the repository's [Releases page](https://github.com/blast1see/oadec/releases).
 
 | Platform | Archive |
 |---|---|
@@ -121,7 +121,7 @@ See [the full limits](docs/status.md#what-it-does-not-do).
 ## Documentation
 
 A release archive holds only this file, the licence and the changelog. The
-documents below are in the repository, at github.com/blast1see/oadec in `docs/`.
+documents below are in `docs/` of the [repository](https://github.com/blast1see/oadec).
 
 - [Status and verification](docs/status.md)
 - [Sample outputs](docs/output.md), [streaming](docs/streaming.md) and [rendering](docs/render.md)

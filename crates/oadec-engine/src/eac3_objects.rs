@@ -1847,18 +1847,19 @@ pub fn write_as(
     crate::damf::check_metadata_options(opts)?;
     // held until the output is written, so the input keeps its identity
     let input = source.output_guard()?;
-    crate::damf::check_object_output(&input, base, opts)?;
     let started = Instant::now();
     let dir = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    // before the check, which asks for the directory of the loss report
+    std::fs::create_dir_all(dir)?;
+    crate::damf::check_object_output(&input, base, opts)?;
     let name = base
         .file_name()
         .and_then(|n| n.to_str())
         .context("output base name")?
         .to_string();
-    std::fs::create_dir_all(dir)?;
     if let Some(line) = opts.joc.line() {
         writeln!(remarks, "{line}")?;
     }
