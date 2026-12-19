@@ -2014,12 +2014,12 @@ mod tests {
         ));
     }
 
-    /// What was not measured keeps the table 6 reading, untrimmed: the top
-    /// side and wide channels, and every channel on 9.1.6 (BS.2127-1 clause
-    /// 8 there); the LFE goes to the LFE. Under the Lo/Ro downmix the
-    /// measured channels still take the 5.1 of room balance.
+    /// The top side and wide channels use table 6. Beds on 9.1.6 keep
+    /// the untrimmed BS.2127-1 clause 8 path, and the LFE goes to the LFE.
+    /// Under the Lo/Ro downmix the channels covered by the object rule
+    /// still take the 5.1 of room balance.
     #[test]
-    fn beds_not_measured_keep_table_6() {
+    fn beds_outside_the_object_rule_keep_their_routing() {
         let a = Trims::Automatic;
         let normal = WarpMode::Normal;
         let five = layout("5.1").unwrap();
@@ -2044,8 +2044,8 @@ mod tests {
         // a stream's trims of configuration 8 trim the back bed channel of
         // 7.1.4 as they trim an object there: inferred from the object
         // measurement, not measured on beds, which took a stream's own trims
-        // in configuration 1 alone (5.1 and 2.0); and not that of 9.1.6,
-        // whose beds keep table 6
+        // in configuration 1 alone (5.1 and 2.0). The 9.1.6 bed stays
+        // untrimmed on the Cartesian path.
         use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
         let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
         configs[8].surround_db = Some(-6.0);

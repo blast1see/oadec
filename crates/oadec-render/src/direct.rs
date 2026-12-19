@@ -11,10 +11,11 @@
 //! 2.0 of a downmix the object is placed by the 5.1 of room balance
 //! (warping), whatever the programme's warp mode: Dolby's render put the
 //! side bed channel whole on the surround of a programme whose mode was
-//! normal. It is so only where it was measured ([`measured_as_object`]): the
-//! channels L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr on the layouts of
-//! table A.1 of TS 103 448. The others (Tsl, Tsr, Lw and Rw, every channel
-//! on 9.1.6) take [`BedMode::SpeakerAnchored`], and so do the beds of a 5.1
+//! normal. This rule covers L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr
+//! on the layouts of table A.1 of TS 103 448 ([`measured_as_object`]).
+//! Tsl, Tsr, Lw and Rw take [`BedMode::SpeakerAnchored`]. So do beds on 9.1.6,
+//! where the round 14 JOC bed measurements showed different side and top
+//! routing in Dolby's render. The same mode applies to the beds of a 5.1
 //! and 2.0 rendered through the Pro Logic IIx downmix, which was not
 //! measured with a bed: the renderer sees to that by the downmix it uses,
 //! the stream's warp mode or the one asked for; the LFE channels go to the
@@ -297,11 +298,11 @@ fn table_6(config: usize, channel: BedChannel) -> Option<&'static [(&'static str
 }
 
 /// Whether bed channel `channel` on `layout` is rendered as an object under
-/// [`BedMode::Object`]: one of the eleven channels whose render was
-/// measured against Dolby's (L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl, Tbr)
+/// [`BedMode::Object`]: one of the eleven channels that followed the measured
+/// object rule (L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl, Tbr)
 /// on a layout of TS 103 448 table A.1 (2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4,
-/// 7.1.4). Not Tsl, Tsr, Lw, Rw, the LFE channels, nor any channel on 9.1.6:
-/// none of them was measured.
+/// 7.1.4). On 9.1.6 the renderer uses the Cartesian bed path. Dolby's measured
+/// side and top bed gains there differ from the object rule.
 #[must_use]
 pub fn measured_as_object(layout: &Layout, channel: BedChannel) -> bool {
     use BedChannel as B;

@@ -27,8 +27,9 @@
 //!
 //! For 9.1.6, the top front and back targets are those of 7.1.4, and the
 //! top middle targets are those of 7.1.2. Round 14 measured these positions
-//! with a point object in TrueHD Atmos and E-AC-3 JOC. The wides have
-//! y = 0.677419.
+//! with a point object in TrueHD Atmos and E-AC-3 JOC. The ear-level positions
+//! of ITU-R BS.2127-1 clause 11.2 agree with the corresponding bed positions
+//! in ETSI TS 103 420 table B.10, which also gives the wides at y = 0.677419.
 //!
 //! The channels of each layout are in the bit order of the WAVE channel mask
 //! (front, LFE, back, side, top front, top back), with the top middle and
@@ -370,11 +371,11 @@ mod tests {
         ] {
             let mut expected = vec![0.0_f64.to_bits(); layout.channels()];
             expected[layout.index(speaker).unwrap()] = 1.0_f64.to_bits();
-            let actual = bed_gains_with(layout, channel, BedMode::SpeakerAnchored, true);
-            assert!(
-                actual.into_iter().map(f64::to_bits).eq(expected),
-                "{channel:?}"
-            );
+            for mode in [BedMode::SpeakerAnchored, BedMode::Object] {
+                let actual = bed_gains_with(layout, channel, mode, true);
+                let actual_bits: Vec<_> = actual.into_iter().map(f64::to_bits).collect();
+                assert_eq!(actual_bits, expected, "{mode:?} {channel:?}");
+            }
         }
     }
 }
