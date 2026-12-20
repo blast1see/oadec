@@ -848,6 +848,46 @@ fn a_stream_read_once_is_written_as_a_file_of_it_is() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The metadata of a DAMF set written alone is that of the whole set, from a
+/// file and from a pipe: the pass ahead reads on to the first whole payload
+/// in both, and the trims it declares after the first second are written.
+#[test]
+fn metadata_alone_from_a_pipe_is_that_of_the_whole_set() {
+    let dir = temp("piped-metadata");
+    let stream = std::fs::read(fixture("authored-scene.mlp")).unwrap();
+    let trims = std::fs::read(fixture("trims/authored-scene-trims.thd")).unwrap();
+    for (tag, bytes) in [
+        ("first", stream.clone()),
+        ("late", without_metadata_before(&stream, 1300)),
+        ("late-trims", without_metadata_before(&trims, 1300)),
+    ] {
+        let input = dir.join(format!("{tag}.mlp"));
+        std::fs::write(&input, &bytes).unwrap();
+        let run = |from: &str, alone: bool| {
+            let out = dir.join(format!("{tag}-{}-{alone}", from == "-"));
+            std::fs::create_dir_all(&out).unwrap();
+            let base = out.join("x");
+            let base = base.to_str().unwrap();
+            let mut args = vec!["decode", from, "--format", "damf", "-o", base];
+            if alone {
+                args.push("--metadata-only");
+            }
+            let o = if from == "-" {
+                oadec_piped(&args, &bytes)
+            } else {
+                oadec(&args)
+            };
+            assert_eq!(o.status.code(), Some(0), "{tag} {args:?}: {}", stderr(&o));
+            ["x.atmos", "x.atmos.metadata"].map(|name| std::fs::read(out.join(name)).unwrap())
+        };
+        let file = input.to_str().unwrap();
+        let whole = run(file, false);
+        assert!(run(file, true) == whole, "{tag}: from a file");
+        assert!(run("-", true) == whole, "{tag}: from a pipe");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a run that read `from` and wrote into `out` said, the names of the
 /// two and the lines that name a speed left out: what two runs of one
 /// stream, from a file and from a pipe, say alike.

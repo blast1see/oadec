@@ -5772,7 +5772,19 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # Killer: cli_object_columns, damf::tests::the_pass_ahead_reads_a_second_at_most
     ('r10-k64-ahead-past-where-the-decode-stops',
      'crates/oadec-engine/src/damf.rs',
+     '                Ok(Some(_)) => {}\n'
+     '                Ok(None) => return self.reads_on(),\n'
      '                Err(_) => return false,',
+     '                Ok(Some(_)) => {}\n'
+     '                Ok(None) => return self.reads_on(),\n'
+     '                Err(_) => return true,'),
+    ('r14-p3-ahead-past-where-the-clock-stops',
+     'crates/oadec-engine/src/damf.rs',
+     '                Ok(Some(_)) => return false,\n'
+     '                Ok(None) => return self.reads_on(),\n'
+     '                Err(_) => return false,',
+     '                Ok(Some(_)) => return false,\n'
+     '                Ok(None) => return self.reads_on(),\n'
      '                Err(_) => return true,'),
     ('r10-k64-ahead-first-whole-only',
      'crates/oadec-engine/src/damf.rs',
@@ -5886,12 +5898,28 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # the hold.
     ('r10-p13-hold-only-where-the-whole-payload-is-wanted',
      'crates/oadec-engine/src/damf.rs',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = feed.whole_too.then(|| (held(opts, feed.whole_too), false));'),
     ('r10-p13-hold-reads-no-whole-payload',
      'crates/oadec-engine/src/damf.rs',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = Some((held(opts, false), false));'),
+    ('r14-p3-metadata-hold-reads-no-whole-payload',
+     'crates/oadec-engine/src/damf.rs',
+     '        if streamed {\n'
+     '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '        if streamed {\n'
+     '            feed.hold = Some((held(opts, false), false));'),
+    ('r14-p3-metadata-hold-only-where-the-whole-payload-is-wanted',
+     'crates/oadec-engine/src/damf.rs',
+     '        if streamed {\n'
+     '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '        if streamed {\n'
+     '            feed.hold = feed.whole_too.then(|| (held(opts, feed.whole_too), false));'),
     ('r10-p13-hold-gives-back-nothing-it-read-at-the-end',
      'crates/oadec-engine/src/damf.rs',
      '            let ahead = Box::new(std::mem::take(&mut h.pass.ahead));',
