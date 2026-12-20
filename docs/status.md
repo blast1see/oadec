@@ -45,6 +45,8 @@ Design and milestones:
 - [TrueHD, round 12](render.md#the-truehd-exam-of-round-12)
 - [TrueHD, round 13](render.md#the-truehd-exam-of-round-13)
 - [E-AC-3 JOC, round 13](render.md#the-e-ac-3-joc-exam-of-round-13)
+- [TrueHD 9.1.6, round 14](render.md#the-truehd-exam-of-round-14)
+- [E-AC-3 JOC 9.1.6, round 14](render.md#the-e-ac-3-joc-exam-of-round-14)
 
 ## More command examples
 
@@ -52,6 +54,7 @@ See the [quick start](../README.md#quick-start) for the first commands to try.
 
 ```text
 oadec verify  film.thd --require-disc bd          # and fail unless the stream could go on a Blu-ray as it is
+oadec verify  film.thd --events progress.jsonl     # follow the run from a script: one JSON record per line
 oadec rules   segment.parity                      # what a rule checks, its default severity and its source
 oadec au      film.thd --index 1500               # one access unit, field by field, where a finding points
 oadec au      film.ec3 --index 1500               # one AC-3/E-AC-3 frame: its fields, blocks and what it breaks
@@ -272,8 +275,9 @@ channel presentation and no encoding. Rendering the objects to speaker layouts
 loudspeakers or, through a set of head-related impulse responses the user
 provides, to headphones. With both TrueHD Atmos and E-AC-3 JOC, 2.0, 5.1,
 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against Dolby's renderer
-on held-out titles. Binaural remains experimental
-([docs/render.md](render.md)). Every other output is the decoded
+on held-out titles. The 9.1.6 exams had no title with a full channel bed, where
+the render is [known to differ](render.md#the-916-targets-round-14). Binaural
+remains experimental ([docs/render.md](render.md)). Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to
 the licensed encoders, whose metadata protection keys are not public.
 

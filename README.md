@@ -1,14 +1,22 @@
 # oadec
 
-Object-audio decoder engine for **Dolby TrueHD with Dolby Atmos** and
-**E-AC-3 JOC** (Dolby Digital Plus with Dolby Atmos). It is written from
-scratch in Rust and verified against independent decoders on whole films.
+`oadec` is a command-line decoder for Dolby Atmos audio tracks: **Dolby TrueHD
+with Dolby Atmos** and **E-AC-3 JOC** (Dolby Digital Plus with Dolby Atmos).
+It is written from scratch in Rust and verified against independent decoders
+on whole films.
 
-Decode TrueHD channel presentations to samples, render TrueHD or JOC objects
-to speakers, or export objects and their metadata as **DAMF** or **ADM BWF**.
-A DAMF set contains `.atmos`, `.atmos.metadata` and `.atmos.audio` files.
-Licensed Dolby encoders accept both master formats, so a Blu-ray TrueHD Atmos
-track can become an E-AC-3 Atmos track without losing its objects.
+Give it one raw audio track. It can:
+
+- **check** the track and report what it contains;
+- **decode** a channel mix to WAVE, for example the 7.1 mix of a TrueHD track;
+- **render** the Atmos objects to a speaker layout from 2.0 to 9.1.6;
+- **export** the objects and their metadata as a **DAMF** set or an **ADM BWF**
+  file. A licensed Dolby encoder can turn such a master into an E-AC-3 Atmos
+  track. This is how a Blu-ray TrueHD Atmos track becomes E-AC-3 Atmos.
+
+`oadec` does not encode, and it does not open MKV or MP4 files: extract the
+audio track first, as the [quick start](#quick-start) shows. Tracks without
+Atmos (TrueHD, DVD-Audio MLP, AC-3 and E-AC-3) can be checked and decoded too.
 
 ## Downloads
 
@@ -34,18 +42,30 @@ the download against its SHA-256 file. If Gatekeeper blocks `oadec`, run
 **Open Anyway** in **System Settings → Privacy & Security** after trying to
 run it.
 
+To build from source instead, run `cargo build --release`. The program is
+then in `target/release`.
+
+On GitHub, this file describes the main branch, which can be ahead of the
+latest release. The [changelog](CHANGELOG.md) says what each release contains.
+
 ## Quick start
 
-To build from source, run `cargo build --release`.
-Run the examples with `oadec` on your path.
+Extract the archive and open a terminal in its folder. In the examples, write
+`.\oadec.exe` in PowerShell or `./oadec` on Linux and macOS, unless the program
+is on your PATH.
 
-The examples use raw elementary streams. Extract a TrueHD track as `film.thd`,
-for example with mkvextract. Use `film.ec3` for an E-AC-3 track.
+**1. Extract the audio track.** `oadec` reads raw audio tracks. With
+MKVToolNix, list the tracks of the video file, then extract the audio track by
+its ID (here 1):
 
-Inspect the stream and check its integrity. Add `--json` to list findings
-with their locations and damage regions. Exit code 7 signals a failed
-integrity check. For E-AC-3, `info` reports frames, coding tools and JOC
-statistics. See [exit codes](docs/exit-codes.md).
+```text
+mkvmerge -i film.mkv
+mkvextract film.mkv tracks 1:film.thd
+```
+
+In the examples, `film.thd` is a TrueHD track and `film.ec3` an E-AC-3 track.
+
+**2. Look at the track.**
 
 ```text
 oadec info film.thd
@@ -54,25 +74,31 @@ oadec verify film.thd --json
 oadec info film.ec3
 ```
 
-Decode a TrueHD 7.1 presentation to WAVE or write 24-bit integers from E-AC-3.
-TrueHD damage becomes silence in place. See [sample outputs](docs/output.md)
-for the supported containers, sample formats and mono file output.
+`info` shows whether the track has Atmos objects, which rendering and export
+need. For TrueHD, look for presentation 3 in the `Presentations` list. For
+E-AC-3, look at the `JOC extension` line. `verify` checks the integrity of the
+stream. Exit code 7 means that a check failed; `--json` lists the findings
+with their locations and damage regions. See [exit codes](docs/exit-codes.md).
+
+A damaged TrueHD stream still decodes, with silence in place of the audio that
+cannot be read. See [damaged access units](docs/truehd.md#damaged-access-units)
+for the one case that shortens the output.
+
+**3. Write an output.**
+
+Decode a channel mix to WAVE. On a TrueHD track, `-p` chooses the mix. The
+`Presentations` list of `info` shows what each number holds; 2 is the 7.1 mix
+when the track has one. E-AC-3 decodes to 32-bit floats, and
+`--sample-format s24` writes 24-bit integers instead. See [sample
+outputs](docs/output.md) for the supported containers, sample formats and mono
+file output.
 
 ```text
 oadec decode film.thd -p 2 -o film-7.1.wav
 oadec decode film.ec3 --sample-format s24 -o film.wav
 ```
 
-Export an object master. See [object export and its
-limits](docs/status.md#object-export) for encoder inputs and the loss report.
-
-```text
-oadec decode film.thd --format damf -o out/film
-oadec decode film.thd --format adm -o out/film
-oadec decode film.ec3 --format damf -o out/film-joc
-```
-
-Render objects to speakers. See [rendering](docs/render.md) for layouts
+Render the objects to speakers. See [rendering](docs/render.md) for layouts
 and the experimental headphone output.
 
 ```text
@@ -80,48 +106,78 @@ oadec decode film.thd --render 7.1.4 -o film-714.wav
 oadec decode film.ec3 --render 5.1 -o film-51.wav
 ```
 
-Write only the object metadata of a DAMF set, without decoding audio. Follow
-progress from a script with `--events`, one JSON record per line. See
-[metadata only](docs/output.md#damf-metadata-only) and
-[events and reports](docs/streaming.md#machine-readable-progress-and-delivery-reports).
+Export an object master. `--format damf` writes `out/film.atmos`,
+`out/film.atmos.metadata` and `out/film.atmos.audio`. `--format adm` writes
+`out/film.wav`, an ADM BWF file. The Dolby Encoding Engine takes the DAMF set
+as it is. It takes the ADM BWF file only if you add `--dolby-origin-tag`,
+which is off by default. Each run lists what the format could not carry, and
+the encoder may merge objects. See [object export and its
+limits](docs/status.md#object-export).
 
 ```text
-oadec decode film.thd -p 3 --format damf --metadata-only -o out/film
-oadec verify film.thd --events progress.jsonl
+oadec decode film.thd --format damf -o out/film
+oadec decode film.thd --format adm -o out/film
+oadec decode film.ec3 --format damf -o out/film-joc
+```
+
+To write only the header and the metadata of a DAMF set, without decoding
+audio, add `--metadata-only`. Use a new output name: an existing
+`.atmos.audio` file is not replaced. See [metadata
+only](docs/output.md#damf-metadata-only).
+
+```text
+oadec decode film.thd --format damf --metadata-only -o out/film-meta
 ```
 
 See [more command examples](docs/status.md#more-command-examples) for
-diagnostics, metadata, programme selection and pipes.
+diagnostics, metadata, programme selection and pipes. A script can follow a
+run with `--events`: see [events and
+reports](docs/streaming.md#machine-readable-progress-and-delivery-reports).
 
 ## Status
 
 | Feature | State |
 |---|---|
-| TrueHD and DVD-Audio MLP | Done. TrueHD decodes all four presentations, including the 16-channel object presentation. |
-| AC-3 and E-AC-3 core | Done, including enhanced coupling and transient pre-noise processing. |
+| TrueHD and DVD-Audio MLP | Done. TrueHD decodes all four presentations, including the 16-channel object presentation. DVD-Audio needs one sample rate for all channels. |
+| AC-3 and E-AC-3 core | Done, including enhanced coupling and transient pre-noise processing. One known difference: Dolby's decoders decorrelate coupled channels when they decode E-AC-3 to channels. oadec does this only for standard coupling, with the [experimental `--decorrelate`](docs/status.md#experimental-coupling-decorrelation). |
 | Object audio and metadata | TrueHD Atmos and E-AC-3 JOC export to DAMF and ADM BWF. |
-| Object rendering | Done for both codecs in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural remains experimental. |
+| Object rendering | Both codecs passed exams against Dolby's renderer in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural is experimental. |
 
 ## How it is verified
 
-TrueHD presentations 0–2 have been checked bit for bit against FFmpeg.
-The object presentation has been checked against Dolby's object decoder
-and truehdd. Both codecs passed held-out rendering exams for the layouts
-marked done above. See the [full status table](docs/status.md#status),
-[verification suite](docs/status.md#how-it-is-verified) and
-[rendering exams](docs/status.md#rendering-exams).
+TrueHD presentations 0–2 match FFmpeg bit for bit on six whole films. The
+object presentation is bit-exact with Dolby's object decoder, apart from a
+gain and dither that Dolby adds on some titles. On the titles that Dolby's
+decoder refuses, it is byte-identical to truehdd.
+
+E-AC-3 is lossy, and decoders of it do not agree bit for bit, so the measure
+is the size of the difference. On 127 tracks, the JOC objects were compared
+with Dolby's object decoder. For the median object of a track, the difference
+is 104 dB below the signal on the median track and 80 dB on the worst.
+
+The rendering exams compared 30-second windows of films held out from
+development with Dolby's renderer, under rules sealed beforehand. No 9.1.6
+exam title had a bed with more channels than the LFE. With such a bed, 9.1.6
+is [known to differ](docs/render.md#the-916-targets-round-14) from Dolby's
+renderer.
+
+See the [full status table](docs/status.md#status), the [verification
+suite](docs/status.md#how-it-is-verified) and the [rendering
+exams](docs/status.md#rendering-exams).
 
 ## What it does not do
 
-No dynamic range control, dialogue normalisation, channel-presentation
-downmixing or encoding. The renderer handles points, beds, gains and ramps.
-Binaural rendering needs a user-supplied set of head-related impulse responses.
-See [the full limits](docs/status.md#what-it-does-not-do).
+No encoding, dynamic range control, dialogue normalisation or downmixing of a
+channel presentation. The renderer handles point objects, bed channels, gains
+and ramps. It renders every object as a point, whatever its size. It leaves
+intermediate spatial format (ISF) objects silent and says how many there were.
+Binaural rendering needs a set of head-related impulse responses that the user
+supplies. See [the full limits](docs/status.md#what-it-does-not-do).
 
 ## Documentation
 
-A release archive holds only this file, the licence and the changelog. The
-documents below are in `docs/` of the [repository](https://github.com/blast1see/oadec).
+A release archive holds the program, this file, the licence and the changelog.
+The documents below are in `docs/` of the [repository](https://github.com/blast1see/oadec).
 
 - [Status and verification](docs/status.md)
 - [Sample outputs](docs/output.md), [streaming](docs/streaming.md) and [rendering](docs/render.md)
