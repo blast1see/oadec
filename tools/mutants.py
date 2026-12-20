@@ -8066,6 +8066,10 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'a change of the assignment or follows it before it takes the samples, '
         'and no sample depends on the labels: the section ends there so that '
         'it holds one layout, and gives the same samples where it does not',
+    'wiring: the file of a programme that is not there kept':
+        'the file opens with the first frame of the programme (round 14), and a '
+        'programme that is not there has none, so there is no file to take '
+        'back: the call is defensive',
 }
 
 
