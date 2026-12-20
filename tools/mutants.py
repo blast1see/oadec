@@ -8136,8 +8136,19 @@ def kill_tree(proc):
 SCRATCH = os.path.join(ROOT, 'target', 'mutants-tmp')
 
 
-def suite(args):
+def empty_scratch():
+    """Removes `SCRATCH`. A test that fails can leave a file closed to
+    writing, which Windows does not delete: it is opened to writing first."""
+    for folder, _, names in os.walk(SCRATCH):
+        for name in names:
+            path = os.path.join(folder, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o600)
     shutil.rmtree(SCRATCH, ignore_errors=True)
+
+
+def suite(args):
+    empty_scratch()
     os.makedirs(SCRATCH)
     return run(['cargo', 'test', '--workspace', '--locked'] + (['--release'] if args.release else []),
                dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH), args.timeout)
@@ -8283,7 +8294,7 @@ def summary(rows, args):
     for r in stale:
         print('  caught, though expected to survive:', r['mutation'],
               '-- take it out of EXPECTED_SURVIVORS')
-    shutil.rmtree(SCRATCH, ignore_errors=True)
+    empty_scratch()
     if not clean():
         print('the tree was left dirty')
         return 2
