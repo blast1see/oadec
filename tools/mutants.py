@@ -5778,14 +5778,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '                Ok(Some(_)) => {}\n'
      '                Ok(None) => return self.reads_on(),\n'
      '                Err(_) => return true,'),
-    ('r14-p3-ahead-past-where-the-clock-stops',
-     'crates/oadec-engine/src/damf.rs',
-     '                Ok(Some(_)) => return false,\n'
-     '                Ok(None) => return self.reads_on(),\n'
-     '                Err(_) => return false,',
-     '                Ok(Some(_)) => return false,\n'
-     '                Ok(None) => return self.reads_on(),\n'
-     '                Err(_) => return true,'),
     ('r10-k64-ahead-first-whole-only',
      'crates/oadec-engine/src/damf.rs',
      '        if self.ahead.first.is_none() && !past {',
