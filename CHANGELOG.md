@@ -29,6 +29,9 @@ Changes to the library's public items. The command line is not among them.
 
 ### Changed
 
+- **`--render 9.1.6` is no longer experimental for TrueHD Atmos and E-AC-3
+  JOC.** On held-out titles, 29 of 30 TrueHD windows and all 20 JOC windows
+  passed. See [docs/render.md](docs/render.md#the-truehd-exam-of-round-14).
 - **`--render 9.1.6` places objects at measured ceiling targets**: the front
   and rear tops of 7.1.4 and the middle tops of 7.1.2. Outputs with sound in
   the ceiling change. Bed channels and every other layout are unchanged. See

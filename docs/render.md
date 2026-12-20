@@ -21,9 +21,11 @@ experimental after [the round 13 exam](#the-truehd-exam-of-round-13).
 For E-AC-3 JOC, 7.1, 5.1.2, 7.1.2 and 5.1.4 are no longer experimental
 after [the round 13 JOC exam](#the-e-ac-3-joc-exam-of-round-13). 2.0, 5.1 and
 7.1.4 passed [the round 11 exam](#the-exam-of-round-11), taken with the top
-loudspeakers' targets of 0.14.0, which have moved since. 9.1.6 remains
-experimental for both codecs because some windows differ on its top
-speakers. Binaural remains experimental. What the renderer does
+loudspeakers' targets of 0.14.0, which have moved since. 9.1.6 is no longer
+experimental for either codec after the exams of round 14, for
+[TrueHD](#the-truehd-exam-of-round-14) and for
+[E-AC-3 JOC](#the-e-ac-3-joc-exam-of-round-14). Binaural remains
+experimental. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
@@ -694,6 +696,51 @@ the Lo/Ro downmix warp mode. All eight of their windows passed in both
 5.1.2 and 5.1.4. The reference output was floating point. Scoring applied
 no gain or clipping.
 
+### The TrueHD exam of round 14
+
+Round 14 took the 9.1.6 exam again with the [new ceiling
+targets](#the-916-targets-round-14). The thresholds, titles and windows were
+sealed before any title was opened. The plan was three 30-second windows
+from each of 12 held-out titles. Of the 13 titles tried, the reference
+opened the objects of ten, so 30 of the 36 planned windows were measured.
+The rule asks for at least 27. Two independent scorers agreed.
+
+| Layout | Windows passed | Verdict |
+|---|---|---|
+| 9.1.6 | 29 of 30 | No longer experimental |
+| 7.1.4, for information | 30 of 30 | Unchanged |
+
+In the window that did not pass, Rtm was at 31.1 dB and Ltm at 32.2 dB. The
+rule asks for 35 dB on every speaker but the lowest. No speaker of any
+window fell below the 25 dB that would have failed the layout. The lowest
+speaker score in 7.1.4 was 52.1 dB. Each speaker of 9.1.6 carried sound in
+at least ten windows, the wide pair in the fewest.
+
+The reference opened two of the ten titles as they were, one after a startup
+preparation, and seven as a copy with changed header fields. oadec renders
+each of those seven copies and its original to the same samples in the exam
+windows. The scoring scripts stopped on one title, at a termination word that
+cuts no samples. That word was declared to them by hand, before any score was
+seen.
+
+### The E-AC-3 JOC exam of round 14
+
+The JOC exam used two 30-second windows from each of ten held-out titles,
+sealed in the same way. The reference opened all ten as they were. Two
+independent scorers agreed.
+
+| Layout | Windows passed | Verdict |
+|---|---|---|
+| 9.1.6 | 20 of 20 | No longer experimental |
+| 7.1.4, for information | 20 of 20 | Unchanged |
+
+In 9.1.6 every speaker of every window was at the floor. The largest
+difference was below −111 dBFS.
+
+Every title of both exams has an LFE bed and objects only. The exams
+therefore say nothing about full channel beds in 9.1.6, where the render
+here is known to differ ([below](#the-916-targets-round-14)).
+
 ### The top targets (round 12)
 
 The two windows that fell short in round 11 differed in level alone, on the
@@ -739,6 +786,7 @@ predicted silent carried exactly zero samples over those intervals.
 
 The round 13 exams used the earlier targets. In a development recheck
 with the new targets, all 56 of those windows met the round 13 window rule.
+The exams of round 14 then tested the new targets on held-out titles.
 
 On an E-AC-3 JOC bed with automatic trim, Dolby sent Ls to Lss at 0.894
 and Lw at 0.448. It sent Tfl to Ltf at 0.816 and Ltm at 0.578, and Tbl to

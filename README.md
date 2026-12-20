@@ -100,7 +100,7 @@ diagnostics, metadata, programme selection and pipes.
 | TrueHD and DVD-Audio MLP | Done. TrueHD decodes all four presentations, including the 16-channel object presentation. |
 | AC-3 and E-AC-3 core | Done, including enhanced coupling and transient pre-noise processing. |
 | Object audio and metadata | TrueHD Atmos and E-AC-3 JOC export to DAMF and ADM BWF. |
-| Object rendering | Done for both codecs in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4. 9.1.6 and binaural remain experimental. |
+| Object rendering | Done for both codecs in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural remains experimental. |
 
 ## How it is verified
 

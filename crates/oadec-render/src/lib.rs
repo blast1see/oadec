@@ -1,8 +1,8 @@
 //! Object-audio renderer: beds and objects of an object-audio programme to a
 //! loudspeaker layout. Its renders of E-AC-3 JOC and TrueHD programmes to
-//! 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4 passed exams against Dolby's
-//! renderer on held-out titles; those to 9.1.6 and to headphones
-//! ([`binaural`]) are experimental (`docs/render.md`).
+//! 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against
+//! Dolby's renderer on held-out titles; those to headphones ([`binaural`])
+//! are experimental (`docs/render.md`).
 //!
 //! Part of the `oadec` object-audio decoder engine; `oadec decode --render`
 //! uses it. The panning law is the Cartesian (allocentric) path of
