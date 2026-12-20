@@ -8090,6 +8090,16 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'the file opens with the first frame of the programme (round 14), and a '
         'programme that is not there has none, so there is no file to take '
         'back: the call is defensive',
+    'r12-p5-uyari-a-discarded-render-keeps-its-lines':
+        'a render takes itself back (round 14) and returns before this close; '
+        'the DAMF and ADM writers it still closes never take a file back as '
+        'they finish, so their error carries no line, and every file of the '
+        'set is said by the removal after it',
+    'r12-p5-uyari-presentations-taken-back-before-left-to-the-drop':
+        'a presentation file opens with its first frame (round 14), so one '
+        'that cannot be made is a failed write and the files before it are '
+        'taken back, and their lines handed over, with every other failure: '
+        'nothing is left to this call to hand over',
 }
 
 
