@@ -316,7 +316,8 @@ impl RenderWriter {
             small: SmallLayout::for_warp_mode(warp),
             ..RenderOptions::default()
         };
-        let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?;
+        let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?
+            .with_initial_ramp();
         let binaural = match &to.binaural {
             Some(h) => {
                 let fold = Binaural::new(
@@ -1019,7 +1020,8 @@ mod tests {
                 ..RenderOptions::default()
             },
         )
-        .unwrap();
+        .unwrap()
+        .with_initial_ramp();
         for e in &events {
             whole.push_event(e).unwrap();
         }
@@ -1221,7 +1223,9 @@ second line"
             .collect();
 
         let layout = oadec_render::layout("7.1.4").unwrap();
-        let mut whole = Renderer::new(layout, &program_elements(&program)).unwrap();
+        let mut whole = Renderer::new(layout, &program_elements(&program))
+            .unwrap()
+            .with_initial_ramp();
         for e in &events {
             whole.push_event(e).unwrap();
         }
@@ -1586,5 +1590,50 @@ second line"
         assert_eq!(degrees(35.3), "35.3");
         assert_eq!(degrees(4.123), "4.12");
         assert_eq!(degrees(0.0), "0");
+    }
+
+    #[test]
+    fn the_native_clock_only_changes_as_the_first_target_ramps_up() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let path =
+            std::env::temp_dir().join(format!("oadec-render-startup-{}.pcm", std::process::id()));
+        let layout = oadec_render::layout("2.0").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let first = object_event(17, [-1.0, 1.0, 0.0], 8);
+        let next = object_event(47, [1.0, 1.0, 0.0], 21);
+        let row = [4_194_304];
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 17), 1)
+            .unwrap();
+        writer.renderer.push_event(&first).unwrap();
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 30), 1)
+            .unwrap();
+        writer.renderer.push_event(&next).unwrap();
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 53), 1)
+            .unwrap();
+        let done = writer.finish().unwrap();
+        assert_eq!(done.frames, 100);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut instant = Renderer::new(layout, &program_elements(&program)).unwrap();
+        instant.push_event(&first).unwrap();
+        instant.push_event(&next).unwrap();
+        let mut expected = [0.0; 200];
+        instant.render(&[0.5; 100], &mut expected);
+        let expected: Vec<_> = expected.into_iter().flat_map(f32::to_le_bytes).collect();
+        assert_eq!(&bytes[..17 * 8], &expected[..17 * 8]);
+        for sample in 17..25 {
+            let left = f32::from_le_bytes(bytes[sample * 8..sample * 8 + 4].try_into().unwrap());
+            assert_eq!(left, (sample - 17) as f32 / 16.0);
+        }
+        assert_eq!(&bytes[25 * 8..], &expected[25 * 8..]);
     }
 }

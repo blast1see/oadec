@@ -84,6 +84,14 @@ measured](#what-was-measured), including where it is only approximate.
   change of it, is no loss to it and is not counted. The trims of a stream
   are applied ([Trims](#trims)), so they are not counted as lost either.
 
+The opening ramp applies per element, including beds and LFE, in both
+TrueHD and JOC. A zero-duration update reaches its target immediately. An
+inactive first update has a silent target. In binaural render the ramp
+shapes the loudspeaker feeds before the headphone fold. A restart or a
+programme change within a render continues from the gains already in use.
+The timing row below describes the library default, which applies the first
+target at once.
+
 ### Where a render stops
 
 - **A sample that is not a finite number**: the render stops there with an

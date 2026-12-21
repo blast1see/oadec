@@ -5555,6 +5555,21 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            self.from.fill(0.0);\n'
      '            self.from_target = change.target;\n'
      '            self.len = change.ramp;'),
+    # Round 15, P6: opening gain ramps.
+    ('r15-p6-render-the-first-target-at-once',
+     'crates/oadec-engine/src/render.rs',
+     'let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?\n'
+     '            .with_initial_ramp();',
+     'let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?;'),
+    ('r15-p6-start-the-position-ramp-at-full-gain',
+     'crates/oadec-render/src/renderer.rs',
+     'self.from_target = change.target.map(|(position, _)| (position, 0.0));',
+     'self.from_target = change.target;'),
+    ('r15-p6-do-not-mark-the-first-target-started',
+     'crates/oadec-render/src/renderer.rs',
+     '            self.len = change.ramp;\n'
+     '            self.started = true;',
+     '            self.len = change.ramp;'),
     ('r10-p8-ramp-one-sample-late',
      'crates/oadec-render/src/renderer.rs',
      'let p = (pos + i as u64 - slot.start) as f32 * inv;',
