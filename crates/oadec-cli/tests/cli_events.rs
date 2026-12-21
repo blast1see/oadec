@@ -1029,6 +1029,21 @@ fn r15_p4_windows_streams_reserve_the_base_file() {
         2,
     );
     assert!(!absent.exists());
+
+    // A stream of the input itself, with nothing else on the command line.
+    let input = dir.0.join("input.thd");
+    fs::copy(PCM, &input).unwrap();
+    let held = dir.0.join("input.thd:notes");
+    fs::write(&held, b"existing notes").unwrap();
+    let held_time = held.metadata().unwrap().modified().unwrap();
+    for name in ["input.thd:notes", "INPUT.THD:absent"] {
+        let output = dir.0.join(name);
+        status(&run(&["decode", path(&input), "-o", path(&output)]), 2);
+    }
+    assert_preserved(&held, b"existing notes", held_time);
+    assert!(!dir.0.join("input.thd:absent").exists());
+    let free = dir.0.join("free.wav:take");
+    status(&run(&["decode", path(&input), "-o", path(&free)]), 0);
 }
 
 #[cfg(unix)]

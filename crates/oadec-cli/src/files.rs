@@ -75,6 +75,8 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
 
             // Ordinary named-input decodes already protect their single output
             // at open. Their fast path does not need a second filesystem pass.
+            // A data stream has a handle of its own, which the open does not
+            // see as the input's, so a name with one takes the full check.
             if reports.is_empty()
                 && hrir.is_empty()
                 && audio.len() == 1
@@ -84,6 +86,7 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
                 && !stdout
                 && joc_tap.is_none()
                 && events.is_none()
+                && oadec_engine::output::base_file(output) == output.as_path()
             {
                 return Ok(());
             }
