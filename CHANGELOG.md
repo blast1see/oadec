@@ -16,6 +16,12 @@ Semantic Versioning.
 
 ### Fixed
 
+- TrueHD object events and their ramps at 88.2 and 96 kHz are placed on the
+  stream's own sample clock in renders, DAMF, ADM and event listings; they
+  were early and short before. Measured at 96 kHz, applied to 88.2 kHz by
+  the same rule.
+- OAMD trim code 14 is read as -15 dB, as Dolby's player plays it; the
+  published table gives -16 dB.
 - TrueHD: a substream that codes no channel of its own, only a matrix, is
   decoded instead of refused as damaged.
 - TrueHD: the sum of a `0x31EC` matrix that sends bypassed bits is no longer
