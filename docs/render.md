@@ -177,6 +177,23 @@ render uses the original timing. The grid is a render rule, verified against
 a model of the measured timing. DAMF, ADM and event dumps retain the
 original timestamps and durations.
 
+The TrueHD render also follows a second-start rule measured on Dolby's
+Reference Player. At 48 kHz let the AU length on this clock be 40 samples
+and the extra delay be 32. At 96 kHz these are 80 and 64 samples. If the
+AU start plus that length is off the 32-sample grid, the first block starts
+at its grid sample. If its rounded ramp is longer than the extra delay,
+it ramps again at that delay from the gains it has reached, over the full
+rounded length. Later blocks of the payload start once, at their grid
+sample plus the delay. If the AU end is on the grid, the delay is zero.
+A superseding update can replace a restart that is still pending. An
+explicitly timed repetition can retarget a ramp still in progress.
+The clock includes samples of concealed gaps.
+
+The 44.1 and 88.2 kHz families follow the corresponding 48 and 96 kHz
+sample counts by inference. At 176.4 and 192 kHz the render uses the grid
+alone. These families and other consumer devices were outside the
+second-start measurements.
+
 The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
 Metadata payload (of a TrueHD stream, the first whose elements fit their
 sizes). A stream that declares none is read as warping, as Dolby's encoders

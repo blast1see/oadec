@@ -1304,7 +1304,11 @@ impl Sink {
         self.push_event_at(event, None)
     }
 
-    pub(crate) fn push_event_at(&mut self, event: &Event, au_start: Option<u64>) -> io::Result<()> {
+    pub(crate) fn push_event_at(
+        &mut self,
+        event: &Event,
+        truehd: Option<crate::render::TrueHdEventTime>,
+    ) -> io::Result<()> {
         // a render counts the events it has no element for itself
         if !matches!(self.writer, Some(Writer::Render(_))) && !self.ids.contains(&event.id) {
             self.left_out += 1;
@@ -1317,7 +1321,7 @@ impl Sink {
                 w.push_event(event);
                 Ok(())
             }
-            Writer::Render(w) => w.push_event(event, au_start),
+            Writer::Render(w) => w.push_event(event, truehd),
         }
     }
 
@@ -2705,9 +2709,22 @@ pub fn write(
                             same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
-                        let result = timeline.push(&oamd, emitted, offset, |event| {
-                            w.push_event_at(event, Some(emitted));
-                        });
+                        let result = timeline.push_with_block(
+                            &oamd,
+                            emitted,
+                            offset,
+                            opts.render.is_some(),
+                            |event, block, counted| {
+                                w.push_event_at(
+                                    event,
+                                    Some(crate::render::TrueHdEventTime {
+                                        au_start: emitted,
+                                        first_block: block == 0,
+                                        counted,
+                                    }),
+                                );
+                            },
+                        );
                         let payload_start = |at, offset, oamd| crate::render::PayloadTime {
                             sample: timeline.payload_start(at, offset, oamd),
                             au_start: Some(at),

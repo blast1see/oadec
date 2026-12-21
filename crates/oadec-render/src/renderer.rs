@@ -348,6 +348,13 @@ impl Slot {
     fn apply(&mut self, change: Change, now: u64, initial_ramp: bool) {
         let at = change.at.max(now);
         self.state = Some(change.state);
+        if self.started
+            && at >= self.start.saturating_add(self.len)
+            && self.to_target == change.target
+            && self.to == change.gains
+        {
+            return;
+        }
         if self.started {
             let from: Vec<f32> = (0..self.to.len()).map(|c| self.gain_at(c, at)).collect();
             self.from_target = self.target_at(at);
@@ -366,13 +373,18 @@ impl Slot {
         self.to_target = change.target;
         self.to = change.gains;
         self.start = at;
-        self.ramp_outputs = (0..self.to.len())
-            .filter(|&c| self.from[c] != 0.0 || self.to[c] != 0.0)
-            .collect();
-        self.fixed_outputs = (0..self.to.len())
-            .filter(|&c| self.to[c] != 0.0)
-            .map(|c| (c, self.to[c]))
-            .collect();
+        if self.len != 0 && self.to_target.is_none() && self.from == self.to {
+            self.len = 0;
+        }
+        self.ramp_outputs.clear();
+        self.ramp_outputs
+            .extend((0..self.to.len()).filter(|&c| self.from[c] != 0.0 || self.to[c] != 0.0));
+        self.fixed_outputs.clear();
+        self.fixed_outputs.extend(
+            (0..self.to.len())
+                .filter(|&c| self.to[c] != 0.0)
+                .map(|c| (c, self.to[c])),
+        );
     }
 }
 
@@ -924,7 +936,7 @@ impl Renderer {
         sample_pos: u64,
         state: &ElementState,
     ) -> Result<(), RenderError> {
-        self.queue(index, sample_pos, state, false)
+        self.queue(index, sample_pos, state, false, 0, false)
     }
 
     fn queue(
@@ -933,6 +945,8 @@ impl Renderer {
         sample_pos: u64,
         state: &ElementState,
         replace_future: bool,
+        restart_after: u64,
+        repeated: bool,
     ) -> Result<(), RenderError> {
         if index >= self.slots.len() {
             return Err(RenderError::UnknownElement(index));
@@ -948,12 +962,12 @@ impl Renderer {
         } else {
             None
         };
-        let ramp = u64::from(ramp_of(state)).max(
-            self.slots[index]
-                .distribution_until
-                .saturating_sub(sample_pos.max(self.position)),
-        );
-        if sample_pos < self.position {
+        let distribution_until = self.slots[index].distribution_until;
+        let position = self.position;
+        let ramp_at = |at: u64| {
+            u64::from(ramp_of(state)).max(distribution_until.saturating_sub(at.max(position)))
+        };
+        if !repeated && sample_pos < self.position {
             self.late += 1;
         }
         let pending = &mut self.slots[index].pending;
@@ -963,16 +977,25 @@ impl Renderer {
             }
         }
         let k = pending.partition_point(|c| c.at <= sample_pos);
-        pending.insert(
-            k,
+        let change = Change {
+            at: sample_pos,
+            gains,
+            ramp: ramp_at(sample_pos),
+            target,
+            state: state.clone(),
+        };
+        let restart = (restart_after != 0).then(|| {
+            let at = sample_pos.saturating_add(restart_after);
             Change {
-                at: sample_pos,
-                gains,
-                ramp,
-                target,
-                state: state.clone(),
-            },
-        );
+                at,
+                ramp: ramp_at(at),
+                ..change.clone()
+            }
+        });
+        pending.insert(k, change);
+        if let Some(restart) = restart {
+            pending.push_back(restart);
+        }
         Ok(())
     }
 
@@ -982,24 +1005,44 @@ impl Renderer {
     /// An id no element has, a state of the other kind, or an object
     /// position that is not a finite number.
     pub fn push_event(&mut self, event: &Event) -> Result<(), RenderError> {
-        self.queue_event(event, false)
+        self.queue_event(event, false, 0, false)
     }
 
     /// Queues a stream update that supersedes this element's pending
-    /// targets at or after the update's sample.
+    /// targets at or after the update's sample. A nonzero `restart_after`
+    /// queues the same target and full ramp again after that many samples.
+    /// A timed repetition does not count as a separate late timeline event.
     ///
     /// # Errors
     /// As for [`Self::push_event`].
-    pub fn push_event_replacing_future(&mut self, event: &Event) -> Result<(), RenderError> {
-        self.queue_event(event, true)
+    pub fn push_event_replacing_future(
+        &mut self,
+        event: &Event,
+        restart_after: u64,
+        repeated: bool,
+    ) -> Result<(), RenderError> {
+        self.queue_event(event, true, restart_after, repeated)
     }
 
-    fn queue_event(&mut self, event: &Event, replace_future: bool) -> Result<(), RenderError> {
+    fn queue_event(
+        &mut self,
+        event: &Event,
+        replace_future: bool,
+        restart_after: u64,
+        repeated: bool,
+    ) -> Result<(), RenderError> {
         let index = *self
             .ids
             .get(&event.id)
             .ok_or(RenderError::UnknownId(event.id))?;
-        self.queue(index, event.sample_pos, &event.state, replace_future)
+        self.queue(
+            index,
+            event.sample_pos,
+            &event.state,
+            replace_future,
+            restart_after,
+            repeated,
+        )
     }
 
     /// Renders the next frames: `input` holds [`Self::elements`] samples per

@@ -30,7 +30,7 @@ use oadec_emdf::oamd::Oamd;
 use oadec_spatial::Event;
 
 use crate::damf::Sink;
-use crate::render::PayloadTime;
+use crate::render::{PayloadTime, TrueHdEventTime};
 
 /// What [`Behind`] writes to: a [`Sink`], or in the tests one that keeps
 /// what it was given.
@@ -40,7 +40,7 @@ pub(crate) trait Target: Send + 'static {
         rows: impl Iterator<Item = &'a [i32]>,
         elements: usize,
     ) -> io::Result<()>;
-    fn push_event(&mut self, event: &Event, au_start: Option<u64>) -> io::Result<()>;
+    fn push_event(&mut self, event: &Event, truehd: Option<TrueHdEventTime>) -> io::Result<()>;
     /// Takes a payload the timeline has taken, from `at`, its first sample;
     /// see [`Sink::note_payload`].
     fn note_payload(&mut self, _oamd: &Oamd, _at: PayloadTime) {}
@@ -68,8 +68,8 @@ impl Target for Sink {
         Sink::write_frames(self, rows, elements)
     }
 
-    fn push_event(&mut self, event: &Event, au_start: Option<u64>) -> io::Result<()> {
-        self.push_event_at(event, au_start)
+    fn push_event(&mut self, event: &Event, truehd: Option<TrueHdEventTime>) -> io::Result<()> {
+        self.push_event_at(event, truehd)
     }
 
     fn note_payload(&mut self, oamd: &Oamd, at: PayloadTime) {
@@ -98,7 +98,7 @@ enum Op {
         end: usize,
     },
     /// A metadata event.
-    Event(Box<Event>, Option<u64>),
+    Event(Box<Event>, Option<TrueHdEventTime>),
     /// A payload the timeline has taken, from `at`, its first sample.
     Payload { oamd: Box<Oamd>, at: PayloadTime },
     /// One write call of what the decode said, the text up to `end` in
@@ -203,11 +203,11 @@ impl<S: Target> Behind<S> {
         self.push_event_at(event, None);
     }
 
-    /// Carries the TrueHD AU start alongside the unchanged timeline event.
-    pub(crate) fn push_event_at(&mut self, event: &Event, au_start: Option<u64>) {
+    /// Carries TrueHD timing context alongside the unchanged timeline event.
+    pub(crate) fn push_event_at(&mut self, event: &Event, truehd: Option<TrueHdEventTime>) {
         self.batch
             .ops
-            .push(Op::Event(Box::new(event.clone()), au_start));
+            .push(Op::Event(Box::new(event.clone()), truehd));
     }
 
     /// Hands a payload the timeline has taken to the sink, as
@@ -428,7 +428,7 @@ fn write<S: Target>(mut sink: S, batches: &Receiver<Batch>, written: &Sender<Don
                             sink.write_frames(samples.chunks_exact(elements), elements)
                         }
                     }
-                    Op::Event(event, au_start) => sink.push_event(event, *au_start),
+                    Op::Event(event, truehd) => sink.push_event(event, *truehd),
                     Op::Payload { oamd, at } => {
                         sink.note_payload(oamd, *at);
                         Ok(())
@@ -493,7 +493,11 @@ mod tests {
             self.call(format!("frames {elements} {rows:?}"))
         }
 
-        fn push_event(&mut self, event: &Event, _au_start: Option<u64>) -> io::Result<()> {
+        fn push_event(
+            &mut self,
+            event: &Event,
+            _truehd: Option<TrueHdEventTime>,
+        ) -> io::Result<()> {
             self.call(format!("event {} {}", event.id, event.sample_pos))
         }
 

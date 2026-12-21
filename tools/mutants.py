@@ -55,6 +55,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MUTANTS = [
+    # Round 15, P6: TrueHD ramp restart and later payload blocks.
+    ('r15-p6-skip-the-second-start',
+     'crates/oadec-engine/src/render.rs',
+     '.push_event_replacing_future(&event, restart_after, !counted)',
+     '.push_event_replacing_future(&event, { let _ = restart_after; 0 }, !counted)'),
+    ('r15-p6-leave-later-blocks-on-the-grid',
+     'crates/oadec-engine/src/render.rs',
+     '                event.sample_pos += extra;',
+     '                event.sample_pos += 0;'),
+    ('r15-p6-check-the-au-start-instead-of-its-end',
+     'crates/oadec-engine/src/render.rs',
+     '(au_start + 40 * self.motion_scale).is_multiple_of(GRID)',
+     'au_start.is_multiple_of(GRID)'),
+    ('r15-p6-drop-timed-repetitions',
+     'crates/oadec-spatial/src/program.rs',
+     'if is_event || timed_repeats && !restates {',
+     'if is_event || (false && timed_repeats && !restates) {'),
+    ('r15-p6-skip-an-unfinished-ramp',
+     'crates/oadec-render/src/renderer.rs',
+     '            && at >= self.start.saturating_add(self.len)\n',
+     ''),
     # Round 15, P6: TrueHD render timing.
     ('r15-p6-round-the-absolute-time',
      'crates/oadec-engine/src/render.rs',
