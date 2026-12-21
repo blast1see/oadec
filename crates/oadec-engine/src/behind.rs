@@ -145,8 +145,9 @@ pub(crate) struct Behind<S: Target = Sink> {
     /// The writer has failed and the error was handed out: nothing it sends
     /// back after it is said.
     failed: bool,
-    /// The sink takes the payloads (a render, for its trims).
+    /// The sink takes the payloads (a render, for trims and bed distribution).
     payloads: bool,
+    bed_distribution: bool,
 }
 
 impl<S: Target> Behind<S> {
@@ -166,6 +167,7 @@ impl<S: Target> Behind<S> {
             units: units.max(1),
             failed: false,
             payloads,
+            bed_distribution: false,
         }
     }
 
@@ -202,10 +204,15 @@ impl<S: Target> Behind<S> {
 
     /// Hands a payload the timeline has taken to the sink, as
     /// [`Sink::note_payload`], in its place among the events. Nothing is
-    /// held for a sink that takes none, nor for a payload without a trim
-    /// element, which a render takes nothing from.
+    /// held for a sink that takes none. A render takes trim elements and
+    /// changes of the bed distribution flag, including a return to zero.
     pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
-        if self.payloads && oamd.trim_element().is_some() {
+        if !self.payloads {
+            return;
+        }
+        let distribute = oamd.program.bed_chan_distribute;
+        if distribute != self.bed_distribution || oamd.trim_element().is_some() {
+            self.bed_distribution = distribute;
             self.batch.ops.push(Op::Payload {
                 oamd: Box::new(oamd.clone()),
                 at,

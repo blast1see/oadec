@@ -328,6 +328,114 @@ fn table_a1(layout: &Layout) -> Option<usize> {
     })
 }
 
+/// A measured input bed, classified separately for each bed instance.
+#[derive(Clone, Copy)]
+pub(crate) struct Distribution(u32);
+
+impl Distribution {
+    const BASE: u32 = Self::mask(&[
+        BedChannel::L,
+        BedChannel::R,
+        BedChannel::C,
+        BedChannel::LFE,
+        BedChannel::Ls,
+        BedChannel::Rs,
+    ]);
+    const BACK: u32 = Self::mask(&[BedChannel::Lb, BedChannel::Rb]);
+    const MIDDLE: u32 = Self::mask(&[BedChannel::Tsl, BedChannel::Tsr]);
+    const CORNERS: u32 = Self::mask(&[
+        BedChannel::Tfl,
+        BedChannel::Tfr,
+        BedChannel::Tbl,
+        BedChannel::Tbr,
+    ]);
+    const WIDE: u32 = Self::mask(&[BedChannel::Lw, BedChannel::Rw]);
+    const SEVEN: u32 = Self::BASE | Self::BACK;
+    const FIVE_TWO: u32 = Self::BASE | Self::MIDDLE;
+    const FIVE_FOUR: u32 = Self::BASE | Self::CORNERS;
+    const FIVE_WIDE: u32 = Self::BASE | Self::WIDE;
+    const SEVEN_TWO: u32 = Self::SEVEN | Self::MIDDLE;
+    const SEVEN_FOUR: u32 = Self::SEVEN | Self::CORNERS;
+    const SEVEN_SIX: u32 = Self::SEVEN_FOUR | Self::MIDDLE;
+    const NINE_SIX: u32 = Self::SEVEN_SIX | Self::WIDE;
+
+    const fn mask(channels: &[BedChannel]) -> u32 {
+        let mut mask = 0;
+        let mut i = 0;
+        while i < channels.len() {
+            mask |= 1 << channels[i] as u32;
+            i += 1;
+        }
+        mask
+    }
+
+    pub(crate) fn of(channels: &[BedChannel]) -> Option<Self> {
+        let mask = Self::mask(channels);
+        if mask.count_ones() as usize != channels.len() {
+            return None;
+        }
+        match mask {
+            Self::BASE
+            | Self::FIVE_TWO
+            | Self::FIVE_FOUR
+            | Self::FIVE_WIDE
+            | Self::SEVEN
+            | Self::SEVEN_TWO
+            | Self::SEVEN_FOUR
+            | Self::SEVEN_SIX
+            | Self::NINE_SIX
+            | Self::MIDDLE
+            | Self::WIDE => Some(Self(mask)),
+            _ => None,
+        }
+    }
+
+    /// Untrimmed gains measured with a single active input channel and steady
+    /// PCM. The existing point panner at the nominal input positions gives
+    /// single-speaker routes here. These measured splits have unit power.
+    pub(crate) fn gains(self, layout: &Layout, channel: BedChannel) -> Option<Vec<f64>> {
+        use BedChannel as B;
+        const SIDE_BACK: &[(&str, &str, f64)] =
+            &[("Lss", "Rss", 0.880_996_406), ("Lrs", "Rrs", 0.473_123_044)];
+        let row: &[(&str, &str, f64)] = match (layout.name, channel, self.0) {
+            ("9.1.6", B::Ls | B::Rs, Self::BASE | Self::FIVE_TWO | Self::FIVE_FOUR) => &[
+                ("Lss", "Rss", 0.805_929_780),
+                ("Lrs", "Rrs", 0.432_809_889),
+                ("Lw", "Rw", 0.403_921_694),
+            ],
+            (
+                "9.1.6",
+                B::Ls | B::Rs,
+                Self::SEVEN | Self::SEVEN_TWO | Self::SEVEN_FOUR | Self::SEVEN_SIX,
+            ) => &[("Lss", "Rss", 0.894_002_259), ("Lw", "Rw", 0.448_062_479)],
+            ("9.1.6", B::Ls | B::Rs, Self::FIVE_WIDE)
+            | (
+                "7.1.4" | "7.1" | "7.1.2",
+                B::Ls | B::Rs,
+                Self::BASE | Self::FIVE_TWO | Self::FIVE_FOUR | Self::FIVE_WIDE,
+            ) => SIDE_BACK,
+            ("9.1.6", B::Tsl | B::Tsr, Self::FIVE_TWO | Self::SEVEN_TWO | Self::MIDDLE) => &[
+                ("Ltf", "Rtf", 0.500_296_354),
+                ("Ltb", "Rtb", 0.500_296_354),
+                ("Ltm", "Rtm", 0.706_687_450),
+            ],
+            ("9.1.6", B::Tfl | B::Tfr, Self::FIVE_FOUR | Self::SEVEN_FOUR) => {
+                &[("Ltf", "Rtf", 0.816_173_673), ("Ltm", "Rtm", 0.577_806_711)]
+            }
+            ("9.1.6", B::Tbl | B::Tbr, Self::FIVE_FOUR | Self::SEVEN_FOUR) => {
+                &[("Ltb", "Rtb", 0.816_173_673), ("Ltm", "Rtm", 0.577_806_711)]
+            }
+            _ => return None,
+        };
+        let right = matches!(channel, B::Rs | B::Tsr | B::Tfr | B::Tbr);
+        let mut gains = vec![0.0; layout.channels()];
+        for &(left, mirror, gain) in row {
+            gains[layout.index(if right { mirror } else { left })?] = gain;
+        }
+        Some(gains)
+    }
+}
+
 /// The gains of TS 103 448 table 6 for bed channel `channel` on `layout`,
 /// with g of a bed that has both back channels (`back_pair`) or not; `None`
 /// on a layout table A.1 does not have, and for an LFE channel.

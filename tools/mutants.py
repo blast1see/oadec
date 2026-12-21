@@ -55,6 +55,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MUTANTS = [
+    # Round 15, P3: the measured OAMD bed channel distribution.
+    ('r15-p3-drop-distribution-without-trim',
+     'crates/oadec-engine/src/behind.rs',
+     '        if distribute != self.bed_distribution || oamd.trim_element().is_some() {',
+     '        if oamd.trim_element().is_some() {'),
+    ('r15-p3-ignore-the-distribution-flag',
+     'crates/oadec-engine/src/render.rs',
+     '            oamd.program.bed_chan_distribute,',
+     '            false,'),
+    ('r15-p3-split-with-the-global-back-pair',
+     'crates/oadec-render/src/renderer.rs',
+     '            let shape = Distribution::of(&bed.channels);',
+     '            let shape = (beds.len() == 1).then(|| Distribution::of(&bed.channels)).flatten();'),
+    ('r15-p3-use-the-916-side-split-for-wide-beds',
+     'crates/oadec-render/src/direct.rs',
+     '            ("9.1.6", B::Ls | B::Rs, Self::FIVE_WIDE)',
+     '            ("9.1.6", B::Ls | B::Rs, Self::WIDE)'),
+    ('r15-p3-switch-distribution-instantly',
+     'crates/oadec-render/src/renderer.rs',
+     'slot.distribution_until = from.saturating_add(64);',
+     'slot.distribution_until = from;'),
     # (a name, the file, the text to find, what to put instead)
     ('an overrunning last element with a byte of payload after it',
      'crates/oadec-emdf/src/oamd.rs',

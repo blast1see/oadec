@@ -262,6 +262,7 @@ pub(crate) struct RenderWriter {
     trim_changes: u64,
     trims_unapplied: u64,
     unapplied: std::collections::BTreeSet<&'static str>,
+    unmeasured_bed_distributions: usize,
 }
 
 impl RenderWriter {
@@ -367,15 +368,21 @@ impl RenderWriter {
             trim_changes: 0,
             trims_unapplied: 0,
             unapplied: std::collections::BTreeSet::new(),
+            unmeasured_bed_distributions: 0,
         })
     }
 
-    /// Takes the trims of a payload's trim element from `at`, the payload's
+    /// Takes bed distribution and the trims of a payload from `at`, its
     /// first sample, for every object and every bed channel rendered as one,
     /// its events pushed already included; a payload without one keeps the
     /// trims before it. Called once the timeline has taken the payload. What
     /// the layout leaves out of them is counted, once per change.
     pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+        self.unmeasured_bed_distributions += self.renderer.set_bed_distribution(
+            oamd.program.bed_chan_distribute,
+            &oamd.program.beds,
+            at,
+        );
         let Some(element) = oamd.trim_element() else {
             return;
         };
@@ -548,6 +555,14 @@ impl RenderWriter {
                 layout.name
             ));
         }
+        if self.unmeasured_bed_distributions > 0 {
+            let count = self.unmeasured_bed_distributions;
+            let suffix = if count == 1 { "" } else { "s" };
+            said.push(format!(
+                "render: used ordinary routing on {} for {count} unmeasured bed instance{suffix} with distribution requested (docs/render.md)",
+                layout.name
+            ));
+        }
         if self.isf_objects > 0 {
             said.push(format!(
                 "render: {} intermediate-spatial-format objects are not rendered: no public source gives their positions",
@@ -690,6 +705,89 @@ mod tests {
             }),
             previous: None,
         }
+    }
+
+    #[test]
+    fn bed_distribution_payloads_without_trim_reach_the_writer() {
+        use crate::behind::{Behind, Joined, Target};
+        use oadec_emdf::oamd::Bed;
+
+        struct RenderTarget(RenderWriter);
+        impl Target for RenderTarget {
+            fn write_frames<'a>(
+                &mut self,
+                rows: impl Iterator<Item = &'a [i32]>,
+                elements: usize,
+            ) -> io::Result<()> {
+                self.0.write_frames(rows, elements)
+            }
+
+            fn push_event(&mut self, event: &Event) -> io::Result<()> {
+                self.0.push_event(event)
+            }
+
+            fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+                self.0.note_payload(oamd, at);
+            }
+
+            fn takes_payloads(&self) -> bool {
+                true
+            }
+        }
+
+        let mut oamd = Oamd::parse(&crate::oamd::vectors::trim_surround(6)).unwrap();
+        oamd.elements.clear();
+        let channels = BedChannel::from_standard(15);
+        oamd.program.beds = vec![Bed {
+            lfe_only: false,
+            standard: true,
+            channels: channels.clone(),
+        }];
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let path = std::env::temp_dir().join(format!(
+            "oadec-render-distribution-{}.pcm",
+            std::process::id()
+        ));
+        let program = Program {
+            beds: vec![channels],
+            isf_objects: 0,
+            isf_index: None,
+            dynamic_objects: 0,
+        };
+        let writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let mut behind = Behind::start(RenderTarget(writer), 1);
+        behind.push_event(&Event {
+            id: bed_channel_id(BedChannel::Ls),
+            sample_pos: 0,
+            state: ElementState::Bed(BedState {
+                active: true,
+                importance: 1.0,
+                gain: Gain::Db(0),
+                ramp: 0,
+                trim_bypass: false,
+            }),
+            previous: None,
+        });
+        oamd.program.bed_chan_distribute = true;
+        behind.note_payload(&oamd, 0);
+        oamd.program.bed_chan_distribute = false;
+        behind.note_payload(&oamd, 32);
+        let row = [0, 0, 0, 0, 4_194_304, 0];
+        behind.write_frames(std::iter::repeat_n(&row[..], 100), 6);
+        let Joined::Sink(w) = behind.join(&mut Vec::new()).unwrap() else {
+            panic!("render discarded")
+        };
+        w.0.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let rear = |at: usize| {
+            let i = (at * layout.channels() + layout.index("Lrs").unwrap()) * 4;
+            f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
+        };
+        assert!((rear(0) - 0.473_123_04 / 2.0).abs() < 1e-6);
+        assert_eq!(rear(32), rear(0));
+        assert_eq!(rear(96), 0.0);
     }
 
     /// The rows arrive in pieces of any length, the renderer takes them in
