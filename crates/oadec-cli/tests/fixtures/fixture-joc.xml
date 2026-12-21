@@ -9,7 +9,7 @@
         <ffoa>auto</ffoa>
         <storage>
           <local>
-            <path>oadec-work\audit\adm\remed\fixture</path>
+            <path>work\audit\adm\remed\fixture</path>
           </local>
         </storage>
       </damf>
@@ -55,7 +55,7 @@
       <file_name>authored-scene.ec3</file_name>
       <storage>
         <local>
-          <path>oadec-work\audit\adm\remed\fixture</path>
+          <path>work\audit\adm\remed\fixture</path>
         </local>
       </storage>
     </ec3>
@@ -63,7 +63,7 @@
   <misc>
     <temp_dir>
       <clean_temp>true</clean_temp>
-      <path>oadec-work\audit\adm\remed\fixture\tmp</path>
+      <path>work\audit\adm\remed\fixture\tmp</path>
     </temp_dir>
   </misc>
 </job_config>

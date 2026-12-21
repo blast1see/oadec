@@ -8,13 +8,13 @@
    51
   ],
   "titles": [
-   "Avengers Infinity War (2018)",
-   "Coco (2017)",
-   "Green Book (2018)",
-   "Pirates of the Caribbean Dead Men Tell No Tales (2017)",
-   "The Avengers (2012)",
-   "The Incredibles (2004)",
-   "The Matrix (1999)"
+   "title-023",
+   "title-048",
+   "title-082",
+   "title-140",
+   "title-173",
+   "title-185",
+   "title-195"
   ],
   "before": {
    "verify_exit": 7,
@@ -109,7 +109,7 @@
    "method": "The whole track, old and new binary. A verify still at 7 has a fault of its own, named in first_error, which truehdd and FFmpeg were asked about.",
    "results": [
     {
-     "title": "Avengers Infinity War (2018)",
+     "title": "title-023",
      "verify_old": 7,
      "verify_new": 0,
      "first_error": null,
@@ -121,7 +121,7 @@
      "extended": 0
     },
     {
-     "title": "Coco (2017)",
+     "title": "title-048",
      "verify_old": 7,
      "verify_new": 7,
      "first_error": "access unit 394396 at byte 267511624: substream 2: bit read out of bounds: 7 bits requested at bit 1919 with 1 available",
@@ -133,7 +133,7 @@
      "extended": 0
     },
     {
-     "title": "Green Book (2018)",
+     "title": "title-082",
      "verify_old": 7,
      "verify_new": 0,
      "first_error": null,
@@ -145,7 +145,7 @@
      "extended": 0
     },
     {
-     "title": "Pirates of the Caribbean Dead Men Tell No Tales (2017)",
+     "title": "title-140",
      "verify_old": 7,
      "verify_new": 0,
      "first_error": null,
@@ -157,7 +157,7 @@
      "extended": 240370
     },
     {
-     "title": "The Avengers (2012)",
+     "title": "title-173",
      "verify_old": 7,
      "verify_new": 0,
      "first_error": null,
@@ -169,7 +169,7 @@
      "extended": 0
     },
     {
-     "title": "The Incredibles (2004)",
+     "title": "title-185",
      "verify_old": 7,
      "verify_new": 7,
      "first_error": "access unit 102104 at byte 59019754: substream 0: bit read out of bounds: 11 bits requested at bit 858 with 6 available",
@@ -181,7 +181,7 @@
      "extended": 0
     },
     {
-     "title": "The Matrix (1999)",
+     "title": "title-195",
      "verify_old": 7,
      "verify_new": 0,
      "first_error": null,
@@ -193,12 +193,12 @@
      "extended": 0
     }
    ],
-   "still_at_seven": "Coco (2017) and The Incredibles (2004) have faults of their own past the head, in the audio substreams of these copies. truehdd calls both non-conformant with a fatal diagnostic. Their object metadata reads clean."
+   "still_at_seven": "title-048 and title-185 have faults of their own past the head, in the audio substreams of these copies. truehdd calls both non-conformant with a fatal diagnostic. Their object metadata reads clean."
   }
  },
  "extended_precision": {
   "question": "Which reading of ext_prec_pos_presence did the encoder write?",
-  "stream": "Pirates of the Caribbean Dead Men Tell No Tales (2017), TrueHD, first 60 seconds: the one track in 144 with an extended object element",
+  "stream": "title-140, TrueHD, first 60 seconds: the one track in 144 with an extended object element",
   "method": "Throwaway builds with the position clamp removed, one per reading, decode --all-events. A refinement of a position stays in the room, and objects move smoothly; neither test asks another decoder.",
   "readings": {
    "x=bit2 y=bit1 z=bit0, values x y z (the code until now)": {

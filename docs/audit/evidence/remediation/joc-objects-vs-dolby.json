@@ -1,7 +1,7 @@
 {
  "what": "JOC object reconstruction against Dolby, after the substream and integrity work",
  "utc": "2026-09-10T12:06:05.905088+00:00",
- "note": "The three titles the audit measured are compared against its stored figures; the other three had Dolby object references on hand and are held out. Re-measured after the steep switch-point correction: Glass Onion improves, the other five are unchanged to the decimal, none regresses.",
+ "note": "The three titles the audit measured are compared against its stored figures; the other three had Dolby object references on hand and are held out. Re-measured after the steep switch-point correction: title-080 improves, the other five are unchanged to the decimal, none regresses.",
  "summary": {
   "titles": 6,
   "measured": 6,
@@ -15,7 +15,7 @@
  },
  "titles": [
   {
-   "name": "disclosure-web-head",
+   "name": "title-056-web-head",
    "lag_samples": 0,
    "lag_corr": 1.0,
    "compared_samples": 1200000,
@@ -171,7 +171,7 @@
    "verdict": "PASS"
   },
   {
-   "name": "kingsman-joc-head",
+   "name": "title-108-joc-head",
    "lag_samples": 0,
    "lag_corr": 0.999999,
    "compared_samples": 1200000,
@@ -327,7 +327,7 @@
    "verdict": "PASS"
   },
   {
-   "name": "knivesout-joc-head",
+   "name": "title-111-joc-head",
    "lag_samples": 0,
    "lag_corr": 0.999999,
    "compared_samples": 1200000,
@@ -483,7 +483,7 @@
    "verdict": "PASS"
   },
   {
-   "name": "extraction-web-head",
+   "name": "title-068-web-head",
    "lag_samples": 0,
    "lag_corr": 1.0,
    "compared_samples": 1200000,
@@ -631,7 +631,7 @@
    "verdict": "HELD OUT"
   },
   {
-   "name": "glassonion-web-head",
+   "name": "title-080-web-head",
    "lag_samples": 0,
    "lag_corr": 1.0,
    "compared_samples": 1200000,
@@ -779,7 +779,7 @@
    "verdict": "HELD OUT"
   },
   {
-   "name": "br2049-joc-head",
+   "name": "title-037-joc-head",
    "lag_samples": 0,
    "lag_corr": 0.999947,
    "compared_samples": 1200000,

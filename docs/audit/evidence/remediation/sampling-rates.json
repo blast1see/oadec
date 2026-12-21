@@ -10,7 +10,7 @@
   "lossless_dolby_tracks": 221,
   "at_48k": 220,
   "at_96k": 1,
-  "the_one": "The Revenant (2015).mkv, track 1: Dolby TrueHD Audio w/ Advanced Upsampling / 7.1 / 96 kHz / 3587 kbps / 18-bit",
+  "the_one": "title-199.mkv, track 1: Dolby TrueHD Audio w/ Advanced Upsampling / 7.1 / 96 kHz / 3587 kbps / 18-bit",
   "thd_files_on_disk": {
    "read": 204,
    "at_48k": 204
@@ -65,7 +65,7 @@
  "the_defect_it_uncovered": {
   "symptom": "a stream whose sampling frequency changes at a major sync decodes with no diagnostic and exit 0, and the output file carries the rate of the *first* major sync",
   "reproduction": {
-   "material": "the head of pi.thd, 17 114 access units, 141 major syncs, 3 633 396 bytes. `tools/thd_patch_major_sync.py` sets bit 32 -- the top bit of `audio_sampling_frequency_1` -- turning code 0 (48 kHz) into code 8 (44,1 kHz) and repairing the CRC-16; 47 719 major syncs rewritten, 0 without a CRC match. The spliced file is the original up to byte 1 101 614 and the patched copy after it, the two being the same length",
+   "material": "the head of title-137.thd, 17 114 access units, 141 major syncs, 3 633 396 bytes. `tools/thd_patch_major_sync.py` sets bit 32 -- the top bit of `audio_sampling_frequency_1` -- turning code 0 (48 kHz) into code 8 (44,1 kHz) and repairing the CRC-16; 47 719 major syncs rewritten, 0 without a CRC match. The spliced file is the original up to byte 1 101 614 and the patched copy after it, the two being the same length",
    "before": {
     "decode -p 2 --format wav": "exit 0, no diagnostic, WAVE header 8 channels at 48000 Hz",
     "info": "prints 48000 Hz and a duration of 0:00:15.523, which is 17 114 x 40 samples read at 44,1 kHz -- the two halves of one command disagreeing",

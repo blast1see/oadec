@@ -3,7 +3,7 @@
  "method": "Two clips of real damage, cut from three major syncs before to three after a damage region verify reports: oadec decode -p 2 with --on-error stop (the behaviour before) and with the default, conceal; oadec decode of the clip from the restart header that ends the damage, as the clean reference for what follows; and Dolby's TrueHD decoder, the dlbtruehddec GStreamer element of the Dolby Reference Player (dlbtruehdparse align-major-sync=false, presentation=8, out-ch-config=21, max-errors=-1), with plc off and on. Dolby's channel output is oadec's scaled by a constant gain, so its alignment is found by least relative error against the clean reference. Then the stored bit-flip campaign of tools/replay_fuzz.py (seed 7, 100 sites) on the repository fixture with the previous build and this one, and tools/old_new.py --decode over the corpus. The clips and outputs are not committed.",
  "result": {
   "clips": {
-   "Coco (2017)": {
+   "title-048": {
     "clip_units": 767,
     "region": [
      364,
@@ -46,7 +46,7 @@
     },
     "dolby_plc_changes_nothing": true
    },
-   "The Incredibles (2004)": {
+   "title-185": {
     "clip_units": 767,
     "region": [
      352,
@@ -110,8 +110,8 @@
    ]
   },
   "full_title": {
-   "title": "Coco (2017)",
-   "command": "oadec decode coco.thd -p 2 --format pcm",
+   "title": "title-048",
+   "command": "oadec decode title-048.thd -p 2 --format pcm",
    "units": 7562407,
    "duration": "1:45:02.006",
    "previous_build": "stopped at access unit 394396 (exit 2)",
@@ -127,7 +127,7 @@
    "streams_changed": 2,
    "changed": [
     {
-     "stream": "Coco (2017), the whole title",
+     "stream": "title-048, the whole title",
      "changes": [
       {
        "command": "decode -p 2",
@@ -145,7 +145,7 @@
      "added_fields": []
     },
     {
-     "stream": "The Incredibles (2004), the whole title",
+     "stream": "title-185, the whole title",
      "changes": [
       {
        "command": "decode -p 2",
@@ -166,5 +166,5 @@
    "fields_added": []
   }
  },
- "reading": "On both clips the decode used to stop at the first damaged unit (exit 2). Concealed, it writes every unit: silence over exactly the damage region verify reports (19 and 31 units), the units before it as they were, and from the restart header on the same samples as a clean decode, in the same place. Dolby's decoder repeats the last good unit instead -- 18 and 30 times -- and drops one unit, so what follows comes out 40 samples early; its plc property changes nothing on TrueHD. The whole of Coco, which used to stop five minutes in, decodes to its end with 360 units of silence in 7 regions, the 7 regions verify reports for that presentation, unit for unit, and all 59 083 check words hold. In the bit-flip campaign the 12 decodes that stopped now finish with exit 7, verify is unchanged, and the campaign still passes."
+ "reading": "On both clips the decode used to stop at the first damaged unit (exit 2). Concealed, it writes every unit: silence over exactly the damage region verify reports (19 and 31 units), the units before it as they were, and from the restart header on the same samples as a clean decode, in the same place. Dolby's decoder repeats the last good unit instead -- 18 and 30 times -- and drops one unit, so what follows comes out 40 samples early; its plc property changes nothing on TrueHD. The whole of title-048, which used to stop five minutes in, decodes to its end with 360 units of silence in 7 regions, the 7 regions verify reports for that presentation, unit for unit, and all 59 083 check words hold. In the bit-flip campaign the 12 decodes that stopped now finish with exit 7, verify is unchanged, and the campaign still passes."
 }

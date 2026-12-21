@@ -5205,7 +5205,7 @@ mod tests {
         assert_eq!(
             complexity_problem(12, 12),
             None,
-            "pi-head-joc384 declares 12"
+            "title-137-head-joc384 declares 12"
         );
         assert_eq!(
             complexity_problem(15, 16).as_deref(),

@@ -129,7 +129,7 @@ Dolby (`dlbtruehddec presentation=16 out-ch-config=21` behind an MP4 wrapper) an
 |---|---:|
 | byte-identical to `truehdd` (presentation 3) | 16 of 16 |
 | bit-exact with FFmpeg (presentation 2) | 16 of 16 |
-| opened by Dolby's object mode | 15 of 16 (Up, 2009, refused — the known 46 % class) |
+| opened by Dolby's object mode | 15 of 16 (title-214, refused — the known 46 % class) |
 | bit-exact with Dolby | 10 of 15: every one at a dialogue norm of −31 dB |
 | not bit-exact with Dolby | 5 of 15: every one at −27 or −28 dB |
 
@@ -138,7 +138,7 @@ Dolby (`dlbtruehddec presentation=16 out-ch-config=21` behind an MP4 wrapper) an
 `06-truehd-dolby-dialnorm.json`. On the five titles that differ, Dolby's 32-bit
 words against oadec's samples:
 
-| | Prey | Evil Dead Rise | Captain America: BNW |
+| | title-143 | title-067 | title-040 |
 |---|---:|---:|---:|
 | dialogue norm | −27 | −28 | −27 |
 | fitted gain minus nominal dialnorm gain | 3.1·10⁻⁵ dB | 1.5·10⁻⁵ dB | 3.1·10⁻⁵ dB |
@@ -162,18 +162,18 @@ downmix configuration 3 with fifteen objects.
 
 | Title | Source | worst object | median | lag | correlation delta |
 |---|---|---:|---:|---:|---:|
-| Mercy (2026) | streaming, fresh | 29.55 | 40.57 | 0 | 0.0021 |
-| A Man Called Otto (2022) | streaming, fresh | 30.33 | 44.25 | 0 | 0.0015 |
-| Lion of the Desert (1980) | UHD remux, fresh | 35.31 | 40.09 | 0 | 0.0001 |
-| Kar Kardeşliği (2024) | streaming, fresh | 39.29 | 53.64 | 0 | 0.0001 |
-| Damsel (2024) | streaming, fresh | 44.38 | 51.05 | 0 | 0.0005 |
-| Dexter: Resurrection S01E01 | streaming, fresh | 49.53 | 53.00 | 0 | 0.0002 |
-| Disclosure | gate | 35.25 | 40.24 | 0 | 0.0010 |
-| Kingsman | gate | 35.54 | 39.59 | 0 | 0.0001 |
-| Knives Out | gate | 35.72 | 41.23 | 0 | 0.0007 |
-| Blade Runner 2049 | gate | 37.63 | 42.08 | 0 | 0.0009 |
-| Glass Onion | gate | 49.93 | 65.44 | 0 | 0.0001 |
-| Extraction | gate | 50.51 | 53.51 | 0 | 0.0014 |
+| title-121 | streaming, fresh | 29.55 | 40.57 | 0 | 0.0021 |
+| title-009 | streaming, fresh | 30.33 | 44.25 | 0 | 0.0015 |
+| title-116 | UHD remux, fresh | 35.31 | 40.09 | 0 | 0.0001 |
+| title-106 | streaming, fresh | 39.29 | 53.64 | 0 | 0.0001 |
+| title-050 | streaming, fresh | 44.38 | 51.05 | 0 | 0.0005 |
+| title-055 | streaming, fresh | 49.53 | 53.00 | 0 | 0.0002 |
+| title-056 | gate | 35.25 | 40.24 | 0 | 0.0010 |
+| title-108 | gate | 35.54 | 39.59 | 0 | 0.0001 |
+| title-111 | gate | 35.72 | 41.23 | 0 | 0.0007 |
+| title-037 | gate | 37.63 | 42.08 | 0 | 0.0009 |
+| title-080 | gate | 49.93 | 65.44 | 0 | 0.0001 |
+| title-068 | gate | 50.51 | 53.51 | 0 | 0.0014 |
 
 The fresh titles land in the range the gate titles span; nothing about the fitted
 constants shows up as a worse fit on unseen material.
@@ -186,22 +186,22 @@ is the two dithers, every object gains 3 dB.
 
 | Title | worst → without our dither | median → without | residual in subband 0 (median share) |
 |---|---|---|---:|
-| Lion of the Desert | 35.31 → 38.34 | 40.09 → 43.07 | 0 % |
-| Kar Kardeşliği | 39.29 → 42.20 | 53.64 → 56.63 | 1 % |
-| Mercy | 29.55 → 29.56 | 40.57 → 41.12 | 81 % |
-| A Man Called Otto | 30.33 → 30.34 | 44.25 → 45.61 | 72 % |
-| Damsel | — | — | 96 % |
-| Dexter | — | — | 0 % |
+| title-116 | 35.31 → 38.34 | 40.09 → 43.07 | 0 % |
+| title-106 | 39.29 → 42.20 | 53.64 → 56.63 | 1 % |
+| title-121 | 29.55 → 29.56 | 40.57 → 41.12 | 81 % |
+| title-009 | 30.33 → 30.34 | 44.25 → 45.61 | 72 % |
+| title-050 | — | — | 96 % |
+| title-055 | — | — | 0 % |
 
-Two kinds of title. On Lion, Kar and Dexter the residual is dither, as the
-documentation said. On Mercy, Otto and Damsel it is not: 72–96 % of it lies in
+Two kinds of title. On title-116, title-106 and title-055 the residual is dither, as the
+documentation said. On title-121, title-009 and title-050 it is not: 72–96 % of it lies in
 subband 0 (0–375 Hz), where the band SNR is 25–40 dB against 40–55 dB in the other
-bands, and the dither switch moves it by 0.0 dB. Leaving subband 0 out, Damsel's
+bands, and the dither switch moves it by 0.0 dB. Leaving subband 0 out, title-050's
 median object goes from 51.0 to 59.1 dB. In absolute terms the worst of these errors
 is −94 to −97 dBFS.
 
 Subband 0 is where the downmix's 90-degree phase shift is taken out by the fitted
-37-tap filter. The two readings it was fitted between are far worse on Mercy
+37-tap filter. The two readings it was fitted between are far worse on title-121
 (band-0 SNR 5.9 dB flat, −2.5 dB untouched, against 27.7 dB), so the filter is doing
 its job; the question is what it leaves.
 
@@ -213,7 +213,7 @@ title with the fitting tool's own method:
 - it is the same fixed network on all twelve titles (at 48 Hz, |R| 0.375–0.403 at
   −88 to −94 degrees; the table gives 0.398 at −88.7);
 - the table is within 1–3 dB of each title's own best 37-tap fit on ten titles
-  (Mercy −39.6 against −42.5; Otto −35.5 against −36.3; Damsel −35.3 against −36.7),
+  (title-121 −39.6 against −42.5; title-009 −35.5 against −36.3; title-050 −35.3 against −36.7),
   and pooled refits make individual titles worse;
 - but between −19.8 and −37.3 dB of Dolby-minus-flat (−14.6 and −17.4 on two titles)
   is explained by no per-frequency complex gain at all.
@@ -232,12 +232,12 @@ anything. Median object SDR against Dolby, in dB:
 
 | Title | current order | after the matrix | pairing −1 / +1 | subband 0 one slot early / late |
 |---|---:|---:|---:|---:|
-| Mercy | 40.30 | 34.26 | 32.67 / 35.64 | 37.70 / 37.00 |
-| A Man Called Otto | 44.12 | 41.90 | 41.18 / 42.11 | 42.39 / 41.91 |
-| Damsel | 50.98 | 42.75 | 41.72 / 43.52 | 39.27 / 37.88 |
-| Kar Kardeşliği | 53.72 | 48.77 | 47.63 / 47.92 | 35.61 / 36.54 |
+| title-121 | 40.30 | 34.26 | 32.67 / 35.64 | 37.70 / 37.00 |
+| title-009 | 44.12 | 41.90 | 41.18 / 42.11 | 42.39 / 41.91 |
+| title-050 | 50.98 | 42.75 | 41.72 / 43.52 | 39.27 / 37.88 |
+| title-106 | 53.72 | 48.77 | 47.63 / 47.92 | 35.61 / 36.54 |
 
-On Lion of the Desert the readings change nothing; on Dexter they leave the median where it
+On title-116 the readings change nothing; on title-055 they leave the median where it
 is and pull the worst object down, from 49.6 dB to between 36.2 and 49.0 dB. The order oadec
 uses is the best of the six. What leaves the rest of the subband 0 residual is still open
 (§9), with the obvious suspect ruled out.
@@ -245,8 +245,7 @@ uses is the best of the six. What leaves the rest of the subband 0 residual is s
 ### 4.6 The E-AC-3 core on fresh streams, and FFmpeg's default compression
 
 `09-eac3-core-three-way.json`. Two DD+ 5.1 cores against FFmpeg and DEE
-`ddp_decode`. Lion of the Desert is inside the envelope on every channel. Kar
-Kardeşliği first came out 8–20 dB apart on all three decoders. The cause was FFmpeg:
+`ddp_decode`. title-116 is inside the envelope on every channel. title-106 first came out 8–20 dB apart on all three decoders. The cause was FFmpeg:
 its E-AC-3 decoder applies the stream's dynamic range words by default
 (`drc_scale 1`), and on this stream the gain it applies moves between 0.62 and 1.06
 over half-second windows. With `-drc_scale 0`:
@@ -281,7 +280,7 @@ over the finished branch below.
 | B3 | The object path skips the JOC size check | It called `Joc::parse` without `size_ok`, which `verify` and the PCM path check | agree | `7fd763f` |
 | B4 | A distance- or divergence-only update escapes the loss ledger | Unit tests on the old code: both counted 0 | agree | `bf42c19` |
 | B5 | A trailing ADM event dropped as equal loses its loss counts | Unit test on the old code: `importance-omitted` 0 where 3 were dropped | agree | `9a07279` |
-| B6 | E-AC-3 delivery fails on a tail overrun, against the exit-code policy | *The 400 Blows*: `verify` 7 as the policy says, `decode` 7 where it says 0 | agree | `d8b06ba` |
+| B6 | E-AC-3 delivery fails on a tail overrun, against the exit-code policy | *title-172*: `verify` 7 as the policy says, `decode` 7 where it says 0 | agree | `d8b06ba` |
 
 ### The review loop over the finished branch
 
@@ -352,14 +351,14 @@ commits on the branch.
 | G2 | review loop, round 2 | `emdf` and `oamd` left out a frame whose container was erased, its skip fields left the length they were, and exited clean where `verify` and both decodes exited 7. Checking the fix showed that W3 had counted skip fields carrying no EMDF at all into `verify` and the PCM delivery, which failed `every_eac3_stream_is_clean` on two AC-3 files; a frame without a container that opens is now a fault only in a substream that carries EMDF, which also keeps the AC-3 core of a configuration 4 stream out of the count. No AC-3 or E-AC-3 clip changes its exit code | `a_frame_whose_container_is_erased_is_a_fault_for_every_command`, `skip_fields_that_carry_no_emdf_are_not_a_fault`; the configuration 4 head in the media test `the_metadata_scanner_and_the_verifier_count_the_same_containers` | `0a6b398` |
 | G3 | review loop, round 3 | `emdf` and `oamd` dropped the bytes their walk skipped or left trailing and never read the CRC of a syncframe, so a clip cut inside a frame or an access unit, or a frame whose CRC failed, was clean for both where `verify` exited 7. Of the 55 clips of the work directory the 18 cut inside a frame or an access unit change, 0 to 7, and no other; a file with no complete frame or access unit still exits 2 | `a_cut_stream_is_non_conformant_for_the_metadata_commands`, `a_frame_whose_crc_fails_is_non_conformant_for_the_metadata_commands` | `d7f2993` |
 | W4 | checking the class of G3 as a whole | `emdf` and `oamd` re-derived the verdict of a stream from their own walk and missed every fault the walk does not read: on copies with a bit changed in a TrueHD substream, a JOC payload that cannot be read, a reserved JOC extension, a payload configuration outside Table 56 or a wrong complexity index, `verify` exited 7 and both commands 0. They run the checks of `verify` on a thread beside their walk now and take its verdict; run after the walk instead, that pass had taken `emdf` to 209 s on the E-AC-3 film below. No clip of the 55 changes its exit code, and on every one both exit as `verify` does; on an 838 MB E-AC-3 film `emdf` goes from 91 s to 123 s and `oamd` from 94 s to 123 s, where `verify` alone takes 118 s; on a 2.6 GB TrueHD film `oamd` goes from 1.5 s to 27 s, where `verify` takes 28 s, each command timed once with the file in the cache; `14-metadata-verdict-parity.json` | `a_bit_changed_in_a_truehd_substream_fails_oamd_as_it_fails_verify`, `a_joc_payload_that_cannot_be_read_fails_the_metadata_commands_as_it_fails_verify`, and the `emdf` and `oamd` checks of the Table 56, complexity index and reserved JOC extension tests | `6ab7d8f` |
-| G4 | review loop, round 4 | The TrueHD deliveries judged a stream by what their decode read: a substream the presentation leaves out, or object metadata that will not parse, could be broken while the PCM and WAVE decodes exited 0 and `compare` called the stream bit-exact and clean, where `verify` exited 7. Every TrueHD delivery runs the checks of `verify` on a thread beside its decode now and counts its verdict. Of the 24 TrueHD inputs of the work directory only the clip whose object metadata will not parse changes, its PCM decodes from 0 to 7; a PCM decode of presentation 2 from a 2.6 GB TrueHD film took 68 s before and 62 s after, the 28 s scan of `verify` running beside it on another core. Two inputs keep a delivery that does not exit as `verify` does, both unchanged: Up (2009), whose decodes fail a lossless check word `verify` reads only with `--decode`, and the spliced clip, whose presentation 2 decode cannot continue past the splice (exit 2) | `a_fault_only_verify_reads_fails_every_truehd_delivery`; the media test `verify_and_decode_agree_about_a_truncated_object_metadata_element`; the unit test `the_verdict_of_verify_makes_a_decode_unclean` | `29055f8` |
+| G4 | review loop, round 4 | The TrueHD deliveries judged a stream by what their decode read: a substream the presentation leaves out, or object metadata that will not parse, could be broken while the PCM and WAVE decodes exited 0 and `compare` called the stream bit-exact and clean, where `verify` exited 7. Every TrueHD delivery runs the checks of `verify` on a thread beside its decode now and counts its verdict. Of the 24 TrueHD inputs of the work directory only the clip whose object metadata will not parse changes, its PCM decodes from 0 to 7; a PCM decode of presentation 2 from a 2.6 GB TrueHD film took 68 s before and 62 s after, the 28 s scan of `verify` running beside it on another core. Two inputs keep a delivery that does not exit as `verify` does, both unchanged: title-214, whose decodes fail a lossless check word `verify` reads only with `--decode`, and the spliced clip, whose presentation 2 decode cannot continue past the splice (exit 2) | `a_fault_only_verify_reads_fails_every_truehd_delivery`; the media test `verify_and_decode_agree_about_a_truncated_object_metadata_element`; the unit test `the_verdict_of_verify_makes_a_decode_unclean` | `29055f8` |
 | O1 | closing the open items | `verify` and `compare` read a file that holds no stream, an empty one or a random one, and reported a clean verdict over nothing at exit 0, where every other command refuses it at exit 2 | `a_file_that_holds_no_stream_is_refused`, which now runs both commands | `589403a` |
 | O2 | closing the open items | A substream whose EMDF containers are all broken read like one that carries none, so `verify`, `emdf`, `oamd` and the deliveries called it clean: a frame without a container that opens is a fault only where containers do open, and in such a substream none does. The JOC extension declared in the `addbsi` is the second evidence that a substream carries EMDF, since that extension rides in an EMDF container (TS 103 420 clause 8.3.1) | `a_substream_whose_containers_are_all_broken_is_still_a_fault` | `a075c4f` |
 | O3 | closing the open items | `codecdatae` was held to nothing. Table 56 prints 1 for it; clause H.2.2.3.7 of TS 102 366, which the table cites, requires 0; every OAMD and JOC payload measured carries 0 | `a_field_outside_table_56_is_named` | `56975ca` |
-| O4 | closing the open items | A seamless branch reached the one restart header it was judged at, and the decoder skips the lossless check word where the branch is, so every other substream of that access unit compared a check word across the splice. Which substream that was depends on the presentation, so presentations disagreed about the same access unit: 0 and 2 of Up (2009) skipped the check at access unit 54205 where 1 and 3 failed it | `the_branch_reaches_every_restart_header_of_the_unit`, and `a_branch_reaches_every_presentation` (media) | `0268009` |
-| G5 | review loop, round 6 | `tools/replay_fuzz.py` returned 0 whatever a corruption campaign found, and `tools/media_regression.sh` reads exit codes, so the aggregate verdict could pass over a silent accept, a fault reported at exit 0, a panic or a timeout. A timeout was doubly invisible: a non-zero exit with nothing said is what catching the corruption looks like | the campaign measured both ways on four sites of `talktome-joc-head.ec3`: with the release binary it passes and exits 0; with `$OADEC_BIN` pointed at a stand-in that exits 0 and says nothing, every command counts 4 silent accepts and the tool exits 1 | `d7f4f5c` |
+| O4 | closing the open items | A seamless branch reached the one restart header it was judged at, and the decoder skips the lossless check word where the branch is, so every other substream of that access unit compared a check word across the splice. Which substream that was depends on the presentation, so presentations disagreed about the same access unit: 0 and 2 of title-214 skipped the check at access unit 54205 where 1 and 3 failed it | `the_branch_reaches_every_restart_header_of_the_unit`, and `a_branch_reaches_every_presentation` (media) | `0268009` |
+| G5 | review loop, round 6 | `tools/replay_fuzz.py` returned 0 whatever a corruption campaign found, and `tools/media_regression.sh` reads exit codes, so the aggregate verdict could pass over a silent accept, a fault reported at exit 0, a panic or a timeout. A timeout was doubly invisible: a non-zero exit with nothing said is what catching the corruption looks like | the campaign measured both ways on four sites of `title-171-joc-head.ec3`: with the release binary it passes and exits 0; with `$OADEC_BIN` pointed at a stand-in that exits 0 and says nothing, every command counts 4 silent accepts and the tool exits 1 | `d7f4f5c` |
 | G6 | review loop, round 7 | A frame of a substream that declares the JOC extension carries an EMDF container (TS 103 420 clauses 8.2 and 8.3.1), and a frame with no skip field at all had lost one. The walk `emdf` and `oamd` share, the statistics `verify` keeps and the object path's payload reader all asked for skip bytes before they asked whether a container opened, so the loss was silent in every one and the object decode held the matrices of the frame before it | the unit tests `a_frame_without_skip_fields_loses_a_container_where_emdf_is_declared` and `a_frame_without_skip_fields_is_a_lost_container_where_joc_is_declared`. Material cannot make the case a clean stream: emptying a frame's skip field shifts everything the block reads after it, so the frame decodes to a fault. That was measured on one frame and then on all of them -- every non-initial frame of the fixture, 62 copies, each one a fault. The accounting does work on material, though: `emdf` counts `container_errors 1` on those copies and names the case, "the substream declares a JOC extension and the frame carries no skip field" | `89fdb13` |
-| O5 | closing the open items, with `truehdd`'s debug log as the oracle | A stream may change the peak data rate its major sync declares at a branch and nowhere else, and this model counted those changes without using them, so a splice that moved neither clock was no branch: four lossless check words of Up (2009) failed at access unit 77078 in a stream two other decoders call conformant. Two conditions also weighed the previous access unit's bytes against the rate that had just replaced the one they were carried at, which is the opposite of what this module's documentation says | the unit test `a_peak_data_rate_change_is_a_branch_even_when_neither_clock_jumps`, which pins both; on the title itself `verify --decode` goes from four failed check words to none, with two valid branches at 54205 and 77078, and presentation 3 stays bit-exact against Dolby over 5 075 800 frames. Over the whole sweep corpus, 198 clips, nothing moves: no exit code and no count of invalid branches changes, and one title of the 198 changes its peak data rate at all, where the rule judges one valid branch (`evidence/verification-2026-09-14/18-peak-rate-corpus.json`) | `f9b5128` |
+| O5 | closing the open items, with `truehdd`'s debug log as the oracle | A stream may change the peak data rate its major sync declares at a branch and nowhere else, and this model counted those changes without using them, so a splice that moved neither clock was no branch: four lossless check words of title-214 failed at access unit 77078 in a stream two other decoders call conformant. Two conditions also weighed the previous access unit's bytes against the rate that had just replaced the one they were carried at, which is the opposite of what this module's documentation says | the unit test `a_peak_data_rate_change_is_a_branch_even_when_neither_clock_jumps`, which pins both; on the title itself `verify --decode` goes from four failed check words to none, with two valid branches at 54205 and 77078, and presentation 3 stays bit-exact against Dolby over 5 075 800 frames. Over the whole sweep corpus, 198 clips, nothing moves: no exit code and no count of invalid branches changes, and one title of the 198 changes its peak data rate at all, where the rule judges one valid branch (`evidence/verification-2026-09-14/18-peak-rate-corpus.json`) | `f9b5128` |
 | M1 | measuring a new feature on the corpus | A start past the end of the stream exited 2 with the complaint that belongs to a file carrying no stream, on a file holding 126 895 access units. The exit code was right, so no test and no gate could see it: both read exit codes, and only the sentence was wrong. It names the length the stream actually has now, from the rate the stream declares | `a_start_past_the_end_of_the_stream_names_its_own_cause` | `3a14bce` |
 | M2 | the mutation round, on the rules `--start` added | Two of four mutants survived. A unit ending exactly at the target counted as after it rather than before was held by nothing, because the two readings differ only where the requested time falls on the end of a major-sync unit. And `started_at_sample` set to `Some(0)` survived twice: the announcement formatted the counter beside the field while the field was only asked `is_some()`, so the value was dead and no test could observe it. The announcement is derived from the field now; 34 mutations, 1 survivor, the matrix alignment | `a_start_lands_on_the_unit_whose_end_passes_the_requested_time`, `the_announced_sample_is_where_the_output_actually_begins` | `5392278`, `f514b08` |
 
@@ -404,7 +403,7 @@ commits on the branch.
 
 `11-adm-long-form-fourcc.json`. ITU-R BS.2088-2 names the long form of a
 Broadcast Wave file `BW64`; oadec writes `RF64` (EBU Tech 3306 v1) with the same
-`ds64` layout. The whole-film ADM of Pi (15 278 169 042 bytes) was offered to every
+`ds64` layout. The whole-film ADM of title-137 (15 278 169 042 bytes) was offered to every
 reader twice, once as written and once with only its first four bytes changed:
 
 | Reader | RF64 | BW64 |
@@ -423,7 +422,7 @@ BS.2088. The audit's D14 closes on this.
 
 Every ADM reader that had accepted the output so far was Dolby's own (the Conversion
 Tool, `atmos_info`, `bwf_info`) or the EBU renderer. The owner opened the ADM file of
-the Pi head by hand in DaVinci Resolve Studio 21, on the Fairlight page, and the DAMF
+the title-137 head by hand in DaVinci Resolve Studio 21, on the Fairlight page, and the DAMF
 set of the same decode after it. Resolve laid each out as one bed track and eleven
 object tracks, Object 11 to Object 21, with its Dolby renderer monitoring 7.1.4.
 That is what the file says it holds: `atmos_info` 5.7.2 reads a ten-channel bed (L, R,
@@ -446,17 +445,17 @@ comparison against Dolby's own object output is Section 4.
 
 ## 9. Still open
 
-- **The subband 0 residual of three titles.** Mercy, A Man Called Otto and Damsel leave
+- **The subband 0 residual of three titles.** title-121, title-009 and title-050 leave
   72–96 % of their object residual in subband 0, and between −20 and −37 dB of
   Dolby-minus-flat there is explained by no fixed response. The obvious suspect, the
   order of the fixed filter and the interpolated matrix, is ruled out: every reordering
   tried moves subband 0 further from Dolby (§4.5). The error sits at −94 to −97 dBFS.
   The oracle that settled the TrueHD item does not transfer here: at
   `GST_DEBUG=dlbac3dec:7` Dolby's E-AC-3 decoder logs its time slices, 941 of them on
-  Mercy, and says nothing whatever about subbands, filters or a quadrature bank, so there
+  title-121, and says nothing whatever about subbands, filters or a quadrature bank, so there
   is nothing in it to read the filterbank off.
 - **Dolby's refusal of TrueHD object presentations.** `dlbtruehddec` opens 105 of 194 and
-  refuses 89, Up (2009) among them. The refusal was narrowed this round and is still
+  refuses 89, title-214 among them. The refusal was narrowed this round and is still
   unexplained. It comes from `decode_oamdi()` as "Selected Dolby TrueHD presentation is
   not available", and it strikes one combination only: the raw object output
   (`out-ch-config=21`) at `presentation=16`. The same titles decode at presentations 2, 6
@@ -486,7 +485,7 @@ comparison against Dolby's own object output is Section 4.
   check objects to is still unanswered: every Evolution frame of both groups reads the same
   here -- one protected frame per access unit, payload id 11 only, no parse error -- and
   Dolby's check is inside a library this project cannot read. Bisecting it would need the bytes that check reads, and no command here shows them: a scan for the EMDF sync word over the access unit tails finds 45 candidates in a title that carries 603 Evolution blocks, and 34 in one that carries 627, because compressed audio carries that pattern by chance. The tool for it is a parsed dump of the extra data, and `emdf` walks TrueHD now: with `--dump` it prints the extra-data header, both parities, the padding and the Evolution frame bytes of an access unit, found from the access unit syntax rather than by scanning. What it shows is that the first payload does not separate the groups either. On four refused and four opened titles the container shape, the lengths and the protection layout match across the split, and the one byte in which a refused title and an opened one differ is the same in the next refused title as in the opened one; `evidence/verification-2026-09-14/20-evolution-bytes.json`.
-- ~~**The lossless check words of Up (2009).**~~ Settled (§6). Six failures when the round
+- ~~**The lossless check words of title-214.**~~ Settled (§6). Six failures when the round
   began, all of them ours: two at access unit 54205, where the branch reached the one
   restart header it was judged at, and four at 77078, which this model did not see as a
   branch at all. It splices there without moving either clock, and what it does move is the
@@ -536,7 +535,7 @@ comparison against Dolby's own object output is Section 4.
 
 ## 10. Reproducing
 
-Scripts and logs of this round are in `oadec-work\verify-2026-09-14\`
+Scripts and logs of this round are in `work\verify-2026-09-14\`
 (`smoke.py`, `fresh.py`, `dialnorm.py`, `dither_check.py`, `lowband.py`,
 `quad_diag.py`, `core_threeway.py`, `kar_core.py`, `bw64_test.py`,
 `build_evidence.py`, `final_regression.sh`, `smoke_final.py`, `codex_baseline.sh`,
@@ -569,7 +568,7 @@ is the byte-identical tail of a full decode of the same clip. Every announced sa
 the byte offset is exactly the announced sample count times the 24 bytes of a frame, 8 channels of
 24-bit -- which a correct tail alone does not prove, since a wrong announcement writes the same
 bytes. Every exit code equals the one the same clip's full decode returns: 7 on a truncated head, 2
-at the append in `concat-pi-shaun.thd`, 0 where the stream is whole. The WAVE header declares what
+at the append in `concat-title-137-title-157.thd`, 0 where the stream is whole. The WAVE header declares what
 was written, not the length of the stream. The 56 tails are also what proves every landing unit
 really carries a major sync: without restart headers the filter histories would begin from zero and
 the tail could not match. `21-seek-corpus.json`, `22-seek-grid.json`.
@@ -587,8 +586,8 @@ still get the original complaint, which is theirs. `3a14bce`.
 units in the streams measured here". It had not been measured, and it is wrong: the worst snap
 across the four titles was 126, 123, 127 and 122 access units, about 105 ms. It is bounded by the
 128-unit `max_major_sync_interval` each stream reports, but the landing points are not on a 128
-grid, because a cut clip's sync points are irregular -- `pi-head50m.thd` carries a major sync at
-access unit 1 and `shaun-head20m.thd` at unit 18. The paragraph gives the bound, the measurement and
+grid, because a cut clip's sync points are irregular -- `title-137-head50m.thd` carries a major sync at
+access unit 1 and `title-157-head20m.thd` at unit 18. The paragraph gives the bound, the measurement and
 where it was measured. `3a14bce`, `8888103`.
 
 **Third: dead state, found by the mutation round.** Four mutants were written for the rules `--start`

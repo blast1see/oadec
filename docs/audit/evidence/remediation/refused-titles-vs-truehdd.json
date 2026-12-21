@@ -21,721 +21,721 @@
  "what_it_does_not_say": "that Dolby is wrong. Two non-Dolby decoders agreeing is weaker than either agreeing with Dolby, and the reason that mode refuses them is still unknown",
  "per_stream": [
   {
-   "file": "A Quiet Place (2018).mkv",
+   "file": "title-017.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "A Quiet Place Part II (2020).mkv",
+   "file": "title-018.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Everything Everywhere All at Once (2022).mkv",
+   "file": "title-066.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Hamnet (2025).mkv",
+   "file": "title-087.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Knives Out (2019).mkv",
+   "file": "title-111.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 27205988,
    "identical": true
   },
   {
-   "file": "Shaun of the Dead (2004).mkv",
+   "file": "title-157.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "The Fifth Element (1997).mkv",
+   "file": "title-179.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34401668,
    "identical": true
   },
   {
-   "file": "The Kings Man (2021).mkv",
+   "file": "title-187.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "1917 (2019).mkv",
+   "file": "title-002.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Aliens (1986) Special Edition.mkv",
+   "file": "title-007 Special Edition.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Apocalypse Now (1979) Final Cut.mkv",
+   "file": "title-016 Final Cut.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34486628,
    "identical": true
   },
   {
-   "file": "Avengers Endgame (2019).mkv",
+   "file": "title-022.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Ford v Ferrari (2019).mkv",
+   "file": "title-074.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Forrest Gump (1994).mkv",
+   "file": "title-075.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 33694628,
    "identical": true
   },
   {
-   "file": "Indiana Jones and the Kingdom of the Crystal Skull (2008).mkv",
+   "file": "title-092.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Indiana Jones and the Last Crusade (1989).mkv",
+   "file": "title-093.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Indiana Jones and the Temple of Doom (1984).mkv",
+   "file": "title-094.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Iron Man (2008).mkv",
+   "file": "title-096.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Lawrence of Arabia (1962).mkv",
+   "file": "title-112.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Leon (1994) International Cut.mkv",
+   "file": "title-115 International Cut.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Mad Max Fury Road (2015).mkv",
+   "file": "title-119.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34444868,
    "identical": true
   },
   {
-   "file": "Monsters Inc (2001).mkv",
+   "file": "title-124.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Parasite (2019).mkv",
+   "file": "title-136.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 46080068,
    "identical": true
   },
   {
-   "file": "Pirates of the Caribbean At Worlds End (2007).mkv",
+   "file": "title-138.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Pirates of the Caribbean Dead Mans Chest (2006).mkv",
+   "file": "title-139.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Pirates of the Caribbean On Stranger Tides (2011).mkv",
+   "file": "title-141.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Pirates of the Caribbean The Curse of the Black Pearl (2003).mkv",
+   "file": "title-142.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Raiders of the Lost Ark (1981).mkv",
+   "file": "title-146.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Ratatouille (2007).mkv",
+   "file": "title-147.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40194068,
    "identical": true
   },
   {
-   "file": "Requiem for A Dream (2000).mkv",
+   "file": "title-151.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 46080068,
    "identical": true
   },
   {
-   "file": "Rush (2013).mkv",
+   "file": "title-152.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Schindlers List (1993).mkv",
+   "file": "title-155.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Sicario Day of The Soldado (2018).mkv",
+   "file": "title-159.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Snatch (2000).mkv",
+   "file": "title-161.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Spider-Man Across the Spider-Verse (2023).mkv",
+   "file": "title-162.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Spider-Man Into the Spider-Verse (2018).mkv",
+   "file": "title-164.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34545668,
    "identical": true
   },
   {
-   "file": "Spider-Man No Way Home (2021).mkv",
+   "file": "title-165.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Star Wars Episode IV A New Hope (1977).mkv",
+   "file": "title-167.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "The Green Mile (1999).mkv",
+   "file": "title-181.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "The Hobbit An Unexpected Journey (2012).mkv",
+   "file": "title-182.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "The Hobbit The Battle of the Five Armies (2014).mkv",
+   "file": "title-183.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "The Lord of the Rings The Fellowship of the Ring (2001) Extended.mkv",
+   "file": "title-189 Extended.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Top Gun Maverick (2022) IMAX.mkv",
+   "file": "title-210 IMAX.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Toy Story 3 (2010).mkv",
+   "file": "title-212.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Up (2009).mkv",
+   "file": "title-214.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "V for Vendetta (2005).mkv",
+   "file": "title-216.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "WALL-E (2008).mkv",
+   "file": "title-217.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 17638388,
    "identical": true
   },
   {
-   "file": "Whiplash (2014).mkv",
+   "file": "title-219.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Annihilation (2018).mkv",
+   "file": "title-012.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Ant-Man (2015).mkv",
+   "file": "title-013.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Ant-Man and the Wasp (2018).mkv",
+   "file": "title-014.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Ant-Man and the Wasp Quantumania (2023).mkv",
+   "file": "title-015.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Big Fish (2003).mkv",
+   "file": "title-030.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Black Panther (2018).mkv",
+   "file": "title-032.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Black Panther Wakanda Forever (2022).mkv",
+   "file": "title-033.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Black Widow (2021).mkv",
+   "file": "title-034.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Captain America Civil War (2016).mkv",
+   "file": "title-041.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Captain America The First Avenger (2011).mkv",
+   "file": "title-042.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Captain America The Winter Soldier (2014).mkv",
+   "file": "title-043.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Cruella (2021).mkv",
+   "file": "title-049.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Doctor Strange (2016).mkv",
+   "file": "title-059.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Doctor Strange in the Multiverse of Madness (2022).mkv",
+   "file": "title-060.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Guardians of the Galaxy (2014).mkv",
+   "file": "title-083.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Guardians of the Galaxy Vol 2 (2017).mkv",
+   "file": "title-084.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Guardians of the Galaxy Vol 3 (2023).mkv",
+   "file": "title-085.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Iron Man 2 (2010).mkv",
+   "file": "title-097.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Iron Man 3 (2013).mkv",
+   "file": "title-098.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Ready Player One (2018).mkv",
+   "file": "title-148.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Shang-Chi and the Legend of the Ten Rings (2021).mkv",
+   "file": "title-156.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Spider-Man Far from Home (2019).mkv",
+   "file": "title-221.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Spider-Man Homecoming (2017).mkv",
+   "file": "title-163.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "T2 Trainspotting (2017).mkv",
+   "file": "title-170.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "The Batman (2022).mkv",
+   "file": "title-174.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "The Others (2001).mkv",
+   "file": "title-198.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34545668,
    "identical": true
   },
   {
-   "file": "Thor (2011).mkv",
+   "file": "title-203.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Thor Love and Thunder (2022).mkv",
+   "file": "title-204.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Thor Ragnarok (2017).mkv",
+   "file": "title-205.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Thor The Dark World (2013).mkv",
+   "file": "title-206.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Alita Battle Angel (2019).mkv",
+   "file": "title-008.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "District 9 (2009).mkv",
+   "file": "title-057.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Dredd (2012).mkv",
+   "file": "title-061.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 45851588,
    "identical": true
   },
   {
-   "file": "John Wick (2014).mkv",
+   "file": "title-100.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 46080068,
    "identical": true
   },
   {
-   "file": "John Wick Chapter 2 (2017).mkv",
+   "file": "title-101.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 46078148,
    "identical": true
   },
   {
-   "file": "John Wick Chapter 3 Parabellum (2019).mkv",
+   "file": "title-102.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 46066628,
    "identical": true
   },
   {
-   "file": "Legends of the Fall (1994).mkv",
+   "file": "title-114.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Mission Impossible Rogue Nation (2015).mkv",
+   "file": "title-123.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "The Northman (2022).mkv",
+   "file": "title-196.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Lee Cronin's The Mummy (2026).mkv",
+   "file": "title-113.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34518308,
    "identical": true
   },
   {
-   "file": "Zombieland (2009).mkv",
+   "file": "title-220.mkv",
    "track": 1,
    "dolby": "refused",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Avatar Fire and Ash (2025).mkv",
+   "file": "title-020.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Talk to Me (2023).mkv",
+   "file": "title-171.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 46080068,
    "identical": true
   },
   {
-   "file": "Avengers Infinity War (2018).mkv",
+   "file": "title-023.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Braveheart (1995).mkv",
+   "file": "title-038.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 30813188,
    "identical": true
   },
   {
-   "file": "Furiosa A Mad Max Saga (2024).mkv",
+   "file": "title-076.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 34558628,
    "identical": true
   },
   {
-   "file": "Indiana Jones and the Dial of Destiny (2023).mkv",
+   "file": "title-091.mkv",
    "track": 5,
    "dolby": "opened",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Okja (2017).mkv",
+   "file": "title-131.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 34560068,
    "identical": true
   },
   {
-   "file": "Star Wars Episode VI Return of the Jedi (1983).mkv",
+   "file": "title-168.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "The Incredibles (2004).mkv",
+   "file": "title-185.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "American Psycho (2000) Unrated.mkv",
+   "file": "title-011 Unrated.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 46080068,
    "identical": true
   },
   {
-   "file": "Eternals (2021).mkv",
+   "file": "title-065.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 40318388,
    "identical": true
   },
   {
-   "file": "Thunderbolts (2025).mkv",
+   "file": "title-207.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Master and Commander The Far Side of the World (2003).mkv",
+   "file": "title-120.mkv",
    "track": 1,
    "dolby": "opened",
    "bytes": 40320068,
    "identical": true
   },
   {
-   "file": "Titanic (1997).mkv",
+   "file": "title-208.mkv",
    "track": 3,
    "dolby": "opened",
    "bytes": 40279748,

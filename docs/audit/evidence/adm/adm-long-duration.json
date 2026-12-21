@@ -1,6 +1,6 @@
 {
   "id": "adm-long-duration",
-  "title": "Whole-film Pi (1:24:08, 242 322 080 frames): ledger, timing drift, RF64 container",
+  "title": "Whole-film title-137 (1:24:08, 242 322 080 frames): ledger, timing drift, RF64 container",
   "topics": [
     "long-duration",
     "rf64"
@@ -12,13 +12,13 @@
   "method": "run_decode.py (whole film) + run_compare.py --pcm full + run_container.py",
   "inputs": [
     {
-      "path": "oadec-work\\audit\\adm\\big\\pi\\compare.json",
+      "path": "work\\audit\\adm\\big\\title-137\\compare.json",
       "bytes": 8018600,
       "sha256": "30ec20ca2eb6f01ac26cb49890e3d3836c05a35b8ea0b272f1c9c9386ce5ce9b",
       "mtime": "2026-09-12T05:31:40Z"
     },
     {
-      "path": "oadec-work\\audit\\adm\\big\\pi\\container.json",
+      "path": "work\\audit\\adm\\big\\title-137\\container.json",
       "bytes": 6001,
       "sha256": "0ed343e1b60e6f6c86069768fb45cbf977d20bfc700e77e15902a18454e91d79",
       "mtime": "2026-09-12T05:20:50Z"
@@ -68,10 +68,10 @@
   "adm_run": {
     "exit": 0,
     "seconds": 190.875,
-    "stderr_tail": "decoded 6058052 access units, 242322080 samples x 12 channels (1:24:08.377), 0 dropped duplicates\nlossless checks: 47718 performed, 0 failed; max_bits violations: 0; segment problems: 0\nchannels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11\nspeed: 190.82 s (26x realtime)\nADM BWF: 242322080 frames x 21 channels (1:24:08.377) in oadec-work/audit/adm/big/pi\\pi.wav, 30587 object blocks, 15278169042 bytes, RF64\nmetadata: 157763 payloads in 157763 access units, 30589 events (0 restating payloads, 0 out-of-order events), 0 payload errors\n",
+    "stderr_tail": "decoded 6058052 access units, 242322080 samples x 12 channels (1:24:08.377), 0 dropped duplicates\nlossless checks: 47718 performed, 0 failed; max_bits violations: 0; segment problems: 0\nchannels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11\nspeed: 190.82 s (26x realtime)\nADM BWF: 242322080 frames x 21 channels (1:24:08.377) in work/audit/adm/big/title-137\\title-137.wav, 30587 object blocks, 15278169042 bytes, RF64\nmetadata: 157763 payloads in 157763 access units, 30589 events (0 restating payloads, 0 out-of-order events), 0 payload errors\n",
     "outputs": [
       {
-        "path": "oadec-work\\audit\\adm\\big\\pi\\pi.wav",
+        "path": "work\\audit\\adm\\big\\title-137\\title-137.wav",
         "bytes": 15278169042,
         "sha256": "8ff5bbd3c8e1264a2e63a472a4695d7b7c9c00169a3dfc6009b74fef18d20e5e",
         "mtime": "2026-09-11T21:58:27Z"
@@ -82,22 +82,22 @@
   "damf_run": {
     "exit": 0,
     "seconds": 184.859,
-    "stderr_tail": "decoded 6058052 access units, 242322080 samples x 12 channels (1:24:08.377), 0 dropped duplicates\nlossless checks: 47718 performed, 0 failed; max_bits violations: 0; segment problems: 0\nchannels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11\nspeed: 184.51 s (27x realtime)\nDAMF: 242322080 frames x 21 channels (1:24:08.377) in oadec-work/audit/adm/big/pi\\pi.atmos.audio\nmetadata: 157763 payloads in 157763 access units, 30589 events (0 restating payloads, 0 out-of-order events), 0 payload errors\n",
+    "stderr_tail": "decoded 6058052 access units, 242322080 samples x 12 channels (1:24:08.377), 0 dropped duplicates\nlossless checks: 47718 performed, 0 failed; max_bits violations: 0; segment problems: 0\nchannels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11\nspeed: 184.51 s (27x realtime)\nDAMF: 242322080 frames x 21 channels (1:24:08.377) in work/audit/adm/big/title-137\\title-137.atmos.audio\nmetadata: 157763 payloads in 157763 access units, 30589 events (0 restating payloads, 0 out-of-order events), 0 payload errors\n",
     "outputs": [
       {
-        "path": "oadec-work\\audit\\adm\\big\\pi\\pi.atmos",
+        "path": "work\\audit\\adm\\big\\title-137\\title-137.atmos",
         "bytes": 901,
         "sha256": "774d066b3b21771c14c03d9857d85227f1ef900a91da9bbcac12fc1bcf254ba0",
         "mtime": "2026-09-11T21:55:22Z"
       },
       {
-        "path": "oadec-work\\audit\\adm\\big\\pi\\pi.atmos.metadata",
+        "path": "work\\audit\\adm\\big\\title-137\\title-137.atmos.metadata",
         "bytes": 2156288,
         "sha256": "e4a538ef6e92e94e75ecd622914344a197a1b7c7729b5c3b0a41c2ed6b50c67a",
         "mtime": "2026-09-11T21:58:26Z"
       },
       {
-        "path": "oadec-work\\audit\\adm\\big\\pi\\pi.atmos.audio",
+        "path": "work\\audit\\adm\\big\\title-137\\title-137.atmos.audio",
         "bytes": 15266291108,
         "sha256": "70d79bf78a9d932358e58c337e12c64699097c3e8c485dda870f04b4a32ff384",
         "mtime": "2026-09-11T21:58:26Z"

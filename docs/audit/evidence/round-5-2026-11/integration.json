@@ -340,7 +340,7 @@
   "conditions": "release, an idle machine, the fast cores, three runs, the least time and the greatest peak; b0 holds a pipe whole",
   "rows": [
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "info",
     "input": "file",
     "binary": "b0",
@@ -352,7 +352,7 @@
     "peak_mib": 17.2
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "info",
     "input": "file",
     "binary": "r5",
@@ -364,7 +364,7 @@
     "peak_mib": 17.3
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "info",
     "input": "pipe",
     "binary": "b0",
@@ -376,7 +376,7 @@
     "peak_mib": 2505.5
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "info",
     "input": "pipe",
     "binary": "r5",
@@ -388,7 +388,7 @@
     "peak_mib": 17.2
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "verify",
     "input": "file",
     "binary": "b0",
@@ -400,7 +400,7 @@
     "peak_mib": 17.2
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "verify",
     "input": "file",
     "binary": "r5",
@@ -412,7 +412,7 @@
     "peak_mib": 17.3
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "verify",
     "input": "pipe",
     "binary": "b0",
@@ -424,7 +424,7 @@
     "peak_mib": 2505.5
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "verify",
     "input": "pipe",
     "binary": "r5",
@@ -436,7 +436,7 @@
     "peak_mib": 17.1
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "emdf",
     "input": "file",
     "binary": "b0",
@@ -448,7 +448,7 @@
     "peak_mib": 25.7
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "emdf",
     "input": "file",
     "binary": "r5",
@@ -460,7 +460,7 @@
     "peak_mib": 25.8
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "emdf",
     "input": "pipe",
     "binary": "b0",
@@ -472,7 +472,7 @@
     "peak_mib": 2514.0
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "emdf",
     "input": "pipe",
     "binary": "r5",
@@ -484,7 +484,7 @@
     "peak_mib": 17.1
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "oamd",
     "input": "file",
     "binary": "b0",
@@ -496,7 +496,7 @@
     "peak_mib": 25.8
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "oamd",
     "input": "file",
     "binary": "r5",
@@ -508,7 +508,7 @@
     "peak_mib": 25.7
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "oamd",
     "input": "pipe",
     "binary": "b0",
@@ -520,7 +520,7 @@
     "peak_mib": 2514.1
    },
    {
-    "stream": "pi.thd",
+    "stream": "title-137.thd",
     "command": "oamd",
     "input": "pipe",
     "binary": "r5",

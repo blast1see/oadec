@@ -418,7 +418,7 @@
   "corpus": {
    "streams": 57,
    "streams_with_buffer_or_rate_findings": 2,
-   "where": "Coco (2017) and The Incredibles (2004), whose real damage sits at their branch points: all 340 delay and 25 rate findings of Coco lie in its damage regions; none on the 55 streams without damage, the 18 branches of Up (2009) and six encoder-written deliveries included"
+   "where": "title-048 and title-185, whose real damage sits at their branch points: all 340 delay and 25 rate findings of title-048 lie in its damage regions; none on the 55 streams without damage, the 18 branches of title-214 and six encoder-written deliveries included"
   },
   "white_noise_and_allowance": {
    "what": "white noise leaves the buffer nothing to smooth, so how far the encoder fills it shows the bound it works to; each substream's peak depth against its allowance, and each decoder's against 15 000 bytes for each of its channels (2, 6, 8)",

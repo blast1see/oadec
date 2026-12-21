@@ -73,7 +73,7 @@
  "truehd_atmos": {
   "summary": {
    "scene": "docs/audit/evidence/remediation/controlled-atmos-gain-size-scene.json",
-   "decoded": "oadec-work\\audit\\remediation\\truth\\gainsize-thd-decoded",
+   "decoded": "work\\audit\\remediation\\truth\\gainsize-thd-decoded",
    "sample_rate": 48000.0,
    "decoded_channels": 16,
    "authored_objects": 8,
@@ -443,7 +443,7 @@
  "eac3_joc": {
   "summary": {
    "scene": "docs/audit/evidence/remediation/controlled-atmos-gain-size-scene.json",
-   "decoded": "oadec-work\\audit\\remediation\\truth\\gainsize-joc-decoded",
+   "decoded": "work\\audit\\remediation\\truth\\gainsize-joc-decoded",
    "sample_rate": 48000.0,
    "decoded_channels": 16,
    "authored_objects": 8,
@@ -815,7 +815,7 @@
   "codecs": [
    {
     "codec": "TrueHD Atmos",
-    "base": "oadec-work/audit/remediation/truth/gainsize-thd-decoded",
+    "base": "work/audit/remediation/truth/gainsize-thd-decoded",
     "tones": [
      {
       "object": "gain 0 dB, point source",
@@ -917,7 +917,7 @@
    },
    {
     "codec": "E-AC-3 JOC",
-    "base": "oadec-work/audit/remediation/truth/gainsize-joc-decoded",
+    "base": "work/audit/remediation/truth/gainsize-joc-decoded",
     "tones": [
      {
       "object": "gain 0 dB, point source",
@@ -1037,7 +1037,7 @@
   },
   {
    "what": "no real stream carries a non-zero object gain or size either",
-   "evidence": "Pi decoded from TrueHD and Disclosure decoded from E-AC-3 JOC both come back with gain 0 and size 0,0 on every object of every event.",
+   "evidence": "title-137 decoded from TrueHD and title-056 decoded from E-AC-3 JOC both come back with gain 0 and size 0,0 on every object of every event.",
    "whose behaviour": "observed"
   },
   {

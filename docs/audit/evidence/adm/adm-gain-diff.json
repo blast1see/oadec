@@ -13,13 +13,13 @@
   "method": "run_harness.py (+ Conversion Tool cross-reference) and run_dolby_reference.py",
   "inputs": [
     {
-      "path": "oadec-work\\audit\\adm\\work\\harness\\harness-report.json",
+      "path": "work\\audit\\adm\\work\\harness\\harness-report.json",
       "bytes": 525702,
       "sha256": "9195fcb7521d46917a79fa33d51b2b03927527777e9f5dc1baa259a4f41651bb",
       "mtime": "2026-09-12T04:49:45Z"
     },
     {
-      "path": "oadec-work\\audit\\adm\\work\\f5\\f5-report.json",
+      "path": "work\\audit\\adm\\work\\f5\\f5-report.json",
       "bytes": 3130858,
       "sha256": "5fc6fc7865b04a881b0040565903b1eeff4718414c64430360b9686814407b5e",
       "mtime": "2026-09-12T05:01:02Z"
@@ -3385,7 +3385,7 @@
   "dolby_reference": {
     "S2-gain-size": {
       "what": "authored gains 0/-3/-6/-12/-24 dB (objects 10-14) and sizes 0.25/0.5/1.0 (15-17), as written by atmos-author",
-      "damf": "oadec-work/audit/adm/work/f5\\stimuli\\S2-gain-size\\S2-gain-size",
+      "damf": "work/audit/adm/work/f5\\stimuli\\S2-gain-size\\S2-gain-size",
       "elements": {
         "beds": [
           [
@@ -4475,7 +4475,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:10.810] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:10.810] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -4483,7 +4483,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -5542,7 +5542,7 @@
     },
     "S3-importance": {
       "what": "importance 0.5 / 0.25 / 0.0 on objects 10 / 11 / 12",
-      "damf": "oadec-work/audit/adm/work/f5\\stimuli\\S3-importance\\S3-importance",
+      "damf": "work/audit/adm/work/f5\\stimuli\\S3-importance\\S3-importance",
       "elements": {
         "beds": [
           [
@@ -6643,7 +6643,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:16.912] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:16.912] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -6651,7 +6651,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -7721,7 +7721,7 @@
     },
     "S5-inactive": {
       "what": "object 13 active: false on every event",
-      "damf": "oadec-work/audit/adm/work/f5\\stimuli\\S5-inactive\\S5-inactive",
+      "damf": "work/audit/adm/work/f5\\stimuli\\S5-inactive\\S5-inactive",
       "elements": {
         "beds": [
           [
@@ -8848,7 +8848,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:23.191] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:23.191] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -8856,7 +8856,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -9952,7 +9952,7 @@
     },
     "S8-bed-gain": {
       "what": "LFE bed gain -6 dB at 0 and -12 dB at 48000",
-      "damf": "oadec-work/audit/adm/work/f5\\stimuli\\S8-bed-gain\\S8-bed-gain",
+      "damf": "work/audit/adm/work/f5\\stimuli\\S8-bed-gain\\S8-bed-gain",
       "elements": {
         "beds": [
           [
@@ -11057,7 +11057,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:41.990] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:41.990] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -11065,7 +11065,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
           }
         ],
         "adm": {

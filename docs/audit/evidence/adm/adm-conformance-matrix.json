@@ -11,7 +11,7 @@
    "structural": "PASS",
    "semantic": "PASS",
    "classification": "sample-exact",
-   "note": "590 of 590 declared DAMF/ADM track pairs are sample-identical (SHA-256 of the samples equal) over 25 inputs including the whole-film Pi (242322080 frames); the full pairing matrix confirms every declared pair (True). The ADM carries exactly the PCM the decoder produced; JOC objects are the decoder's reconstruction, not the master (differential claim)."
+   "note": "590 of 590 declared DAMF/ADM track pairs are sample-identical (SHA-256 of the samples equal) over 25 inputs including the whole-film title-137 (242322080 frames); the full pairing matrix confirms every declared pair (True). The ADM carries exactly the PCM the decoder produced; JOC objects are the decoder's reconstruction, not the master (differential claim)."
   },
   {
    "feature": "Bed PCM and LFE",
@@ -193,7 +193,7 @@
    "structural": "PASS",
    "semantic": "PASS-TOL",
    "classification": "profile rule (table 11 mandates 0 then 250); Dolby's converters write the same and Dolby's reader ignores any value; declared as `ramp-replaced` with the source lengths (D4); `--adm-interpolation real` writes the source ramps, marked outside the profile",
-   "note": "36158 of the matched real-material blocks carry 250 where the DAMF ramp was 1536 (or 32/1152/1472). Dolby's Conversion Tool and DEE write {'0': 8, '250': 3278} for a stimulus cycling 0/32/250/480/1536/2048; every read-back through the Conversion Tool - of oadec's ADM, of a real-ramp variant and of Dolby's own ADM - returns rampLength 0 ({'0': 128}). Metadata-domain deviation up to 1.67 room units within one block per event; rendered by EAR the fixed ramp costs, against a real-ramp variant of the same file, fast-thd: 6.9-17.4 dB; pihead: 36.5-63.0 dB (min SDR per layout), while oadec and Dolby render bit-identically (7/7 layout comparisons)."
+   "note": "36158 of the matched real-material blocks carry 250 where the DAMF ramp was 1536 (or 32/1152/1472). Dolby's Conversion Tool and DEE write {'0': 8, '250': 3278} for a stimulus cycling 0/32/250/480/1536/2048; every read-back through the Conversion Tool - of oadec's ADM, of a real-ramp variant and of Dolby's own ADM - returns rampLength 0 ({'0': 128}). Metadata-domain deviation up to 1.67 room units within one block per event; rendered by EAR the fixed ramp costs, against a real-ramp variant of the same file, fast-thd: 6.9-17.4 dB; title-137-head: 36.5-63.0 dB (min SDR per layout), while oadec and Dolby render bit-identically (7/7 layout comparisons)."
   },
   {
    "feature": "Event timing (sample positions)",
@@ -310,7 +310,7 @@
    "structural": "PASS [was FAIL]",
    "semantic": "PASS",
    "classification": "profile table 17; Dolby-identical numbering",
-   "note": "The audit's C11 (no bed): ['profile-id', 'profile-id']. Since D7 objects start at `AO_100b` with any bed, as the Conversion Tool numbers them on the same programme (equal); the one decode of the audit that changed, the `--no-bed-conform` ADM of pi-head50m, changed in its object ids only."
+   "note": "The audit's C11 (no bed): ['profile-id', 'profile-id']. Since D7 objects start at `AO_100b` with any bed, as the Conversion Tool numbers them on the same programme (equal); the one decode of the audit that changed, the `--no-bed-conform` ADM of title-137-head50m, changed in its object ids only."
   },
   {
    "feature": "Sample rate",
@@ -323,7 +323,7 @@
    "structural": "PASS [was FAIL]",
    "semantic": "PASS",
    "classification": "profile requires 48000 (table 23): refused (exit 2) unless `--adm-allow-non-profile-rate`, which writes it and declares `non-profile-sample-rate` (exit 4) (D6)",
-   "note": "The audit's C15 (96 kHz) was written without a word (findings ['profile-sample-rate', 'profile-sample-rate']). Since D6: refused; with the override adm `non-profile-sample-rate` 1, adm `ramp-replaced` 1. No Atmos material at 96 kHz exists in the library; the 44.1 kHz Pi encode is the only real case."
+   "note": "The audit's C15 (96 kHz) was written without a word (findings ['profile-sample-rate', 'profile-sample-rate']). Since D6: refused; with the override adm `non-profile-sample-rate` 1, adm `ramp-replaced` 1. No Atmos material at 96 kHz exists in the library; the 44.1 kHz title-137 encode is the only real case."
   },
   {
    "feature": "Programme hierarchy (programme / content / object / pack)",
@@ -375,7 +375,7 @@
    "structural": "PASS",
    "semantic": "PASS",
    "classification": "RF64 (EBU Tech 3306) rather than the BS.2088 `BW64` FourCC; readers agree",
-   "note": "Whole-film Pi: 15278169042 bytes, RF64, ds64 = {'riff_size': 15278169034, 'data_size': 15266291040, 'sample_count': 242322080, 'table': []}; ffprobe 242322080, bwf_info 242322080, ds64 sampleCount and the DAMF all give 242322080 frames; 0 container findings. Both size thresholds (data above 4 GiB; data below but RIFF above u32) promote to RF64 correctly (harness C22, C22b)."
+   "note": "Whole-film title-137: 15278169042 bytes, RF64, ds64 = {'riff_size': 15278169034, 'data_size': 15266291040, 'sample_count': 242322080, 'table': []}; ffprobe 242322080, bwf_info 242322080, ds64 sampleCount and the DAMF all give 242322080 frames; 0 container findings. Both size thresholds (data above 4 GiB; data below but RIFF above u32) promote to RF64 correctly (harness C22, C22b)."
   },
   {
    "feature": "dbmd chunk",
@@ -479,7 +479,7 @@
    "structural": "PASS",
    "semantic": "PASS",
    "classification": "tool validation",
-   "note": "22 of 22 injected defects fired the intended detector with no specificity violation ([]); not testable on this material: ['M-A10'] (no inactive block in pi-head50m; covered by harness C16)."
+   "note": "22 of 22 injected defects fired the intended detector with no specificity violation ([]); not testable on this material: ['M-A10'] (no inactive block in title-137-head50m; covered by harness C16)."
   },
   {
    "feature": "Renderer interoperability",
@@ -492,7 +492,7 @@
    "structural": "PASS",
    "semantic": "PASS-TOL",
    "classification": "Dolby validators: accepted (tagged); EAR: accepted after the profile's stream-format edit; Dolby Atmos Renderer not available",
-   "note": "EAR speaker outputs of oadec's ADM and Dolby's Conversion-Tool ADM are sample-identical in 7 of 7 layout comparisons over ['fast-thd', 'pihead']. Dolby's DRP cannot open ADM or DAMF files, and no Dolby Atmos Renderer is installed, so section 26/27 rest on the Conversion Tool, DEE, atmos_info, bwf_info and EAR."
+   "note": "EAR speaker outputs of oadec's ADM and Dolby's Conversion-Tool ADM are sample-identical in 7 of 7 layout comparisons over ['fast-thd', 'title-137-head']. Dolby's DRP cannot open ADM or DAMF files, and no Dolby Atmos Renderer is installed, so section 26/27 rest on the Conversion Tool, DEE, atmos_info, bwf_info and EAR."
   }
  ],
  "scores": [
@@ -534,7 +534,7 @@
   {
    "name": "Interpolation fidelity",
    "value": "50",
-   "basis": "mode right, length fixed at 250 by the profile; identical to Dolby; rendered loss against real ramps fast-thd: 6.9-17.4 dB; pihead: 36.5-63.0 dB"
+   "basis": "mode right, length fixed at 250 by the profile; identical to Dolby; rendered loss against real ramps fast-thd: 6.9-17.4 dB; title-137-head: 36.5-63.0 dB"
   },
   {
    "name": "ADM structural validity",
@@ -879,7 +879,7 @@
      "max_abs": 969364
     }
    },
-   "pihead/render-report-050.json": {
+   "title-137-head/render-report-050.json": {
     "oadec vs dolby-ct @ 0+5+0": {
      "identical": true,
      "min_sdr_db": null,
@@ -896,7 +896,7 @@
      "max_abs": 120972
     }
    },
-   "pihead/render-report-470.json": {
+   "title-137-head/render-report-470.json": {
     "oadec vs dolby-ct @ 4+7+0": {
      "identical": true,
      "min_sdr_db": null,
@@ -933,19 +933,19 @@
   "render_ct_identical": 7,
   "render_scenes": [
    "fast-thd",
-   "pihead"
+   "title-137-head"
   ],
   "render_realramp_sdr": {
    "fast-thd": [
     6.9,
     17.4
    ],
-   "pihead": [
+   "title-137-head": [
     36.5,
     63.0
    ]
   },
-  "render_realramp_sdr_text": "fast-thd: 6.9-17.4 dB; pihead: 36.5-63.0 dB",
+  "render_realramp_sdr_text": "fast-thd: 6.9-17.4 dB; title-137-head: 36.5-63.0 dB",
   "rem_cases": 27,
   "rem_failures": 0,
   "rem_ledger": {

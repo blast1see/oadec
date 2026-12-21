@@ -12,7 +12,7 @@
   "method": "docs/audit/adm/harness (Rust, path dependency on oadec-spatial) + run_harness.py",
   "inputs": [
     {
-      "path": "oadec-work\\audit\\adm\\work\\harness\\harness-report.json",
+      "path": "work\\audit\\adm\\work\\harness\\harness-report.json",
       "bytes": 525702,
       "sha256": "9195fcb7521d46917a79fa33d51b2b03927527777e9f5dc1baa259a4f41651bb",
       "mtime": "2026-09-12T04:49:45Z"
@@ -31,12 +31,12 @@
         "bytes": 4294972786,
         "channels": 2,
         "frames": 715827883,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C22-rf64\\C22-rf64.wav",
+        "path": "work/audit/adm/work/harness\\out\\C22-rf64\\C22-rf64.wav",
         "rf64": true
       },
       "case": "C22-rf64",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C22-rf64\\C22-rf64",
+        "base": "work/audit/adm/work/harness\\out\\C22-rf64\\C22-rf64",
         "channels": 2,
         "events": 3,
         "frames": 715827883
@@ -343,12 +343,12 @@
         "bytes": 4294972430,
         "channels": 2,
         "frames": 715827882,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C22b-riff-max\\C22b-riff-max.wav",
+        "path": "work/audit/adm/work/harness\\out\\C22b-riff-max\\C22b-riff-max.wav",
         "rf64": true
       },
       "case": "C22b-riff-max",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C22b-riff-max\\C22b-riff-max",
+        "base": "work/audit/adm/work/harness\\out\\C22b-riff-max\\C22b-riff-max",
         "channels": 2,
         "events": 2,
         "frames": 715827882
@@ -588,12 +588,12 @@
         "bytes": 3478090,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C01-ramps\\C01-ramps.wav",
+        "path": "work/audit/adm/work/harness\\out\\C01-ramps\\C01-ramps.wav",
         "rf64": false
       },
       "case": "C01-ramps",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C01-ramps\\C01-ramps",
+        "base": "work/audit/adm/work/harness\\out\\C01-ramps\\C01-ramps",
         "channels": 12,
         "events": 7,
         "frames": 96000
@@ -1696,12 +1696,12 @@
         "bytes": 4056490,
         "channels": 14,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C02-gain\\C02-gain.wav",
+        "path": "work/audit/adm/work/harness\\out\\C02-gain\\C02-gain.wav",
         "rf64": false
       },
       "case": "C02-gain",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C02-gain\\C02-gain",
+        "base": "work/audit/adm/work/harness\\out\\C02-gain\\C02-gain",
         "channels": 14,
         "events": 6,
         "frames": 96000
@@ -2782,12 +2782,12 @@
         "bytes": 3476694,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C03-importance\\C03-importance.wav",
+        "path": "work/audit/adm/work/harness\\out\\C03-importance\\C03-importance.wav",
         "rf64": false
       },
       "case": "C03-importance",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C03-importance\\C03-importance",
+        "base": "work/audit/adm/work/harness\\out\\C03-importance\\C03-importance",
         "channels": 12,
         "events": 3,
         "frames": 96000
@@ -3508,12 +3508,12 @@
         "bytes": 3476902,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C04-size3d\\C04-size3d.wav",
+        "path": "work/audit/adm/work/harness\\out\\C04-size3d\\C04-size3d.wav",
         "rf64": false
       },
       "case": "C04-size3d",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C04-size3d\\C04-size3d",
+        "base": "work/audit/adm/work/harness\\out\\C04-size3d\\C04-size3d",
         "channels": 12,
         "events": 3,
         "frames": 96000
@@ -4240,12 +4240,12 @@
         "bytes": 3476694,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C05-bed-events\\C05-bed-events.wav",
+        "path": "work/audit/adm/work/harness\\out\\C05-bed-events\\C05-bed-events.wav",
         "rf64": false
       },
       "case": "C05-bed-events",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C05-bed-events\\C05-bed-events",
+        "base": "work/audit/adm/work/harness\\out\\C05-bed-events\\C05-bed-events",
         "channels": 12,
         "events": 5,
         "frames": 96000
@@ -4972,12 +4972,12 @@
         "bytes": 6932750,
         "channels": 12,
         "frames": 192000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C06-late-first\\C06-late-first.wav",
+        "path": "work/audit/adm/work/harness\\out\\C06-late-first\\C06-late-first.wav",
         "rf64": false
       },
       "case": "C06-late-first",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C06-late-first\\C06-late-first",
+        "base": "work/audit/adm/work/harness\\out\\C06-late-first\\C06-late-first",
         "channels": 12,
         "events": 3,
         "frames": 192000
@@ -5797,12 +5797,12 @@
         "bytes": 3477042,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C07-beyond-end\\C07-beyond-end.wav",
+        "path": "work/audit/adm/work/harness\\out\\C07-beyond-end\\C07-beyond-end.wav",
         "rf64": false
       },
       "case": "C07-beyond-end",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C07-beyond-end\\C07-beyond-end",
+        "base": "work/audit/adm/work/harness\\out\\C07-beyond-end\\C07-beyond-end",
         "channels": 12,
         "events": 6,
         "frames": 96000
@@ -6711,12 +6711,12 @@
         "bytes": 3477042,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C08-same-pos\\C08-same-pos.wav",
+        "path": "work/audit/adm/work/harness\\out\\C08-same-pos\\C08-same-pos.wav",
         "rf64": false
       },
       "case": "C08-same-pos",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C08-same-pos\\C08-same-pos",
+        "base": "work/audit/adm/work/harness\\out\\C08-same-pos\\C08-same-pos",
         "channels": 12,
         "events": 5,
         "frames": 96000
@@ -7579,12 +7579,12 @@
         "bytes": 3477042,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C09-out-of-order\\C09-out-of-order.wav",
+        "path": "work/audit/adm/work/harness\\out\\C09-out-of-order\\C09-out-of-order.wav",
         "rf64": false
       },
       "case": "C09-out-of-order",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C09-out-of-order\\C09-out-of-order",
+        "base": "work/audit/adm/work/harness\\out\\C09-out-of-order\\C09-out-of-order",
         "channels": 12,
         "events": 5,
         "frames": 96000
@@ -8485,12 +8485,12 @@
         "bytes": 1456896,
         "channels": 10,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C10-zero-objects\\C10-zero-objects.wav",
+        "path": "work/audit/adm/work/harness\\out\\C10-zero-objects\\C10-zero-objects.wav",
         "rf64": false
       },
       "case": "C10-zero-objects",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C10-zero-objects\\C10-zero-objects",
+        "base": "work/audit/adm/work/harness\\out\\C10-zero-objects\\C10-zero-objects",
         "channels": 10,
         "events": 1,
         "frames": 48000
@@ -8938,12 +8938,12 @@
         "bytes": 293124,
         "channels": 2,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C11-no-bed\\C11-no-bed.wav",
+        "path": "work/audit/adm/work/harness\\out\\C11-no-bed\\C11-no-bed.wav",
         "rf64": false
       },
       "case": "C11-no-bed",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C11-no-bed\\C11-no-bed",
+        "base": "work/audit/adm/work/harness\\out\\C11-no-bed\\C11-no-bed",
         "channels": 2,
         "events": 2,
         "frames": 48000
@@ -9338,12 +9338,12 @@
         "bytes": 3655162,
         "channels": 119,
         "frames": 9600,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C12-118-objects\\C12-118-objects.wav",
+        "path": "work/audit/adm/work/harness\\out\\C12-118-objects\\C12-118-objects.wav",
         "rf64": false
       },
       "case": "C12-118-objects",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C12-118-objects\\C12-118-objects",
+        "base": "work/audit/adm/work/harness\\out\\C12-118-objects\\C12-118-objects",
         "channels": 119,
         "events": 119,
         "frames": 9600
@@ -25015,12 +25015,12 @@
         "bytes": 1748694,
         "channels": 12,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C13-isf\\C13-isf.wav",
+        "path": "work/audit/adm/work/harness\\out\\C13-isf\\C13-isf.wav",
         "rf64": false
       },
       "case": "C13-isf",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C13-isf\\C13-isf",
+        "base": "work/audit/adm/work/harness\\out\\C13-isf\\C13-isf",
         "channels": 12,
         "events": 3,
         "frames": 48000
@@ -25809,7 +25809,7 @@
       "adm_error": "create: bed channel Tfl is not allowed in a Dolby Atmos master ADM bed",
       "case": "C14-bed-tfl",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C14-bed-tfl\\C14-bed-tfl",
+        "base": "work/audit/adm/work/harness\\out\\C14-bed-tfl\\C14-bed-tfl",
         "channels": 13,
         "events": 11,
         "frames": 48000
@@ -25955,12 +25955,12 @@
         "bytes": 3477042,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C15-96k\\C15-96k.wav",
+        "path": "work/audit/adm/work/harness\\out\\C15-96k\\C15-96k.wav",
         "rf64": false
       },
       "case": "C15-96k",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C15-96k\\C15-96k",
+        "base": "work/audit/adm/work/harness\\out\\C15-96k\\C15-96k",
         "channels": 12,
         "events": 4,
         "frames": 96000
@@ -26787,12 +26787,12 @@
         "bytes": 3477450,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C16-active-toggle\\C16-active-toggle.wav",
+        "path": "work/audit/adm/work/harness\\out\\C16-active-toggle\\C16-active-toggle.wav",
         "rf64": false
       },
       "case": "C16-active-toggle",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C16-active-toggle\\C16-active-toggle",
+        "base": "work/audit/adm/work/harness\\out\\C16-active-toggle\\C16-active-toggle",
         "channels": 12,
         "events": 5,
         "frames": 96000
@@ -27711,12 +27711,12 @@
         "bytes": 2333686,
         "channels": 16,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C17-zones\\C17-zones.wav",
+        "path": "work/audit/adm/work/harness\\out\\C17-zones\\C17-zones.wav",
         "rf64": false
       },
       "case": "C17-zones",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C17-zones\\C17-zones",
+        "base": "work/audit/adm/work/harness\\out\\C17-zones\\C17-zones",
         "channels": 16,
         "events": 7,
         "frames": 48000
@@ -29008,12 +29008,12 @@
         "bytes": 1748728,
         "channels": 12,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C18-snap\\C18-snap.wav",
+        "path": "work/audit/adm/work/harness\\out\\C18-snap\\C18-snap.wav",
         "rf64": false
       },
       "case": "C18-snap",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C18-snap\\C18-snap",
+        "base": "work/audit/adm/work/harness\\out\\C18-snap\\C18-snap",
         "channels": 12,
         "events": 3,
         "frames": 48000
@@ -29730,12 +29730,12 @@
         "bytes": 1748694,
         "channels": 12,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C19-oamd-extras\\C19-oamd-extras.wav",
+        "path": "work/audit/adm/work/harness\\out\\C19-oamd-extras\\C19-oamd-extras.wav",
         "rf64": false
       },
       "case": "C19-oamd-extras",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C19-oamd-extras\\C19-oamd-extras",
+        "base": "work/audit/adm/work/harness\\out\\C19-oamd-extras\\C19-oamd-extras",
         "channels": 12,
         "events": 3,
         "frames": 48000
@@ -30452,12 +30452,12 @@
         "bytes": 3477392,
         "channels": 12,
         "frames": 96000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C20-ramp-only\\C20-ramp-only.wav",
+        "path": "work/audit/adm/work/harness\\out\\C20-ramp-only\\C20-ramp-only.wav",
         "rf64": false
       },
       "case": "C20-ramp-only",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C20-ramp-only\\C20-ramp-only",
+        "base": "work/audit/adm/work/harness\\out\\C20-ramp-only\\C20-ramp-only",
         "channels": 12,
         "events": 6,
         "frames": 96000
@@ -31432,12 +31432,12 @@
         "bytes": 1602794,
         "channels": 11,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C21-bed-order\\C21-bed-order.wav",
+        "path": "work/audit/adm/work/harness\\out\\C21-bed-order\\C21-bed-order.wav",
         "rf64": false
       },
       "case": "C21-bed-order",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C21-bed-order\\C21-bed-order",
+        "base": "work/audit/adm/work/harness\\out\\C21-bed-order\\C21-bed-order",
         "channels": 11,
         "events": 4,
         "frames": 48000
@@ -32103,12 +32103,12 @@
         "bytes": 584198,
         "channels": 4,
         "frames": 48000,
-        "path": "oadec-work/audit/adm/work/harness\\out\\C21b-bed-order-nbc\\C21b-bed-order-nbc.wav",
+        "path": "work/audit/adm/work/harness\\out\\C21b-bed-order-nbc\\C21b-bed-order-nbc.wav",
         "rf64": false
       },
       "case": "C21b-bed-order-nbc",
       "damf": {
-        "base": "oadec-work/audit/adm/work/harness\\out\\C21b-bed-order-nbc\\C21b-bed-order-nbc",
+        "base": "work/audit/adm/work/harness\\out\\C21b-bed-order-nbc\\C21b-bed-order-nbc",
         "channels": 4,
         "events": 4,
         "frames": 48000

@@ -77,7 +77,7 @@
  },
  "dolby_profile": {
   "clip": {
-   "name": "ec3/pi-head-aht384.ec3",
+   "name": "ec3/title-137-head-aht384.ec3",
    "bytes": 5076480,
    "sha256": "f70ad6baf1b4533972d3c3e7e0319f52c2a9161978999e14dfee1a6e509c17d4",
    "is": "E-AC-3 5.1, 384 kbit/s, standard coupling"

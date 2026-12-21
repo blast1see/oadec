@@ -5,7 +5,7 @@
  "binary_sha256": "291ad497935e360df56dab2f6d32aee86e1a38816a764949ff522feb18f391c7",
  "titles": [
   {
-   "title": "glassonion-web-head",
+   "title": "title-080-web-head",
    "steep_objects": 195,
    "offset_ts": {
     "1": 15,
@@ -78,7 +78,7 @@
    "verdict": "IMPROVED"
   },
   {
-   "title": "shaun-joc1024-head",
+   "title": "title-157-joc1024-head",
    "steep_objects": 30,
    "offset_ts": {
     "15": 15,
@@ -111,7 +111,7 @@
    "verdict": "IMPROVED"
   },
   {
-   "title": "rednotice-web-head",
+   "title": "title-150-web-head",
    "steep_objects": 105,
    "offset_ts": {
     "12": 30,
@@ -163,7 +163,7 @@
    "verdict": "UNCHANGED"
   },
   {
-   "title": "extraction-web-head",
+   "title": "title-068-web-head",
    "steep_objects": 30,
    "offset_ts": {
     "19": 15,
@@ -196,7 +196,7 @@
    "verdict": "UNCHANGED"
   },
   {
-   "title": "disclosure-web-head",
+   "title": "title-056-web-head",
    "steep_objects": 0,
    "offset_ts": {},
    "steep_frames": [],
@@ -217,7 +217,7 @@
    "verdict": "UNCHANGED"
   },
   {
-   "title": "kingsman-joc-head",
+   "title": "title-108-joc-head",
    "steep_objects": 0,
    "offset_ts": {},
    "steep_frames": [],
@@ -238,7 +238,7 @@
    "verdict": "UNCHANGED"
   },
   {
-   "title": "knivesout-joc-head",
+   "title": "title-111-joc-head",
    "steep_objects": 0,
    "offset_ts": {},
    "steep_frames": [],
@@ -259,7 +259,7 @@
    "verdict": "UNCHANGED"
   },
   {
-   "title": "br2049-joc-head",
+   "title": "title-037-joc-head",
    "steep_objects": 0,
    "offset_ts": {},
    "steep_frames": [],
@@ -293,7 +293,7 @@
   "sweep the switch position over +/-3 slots on the title with the most steep objects"
  ],
  "switch_position_sweep": {
-  "title": "glassonion-web-head",
+  "title": "title-080-web-head",
   "note": "the shift is applied to every steep data point in the file; 0 is the printed reading and -1 is the shipped one",
   "rows": [
    {
@@ -336,7 +336,7 @@
  },
  "sparse_clips": {
   "note": "the two clips cut for the sparse work also carry steep objects, and one of their frames is both sparse and steep with offset 23; this is the frame the remediation report left open at 22 dB below its neighbours",
-  "extraction-sparse.ec3": {
+  "title-068-sparse.ec3": {
    "as_printed": {
     "73": 38.48,
     "74": 48.19,
@@ -350,7 +350,7 @@
     "76": 46.18
    }
   },
-  "extraction-sparse2.ec3": {
+  "title-068-sparse2.ec3": {
    "note": "no steep objects; unchanged",
    "as_printed": {
     "64": 49.75,
@@ -368,19 +368,19 @@
  },
  "audio_difference_between_the_two_readings": {
   "note": "samples that differ at all, of 614 144 (sparse clips) or the clip length",
-  "glassonion-web-head": {
+  "title-080-web-head": {
    "differing_samples": 38881,
    "max_abs": 0.00104284
   },
-  "rednotice-web-head": {
+  "title-150-web-head": {
    "differing_samples": 2140,
    "max_abs": 0.00014651
   },
-  "extraction-web-head": {
+  "title-068-web-head": {
    "differing_samples": 477,
    "max_abs": 1.07e-06
   },
-  "disclosure-web-head": {
+  "title-056-web-head": {
    "differing_samples": 0,
    "max_abs": 0.0,
    "why": "no steep objects, so the reading cannot reach it"
@@ -397,13 +397,13 @@
   "unchanged": 6,
   "regressed": 0,
   "best_single_frame": {
-   "title": "shaun-joc1024-head",
+   "title": "title-157-joc1024-head",
    "frame": 581,
    "before_db": 23.51,
    "after_db": 58.9
   },
   "best_title": {
-   "title": "glassonion-web-head",
+   "title": "title-080-web-head",
    "worst_before_db": 25.24,
    "worst_after_db": 49.93,
    "median_before_db": 47.76,
@@ -414,7 +414,7 @@
  "later_titles": {
   "utc": "2026-09-10T13:45:04.302192+00:00",
   "why": "the corpus scan that measured which outputs the corrections changed named two more streams with heavy steep content, and one of them had no Dolby reference yet",
-  "jackal-s01e07-head": {
+  "title-177-s01e07-head": {
    "steep_objects": 840,
    "steep_frames": 56,
    "offset_ts_values": [
@@ -481,7 +481,7 @@
    },
    "reading": "a fifth independent title, with more steep objects than any measured before, and the same shape: the damaged frames recover and the rest do not move"
   },
-  "pi-head-joc384": {
+  "title-137-head-joc384": {
    "steep_objects": 1199,
    "verdict": "NOT MEASURED",
    "why": "the Dolby reference for this stream could not be aligned with our twelve object channels -- worst 8,78 dB under both readings, identical, which is a comparison that has not found the right pairing rather than a decoder result. Recorded so that nobody reads a conclusion out of it."
@@ -489,8 +489,8 @@
  },
  "a_sixth_title_from_another_source": {
   "utc": "2026-09-10T19:28:54.296726+00:00",
-  "why": "the five titles behind this correction are disc remuxes and streaming rips of one encoder family. The streaming collection carries 2 451 570 steep objects of its own, and a clip of Extraction 2 is dense with them",
-  "clip": "Extraction 2 (2023), frames 153 100 to 153 500 of its first Dolby track",
+  "why": "the five titles behind this correction are disc remuxes and streaming rips of one encoder family. The streaming collection carries 2 451 570 steep objects of its own, and a clip of title-069 is dense with them",
+  "clip": "title-069, frames 153 100 to 153 500 of its first Dolby track",
   "as_printed": {
    "objects_worst_sdr_db": 21.74,
    "objects_median_sdr_db": 27.11,

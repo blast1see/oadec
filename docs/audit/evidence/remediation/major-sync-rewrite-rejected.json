@@ -3,7 +3,7 @@
  "utc": "2026-09-10T19:35:37.891509+00:00",
  "commit": "46ce7e9f61c2cfabf462b035ddaea30163ec791a",
  "why": "the remediation corrected the audit on 2ch_control_enabled by flipping the flag from 1 to 0 on two accepted titles and watching Dolby refuse them. That direction is only informative if the decoder honours an edited major sync at all. Nobody had checked, and the same assumption had just failed for EMDF payloads.",
- "method": "one bit changed in every major sync of Pi's fifty-megabyte cut, the defined CRC-16 repaired, nothing else touched -- the same machinery as patch_2ch_ctrl.py, at a different bit offset. `oadec verify` reports 0 major sync CRC failures, 0 bad signatures and 0 substream faults on every variant, the same as the original.",
+ "method": "one bit changed in every major sync of title-137's fifty-megabyte cut, the defined CRC-16 repaired, nothing else touched -- the same machinery as patch_2ch_ctrl.py, at a different bit offset. `oadec verify` reports 0 major sync CRC failures, 0 bad signatures and 0 substream faults on every variant, the same as the original.",
  "fields_tried": [
   {
    "field": "2ch_control_enabled",

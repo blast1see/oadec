@@ -26,8 +26,8 @@ from admaudit import damf as damf_mod  # noqa: E402
 from admaudit import dolby, mutate, normalise, provenance  # noqa: E402
 from run_compare import compare  # noqa: E402
 
-TRUTH = r"oadec-work\audit\remediation\truth"
-PIHEAD = r"oadec-work\audit\adm\work\pi-head50m"
+TRUTH = r"work\audit\remediation\truth"
+PIHEAD = r"work\audit\adm\work\title-137-head50m"
 RAMP_CYCLE = [0, 32, 250, 480, 1536, 2048]
 
 
@@ -122,16 +122,16 @@ def make_stimuli(work: str, only: set | None) -> dict:
     if want("S13-same-pos"):
         mutate.damf_edit_text(gainsize, out("S13-same-pos"), lambda t: _append_event(_append_event(t, 10, 96000, {"pos": (0.5, 0.5, 0.0)}), 10, 96000, {"pos": (-0.5, -0.5, 0.0)}))
         made["S13-same-pos"] = {"base": gainsize, "what": "object 10 gets two events at samplePos 96000 (pos (0.5,0.5,0) then (-0.5,-0.5,0))"}
-    if want("S0-pihead"):
-        d = os.path.join(S, "S0-pihead")
+    if want("S0-title-137-head"):
+        d = os.path.join(S, "S0-title-137-head")
         os.makedirs(d, exist_ok=True)
-        mutate.damf_copy(os.path.join(PIHEAD, "default", "pi-head50m"), os.path.join(d, "S0-pihead"))
-        made["S0-pihead"] = {"base": os.path.join(PIHEAD, "default", "pi-head50m"), "what": "pi-head50m decoded DAMF (default bed conform), unchanged"}
+        mutate.damf_copy(os.path.join(PIHEAD, "default", "title-137-head50m"), os.path.join(d, "S0-title-137-head"))
+        made["S0-title-137-head"] = {"base": os.path.join(PIHEAD, "default", "title-137-head50m"), "what": "title-137-head50m decoded DAMF (default bed conform), unchanged"}
     if want("S11-nbc"):
         d = os.path.join(S, "S11-nbc")
         os.makedirs(d, exist_ok=True)
-        mutate.damf_copy(os.path.join(PIHEAD, "nbc", "pi-head50m"), os.path.join(d, "S11-nbc"))
-        made["S11-nbc"] = {"base": os.path.join(PIHEAD, "nbc", "pi-head50m"), "what": "pi-head50m decoded DAMF with --no-bed-conform (LFE-only bed)"}
+        mutate.damf_copy(os.path.join(PIHEAD, "nbc", "title-137-head50m"), os.path.join(d, "S11-nbc"))
+        made["S11-nbc"] = {"base": os.path.join(PIHEAD, "nbc", "title-137-head50m"), "what": "title-137-head50m decoded DAMF with --no-bed-conform (LFE-only bed)"}
     for name, rec in made.items():
         rec["damf"] = os.path.join(S, name, name)
         h = damf_mod.read_atmos(rec["damf"] + ".atmos")
@@ -179,14 +179,14 @@ def stage_dee(work: str, only: set | None) -> None:
 
 
 def _real_ramp_adm(work: str) -> str:
-    """oadec's pi-head50m ADM with interpolationLength := the DAMF ramp of each block (block 0 stays 0)."""
-    out = os.path.join(work, "reverse", "pi-head50m-realramps.wav")
+    """oadec's title-137-head50m ADM with interpolationLength := the DAMF ramp of each block (block 0 stays 0)."""
+    out = os.path.join(work, "reverse", "title-137-head50m-realramps.wav")
     if os.path.isfile(out):
         return out
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    adm = os.path.join(PIHEAD, "tag", "pi-head50m.wav")
+    adm = os.path.join(PIHEAD, "tag", "title-137-head50m.wav")
     a = normalise.from_adm(adm)
-    d = normalise.from_damf(os.path.join(PIHEAD, "default", "pi-head50m"))
+    d = normalise.from_damf(os.path.join(PIHEAD, "default", "title-137-head50m"))
     fs = a.source["sample_rate"]
     spec = {}
     dm = {o.ordinal: o for o in d.objects}
@@ -212,12 +212,12 @@ def stage_reverse(work: str, only: set | None) -> None:
     R = os.path.join(work, "reverse")
     os.makedirs(R, exist_ok=True)
     jobs = {
-        "oadec-default": os.path.join(PIHEAD, "default", "pi-head50m.wav"),
-        "oadec-tag": os.path.join(PIHEAD, "tag", "pi-head50m.wav"),
-        "oadec-nbc": os.path.join(PIHEAD, "nbc", "pi-head50m.wav"),
+        "oadec-default": os.path.join(PIHEAD, "default", "title-137-head50m.wav"),
+        "oadec-tag": os.path.join(PIHEAD, "tag", "title-137-head50m.wav"),
+        "oadec-nbc": os.path.join(PIHEAD, "nbc", "title-137-head50m.wav"),
         "oadec-realramps": _real_ramp_adm(work),
-        "ct-S0": os.path.join(work, "stimuli", "S0-pihead", "ct", "output.wav"),
-        "dee-S0": os.path.join(work, "stimuli", "S0-pihead", "dee", "S0-pihead-dee.wav"),
+        "ct-S0": os.path.join(work, "stimuli", "S0-title-137-head", "ct", "output.wav"),
+        "dee-S0": os.path.join(work, "stimuli", "S0-title-137-head", "dee", "S0-title-137-head-dee.wav"),
         "ct-S1": os.path.join(work, "stimuli", "S1-ramps", "ct", "output.wav"),
     }
     for name, adm in jobs.items():
@@ -241,12 +241,12 @@ def stage_validate(work: str, only: set | None) -> None:
     V = os.path.join(work, "validate")
     os.makedirs(V, exist_ok=True)
     files = {
-        "oadec-default": os.path.join(PIHEAD, "default", "pi-head50m.wav"),
-        "oadec-tag": os.path.join(PIHEAD, "tag", "pi-head50m.wav"),
-        "oadec-nbc": os.path.join(PIHEAD, "nbc", "pi-head50m.wav"),
-        "oadec-realramps": os.path.join(work, "reverse", "pi-head50m-realramps.wav"),
-        "ct-S0": os.path.join(work, "stimuli", "S0-pihead", "ct", "output.wav"),
-        "dee-S0": os.path.join(work, "stimuli", "S0-pihead", "dee", "S0-pihead-dee.wav"),
+        "oadec-default": os.path.join(PIHEAD, "default", "title-137-head50m.wav"),
+        "oadec-tag": os.path.join(PIHEAD, "tag", "title-137-head50m.wav"),
+        "oadec-nbc": os.path.join(PIHEAD, "nbc", "title-137-head50m.wav"),
+        "oadec-realramps": os.path.join(work, "reverse", "title-137-head50m-realramps.wav"),
+        "ct-S0": os.path.join(work, "stimuli", "S0-title-137-head", "ct", "output.wav"),
+        "dee-S0": os.path.join(work, "stimuli", "S0-title-137-head", "dee", "S0-title-137-head-dee.wav"),
         "ct-S2": os.path.join(work, "stimuli", "S2-gain-size", "ct", "output.wav"),
     }
     results = {}
@@ -340,7 +340,7 @@ def stage_report(work: str, only: set | None) -> None:
             if name == "ct-S1":
                 ref_damf = os.path.join(work, "stimuli", "S1-ramps", "S1-ramps")
             else:
-                ref_damf = os.path.join(PIHEAD, "nbc" if "nbc" in name else "default", "pi-head50m")
+                ref_damf = os.path.join(PIHEAD, "nbc" if "nbc" in name else "default", "title-137-head50m")
             d_back = normalise.from_damf(base)
             d_ref = normalise.from_damf(ref_damf)
             matched_ev = _match_damf_events(d_ref, d_back)

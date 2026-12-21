@@ -11,11 +11,11 @@
   "refused": 89,
   "refused_share": "46%"
  },
- "so_it_is_not_three_titles": "it is nearly half the library. Shaun of the Dead and Knives Out sit alongside A Quiet Place, three John Wick films, three Thor films, Aliens, Apocalypse Now and Dredd. A question that looked like three odd streams is a question about most of a catalogue",
+ "so_it_is_not_three_titles": "it is nearly half the library. title-157 and title-111 sit alongside title-017, three title-100 films, three Thor films, Aliens, title-016 and title-061. A question that looked like three odd streams is a question about most of a catalogue",
  "the_verdict_is_a_property_of_the_stream": {
   "repeatable": "the same file gives the same answer three runs running",
-  "not_the_cut_length": "A Quiet Place is refused at 20, 60 and 180 seconds of input",
-  "specific_to_the_object_mode": "A Quiet Place decodes at `presentation=16` with the default channel configuration and at `presentation=2` with `out-ch-config=21`; only the two together are refused",
+  "not_the_cut_length": "title-017 is refused at 20, 60 and 180 seconds of input",
+  "specific_to_the_object_mode": "title-017 decodes at `presentation=16` with the default channel configuration and at `presentation=2` with `out-ch-config=21`; only the two together are refused",
   "and_another_decoder_opens_it": "`truehdd` decodes its presentation 3 and finds twelve elements"
  },
  "what_a_bigger_sample_does_to_2ch_control_enabled": {
@@ -51,43 +51,43 @@
     "verdict": "refused",
     "twoch_dialogue_norm": 37,
     "twoch_control_enabled": true,
-    "file": "Hamnet (2025).mkv"
+    "file": "title-087.mkv"
    },
    {
     "verdict": "refused",
     "twoch_dialogue_norm": 37,
     "twoch_control_enabled": false,
-    "file": "Mad Max Fury Road (2015).mkv"
+    "file": "title-119.mkv"
    },
    {
     "verdict": "refused",
     "twoch_dialogue_norm": 33,
     "twoch_control_enabled": false,
-    "file": "Ratatouille (2007).mkv"
+    "file": "title-147.mkv"
    },
    {
     "verdict": "opened",
     "twoch_dialogue_norm": 31,
     "twoch_control_enabled": true,
-    "file": "The Truman Show (1998).mkv"
+    "file": "title-201.mkv"
    },
    {
     "verdict": "refused",
     "twoch_dialogue_norm": 37,
     "twoch_control_enabled": false,
-    "file": "The Others (2001).mkv"
+    "file": "title-198.mkv"
    },
    {
     "verdict": "refused",
     "twoch_dialogue_norm": 37,
     "twoch_control_enabled": false,
-    "file": "Dredd (2012).mkv"
+    "file": "title-061.mkv"
    },
    {
     "verdict": "refused",
     "twoch_dialogue_norm": 37,
     "twoch_control_enabled": true,
-    "file": "Lee Cronin's The Mummy (2026).mkv"
+    "file": "title-113.mkv"
    }
   ],
   "what_it_is_not": "a cause. The mutation instrument is dead for TrueHD: the object path refuses any stream whose major sync was edited, whatever the edit says, including edits to fields that cannot be causal. This is a correlation on a hundred and ninety streams instead of six, which is worth more than the old one and is still a correlation",

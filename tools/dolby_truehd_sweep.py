@@ -9,14 +9,14 @@ sweep that answered it for Dolby Digital Plus can answer it here: is the refusal
 a small class or a large one, and does a bigger control set show a field that
 six titles could not.
 
-    python tools/dolby_truehd_sweep.py "films-a" "films-b" --out oadec-work/thdsweep
+    python tools/dolby_truehd_sweep.py "films-a" "films-b" --out work/thdsweep
 
 Dolby's parser will not read a raw elementary stream, so each cut is wrapped in
 MP4 first; the unpatched-stream control in an earlier round showed the wrapping
 itself is innocent.
 
 **Cut from the start.** A twenty-second cut taken ten minutes in is refused even
-for a title this decoder opens -- Pi from the head is accepted and Pi from 600
+for a title this decoder opens -- title-137 from the head is accepted and title-137 from 600
 seconds is not -- because a byte seek into a raw elementary stream lands inside
 an access unit and the preroll never finds the presentation. The refusal message
 is the same one a genuine refusal gives, so a sweep that seeks would report every

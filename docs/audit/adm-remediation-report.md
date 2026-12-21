@@ -23,7 +23,7 @@ mode writes the stream's own ramps.
 For the streams oadec decodes today nothing changed but the words on stderr: of the 51 decodes
 the audit recorded (25 inputs, DAMF and ADM, default and `--no-bed-conform`), 50 produce
 byte-identical output with the remediated binary, and the one that differs, the
-`--no-bed-conform` ADM of pi-head50m, differs only in its object IDs, which are now the ones
+`--no-bed-conform` ADM of title-137-head50m, differs only in its object IDs, which are now the ones
 Dolby's Conversion Tool gives the same programme. Its audio, its block inventory and its ledger
 against the unchanged DAMF are the audit's.
 
@@ -61,7 +61,7 @@ The writer was changed to match, in its own commit, before the final runs.
 | D1 (P1) active object gain not written | R2, `ce77244`, `8b751e0` | a muted or attenuated object came out at full level | `<gain>` written as the Conversion Tool writes it: linear, ten decimals of float32 arithmetic (`0.5011872053` for -6 dB, `1.4125375748` for +3 dB, `0.2511886358` for -12 dB, `0.0000000000` for -inf), nothing at 0 dB; a gain-only change gets its own block; the inactive marker (`0.0` with importance 0) unchanged | interoperability-driven: follows Dolby's tools against the letter of table 11; Dolby's validators accept it | unit tests `active_gain_is_written_as_dolby_prints_it`, `a_gain_only_change_gets_its_own_block`, `the_inactive_marker_is_unchanged`; harness C02, R02; Dolby read-back and gain strings; EAR |
 | D2 (P1) ISF elements dropped in silence | R3, `a95167c` | audio and metadata of ISF objects vanished from both outputs; the TrueHD driver hard-coded the count to 0 | the TrueHD ISF count comes from the major sync; `--format damf|adm` refuses the programme with exit 2, naming the ISF type (TS 103 420 table 11b) and count; `--isf drop` writes the rest and exits 4 with `isf-dropped` in the ledger | explicit refusal; declared loss on request; a positioned mapping stays UNK (ring counts only, no reference) | unit tests in `program.rs`, `adm.rs`, `damf.rs`, `cli/damf.rs`; harness C13, C13b |
 | D3 (P1) no diagnostic for any lossy path | R1, `9a83fd2` | every loss left with exit 0 and no message | a loss ledger of seventeen kinds in four classes, printed once per run, one line per class; `--loss-report FILE` writes it as JSON; exit 4 for declared losses; integrity 7 still wins; policy in `docs/exit-codes.md` | reporting | unit tests in `loss.rs`, `integrity.rs`; CLI fixture tests; every harness case (ledger in the harness summary) |
-| D4 (P2) fixed 250-sample interpolation | kept; R1 declares it; R10 `07cabe6` optional | silent | `adm: profile reductions: N interpolation lengths replaced by 250 samples (1536 xA, 32 xB)` on every run; `--adm-interpolation real` writes the source ramps (ten-decimal seconds, 0 on the first block), keeps ramp-only changes as blocks, marks the `dbmd` tool string, says so on stderr and refuses `--dolby-origin-tag` | default profile-conformant and Dolby-identical; real mode a marked non-profile extension | harness C01, C20, C20b; pi-head50m real mode against the audit's real-ramp variant (ledger, trajectory, EAR) |
+| D4 (P2) fixed 250-sample interpolation | kept; R1 declares it; R10 `07cabe6` optional | silent | `adm: profile reductions: N interpolation lengths replaced by 250 samples (1536 xA, 32 xB)` on every run; `--adm-interpolation real` writes the source ramps (ten-decimal seconds, 0 on the first block), keeps ramp-only changes as blocks, marks the `dbmd` tool string, says so on stderr and refuses `--dolby-origin-tag` | default profile-conformant and Dolby-identical; real mode a marked non-profile extension | harness C01, C20, C20b; title-137-head50m real mode against the audit's real-ramp variant (ledger, trajectory, EAR) |
 | D5 (P2) 3-D size collapsed to the first axis in the model | R4, `7188002` | `size: r.size[0]` before either writer | `ObjectState.size: [f32; 3]`; both writers write the width (both formats carry one value) and count `size-axes-collapsed` per event whose axes differ | profile-conformant reduction with a diagnostic | unit tests in `program.rs`, `adm.rs`, `damf.rs`; harness C04 |
 | D6 (P2) non-48 kHz ADM written against table 23 | R5, `c5fce05` | written, 250-sample constant scaled | refused with exit 2; `--adm-allow-non-profile-rate` writes it, counts `non-profile-sample-rate`, exits 4; the profile checker's finding stays on the override | profile-conformant refusal; declared loss on request | unit test; harness C15, C15b |
 | D7 (P2) object IDs below `AO_100b` with `--no-bed-conform` | R6, `6f042b0` | `0x1001 + bed + k - 1` | objects numbered from `AO_100b` regardless of the bed (table 17), more than 118 refused, 128 tracks refused; wide and second-LFE bed channels pinned as refused | profile-conformant, Dolby-identical (audit S11) | unit tests; harness C11, C12, C21b; replayed nbc ADM against Dolby's S11 IDs |
@@ -76,7 +76,7 @@ The writer was changed to match, in its own commit, before the final runs.
 The audit's backlog item 12 (`--format adm` in CI) is R11, `a046b16`: a writer-level round trip
 read back by an independent RIFF/chna/axml walker, a CLI test on two committed Dolby Encoding
 Engine encodes of one synthetic scene (TrueHD and JOC separately), a media-gated gate that the
-default ADM of pi-head50m stays byte-identical to the audited file, and a CI job that runs the
+default ADM of title-137-head50m stays byte-identical to the audited file, and a CI job that runs the
 audit toolkit's self-tests and its writer-level cases with expectations.
 
 ## 4. What a user now sees
@@ -176,9 +176,9 @@ output hashed against the audited hash. Evidence: `adm-remediation-byte-identity
 
 | Records | Byte-identical | Expected difference, verified | Unexplained | Exit codes as audited |
 |---|---|---|---|---|
-| 51 (25 inputs; 28 JOC, 18 TrueHD, 5 pi-head50m) | 50 | 1 | 0 | 51 of 51 |
+| 51 (25 inputs; 28 JOC, 18 TrueHD, 5 title-137-head50m) | 50 | 1 | 0 | 51 of 51 |
 
-The one difference is `work/pi-head50m/nbc/pi-head50m.adm.run.json`, the `--no-bed-conform`
+The one difference is `work/title-137-head50m/nbc/title-137-head50m.adm.run.json`, the `--no-bed-conform`
 ADM (182 798 334 bytes, as audited; SHA-256 now
 `ddde17a31528fc4e736e0af25a0d1f9d6e4ff5c4029f5e9cd2f09b062315bfb0`, audited
 `495146cb9395dabd17c3d7ac2eecf87353528bc1683293ea87ba9b18a1b5f3d9`). Against the unchanged DAMF beside it the toolkit gives the
@@ -187,7 +187,7 @@ ledger the audit recorded for the audited file (`matched 119`, `inexpressible_ch
 and object IDs `AO_100b`..`AO_1015`, which are the IDs Dolby's Conversion Tool gave the same
 programme (audit stimulus S11). The only profile finding is the one inherent to a
 non-conformed LFE-only bed (`profile-bed-configuration`), which `--no-bed-conform` asks for.
-The whole-film Pi records (`big/`) were not replayed (decision 13): the RF64 path was not
+The whole-film title-137 records (`big/`) were not replayed (decision 13): the RF64 path was not
 touched and the audit's C22 evidence stands.
 
 ### 5.3 Dolby's tools
@@ -213,7 +213,7 @@ alike, because the renderer follows BS.2076 strictly.
 | Comparison | Layouts | Result |
 |---|---|---|
 | oadec's C02 (gain on active objects) against the Conversion Tool's C02 | 0+5+0, 4+7+0 | sample-identical (maximum absolute difference 0) |
-| pi-head50m in `--adm-interpolation real` against the audit's real-ramp variant of the default file (`mutate.set_interpolation` with the DAMF ramps) | 0+2+0, 4+7+0 | sample-identical (maximum absolute difference 0) |
+| title-137-head50m in `--adm-interpolation real` against the audit's real-ramp variant of the default file (`mutate.set_interpolation` with the DAMF ramps) | 0+2+0, 4+7+0 | sample-identical (maximum absolute difference 0) |
 | the toolkit on the real-mode file against the DAMF | -- | `loss` empty, no defect, 130 blocks (119 matched + the 11 ramp-only states now written), trajectory error at most 3e-8 room units (ten-decimal seconds round a 32-sample ramp by 2e-6 samples) |
 
 ### 5.5 Unit and integration tests
@@ -301,7 +301,7 @@ PR #3 was merged as a normal merge commit (`2b8d4a1`) and 0.3.0 released the sam
 Linux archives). Two things went differently from what section 9 planned:
 
 - **The gate was not re-derived; it was made independent of the version.** The 0.2.0 and
-  0.3.0 outputs of pi-head50m differ in exactly two bytes, both inside the `dbmd` payload: the
+  0.3.0 outputs of title-137-head50m differ in exactly two bytes, both inside the `dbmd` payload: the
   version digit of the tool string and the segment's checksum, which moves with it. The gate
   now hashes everything up to the `dbmd` payload against the audited file's hash of that same
   prefix (`3809b77a5c05753ac45542a7766687c3bfed9c0868c7d659cf123b5a5434edc6`) and checks the

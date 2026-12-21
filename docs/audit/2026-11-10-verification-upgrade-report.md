@@ -45,8 +45,8 @@ only numbers are in the evidence.
 
 **The corpus.** 40 raw TrueHD heads of library titles, two clips, the committed
 fixture, six heads of tracks Dolby's encoder wrote for delivered remuxes, and three
-whole titles: Coco (2017) and The Incredibles (2004), which carry real damage,
-and Up (2009), which branches 18 times and is clean. That is 52 streams and 27.8
+whole titles: title-048 and title-185, which carry real damage,
+and title-214, which branches 18 times and is clean. That is 52 streams and 27.8
 million access units (04).
 
 **Gates on every step.** `tools/old_new.py` runs the previous build and the new
@@ -83,10 +83,10 @@ five kinds of damage.
 
 Over 48 streams, the three whole titles among them, nothing an earlier build
 reported moved apart from the change in 3.1; the JSON gains `diagnostics`,
-`foreign_syncs` and `substream_stats`. Coco reports 21 fatal and 17 error
+`foreign_syncs` and `substream_stats`. title-048 reports 21 fatal and 17 error
 findings in 7 regions. Each region's clean re-entry is a seamless branch: six of
-them valid, and one the invalid branch `verify` also reports. The Incredibles
-reports 6 fatal findings in 2 regions; Up is clean.
+them valid, and one the invalid branch `verify` also reports. title-185
+reports 6 fatal findings in 2 regions; title-214 is clean.
 
 A region was held to a decode. The fixture with one byte of substream 1 of unit
 1500 inverted gives a region of units 1500 to 1537 in presentations 1, 2 and 3,
@@ -162,9 +162,8 @@ On twelve encodes every figure of the report comes out the same, 84 comparisons,
 down to the unit a peak is first reached at. White noise shows the bound the encoder
 works to. In every white-noise encode one substream comes nearer its allowance
 (90.9 to 97.6 per cent) than any decoder comes to 15 000 bytes a channel (73.5 to
-93.9 per cent). On 57 real streams the bounds fire only in Coco and The
-Incredibles, and only inside their damage regions: all 340 delay and 25 rate
-findings of Coco are there. None fire on the 55 others, the 18 branches of Up and
+93.9 per cent). On 57 real streams the bounds fire only in title-048 and title-185, and only inside their damage regions: all 340 delay and 25 rate
+findings of title-048 are there. None fire on the 55 others, the 18 branches of title-214 and
 six encoder-written deliveries included.
 
 ### 3.6 Disc rows (07)
@@ -197,7 +196,7 @@ streams for the rows Dolby's cannot reach:
 
 The pink-noise streams are kept off every disc by their delivery: FFmpeg's encoder
 declares a peak near 9.6 Mbit/s whatever it writes and delivers more. Of the 51
-corpus streams, 49 fit Blu-ray. The two that do not are Coco and The Incredibles:
+corpus streams, 49 fit Blu-ray. The two that do not are title-048 and title-185:
 365 and 121 delivery findings respectively, none outside a damage region.
 
 ### 3.7 Silence where a unit is damaged (08)
@@ -206,7 +205,7 @@ Two clips were cut around real damage regions, from three major syncs before to
 three after, and decoded by oadec and by the TrueHD decoder of the Dolby Reference
 Player.
 
-| | Coco | The Incredibles |
+| | title-048 | title-185 |
 |---|---|---|
 | Damage region | units 364 to 382 | units 352 to 382 |
 | oadec, before (`--on-error stop`) | stops at unit 364, exit 2 | stops at unit 352, exit 2 |
@@ -218,7 +217,7 @@ on the samples are those of a clean decode, in the same place. Dolby's decoder
 writes 766 units, so what follows comes out 40 samples early, and its `plc`
 property changes nothing on TrueHD.
 
-The whole of Coco, 7 562 407 units and 1:45:02, used to stop at unit 394 396. It
+The whole of title-048, 7 562 407 units and 1:45:02, used to stop at unit 394 396. It
 now decodes to its end with 360 units of silence in 7 regions. These are the 7
 regions `verify` reports for that presentation, unit for unit, and all 59 083
 check words hold.
@@ -282,11 +281,11 @@ tone to its label and each decode to FFmpeg's.
 
 ```text
 python tools/old_new.py --old old/oadec.exe --new new/oadec.exe --decode \
-    --out old-new.json E:/work/thd E:/work/clips
+    --out old-new.json work/thd work/clips
 python tools/rule_census.py --oadec target/release/oadec.exe \
-    --out census.json E:/work/thd E:/work/clips
+    --out census.json work/thd work/clips
 python tools/fifo_oracle.py --oadec target/release/oadec.exe --out fifo.json \
-    E:/work/dme/*.mlp
+    work/dme/*.mlp
 python tools/replay_fuzz.py
 python tools/mutants.py
 ```
@@ -321,13 +320,13 @@ their clips and references went with the old work directory. They were rebuilt
 from the library they were first cut from, and now all 28 pass.
 
 - **Exact where the repository can tell.** Every recorded hash and size matches:
-  the Pi head behind the audited ADM file, the 1917 DD+ 7.1 head, the Up head,
-  the refused title's truehdd reference, the Jackal clip's Dolby reference, and
+  the title-137 head behind the audited ADM file, the title-002 DD+ 7.1 head, the title-214 head,
+  the refused title's truehdd reference, the title-177 clip's Dolby reference, and
   the two DEE low-rate encodes.
-- **Substitutes where a source is gone.** A Quiet Place (2018)'s web JOC track
-  stands in for Disclosure Day (2026), a dubbed AC-3 2.0 track of Pi (1998) for
-  Nightcrawler (2014), and another 96 kHz UHD disc track, 7.1 in three
-  substreams, for The Revenant (2015). Their references come from truehdd.
+- **Substitutes where a source is gone.** title-017's web JOC track
+  stands in for title-056, a dubbed AC-3 2.0 track of title-137 for
+  title-127, and another 96 kHz UHD disc track, 7.1 in three
+  substreams, for title-199. Their references come from truehdd.
 - **Re-authored by the recorded recipes:** the ddp71 tone clip, the 192 and 384
   kbit/s encodes, the 384 kbit/s JOC encode and the onset scene, all with DEE
   5.2.1. Dolby's object decoder gave the two `.f32` references again.
@@ -337,7 +336,7 @@ from the library they were first cut from, and now all 28 pass.
   out shifted, and the decoder refused it, as it should. The injector is fixed,
   and a unit test now holds that frame's pattern.
 - **Three tests now test.** The branch test passed when its clip was missing,
-  the Pi test skipped its truehdd comparison, and the fuzz replay cut its clip
+  the title-137 test skipped its truehdd comparison, and the fuzz replay cut its clip
   mid-frame so that every trial failed whatever the flip. Each now requires its
   material or a clean baseline.
 
@@ -354,17 +353,17 @@ on `main` as of the media suite's merge.
 
 - **The TrueHD fuzz input found again.** The evidence names `fz-thd.thd`,
   400,000 bytes, but not its source. The campaign's stored rows name five access
-  units by byte. All five start an access unit in the first 400,000 bytes of Pi
+  units by byte. All five start an access unit in the first 400,000 bytes of title-137
   (1998), and none does in eight other Atmos titles of the library. The JOC
-  input is the first 400,000 bytes of the Talk to Me head, as recorded.
+  input is the first 400,000 bytes of the title-171 head, as recorded.
 - **Dolby's dumps made again** with the Reference Player, by the recipes in
-  `docs/dolby-tools.md`. Pi's object presentation comes out at 5,075,800
+  `docs/dolby-tools.md`. title-137's object presentation comes out at 5,075,800
   frames, the count the gate compared before.
-- **The JOC object gate.** Disclosure Day is gone, and with it the held-out
-  Extraction and Glass Onion. The gate now measures five of the six titles the
-  audit measured, and Blade Runner 2049. A Quiet Place, Kingsman, Knives Out and
-  The Fifth Element give the audit's figures to the last printed digit, so the
-  rebuilt clips and dumps are the audit's material. Shaun of the Dead gives the
+- **The JOC object gate.** title-056 is gone, and with it the held-out
+  title-068 and title-080. The gate now measures five of the six titles the
+  audit measured, and title-037. title-017, title-108, title-111 and
+  title-179 give the audit's figures to the last printed digit, so the
+  rebuilt clips and dumps are the audit's material. title-157 gives the
   higher figures measured after the steep-interpolation fix.
 - **The corruption replays could not see a silent accept.** Both recorded cuts
   end inside a frame. Since a cut tail counts as an integrity fault, the

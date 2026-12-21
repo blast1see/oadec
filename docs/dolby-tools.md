@@ -194,7 +194,7 @@ Dolby TrueHD with Dolby Atmos encoder
 This tool belongs to the Dolby Encoding Engine version 5.7.2.aec4fa9c-master
 Interface version: 1.0.0 (Oct 17 2024):
   -h [ --help ]                         Show this help.
-  -l [ --license ] arg (=C:\Program Files\Dolby Media Encoder\resources\dee\license.lic)
+  -l [ --license ] arg (=<installation>\license.lic)
                                         License file.
   --loglevel arg (=info)                Logging level followed by log customization options. Use 
                                         "--morehelp loglevel" for more details. Values: 
@@ -444,7 +444,7 @@ Dolby Digital Plus encoder
 This tool belongs to the Dolby Encoding Engine version 5.7.2.aec4fa9c-master
 Interface version: 1.1.0 (Oct 17 2024):
   -h [ --help ]                         Show this help.
-  -l [ --license ] arg (=C:\Program Files\Dolby Media Encoder\resources\dee\license.lic)
+  -l [ --license ] arg (=<installation>\license.lic)
                                         License file.
   --loglevel arg (=info)                Logging level followed by log customization options. Use 
                                         "--morehelp loglevel" for more details. Values: 
@@ -515,7 +515,7 @@ Dolby Digital Plus with Dolby Atmos encoder
 This tool belongs to the Dolby Encoding Engine version 5.7.2.aec4fa9c-master
 Interface version: 1.1.0 (Oct 17 2024):
   -h [ --help ]                         Show this help.
-  -l [ --license ] arg (=C:\Program Files\Dolby Media Encoder\resources\dee\license.lic)
+  -l [ --license ] arg (=<installation>\license.lic)
                                         License file.
   --loglevel arg (=info)                Logging level followed by log customization options. Use 
                                         "--morehelp loglevel" for more details. Values: 
@@ -967,8 +967,8 @@ gst-launch-1.0 filesrc location=in.mp4 ! qtdemux   ! capssetter caps="audio/x-tr
 
 The result is 32-bit words, one channel per element of the programme, padded
 to sixteen with digital silence. Our object output matches it sample for
-sample on a presentation whose dialogue normalisation is −31 dB, which Pi and
-Talk to Me carry; see `docs/evidence/2026-09-10.md`.
+sample on a presentation whose dialogue normalisation is −31 dB, which title-137 and
+title-171 carry; see `docs/evidence/2026-09-10.md`.
 
 **The object mode applies dialogue normalisation, with dither.** On a
 presentation that signals any other dialogue norm, Dolby's words are the coded
@@ -998,7 +998,7 @@ see `docs/evidence/2026-09-09-c.md`.
 **Cut from the head, never from the middle.** A twenty-second cut taken ten
 minutes into a raw `.thd` is refused with *the same message a genuine refusal
 gives*, because a byte seek lands inside an access unit and the preroll never
-finds the presentation. Pi from the head is accepted and Pi from 600 seconds is
+finds the presentation. title-137 from the head is accepted and title-137 from 600 seconds is
 not. A sweep that seeks reports every title as refused and looks like a
 discovery.
 

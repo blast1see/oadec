@@ -70,13 +70,13 @@ that the decoder relies on. Clause numbers refer to that document.
 
   | clip | sparse frames | as printed | + zero gain and resolved index | + unbroken chain |
   |---|---|---:|---:|---:|
-  | Extraction A | 1 | −36,9 dB | −13,8 dB | **−9,9 dB** |
-  | Extraction B | 2 | −71,3 dB | −12,1 dB | **−4,7 dB** |
-  | Extraction C | 1 | −46,3 dB | −19,7 dB | **−5,7 dB** |
-  | Glass Onion | 5 | −75,2 dB | −50,1 dB | **−9,2 dB** |
-  | Red Notice | 1 | −58,7 dB | −10,7 dB | **−4,9 dB** |
+  | title-068 A | 1 | −36,9 dB | −13,8 dB | **−9,9 dB** |
+  | title-068 B | 2 | −71,3 dB | −12,1 dB | **−4,7 dB** |
+  | title-068 C | 1 | −46,3 dB | −19,7 dB | **−5,7 dB** |
+  | title-080 | 5 | −75,2 dB | −50,1 dB | **−9,2 dB** |
+  | title-150 | 1 | −58,7 dB | −10,7 dB | **−4,9 dB** |
 
-  Glass Onion is where the third correction shows: two corrections leave its
+  title-080 is where the third correction shows: two corrections leave its
   five frames 50 dB down, all three bring them to 9. In absolute terms the
   sparse frames end up at 34,6 to 68,4 dB against clip levels of 44 to 60.
   `--sparse-as-printed` restores the printed reading, and a stream with no
@@ -85,7 +85,7 @@ that the decoder relies on. Clause numbers refer to that document.
 
   **Settled on material that separates sparse from steep.** The streaming
   collection carries 3 375 sparse objects where the whole corpus before it had
-  150, and one clip of Extraction 2 holds 825 of them in 55 frames with **no
+  150, and one clip of title-069 holds 825 of them in 55 frames with **no
   steep object anywhere in it**. The printed reading puts those frames at
   −3,92 dB median against Dolby where the rest of the clip is 45,96; all three
   corrections put them at **46,78 dB against 46,69** -- the level of the clip.
@@ -119,17 +119,17 @@ that the decoder relies on. Clause numbers refer to that document.
 
   | title | steep objects | worst, as printed | worst, corrected | median |
   |---|---:|---:|---:|---|
-  | Glass Onion | 195 | 25,24 dB | **49,93 dB** | 47,76 → 65,44 |
-  | The Jackal | 840 | 26,77 dB | **35,12 dB** | 37,89 → 39,34 |
-  | Shaun of the Dead | 30 | 40,75 dB | **43,62 dB** | 46,79 → 53,79 |
-  | Red Notice | 105 | 36,21 dB | 36,21 dB | unchanged |
-  | Extraction | 30 | 50,51 dB | 50,51 dB | unchanged |
-  | Extraction 2 | 1 020 | 21,74 dB | **30,30 dB** | 27,11 → 36,70 |
+  | title-080 | 195 | 25,24 dB | **49,93 dB** | 47,76 → 65,44 |
+  | title-177 | 840 | 26,77 dB | **35,12 dB** | 37,89 → 39,34 |
+  | title-157 | 30 | 40,75 dB | **43,62 dB** | 46,79 → 53,79 |
+  | title-150 | 105 | 36,21 dB | 36,21 dB | unchanged |
+  | title-068 | 30 | 50,51 dB | 50,51 dB | unchanged |
+  | title-069 | 1 020 | 21,74 dB | **30,30 dB** | 27,11 → 36,70 |
 
-  Per frame it is sharper still: of Glass Onion's 13 frames with steep
+  Per frame it is sharper still: of title-080's 13 frames with steep
   objects, four were damaged and nine were already right — 33,82 → 63,29 and
   32,54 → 63,99 and 34,09 → 64,37 and 48,50 → 63,39 dB, the rest identical.
-  Shaun's frame 581 goes 23,51 → 58,90 dB. The switch position is a discrete
+  title-157's frame 581 goes 23,51 → 58,90 dB. The switch position is a discrete
   parameter and its optimum is sharp: sweeping it over ±3 slots gives 24,7,
   27,1, **49,9**, 25,2, 21,6 and 19,3 dB. Where the two matrices at the switch
   are nearly equal the reading is inert, which is why two titles with steep

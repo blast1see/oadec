@@ -1370,7 +1370,7 @@
   "more_than_two_channels": {
    "how": "`tools/coupling_mix.py mix` with one weight pair for all blocks; both streams code the coupling channel with the hybrid transform, whose coefficients without bits this decoder leaves without dither (evidence 51), so much is left and the pairs of single blocks mean nothing",
    "streams": {
-    "a 5.1 stream of Dolby's encoder (`ec3/pi-head-aht384.ec3`, coupling from coefficient 109, seven sub-bands)": {
+    "a 5.1 stream of Dolby's encoder (`ec3/title-137-head-aht384.ec3`, coupling from coefficient 109, seven sub-bands)": {
      "blocks": 19525,
      "the_filter": {
       "learned_from": "Ls",
@@ -1531,7 +1531,7 @@
    }
   },
   "the_objects": {
-   "stream": "ec3/pi-head-joc384.ec3: E-AC-3 5.1 with JOC, 384 kbit/s, made by Dolby's encoder; coupling from coefficient 109 (10,2 kHz) to 180 (16,9 kHz), the coupling channel coded with the hybrid transform",
+   "stream": "ec3/title-137-head-joc384.ec3: E-AC-3 5.1 with JOC, 384 kbit/s, made by Dolby's encoder; coupling from coefficient 109 (10,2 kHz) to 180 (16,9 kHz), the coupling channel coded with the hybrid transform",
    "bands": "of 375 Hz, starting at 6, 9, 12 and 15 kHz: two under the coupled region and two inside it",
    "the_channels": {
     "how": "Dolby's decode to 5.1 over the difference from ours, a minute, dither on",

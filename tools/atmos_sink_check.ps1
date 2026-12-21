@@ -1,8 +1,8 @@
 # Send the three titles Dolby's object path refuses to a real Atmos renderer.
 #
 # The open question is why Dolby's software refuses the object presentation of
-# Shaun of the Dead, Knives Out and Kingsman while opening Pi, Talk to Me and
-# Braveheart. Two things are already known: a third decoder, `truehdd`, opens all
+# title-157, title-111 and title-108 while opening title-137, title-171 and
+# title-038. Two things are already known: a third decoder, `truehdd`, opens all
 # six with byte-identical object audio, and the field that correlates across the
 # six is not sufficient to cause the refusal. What is not known is whether a
 # renderer that is neither of those -- a piece of hardware that has to light up
@@ -27,7 +27,7 @@ param(
     [switch]$Play,
     [int]$Seconds = 20,
     [string]$Device = '',
-    [string]$Media = 'oadec-work\thd'
+    [string]$Media = 'work\thd'
 )
 
 $mpv = 'C:\Program Files\mpv\mpv.exe'
@@ -45,12 +45,12 @@ if (-not $Device) {
 
 # Dolby's object path opens the first three and refuses the last three.
 $titles = @(
-    @{ name = 'Pi';                file = 'pi.thd';         dolby = 'accepted' },
-    @{ name = 'Talk to Me';        file = 'talktome.thd';   dolby = 'accepted' },
-    @{ name = 'Braveheart';        file = 'braveheart.thd'; dolby = 'accepted' },
-    @{ name = 'Shaun of the Dead'; file = 'shaun.thd';      dolby = 'refused'  },
-    @{ name = 'Knives Out';        file = 'knivesout.thd';  dolby = 'refused'  },
-    @{ name = 'Kingsman';          file = 'kingsman.thd';   dolby = 'refused'  }
+    @{ name = 'title-137';                file = 'title-137.thd';         dolby = 'accepted' },
+    @{ name = 'title-171';         file = 'title-171.thd';   dolby = 'accepted' },
+    @{ name = 'title-038';         file = 'title-038.thd'; dolby = 'accepted' },
+    @{ name = 'title-157';         file = 'title-157.thd';      dolby = 'refused'  },
+    @{ name = 'title-111';         file = 'title-111.thd';  dolby = 'refused'  },
+    @{ name = 'title-108';         file = 'title-108.thd';   dolby = 'refused'  }
 )
 
 foreach ($t in $titles) {

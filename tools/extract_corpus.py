@@ -2,13 +2,11 @@ r"""Extract raw TrueHD / E-AC-3 / AC-3 elementary streams from the test MKVs.
 
 Reads each MKV once (mkvextract can pull several tracks in one pass) and writes a
 manifest with sizes.  Real media never enters the repository; this only fills the
-work directory named by OADEC_MEDIA (default oadec-work).
+work directory named by OADEC_MEDIA (default work).
 
 The clips the tests and gates read are heads of these tracks; a JOC head is the
 track's first 3,000,000 bytes. Every clip's recipe, size and SHA-256 is in
-docs/audit/evidence/verification-upgrade-2026-11/ (11 and 12). Disclosure Day
-(2026) and Nightcrawler (2014) went with an earlier work directory; A Quiet
-Place's web JOC track and Pi's dubbed AC-3 2.0 track stand in for them.
+docs/audit/evidence/verification-upgrade-2026-11/ (11 and 12).
 """
 from __future__ import annotations
 
@@ -23,37 +21,19 @@ from pathlib import Path
 
 MKVMERGE = r"mkvmerge.exe"
 MKVEXTRACT = r"mkvextract.exe"
-WORK = Path(os.environ.get("OADEC_MEDIA", r"oadec-work"))
+WORK = Path(os.environ.get("OADEC_MEDIA", r"work"))
 
-# (mkv path, [(codec_id, language, destination relative to WORK[, channels])])
-JOBS = [
-    (r"films\Pi (1998).mkv",
-     [("A_TRUEHD", "eng", "thd/pi.thd"), ("A_AC3", "eng", "ec3/pi-dd51.ac3"),
-      ("A_AC3", None, "ec3/pi-dd20.ac3", 2)]),
-    (r"series\The Day Of The Jackal S01\The Day Of The Jackal S01E07.mkv",
-     [("A_EAC3", "eng", "ec3/jackal-s01e07.ec3")]),
-    (r"films\A Quiet Place (2018).mkv",
-     [("A_EAC3", "eng", "ec3/quietplace-web.ec3")]),
-    (r"films\The Fifth Element (1997).mkv",
-     [("A_EAC3", "eng", "ec3/fifthelement-joc.ec3")]),
-    (r"films\Blade Runner 2049 (2017).mkv",
-     [("A_EAC3", "eng", "ec3/br2049-joc.ec3")]),
-    (r"films\Talk to Me (2023).mkv",
-     [("A_TRUEHD", "eng", "thd/talktome.thd"), ("A_EAC3", "eng", "ec3/talktome-joc.ec3"), ("A_AC3", "eng", "ec3/talktome-dd51.ac3")]),
-    (r"films\Shaun of the Dead (2004).mkv",
-     [("A_TRUEHD", "eng", "thd/shaun.thd"), ("A_EAC3", "eng", "ec3/shaun-joc1024.ec3")]),
-    (r"films\Knives Out (2019).mkv",
-     [("A_TRUEHD", "eng", "thd/knivesout.thd"), ("A_EAC3", "eng", "ec3/knivesout-joc.ec3")]),
-    (r"films\The Kings Man (2021).mkv",
-     [("A_TRUEHD", "eng", "thd/kingsman.thd"), ("A_EAC3", "eng", "ec3/kingsman-joc.ec3")]),
-    (r"films\Children of Men (2006).mkv",
-     [("A_EAC3", None, "ec3/childrenofmen-ddp51.ec3")]),
-]
-
-COPIES = [
-    (r"samples\Hannibal (2001).eac3", "ec3/hannibal-ddp20.eac3"),
-]
-BRAVEHEART_GLOB = os.path.expandvars(r"samples\Braveheart*\*.thd")
+# The sources are named in a JSON file outside the repository (OADEC_CORPUS_SOURCES):
+# {"tracks": [[mkv path, [[codec_id, language or null, destination relative to WORK, channels?], ...]], ...],
+#  "copies": [[file or glob, destination relative to WORK], ...]}
+def sources() -> tuple[list, list]:
+    path = os.environ.get("OADEC_CORPUS_SOURCES")
+    if not path:
+        sys.exit("OADEC_CORPUS_SOURCES names no list of sources")
+    listed = json.loads(Path(path).read_text(encoding="utf-8"))
+    copies = [(found, dst) for src, dst in listed.get("copies", [])
+              for found in (sorted(glob.glob(os.path.expandvars(src)))[:1] or [src])]
+    return listed.get("tracks", []), copies
 
 
 def identify(mkv: str) -> list[dict]:
@@ -78,8 +58,9 @@ def main() -> int:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest: dict = {"created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "streams": {}}
     only = set(sys.argv[1:])
+    jobs, copies = sources()
 
-    for mkv, wanted in JOBS:
+    for mkv, wanted in jobs:
         if only and not any(Path(w[2]).stem in only for w in wanted):
             continue
         if not Path(mkv).exists():
@@ -115,7 +96,7 @@ def main() -> int:
             }
             print(f"DONE     {p.name}  {p.stat().st_size/1e9:.3f} GB  ({dt:.0f} s)", flush=True)
 
-    for src, dst in COPIES + [(g, "thd/braveheart.thd") for g in glob.glob(BRAVEHEART_GLOB)[:1]]:
+    for src, dst in copies:
         dst_path = WORK / dst
         if dst_path.exists() and dst_path.stat().st_size > 0:
             print(f"SKIP     {dst} (exists)", flush=True)

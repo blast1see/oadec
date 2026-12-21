@@ -7,7 +7,7 @@
   "authored": "twelve seconds, eight channels, one sine per channel at -20 dBFS: 400, 630, 1000, 55, 1600, 2500, 4000 and 6300 Hz, written as a 24-bit WAVE-extensible file",
   "encoder": "DEE 5.2.1 `pcm_to_ddp` with `encoder_mode` ddp71 at 1024 kbit/s, loudness measured and not corrected (ddp71 refuses correction, and measuring leaves the samples alone), surround attenuation off",
   "stream": "E-AC-3 bsid 16, an independent substream with acmod 7 + LFE and a dependent with acmod 5 and chanmap 0x1a00, 375 frames each, 0 CRC failures, 0 decode errors",
-  "clip": "oadec-work/clips/ddp71-tones.ec3"
+  "clip": "work/clips/ddp71-tones.ec3"
  },
  "result_the_channels_carry_what_was_authored": {
   "method": "projection onto a windowed complex exponential, four seconds starting one second in, for all eight tones in all eight decoded channels",

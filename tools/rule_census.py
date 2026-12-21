@@ -14,7 +14,7 @@ container declares something else than the one before it; no word is read)
 and, for a stream with JOC, what its sequence counter did.
 
     python tools/rule_census.py --oadec target/release/oadec.exe \
-        --out measure/census.json E:/work/thd E:/work/clips
+        --out measure/census.json work/thd work/clips
 
 The exit code is 0; the census is a measurement, not a gate.
 """

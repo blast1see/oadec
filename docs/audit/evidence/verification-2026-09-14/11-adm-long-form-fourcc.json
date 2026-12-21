@@ -6,11 +6,11 @@
  "branch_commit": "52729db478d103bc5f6043f01a300a856493e5fc",
  "branch_binary_sha256": "5cd48fc596613885eb7d00230cb7fab90bba340515880938d598dca4a3f45ae5",
  "why": "ITU-R BS.2088-2 clauses 2.4-2.5 name the long form BW64; oadec writes RF64 (EBU Tech 3306 v1).",
- "method": "bw64_test.py on the 15 278 169 042-byte ADM of the whole of Pi (--dolby-origin-tag): every reader asked with the file as written and with only its first four bytes changed to BW64, then restored",
+ "method": "bw64_test.py on the 15 278 169 042-byte ADM of the whole of title-137 (--dolby-origin-tag): every reader asked with the file as written and with only its first four bytes changed to BW64, then restored",
  "reading": "RF64: ffprobe, bwf_info, atmos_info 1.1 and 5.7.2, the EBU renderer's reader and the Conversion Tool all accept it. BW64: ffprobe and the EBU reader accept it; bwf_info spins (killed after 566 s with 486 s of CPU), atmos_info 1.1 and 5.7.2 refuse it ('missing RIFF/RF64 chunk') and the Conversion Tool refuses it ('must have a RIFF or RF64 chunk'). oadec keeps RF64, as a measured deviation from BS.2088",
  "data": {
   "file": {
-   "path": "oadec-work\\verify-2026-09-14\\ref\\pi-full-tag.wav",
+   "path": "work\\verify-2026-09-14\\ref\\title-137-full-tag.wav",
    "bytes": 15278169042
   },
   "RF64 ffprobe": {
@@ -63,7 +63,7 @@
    "tail": [
     "channels 21 rate 48000 bits 24 frames 242322080 axml 11876508 chna True",
     "",
-    "oadec-work\\audit\\adm\\venv\\Lib\\site-packages\\attr\\_make.py:918: RuntimeWarning: Running interpreter doesn't sufficiently support code object introspection.  Some features like bare super() or accessing __class__ will not work with slotted classes.",
+    "work\\audit\\adm\\venv\\Lib\\site-packages\\attr\\_make.py:918: RuntimeWarning: Running interpreter doesn't sufficiently support code object introspection.  Some features like bare super() or accessing __class__ will not work with slotted classes.",
     "  set_closure_cell(cell, cls)"
    ]
   },
@@ -110,11 +110,11 @@
    "rc": 4294967295,
    "tail": [
     "AtmosInfo Tool (version 1.1)",
-    "Getting info from oadec-work\\verify-2026-09-14\\ref\\pi-full-tag.wav",
+    "Getting info from work\\verify-2026-09-14\\ref\\title-137-full-tag.wav",
     "",
     "ERROR: Failed to open atmos master. ATMOS_STORAGE_RES_FORMAT_INVALID",
     "ERROR: Invalid WAV file: missing 'RIFF/RF64' chunk.",
-    "ERROR: Cannot open WAV file: oadec-work/verify-2026-09-14/ref/pi-full-tag.wav"
+    "ERROR: Cannot open WAV file: work/verify-2026-09-14/ref/title-137-full-tag.wav"
    ]
   },
   "BW64 atmos_info 5.7.2": {
@@ -123,7 +123,7 @@
     "---- Summary of errors and warnings ----",
     "ERROR: Failed to open atmos master. ATMOS_STORAGE_RES_FORMAT_INVALID",
     "ERROR: Invalid WAV file: missing 'RIFF/RF64' chunk.",
-    "ERROR: Cannot open WAV file: oadec-work/verify-2026-09-14/ref/pi-full-tag.wav",
+    "ERROR: Cannot open WAV file: work/verify-2026-09-14/ref/title-137-full-tag.wav",
     "",
     "----------------------------------------",
     "Execution time: 0.0106409 seconds",
@@ -135,7 +135,7 @@
    "tail": [
     "channels 21 rate 48000 bits 24 frames 242322080 axml 11876508 chna True",
     "",
-    "oadec-work\\audit\\adm\\venv\\Lib\\site-packages\\attr\\_make.py:918: RuntimeWarning: Running interpreter doesn't sufficiently support code object introspection.  Some features like bare super() or accessing __class__ will not work with slotted classes.",
+    "work\\audit\\adm\\venv\\Lib\\site-packages\\attr\\_make.py:918: RuntimeWarning: Running interpreter doesn't sufficiently support code object introspection.  Some features like bare super() or accessing __class__ will not work with slotted classes.",
     "  set_closure_cell(cell, cls)"
    ]
   },
@@ -144,7 +144,7 @@
    "tail": [
     "ERROR: DlbWavFile - Invalid WAV file: missing 'RIFF/RF64' chunk.",
     "ERROR: ADM validation - File does not have a 'RIFF' or 'RF64' chunk -- it must have one of them",
-    "ERROR: AdmFileStorageDesc - Cannot open WAV file: oadec-work/verify-2026-09-14/ref/pi-full-tag.wav",
+    "ERROR: AdmFileStorageDesc - Cannot open WAV file: work/verify-2026-09-14/ref/title-137-full-tag.wav",
     "ERROR: An error happened while loading",
     "ERROR: Error found loading input file."
    ],

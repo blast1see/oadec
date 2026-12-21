@@ -9,7 +9,7 @@ objects are the ones the stream describes rather than fifteen filtered copies of
 a downmix. Both have to hold after a change to the substream layer, and the way
 to know is to re-measure and compare with what the audit stored.
 
-    python tools/joc_object_gate.py --work oadec-work --out gate.json
+    python tools/joc_object_gate.py --work work --out gate.json
 
 The JSON is the record and the exit code is the verdict: 1 when a title
 regressed, 3 when one could not be measured, 0 otherwise.
@@ -33,22 +33,22 @@ from oadec_bin import find as find_oadec  # noqa: E402
 
 # clip -> Dolby object dump, and the name the audit filed its result under.
 #
-# Five of the six titles the audit measured; the sixth, Disclosure Day, went
-# with its source, as did the held-out Extraction and Glass Onion. A clip is the
+# Five of the six titles the audit measured; the sixth, title-056, went
+# with its source, as did the held-out title-068 and title-080. A clip is the
 # first 3,000,000 bytes of the title's E-AC-3 JOC track and a dump is Dolby's
 # `dlbac3dec out-ch-config=21` of it (docs/dolby-tools.md). Rebuilt that way,
-# four titles give the audit's figures to the hundredth of a dB. Shaun of the
-# Dead gives the higher figures the steep-interpolation fix measured after the
+# four titles give the audit's figures to the hundredth of a dB. title-157
+# gives the higher figures the steep-interpolation fix measured after the
 # audit (evidence/remediation/steep-offset-differential.json), so for it the
-# gate holds the audit's level, not today's. Blade Runner 2049 has no stored
+# gate holds the audit's level, not today's. title-037 has no stored
 # figure and is measured only.
 TITLES = [
-    ("clips/quietplace-web-head.ec3", "ref-oar/quietplace-web-obj.f32", "quietplace"),
-    ("clips/kingsman-joc-head.ec3", "ref-oar/kingsman-joc-head-obj.f32", "kingsman-joc-head"),
-    ("clips/knivesout-joc-head.ec3", "ref-oar/knivesout-joc-obj.f32", "knivesout-joc-head"),
-    ("clips/fifthelement-joc-head.ec3", "ref-oar/fifthelement-joc-obj.f32", "fifthelement"),
-    ("clips/shaun-joc1024-head.ec3", "ref-oar/shaun-joc1024-obj.f32", "shaun-joc1024-head"),
-    ("clips/br2049-joc-head.ec3", "ref-oar/br2049-obj.f32", None),
+    ("clips/title-017-web-head.ec3", "ref-oar/title-017-web-obj.f32", "title-017"),
+    ("clips/title-108-joc-head.ec3", "ref-oar/title-108-joc-head-obj.f32", "title-108-joc-head"),
+    ("clips/title-111-joc-head.ec3", "ref-oar/title-111-joc-obj.f32", "title-111-joc-head"),
+    ("clips/title-179-joc-head.ec3", "ref-oar/title-179-joc-obj.f32", "title-179"),
+    ("clips/title-157-joc1024-head.ec3", "ref-oar/title-157-joc1024-obj.f32", "title-157-joc1024-head"),
+    ("clips/title-037-joc-head.ec3", "ref-oar/title-037-obj.f32", None),
 ]
 
 

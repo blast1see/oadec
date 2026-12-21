@@ -8,7 +8,7 @@ description = "Audit harness: drives oadec's ADM and DAMF writers with controlle
 
 # Not a member of the oadec workspace on purpose: the audit must not touch the
 # production crates.  Build with an external target directory, e.g.
-#   CARGO_TARGET_DIR=oadec-work/audit/adm/target cargo build --release
+#   CARGO_TARGET_DIR=work/audit/adm/target cargo build --release
 [workspace]
 
 [dependencies]

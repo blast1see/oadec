@@ -53,8 +53,7 @@ implements the whole syntax; `oadec oamd` walks a TrueHD stream and reports.
   six-film corpus every element ends within 7 zero bits of its declared size,
   which is the strongest available check that every field was read at the
   right width. The exception is the first payload of a segment, at the start of a
-  stream or at a seamless branch, whose size belongs to some other payload: Shaun of
-  the Dead declares 34 bytes for an object element that needs 47, and seven of 144
+  stream or at a seamless branch, whose size belongs to some other payload: title-157 declares 34 bytes for an object element that needs 47, and seven of 144
   TrueHD Atmos titles declare 9, 34 or 51 for one that fits in fewer, 4 to 28 bits past
   the end of the payload. This was once held to be a payload cut short, because `truehdd`
   warns about it, but that warning is the same size check. The content is all there:

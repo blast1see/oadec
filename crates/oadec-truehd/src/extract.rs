@@ -52,7 +52,7 @@ pub struct Gap {
     pub resyncs: u64,
 }
 
-/// Extraction statistics.
+/// title-068 statistics.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExtractStats {
     /// Access units returned.

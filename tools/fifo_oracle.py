@@ -12,7 +12,7 @@ reads the report and runs `oadec verify --json` on the stream, and prints the
 two side by side.
 
     python tools/fifo_oracle.py --oadec target/release/oadec.exe --out x.json \
-        E:/work/dme/noise71.mlp E:/work/dme/scene.mlp
+        work/dme/noise71.mlp work/dme/scene.mlp
 
 Only numbers leave the log: the report also names the machine it ran on, and
 the log is never to be committed. Exit code 0 when every figure agrees, 1 when

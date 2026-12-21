@@ -5,7 +5,7 @@
  "why": "the library held ten sparse frames, one of which was also the only frame that was both sparse and steep with a large offset, and that one stayed 9,9 dB below its clip after all three corrections. Whether the residual belonged to sparse decoding or to the combination could not be told apart with ten frames, one of them confounded.",
  "material": {
   "source": "a streaming Atmos collection the user pointed at, twelve titles scanned whole: 60 369 945 object updates, 3 375 sparse objects and 83 535 coarse across eleven streams -- against 150 sparse in the whole corpus before it",
-  "clip": "Extraction 2 (2023), frames 197 050 to 197 450 of its first Dolby track: 825 sparse objects in 55 frames and **no steep object anywhere in the clip**, so the two are separated for the first time"
+  "clip": "title-069, frames 197 050 to 197 450 of its first Dolby track: 825 sparse objects in 55 frames and **no steep object anywhere in the clip**, so the two are separated for the first time"
  },
  "against_dolby": {
   "method": "per frame, median over the fifteen objects. The affected set is each sparse frame and the one before it, because the written objects lag the side information",
@@ -49,32 +49,32 @@
    "size_mismatches": 0,
    "non_zero_padding": 0,
    "streams_with_sparse": [
-    "Bicaklar Cekildi Gizemli Bir Seruven (2022).mka#0",
-    "Bicaklar Cekildi Gizemli Bir Seruven (2022).mka#1",
-    "Extraction 2 (2023).mka#0",
-    "Extraction 2 (2023).mka#1",
-    "Extraction (2020).mka#1",
-    "Oluler Ordusu (2021).mka#1",
-    "Rebel Ridge (2024).mka#0",
-    "Rebel Ridge (2024).mka#1",
-    "Red Notice (2021).mka#0",
-    "Red Notice (2021).mka#1",
-    "Triple Frontier (2019).mka#1"
+    "title-080.mka#0",
+    "title-080.mka#1",
+    "title-069.mka#0",
+    "title-069.mka#1",
+    "title-068.mka#1",
+    "title-132.mka#1",
+    "title-149.mka#0",
+    "title-149.mka#1",
+    "title-150.mka#0",
+    "title-150.mka#1",
+    "title-213.mka#1"
    ],
    "streams_with_coarse": [
-    "Bicaklar Cekildi Gizemli Bir Seruven (2022).mka#0",
-    "Bicaklar Cekildi Gizemli Bir Seruven (2022).mka#1",
-    "Bird Box (2018).mka#1",
-    "Extraction 2 (2023).mka#0",
-    "Extraction 2 (2023).mka#1",
-    "Extraction (2020).mka#1",
-    "Okja (2017).mka#1",
-    "Oluler Ordusu (2021).mka#1",
-    "Rebel Ridge (2024).mka#0",
-    "Rebel Ridge (2024).mka#1",
-    "Red Notice (2021).mka#0",
-    "Red Notice (2021).mka#1",
-    "Triple Frontier (2019).mka#1"
+    "title-080.mka#0",
+    "title-080.mka#1",
+    "title-031.mka#1",
+    "title-069.mka#0",
+    "title-069.mka#1",
+    "title-068.mka#1",
+    "title-131.mka#1",
+    "title-132.mka#1",
+    "title-149.mka#0",
+    "title-149.mka#1",
+    "title-150.mka#0",
+    "title-150.mka#1",
+    "title-213.mka#1"
    ],
    "streams_with_two_data_points": []
   },
@@ -88,7 +88,7 @@
   "utc": "2026-09-10T19:08:55.092237+00:00",
   "why": "with sparse decoding settled, the one frame that stays short is the one that is also steep. Whether that combination is inherently wrong needed more than one example of it.",
   "counter": "`verify --json` now reports `sparse_and_steep_objects` and the frames they occur in, beside the other rare-branch positions",
-  "material": "Extraction 2 carries 120 objects that are sparse and steep at once, across eight frames. A clip around two of them, frames 116 and 123 of the cut, was measured",
+  "material": "title-069 carries 120 objects that are sparse and steep at once, across eight frames. A clip around two of them, frames 116 and 123 of the cut, was measured",
   "result": {
    "clip_median_db": 48.76,
    "frame_115_db": 58.29,

@@ -642,7 +642,7 @@ mod tests {
     /// check word only where the branch is (`Decoder::restart_header`), so the
     /// other substreams compared a check word across the splice. Which substream
     /// that was depends on the presentation being decoded, which is how
-    /// presentations 0 and 2 of Up (2009) skipped the check at access unit 54205
+    /// presentations 0 and 2 of title-214 skipped the check at access unit 54205
     /// where 1 and 3 failed it.
     #[test]
     fn the_branch_reaches_every_restart_header_of_the_unit() {
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(m.invalid_branches(), 0);
     }
 
-    /// A splice need not move either clock. The second branch of Up (2009)
+    /// A splice need not move either clock. The second branch of title-214
     /// changes the peak data rate its major sync declares, 1889 to 2560, and
     /// `truehdd` calls that access unit a valid seamless branch; this model saw
     /// nothing there, because it judged a branch on a clock jump alone, and the
@@ -727,7 +727,7 @@ mod tests {
         // Every other test here feeds a stream whose input and output clocks
         // both move by exactly one access unit, so the advance never changes
         // and the two readings coincide: the fixture shared the assumption the
-        // code made, and none of them could see this. Leon (1994),
+        // code made, and none of them could see this. title-115,
         // International Cut, PROPER: eight branches, all valid to truehdd;
         // oadec called two invalid, having judged them against advances of 376
         // and 14 where the buffer actually stood near 1 800.

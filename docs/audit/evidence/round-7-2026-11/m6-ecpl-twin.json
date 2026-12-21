@@ -425,12 +425,12 @@
    "bytes": 1068990
   },
   {
-   "label": "m6.pi-51-384-dolby.amp.ec3",
+   "label": "m6.title-137-51-384-dolby.amp.ec3",
    "sha256": "aad65007f572fe2ab8af09652a18ede75e07bda1d67e2bd9f4142f27a82040b0",
    "bytes": 6010848
   },
   {
-   "label": "m6.pi-51-384-dolby.twin.ec3",
+   "label": "m6.title-137-51-384-dolby.twin.ec3",
    "sha256": "a701bb021b77c8b07724aeb99599cd2244ac2304399213dfaa4b207b14d1eec0",
    "bytes": 5351156
   },
@@ -707,12 +707,12 @@
    "bytes": 23040000
   },
   {
-   "label": "m6.pi-51-384-dolby.amp.oadec.f32",
+   "label": "m6.title-137-51-384-dolby.amp.oadec.f32",
    "sha256": "17c328714f169775b6aaf90b2840f2466ee2fa3aa750110b04ef25a1a2ebd9c8",
    "bytes": 121835520
   },
   {
-   "label": "m6.pi-51-384-dolby.twin.oadec.f32",
+   "label": "m6.title-137-51-384-dolby.twin.oadec.f32",
    "sha256": "17c328714f169775b6aaf90b2840f2466ee2fa3aa750110b04ef25a1a2ebd9c8",
    "bytes": 121835520
   },
@@ -1162,7 +1162,7 @@
       "emdf_free": true,
       "sha256": "c32195dfb334b39b897928e8c1604b543e0304c0cb0f0c71fccf261ed663c346"
      },
-     "pi-51-384-dolby": {
+     "title-137-51-384-dolby": {
       "identical": true,
       "emdf_free": false,
       "sha256": "17c328714f169775b6aaf90b2840f2466ee2fa3aa750110b04ef25a1a2ebd9c8"
@@ -1203,8 +1203,8 @@
     "m6.lib-51-256-D.twin.ec3",
     "m6.lib-st128-C.amp.ec3",
     "m6.lib-st128-C.twin.ec3",
-    "m6.pi-51-384-dolby.amp.ec3",
-    "m6.pi-51-384-dolby.twin.ec3",
+    "m6.title-137-51-384-dolby.amp.ec3",
+    "m6.title-137-51-384-dolby.twin.ec3",
     "m6.tc-51-192-six.amp.ec3",
     "m6.tc-51-192-six.twin.ec3",
     "m6.tc-st128-wide.amp.ec3",

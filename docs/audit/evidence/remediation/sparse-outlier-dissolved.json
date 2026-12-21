@@ -3,10 +3,10 @@
  "utc": "2026-09-10T23:13:39.744527+00:00",
  "commit": "83895309c04879df91cd10257cc9001e8c83bacc",
  "the_claim_being_checked": "one frame at 34,6 dB where its clip sits at 44,4 -- the last thing in the sparse work that had not been explained, and the only remaining open item about the decoder itself rather than about coverage or a vendor tool",
- "where_it_is": "Extraction (2020), frame 63325. It was described alongside Glass Onion, whose sparse frames carry no steep object at all and measure 50 to 68 dB from four different clip windows; the frame in question is in another title",
+ "where_it_is": "title-068, frame 63325. It was described alongside title-080, whose sparse frames carry no steep object at all and measure 50 to 68 dB from four different clip windows; the frame in question is in another title",
  "what_the_frame_is": "sparse, steep and coarse at once: fifteen objects all three, in a clip that carries 15 sparse, 240 steep and 45 coarse objects",
  "every_sparse_frame_there_is": {
-  "glass-onion": {
+  "title-080": {
    "sparse_objects": 75,
    "windows": [
     {
@@ -23,7 +23,7 @@
     }
    ]
   },
-  "extraction": {
+  "title-068": {
    "sparse_objects": 60,
    "windows": [
     {
@@ -53,7 +53,7 @@
     }
    ]
   },
-  "red-notice": {
+  "title-150": {
    "sparse_objects": 15,
    "windows": [
     {
@@ -136,6 +136,6 @@
    "the_worst_frame_db": 21.37
   }
  },
- "conclusion": "there is no outlier. Frame 63325 is the tenth worst of 99 frames in the window it was measured in and the forty-eighth of 299 in a wider one, in a passage where this decoder and Dolby's agree less well throughout -- the window sits at 40 to 42 dB where Extraction 2's sparse clip sits at 46,78 and Glass Onion's at 58. A frame six decibels under its window's median, with forty-seven frames beneath it, is not something left to explain",
+ "conclusion": "there is no outlier. Frame 63325 is the tenth worst of 99 frames in the window it was measured in and the forty-eighth of 299 in a wider one, in a passage where this decoder and Dolby's agree less well throughout -- the window sits at 40 to 42 dB where title-069's sparse clip sits at 46,78 and title-080's at 58. A frame six decibels under its window's median, with forty-seven frames beneath it, is not something left to explain",
  "the_mistake": "comparing one frame with a clip median and never asking where it ranked among its neighbours. A median says what a typical frame does; it says nothing about the spread, and this passage's spread runs from 21 to 60 dB"
 }

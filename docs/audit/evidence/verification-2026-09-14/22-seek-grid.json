@@ -8,7 +8,7 @@
   "method": "verify-2026-09-14/probe_seek_grid.py: oadec info --json for each clip's rate, major sync count and max_major_sync_interval, then 14 starts per clip from 0 to 10 s. For each the announced sample gives the landing unit; the snap is that unit minus the first unit the start could have used (target // samples_per_au). Every started output is compared byte for byte with the tail of a full decode, which is also what proves the landing unit carries a major sync: without restart headers the filter histories would start from zero and the tail could not match.",
   "clips": [
     {
-      "clip": "talktome-head.thd",
+      "clip": "title-171-head.thd",
       "samples_per_au": 40,
       "sampling_frequency": 48000,
       "units": 48000,
@@ -175,7 +175,7 @@
       "full_rc": 0
     },
     {
-      "clip": "pi-head50m.thd",
+      "clip": "title-137-head50m.thd",
       "samples_per_au": 40,
       "sampling_frequency": 48000,
       "units": 126895,
@@ -342,7 +342,7 @@
       "full_rc": 7
     },
     {
-      "clip": "thd-96k-revenant.thd",
+      "clip": "thd-96k-title-199.thd",
       "samples_per_au": 80,
       "sampling_frequency": 96000,
       "units": 36000,
@@ -509,7 +509,7 @@
       "full_rc": 0
     },
     {
-      "clip": "shaun-head20m.thd",
+      "clip": "title-157-head20m.thd",
       "samples_per_au": 40,
       "sampling_frequency": 48000,
       "units": 48587,
@@ -693,5 +693,5 @@
       "bytes": 46080000
     }
   },
-  "reading": "56 starts across four titles, 14 per title, every one of them a byte-identical tail of a full decode -- which is also the proof that every landing access unit really carries a major sync, since a unit without restart headers would begin from zero filter history and could not reproduce the tail. The worst snap forward was 126, 123, 127 and 122 access units (about 105 ms), bounded by the 128-unit max_major_sync_interval each stream reports, but the landing points are not on a 128 grid: pi-head50m carries a major sync at unit 1 and shaun-head20m at unit 18, because a cut clip's sync points are irregular. This refuted the sentence first committed in docs/truehd.md, which asserted 128 access units without measuring."
+  "reading": "56 starts across four titles, 14 per title, every one of them a byte-identical tail of a full decode -- which is also the proof that every landing access unit really carries a major sync, since a unit without restart headers would begin from zero filter history and could not reproduce the tail. The worst snap forward was 126, 123, 127 and 122 access units (about 105 ms), bounded by the 128-unit max_major_sync_interval each stream reports, but the landing points are not on a 128 grid: title-137-head50m carries a major sync at unit 1 and title-157-head20m at unit 18, because a cut clip's sync points are irregular. This refuted the sentence first committed in docs/truehd.md, which asserted 128 access units without measuring."
 }

@@ -53,10 +53,10 @@
    ],
    "python": "3.14.7"
   },
-  "oadec_binary": "oadec-work/verify-2026-09-14/bin/oadec.exe",
+  "oadec_binary": "work/verify-2026-09-14/bin/oadec.exe",
   "branch_head": {
    "commit": "52729db478d103bc5f6043f01a300a856493e5fc",
-   "binary": "oadec-work/verify-2026-09-14/bin/oadec-52729db.exe",
+   "binary": "work/verify-2026-09-14/bin/oadec-52729db.exe",
    "binary_sha256": "5cd48fc596613885eb7d00230cb7fab90bba340515880938d598dca4a3f45ae5",
    "version": [
     "oadec 0.3.0"

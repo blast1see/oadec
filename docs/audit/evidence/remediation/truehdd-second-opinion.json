@@ -12,7 +12,7 @@
   "finding": "truehdd opens presentation 3 on all six titles and exits 0, with the same element count oadec reports on each: 12, 16, 12, 12, 12 and 14. It reports Dolby Atmos true and an independent presentation 3 for all six, including the three that Dolby's object path refuses",
   "what_it_settles": "a second implementation, sharing no code with this one, reads the three refused streams as ordinary object programmes. Dolby refuses and the stream is not an object programme are now separated by evidence rather than by assertion",
   "what_it_does_not_settle": "why Dolby refuses. A permissive decoder opening a stream is not proof that a stricter one is wrong, and neither of the two that open it is Dolby. The reason stays open",
-  "one_structural_difference_seen": "Kingsman's presentation 1 is independent where the other five downmix it from presentation 2. It is one of the three refused, and the other two do not share it, so it separates nothing"
+  "one_structural_difference_seen": "title-108's presentation 1 is independent where the other five downmix it from presentation 2. It is one of the three refused, and the other two do not share it, so it separates nothing"
  },
  "result_2_the_audio_is_byte_identical": {
   "finding": "on all six titles the two decoders' .atmos.audio files have the same MD5: same sample count, same channel count, same CAF header, zero differing samples",
@@ -65,7 +65,7 @@
  },
  "per_stream": {
   "pi": {
-   "title": "Pi",
+   "title": "title-137",
    "dolby_object_path": "accepted",
    "truehdd_opened_presentation_3": true,
    "elements": 12,
@@ -100,8 +100,8 @@
     }
    }
   },
-  "talktome": {
-   "title": "Talk to Me",
+  "title-171": {
+   "title": "title-171",
    "dolby_object_path": "accepted",
    "truehdd_opened_presentation_3": true,
    "elements": 16,
@@ -131,8 +131,8 @@
     }
    }
   },
-  "braveheart": {
-   "title": "Braveheart",
+  "title-038": {
+   "title": "title-038",
    "dolby_object_path": "accepted",
    "truehdd_opened_presentation_3": true,
    "elements": 12,
@@ -165,8 +165,8 @@
     }
    }
   },
-  "shaun": {
-   "title": "Shaun of the Dead",
+  "title-157": {
+   "title": "title-157",
    "dolby_object_path": "refused",
    "truehdd_opened_presentation_3": true,
    "elements": 12,
@@ -201,8 +201,8 @@
     }
    }
   },
-  "knivesout": {
-   "title": "Knives Out",
+  "title-111": {
+   "title": "title-111",
    "dolby_object_path": "refused",
    "truehdd_opened_presentation_3": true,
    "elements": 12,
@@ -237,8 +237,8 @@
     }
    }
   },
-  "kingsman": {
-   "title": "Kingsman",
+  "title-108": {
+   "title": "title-108",
    "dolby_object_path": "refused",
    "truehdd_opened_presentation_3": true,
    "elements": 14,
@@ -298,9 +298,9 @@
   }
  },
  "files": {
-  "work": "oadec-work/audit/remediation/truehdd-p3",
-  "exact": "oadec-work/audit/remediation/truehdd-p3/exact.json",
-  "metadata": "oadec-work/audit/remediation/truehdd-p3/metadata-diff.json",
-  "residues": "oadec-work/audit/remediation/truehdd-p3/residues.json"
+  "work": "work/audit/remediation/truehdd-p3",
+  "exact": "work/audit/remediation/truehdd-p3/exact.json",
+  "metadata": "work/audit/remediation/truehdd-p3/metadata-diff.json",
+  "residues": "work/audit/remediation/truehdd-p3/residues.json"
  }
 }

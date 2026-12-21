@@ -16,26 +16,26 @@
   "fast-thd/render-report.json": {
     "utc": "2026-09-12T05:09:00Z",
     "ear": {
-      "path": "oadec-work\\audit\\adm\\venv\\Scripts\\ear-render.exe",
+      "path": "work\\audit\\adm\\venv\\Scripts\\ear-render.exe",
       "bytes": 108356,
       "sha256": "0152d7ee952e8f8b3001507645d4a6153fd6c08be68aeeb5880b36a87d87f533",
       "mtime": "2026-09-11T20:45:11Z"
     },
     "inputs": {
       "oadec": {
-        "path": "oadec-work\\audit\\adm\\work\\thd\\fast-thd\\default\\fast-thd.wav",
+        "path": "work\\audit\\adm\\work\\thd\\fast-thd\\default\\fast-thd.wav",
         "bytes": 36673872,
         "sha256": "0b32ba1c383be8ce4d8e3ca6f40cb43a05ad1d087c0aa03234b6c58354ffec6a",
         "mtime": "2026-09-11T21:45:54Z"
       },
       "dolby-ct": {
-        "path": "oadec-work\\audit\\adm\\work\\render\\fast-thd-ct\\output.wav",
+        "path": "work\\audit\\adm\\work\\render\\fast-thd-ct\\output.wav",
         "bytes": 36673910,
         "sha256": "8d2b5750723381406c4454d7009fbe21d4f7e64d7fe1bae8e4fd44ffb16581ce",
         "mtime": "2026-09-12T04:59:08Z"
       },
       "oadec-realramps": {
-        "path": "oadec-work\\audit\\adm\\work\\render\\fast-thd\\oadec-realramps.wav",
+        "path": "work\\audit\\adm\\work\\render\\fast-thd\\oadec-realramps.wav",
         "bytes": 36673872,
         "sha256": "8629a46fed238f48e82aa59b06f4eaf9130057b142e732ba44da23ef6f16441d",
         "mtime": "2026-09-12T05:09:00Z"
@@ -63,73 +63,73 @@
         "ok": true,
         "exit": 0,
         "seconds": 1.422,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec__020.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec__020.wav"
       },
       "oadec/0+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.594,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec__050.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec__050.wav"
       },
       "oadec/4+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.922,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec__450.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec__450.wav"
       },
       "oadec/4+7+0": {
         "ok": true,
         "exit": 0,
         "seconds": 2.015,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec__470.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec__470.wav"
       },
       "dolby-ct/0+2+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.438,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\dolby-ct__020.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\dolby-ct__020.wav"
       },
       "dolby-ct/0+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.562,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\dolby-ct__050.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\dolby-ct__050.wav"
       },
       "dolby-ct/4+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.813,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\dolby-ct__450.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\dolby-ct__450.wav"
       },
       "dolby-ct/4+7+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.922,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\dolby-ct__470.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\dolby-ct__470.wav"
       },
       "oadec-realramps/0+2+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.578,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec-realramps__020.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec-realramps__020.wav"
       },
       "oadec-realramps/0+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.594,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec-realramps__050.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec-realramps__050.wav"
       },
       "oadec-realramps/4+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.734,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec-realramps__450.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec-realramps__450.wav"
       },
       "oadec-realramps/4+7+0": {
         "ok": true,
         "exit": 0,
         "seconds": 1.891,
-        "output": "oadec-work/audit/adm/work/render/fast-thd\\oadec-realramps__470.wav"
+        "output": "work/audit/adm/work/render/fast-thd\\oadec-realramps__470.wav"
       }
     },
     "comparisons": {
@@ -1485,29 +1485,29 @@
       }
     }
   },
-  "pihead/render-report-050.json": {
+  "title-137-head/render-report-050.json": {
     "utc": "2026-09-12T05:04:16Z",
     "ear": {
-      "path": "oadec-work\\audit\\adm\\venv\\Scripts\\ear-render.exe",
+      "path": "work\\audit\\adm\\venv\\Scripts\\ear-render.exe",
       "bytes": 108356,
       "sha256": "0152d7ee952e8f8b3001507645d4a6153fd6c08be68aeeb5880b36a87d87f533",
       "mtime": "2026-09-11T20:45:11Z"
     },
     "inputs": {
       "oadec": {
-        "path": "oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m.wav",
+        "path": "work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m.wav",
         "bytes": 319858590,
         "sha256": "5abe2e85abf13113c5075bf56ed614e2137ddf33f0ba8951562c6d16c7cce15c",
         "mtime": "2026-09-11T21:16:07Z"
       },
       "dolby-ct": {
-        "path": "oadec-work\\audit\\adm\\work\\f5\\stimuli\\S0-pihead\\ct\\output.wav",
+        "path": "work\\audit\\adm\\work\\f5\\stimuli\\S0-title-137-head\\ct\\output.wav",
         "bytes": 319858626,
         "sha256": "928bdb92c226c6bfb616a724084b7c599344780a45418760552980febe1d0b65",
         "mtime": "2026-09-11T21:49:45Z"
       },
       "oadec-realramps": {
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\pi-head50m-realramps.wav",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\title-137-head50m-realramps.wav",
         "bytes": 319858590,
         "sha256": "b8fc233fcd3e99778c842b92eebf4959d1569fcb2ff046bb3269b3538bc32f4d",
         "mtime": "2026-09-11T21:53:09Z"
@@ -1530,19 +1530,19 @@
         "ok": true,
         "exit": 0,
         "seconds": 5.281,
-        "output": "oadec-work/audit/adm/work/render/pihead\\oadec__050.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\oadec__050.wav"
       },
       "dolby-ct/0+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 5.735,
-        "output": "oadec-work/audit/adm/work/render/pihead\\dolby-ct__050.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\dolby-ct__050.wav"
       },
       "oadec-realramps/0+5+0": {
         "ok": true,
         "exit": 0,
         "seconds": 5.546,
-        "output": "oadec-work/audit/adm/work/render/pihead\\oadec-realramps__050.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\oadec-realramps__050.wav"
       }
     },
     "comparisons": {
@@ -1827,29 +1827,29 @@
       }
     }
   },
-  "pihead/render-report-470.json": {
+  "title-137-head/render-report-470.json": {
     "utc": "2026-09-12T05:07:01Z",
     "ear": {
-      "path": "oadec-work\\audit\\adm\\venv\\Scripts\\ear-render.exe",
+      "path": "work\\audit\\adm\\venv\\Scripts\\ear-render.exe",
       "bytes": 108356,
       "sha256": "0152d7ee952e8f8b3001507645d4a6153fd6c08be68aeeb5880b36a87d87f533",
       "mtime": "2026-09-11T20:45:11Z"
     },
     "inputs": {
       "oadec": {
-        "path": "oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m.wav",
+        "path": "work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m.wav",
         "bytes": 319858590,
         "sha256": "5abe2e85abf13113c5075bf56ed614e2137ddf33f0ba8951562c6d16c7cce15c",
         "mtime": "2026-09-11T21:16:07Z"
       },
       "dolby-ct": {
-        "path": "oadec-work\\audit\\adm\\work\\f5\\stimuli\\S0-pihead\\ct\\output.wav",
+        "path": "work\\audit\\adm\\work\\f5\\stimuli\\S0-title-137-head\\ct\\output.wav",
         "bytes": 319858626,
         "sha256": "928bdb92c226c6bfb616a724084b7c599344780a45418760552980febe1d0b65",
         "mtime": "2026-09-11T21:49:45Z"
       },
       "oadec-realramps": {
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\pi-head50m-realramps.wav",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\title-137-head50m-realramps.wav",
         "bytes": 319858590,
         "sha256": "b8fc233fcd3e99778c842b92eebf4959d1569fcb2ff046bb3269b3538bc32f4d",
         "mtime": "2026-09-11T21:53:09Z"
@@ -1872,37 +1872,37 @@
         "ok": true,
         "exit": 0,
         "seconds": 8.734,
-        "output": "oadec-work/audit/adm/work/render/pihead\\oadec__470.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\oadec__470.wav"
       },
       "oadec/0+2+0": {
         "ok": true,
         "exit": 0,
         "seconds": 4.125,
-        "output": "oadec-work/audit/adm/work/render/pihead\\oadec__020.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\oadec__020.wav"
       },
       "dolby-ct/4+7+0": {
         "ok": true,
         "exit": 0,
         "seconds": 9.688,
-        "output": "oadec-work/audit/adm/work/render/pihead\\dolby-ct__470.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\dolby-ct__470.wav"
       },
       "dolby-ct/0+2+0": {
         "ok": true,
         "exit": 0,
         "seconds": 4.218,
-        "output": "oadec-work/audit/adm/work/render/pihead\\dolby-ct__020.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\dolby-ct__020.wav"
       },
       "oadec-realramps/4+7+0": {
         "ok": true,
         "exit": 0,
         "seconds": 9.5,
-        "output": "oadec-work/audit/adm/work/render/pihead\\oadec-realramps__470.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\oadec-realramps__470.wav"
       },
       "oadec-realramps/0+2+0": {
         "ok": true,
         "exit": 0,
         "seconds": 4.125,
-        "output": "oadec-work/audit/adm/work/render/pihead\\oadec-realramps__020.wav"
+        "output": "work/audit/adm/work/render/title-137-head\\oadec-realramps__020.wav"
       }
     },
     "comparisons": {

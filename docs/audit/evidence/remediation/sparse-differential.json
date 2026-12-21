@@ -11,7 +11,7 @@
  },
  "clips": [
   {
-   "clip": "extraction-sparse",
+   "clip": "title-068-sparse",
    "sparse_frames": [
     75
    ],
@@ -86,7 +86,7 @@
    }
   },
   {
-   "clip": "extraction-sparse2",
+   "clip": "title-068-sparse2",
    "sparse_frames": [
     65,
     83
@@ -222,7 +222,7 @@
    }
   },
   {
-   "clip": "extraction-sparse3",
+   "clip": "title-068-sparse3",
    "sparse_frames": [
     62
    ],
@@ -297,7 +297,7 @@
    }
   },
   {
-   "clip": "glassonion-sparse",
+   "clip": "title-080-sparse",
    "sparse_frames": [
     83,
     86,
@@ -466,7 +466,7 @@
    }
   },
   {
-   "clip": "rednotice-sparse",
+   "clip": "title-150-sparse",
    "sparse_frames": [
     70
    ],
@@ -576,18 +576,18 @@
   },
   "note": "The deficit is the lowest frame of each clip's sparse window minus that clip's median outside the window, so it measures the sparse frames against the same decode of the same material rather than against another clip.",
   "still_open": {
-   "clip": "extraction-sparse",
+   "clip": "title-068-sparse",
    "frame": 75,
    "what_is_left": "a two-slot disagreement where the sparse matrix is applied; the only frame in the library that is both sparse and steep with a large offset"
   },
   "streams_without_sparse_objects": "bit-identical under all three readings"
  },
  "clips_cut_from": {
-  "extraction-sparse": "ec3/extraction-web.ec3 --from-group 63250 --groups 400 (sparse frame 63325)",
-  "extraction-sparse2": "ec3/extraction-web.ec3 --from-group 208250 --groups 400 (sparse frames 208315 and 208333)",
-  "extraction-sparse3": "ec3/extraction-web.ec3 --from-group 69000 --groups 400 (sparse frame 69062)",
-  "glassonion-sparse": "ec3/glassonion-web.ec3 --from-group 237100 --groups 400 (sparse frames 237183, 237186-237189)",
-  "rednotice-sparse": "ec3/rednotice-web.ec3 --from-group 22450 --groups 400 (sparse frame 22520)",
+  "title-068-sparse": "ec3/title-068-web.ec3 --from-group 63250 --groups 400 (sparse frame 63325)",
+  "title-068-sparse2": "ec3/title-068-web.ec3 --from-group 208250 --groups 400 (sparse frames 208315 and 208333)",
+  "title-068-sparse3": "ec3/title-068-web.ec3 --from-group 69000 --groups 400 (sparse frame 69062)",
+  "title-080-sparse": "ec3/title-080-web.ec3 --from-group 237100 --groups 400 (sparse frames 237183, 237186-237189)",
+  "title-150-sparse": "ec3/title-150-web.ec3 --from-group 22450 --groups 400 (sparse frame 22520)",
   "tool": "python tools/ec3_cut.py <in.ec3> <out.ec3> --from-group N --groups 400",
   "reference": "gst-launch-1.0 filesrc location=<clip> ! dlbac3parse enable-metadata=true ! dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drc-cut=0 drc-boost=0 drop-delay=true ! \"audio/x-raw(meta:DlbObjectAudioMeta),format=F32LE\" ! identity ! filesink location=<clip>-dolby.f32",
   "ours": "oadec decode --format damf --no-bed-conform [--sparse-as-printed] -o <base> <clip>",

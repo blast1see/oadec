@@ -1,7 +1,7 @@
 {
  "02-truehd-bit-exactness": {
   "presentation_2_vs_ffmpeg": {
-   "clip": "clips/pi-head50m.thd",
+   "clip": "clips/title-137-head50m.thd",
    "samples": 40606400,
    "channels": 8,
    "differing_samples": 0,
@@ -36,7 +36,7 @@
   "dolby_word_width": "32-bit, low 8 bits zero"
  },
  "03-01-negative-control": {
-  "file": "cloudatlas/cloudatlas.thd (first 60 MB)",
+  "file": "title-047/title-047.thd (first 60 MB)",
   "substreams": 3,
   "substream_info": "0x4C",
   "flags": "0x0000",
@@ -47,18 +47,18 @@
  "03-11-dolby-presentation16-refusal": {
   "accepted": {
    "pi": "2ch_control_enabled=true",
-   "talktome": "true",
-   "braveheart": "true"
+   "title-171": "true",
+   "title-038": "true"
   },
   "refused": {
-   "shaun": "false",
-   "knivesout": "false",
-   "kingsman": "false"
+   "title-157": "false",
+   "title-111": "false",
+   "title-108": "false"
   },
   "hypotheses_eliminated": [
    "malformed first OAMD payload: cutting past it removes the size mismatch, Dolby still refuses",
    "2ch_control_enabled: set in all 383 major syncs with CRC-16 repaired, Dolby still refuses",
-   "declared 16-channel structure: identical to Pi (substream_info 0xFC, ext 3, flags 0x1000, 12 channels, 50-byte payloads, same cadence)"
+   "declared 16-channel structure: identical to title-137 (substream_info 0xFC, ext 3, flags 0x1000, 12 channels, 50-byte payloads, same cadence)"
   ],
   "status": "correlation perfect across six titles, causation disproved"
  },
@@ -126,7 +126,7 @@
   ]
  },
  "06-12-object-isolation": {
-  "clip": "clips/talktome-joc-head.ec3",
+  "clip": "clips/title-171-joc-head.ec3",
   "objects": 16,
   "max_object_vs_core_correlation": 0.545,
   "pairs_over_0_9_ours": 31,
@@ -137,7 +137,7 @@
   "conclusion": "high inter-object correlation is intrinsic to JOC (15 objects from 5 channels) and oadec reproduces Dolby's structure exactly"
  },
  "08-oamd-timing-vs-truehdd": {
-  "clip": "clips/pi-head50m.thd",
+  "clip": "clips/title-137-head50m.thd",
   "events_oadec": 132,
   "events_truehdd": 132,
   "differing_events": 21,
@@ -169,7 +169,7 @@
   }
  },
  "12-adm-output": {
-  "clip": "clips/talktome-head.thd",
+  "clip": "clips/title-171-head.thd",
   "interpolation_length_values_seconds": [
    0.0,
    0.005208

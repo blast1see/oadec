@@ -74,7 +74,7 @@ malformed one oadec silently wraps instead of rejecting.
 
 | Test | Result |
 |---|---|
-| Presentation 2 (7.1) against FFmpeg, `pi-head50m.thd` | **40 606 400 samples, 0 differing, maximum difference 0** |
+| Presentation 2 (7.1) against FFmpeg, `title-137-head50m.thd` | **40 606 400 samples, 0 differing, maximum difference 0** |
 | Presentation 3 (objects) against `truehdd` | **60 909 600 samples, 0 differing** (the two CAF files are byte-identical) |
 | Presentation 3 (objects) against Dolby `dlbtruehddec presentation=16 out-ch-config=21` | **60 909 600 samples, 0 differing**; Dolby pads channels 12 to 15 with digital silence |
 | Sample range | minimum −8 217 040, maximum 7 877 136 over 40.6 M samples; none at full scale, so the truncating 24-bit writer is not reached by this material |
@@ -94,14 +94,14 @@ therefore real in letter but not in effect. `verify` performs no lossless check
 of its own and reports no lossless statistic; it relies on parity and CRC, which
 caught every corruption tested.
 
-**Atmos detection is structural, and the negative control passes.** Cloud Atlas,
+**Atmos detection is structural, and the negative control passes.** title-047,
 whose filename says Atmos, is correctly reported as three substreams with no
 16-channel presentation and no Evolution payloads, and the object path refuses
 it with a clear message.
 
 ### 2.4 E-AC-3 base
 
-Three-way comparison on `pi-head-dee.ec3`, 100 s, against Dolby's `ddp_decode`
+Three-way comparison on `title-137-head-dee.ec3`, 100 s, against Dolby's `ddp_decode`
 and FFmpeg. Dolby's decode leads by exactly 256 samples, as documented; that
 offset was measured, not assumed.
 
@@ -183,16 +183,16 @@ is not a measurement.
 
 | Title | lag | worst | median | correlation-structure difference |
 |---|---|---|---|---|
-| Disclosure Day | 0 | 35.25 dB | 40.24 dB | 0.0010 |
-| The Fifth Element (new) | 0 | 35.96 dB | 47.62 dB | 0.0017 |
-| Kingsman | 0 | 35.54 dB | 39.59 dB | 0.0001 |
-| Knives Out | 0 | 35.72 dB | 41.23 dB | 0.0007 |
-| A Quiet Place (new) | 0 | 35.85 dB | 39.88 dB | 0.0012 |
-| Shaun of the Dead | 0 | 40.75 dB | 46.79 dB | 0.0002 |
+| title-056 | 0 | 35.25 dB | 40.24 dB | 0.0010 |
+| title-179 (new) | 0 | 35.96 dB | 47.62 dB | 0.0017 |
+| title-108 | 0 | 35.54 dB | 39.59 dB | 0.0001 |
+| title-111 | 0 | 35.72 dB | 41.23 dB | 0.0007 |
+| title-017 (new) | 0 | 35.85 dB | 39.88 dB | 0.0012 |
+| title-157 | 0 | 40.75 dB | 46.79 dB | 0.0002 |
 
 The last column is the point. Reconstructed JOC objects **are** strongly
 correlated with one another: 15 objects are built from 5 channels, so they live
-in a five-dimensional subspace and must be. On Talk to Me, 31 of the 120 object
+in a five-dimensional subspace and must be. On title-171, 31 of the 120 object
 pairs exceed 0.9 and the mean absolute correlation is 0.559 — and Dolby's
 decoder gives **31 pairs and 0.559 as well**, the two correlation matrices
 differing by 0.000 to three decimals. High inter-object correlation is a
@@ -289,19 +289,19 @@ decodes. The earlier note said "not chased". It was chased here.
 
 | Title | 2-channel control enabled | Dolby presentation 16 |
 |---|---|---|
-| Pi | true | accepted |
-| Talk to Me | true | accepted |
-| Braveheart | true | accepted |
-| Shaun of the Dead | false | refused |
-| Knives Out | false | refused |
-| Kingsman | false | refused |
+| title-137 | true | accepted |
+| title-171 | true | accepted |
+| title-038 | true | accepted |
+| title-157 | false | refused |
+| title-111 | false | refused |
+| title-108 | false | refused |
 
 The correlation is perfect across six titles. It is **not** causal: setting the
-flag in all 383 major syncs of a Shaun clip and repairing each CRC-16 leaves
-Dolby's refusal unchanged. Two further hypotheses were eliminated. Shaun's first
+flag in all 383 major syncs of a title-157 clip and repairing each CRC-16 leaves
+Dolby's refusal unchanged. Two further hypotheses were eliminated. title-157's first
 OAMD payload is malformed, its first element overrunning the declared 34 bytes;
 cutting the stream to start after it removes the size mismatch and Dolby still
-refuses. And the declared 16-channel structure is identical to Pi's: same
+refuses. And the declared 16-channel structure is identical to title-137's: same
 `substream_info` 0xFC, same `extended_substream_info` 3, same flags 0x1000, same
 12 channels of LFE plus 11 dynamic objects, same payload cadence, same 50-byte
 payloads.

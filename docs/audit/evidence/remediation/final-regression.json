@@ -6,7 +6,7 @@
  "why": "the branch changed after the last replay: verify now parses object metadata, which could move an exit code on a corrupted stream. A recorded result from an older binary is not a gate on this one",
  "campaigns": {
   "joc_120_sites": {
-   "source": "oadec-work/audit/tmp/fz-joc.ec3",
+   "source": "work/audit/tmp/fz-joc.ec3",
    "seed": 1,
    "trials": 120,
    "summary": {
@@ -31,7 +31,7 @@
    }
   },
   "truehd_100_sites": {
-   "source": "oadec-work/audit/tmp/fz-thd.thd",
+   "source": "work/audit/tmp/fz-thd.thd",
    "seed": 7,
    "trials": 100,
    "summary": {
@@ -50,7 +50,7 @@
    }
   },
   "ddp71_150_sites": {
-   "source": "oadec-work/audit/remediation/ddp71-fuzz.ec3",
+   "source": "work/audit/remediation/ddp71-fuzz.ec3",
    "seed": 20260911,
    "trials": 150,
    "summary": {

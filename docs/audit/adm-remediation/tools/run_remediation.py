@@ -2,7 +2,7 @@
 """Validation runs of the ADM remediation (branch ``adm-remediation``).
 
     python run_remediation.py --repo <repo> --work <dir> --stage harness|regression|dolby|render|evidence|all
-                              [--harness <adm_harness.exe>] [--oadec <oadec.exe>] [--media oadec-work]
+                              [--harness <adm_harness.exe>] [--oadec <oadec.exe>] [--media work]
                               [--no-dolby] [--no-ear] [--with-full-film] [--only C02,C09]
 
 The measure is the 2026-09-11 audit toolkit (``docs/audit/adm/tools``), imported
@@ -370,11 +370,11 @@ def stage_harness(a) -> dict:
 # The one audited output the remediation is allowed to change, and why. Any
 # other difference fails the stage.
 EXPECTED_DIFFERENCES = {
-    "work/pi-head50m/nbc/pi-head50m.adm.run.json": {
+    "work/title-137-head50m/nbc/title-137-head50m.adm.run.json": {
         "fix": "R6",
         "why": "with --no-bed-conform the objects are numbered from AO_100b, as Dolby numbers them "
                "(audit stimulus S11); the audited file numbered them from AO_1002",
-        "audited_compare": "work/pi-head50m/nbc/compare.json",
+        "audited_compare": "work/title-137-head50m/nbc/compare.json",
     },
 }
 
@@ -688,7 +688,7 @@ def stage_dolby(a) -> dict:
     if (t.get("atmos_info_5.7.2") or {}).get("exit") != 0:
         fails["validators"] = [f"atmos_info 5.7.2 --validate on the tagged gain file: {t.get('atmos_info_5.7.2')}"]
     # (d) object numbering with --no-bed-conform against Dolby's (audit stimulus S11)
-    nbc = os.path.join(a.work, "regress", "work", "pi-head50m", "nbc", "pi-head50m.wav")
+    nbc = os.path.join(a.work, "regress", "work", "title-137-head50m", "nbc", "title-137-head50m.wav")
     if os.path.isfile(nbc):
         ids = [i for i in object_ids(nbc) if int(i[3:], 16) >= 0x100B]  # the audit record lists Dolby's objects, not its bed
         dolby_ids = dolby_s11_object_ids(a.repo)
@@ -696,7 +696,7 @@ def stage_dolby(a) -> dict:
         if dolby_ids and ids != dolby_ids:
             fails["nbc_ids"] = [f"{ids} vs Dolby {dolby_ids}"]
     else:
-        rep["nbc_object_ids"] = "skipped: the regression stage has not produced pi-head50m/nbc"
+        rep["nbc_object_ids"] = "skipped: the regression stage has not produced title-137-head50m/nbc"
     dump(os.path.join(a.work, "dolby", "dolby.json"), rep)
     return fails
 
@@ -732,16 +732,16 @@ def stage_render(a) -> dict:
                 if not c["all_identical"]:
                     fails[f"c02 render {lay}"] = [f"not identical: min SDR {c['min_sdr_db']}"]
     # (b) the real-ramp mode against the audit's real-ramp variant of the default file
-    clip = os.path.join(a.media, "clips", "pi-head50m.thd")
-    default_adm = os.path.join(a.work, "regress", "work", "pi-head50m", "default", "pi-head50m.wav")
-    damf_base = os.path.join(a.work, "regress", "work", "pi-head50m", "default", "pi-head50m")
+    clip = os.path.join(a.media, "clips", "title-137-head50m.thd")
+    default_adm = os.path.join(a.work, "regress", "work", "title-137-head50m", "default", "title-137-head50m.wav")
+    damf_base = os.path.join(a.work, "regress", "work", "title-137-head50m", "default", "title-137-head50m")
     if os.path.isfile(clip) and os.path.isfile(default_adm) and os.path.isfile(damf_base + ".atmos"):
-        real_base = os.path.join(rdir, "pi-head50m-real")
+        real_base = os.path.join(rdir, "title-137-head50m-real")
         env = {k: v for k, v in os.environ.items() if not k.startswith("OADEC_")}
         p = subprocess.run([a.oadec, "decode", clip, "--format", "adm", "--adm-interpolation", "real", "-o", real_base], capture_output=True, text=True, errors="replace", env=env)
         rep["real_mode_run"] = {"exit": p.returncode, "stderr_tail": p.stderr[-500:]}
         real_adm = real_base + ".wav"
-        variant = os.path.join(rdir, "pi-head50m-audit-variant.wav")
+        variant = os.path.join(rdir, "title-137-head50m-audit-variant.wav")
         rep["audit_variant"] = run_render.real_ramp_variant(default_adm, damf_base, variant)
         # the toolkit's own ledger and trajectory on the real-mode file
         r = compare(damf_base, real_adm, 0.0, "effective", "none", 10.0, "real")
@@ -829,7 +829,7 @@ def main() -> int:
     ap.add_argument("--stage", default="all", choices=["harness", "regression", "dolby", "render", "evidence", "all"])
     ap.add_argument("--harness", default=None)
     ap.add_argument("--oadec", default=None)
-    ap.add_argument("--media", default="oadec-work")
+    ap.add_argument("--media", default="work")
     ap.add_argument("--only", default=None)
     ap.add_argument("--no-dolby", action="store_true")
     ap.add_argument("--no-ear", action="store_true")

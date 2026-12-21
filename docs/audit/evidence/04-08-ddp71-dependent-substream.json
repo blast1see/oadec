@@ -1,6 +1,6 @@
 {
- "a": "oadec-work/audit/tmp/ddp71-ours.f32",
- "b": "oadec-work/audit/tmp/ddp71-ffmpeg.f32",
+ "a": "work/audit/tmp/ddp71-ours.f32",
+ "b": "work/audit/tmp/ddp71-ffmpeg.f32",
  "a_samples": 2880000,
  "b_samples": 2880000,
  "a_channels": 6,

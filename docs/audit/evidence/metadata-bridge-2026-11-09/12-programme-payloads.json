@@ -5,7 +5,7 @@
   "syntax": "0 unreadable and 0 of the wrong size over 691 956 loudness and 261 647 programme information payloads (01-metadata-census.json).",
   "against_the_encoder": "Six line and RF profile pairs given to dee_ddpjoc_encoder 5.7.2 come back as given (read_back).",
   "against_a_job_file": "The fixture's fixture-joc.xml asks for none and none, which is what is read.",
-  "against_the_dialnorm": "Dialogue-gated correction: speech-gated loudness equals the dialnorm on 106 of 107 tracks; the other is Hamnet (2025), -33.5 LUFS against a dialnorm that stops at 31 (01-metadata-census.json).",
+  "against_the_dialnorm": "Dialogue-gated correction: speech-gated loudness equals the dialnorm on 106 of 107 tracks; the other is title-087, -33.5 LUFS against a dialnorm that stops at 31 (01-metadata-census.json).",
   "against_the_joc_payload": "ph90filt is clear on exactly the three tracks at downmix configuration 0 and set on the other 130."
  },
  "read_back": [
@@ -114,7 +114,7 @@
   "method": "Sixty seconds an hour into the film, objects decoded by oadec with --warp-mode stream, encoded twice: with the source's DRC profile (kept) and with the encoder's default. The 5.1 core decoded by dlbac3dec with DRC on at full scale, in each mode. short_term_gap is over 100 ms windows. The title already at film_light is the control.",
   "results": [
    {
-    "title": "1917 (2019)",
+    "title": "title-002",
     "source_line": "none",
     "source_rf": "none",
     "kept_read": [
@@ -141,7 +141,7 @@
     }
    },
    {
-    "title": "Avatar The Way of Water (2022)",
+    "title": "title-021",
     "source_line": "film_light",
     "source_rf": "film_light",
     "kept_read": [

@@ -15,7 +15,7 @@
   "tolerance": null,
   "generated_by": "docs/audit/adm/tools/build_evidence.py",
   "utc": "2026-09-12T06:06:49Z",
-  "pi-head50m/default": {
+  "title-137-head50m/default": {
     "classes": {
       "bed_event": 2,
       "matched": 119,
@@ -103,7 +103,7 @@
       "coordinate_map": "X = 2x-1, Y = 2(0.5-y), Z = z (dump prints 4 decimals of x,y in 0..1 -> 1e-4 in room units; tolerance 1.5e-4)"
     }
   },
-  "pi-head50m/nbc": {
+  "title-137-head50m/nbc": {
     "classes": {
       "bed_event": 2,
       "matched": 119,
@@ -140,7 +140,7 @@
       "examples": []
     }
   },
-  "thd/braveheart-h": {
+  "thd/title-038-h": {
     "classes": {
       "bed_event": 1,
       "matched": 132
@@ -293,7 +293,7 @@
       "examples": []
     }
   },
-  "thd/kingsman-h": {
+  "thd/title-108-h": {
     "classes": {
       "bed_event": 3,
       "matched": 95,
@@ -381,7 +381,7 @@
       "coordinate_map": "X = 2x-1, Y = 2(0.5-y), Z = z (dump prints 4 decimals of x,y in 0..1 -> 1e-4 in room units; tolerance 1.5e-4)"
     }
   },
-  "thd/knivesout-h": {
+  "thd/title-111-h": {
     "classes": {
       "bed_event": 3,
       "matched": 19,
@@ -505,7 +505,7 @@
       "examples": []
     }
   },
-  "thd/shaun-head20m": {
+  "thd/title-157-head20m": {
     "classes": {
       "bed_event": 2,
       "matched": 247,
@@ -593,7 +593,7 @@
       "coordinate_map": "X = 2x-1, Y = 2(0.5-y), Z = z (dump prints 4 decimals of x,y in 0..1 -> 1e-4 in room units; tolerance 1.5e-4)"
     }
   },
-  "thd/talktome-head": {
+  "thd/title-171-head": {
     "classes": {
       "bed_event": 1,
       "matched": 29
@@ -678,7 +678,7 @@
       "coordinate_map": "X = 2x-1, Y = 2(0.5-y), Z = z (dump prints 4 decimals of x,y in 0..1 -> 1e-4 in room units; tolerance 1.5e-4)"
     }
   },
-  "joc/disclosure-web-head": {
+  "joc/title-056-web-head": {
     "classes": {
       "bed_event": 1,
       "matched": 27
@@ -713,7 +713,7 @@
       "examples": []
     }
   },
-  "joc/extraction-web-head": {
+  "joc/title-068-web-head": {
     "classes": {
       "bed_event": 1,
       "matched": 49
@@ -814,7 +814,7 @@
       "examples": []
     }
   },
-  "joc/glassonion-web-head": {
+  "joc/title-080-web-head": {
     "classes": {
       "bed_event": 1,
       "matched": 27
@@ -849,7 +849,7 @@
       "examples": []
     }
   },
-  "joc/greenbook-cfg4-head": {
+  "joc/title-082-cfg4-head": {
     "classes": {
       "bed_event": 1,
       "matched": 22
@@ -884,7 +884,7 @@
       "examples": []
     }
   },
-  "joc/joc-steep-jackal": {
+  "joc/joc-steep-title-177": {
     "classes": {
       "bed_event": 1,
       "matched": 37
@@ -919,7 +919,7 @@
       "examples": []
     }
   },
-  "joc/kingsman-joc-head": {
+  "joc/title-108-joc-head": {
     "classes": {
       "bed_event": 1,
       "matched": 169
@@ -954,7 +954,7 @@
       "examples": []
     }
   },
-  "joc/knivesout-joc-head": {
+  "joc/title-111-joc-head": {
     "classes": {
       "bed_event": 1,
       "matched": 35
@@ -1059,7 +1059,7 @@
       "examples": []
     }
   },
-  "joc/snatch-joc-head": {
+  "joc/title-161-joc-head": {
     "classes": {
       "bed_event": 1,
       "matched": 140
@@ -1094,7 +1094,7 @@
       "examples": []
     }
   },
-  "joc/talktome-joc-head": {
+  "joc/title-171-joc-head": {
     "classes": {
       "bed_event": 1,
       "matched": 51
@@ -1164,7 +1164,7 @@
       "examples": []
     }
   },
-  "pi-full-film": {
+  "title-137-full-film": {
     "classes": {
       "bed_event": 2,
       "matched": 30576,

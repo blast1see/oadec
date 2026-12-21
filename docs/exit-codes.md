@@ -117,7 +117,7 @@ page ([`testing-tools.md`](testing-tools.md)).
 
 The output is still written. Throwing away audio that decodes is the wrong
 trade, and it is the trade this project already declined once, over a frame in
-*The 400 Blows* that three decoders agree on. A TrueHD access unit that does
+*title-172* that three decoders agree on. A TrueHD access unit that does
 not decode is written too, as silence in its place, so the programme keeps its
 length; `decode --on-error stop` ends the decode there instead (exit 2), as it
 did before. A frame of AC-3 or E-AC-3 that does not decode is a frame of

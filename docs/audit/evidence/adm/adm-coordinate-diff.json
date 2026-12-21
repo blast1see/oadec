@@ -14,7 +14,7 @@
   "tolerance": null,
   "generated_by": "docs/audit/adm/tools/build_evidence.py",
   "utc": "2026-09-12T06:06:49Z",
-  "pi-head50m/default": {
+  "title-137-head50m/default": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -480,7 +480,7 @@
       }
     }
   },
-  "pi-head50m/nbc": {
+  "title-137-head50m/nbc": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -946,7 +946,7 @@
       }
     }
   },
-  "thd/braveheart-h": {
+  "thd/title-038-h": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -2474,7 +2474,7 @@
       }
     }
   },
-  "thd/kingsman-h": {
+  "thd/title-108-h": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -3013,7 +3013,7 @@
       }
     }
   },
-  "thd/knivesout-h": {
+  "thd/title-111-h": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -3967,7 +3967,7 @@
       }
     }
   },
-  "thd/shaun-head20m": {
+  "thd/title-157-head20m": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -4439,7 +4439,7 @@
       }
     }
   },
-  "thd/talktome-head": {
+  "thd/title-171-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -4957,7 +4957,7 @@
       }
     }
   },
-  "joc/disclosure-web-head": {
+  "joc/title-056-web-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -5467,7 +5467,7 @@
       }
     }
   },
-  "joc/extraction-web-head": {
+  "joc/title-068-web-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -6997,7 +6997,7 @@
       }
     }
   },
-  "joc/glassonion-web-head": {
+  "joc/title-080-web-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -7507,7 +7507,7 @@
       }
     }
   },
-  "joc/greenbook-cfg4-head": {
+  "joc/title-082-cfg4-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -8011,7 +8011,7 @@
       }
     }
   },
-  "joc/joc-steep-jackal": {
+  "joc/joc-steep-title-177": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -8531,7 +8531,7 @@
       }
     }
   },
-  "joc/kingsman-joc-head": {
+  "joc/title-108-joc-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -9129,7 +9129,7 @@
       }
     }
   },
-  "joc/knivesout-joc-head": {
+  "joc/title-111-joc-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -10664,7 +10664,7 @@
       }
     }
   },
-  "joc/snatch-joc-head": {
+  "joc/title-161-joc-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -11246,7 +11246,7 @@
       }
     }
   },
-  "joc/talktome-joc-head": {
+  "joc/title-171-joc-head": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {
@@ -12285,7 +12285,7 @@
       }
     }
   },
-  "pi-full-film": {
+  "title-137-full-film": {
     "value_mismatches": [],
     "max_matched_pos_delta_f32": null,
     "trajectory_loss": {

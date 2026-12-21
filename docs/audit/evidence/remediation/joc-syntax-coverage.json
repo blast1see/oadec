@@ -30,15 +30,15 @@
   "size_mismatches": 0,
   "non_zero_padding": 0,
   "streams_with_sparse": [
-   "extraction-web.ec3",
-   "glassonion-web.ec3",
-   "rednotice-web.ec3"
+   "title-068-web.ec3",
+   "title-080-web.ec3",
+   "title-150-web.ec3"
   ],
   "streams_with_coarse": [
-   "disclosure-web.ec3",
-   "extraction-web.ec3",
-   "glassonion-web.ec3",
-   "rednotice-web.ec3"
+   "title-056-web.ec3",
+   "title-068-web.ec3",
+   "title-080-web.ec3",
+   "title-150-web.ec3"
   ],
   "streams_with_two_data_points": []
  },
@@ -46,7 +46,7 @@
   "reference": "Dolby Reference Player 3.2.0 gst-plugins, dlbac3dec out-ch-config=21, drc suppressed, start-up delay dropped",
   "clips": [
    {
-    "clip": "extraction-sparse",
+    "clip": "title-068-sparse",
     "sparse_frames": [
      75
     ],
@@ -98,7 +98,7 @@
     }
    },
    {
-    "clip": "extraction-sparse2",
+    "clip": "title-068-sparse2",
     "sparse_frames": [
      65,
      83
@@ -162,7 +162,7 @@
     }
    },
    {
-    "clip": "extraction-coarse",
+    "clip": "title-068-coarse",
     "sparse_frames": [],
     "frames": {
      "60": {
@@ -208,7 +208,7 @@
    "Both are needed: the off-channel value alone recovers 10 to 19 dB, the index alone recovers nothing because the off-channel error dominates, and together they give 15,5, 49,0 and 65,0 dB.",
    "Frames with no sparse object are bit-identical before and after, and all 33 work streams decode to byte-identical PCM and DAMF."
   ],
-  "superseded_for_sparse_by": "evidence/remediation/sparse-differential.json, which measures every sparse frame in the library across four clips and three readings. The figures below are the two-correction state on the two Extraction clips and are kept as the record of what was measured then."
+  "superseded_for_sparse_by": "evidence/remediation/sparse-differential.json, which measures every sparse frame in the library across four clips and three readings. The figures below are the two-correction state on the two title-068 clips and are kept as the record of what was measured then."
  },
  "still_unexercised": {
   "two_data_points": "0 of 32 493 245 object updates",

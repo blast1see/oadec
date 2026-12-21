@@ -734,9 +734,9 @@ mod tests {
     /// `joc_offset_ts` is `joc_offset_ts_bits + 1` (clause 6.3.4.4) and `ts`
     /// counts from zero, so comparing the two directly, as pseudo-code 6
     /// prints it, is one-based against zero-based. Dolby's decoder switches
-    /// at the named slot. Measured on four titles: Glass Onion's worst object
+    /// at the named slot. Measured on four titles: title-080's worst object
     /// moves from 25,24 dB to 49,93 dB against Dolby's object decoder and its
-    /// median from 47,76 to 65,44; Shaun of the Dead's frame 581 from 23,51 dB
+    /// median from 47,76 to 65,44; title-157's frame 581 from 23,51 dB
     /// to 58,90; the two titles whose steep objects fall outside the window do
     /// not move at all. A sweep of the switch position over +/-3 slots has its
     /// optimum exactly here and nowhere near it: the neighbouring positions

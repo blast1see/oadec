@@ -3,8 +3,8 @@
   "files": [
     {
       "file": "00-provenance.json",
-      "bytes": 2561,
-      "sha256": "3de3c345c0d1f29da382d1e2a978a493bc7a1dcf9633636d5d15188b29e2f166",
+      "bytes": 2549,
+      "sha256": "3c2e1c95798173e90cf96c58a3c2ad5dac21e251fd6e0bf2ddb1c816fd59d857",
       "id": "00-provenance",
       "title": "Provenance of the remediation validation runs",
       "structural_result": null,
@@ -12,8 +12,8 @@
     },
     {
       "file": "adm-remediation-byte-identity.json",
-      "bytes": 89090,
-      "sha256": "87ef3108f36efa61a034e59dfc18be51a0ed93a1fb0df30552b1b48b2d4bf238",
+      "bytes": 88718,
+      "sha256": "f1c8c760dcf64a06ed7de0215d9427b4fbe0a5250186b742e69addc06bf79153",
       "id": "adm-remediation-byte-identity",
       "title": "Every audited decode replayed with the remediated binary: output hashes against adm-work-inventory.json",
       "structural_result": "PASS",
@@ -21,8 +21,8 @@
     },
     {
       "file": "adm-remediation-dolby.json",
-      "bytes": 5159,
-      "sha256": "97a1f226164249489bc7ad248f7eb60d3be0157e827b40fe895430cb10031f10",
+      "bytes": 5147,
+      "sha256": "dd086734ff56aea80ce6336fe4276eeeacf8a275b1396c6a0b16e232fabb779f",
       "id": "adm-remediation-dolby",
       "title": "Dolby Conversion Tool read-back of the new gains, Dolby validators on the tagged file, object numbering against Dolby's",
       "structural_result": null,
@@ -30,8 +30,8 @@
     },
     {
       "file": "adm-remediation-harness.json",
-      "bytes": 275214,
-      "sha256": "391ee449c9f177d9cf52dc7938a982320763df11bc060648b21dd0a4351487e4",
+      "bytes": 274920,
+      "sha256": "70f8d38e6640f3daa0e6a8eeaa10fe65221d0311439d9ad5cc9bb67d4117e6e8",
       "id": "adm-remediation-harness",
       "title": "Writer-level cases C01-C21b and the remediation variants through the remediated writers, judged by the audit toolkit",
       "structural_result": "PASS",
@@ -39,8 +39,8 @@
     },
     {
       "file": "adm-remediation-render.json",
-      "bytes": 2662,
-      "sha256": "8f4c8eab38b1fe1cd9cd37ec3a96ae52ed75b202d77fdc71f7377af00a006b13",
+      "bytes": 2663,
+      "sha256": "e9713a3cf29b55d127d3feb94cf360d75bb8440ce53feb36364a0828ee5e635e",
       "id": "adm-remediation-render",
       "title": "EBU ADM Renderer: oadec's gain file against Dolby's; the real-ramp mode against the audit's real-ramp variant",
       "structural_result": null,

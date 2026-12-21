@@ -52,7 +52,7 @@ byte. The segment ends exactly at the directory's end pointer.
   `0xA2`, fed with every segment byte before the parity byte **only**. Feeding
   the parity byte as well (an equally plausible reading of the other decoders)
   fails on every real segment; the data-only form passes on 24,232,208 segments
-  of Pi.
+  of title-137.
 
 ## Restart header
 
@@ -91,8 +91,8 @@ starts, every one of them a byte-identical tail, the worst snap was 126, 123,
 127 and 122 access units -- about 105 ms. It is bounded by the maximum major
 sync interval `oadec info` reports as `max_major_sync_interval`, 128 in all four
 streams, but the landing points are not on a fixed grid, because a cut clip's
-sync points are irregular: pi-head50m carries one at access unit 1 and
-shaun-head20m at unit 18. Evidence:
+sync points are irregular: title-137-head50m carries one at access unit 1 and
+title-157-head20m at unit 18. Evidence:
 `docs/audit/evidence/verification-2026-09-14/21-seek-corpus.json` and
 `22-seek-grid.json`.
 
@@ -379,13 +379,13 @@ The lossless check inside the format is self-validating, and `truehdd` is not
 a Dolby decoder, so until now nothing said that this decoder agrees with
 Dolby's. It does, exactly. Plex ships a licensed Dolby engine
 (`EasyAudioEncoder`, driven through `Plex Transcoder -c:a truehd_eae`); on
-`pi-head50m.thd` decoded to the eight-channel presentation, oadec and that
+`title-137-head50m.thd` decoded to the eight-channel presentation, oadec and that
 engine agree on **all 40 606 400 samples**, zero lag, no sample different at
 24 bits. See `docs/evidence/2026-09-09-b.md`.
 - **The object presentation is bit-exact against Dolby.** Dolby's TrueHD
   element refuses a raw elementary stream but takes the same audio in an MP4,
   and `out-ch-config=21` with `presentation=16` then writes the coded objects
-  as PCM. Against that, Pi's twelve objects and Talk to Me's sixteen come out
+  as PCM. Against that, title-137's twelve objects and title-171's sixteen come out
   identical, every sample: 60 909 600 and 30 720 000 of them, worst difference
   zero. TrueHD invents nothing at decode time, so two correct decoders have
   nothing to differ about. `docs/dolby-tools.md` has the pipeline and

@@ -13,7 +13,7 @@
   "tolerance": null,
   "generated_by": "docs/audit/adm/tools/build_evidence.py",
   "utc": "2026-09-12T06:06:49Z",
-  "pi-head50m/default": {
+  "title-137-head50m/default": {
     "loss_ramp": 117,
     "ramp_hist": {
       "1": {
@@ -283,7 +283,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "pi-head50m/nbc": {
+  "title-137-head50m/nbc": {
     "loss_ramp": 117,
     "ramp_hist": {
       "1": {
@@ -553,7 +553,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "thd/braveheart-h": {
+  "thd/title-038-h": {
     "loss_ramp": 121,
     "ramp_hist": {
       "1": {
@@ -1349,7 +1349,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "thd/kingsman-h": {
+  "thd/title-108-h": {
     "loss_ramp": 106,
     "ramp_hist": {
       "1": {
@@ -1656,7 +1656,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "thd/knivesout-h": {
+  "thd/title-111-h": {
     "loss_ramp": 24,
     "ramp_hist": {
       "1": {
@@ -2146,7 +2146,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "thd/shaun-head20m": {
+  "thd/title-157-head20m": {
     "loss_ramp": 240,
     "ramp_hist": {
       "1": {
@@ -2422,7 +2422,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "thd/talktome-head": {
+  "thd/title-171-head": {
     "loss_ramp": 14,
     "ramp_hist": {
       "1": {
@@ -2672,7 +2672,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/disclosure-web-head": {
+  "joc/title-056-web-head": {
     "loss_ramp": 12,
     "ramp_hist": {
       "1": {
@@ -2914,7 +2914,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/extraction-web-head": {
+  "joc/title-068-web-head": {
     "loss_ramp": 34,
     "ramp_hist": {
       "1": {
@@ -3640,7 +3640,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/glassonion-web-head": {
+  "joc/title-080-web-head": {
     "loss_ramp": 12,
     "ramp_hist": {
       "1": {
@@ -3882,7 +3882,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/greenbook-cfg4-head": {
+  "joc/title-082-cfg4-head": {
     "loss_ramp": 7,
     "ramp_hist": {
       "1": {
@@ -4118,7 +4118,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/joc-steep-jackal": {
+  "joc/joc-steep-title-177": {
     "loss_ramp": 22,
     "ramp_hist": {
       "1": {
@@ -4370,7 +4370,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/kingsman-joc-head": {
+  "joc/title-108-joc-head": {
     "loss_ramp": 154,
     "ramp_hist": {
       "1": {
@@ -4700,7 +4700,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/knivesout-joc-head": {
+  "joc/title-111-joc-head": {
     "loss_ramp": 20,
     "ramp_hist": {
       "1": {
@@ -5431,7 +5431,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/snatch-joc-head": {
+  "joc/title-161-joc-head": {
     "loss_ramp": 125,
     "ramp_hist": {
       "1": {
@@ -5745,7 +5745,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "joc/talktome-joc-head": {
+  "joc/title-171-joc-head": {
     "loss_ramp": 36,
     "ramp_hist": {
       "1": {
@@ -6248,7 +6248,7 @@
     },
     "tiling_blocks_shorter_than_interp": 0
   },
-  "pi-full-film": {
+  "title-137-full-film": {
     "loss_ramp": 30576,
     "ramp_hist": {
       "1": {

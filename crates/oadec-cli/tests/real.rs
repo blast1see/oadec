@@ -3,7 +3,7 @@
 //! `#[ignore]`d so a plain `cargo test` never touches the media:
 //!
 //! ```text
-//! OADEC_MEDIA=oadec-work cargo test --release -p oadec-cli --test real -- --ignored
+//! OADEC_MEDIA=work cargo test --release -p oadec-cli --test real -- --ignored
 //! ```
 //!
 //! Asking for `--ignored` is asking for the conformance suite, so a run that
@@ -99,13 +99,13 @@ fn nonzero_failures(report: &Value) -> Vec<String> {
         .collect()
 }
 
-/// `pi.thd` parses cleanly in full and agrees with the other public decoder on
+/// `title-137.thd` parses cleanly in full and agrees with the other public decoder on
 /// the access-unit count and the substream layout.
 #[test]
 #[ignore = "needs OADEC_MEDIA"]
-fn pi_is_clean_and_matches_the_reference_layout() {
+fn title_137_is_clean_and_matches_the_reference_layout() {
     let media = media_dir();
-    let report = verify_json(&media.join("thd").join("pi.thd"));
+    let report = verify_json(&media.join("thd").join("title-137.thd"));
     assert_eq!(
         nonzero_failures(&report),
         Vec::<String>::new(),
@@ -120,7 +120,7 @@ fn pi_is_clean_and_matches_the_reference_layout() {
     // conformance; `tools/bench.py --verify-floor` holds the speed, measured
     // on a stream read into the cache first.
 
-    let reference = media.join("ref-truehdd").join("pi.verify.json");
+    let reference = media.join("ref-truehdd").join("title-137.verify.json");
     let text = std::fs::read_to_string(require(&reference)).expect("read the truehdd reference");
     let other: Value = serde_json::from_str(&text).expect("reference JSON");
     assert_eq!(other["access_units"], report["units"]);
@@ -208,8 +208,11 @@ fn coverage_union(reports: &[Value]) -> Vec<String> {
 fn the_low_rate_clips_exercise_aht_and_spectral_extension() {
     let media = media_dir();
     let clips = [
-        ("pi-head-spx192.ec3", &["aht", "spectral-extension"][..]),
-        ("pi-head-aht384.ec3", &["aht"][..]),
+        (
+            "title-137-head-spx192.ec3",
+            &["aht", "spectral-extension"][..],
+        ),
+        ("title-137-head-aht384.ec3", &["aht"][..]),
     ];
     for (name, expected) in clips {
         let path = media.join("ec3").join(name);
@@ -353,7 +356,7 @@ fn enhanced_coupling_from_an_encoder_decodes_clean() {
 #[ignore = "needs OADEC_MEDIA"]
 fn enhanced_coupling_decodes_a_converted_stream() {
     let media = media_dir();
-    let source = media.join("ec3/pi-head-aht384.ec3");
+    let source = media.join("ec3/title-137-head-aht384.ec3");
     require(&source);
     let out = std::env::temp_dir().join("oadec-ecpl-test.ec3");
     let status = Command::new(env!("CARGO_BIN_EXE_oadec"))
@@ -409,7 +412,7 @@ fn enhanced_coupling_decodes_a_converted_stream() {
 #[ignore = "needs OADEC_MEDIA"]
 fn transient_pre_noise_changes_only_what_it_should() {
     let media = media_dir();
-    let file = media.join("ec3/pi-head-spx192.ec3");
+    let file = media.join("ec3/title-137-head-spx192.ec3");
     require(&file);
     let report = verify_json(&file);
     assert!(
@@ -544,7 +547,7 @@ fn the_pre_noise_corrections_are_where_the_dolby_decoder_has_them() {
 #[ignore = "needs OADEC_MEDIA"]
 fn downmix_configuration_four_decodes_to_objects() {
     let media = media_dir();
-    let file = media.join("clips/greenbook-cfg4-head.ec3");
+    let file = media.join("clips/title-082-cfg4-head.ec3");
     require(&file);
 
     let info = Command::new(env!("CARGO_BIN_EXE_oadec"))
@@ -609,7 +612,7 @@ fn downmix_configuration_four_decodes_to_objects() {
 #[ignore = "needs OADEC_MEDIA"]
 fn the_core_options_reach_the_object_path() {
     let media = media_dir();
-    let file = media.join("clips/quietplace-web-head.ec3");
+    let file = media.join("clips/title-017-web-head.ec3");
     require(&file);
     let dir = std::env::temp_dir();
     let mut payloads = Vec::new();
@@ -652,7 +655,7 @@ fn the_core_options_reach_the_object_path() {
 #[ignore = "needs OADEC_MEDIA"]
 fn core_only_is_refused_with_an_object_output() {
     let media = media_dir();
-    let file = media.join("clips/quietplace-web-head.ec3");
+    let file = media.join("clips/title-017-web-head.ec3");
     require(&file);
     let base = std::env::temp_dir().join("oadec-core-only-objects");
     let out = Command::new(env!("CARGO_BIN_EXE_oadec"))
@@ -678,7 +681,7 @@ fn core_only_is_refused_with_an_object_output() {
 #[ignore = "needs OADEC_MEDIA"]
 fn enhanced_coupling_survives_the_object_pipeline() {
     let media = media_dir();
-    let source = media.join("ec3/pi-head-joc384.ec3");
+    let source = media.join("ec3/title-137-head-joc384.ec3");
     require(&source);
     let dir = std::env::temp_dir();
     let converted = dir.join("oadec-joc-ecpl.ec3");
@@ -761,7 +764,7 @@ fn enhanced_coupling_survives_the_object_pipeline() {
 #[ignore = "needs OADEC_MEDIA"]
 fn relabelling_the_downmix_configuration_moves_only_three_bits() {
     let media = media_dir();
-    let source = media.join("clips/talktome-joc-head.ec3");
+    let source = media.join("clips/title-171-joc-head.ec3");
     require(&source);
     let out = std::env::temp_dir().join("oadec-joc-cfg0.ec3");
     let status = Command::new(env!("CARGO_BIN_EXE_oadec"))
@@ -819,11 +822,11 @@ fn relabelling_the_downmix_configuration_moves_only_three_bits() {
 fn the_metadata_scanner_and_the_verifier_count_the_same_containers() {
     let media = media_dir();
     for name in [
-        "clips/talktome-joc-head.ec3",
-        "clips/kingsman-joc-head.ec3",
-        "clips/quietplace-web-head.ec3",
-        "clips/greenbook-cfg4-head.ec3",
-        "ec3/pi-head-joc384.ec3",
+        "clips/title-171-joc-head.ec3",
+        "clips/title-108-joc-head.ec3",
+        "clips/title-017-web-head.ec3",
+        "clips/title-082-cfg4-head.ec3",
+        "ec3/title-137-head-joc384.ec3",
     ] {
         let file = media.join(name);
         require(&file);
@@ -909,7 +912,7 @@ fn joc_streams_carry_object_metadata_in_every_frame() {
 #[ignore = "needs OADEC_MEDIA"]
 fn a_seven_one_programme_decodes_to_eight_channels() {
     let media = media_dir();
-    let file = media.join("ec3").join("ddp71-1917-head.ec3");
+    let file = media.join("ec3").join("ddp71-title-002-head.ec3");
     require(&file);
 
     let report = verify_json(&file);
@@ -981,7 +984,7 @@ fn a_seven_one_programme_decodes_to_eight_channels() {
 #[ignore = "needs OADEC_MEDIA"]
 fn corrupted_joc_never_decodes_to_a_silent_success() {
     let media = media_dir();
-    let source = media.join("clips").join("talktome-joc-head.ec3");
+    let source = media.join("clips").join("title-171-joc-head.ec3");
     require(&source);
     let sites: Value = serde_json::from_slice(
         &std::fs::read(
@@ -1571,14 +1574,14 @@ fn the_steep_switch_is_measured_where_the_branch_is_the_common_case() {
 /// independent one can: TrueHD is lossless and presentation 3 carries the
 /// objects as coded channels, so two correct decoders must produce the same
 /// bytes. All 89 refused titles were compared that way and all 89 matched;
-/// `clips/thd-refused-aqp.thd` is one of them, kept with the reference beside
+/// `clips/thd-refused-title-017.thd` is one of them, kept with the reference beside
 /// it so the agreement is a gate rather than a measurement taken once.
 #[test]
 #[ignore = "needs OADEC_MEDIA"]
 fn a_title_dolby_will_not_open_still_has_a_reference() {
     let media = media_dir();
-    let file = media.join("clips/thd-refused-aqp.thd");
-    let reference = media.join("ref-truehdd/refused/thd-refused-aqp.atmos.audio");
+    let file = media.join("clips/thd-refused-title-017.thd");
+    let reference = media.join("ref-truehdd/refused/thd-refused-title-017.atmos.audio");
     require(&file);
     assert!(
         reference.exists(),
@@ -1586,7 +1589,7 @@ fn a_title_dolby_will_not_open_still_has_a_reference() {
         reference.display()
     );
 
-    let base = std::env::temp_dir().join("oadec-refused-aqp");
+    let base = std::env::temp_dir().join("oadec-refused-title-017");
     let out = Command::new(env!("CARGO_BIN_EXE_oadec"))
         .args([
             "decode",
@@ -1611,7 +1614,9 @@ fn a_title_dolby_will_not_open_still_has_a_reference() {
     let ours = std::fs::read(&audio).expect("decoded object audio");
     let theirs = std::fs::read(&reference).expect("reference object audio");
     for ext in [".atmos", ".atmos.metadata", ".atmos.audio"] {
-        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("oadec-refused-aqp{ext}")));
+        let _ = std::fs::remove_file(
+            std::env::temp_dir().join(format!("oadec-refused-title-017{ext}")),
+        );
     }
     assert_eq!(
         ours.len(),
@@ -1847,8 +1852,8 @@ fn a_first_payload_with_a_stale_size_is_read_and_reported() {
 #[ignore = "needs OADEC_MEDIA"]
 fn the_matrix_alignment_is_the_best_one_on_a_clip_it_was_not_fitted_on() {
     let media = media_dir();
-    let file = media.join("clips/joc-steep-jackal.ec3");
-    let dolby = media.join("ref-drp/joc/joc-steep-jackal.f32");
+    let file = media.join("clips/joc-steep-title-177.ec3");
+    let dolby = media.join("ref-drp/joc/joc-steep-title-177.f32");
     require(&file);
     assert!(
         dolby.exists(),
@@ -2064,24 +2069,24 @@ fn the_lowest_band_of_the_objects_is_the_one_dolby_writes() {
     let media = media_dir();
     for (clip, dump) in [
         (
-            "clips/quietplace-web-head.ec3",
-            "ref-oar/quietplace-web-obj.f32",
+            "clips/title-017-web-head.ec3",
+            "ref-oar/title-017-web-obj.f32",
         ),
         (
-            "clips/kingsman-joc-head.ec3",
-            "ref-oar/kingsman-joc-head-obj.f32",
+            "clips/title-108-joc-head.ec3",
+            "ref-oar/title-108-joc-head-obj.f32",
         ),
         (
-            "clips/fifthelement-joc-head.ec3",
-            "ref-oar/fifthelement-joc-obj.f32",
+            "clips/title-179-joc-head.ec3",
+            "ref-oar/title-179-joc-obj.f32",
         ),
         (
-            "clips/shaun-joc1024-head.ec3",
-            "ref-oar/shaun-joc1024-obj.f32",
+            "clips/title-157-joc1024-head.ec3",
+            "ref-oar/title-157-joc1024-obj.f32",
         ),
         (
-            "clips/joc-steep-jackal.ec3",
-            "ref-drp/joc/joc-steep-jackal.f32",
+            "clips/joc-steep-title-177.ec3",
+            "ref-drp/joc/joc-steep-title-177.f32",
         ),
     ] {
         let (worst, judged, _) = objects_against_dolby(&media, clip, dump);
@@ -2296,10 +2301,10 @@ fn a_hybrid_transform_channel_takes_the_dither_dolbys_decoder_gives_it() {
     let media = media_dir();
     let ratios = channels_against_dolby(
         &media,
-        "ec3/pi-head-aht384.ec3",
-        "ref-drp/core/pi-head-aht384.f32",
+        "ec3/title-137-head-aht384.ec3",
+        "ref-drp/core/title-137-head-aht384.f32",
     );
-    eprintln!("ec3/pi-head-aht384.ec3: {ratios:.1?}");
+    eprintln!("ec3/title-137-head-aht384.ec3: {ratios:.1?}");
     // the centre is the third channel of a WAVE file
     let centre = ratios[2].expect("the centre carries something");
     assert!(
@@ -2382,20 +2387,20 @@ fn the_objects_are_dolbys_over_the_whole_band_with_the_dither_on() {
     let (middle_bar, worst_bar) = (95.0, 85.0);
     for (clip, dump) in [
         (
-            "clips/quietplace-web-head.ec3",
-            "ref-oar/quietplace-web-obj.f32",
+            "clips/title-017-web-head.ec3",
+            "ref-oar/title-017-web-obj.f32",
         ),
         (
-            "clips/kingsman-joc-head.ec3",
-            "ref-oar/kingsman-joc-head-obj.f32",
+            "clips/title-108-joc-head.ec3",
+            "ref-oar/title-108-joc-head-obj.f32",
         ),
         (
-            "clips/shaun-joc1024-head.ec3",
-            "ref-oar/shaun-joc1024-obj.f32",
+            "clips/title-157-joc1024-head.ec3",
+            "ref-oar/title-157-joc1024-obj.f32",
         ),
         (
-            "clips/joc-steep-jackal.ec3",
-            "ref-drp/joc/joc-steep-jackal.f32",
+            "clips/joc-steep-title-177.ec3",
+            "ref-drp/joc/joc-steep-title-177.f32",
         ),
         ("clips/joc-clip-gain.ec3", "ref-drp/joc/joc-clip-gain.f32"),
     ] {
@@ -2571,7 +2576,7 @@ fn sha256_matches_the_known_answers() {
 
 /// The ADM writer's default output must stay byte-identical to the file the
 /// 2026-09-11 audit measured (`docs/audit/evidence/adm/adm-work-inventory.json`,
-/// `work/pi-head50m/default/pi-head50m.wav`, 319 858 590 bytes, SHA-256
+/// `work/title-137-head50m/default/title-137-head50m.wav`, 319 858 590 bytes, SHA-256
 /// 5abe2e85abf13113c5075bf56ed614e2137ddf33f0ba8951562c6d16c7cce15c). None of
 /// the remediation changes may touch a stream that carries no gain, no ISF, no
 /// size, a 48 kHz rate and in-order events, and that is every stream of the
@@ -2584,12 +2589,12 @@ fn sha256_matches_the_known_answers() {
 /// on their own.
 #[test]
 #[ignore = "needs OADEC_MEDIA"]
-fn pi_head_adm_is_byte_identical_to_the_audited_file() {
-    let clip = media_dir().join("clips").join("pi-head50m.thd");
+fn title_137_head_adm_is_byte_identical_to_the_audited_file() {
+    let clip = media_dir().join("clips").join("title-137-head50m.thd");
     require(&clip);
     let dir = std::env::temp_dir().join(format!("oadec-adm-gate-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let base = dir.join("pi-head50m");
+    let base = dir.join("title-137-head50m");
     let out = Command::new(env!("CARGO_BIN_EXE_oadec"))
         .args(["decode", "--format", "adm", "-o"])
         .arg(&base)
@@ -2602,7 +2607,7 @@ fn pi_head_adm_is_byte_identical_to_the_audited_file() {
         "the head cut ends in a truncated access unit, which is an integrity finding: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let bytes = std::fs::read(dir.join("pi-head50m.wav")).expect("the ADM file");
+    let bytes = std::fs::read(dir.join("title-137-head50m.wav")).expect("the ADM file");
     assert_eq!(bytes.len(), 319_858_590);
     let at = bytes
         .windows(4)
@@ -2631,7 +2636,7 @@ fn pi_head_adm_is_byte_identical_to_the_audited_file() {
     assert_eq!(
         sha256_hex(&bytes[..at + 8]),
         "3809b77a5c05753ac45542a7766687c3bfed9c0868c7d659cf123b5a5434edc6",
-        "the default ADM output of pi-head50m changed outside the dbmd payload"
+        "the default ADM output of title-137-head50m changed outside the dbmd payload"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -2640,7 +2645,7 @@ fn pi_head_adm_is_byte_identical_to_the_audited_file() {
 ///
 /// Its walk read frame headers with a parser of its own that knew only E-AC-3,
 /// and an AC-3 syncframe has its CRC where E-AC-3 has the frame size: on
-/// `talktome-dd51-head.ac3` the walk counted 902 frames and 902 sync errors
+/// `title-171-dd51-head.ac3` the walk counted 902 frames and 902 sync errors
 /// where `info` decodes 1171 frames and finds no sync error, and it exited 7.
 /// The walk now frames with the verifier's framing, so the frame count is the
 /// one `info` reports, the sync errors are no more than `verify` finds, and
@@ -2649,7 +2654,10 @@ fn pi_head_adm_is_byte_identical_to_the_audited_file() {
 #[ignore = "needs OADEC_MEDIA"]
 fn emdf_frames_ac3_streams_as_info_and_verify_do() {
     let media = media_dir();
-    for name in ["clips/talktome-dd51-head.ac3", "clips/pi-dd20-head.ac3"] {
+    for name in [
+        "clips/title-171-dd51-head.ac3",
+        "clips/title-137-dd20-head.ac3",
+    ] {
         let file = media.join(name);
         require(&file);
         let report = |command: &str| -> Value {
@@ -2757,15 +2765,15 @@ fn wave_chunks(bytes: &[u8]) -> Vec<([u8; 4], usize, u64)> {
 /// `verify` counts the change and exits 7, and a delivery decides between 0
 /// and 7 with the faults `verify` uses.
 ///
-/// No stored clip changes configuration (`concat-pi-shaun.thd` splices two
+/// No stored clip changes configuration (`concat-title-137-title-157.thd` splices two
 /// streams with the same one), so the stream is made the way the remediation
-/// report made it: every major sync of the Pi head from byte 1 101 614 on
+/// report made it: every major sync of the title-137 head from byte 1 101 614 on
 /// says 44,1 kHz instead of 48, its CRC repaired, and the cut ends at the last
 /// whole access unit so that the change is the only thing wrong with it.
 #[test]
 #[ignore = "needs OADEC_MEDIA"]
 fn a_configuration_change_leaves_a_consistent_wav_and_exits_7() {
-    let clip = media_dir().join("clips").join("pi-head50m.thd");
+    let clip = media_dir().join("clips").join("title-137-head50m.thd");
     require(&clip);
     let dir = std::env::temp_dir().join(format!("oadec-config-change-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -2879,7 +2887,7 @@ fn first_segment_byte_at_or_after(bytes: &[u8], from: u64) -> (u64, usize, usize
 /// presentation that reads it, and not only through the segment checks the
 /// scan makes.
 ///
-/// One byte of a substream segment of the Pi head, the first at or after byte
+/// One byte of a substream segment of the title-137 head, the first at or after byte
 /// 6 000 000, is inverted; the head is cut at its last whole access unit so
 /// that the byte is the only thing wrong with it, and the same cut without the
 /// change is checked first. Measured, that byte breaks its segment's parity and
@@ -2891,7 +2899,7 @@ fn first_segment_byte_at_or_after(bytes: &[u8], from: u64) -> (u64, usize, usize
 #[test]
 #[ignore = "needs OADEC_MEDIA"]
 fn verify_decode_reports_a_corrupted_segment_in_every_presentation_that_reads_it() {
-    let clip = media_dir().join("clips").join("pi-head50m.thd");
+    let clip = media_dir().join("clips").join("title-137-head50m.thd");
     require(&clip);
     let mut bytes = std::fs::read(&clip).unwrap();
     let (at, substream, end) = first_segment_byte_at_or_after(&bytes, 6_000_000);
@@ -2951,7 +2959,7 @@ fn verify_decode_reports_a_corrupted_segment_in_every_presentation_that_reads_it
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Up (2009) is spliced twice, at access units 54205 and 77078, and `truehdd`
+/// title-214 is spliced twice, at access units 54205 and 77078, and `truehdd`
 /// calls the stream conformant. Both branches must be seen and both must reach
 /// every substream of their access unit, because the decoder skips the lossless
 /// check word where the branch is: the branch that reached the one restart
@@ -2962,7 +2970,7 @@ fn verify_decode_reports_a_corrupted_segment_in_every_presentation_that_reads_it
 #[test]
 #[ignore = "needs OADEC_MEDIA"]
 fn a_branch_reaches_every_presentation() {
-    let clip = media_dir().join("verify-2026-09-14/clips/up-2009.thd");
+    let clip = media_dir().join("verify-2026-09-14/clips/title-214.thd");
     require(&clip);
     let out = Command::new(env!("CARGO_BIN_EXE_oadec"))
         .args(["verify", "--decode", "--json"])

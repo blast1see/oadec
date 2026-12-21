@@ -9,7 +9,7 @@
         <ffoa>auto</ffoa>
         <storage>
           <local>
-            <path>oadec-work\audit\adm\remed\fixture</path>
+            <path>work\audit\adm\remed\fixture</path>
           </local>
         </storage>
       </atmos_mezz>
@@ -61,7 +61,7 @@
       <file_name>authored-scene.mlp</file_name>
       <storage>
         <local>
-          <path>oadec-work\audit\adm\remed\fixture</path>
+          <path>work\audit\adm\remed\fixture</path>
         </local>
       </storage>
     </mlp>
@@ -69,7 +69,7 @@
   <misc>
     <temp_dir>
       <clean_temp>true</clean_temp>
-      <path>oadec-work\audit\adm\remed\fixture\tmp</path>
+      <path>work\audit\adm\remed\fixture\tmp</path>
     </temp_dir>
   </misc>
 </job_config>

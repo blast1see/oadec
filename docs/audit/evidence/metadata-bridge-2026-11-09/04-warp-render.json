@@ -3,7 +3,7 @@
  "method": "The same head encoded with the source's mode (kept) and without one (plain, which becomes warping), each rendered by dlbaudiodecbin of Dolby Reference Player 3.2.0. level_db is as played; render_residual_db is what is left after matching each channel's level. The title with source_warp 1 is the control.",
  "film_heads": [
   {
-   "title": "1917 (2019)",
+   "title": "title-002",
    "source_warp": "0",
    "layout": "5.1",
    "dialnorm_kept": [
@@ -30,7 +30,7 @@
    ]
   },
   {
-   "title": "1917 (2019)",
+   "title": "title-002",
    "source_warp": "0",
    "layout": "7.1",
    "dialnorm_kept": [
@@ -61,7 +61,7 @@
    ]
   },
   {
-   "title": "1917 (2019)",
+   "title": "title-002",
    "source_warp": "0",
    "layout": "2.0",
    "dialnorm_kept": [
@@ -80,7 +80,7 @@
    ]
   },
   {
-   "title": "A Beautiful Mind (2001)",
+   "title": "title-004",
    "source_warp": "3",
    "layout": "5.1",
    "dialnorm_kept": [
@@ -107,7 +107,7 @@
    ]
   },
   {
-   "title": "A Beautiful Mind (2001)",
+   "title": "title-004",
    "source_warp": "3",
    "layout": "7.1",
    "dialnorm_kept": [
@@ -138,7 +138,7 @@
    ]
   },
   {
-   "title": "A Beautiful Mind (2001)",
+   "title": "title-004",
    "source_warp": "3",
    "layout": "2.0",
    "dialnorm_kept": [
@@ -157,7 +157,7 @@
    ]
   },
   {
-   "title": "Alien Covenant (2017)",
+   "title": "title-005",
    "source_warp": "0",
    "layout": "5.1",
    "dialnorm_kept": [
@@ -184,7 +184,7 @@
    ]
   },
   {
-   "title": "Alien Covenant (2017)",
+   "title": "title-005",
    "source_warp": "0",
    "layout": "7.1",
    "dialnorm_kept": [
@@ -215,7 +215,7 @@
    ]
   },
   {
-   "title": "Alien Covenant (2017)",
+   "title": "title-005",
    "source_warp": "0",
    "layout": "2.0",
    "dialnorm_kept": [
@@ -234,7 +234,7 @@
    ]
   },
   {
-   "title": "Awakenings (1990)",
+   "title": "title-024",
    "source_warp": "1",
    "layout": "5.1",
    "dialnorm_kept": [
@@ -261,7 +261,7 @@
    ]
   },
   {
-   "title": "Awakenings (1990)",
+   "title": "title-024",
    "source_warp": "1",
    "layout": "7.1",
    "dialnorm_kept": [
@@ -292,7 +292,7 @@
    ]
   },
   {
-   "title": "Awakenings (1990)",
+   "title": "title-024",
    "source_warp": "1",
    "layout": "2.0",
    "dialnorm_kept": [
@@ -311,7 +311,7 @@
    ]
   },
   {
-   "title": "Blade Runner 2049 (2017)",
+   "title": "title-037",
    "source_warp": "3",
    "layout": "5.1",
    "dialnorm_kept": [
@@ -338,7 +338,7 @@
    ]
   },
   {
-   "title": "Blade Runner 2049 (2017)",
+   "title": "title-037",
    "source_warp": "3",
    "layout": "7.1",
    "dialnorm_kept": [
@@ -369,7 +369,7 @@
    ]
   },
   {
-   "title": "Blade Runner 2049 (2017)",
+   "title": "title-037",
    "source_warp": "3",
    "layout": "2.0",
    "dialnorm_kept": [

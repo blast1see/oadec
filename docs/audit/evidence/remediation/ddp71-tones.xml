@@ -9,7 +9,7 @@
         <ffoa>auto</ffoa>    <!-- string -->
         <storage>
           <local>
-            <path>oadec-work\audit\remediation\ddp71-truth</path>    <!-- string -->
+            <path>work\audit\remediation\ddp71-truth</path>    <!-- string -->
           </local>
         </storage>
       </wav>
@@ -60,7 +60,7 @@
       <file_name>tones71.ec3</file_name>    <!-- string -->
       <storage>
         <local>
-          <path>oadec-work\audit\remediation\ddp71-truth</path>    <!-- string -->
+          <path>work\audit\remediation\ddp71-truth</path>    <!-- string -->
         </local>
       </storage>
     </ec3>
@@ -68,7 +68,7 @@
   <misc>
     <temp_dir>
       <clean_temp>true</clean_temp>
-      <path>oadec-work\audit\remediation\ddp71-truth</path>
+      <path>work\audit\remediation\ddp71-truth</path>
     </temp_dir>
   </misc>
 </job_config>

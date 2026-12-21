@@ -10,7 +10,7 @@ copied from a commercial title.
 | `authored-scene.json` | 1 372 | `1c12a6255439012927293e83b467edb98085bc02014fd6791f6eff7e0c0316c7` | the scene, written by hand |
 | `authored-scene.ec3` | 112 896 | `c4481f2599328b3c21c98b9f8390bca7ec448077937bf41f74f834ce89f9efe8` | Dolby Encoding Engine 5.2.1, job `fixture-joc.xml` (E-AC-3 JOC, 448 kbit/s) |
 | `authored-scene.mlp` | 546 456 | `d782d604093578e8c73a190e37ef7a6f7a4b5b7421cfaa274f9bfd406b026061` | Dolby Encoding Engine 5.2.1, job `fixture-thd.xml` (TrueHD Atmos, 12 spatial clusters) |
-| `fixture-joc.xml`, `fixture-thd.xml` | | `093e98de811a516936d87a9165a85434636bdebcdffef11cda6d8e6219960388`, `cd81ee244a5500565fd34d95197c50d5a0f4e772df27c41e931b0b0499143343` | the DEE jobs, verbatim but for the work directory's name (their paths name where they ran) |
+| `fixture-joc.xml`, `fixture-thd.xml` | | `1c7e8f18e04205f9413aaaa58a4553236aada7a328ad7551447bb5cf36332ed8`, `705e00a3e39ef29b0b28fdbb60e063eb902f454060c5b02d16cb53129c0334fc` | the DEE jobs, verbatim but for the work directory's name (their paths name where they ran) |
 
 ## DVD-Audio (FBB) streams
 
@@ -118,7 +118,7 @@ dee\dee.exe --xml fixture-thd.xml     # writes authored-scene.mlp
 ```
 
 The jobs expect the DAMF set and the outputs under
-`oadec-work\audit\adm\remed\fixture`; adjust the four `<path>` elements
+`work\audit\adm\remed\fixture`; adjust the four `<path>` elements
 for another machine. A regenerated encode is not guaranteed byte-identical to
 the committed one; the tests assert structure and identity, not the encoder's
 bytes.

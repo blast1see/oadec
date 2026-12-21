@@ -9,7 +9,7 @@
         <ffoa>auto</ffoa>    <!-- string -->
         <storage>
           <local>
-            <path>oadec-work\audit\remediation\truth</path>    <!-- string -->
+            <path>work\audit\remediation\truth</path>    <!-- string -->
           </local>
         </storage>
       </atmos_mezz>
@@ -61,7 +61,7 @@
       <file_name>scene-drc-off.mlp</file_name>    <!-- string -->
       <storage>
         <local>
-          <path>oadec-work\audit\remediation\truth</path>    <!-- string -->
+          <path>work\audit\remediation\truth</path>    <!-- string -->
         </local>
       </storage>
     </mlp>
@@ -69,7 +69,7 @@
   <misc>
     <temp_dir>
       <clean_temp>true</clean_temp>
-      <path>oadec-work\audit\remediation\truth</path>
+      <path>work\audit\remediation\truth</path>
     </temp_dir>
   </misc>
 </job_config>
