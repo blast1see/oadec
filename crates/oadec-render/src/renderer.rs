@@ -35,10 +35,10 @@ use oadec_spatial::program::{
 };
 
 use crate::direct::{
-    BedMode, Distribution, bed_gains_with, bed_position, is_lfe, measured_as_object, object_gains,
-    speaker_anchored_gains,
+    BedMode, Distribution, bed_gains_with, bed_position, is_lfe, is_wide_or_top_middle,
+    measured_as_object, object_gains_with_positions, speaker_anchored_gains,
 };
-use crate::layout::Layout;
+use crate::layout::{Layout, Speaker};
 use crate::point::PointPanner;
 use crate::trim::{LayoutTrim, Trims};
 
@@ -246,6 +246,13 @@ fn surrounds_at_the_back(layout: &Layout, small: SmallLayout) -> bool {
     matches!(layout.name, "5.1.2" | "5.1.4") && small == SmallLayout::Downmix(WarpMode::Normal)
 }
 
+fn panner_target((i, speaker): (usize, &Speaker), at_the_back: bool) -> (usize, [f64; 3]) {
+    match (speaker.name, speaker.position) {
+        ("Ls" | "Rs", [x, _, z]) if at_the_back => (i, [x, -1.0, z]),
+        (_, position) => (i, position),
+    }
+}
+
 /// Errors of the renderer.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RenderError {
@@ -382,9 +389,10 @@ const fn ramp_of(state: &ElementState) -> u32 {
 /// channel is trimmed, if it is. Under [`BedMode::Object`], where
 /// [`measured_as_object`] says so, the panner at the channel's nominal
 /// position, on the 5.1 and 2.0 of a downmix (`fold`, of the downmix
-/// `small`) through the 5.1 of room balance, trimmed there, but where
-/// `small` is the Pro Logic IIx downmix, whose beds were not measured;
-/// under [`BedMode::SpeakerAnchored`], and [`BedMode::Object`] elsewhere,
+/// `small`) through the 5.1 of room balance, trimmed there. In normal mode,
+/// the wide and top middle pairs use the object panner's surround positions.
+/// Under [`BedMode::SpeakerAnchored`] and in the table-driven cases of
+/// [`BedMode::Object`], including the Pro Logic IIx downmix, the bed row uses
 /// TS 103 448 table 6 of the output layout, or of the 5.1 of a downmix with
 /// the 2.0 its Lo/Ro, untrimmed; otherwise, and for the LFE, the layout the
 /// panner works in, folded.
@@ -396,18 +404,29 @@ fn bed_row(
     mode: BedMode,
     back_pair: bool,
 ) -> (Vec<f64>, Option<[f32; 3]>) {
+    let wide_or_top_middle = is_wide_or_top_middle(channel);
     let measured_downmix = fold.is_none() || small != SmallLayout::Downmix(WarpMode::ProLogicIIx);
+    let measured_downmix = if wide_or_top_middle {
+        matches!(small, SmallLayout::Downmix(mode) if mode != WarpMode::ProLogicIIx)
+    } else {
+        measured_downmix
+    };
     if mode == BedMode::Object && measured_as_object(layout, channel) && measured_downmix {
         let at = bed_position(channel);
+        let normal = wide_or_top_middle && small == SmallLayout::Downmix(WarpMode::Normal);
         let balance = fold
+            .filter(|_| !normal)
             .map(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping)).expect("a downmix"));
-        let inner = balance.as_ref().map_or(layout, |f| f.inner);
+        let bed_fold = if normal { fold } else { balance.as_ref() };
+        let inner = bed_fold.map_or(layout, |f| f.inner);
         let placed = if balance.as_ref().is_some_and(|f| f.warp) {
             warped(at)
         } else {
             at
         };
-        let gains = fold_gains(balance.as_ref(), &object_gains(inner, placed));
+        let at_the_back = normal && surrounds_at_the_back(layout, small);
+        let panned = object_gains_with_positions(inner, placed, |s| panner_target(s, at_the_back));
+        let gains = fold_gains(bed_fold, &panned);
         return (gains, Some(at.map(|v| v as f32)));
     }
     let mode = if mode == BedMode::Object {
@@ -554,10 +573,7 @@ impl Renderer {
             .iter()
             .enumerate()
             .filter(|(_, s)| !s.lfe)
-            .map(|(i, s)| match (s.name, s.position) {
-                ("Ls" | "Rs", [x, _, z]) if at_the_back => (i, [x, -1.0, z]),
-                (_, position) => (i, position),
-            })
+            .map(|s| panner_target(s, at_the_back))
             .unzip();
         let back_pair = [BedChannel::Lb, BedChannel::Rb]
             .iter()
@@ -2139,9 +2155,8 @@ mod tests {
 
     /// Bed channels follow table 6 where a point at their position would
     /// not: the wide channel to the front alone at -3 dB, the top side
-    /// between the top front and top back of 7.1.4 (two channels whose
-    /// render was not measured, so table 6 by default too), the top front
-    /// of 7.1 into its side surround at -3 dB (under the table 6 reading).
+    /// between the top front and top back of 7.1.4, the top front of 7.1
+    /// into its side surround at -3 dB.
     #[test]
     fn beds_go_by_table_6() {
         let elements = [
@@ -2150,12 +2165,12 @@ mod tests {
             spec(Element::Bed(BedChannel::Tfl)),
         ];
         for (name, input, routes, table) in [
-            ("7.1.4", [1.0, 0.0, 0.0], &[("L", H)][..], false),
+            ("7.1.4", [1.0, 0.0, 0.0], &[("L", H)][..], true),
             (
                 "7.1.4",
                 [0.0, 1.0, 0.0],
                 &[("Rtf", H), ("Rtb", H)][..],
-                false,
+                true,
             ),
             ("7.1", [0.0, 0.0, 1.0], &[("Lss", H)][..], true),
             ("7.1", [0.0, 0.0, 1.0], &[("L", 1.0)][..], false),
@@ -2405,24 +2420,133 @@ mod tests {
         ));
     }
 
-    /// The top side and wide channels use table 6. Beds on 9.1.6 keep
-    /// the untrimmed BS.2127-1 clause 8 path, and the LFE goes to the LFE.
+    #[test]
+    fn wide_and_middle_top_beds_follow_the_effective_warp_mode() {
+        use BedChannel::{Ls, Lw, Rw, Tsl, Tsr};
+        use WarpMode::{LoRo, Normal, Warping};
+        for (name, mode, channel, expected) in [
+            ("5.1", Normal, Lw, &[("L", 0.96808), ("Ls", 0.25065)][..]),
+            ("5.1", Normal, Rw, &[("R", 0.96808), ("Rs", 0.25065)]),
+            ("5.1", Normal, Tsl, &[("L", 0.70709), ("Ls", 0.70712)]),
+            ("5.1", Normal, Tsr, &[("R", 0.70709), ("Rs", 0.70712)]),
+            ("5.1", LoRo, Tsl, &[("Ls", 1.0)]),
+            ("5.1", Warping, Tsr, &[("Rs", 1.0)]),
+            ("5.1.2", Normal, Rw, &[("R", 0.96808), ("Rs", 0.25065)]),
+            ("5.1.2", Normal, Tsr, &[("Rtm", 1.0)]),
+            ("5.1.2", LoRo, Lw, &[("L", 0.87435), ("Ls", 0.48530)]),
+            ("5.1.4", Normal, Lw, &[("L", 0.96808), ("Ls", 0.25065)]),
+            ("5.1.4", Normal, Tsl, &[("Ltf", H), ("Ltb", H)]),
+            ("5.1.4", Warping, Rw, &[("R", 0.87435), ("Rs", 0.48530)]),
+            ("7.1.4", Normal, Lw, &[("L", 0.87435), ("Lss", 0.48530)]),
+            ("7.1.4", Warping, Lw, &[("L", 0.87435), ("Lss", 0.48530)]),
+            ("2.0", Normal, Tsl, &[("L", H * (1.0 + db(-3.0)))]),
+            ("2.0", Warping, Tsr, &[("R", db(-3.0))]),
+            ("5.1", Normal, Ls, &[("Ls", 1.0)]),
+        ] {
+            let got = bed_levels(name, channel, &Trims::Off, mode);
+            for (speaker, gain_db) in layout(name).unwrap().speakers.iter().zip(got) {
+                if let Some((_, gain)) = expected.iter().find(|(label, _)| *label == speaker.name) {
+                    assert!(
+                        (gain_db - 20.0 * gain.log10()).abs() <= 0.01,
+                        "{name} {mode:?} {channel:?} {}: {gain_db}",
+                        speaker.name
+                    );
+                } else {
+                    assert!(gain_db <= -100.0, "{name} {mode:?} {channel:?} {speaker:?}");
+                }
+            }
+        }
+        for (channel, speaker, trim_db) in [(Lw, "L", -3.0 * (5.0 / 31.0) / 0.6), (Tsl, "Ls", -3.0)]
+        {
+            let i = layout("5.1").unwrap().index(speaker).unwrap();
+            let dry = bed_levels("5.1", channel, &Trims::Off, Normal)[i];
+            let auto = bed_levels("5.1", channel, &Trims::Automatic, Normal)[i];
+            assert!((auto - dry - trim_db).abs() < 1e-5, "{channel:?}");
+        }
+    }
+
+    #[test]
+    fn wide_and_middle_top_beds_keep_table_6_in_direct_and_pro_logic_iix() {
+        for name in ["2.0", "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2", "7.1.4"] {
+            let target = layout(name).unwrap();
+            for small in [
+                SmallLayout::Direct,
+                SmallLayout::Downmix(WarpMode::ProLogicIIx),
+            ] {
+                let fold = fold_for(target, small);
+                for channel in [
+                    BedChannel::Lw,
+                    BedChannel::Rw,
+                    BedChannel::Tsl,
+                    BedChannel::Tsr,
+                ] {
+                    let gains = |mode| bed_row(target, fold.as_ref(), small, channel, mode, false);
+                    assert_eq!(gains(BedMode::Object), gains(BedMode::SpeakerAnchored));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_and_middle_top_beds_render_alongside_distributed_sides() {
+        for (mask, channel, speaker, gain) in [
+            (271, BedChannel::Lw, "Lss", 0.46344814),
+            (79, BedChannel::Tsl, "Lss", 0.84194696),
+        ] {
+            let input_bed = distribution_bed(mask);
+            let target = layout("7.1").unwrap();
+            let elements: Vec<_> = input_bed
+                .channels
+                .iter()
+                .map(|&ch| spec(Element::Bed(ch)))
+                .collect();
+            let mut renderer = Renderer::new(target, &elements).unwrap();
+            renderer.set_bed_distribution(true, &[input_bed], 0);
+            let mut plain = Renderer::new(target, &elements).unwrap();
+            for (index, element) in elements.iter().enumerate() {
+                if !matches!(element.kind, Element::Bed(ch) if ch == channel || ch == BedChannel::Ls)
+                {
+                    continue;
+                }
+                renderer
+                    .push(index, renderer.position, &bed(Gain::Db(0), 0))
+                    .unwrap();
+                plain
+                    .push(index, plain.position, &bed(Gain::Db(0), 0))
+                    .unwrap();
+                let mut input = vec![0.0; elements.len()];
+                input[index] = 1.0;
+                let distributed = run(&mut renderer, &input);
+                let ordinary = run(&mut plain, &input);
+                if element.kind == Element::Bed(BedChannel::Ls) {
+                    let rear = target.index("Lrs").unwrap();
+                    assert!(distributed[rear] > 0.40);
+                    assert_eq!(ordinary[rear], 0.0);
+                } else {
+                    assert_eq!(distributed, ordinary);
+                    let actual = f64::from(distributed[target.index(speaker).unwrap()]);
+                    assert!((20.0 * (actual / gain).log10()).abs() <= 0.01);
+                }
+            }
+        }
+    }
+
+    /// Beds on 9.1.6 keep the untrimmed BS.2127-1 clause 8 path, and the LFE goes to the LFE.
     /// Under the Lo/Ro downmix the channels covered by the object rule
     /// still take the 5.1 of room balance.
     #[test]
     fn beds_outside_the_object_rule_keep_their_routing() {
         let a = Trims::Automatic;
         let normal = WarpMode::Normal;
-        let five = layout("5.1").unwrap();
-        let tsl = bed_levels("5.1", BedChannel::Tsl, &a, normal);
-        assert!(
-            (tsl[five.index("Ls").unwrap()] + 3.0103).abs() < 1e-3,
-            "{tsl:?}"
-        );
-        let lw = bed_levels("7.1", BedChannel::Lw, &a, normal);
-        assert!((lw[0] + 3.0103).abs() < 1e-3, "{lw:?}");
         let nine = layout("9.1.6").unwrap();
-        for ch in [BedChannel::Ls, BedChannel::Tbl] {
+        for ch in [
+            BedChannel::Ls,
+            BedChannel::Tbl,
+            BedChannel::Lw,
+            BedChannel::Rw,
+            BedChannel::Tsl,
+            BedChannel::Tsr,
+        ] {
             let got = bed_levels("9.1.6", ch, &a, normal);
             let want = bed_gains(nine, ch);
             for (g, w) in got.iter().zip(&want) {

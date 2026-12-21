@@ -299,8 +299,12 @@ during the identity check. For DAMF, ADM and render, the
 destination names are checked before the writers open them. Keep those
 paths stable between the check and the open.
 
-Redirecting a file to standard input and passing the same file to `-o`
-can overwrite the input.
+A file redirected to standard input is protected as a named input is.
+Audio files, reports and HRIR inputs are checked against each other before
+an event log or an output is opened. The check covers the names a decode may
+generate, later parts and channel files included. On Windows an alternate
+data stream counts as its base file. A shell that empties a file for `>`
+does so before oadec starts, which no check can undo.
 
 With `-p all --split-mono`, the first decoded frame gives each
 presentation's actual output channels and thus its final file names.

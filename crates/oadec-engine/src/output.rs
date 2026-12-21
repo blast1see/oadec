@@ -613,8 +613,80 @@ fn create_file(path: &Path, input: &OutputGuard) -> io::Result<File> {
     Ok(file)
 }
 
-/// Guards a file input when opening the files a decode writes. A stream
-/// supplied in memory or on standard input uses the default, empty guard.
+/// Duplicates a standard stream only when it is a redirected regular file.
+///
+/// # Errors
+/// If an open stream cannot be inspected or duplicated.
+pub fn regular_handle(
+    #[cfg(unix)] stream: &impl std::os::fd::AsFd,
+    #[cfg(windows)] stream: &impl std::os::windows::io::AsHandle,
+    #[cfg(not(any(unix, windows)))] _stream: &impl Sized,
+) -> io::Result<Option<File>> {
+    #[cfg(unix)]
+    let owned = stream.as_fd().try_clone_to_owned();
+    #[cfg(windows)]
+    let owned = stream.as_handle().try_clone_to_owned();
+    #[cfg(any(unix, windows))]
+    {
+        // A closed standard channel is not a redirected regular file.
+        #[cfg(unix)]
+        const CLOSED: i32 = 9;
+        #[cfg(windows)]
+        const CLOSED: i32 = 6;
+        let owned = match owned {
+            Ok(owned) => owned,
+            Err(error) if error.raw_os_error() == Some(CLOSED) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let file = File::from(owned);
+        Ok(is_regular(&file)?.then_some(file))
+    }
+    #[cfg(not(any(unix, windows)))]
+    Ok(None)
+}
+
+/// Whether a handle refers to an ordinary file rather than a stream device.
+///
+/// # Errors
+/// If the handle cannot be inspected.
+pub fn is_regular(file: &File) -> io::Result<bool> {
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if special_file(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // Windows supplies synthetic file information for a pipe.
+        // It has no timestamps and rejects a file lock as unsupported.
+        if metadata.creation_time() == 0 {
+            match file.try_lock() {
+                Ok(()) => file.unlock()?,
+                Err(std::fs::TryLockError::Error(error)) if special_file(&error) => {
+                    return Ok(false);
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(metadata.is_file())
+}
+
+fn special_file(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(1 | 6 | 50 | 109 | 232 | 233)) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::BrokenPipe
+    )
+}
+
+/// Guards a file input when opening the files a decode writes. Pipes and
+/// streams supplied in memory use the default, empty guard.
 #[derive(Clone, Debug, Default)]
 pub struct OutputGuard {
     #[cfg(unix)]
@@ -624,6 +696,45 @@ pub struct OutputGuard {
 }
 
 impl OutputGuard {
+    /// Protects the regular file redirected to standard input, if any.
+    ///
+    /// # Errors
+    /// If the standard input handle cannot be inspected.
+    pub fn for_stdin() -> io::Result<Self> {
+        regular_handle(&io::stdin())?
+            .map_or_else(|| Ok(Self::default()), |file| Self::for_open_input(&file))
+    }
+
+    /// Rejects two names that refer to the same regular file or would create
+    /// the same new file. Windows data streams reserve their base file.
+    ///
+    /// # Errors
+    /// If the paths alias or cannot safely be resolved.
+    pub fn check_distinct(path: &Path, other: &Path) -> io::Result<()> {
+        let a = base_file(path);
+        let b = base_file(other);
+        let same = match (a.metadata(), b.metadata()) {
+            (Ok(first), Ok(second)) if first.is_file() && second.is_file() => {
+                same_existing_file(&a, &b, &first, &second)?
+            }
+            _ => match (location(&a)?, location(&b)?) {
+                (Some(a), Some(b)) => same_name(&a, &b),
+                _ => false,
+            },
+        };
+        if same {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} shares a destination with {}",
+                    path.display(),
+                    other.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn for_input(path: &Path) -> io::Result<Self> {
         let metadata = std::fs::metadata(path)?;
         if !metadata.is_file() {
@@ -758,43 +869,36 @@ impl OutputGuard {
     /// # Errors
     /// An alias, or a target whose identity cannot be checked.
     pub fn check_open_target(&self, path: &Path) -> io::Result<()> {
-        let metadata = match path.metadata() {
-            Ok(metadata) if metadata.is_file() => metadata,
-            Ok(_) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
+        let path = base_file(path);
         #[cfg(unix)]
-        self.check_regular(path, &metadata)?;
+        if self.identity.is_some()
+            && let Ok(metadata) = path.metadata()
+            && metadata.is_file()
+        {
+            self.check_regular(&path, &metadata)?;
+        }
         #[cfg(windows)]
-        if let Some(input) = &self.input {
-            use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
-            if metadata.creation_time() == input.metadata()?.creation_time() {
-                const SHARE_DELETE: u32 = 0x4;
-                const SHARING_VIOLATION: i32 = 32;
-                match File::options()
-                    .read(true)
-                    .share_mode(SHARE_DELETE)
-                    .open(path)
-                {
-                    Ok(_) => {}
-                    Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => {
-                        return Err(Self::input_alias(path));
-                    }
-                    Err(e) => return Err(e),
-                }
+        if let Some(input) = &self.input
+            && let Ok(metadata) = path.metadata()
+            && metadata.is_file()
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if metadata.creation_time() == input.metadata()?.creation_time()
+                && Self::same_open_file(input, &File::open(base_file(&path.canonicalize()?))?)?
+            {
+                return Err(Self::input_alias(&path));
             }
         }
         #[cfg(not(any(unix, windows)))]
-        let _ = metadata;
+        let _ = path;
         Ok(())
     }
 
     /// Whether two open regular file handles identify the same file.
     ///
     /// # Errors
-    /// If a handle cannot be inspected or the filesystem refuses a lock
-    /// used to distinguish open handles on Windows.
+    /// If a handle cannot be inspected or a Windows file already has an
+    /// incompatible lock. The probe releases its locks before returning.
     pub fn same_open_file(first: &File, second: &File) -> io::Result<bool> {
         let (a, b) = (first.metadata()?, second.metadata()?);
         if !a.is_file() || !b.is_file() {
@@ -811,6 +915,8 @@ impl OutputGuard {
             if a.creation_time() != b.creation_time() {
                 return Ok(false);
             }
+            second.try_lock().map_err(io::Error::from)?;
+            second.unlock()?;
             first.try_lock().map_err(io::Error::from)?;
             let same = match second.try_lock() {
                 Ok(()) => second.unlock().map(|()| false),
@@ -886,6 +992,130 @@ impl OutputGuard {
         }
         Ok(())
     }
+}
+
+/// The name whose identity is shared by every data stream on a Windows file.
+#[must_use]
+pub fn base_file(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+        if let Some(name) = path.file_name() {
+            let wide: Vec<_> = name.encode_wide().collect();
+            if let Some(colon) = wide.iter().position(|&ch| ch == u16::from(b':')) {
+                let base = std::ffi::OsString::from_wide(&wide[..colon]);
+                return path.with_file_name(base).into();
+            }
+        }
+    }
+    path.into()
+}
+
+fn same_name(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+fn same_existing_file(
+    a: &Path,
+    b: &Path,
+    first: &std::fs::Metadata,
+    second: &std::fs::Metadata,
+) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let _ = (a, b);
+        use std::os::unix::fs::MetadataExt as _;
+        Ok((first.dev(), first.ino()) == (second.dev(), second.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if first.creation_time() != second.creation_time() {
+            return Ok(false);
+        }
+        if a == b || a.canonicalize()? == b.canonicalize()? {
+            return Ok(true);
+        }
+        OutputGuard::same_open_file(&File::open(a)?, &File::open(b)?)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (first, second);
+        Ok(a.canonicalize()? == b.canonicalize()?)
+    }
+}
+
+/// A regular file location, including a name that has yet to be created.
+/// Existing special files have no location to protect.
+///
+/// # Errors
+/// If a path cannot be resolved, for example if it is a dangling symlink.
+pub fn location(path: &Path) -> io::Result<Option<PathBuf>> {
+    let base = base_file(path);
+    let path = base.as_ref();
+    if path.metadata().is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    if dos_device(path) && path.canonicalize().is_err() {
+        return Ok(None);
+    }
+    resolved_path(path).map(Some)
+}
+
+#[cfg(windows)]
+fn dos_device(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    if matches!(path.components().next(), Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim())
+    {
+        return false;
+    }
+    let name = path.file_name().or_else(|| match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::DeviceNS(name) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    });
+    name.is_some_and(|name| {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        let stem = upper.split('.').next().unwrap_or_default().trim_end();
+        matches!(stem, "NUL" | "CON" | "PRN" | "AUX" | "CONIN$" | "CONOUT$")
+            || ["COM", "LPT"].iter().any(|&prefix| {
+                stem.strip_prefix(prefix).is_some_and(|n| {
+                    matches!(
+                        n,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+            })
+    })
+}
+
+fn resolved_path(path: &Path) -> io::Result<PathBuf> {
+    if let Ok(resolved) = path.canonicalize() {
+        return Ok(resolved);
+    }
+    // A dangling link can become the same destination once the log is made.
+    // Refuse it while the link is still safe to leave untouched.
+    if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return Err(io::Error::other("unresolved destination symlink"));
+    }
+    let absolute = std::path::absolute(path)?;
+    let Some(name) = absolute.file_name() else {
+        return Ok(absolute);
+    };
+    let parent = absolute.parent().unwrap_or(Path::new("."));
+    if parent == absolute {
+        return Ok(absolute);
+    }
+    // Resolve the first existing ancestor for an output directory a writer
+    // may create later.
+    Ok(resolved_path(parent)?.join(name))
 }
 
 /// `e`, what a write to `path`, or its closing, failed with, with the file

@@ -27,6 +27,7 @@ mod eac3_fields;
 mod ecpl_inject;
 mod events;
 mod every;
+mod files;
 mod joc_config;
 mod joc_offset;
 mod object_report;
@@ -974,7 +975,10 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     let cli = Cli::parse_from(args);
-    let result = events::start(&cli.command).and_then(|_| execute(cli.command));
+    let mut event_paths = Vec::new();
+    let result = files::check(&cli.command, &mut event_paths)
+        .and_then(|_| events::start(&cli.command, &event_paths))
+        .and_then(|_| execute(cli.command));
     let code = match result {
         Ok(code) => code,
         Err(err) => {
@@ -1753,9 +1757,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         let free = joc_tap
                             .as_deref()
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
-                        match free.and_then(|()| {
-                            object_report.check(&source, &output, &options, joc_tap.as_deref())
-                        }) {
+                        match free.and_then(|()| object_report.check(&source, &output, &options)) {
                             Err(e) => Err(e),
                             Ok(()) => {
                                 run_eac3_objects(

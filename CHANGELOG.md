@@ -13,9 +13,19 @@ Semantic Versioning.
   7.1, 7.1.2, 7.1.4 and binaural. An unmeasured bed set keeps its ordinary
   routing and the render says so. Streams without the flag render as before.
   See [docs/render.md](docs/render.md#bed-channel-distribution).
+- `--render` places wide (Lw, Rw) and top middle (Tsl, Tsr) bed channels as
+  Dolby's renderer was measured to on 5.1 to 7.1.4: panned at their nominal
+  positions and trimmed there, by the stream's warp mode. 2.0 and binaural
+  follow from that. Table 6 of TS 103 448 decided them before.
 
 ### Fixed
 
+- Output, report, event log, trace and HRIR names that lead to the same file,
+  or to the input, are refused before anything is opened. This covers a file
+  redirected to standard input, generated channel and part names, hard links
+  and Windows data streams, and the `atmos-author`, `thd-demux`, `repair` and
+  E-AC-3 rewrite commands. Some of these used to overwrite the input or an
+  output and exit 0. See [docs/output.md](docs/output.md).
 - TrueHD object events and their ramps at 88.2 and 96 kHz are placed on the
   stream's own sample clock in renders, DAMF, ADM and event listings; they
   were early and short before. Measured at 96 kHz, applied to 88.2 kHz by
@@ -3165,7 +3175,7 @@ reports under Fixed.
   data rate in the major sync and may change it at a branch and nowhere else,
   so the change is the stream saying that access unit is one. This model
   counted those changes and never used them: it judged a branch only where a
-  clock jumped, and a library TrueHD track spliced twice splices once
+  clock jumped, and title-214 splices once
   without moving either clock. Six of
   its lossless check words failed, in a stream `truehdd` calls conformant;
   four survived the fix that gave the branch to every substream of its access

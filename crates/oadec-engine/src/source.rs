@@ -33,6 +33,7 @@ pub struct Source {
     /// Who is told how far a walk over the stream has got; nobody, unless
     /// the source was given a watcher.
     watcher: Option<Arc<dyn Watcher>>,
+    redirected_input: crate::output::OutputGuard,
 }
 
 /// Who is told how far a walk over a source has got.
@@ -162,18 +163,19 @@ impl Source {
             name: path.display().to_string(),
             from: From::File(path.to_path_buf()),
             watcher: None,
+            redirected_input: crate::output::OutputGuard::default(),
         }
     }
 
     /// Protects a named file input when the decode opens an output. The
-    /// guard has no file to protect for in-memory and one-pass readers.
+    /// guard also protects a regular file redirected to standard input.
     ///
     /// # Errors
     /// When the file input cannot be inspected or held for reading.
     pub fn output_guard(&self) -> io::Result<crate::output::OutputGuard> {
         match &self.from {
             From::File(path) => crate::output::OutputGuard::for_input(path),
-            _ => Ok(crate::output::OutputGuard::default()),
+            _ => Ok(self.redirected_input.clone()),
         }
     }
 
@@ -184,6 +186,7 @@ impl Source {
             name: name.into(),
             from: From::Memory(bytes.into()),
             watcher: None,
+            redirected_input: crate::output::OutputGuard::default(),
         }
     }
 
@@ -210,8 +213,11 @@ impl Source {
     /// When standard input is a terminal, which has no stream to give, and
     /// when reading it fails.
     pub fn stdin() -> io::Result<Self> {
-        Self::read_whole(STDIN_NAME, piped_stdin()?.lock())
-            .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))
+        let redirected_input = crate::output::OutputGuard::for_stdin()?;
+        let mut source = Self::read_whole(STDIN_NAME, piped_stdin()?.lock())
+            .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))?;
+        source.redirected_input = redirected_input;
+        Ok(source)
     }
 
     /// Standard input, to be read once as it arrives: the head that tells
@@ -221,8 +227,11 @@ impl Source {
     /// # Errors
     /// When standard input is a terminal, and when reading its head fails.
     pub fn stdin_once() -> io::Result<Self> {
-        Self::once(STDIN_NAME, piped_stdin()?)
-            .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))
+        let redirected_input = crate::output::OutputGuard::for_stdin()?;
+        let mut source = Self::once(STDIN_NAME, piped_stdin()?)
+            .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))?;
+        source.redirected_input = redirected_input;
+        Ok(source)
     }
 
     /// A stream that is read once, as it arrives, under the name a report
@@ -258,6 +267,7 @@ impl Source {
                 rest: Mutex::new(Some(Box::new(from))),
             })),
             watcher: None,
+            redirected_input: crate::output::OutputGuard::default(),
         })
     }
 
@@ -292,6 +302,7 @@ impl Source {
             name: name.into(),
             from: From::Pieces(pieces(from, PIECE)?.into()),
             watcher: None,
+            redirected_input: crate::output::OutputGuard::default(),
         })
     }
 
@@ -567,6 +578,7 @@ mod tests {
                 name: "piped".to_string(),
                 from: From::Pieces(pieces(&bytes[..], len).expect("read").into()),
                 watcher: None,
+                redirected_input: crate::output::OutputGuard::default(),
             };
             assert_eq!(source.size().expect("a size"), 1000);
             assert_eq!(all(&source), bytes, "pieces of {len}");
