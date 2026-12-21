@@ -75,11 +75,12 @@ fn with_objects_at(rate: u32, objects: usize, seed: u64, units: usize) -> Made {
         dynamic_object_count: (channels - 1) as u8,
     });
     let plain = |n: usize| vec![Coding::default(); n];
-    let plan = UnitPlan::uniform(&[SPA], &plain(2))
-        .over(UnitPlan::uniform(&[SPA], &plain(4)))
-        .over(UnitPlan::uniform(&[SPA], &plain(2)))
-        .over(UnitPlan::uniform(&[SPA], &plain(objects)));
-    let n = units * SPA;
+    let samples = if rate >= 88_200 { 2 * SPA } else { SPA };
+    let plan = UnitPlan::uniform(&[samples], &plain(2))
+        .over(UnitPlan::uniform(&[samples], &plain(4)))
+        .over(UnitPlan::uniform(&[samples], &plain(2)))
+        .over(UnitPlan::uniform(&[samples], &plain(objects)));
+    let n = units * samples;
     Made {
         layout,
         plans: vec![plan; units],
@@ -112,6 +113,8 @@ enum Kind {
     /// Its first object active, with additional table data, which an object
     /// output drops and counts (`additional-table-data-dropped`).
     Table,
+    /// An active update with both kinds of payload offset and a ramp.
+    Timed,
     /// An LFE before its objects, where the major sync declares objects
     /// alone: the first column moves to another element.
     Lfe,
@@ -129,14 +132,26 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
             ..InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)
         }];
     }
-    let element = ObjectElement {
-        timing: Timing {
+    let timing = if matches!(kind, Kind::Timed) {
+        blocks[0] = vec![InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)];
+        Timing {
+            sample_offset: SampleOffset::Bits(17),
+            blocks: vec![BlockTiming {
+                offset_factor: 1,
+                ramp: Ramp::Bits(71),
+            }],
+        }
+    } else {
+        Timing {
             sample_offset: SampleOffset::Zero,
             blocks: vec![BlockTiming {
                 offset_factor: 0,
                 ramp: Ramp::Code(0),
             }],
-        },
+        }
+    };
+    let element = ObjectElement {
+        timing,
         reserved: None,
         objects: blocks,
     };
@@ -153,16 +168,20 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
 }
 
 /// An Evolution frame of one Object Audio Metadata payload: version 0, key
-/// 0, payload id 11 with no sample offset, duration, group or codec data
+/// 0, payload id 11 with an optional sample offset, no duration, group or codec data
 /// and the discard flag set, the end of the payloads, and a protection
 /// word of one byte (TS 103 420 clause 8.2, the container of TS 102 366
 /// Annex H).
-fn evolution_frame(payload: &[u8]) -> Vec<u8> {
+fn evolution_frame(payload: &[u8], offset: Option<u64>) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put(2, 0);
     w.put(3, 0);
     w.put(5, 11);
-    for _ in 0..4 {
+    w.put_bool(offset.is_some());
+    if let Some(offset) = offset {
+        put_variable_bits(&mut w, 11, 2, offset).expect("the offset writes");
+    }
+    for _ in 0..3 {
         w.put_bool(false);
     }
     w.put_bool(true);
@@ -174,6 +193,34 @@ fn evolution_frame(payload: &[u8]) -> Vec<u8> {
     w.put(8, 0);
     w.align(8);
     w.into_bytes()
+}
+
+#[test]
+fn truehd_object_outputs_place_events_at_the_stream_rate() {
+    let dir = temp("stream-rate");
+    for (rate, step, first, ramp) in [(48_000, 40, 56, 71), (96_000, 80, 104, 142)] {
+        let audio = with_objects_at(rate, 4, 1, PART)
+            .stream()
+            .expect("it writes");
+        let source = with_payloads_of(&units(&audio), |_| None, Kind::Timed).concat();
+        for metadata_only in [false, true] {
+            let name = format!("{rate}-{metadata_only}");
+            let opts = Options {
+                all_events: true,
+                metadata_only,
+                ..Options::default()
+            };
+            let (said, code) = write(&dir, &name, &source, &opts, false);
+            assert_eq!(code, 0, "{said}");
+            let metadata =
+                std::fs::read_to_string(dir.join(format!("{name}.atmos.metadata"))).unwrap();
+            assert!(metadata.contains(&format!("    rampLength: {ramp}\n")));
+            for sample in [first, first + step, first + 2 * step] {
+                assert!(metadata.contains(&format!("    samplePos: {sample}\n")));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The extra data that carries `frame` (TrueHD description section 4.8):
@@ -220,7 +267,8 @@ fn with_payloads_of(
                     .copy_from_slice(&(flags | EVOLUTION).to_be_bytes());
             }
             let n = objects(k).unwrap_or(declared);
-            unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind))));
+            let offset = matches!(kind, Kind::Timed).then_some(7);
+            unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind), offset)));
             let words = (unit.len() / 2) as u16;
             assert!(words < 0x1000, "unit {k} is too long");
             let head = u16::from_be_bytes([unit[0], unit[1]]) & 0xF000;

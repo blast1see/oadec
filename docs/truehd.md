@@ -211,6 +211,9 @@ whose first OAMD arrived after the opening access unit, then opened it after
 It rejected a second track's object presentation until the major-sync level
 fields and header CRCs were updated, while oadec opened both original tracks.
 
+At 96 kHz, [the OAMD clock](oamd.md#timing) counts 48 kHz samples within an
+access unit whose first sample is already on the PCM clock.
+
 A block of a substream states `quant_step_size` for every channel from 0 to
 its `max_chan`, the ones under its own included, and its matrices are cut to
 what it states for the channel they write, whatever the substream that codes

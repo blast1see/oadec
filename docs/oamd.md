@@ -317,6 +317,16 @@ samples. Every stream of the corpus uses one block per payload with
 `block_offset_factor` 0 or 1 and `ramp_duration` 1536 (the codec frame), one
 payload per 1536 samples, `sample_offset` cycling through 0, 8, 16, 24.
 
+In 96 kHz TrueHD, these timing fields count 48 kHz samples. From the
+access unit's first PCM sample, add the container's local sample offset
+rounded down to an even sample, then twice `sample_offset` and 64 samples
+per block offset step. The ramp takes twice `ramp_duration` PCM samples.
+An 88.2 kHz stream also has 80 samples per access unit, so the decoder
+uses the same conversion from its 44.1 kHz base clock (not measured).
+For 176.4 and 192 kHz the decoder continues to use local samples (not
+measured). The `oamd --json` and `emdf --json` timing fields report the
+encoded units.
+
 ## What a library carries
 
 Six films say little about what a writer will ever meet, so

@@ -434,6 +434,7 @@ impl Default for Extras {
 /// Accumulates events from payloads and keeps the state of every element.
 #[derive(Debug, Clone, Default)]
 pub struct Timeline {
+    double_rate: bool,
     /// The program, fixed by the first payload.
     pub program: Option<Program>,
     /// Current state per element id.
@@ -677,6 +678,29 @@ impl Timeline {
         }
     }
 
+    /// Selects the OAMD clock for a TrueHD object set at the given PCM rate.
+    pub fn set_truehd_rate(&mut self, rate: u32) {
+        self.double_rate = matches!(rate, 88_200 | 96_000);
+    }
+
+    fn sample_scale(&self) -> u32 {
+        1 + u32::from(self.double_rate)
+    }
+
+    fn object_start(&self, base: u64, container_offset: u64, sample_offset: u16) -> u64 {
+        // At double rate the container still carries a local offset, but
+        // its low bit is discarded when it enters the OAMD clock.
+        let container_offset = container_offset & !u64::from(self.double_rate);
+        base + container_offset + u64::from(sample_offset) * u64::from(self.sample_scale())
+    }
+
+    /// First sample of the payload on the PCM clock, where its trims apply.
+    #[must_use]
+    pub fn payload_start(&self, base: u64, container_offset: u64, oamd: &Oamd) -> u64 {
+        let sample_offset = oamd.object_element().map_or(0, |o| o.timing.sample_offset);
+        self.object_start(base, container_offset, sample_offset)
+    }
+
     /// Applies a payload whose first sample is `base` (emitted samples before
     /// the access unit or frame carrying it) plus `container_offset` (the
     /// container's `smploffst`), calling `emit` for every event.
@@ -702,7 +726,7 @@ impl Timeline {
             None => vec![false; object_count],
         };
         let timing = &objects.timing;
-        let at = base + container_offset + u64::from(timing.sample_offset);
+        let at = self.object_start(base, container_offset, timing.sample_offset);
         self.note_payload_wide(oamd, objects, at);
         // Warp mode and explicit trims are payload-wide and change rarely: one
         // note per change, not one per payload.
@@ -740,12 +764,10 @@ impl Timeline {
             self.restatements += 1;
         }
         let mut emitted = 0;
+        let scale = self.sample_scale();
         for (blk, bt) in timing.blocks.iter().enumerate() {
-            let pos = base
-                + container_offset
-                + u64::from(timing.sample_offset)
-                + u64::from(bt.block_offset_factor) * BLOCK_OFFSET_STEP;
-            let ramp = u32::from(bt.ramp_duration);
+            let pos = at + u64::from(bt.block_offset_factor) * BLOCK_OFFSET_STEP * u64::from(scale);
+            let ramp = u32::from(bt.ramp_duration) * scale;
             for (index, updates) in objects.objects.iter().enumerate() {
                 let Some(block) = updates.get(blk) else {
                     continue;
@@ -1150,6 +1172,70 @@ mod tests {
                 seen[0],
                 base + container + u64::from(so) + u64::from(bof) * 32,
                 "base {base}, container {container}, sample_offset {so}, block_offset_factor {bof}"
+            );
+        }
+    }
+
+    #[test]
+    fn truehd_double_rate_places_updates_and_losses_on_the_pcm_clock() {
+        use oadec_emdf::oamd::BlockTiming;
+
+        let mut oamd = one_update(17, 6);
+        let Element::Object(objects) = &mut oamd.elements[0].element else {
+            unreachable!("one_update supplies an object element");
+        };
+        objects.timing.blocks[0].ramp_duration = 64;
+        for (factor, ramp) in [(7, 0), (8, 2047), (9, 2048)] {
+            objects.timing.blocks.push(BlockTiming {
+                block_offset_factor: factor,
+                ramp_duration: ramp,
+            });
+            let update = objects.objects[0][0].clone();
+            objects.objects[0].push(update);
+        }
+        oamd.elements.push(element_md(
+            2,
+            Element::Trim(TrimElement {
+                warp_mode: WarpMode::LoRo.code(),
+                reserved: 0,
+                global_trim_mode: 0,
+                configs: Vec::new(),
+                disable_per_object: None,
+            }),
+        ));
+
+        for (rate, scale, offset) in [
+            (44_100, 1, 7),
+            (48_000, 1, 7),
+            (88_200, 2, 6),
+            (96_000, 2, 6),
+            (176_400, 1, 7),
+            (192_000, 1, 7),
+        ] {
+            let mut timeline = Timeline::new(true);
+            timeline.set_truehd_rate(rate);
+            for base in [80, 160] {
+                let start = base + offset + 17 * scale;
+                let mut events = Vec::new();
+                timeline
+                    .push(&oamd, base, 7, |e| events.push(e.clone()))
+                    .unwrap();
+                assert_eq!(timeline.payload_start(base, 7, &oamd), start, "{rate}");
+                assert_eq!(timeline.payload_start(base, 6, &oamd), start + 6 - offset);
+                assert_eq!(events.len(), 4);
+                for (index, (event, encoded_ramp)) in
+                    events.iter().zip([64, 0, 2047, 2048]).enumerate()
+                {
+                    let ElementState::Object(state) = &event.state else {
+                        panic!("expected an object update");
+                    };
+                    assert_eq!(event.sample_pos, start + (6 + index as u64) * 32 * scale);
+                    assert_eq!(u64::from(state.ramp), encoded_ramp * scale);
+                }
+            }
+            assert_eq!(
+                timeline.losses.examples(LossKind::WarpModeDropped),
+                &[(0, 80 + offset + 17 * scale)]
             );
         }
     }
