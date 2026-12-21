@@ -455,7 +455,11 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         .as_ref()
         .is_some_and(|p| p.as_os_str() != pipe::STDOUT)
         || asked.pipeline_stats.is_some();
-    let mut input = oadec_engine::output::OutputGuard::default();
+    let mut input = if stdin.is_some() {
+        oadec_engine::output::OutputGuard::for_stdin()?
+    } else {
+        oadec_engine::output::OutputGuard::default()
+    };
     let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) = match stdin {
         Some(stdin) => (Box::new(stdin), STDIN_NAME.to_string(), None),
         None => {
