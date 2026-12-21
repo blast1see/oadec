@@ -5,7 +5,8 @@
 //! and 6.4.1 with an ETSI TS 103 420 update read as an ADM block whose
 //! interpolation length is the update's `ramp_duration`:
 //!
-//! - the first event of an element takes effect at once (clause 7.2 case A);
+//! - the first event of an element takes effect at once (clause 7.2 case A),
+//!   or ramps up from silence with [`Renderer::with_initial_ramp`];
 //! - a later event at sample `t` with ramp `r` moves the gains linearly from
 //!   the previous event's gains (at `t`) to its own (at `t + r`); a ramp of 0
 //!   jumps;
@@ -342,14 +343,25 @@ impl Slot {
         ))
     }
 
-    fn apply(&mut self, change: Change, now: u64) {
+    fn apply(&mut self, change: Change, now: u64, initial_ramp: bool) {
         let at = change.at.max(now);
         self.state = Some(change.state);
+        if self.started
+            && at >= self.start.saturating_add(self.len)
+            && self.to_target == change.target
+            && self.to == change.gains
+        {
+            return;
+        }
         if self.started {
             let from: Vec<f32> = (0..self.to.len()).map(|c| self.gain_at(c, at)).collect();
             self.from_target = self.target_at(at);
             self.from = from;
             self.len = change.ramp;
+        } else if initial_ramp {
+            self.from_target = change.target.map(|(position, _)| (position, 0.0));
+            self.len = change.ramp;
+            self.started = true;
         } else {
             self.from.clone_from(&change.gains);
             self.from_target = change.target;
@@ -359,13 +371,18 @@ impl Slot {
         self.to_target = change.target;
         self.to = change.gains;
         self.start = at;
-        self.ramp_outputs = (0..self.to.len())
-            .filter(|&c| self.from[c] != 0.0 || self.to[c] != 0.0)
-            .collect();
-        self.fixed_outputs = (0..self.to.len())
-            .filter(|&c| self.to[c] != 0.0)
-            .map(|c| (c, self.to[c]))
-            .collect();
+        if self.len != 0 && self.to_target.is_none() && self.from == self.to {
+            self.len = 0;
+        }
+        self.ramp_outputs.clear();
+        self.ramp_outputs
+            .extend((0..self.to.len()).filter(|&c| self.from[c] != 0.0 || self.to[c] != 0.0));
+        self.fixed_outputs.clear();
+        self.fixed_outputs.extend(
+            (0..self.to.len())
+                .filter(|&c| self.to[c] != 0.0)
+                .map(|c| (c, self.to[c])),
+        );
     }
 }
 
@@ -516,6 +533,7 @@ fn linear(gain: Gain) -> f64 {
 /// Renders the elements of a programme to a loudspeaker layout.
 #[derive(Debug, Clone)]
 pub struct Renderer {
+    initial_ramp: bool,
     layout: &'static Layout,
     slots: Vec<Slot>,
     ids: BTreeMap<u32, usize>,
@@ -623,6 +641,7 @@ impl Renderer {
             layout
         });
         Ok(Self {
+            initial_ramp: false,
             layout,
             slots,
             ids,
@@ -639,6 +658,14 @@ impl Renderer {
             trims: Trims::default(),
             bed_distribution: false,
         })
+    }
+
+    /// Start each element's first target from silence over its own ramp.
+    /// Set this when creating a new stream render.
+    #[must_use]
+    pub fn with_initial_ramp(mut self) -> Self {
+        self.initial_ramp = true;
+        self
     }
 
     /// Apply a change of the OAMD bed distribution flag, in payload order,
@@ -917,6 +944,18 @@ impl Renderer {
         sample_pos: u64,
         state: &ElementState,
     ) -> Result<(), RenderError> {
+        self.queue(index, sample_pos, state, false, 0, false)
+    }
+
+    fn queue(
+        &mut self,
+        index: usize,
+        sample_pos: u64,
+        state: &ElementState,
+        replace_future: bool,
+        restart_after: u64,
+        repeated: bool,
+    ) -> Result<(), RenderError> {
         if index >= self.slots.len() {
             return Err(RenderError::UnknownElement(index));
         }
@@ -931,26 +970,40 @@ impl Renderer {
         } else {
             None
         };
-        let ramp = u64::from(ramp_of(state)).max(
-            self.slots[index]
-                .distribution_until
-                .saturating_sub(sample_pos.max(self.position)),
-        );
-        if sample_pos < self.position {
+        let distribution_until = self.slots[index].distribution_until;
+        let position = self.position;
+        let ramp_at = |at: u64| {
+            u64::from(ramp_of(state)).max(distribution_until.saturating_sub(at.max(position)))
+        };
+        if !repeated && sample_pos < self.position {
             self.late += 1;
         }
         let pending = &mut self.slots[index].pending;
+        if replace_future {
+            while pending.back().is_some_and(|c| c.at >= sample_pos) {
+                pending.pop_back();
+            }
+        }
         let k = pending.partition_point(|c| c.at <= sample_pos);
-        pending.insert(
-            k,
+        let change = Change {
+            at: sample_pos,
+            gains,
+            ramp: ramp_at(sample_pos),
+            target,
+            state: state.clone(),
+        };
+        let restart = (restart_after != 0).then(|| {
+            let at = sample_pos.saturating_add(restart_after);
             Change {
-                at: sample_pos,
-                gains,
-                ramp,
-                target,
-                state: state.clone(),
-            },
-        );
+                at,
+                ramp: ramp_at(at),
+                ..change.clone()
+            }
+        });
+        pending.insert(k, change);
+        if let Some(restart) = restart {
+            pending.push_back(restart);
+        }
         Ok(())
     }
 
@@ -960,11 +1013,44 @@ impl Renderer {
     /// An id no element has, a state of the other kind, or an object
     /// position that is not a finite number.
     pub fn push_event(&mut self, event: &Event) -> Result<(), RenderError> {
+        self.queue_event(event, false, 0, false)
+    }
+
+    /// Queues a stream update that supersedes this element's pending
+    /// targets at or after the update's sample. A nonzero `restart_after`
+    /// queues the same target and full ramp again after that many samples.
+    /// A timed repetition does not count as a separate late timeline event.
+    ///
+    /// # Errors
+    /// As for [`Self::push_event`].
+    pub fn push_event_replacing_future(
+        &mut self,
+        event: &Event,
+        restart_after: u64,
+        repeated: bool,
+    ) -> Result<(), RenderError> {
+        self.queue_event(event, true, restart_after, repeated)
+    }
+
+    fn queue_event(
+        &mut self,
+        event: &Event,
+        replace_future: bool,
+        restart_after: u64,
+        repeated: bool,
+    ) -> Result<(), RenderError> {
         let index = *self
             .ids
             .get(&event.id)
             .ok_or(RenderError::UnknownId(event.id))?;
-        self.push(index, event.sample_pos, &event.state)
+        self.queue(
+            index,
+            event.sample_pos,
+            &event.state,
+            replace_future,
+            restart_after,
+            repeated,
+        )
     }
 
     /// Renders the next frames: `input` holds [`Self::elements`] samples per
@@ -1003,7 +1089,7 @@ impl Renderer {
                 let now = pos + s as u64;
                 while slot.pending.front().is_some_and(|c| c.at <= now) {
                     let change = slot.pending.pop_front().expect("front exists");
-                    slot.apply(change, now);
+                    slot.apply(change, now, self.initial_ramp);
                 }
                 let next = slot
                     .pending
@@ -1386,6 +1472,50 @@ mod tests {
         for i in 4..8 {
             assert_eq!(out[2 * i], 1.0);
             assert_eq!(out[2 * i + 1], 0.0);
+        }
+    }
+
+    #[test]
+    fn an_opt_in_render_opens_from_silence_for_objects_and_lfe() {
+        let layout = layout("7.1.4").unwrap();
+        let elements = [
+            ElementSpec {
+                id: None,
+                kind: Element::Object,
+            },
+            ElementSpec {
+                id: None,
+                kind: Element::Bed(BedChannel::LFE),
+            },
+        ];
+        for ramp in [RampMode::Gain, RampMode::Position] {
+            let mut r = Renderer::with_options(
+                layout,
+                &elements,
+                RenderOptions {
+                    ramp,
+                    ..RenderOptions::default()
+                },
+            )
+            .unwrap()
+            .with_initial_ramp();
+            assert!(run(&mut r, &[1.0; 4]).iter().all(|&v| v == 0.0));
+            let left = [-1.0, 1.0, 0.0];
+            r.push(0, 3, &object(left, 4)).unwrap();
+            // The late LFE begins at the first writable sample and still
+            // uses its complete ramp.
+            r.push(1, 1, &bed(Gain::Db(0), 4)).unwrap();
+            let output = run(&mut r, &[1.0; 14]);
+            assert_eq!(r.late_events(), 1);
+            let speaker = |speaker| {
+                let channel = layout.index(speaker).unwrap();
+                output
+                    .chunks_exact(layout.channels())
+                    .map(|frame| frame[channel])
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(speaker("L"), [0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]);
+            assert_eq!(speaker("LFE"), [0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
         }
     }
 

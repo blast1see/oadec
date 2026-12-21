@@ -17,6 +17,13 @@ Semantic Versioning.
   Dolby's renderer was measured to on 5.1 to 7.1.4: panned at their nominal
   positions and trimmed there, by the stream's warp mode. 2.0 and binaural
   follow from that. Table 6 of TS 103 448 decided them before.
+- `--render` fades each element in over its first ramp, from silence, for
+  TrueHD Atmos and E-AC-3 JOC. It started at the full level before.
+- `--render` of TrueHD Atmos moves objects on the timing measured on Dolby's
+  Reference Player: on a grid of 32 samples, where the first block of most
+  payloads starts its ramp a second time shortly after. The timing was not
+  measured on other devices. DAMF, ADM and event listings keep the stream's
+  own times. See [docs/render.md](docs/render.md).
 - `--render 9.1.6` applies a stream's own trims to its bed channels, each at
   its nominal position, and splits the side channels of a 7.0 bed as those of
   a 7.1 bed when the distribution flag asks for it, as Dolby's renderer was
