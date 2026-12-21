@@ -36,6 +36,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             decoder+=.exe
           fi
+          version=$("$decoder" --version | awk '{print $2}')
           out=$(mktemp -d)
           trap 'rm -r -- "$out"' EXIT
           sample() {
@@ -44,7 +45,8 @@ jobs:
             "$decoder" decode "crates/oadec-cli/tests/fixtures/$fixture" \
               --format "$format" -o "$out/$name" "$@" </dev/null >&2
             if [[ "$format" == damf ]]; then
-              for suffix in atmos atmos.audio atmos.metadata; do
+              header_hash "$name.atmos"
+              for suffix in atmos.audio atmos.metadata; do
                 file_hash "$name.$suffix"
               done
             else
@@ -53,6 +55,12 @@ jobs:
           }
           file_hash() {
             printf '%s %s\n' "$1" "$(git hash-object --no-filters "$out/$1")"
+          }
+          # The DAMF header names the version of oadec, which every release
+          # raises. The version this binary reports is hashed as VERSION.
+          header_hash() {
+            printf '%s %s\n' "$1" "$(sed "s/creationToolVersion: $version\$/creationToolVersion: VERSION/" "$out/$1" \
+              | git hash-object --stdin --no-filters)"
           }
           {
             sample authored-scene.ec3 wav eac3.wav
@@ -72,7 +80,7 @@ jobs:
           diff -u - "$out/actual" <<'EXPECTED'
           eac3.wav a44b6c6e29d1ab98dea80589040c5dda1b767f8d
           eac3.pcm f962e34d83e06aa4a5834843d6ba2c195d52e540
-          joc.atmos 88a2618cd0cb61321208ca8ae919a62b2954cbd6
+          joc.atmos adb7a88b3c7ce3e01cf42b993178f57a77ba2e68
           joc.atmos.audio d305f3b7487ae8b7fa8ab58ada8d1185a8f8c7a4
           joc.atmos.metadata 1bd3251faef34084e443fc7a7c0649aee7431cdb
           joc-714.pcm e0453c8677048a654f8899dfae817502288a6d1b
