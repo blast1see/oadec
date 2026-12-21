@@ -1541,6 +1541,17 @@ Speed:             <masked>
 done
 [file] core.pcm: 2322432 bytes
 
+$ oadec decode tests/fixtures/authored-scene.ec3 --render 5.1 -o <out>/render.wav
+exit 0
+[stderr]
+program: 1 bed channels, 15 dynamic objects, 15 JOC objects over 5 downmix channels (config 3), clip gain 1.000 (applied)
+render 5.1: 96512 frames x 6 channels (0:00:02.011) in <out>/render.wav
+render: the 5.1 of warp mode warping (docs/render.md)
+metadata: 63 payloads, 33 events (0 restating payloads, 0 out-of-order events), 0 payload errors; 0 frames without JOC, 0 without OAMD
+core: 63 frames decoded, 0 decode errors, <masked>
+done
+[file] render.wav: 2316404 bytes
+
 $ oadec decode tests/fixtures/authored-scene.ec3 --format damf -o <out>/scene
 exit 0
 [stderr]

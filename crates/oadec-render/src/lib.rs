@@ -1,15 +1,15 @@
 //! Object-audio renderer: beds and objects of an object-audio programme to a
 //! loudspeaker layout. Its renders of E-AC-3 JOC and TrueHD programmes to
-//! 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4 passed exams against Dolby's
-//! renderer on held-out titles; those to 9.1.6 and to headphones
-//! ([`binaural`]) are experimental (`docs/render.md`).
+//! 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against
+//! Dolby's renderer on held-out titles; those to headphones ([`binaural`])
+//! are experimental (`docs/render.md`).
 //!
 //! Part of the `oadec` object-audio decoder engine; `oadec decode --render`
 //! uses it. The panning law is the Cartesian (allocentric) path of
 //! ITU-R BS.2127-1: the point source panner of clause 7.3.10, which is the
 //! panner of ETSI TS 103 448 clause 5.2.2 too, over the panner targets of
 //! TS 103 448 annex A, the top ones where Dolby's render was measured to
-//! have them ([`layout`]); objects are trimmed as TS 103 448
+//! have them ([`mod@layout`]); objects are trimmed as TS 103 448
 //! clause 5.3 says, with a programme's own trims as Dolby's render was
 //! measured to apply them ([`trim`]); bed channels are rendered and trimmed
 //! as objects at their nominal positions where Dolby's render was measured

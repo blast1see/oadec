@@ -48,6 +48,28 @@ pub trait Watcher: std::fmt::Debug + Send + Sync {
     /// doing. What is handed back is told where the walk is, and is dropped
     /// when the walk is over, however it ends.
     fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk>;
+
+    /// Whether delivery diagnostics are requested.
+    fn wants_diagnostics(&self) -> bool {
+        false
+    }
+
+    /// A delivery diagnostic. The member identifies a presentation when
+    /// decoding all presentations.
+    fn diagnostic(
+        &self,
+        _kind: &str,
+        _severity: oadec_diag::Severity,
+        _message: &str,
+        _member: Option<u8>,
+    ) {
+    }
+
+    /// Further diagnostics of `kind` that were counted and not listed.
+    fn unlisted(&self, _kind: &str, _count: u64, _member: Option<u8>) {}
+
+    /// A failure scoped to one presentation of a delivery.
+    fn member_failed(&self, _member: u8, _error: &(dyn std::error::Error + 'static)) {}
 }
 
 /// One walk that is being watched.
@@ -55,6 +77,11 @@ pub trait Walk {
     /// The walk has read `done` bytes of its stream. It is told for every
     /// unit of the stream, so what is done here is done often.
     fn at(&mut self, done: u64);
+
+    /// The exact number of bytes at the end of a completed walk.
+    fn finish(&mut self, done: u64) {
+        let _ = done;
+    }
 }
 
 /// The telling of one walk: to the watcher of its source, or to nobody.
@@ -82,6 +109,13 @@ impl Walking {
     pub fn at(&mut self, done: u64) {
         if let Some(walk) = &mut self.0 {
             walk.at(done);
+        }
+    }
+
+    /// Reports the exact byte count after reading to the end.
+    pub fn finish(&mut self, done: u64) {
+        if let Some(walk) = &mut self.0 {
+            walk.finish(done);
         }
     }
 }
@@ -128,6 +162,18 @@ impl Source {
             name: path.display().to_string(),
             from: From::File(path.to_path_buf()),
             watcher: None,
+        }
+    }
+
+    /// Protects a named file input when the decode opens an output. The
+    /// guard has no file to protect for in-memory and one-pass readers.
+    ///
+    /// # Errors
+    /// When the file input cannot be inspected or held for reading.
+    pub fn output_guard(&self) -> io::Result<crate::output::OutputGuard> {
+        match &self.from {
+            From::File(path) => crate::output::OutputGuard::for_input(path),
+            _ => Ok(crate::output::OutputGuard::default()),
         }
     }
 
@@ -180,7 +226,7 @@ impl Source {
     }
 
     /// A stream that is read once, as it arrives, under the name a report
-    /// is to give it. Its first [`HEAD`] bytes are read here and held: every
+    /// is to give it. Its first `HEAD` bytes are read here and held: every
     /// reader of the source starts with them, so the codecs are told apart
     /// as often as a command asks. The first reader that reads past them
     /// takes the rest of the stream; a reader after it that reads past them
@@ -227,6 +273,12 @@ impl Source {
     #[must_use]
     pub fn watcher(&self) -> Option<&Arc<dyn Watcher>> {
         self.watcher.as_ref()
+    }
+
+    pub(crate) fn diagnostic_watcher(&self) -> Option<&dyn Watcher> {
+        self.watcher
+            .as_deref()
+            .filter(|watcher| watcher.wants_diagnostics())
     }
 
     /// Whatever `from` gives until it ends, under the name a report is to

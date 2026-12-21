@@ -109,6 +109,26 @@ pub enum Target {
     Binaural,
 }
 
+/// File names a render writes, including the channel suffixes in mono mode.
+#[must_use]
+pub fn output_paths(
+    base: &std::path::Path,
+    target: Target,
+    split: bool,
+) -> Vec<std::path::PathBuf> {
+    if !split {
+        return vec![base.to_path_buf()];
+    }
+    let names = match target {
+        Target::Binaural => vec!["L".to_string(), "R".to_string()],
+        Target::Speakers(layout) => layout.names().iter().map(ToString::to_string).collect(),
+    };
+    crate::output::file_labels(&names, names.len())
+        .iter()
+        .map(|label| crate::output::mono_file(base, label))
+        .collect()
+}
+
 /// The target called `name`: a layout, or `binaural`.
 ///
 /// # Errors
@@ -483,8 +503,16 @@ impl RenderWriter {
     /// removed ([`crate::output::NotTakenBack`]), as it does where a write
     /// failed before and took them back then.
     pub(crate) fn finish(mut self) -> anyhow::Result<Rendered> {
-        self.close()
-            .map_err(|e| crate::output::carrying(e.into(), self.out.given_up()))
+        self.close().map_err(|e| {
+            self.out.nothing();
+            crate::output::carrying(e.into(), self.out.given_up())
+        })
+    }
+
+    pub(crate) fn discard(mut self) -> Vec<String> {
+        let _ = self.close();
+        self.out.nothing();
+        self.out.given_up()
     }
 
     fn close(&mut self) -> io::Result<Rendered> {

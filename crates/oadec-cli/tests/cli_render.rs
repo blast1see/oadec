@@ -375,9 +375,9 @@ fn what_a_render_cannot_do_is_refused() {
         (&["--order", "stream"], "7.1.4", "leave out --order"),
         (&["--warp-mode", "normal"], "7.1.4", "render to 5.1 or 2.0"),
         (
-            &["--json"],
+            &["--pipeline-stats", "unused.json"],
             "5.1",
-            "--render is the object decode, which says what it did on stderr: --json, --report",
+            "--render is the object decode, which says what it did on stderr: --pipeline-stats",
         ),
         (&["--no-dither"], "5.1", "do not apply to a TrueHD stream"),
         (

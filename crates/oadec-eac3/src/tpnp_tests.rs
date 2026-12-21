@@ -34,6 +34,30 @@ fn run(frames: usize, len: usize, transients: &[(usize, usize, usize)]) -> Vec<f
     out
 }
 
+#[test]
+fn fixed_fades_match_the_raised_cosine() {
+    let post = Post::<()>::new();
+    for fade in [&post.fade1[..], &post.fade2[..]] {
+        for (i, &value) in fade.iter().enumerate() {
+            let phase = std::f64::consts::PI * (i as f64 + 0.5) / fade.len() as f64;
+            let expected = (0.5 - 0.5 * phase.cos()) as f32;
+            assert_eq!(value.to_bits(), expected.to_bits());
+        }
+    }
+}
+
+#[test]
+fn platform_bits_tpnp_output() {
+    // One replacement crosses a frame boundary, and the other is signalled
+    // before the frame that contains it.
+    let pcm = run(6, 1536, &[(2, 100, 200), (3, 2700, 80)]);
+    let hash = crate::platform_bits::fingerprint(
+        pcm.into_iter()
+            .flat_map(|value| value.to_bits().to_le_bytes()),
+    );
+    assert_eq!(hash, 0x6f2f_d79a_e8b0_83d0);
+}
+
 /// Where the transient a frame of 1 536 samples codes at `loc` is, in the
 /// samples as they are pushed: counted from one block into the frame.
 fn transient(frame: usize, loc: usize) -> usize {

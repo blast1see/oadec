@@ -12,6 +12,43 @@ each configuration (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`,
 `OUT.002.wav`, ... for ADM), named as the parts of a sample output are
 ([`streaming.md`](streaming.md#an-object-output-that-splits)).
 
+## DAMF metadata only
+
+`oadec decode -p 3 --format damf --metadata-only -o OUT INPUT` writes
+`OUT.atmos` and `OUT.atmos.metadata` for TrueHD Atmos and E-AC-3 JOC.
+The header still names `OUT.atmos.audio`, as it does in a complete set. This
+command leaves any existing audio file untouched. Dolby tools need the audio
+file to open the set. This mode replaces links at the two output names instead
+of opening their targets as the complete writer does. A failure after the
+metadata set opens removes the two newly opened files, so an older set at the
+same base name can be lost. A complete decode can leave partial output after
+a read failure.
+
+On TrueHD, this mode checks parity and CRC wherever the directory declares them.
+An unchecked segment without a trailer can still be read when its last word
+could discard samples or a declared restart is beyond the first block. Those
+cases read at most one buffered major-sync interval of object audio blocks.
+If a missing restart fills the buffer, the parser retains the state reached by
+reading that interval. Valid checksums can hide malformed audio headers, and
+missing or repeated units can escape detection. After damage, a restart in
+the second block of a unit is seen at the next restart in a first block, so
+a change of channels there ends the set later than in a complete decode.
+Use [`oadec verify`](exit-codes.md)
+for more thorough stream checks.
+
+| Input, output or option | Behaviour with `--metadata-only` |
+|---|---|
+| Named input or stdin (`-`) | Both accepted |
+| Named output base | Required. `-o -` is refused |
+| `--no-bed-conform`, `--warp-mode`, `--trim-mode`, `--fps`, `--all-events`, `--isf` | Apply to the header and events as in a complete set |
+| `--on-layout-change split`, `--keep-duplicates` | TrueHD only, as for a complete set |
+| `--sparse-as-printed` | E-AC-3 JOC metadata parsing |
+| ADM, other sample formats, `--render`, `--split-mono`, `--start` | Refused |
+| `--report`, `--json`, `--events` | Accepted. The report says `"audio_written": false` |
+| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |
+| `--joc-compat`, `--no-clip-gain`, `--flat-quadrature`, `--steep-as-printed`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--aht-coupling-fill` | Refused |
+| `--joc-lag`, `--joc-low-band`, `--joc-phase`, `--joc-low-fir` | Refused |
+
 ## Containers: `--format`
 
 | `--format` | What is written | Sizes | To standard output (`-o -`) |
@@ -247,6 +284,31 @@ one without the chunk would, its `ds64` first as RF64 asks.
 the chunks of its own, `axml` and `chna`, as before), and `-o -`, whose
 WAVE header is the stream's ([`streaming.md`](streaming.md)).
 
+## When output files open
+
+A decode opens its output after it opens the input, recognizes the stream,
+and accepts the job. Until then an existing output keeps its bytes and a
+new output file is left uncreated. Reports are written after the decode
+produces their results. A destination that refers to the named input file
+is refused, including through a link.
+
+On Windows, oadec checks a named input without blocking other writers.
+A different destination that shares its creation time and is already
+open for reading can also be refused. Keep destination paths stable
+during the identity check. For DAMF, ADM and render, the
+destination names are checked before the writers open them. Keep those
+paths stable between the check and the open.
+
+Redirecting a file to standard input and passing the same file to `-o`
+can overwrite the input.
+
+With `-p all --split-mono`, the first decoded frame gives each
+presentation's actual output channels and thus its final file names.
+The channel paths are checked before opening the files of that
+presentation. A collision in a later presentation can take back the
+files already opened by the decode. With `-p all --json` or
+`--report`, a collision fails its member while the others can proceed.
+
 ## When writing fails
 
 A write that fails takes back every file of what it ends, finished or not,
@@ -277,10 +339,10 @@ it, a header written at the close says what was handed over and not what is
 on the disk, or says nothing where the close failed too. A program that reads
 it reads a shorter decode, or a broken one, as the decode. The run cannot
 mend it, since what failed is the writing; and the commonest failure, a full
-disk, is one the space of the files given back helps. A refused stream, and
-one that holds nothing, leave no file already: of the errors the run itself
-sees, a failed write was the one way left that a run ended on an error left a
-file of samples it could not stand behind. A run stopped from outside (Ctrl+C,
+disk, is one the space of the files given back helps. A refused stream or
+one that holds nothing leaves no output of the run. Without taking back a
+failed write, the run would leave a file of samples it could not stand
+behind. A run stopped from outside (Ctrl+C,
 a process killed, the power gone) sees nothing and takes nothing back: what
 it wrote stays, under a header whose sizes are those it went out with, 0 in
 a WAVE file.
@@ -300,9 +362,11 @@ presentation goes. Standard output (`-o -`) is one stream that is gone once
 written: a write that fails there ends the run, as a receiver that closes it
 does ([`streaming.md`](streaming.md)).
 
-**A file that cannot be removed** (another program holds it open without
-letting it be deleted, say) stays where it is, and the run says so on
-standard error, a line for each such file, before the line of its error:
+Only a regular file is removed during rollback. Directories, devices, named
+pipes and symbolic links stay where they are. A symbolic link's target may
+contain partial audio after a failed write. A path is tried once. The run
+reports a file it could not remove on standard error before the error that
+ended the decode:
 
 ```text
 warning: film.wav could not be taken back after the failed write: <the system's reason>

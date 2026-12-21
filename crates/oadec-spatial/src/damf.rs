@@ -219,7 +219,7 @@ pub struct DamfSummary {
 /// Streaming DAMF writer.
 #[derive(Debug)]
 pub struct DamfWriter {
-    audio: CafWriter,
+    audio: Audio,
     metadata: BufWriter<File>,
     /// Audio channel of each element in stream order.
     slots: Vec<Slot>,
@@ -236,6 +236,31 @@ pub struct DamfWriter {
     last_pos: BTreeMap<u32, u64>,
 }
 
+#[derive(Debug)]
+enum Audio {
+    Caf(CafWriter),
+    Omitted,
+}
+
+impl Audio {
+    fn write_samples(&mut self, samples: &[i32]) -> io::Result<()> {
+        match self {
+            Self::Caf(writer) => writer.write_samples(samples),
+            Self::Omitted => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this DAMF writer was opened for metadata only",
+            )),
+        }
+    }
+
+    fn finish(self) -> io::Result<u64> {
+        match self {
+            Self::Caf(writer) => writer.finish(),
+            Self::Omitted => Ok(0),
+        }
+    }
+}
+
 impl DamfWriter {
     /// Creates `<dir>/<base>.atmos{,.metadata,.audio}` for `program`.
     pub fn create(
@@ -244,6 +269,29 @@ impl DamfWriter {
         program: &Program,
         sample_rate: u32,
         options: &DamfOptions,
+    ) -> Result<Self, DamfError> {
+        Self::create_files(dir, base, program, sample_rate, options, true)
+    }
+
+    /// Creates the DAMF header and metadata files with the same contents as
+    /// a complete set. The audio file is left alone.
+    pub fn create_metadata(
+        dir: &Path,
+        base: &str,
+        program: &Program,
+        sample_rate: u32,
+        options: &DamfOptions,
+    ) -> Result<Self, DamfError> {
+        Self::create_files(dir, base, program, sample_rate, options, false)
+    }
+
+    fn create_files(
+        dir: &Path,
+        base: &str,
+        program: &Program,
+        sample_rate: u32,
+        options: &DamfOptions,
+        with_audio: bool,
     ) -> Result<Self, DamfError> {
         if !DAMF_FRAME_RATES.contains(&options.fps.as_str()) {
             return Err(DamfError::InvalidFps(options.fps.clone()));
@@ -334,20 +382,35 @@ impl DamfWriter {
             atmos.push_str(&format!("      - ID: {}\n", FIRST_OBJECT_ID + k as u32));
         }
         // a file of the set that cannot be made takes back the ones made
-        // before it: a set without all three is none
+        // before it: the output must contain every file requested
         let mut made: Vec<&Path> = Vec::new();
         // and the error names the file that could not be made
         let files = (|| -> io::Result<_> {
-            std::fs::write(&atmos_path, atmos).map_err(|e| crate::making(&atmos_path, e))?;
-            made.push(&atmos_path);
-            let mut metadata = BufWriter::new(
-                File::create(&metadata_path).map_err(|e| crate::making(&metadata_path, e))?,
-            );
+            if with_audio {
+                std::fs::write(&atmos_path, atmos).map_err(|e| crate::making(&atmos_path, e))?;
+                made.push(&atmos_path);
+            } else {
+                let mut file = open_metadata_file(&atmos_path)?;
+                made.push(&atmos_path);
+                file.write_all(atmos.as_bytes())
+                    .map_err(|e| crate::writing(&atmos_path, e))?;
+            }
+            let file = if with_audio {
+                File::create(&metadata_path).map_err(|e| crate::making(&metadata_path, e))?
+            } else {
+                open_metadata_file(&metadata_path)?
+            };
+            let mut metadata = BufWriter::new(file);
             made.push(&metadata_path);
             writeln!(metadata, "sampleRate: {sample_rate}")?;
             writeln!(metadata, "events:")?;
-            let audio = CafWriter::create(&audio_path, sample_rate, channels)
-                .map_err(|e| crate::making(&audio_path, e))?;
+            let audio = if with_audio {
+                let writer = CafWriter::create(&audio_path, sample_rate, channels)
+                    .map_err(|e| crate::making(&audio_path, e))?;
+                Audio::Caf(writer)
+            } else {
+                Audio::Omitted
+            };
             Ok((metadata, audio))
         })();
         let (metadata, audio) = match files {
@@ -384,10 +447,16 @@ impl DamfWriter {
         self.channels
     }
 
-    /// Paths of the three files.
+    /// Paths named by the set, including its audio file reference.
     #[must_use]
     pub fn paths(&self) -> &[PathBuf; 3] {
         &self.paths
+    }
+
+    /// Paths opened by this writer.
+    #[must_use]
+    pub fn written_paths(&self) -> &[PathBuf] {
+        &self.paths[..2 + usize::from(matches!(self.audio, Audio::Caf(_)))]
     }
 
     /// Writes one frame given the element samples in stream order (bed
@@ -469,7 +538,7 @@ impl DamfWriter {
         Ok(())
     }
 
-    /// Closes the three files.
+    /// Closes the files. A metadata-only writer reports zero audio frames.
     pub fn finish(mut self) -> io::Result<DamfSummary> {
         self.metadata
             .flush()
@@ -485,6 +554,27 @@ impl DamfWriter {
             losses: self.losses,
         })
     }
+}
+
+fn open_metadata_file(path: &Path) -> io::Result<File> {
+    // Replace the name, rather than truncating its target. An existing
+    // metadata name may be a link to the audio file of the set.
+    // A file closed to writing, a directory, a pipe or a device stays.
+    let cleared = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => File::options()
+            .write(true)
+            .open(path)
+            .and_then(|_| std::fs::remove_file(path)),
+        Ok(m) if m.is_symlink() => std::fs::remove_file(path),
+        Ok(_) => Err(io::Error::other(
+            "the name is taken by something other than a file",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    cleared
+        .and_then(|()| File::create_new(path))
+        .map_err(|e| crate::making(path, e))
 }
 
 fn gain_text(g: Gain) -> String {

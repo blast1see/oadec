@@ -203,11 +203,11 @@ pub fn info(source: &Source) -> Result<Info> {
 }
 
 /// `oadec info --programme`: what a stream declares, of programme
-/// `programme` of an AC-3 family stream; `None` is programme 0, as [`info`]
+/// `programme` of an AC-3 family stream; `None` is programme 0, as [`fn@info`]
 /// reads it.
 ///
 /// # Errors
-/// As [`info`]; a programme the stream does not carry, as a stream that
+/// As [`fn@info`]; a programme the stream does not carry, as a stream that
 /// holds nothing; a programme of a TrueHD stream, which has none.
 pub fn info_of(source: &Source, programme: Option<u8>) -> Result<Info> {
     Ok(if eac3::is_eac3(source)? {
@@ -264,6 +264,22 @@ pub enum Verified {
 }
 
 impl Verified {
+    /// Visits listed diagnostic messages and their catalog severities.
+    pub fn visit_diagnostics(&self, visit: impl FnMut(&str, Severity, &str)) {
+        match self {
+            Self::TrueHd(report) => crate::verify::visit_diagnostics(report.diagnostics(), visit),
+            Self::Ac3(report) => crate::verify::visit_diagnostics(report.diagnostics(), visit),
+        }
+    }
+
+    /// Visits the rules with findings beyond those listed, and their number.
+    pub fn visit_unlisted(&self, visit: impl FnMut(&str, u64)) {
+        match self {
+            Self::TrueHd(report) => crate::verify::visit_unlisted(report.diagnostics(), visit),
+            Self::Ac3(report) => crate::verify::visit_unlisted(report.diagnostics(), visit),
+        }
+    }
+
     /// Whether the stream is clean: exit code 0, where anything else is 7.
     #[must_use]
     pub fn clean(&self) -> bool {
@@ -479,10 +495,10 @@ pub fn verify_from(
     )
 }
 
-/// [`oamd`] of a stream read once from `reader`, as [`info_from`].
+/// [`fn@oamd`] of a stream read once from `reader`, as [`info_from`].
 ///
 /// # Errors
-/// As [`oamd`], and what reading gives.
+/// As [`fn@oamd`], and what reading gives.
 pub fn oamd_from(
     name: &str,
     reader: impl Read,
@@ -501,10 +517,10 @@ pub fn oamd_from(
     )
 }
 
-/// [`emdf`] of a stream read once from `reader`, as [`info_from`].
+/// [`fn@emdf`] of a stream read once from `reader`, as [`info_from`].
 ///
 /// # Errors
-/// As [`emdf`], and what reading gives.
+/// As [`fn@emdf`], and what reading gives.
 pub fn emdf_from(
     name: &str,
     reader: impl Read,
@@ -796,7 +812,8 @@ pub fn decode_objects(
 /// line.
 ///
 /// # Errors
-/// Those of [`decode_objects`].
+/// Those of [`decode_objects`], and `metadata_only` with any `compat`, on a
+/// TrueHD stream too.
 pub fn decode_objects_with(
     source: &Source,
     base: &Path,
@@ -817,6 +834,12 @@ fn decode_objects_as(
     said: bool,
     remarks: &mut dyn Write,
 ) -> Result<Objects> {
+    damf::check_metadata_options(options)?;
+    if options.metadata_only && said {
+        return Err(refusal(
+            "--metadata-only cannot be combined with --joc-compat",
+        ));
+    }
     damf::check_interpolation(options.interpolation, options.dolby_origin_tag)?;
     // What a call can tell of an option is its value, so one left at its
     // default is one that was not given.

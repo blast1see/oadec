@@ -865,13 +865,15 @@ fn a_decode_from_a_file_to_a_file_is_the_same_on_either_path() {
 
 /// A start past the end of the stream delivers nothing on the path that reads
 /// the stream once as well: it is refused by its own cause, exit 2, and
-/// leaves no output behind, from a pipe or with a report asked for.
+/// leaves no output behind, from a pipe or with a report asked for. The event
+/// log files it under the streams that hold nothing to deliver.
 #[test]
 fn a_start_past_the_end_leaves_nothing_on_the_stream_path() {
     let dir = temp("start");
     let path = fixture_path("authored-scene.mlp");
     let out = dir.join("nothing.pcm");
     let report = dir.join("report.json");
+    let events = dir.join("events.jsonl");
     let args = ["--format", "pcm", "-p", "2", "--start", "9999", "-o"];
     let from_pipe = {
         let mut all = vec!["decode", "-"];
@@ -883,6 +885,7 @@ fn a_start_past_the_end_leaves_nothing_on_the_stream_path() {
         let mut all = vec!["decode", path.to_str().unwrap()];
         all.extend_from_slice(&args);
         all.extend_from_slice(&[out.to_str().unwrap(), "--report", report.to_str().unwrap()]);
+        all.extend_from_slice(&["--events", events.to_str().unwrap()]);
         run(&all)
     };
     for (how, ran) in [("from a pipe", from_pipe), ("with a report", with_report)] {
@@ -895,5 +898,7 @@ fn a_start_past_the_end_leaves_nothing_on_the_stream_path() {
         );
         assert!(!report.exists(), "{how}: a report of nothing");
     }
+    let log = std::fs::read_to_string(&events).unwrap();
+    assert!(log.contains("\"no_stream\""), "{log}");
     std::fs::remove_dir_all(&dir).ok();
 }

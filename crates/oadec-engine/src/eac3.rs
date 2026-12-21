@@ -149,6 +149,7 @@ fn frames_and_gaps(
             if eof {
                 on_gap(base, false, window.len() as u64);
                 skipped += window.len() as u64;
+                base += window.len() as u64;
                 break;
             }
             continue;
@@ -188,6 +189,7 @@ fn frames_and_gaps(
             if eof {
                 on_gap(base, false, window.len() as u64);
                 skipped += window.len() as u64;
+                base += window.len() as u64;
                 break;
             }
             let most = (header.frame_bytes - window.len()).max(read_bytes);
@@ -216,6 +218,7 @@ fn frames_and_gaps(
     }
     // The line is cleared when `progress` is dropped, which also covers the
     // `?` on on_frame above.
+    progress.finish(base);
     Ok((frames, sync_errors, skipped))
 }
 
@@ -4375,6 +4378,10 @@ impl crate::pipeline::Stage for Checking {
 }
 
 impl Report {
+    pub(crate) fn diagnostics(&self) -> &Diag {
+        &self.pass.diag
+    }
+
     /// The report of a decode whose pass a stream drove, as [`decode_into`]
     /// gives it; `None` where the stream held no whole syncframe.
     pub(crate) fn delivered(
@@ -4476,12 +4483,29 @@ pub fn stream_check(
     checked(check_pass(source, go_on)?)
 }
 
+pub(crate) fn delivery_check(
+    source: &Source,
+    go_on: &dyn Fn() -> bool,
+) -> Result<crate::verify::DeliveryCheck> {
+    let pass = check_pass(source, go_on)?;
+    let verdict = check_verdict(&pass);
+    Ok(crate::verify::DeliveryCheck::new(
+        source,
+        &pass.0.diag,
+        verdict,
+    ))
+}
+
 /// The verdict of `verify`'s checks from the pass they made.
-fn checked((p, sync_errors, skipped): (Pass, u64, u64)) -> Result<crate::verify::StreamCheck> {
-    Ok(crate::verify::StreamCheck {
-        clean: is_clean(&p, sync_errors, skipped),
+fn checked(pass: (Pass, u64, u64)) -> Result<crate::verify::StreamCheck> {
+    Ok(check_verdict(&pass))
+}
+
+fn check_verdict((p, sync_errors, skipped): &(Pass, u64, u64)) -> crate::verify::StreamCheck {
+    crate::verify::StreamCheck {
+        clean: is_clean(p, *sync_errors, *skipped),
         first_problem: p.first_error.clone().or_else(|| p.emdf.first_error.clone()),
-    })
+    }
 }
 
 /// The pass of [`stream_check`]. What it is read for is a verdict and the
@@ -4534,7 +4558,10 @@ pub fn decode(
     let Some(container) = opts.format.container() else {
         bail!("object output of E-AC-3 JOC streams is not implemented yet");
     };
-    let mut file = crate::decode::PcmFile::create_as(
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
+    let mut file = crate::decode::PcmFile::deferred(
         output,
         crate::output::PcmForm {
             container,
@@ -4542,7 +4569,8 @@ pub fn decode(
             split: opts.split_mono,
             bext: opts.bext,
         },
-    )?;
+        input,
+    );
     let report = match decode_into(source, opts, &mut file, err) {
         Ok(report) => report,
         Err(e) => {
@@ -4558,6 +4586,15 @@ pub fn decode(
     report.print(false, out, err)?;
     for line in file.said() {
         writeln!(err, "{line}")?;
+    }
+    if let Some(watcher) = source.diagnostic_watcher() {
+        crate::verify::visit_diagnostics(&report.pass.diag, |kind, severity, message| {
+            watcher.diagnostic(kind, severity, message, None);
+        });
+        crate::verify::visit_unlisted(&report.pass.diag, |kind, count| {
+            watcher.unlisted(kind, count, None);
+        });
+        crate::decode::diagnose_clipping(watcher, file.clipping(), 0, None);
     }
     Ok(report.findings().report_clean(err)?)
 }

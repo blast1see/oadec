@@ -27,7 +27,7 @@ use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
 use crate::behind::{Behind, Joined};
-use crate::damf::{Options, Warp, note_no_warp_mode_for, open_sink_for};
+use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
@@ -752,20 +752,12 @@ fn carries(dmx_config: u8, channels: usize, flat: bool, overrides: &JocOverrides
 }
 
 impl Pipeline {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the pipeline has this many inputs"
-    )]
-    fn new(
+    fn routing(
         joc: &JocHeader,
         program: &Program,
         chans: &[ChannelLoc],
-        clip_gain: bool,
-        flat_quadrature: bool,
-        steep: SteepReading,
-        overrides: &JocOverrides,
         remarks: &mut dyn Write,
-    ) -> Result<Self> {
+    ) -> Result<(Vec<usize>, Vec<Source>)> {
         let mut joc_inputs = vec![usize::MAX; joc.num_channels];
         for (coded, loc) in chans.iter().enumerate() {
             if let Some(i) = loc.joc_input(joc.dmx_config)
@@ -820,6 +812,24 @@ impl Pipeline {
                 joc.num_objects, next_object
             )?;
         }
+        Ok((joc_inputs, sources))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pipeline has this many inputs"
+    )]
+    fn new(
+        joc: &JocHeader,
+        program: &Program,
+        chans: &[ChannelLoc],
+        clip_gain: bool,
+        flat_quadrature: bool,
+        steep: SteepReading,
+        overrides: &JocOverrides,
+        remarks: &mut dyn Write,
+    ) -> Result<Self> {
+        let (joc_inputs, sources) = Self::routing(joc, program, chans, remarks)?;
         let elements = sources.len();
         let object_element = object_elements(&sources, joc.num_objects);
         let carry = carries(joc.dmx_config, joc.num_channels, flat_quadrature, overrides);
@@ -1443,11 +1453,11 @@ pub struct JocPcm {
 }
 
 /// Decodes the JOC objects of an E-AC-3 stream into memory with the pipeline
-/// of [`write`], taking every object the first payload declares and no
+/// of [`fn@write`], taking every object the first payload declares and no
 /// programme from metadata.
 ///
 /// # Errors
-/// What [`write`] refuses, and [`MissingDownmix`] (as the error's source)
+/// What [`fn@write`] refuses, and [`MissingDownmix`] (as the error's source)
 /// when the programme does not carry the downmix.
 pub fn joc_pcm(source: &crate::source::Source, opts: &Options) -> Result<JocPcm> {
     joc_pcm_with(source, opts, TapOptions::default(), None)
@@ -1639,6 +1649,7 @@ pub struct Written {
     seq_gaps: u64,
     frames: u64,
     rows_written: u64,
+    bytes: u64,
     losses: LossLedger,
     stats: oadec_eac3::ProgramStats,
     /// `--joc-compat`, for the loss report's `policy`.
@@ -1646,6 +1657,17 @@ pub struct Written {
 }
 
 impl Written {
+    /// Machine-readable details of the output, before the integrity verdict.
+    #[must_use]
+    pub fn output_report(&self) -> serde_json::Value {
+        let mut report =
+            crate::damf::output_report(&self.opts, [&self.sink].into_iter(), &self.losses);
+        report["units"] = serde_json::json!(self.frames);
+        report["bytes"] = serde_json::json!(self.bytes);
+        report["format"] = serde_json::json!("E-AC-3");
+        report
+    }
+
     fn target(&self) -> &'static str {
         crate::damf::target(&self.opts)
     }
@@ -1791,9 +1813,9 @@ pub fn write(
     write_as(source, base, opts, JocCompat::default(), false, remarks)
 }
 
-/// [`write`], the JOC objects following `compat` (`--joc-compat`): where the
+/// [`fn@write`], the JOC objects following `compat` (`--joc-compat`): where the
 /// first frame starts from, what a splice of the sequence counter does and
-/// what a gap in it does. [`write`] is [`write_as`] under the default mode,
+/// what a gap in it does. [`fn@write`] is [`write_as`] under the default mode,
 /// unsaid; this says a mode other than [`JocCompat::Standard`] on `remarks`
 /// ([`compat_line`]) once the first frame has passed its checks and the
 /// objects have a pipeline, before the `program:` line.
@@ -1818,17 +1840,22 @@ pub fn write_as(
     said: bool,
     remarks: &mut dyn Write,
 ) -> Result<Written> {
+    crate::damf::check_metadata_options(opts)?;
+    // held until the output is written, so the input keeps its identity
+    let input = source.output_guard()?;
     let started = Instant::now();
     let dir = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    // before the check, which asks for the directory of the loss report
+    std::fs::create_dir_all(dir)?;
+    crate::damf::check_object_output(&input, base, opts)?;
     let name = base
         .file_name()
         .and_then(|n| n.to_str())
         .context("output base name")?
         .to_string();
-    std::fs::create_dir_all(dir)?;
     if let Some(line) = opts.joc.line() {
         writeln!(remarks, "{line}")?;
     }
@@ -1838,7 +1865,11 @@ pub fn write_as(
     let asked_warp = opts.warp;
     let opts = &opts.with_stream_defaults();
 
-    let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts));
+    let mut core = opts.core;
+    if opts.metadata_only {
+        core.samples = false;
+    }
+    let mut decoder = ProgramDecoder::with_config(core, core_config(opts));
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
@@ -1849,6 +1880,7 @@ pub fn write_as(
     let mut frames_without_oamd: u64 = 0;
     let mut rate = 48_000u32;
     let mut rows_written: u64 = 0;
+    let mut metadata_frames = 0;
     // the rows of a frame, in a buffer every frame of the delivery uses
     let mut rows: Vec<i32> = Vec::new();
 
@@ -1930,7 +1962,7 @@ pub fn write_as(
             frames_without_oamd += 1;
         }
         let frame_start = core_samples;
-        if pipeline.is_none() {
+        if program.is_none() {
             // A payload with a reserved extension still says what the downmix
             // and the objects are, so a stream that starts with one decodes
             // from the zero history of clause 6.6.5 instead of not at all.
@@ -1949,20 +1981,24 @@ pub fn write_as(
                 return Err(refuse("the first frame carries no Object Audio Metadata"));
             };
             let p = Program::from_oamd(o);
-            pipeline = Some(Pipeline::new(
-                &header,
-                &p,
-                &frame.layout.channels,
-                opts.clip_gain,
-                opts.flat_quadrature,
-                if opts.steep_as_printed {
-                    SteepReading::AsPrinted
-                } else {
-                    SteepReading::Measured
-                },
-                &opts.joc,
-                remarks,
-            )?);
+            if opts.metadata_only {
+                Pipeline::routing(&header, &p, &frame.layout.channels, remarks)?;
+            } else {
+                pipeline = Some(Pipeline::new(
+                    &header,
+                    &p,
+                    &frame.layout.channels,
+                    opts.clip_gain,
+                    opts.flat_quadrature,
+                    if opts.steep_as_printed {
+                        SteepReading::AsPrinted
+                    } else {
+                        SteepReading::Measured
+                    },
+                    &opts.joc,
+                    remarks,
+                )?);
+            }
             if let Some(pl) = pipeline.as_mut() {
                 pl.set_compat(compat);
             }
@@ -1980,6 +2016,7 @@ pub fn write_as(
             ));
             // said once the first frame has given the objects a pipeline and
             // the output is open: a run refused before that never ran the mode
+            let said = said && !opts.metadata_only;
             if let Some(line) = compat_line(compat).filter(|_| said) {
                 writeln!(remarks, "{line}")?;
             }
@@ -1987,7 +2024,7 @@ pub fn write_as(
                 Some(j) => format!(
                     "clip gain {:.3}{}",
                     j.clipgain,
-                    if opts.clip_gain {
+                    if opts.clip_gain && !opts.metadata_only {
                         " (applied)"
                     } else {
                         " (reported, not applied)"
@@ -2007,7 +2044,6 @@ pub fn write_as(
             )?;
             program = Some(p);
         }
-        let pl = pipeline.as_mut().expect("created above");
         let w = sink.as_mut().expect("created above");
         // metadata: an event is `smploffst` samples past the first sample of
         // its syncframe (ETSI TS 102 366 clause H.2.2.3.2; TS 103 420 clause
@@ -2025,27 +2061,36 @@ pub fn write_as(
                 )?;
             }
             let (base, offset) = (frame_start, u64::from(*smploffst));
-            let result = timeline.push(o, base, offset, |event| w.push_event(event));
-            if result.is_ok() {
+            let payload = TimedOamd {
+                payload: o,
+                sample: base + offset,
+            };
+            if payload.push(&mut timeline, w).is_ok() {
                 w.note_payload(o, crate::damf::payload_start(base, offset, o));
             } else {
                 tally.payload_errors += 1;
             }
         }
-        let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
-        pl.frame(&channels, joc.as_ref());
         core_samples += frame.samples() as u64;
-        let n = pl.ready_rows();
-        if n > 0 {
-            let elements = pl.take_rows(n, &mut rows);
-            w.write_frames(rows.chunks_exact(elements), elements);
-            rows_written += n as u64;
+        if let Some(pl) = &mut pipeline {
+            let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
+            pl.frame(&channels, joc.as_ref());
+            let n = pl.ready_rows();
+            if n > 0 {
+                let elements = pl.take_rows(n, &mut rows);
+                w.write_frames(rows.chunks_exact(elements), elements);
+                rows_written += n as u64;
+            }
+        } else {
+            metadata_frames += 1;
         }
         w.end_unit(remarks)
     };
 
+    let mut frame_bytes = 0;
     let pass = (|| -> Result<(u64, u64)> {
         let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
+            frame_bytes += bytes.len() as u64;
             decoder.push(bytes, header)?;
             while let Some(frame) = decoder.pop() {
                 handle(&frame)?;
@@ -2064,36 +2109,47 @@ pub fn write_as(
     // failed on after them
     // a writer that failed took its files away (docs/output.md), and what
     // it could not remove goes with the error the run ends on
-    let (sink, lines) = match sink.map(|w| w.join(remarks)) {
+    let (mut sink, mut lines) = match sink.map(|w| w.join(remarks)) {
         Some(Err(e)) => return Err(e),
         Some(Ok(Joined::Sink(sink))) => (Some(sink), Vec::new()),
         Some(Ok(Joined::Discarded(lines))) => (None, lines),
         None => (None, Vec::new()),
     };
+    if opts.metadata_only
+        && pass.is_err()
+        && let Some(sink) = sink.take()
+    {
+        lines.extend(sink.discard());
+    }
     let (sync_errors, skipped) = pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
     let stats = decoder.stats().clone();
     tally.decode_errors = stats.decode_errors.values().sum();
     tally.sync_errors = sync_errors;
     tally.skipped = skipped;
 
-    let (Some(mut pl), Some(sink)) = (pipeline, sink) else {
+    let Some(mut sink) = sink else {
         return Err(crate::output::carrying(
             anyhow::anyhow!("no decodable frames"),
             lines,
         ));
     };
-    pl.flush();
     // the output is as long as the core minus the decoder delay
     let target = core_samples.saturating_sub(DECODER_DELAY as u64);
-    let remaining = (target - rows_written.min(target)) as usize;
-    // pad queues that ran short (the LFE queue ends at the core length)
-    for q in &mut pl.queues {
-        while q.len() < remaining {
-            q.push_back(0.0);
+    let remaining = if let Some(pl) = &mut pipeline {
+        pl.flush();
+        let remaining = (target - rows_written.min(target)) as usize;
+        // pad queues that ran short (the LFE queue ends at the core length)
+        for q in &mut pl.queues {
+            while q.len() < remaining {
+                q.push_back(0.0);
+            }
         }
-    }
-    let mut sink = sink;
+        remaining
+    } else {
+        0
+    };
     if remaining > 0 {
+        let pl = pipeline.as_mut().expect("the pipeline has audio to write");
         let mut rows = Vec::new();
         let elements = pl.take_rows(remaining, &mut rows);
         if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
@@ -2103,7 +2159,22 @@ pub fn write_as(
         }
         rows_written += remaining as u64;
     }
-    let summary = sink.finish(timeline.events)?;
+    let (summary, frames, splices, seq_gaps) = if let Some(pl) = pipeline {
+        (
+            sink.finish(timeline.events)?,
+            pl.frames,
+            pl.splices,
+            pl.seq_gaps,
+        )
+    } else {
+        rows_written = target;
+        (
+            sink.finish_metadata(timeline.events, target)?,
+            metadata_frames,
+            0,
+            0,
+        )
+    };
     let mut losses = timeline.losses.clone();
     losses.merge(&summary.losses);
     if let Some(to) = &opts.render {
@@ -2120,10 +2191,11 @@ pub fn write_as(
         tally,
         frames_without_joc,
         frames_without_oamd,
-        splices: pl.splices,
-        seq_gaps: pl.seq_gaps,
-        frames: pl.frames,
+        splices,
+        seq_gaps,
+        frames,
         rows_written,
+        bytes: frame_bytes + skipped,
         losses,
         stats,
         compat,

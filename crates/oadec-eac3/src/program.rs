@@ -703,7 +703,7 @@ pub struct ProgramConfig {
     /// its frames in [`ProgramStats::other_program_frames`]. `Some(n)` is an
     /// explicit choice, `Some(0)` included: when no frame of programme `n`
     /// came, [`ProgramDecoder::finish`] returns
-    /// [`Eac3Error::ProgrammeNotFound`](crate::error::Eac3Error::ProgrammeNotFound).
+    /// [`Eac3Error::ProgrammeNotFound`].
     /// A substream id is three bits, so a value above 7 names no programme
     /// a stream can carry: it never matches, and `finish` reports it not
     /// found.
@@ -1186,7 +1186,7 @@ impl ProgramDecoder {
     /// # Errors
     ///
     /// From flushing a decoder, and
-    /// [`Eac3Error::ProgrammeNotFound`](crate::error::Eac3Error::ProgrammeNotFound)
+    /// [`Eac3Error::ProgrammeNotFound`]
     /// when [`ProgramConfig::programme`] asked for a programme by name and no
     /// frame of it came. With `programme: None` the second never happens.
     pub fn finish(&mut self) -> Result<()> {

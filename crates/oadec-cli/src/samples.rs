@@ -62,9 +62,8 @@ enum Target {
 
 /// The files of a decode to a file.
 ///
-/// The first is the output named. It is made before the stream is read, as
-/// it always was, and its WAVE header waits for the first samples, which say
-/// what it holds; a stream that holds none, or is refused, leaves no file.
+/// The first part is made at the named output when the first samples tell
+/// its shape.
 /// With `--on-layout-change split`, each change of layout the decode
 /// followed closes the file being written and opens the next part, named by
 /// [`part_name`], with a header of its own; a TrueHD presentation a change
@@ -73,6 +72,7 @@ enum Target {
 struct Parts {
     name: PathBuf,
     form: PcmForm,
+    input: oadec_engine::output::OutputGuard,
     file: Option<PcmFile>,
     /// The parts opened.
     opened: usize,
@@ -131,11 +131,12 @@ pub(crate) fn part_name(name: &Path, k: usize) -> PathBuf {
 }
 
 impl Parts {
-    fn new(name: &Path, form: PcmForm) -> Result<Self> {
-        Ok(Self {
+    fn new(name: &Path, form: PcmForm, input: oadec_engine::output::OutputGuard) -> Self {
+        Self {
             name: name.to_path_buf(),
             form,
-            file: Some(PcmFile::create_as(name, form)?),
+            file: Some(PcmFile::deferred(name, form, input.clone())),
+            input,
             opened: 1,
             made: Vec::new(),
             said: Vec::new(),
@@ -146,7 +147,7 @@ impl Parts {
             rate: 0,
             frame_bytes: 0,
             written: 0,
-        })
+        }
     }
 
     /// The first part begins, shaped as `spec`, at the sample `first` of
@@ -220,7 +221,7 @@ impl Parts {
         };
         (self.first, self.rate, self.frame_bytes, self.written) =
             (first, spec.rate, frame_bytes(spec), 0);
-        let mut file = PcmFile::create_as(&name, self.form).inspect_err(|_| self.failed = true)?;
+        let mut file = PcmFile::deferred(&name, self.form, self.input.clone());
         if self.name.extension().is_none() {
             // `out.002` of `out`: its number is no extension (docs/output.md)
             file.labels_after_the_name();
@@ -388,12 +389,14 @@ impl StreamSink for Sink<'_> {
             }
             StreamEvent::ConfigChange {
                 policy: LayoutChange::Split,
+                what,
                 new,
                 new_rate,
                 new_names,
                 new_masks,
                 ..
             } => {
+                crate::events::warning("layout_change", what, None);
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
                         (Some(layout), Some(rate)) => {
@@ -403,7 +406,10 @@ impl StreamSink for Sink<'_> {
                     }
                 }
             }
-            StreamEvent::ConfigChange { .. } | StreamEvent::Finding(_) => {}
+            StreamEvent::Finding(f) => crate::events::finding(f, None),
+            StreamEvent::ConfigChange { what, .. } => {
+                crate::events::warning("layout_change", what, None)
+            }
         }
         self.events.push(event.clone());
         Ok(())
@@ -444,21 +450,38 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     } else {
         None
     };
-    // the output, then the input: the order a decode to a file has always
-    // had, which leaves an empty file where the stream cannot be read
-    let target = if to_stdout {
-        Target::Stdout(BufWriter::with_capacity(1 << 20, io::stdout().lock()), None)
-    } else {
-        Target::File(Box::new(Parts::new(&asked.output, asked.form)?))
-    };
+    let has_sidecars = asked
+        .report
+        .as_ref()
+        .is_some_and(|p| p.as_os_str() != pipe::STDOUT)
+        || asked.pipeline_stats.is_some();
+    let mut input = oadec_engine::output::OutputGuard::default();
     let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) = match stdin {
         Some(stdin) => (Box::new(stdin), STDIN_NAME.to_string(), None),
         None => {
             let name = asked.file.display().to_string();
             let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
+            if !to_stdout || has_sidecars {
+                input = oadec_engine::output::OutputGuard::for_open_input(&file)
+                    .with_context(|| format!("opening {name}"))?;
+            }
             let size = file.metadata().ok().map(|m| m.len());
             (Box::new(file), name, size)
         }
+    };
+    check_reports(
+        &input,
+        asked.report.as_deref(),
+        asked.pipeline_stats.as_deref(),
+    )?;
+    let target = if to_stdout {
+        Target::Stdout(BufWriter::with_capacity(1 << 20, io::stdout().lock()), None)
+    } else {
+        Target::File(Box::new(Parts::new(
+            &asked.output,
+            asked.form,
+            input.clone(),
+        )))
     };
     let watcher: Arc<dyn Watcher> = Arc::new(Terminal);
     let options = StreamOptions {
@@ -497,10 +520,8 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             return Ok(ExitCode::from(EXIT_RECEIVER_CLOSED));
         }
         Err(e) => {
-            // A refusal, and a stream that holds none, leave no file: the
-            // decode of a file refused before it made one, and took back
-            // the one it made of nothing. A write that failed takes back
-            // every part (docs/output.md).
+            // A refusal takes back any parts this run opened. A write that
+            // failed takes back every part (docs/output.md).
             let (gone, e) = match oadec_engine::Error::from(e) {
                 oadec_engine::Error::Refused(e) | oadec_engine::Error::NoStream(e) => (true, e),
                 oadec_engine::Error::Io(e) | oadec_engine::Error::Stream(e) => (false, e),
@@ -522,6 +543,13 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     };
     let said = sink.said();
     let clipped = sink.clipped();
+    if crate::events::active() {
+        let packed = end.clipped_samples();
+        crate::events::clipping(packed + clipped.map_or(0, |c| c.samples), packed, None);
+        for &(kind, count) in end.unlisted() {
+            crate::events::unlisted(kind, count, None);
+        }
+    }
     let Sink { events, err, .. } = sink;
     if let Some(path) = &asked.pipeline_stats {
         let stats = json!({
@@ -532,8 +560,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             "units_waiting_bound": end.queue.units_bound,
             "units_waiting_high_water": end.queue.units_high_water,
         });
-        std::fs::write(path, format!("{stats:#}\n"))
-            .with_context(|| format!("writing {}", path.display()))?;
+        write_report(&input, path, format!("{stats:#}\n").as_bytes())?;
     }
     let verdict = end.verdict();
     let mut report = report(&name, asked.form, &end, &events, &parts, verdict);
@@ -545,7 +572,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         if path.as_os_str() == pipe::STDOUT {
             io::stdout().write_all(text.as_bytes())?;
         } else {
-            std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+            write_report(&input, path, text.as_bytes())?;
         }
     }
     if asked.json {
@@ -565,7 +592,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     // what a decode to a file prints on stdout goes to stderr when the
     // samples take stdout
     let mut stdout = io::stdout();
-    if to_stdout {
+    if to_stdout || crate::events::stdout() {
         let mut out = Vec::new();
         end.print_summary(&mut out, &mut *err)?;
         err.write_all(&out)?;
@@ -580,6 +607,34 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         writeln!(err, "done")?;
     }
     Ok(ExitCode::from(verdict.exit_code()))
+}
+
+pub(crate) fn check_reports(
+    input: &oadec_engine::output::OutputGuard,
+    report: Option<&Path>,
+    stats: Option<&Path>,
+) -> Result<()> {
+    for path in report
+        .filter(|p| p.as_os_str() != pipe::STDOUT)
+        .into_iter()
+        .chain(stats)
+    {
+        input
+            .check_sidecar(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_report(
+    input: &oadec_engine::output::OutputGuard,
+    path: &Path,
+    text: &[u8],
+) -> Result<()> {
+    input
+        .create(path)
+        .and_then(|mut file| file.write_all(text))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// The report of a decode as `--json` and `--report` write it. It holds no
@@ -745,7 +800,7 @@ mod tests {
         let first = dir.join("out.wav");
         let second = dir.join("out.fails-to-write.002.wav");
         let held = [hold(&first), hold(&second)];
-        let mut parts = Parts::new(&first, PcmForm::of(Container::Wav)).unwrap();
+        let mut parts = Parts::new(&first, PcmForm::of(Container::Wav), Default::default());
         parts.open(spec, &names, &[0x4], 0).unwrap();
         parts.write(&[1, 2, 3]).unwrap();
         parts.name = dir.join("out.fails-to-write.wav");
@@ -786,7 +841,7 @@ mod tests {
         let names = ["C".to_string()];
         for (failing, gone) in [(false, false), (true, false), (false, true)] {
             let first = dir.join("out.wav");
-            let mut parts = Parts::new(&first, PcmForm::of(Container::Wav)).unwrap();
+            let mut parts = Parts::new(&first, PcmForm::of(Container::Wav), Default::default());
             parts.open(spec, &names, &[0x4], 0).unwrap();
             parts.write(&[1, 2, 3]).unwrap();
             if failing {

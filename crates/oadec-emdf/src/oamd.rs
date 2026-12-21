@@ -1,9 +1,10 @@
 //! Object Audio Metadata (OAMD): the payload carried as id 11 in Evolution and
 //! EMDF containers (ETSI TS 103 420 V1.2.1 clause 5.5, semantics in clause 5.6).
 //!
-//! Flag arrays such as `content_description[]` and `obj_render_info[]` are
-//! transmitted starting with element 0, so element `k` of an `n`-bit array is bit
-//! `n - 1 - k` of the value read as an unsigned integer.
+//! Flag arrays such as `content_description[]` are transmitted starting with
+//! element 0, so element `k` of an `n`-bit array is bit `n - 1 - k` of the
+//! value read as an unsigned integer. In `obj_render_info[]`, the syntax
+//! indices are bit numbers, starting with position at bit 0.
 //!
 //! Values are resolved as far as the payload allows: gains in dB, positions as
 //! standard-precision codes (extended precision from the extended object element
@@ -610,13 +611,14 @@ impl RenderInfo {
     }
 
     fn parse(reader: &mut BitReader<'_>, status: Status, prev: Self, block: usize) -> Result<Self> {
+        // The indices in clause 5.5.11 are bit numbers in this field.
         let flags = if status == Status::Full {
             15
         } else {
             reader.read(4)?
         };
         let mut r = prev;
-        if flags & 8 != 0 {
+        if flags & 1 != 0 {
             r.differential = if block == 0 {
                 false
             } else {
@@ -648,11 +650,11 @@ impl RenderInfo {
                 Distance::Unspecified
             };
         }
-        if flags & 4 != 0 {
+        if flags & 2 != 0 {
             r.zone_constraints = reader.read(3)? as u8;
             r.enable_elevation = reader.read_bool()?;
         }
-        if flags & 2 != 0 {
+        if flags & 4 != 0 {
             let size_idx = reader.read(2)?;
             r.size_reserved = size_idx == 3;
             r.size = match size_idx {
@@ -672,7 +674,7 @@ impl RenderInfo {
                 _ => [0.0; 3],
             };
         }
-        if flags & 1 != 0 {
+        if flags & 8 != 0 {
             r.screen_ref = if reader.read_bool()? {
                 Some(ScreenRef {
                     screen_factor: (reader.read(3)? as f32 + 1.0) / 8.0,
@@ -1766,7 +1768,7 @@ mod tests {
         b.push(2, 2);
         b.push(6, 3);
         b.push(2, 3);
-        b.push(4, 0b1000);
+        b.push(4, 0b0001); // obj_render_info[]: position at bit 0
         b.push(1, 1);
         b.push(3, 0b011);
         b.push(3, 0b100);

@@ -20,6 +20,7 @@ mod fixed;
 pub mod frame;
 pub mod header;
 pub mod imdct;
+mod phase_data;
 pub mod program;
 pub mod repair;
 pub mod rules;
@@ -44,3 +45,6 @@ pub use program::{
     independent_locations,
 };
 pub use rules::RuleId;
+
+#[cfg(test)]
+mod platform_bits;

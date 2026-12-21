@@ -342,6 +342,21 @@ fn transcript(stream: &str) -> String {
         t.push('\n');
     }
     if stream.starts_with("authored-scene") {
+        let target = out.join("render.wav");
+        section(
+            &mut t,
+            &[
+                "decode",
+                &path,
+                "--render",
+                "5.1",
+                "-o",
+                target.to_str().unwrap(),
+            ],
+            Some(&out),
+        );
+        file_line(&mut t, &target, false);
+        t.push('\n');
         // the object formats take a base name and add their own extensions
         let base = out.join("scene");
         section(

@@ -623,6 +623,12 @@ L C R Ls Rs LFE Lrs Rrs.
   `auxdatal` begins -- and never scanned for. No stream measured so far carries
   any: 0 frames with auxiliary user bits across the corpus.
 
+- **JOC object rendering from a 7.1 programme.** Five short E-AC-3 JOC
+  samples with a dependent substream and `dmx_config` 1 were rendered to
+  7.1.4 and compared with Dolby's consumer renderer. Four had a difference of
+  at most −100 dBFS on every loudspeaker channel. The lowest loudspeaker SNR
+  on the fifth was 59.9 dB.
+
 - **Coded channel order** is table 4.3 (`L C R Ls Rs`, LFE last); the WAVE
   and FFmpeg order is `L R C LFE Ls Rs`.
 

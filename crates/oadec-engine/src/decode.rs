@@ -7,7 +7,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
 
 use crate::input;
@@ -1438,7 +1438,15 @@ impl Decoded {
     /// # Errors
     /// When the checks could not read the stream.
     pub fn findings(self) -> Result<Findings> {
-        let stream = crate::verify::join_stream_check(self.check)?;
+        self.findings_for(None)
+    }
+
+    fn findings_for(self, source: Option<&Source>) -> Result<Findings> {
+        let check = crate::verify::join_delivery_check(self.check)?;
+        if let Some(source) = source {
+            check.say(source, None);
+        }
+        let stream = check.verdict;
         let mut f = truehd_findings(&self.pass, self.summary.stats.as_ref(), &stream);
         f.note(self.summary.clipped, "samples clipped to 24 bits");
         note_concealment(&self.summary.concealment, &mut f);
@@ -1588,14 +1596,51 @@ impl Delivery {
 
 /// Runs the command.
 pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) -> Result<bool> {
-    let mut file = PcmFile::create_as(output, opts.pcm_form())?;
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
+    let mut file = PcmFile::deferred(output, opts.pcm_form(), input);
     // what the file could not take back goes with the error
     let decoded = decode(source, opts, &mut file, err).map_err(|e| carrying(e, file.given_up()))?;
     decoded.print_summary(err)?;
     for line in file.said() {
         writeln!(err, "{line}")?;
     }
+    if let Some(watcher) = source.diagnostic_watcher() {
+        diagnose_clipping(watcher, file.clipping(), decoded.summary.clipped, None);
+        if let Some(stop) = &decoded.stopped {
+            watcher.diagnostic(
+                "layout_change",
+                oadec_diag::Severity::Warning,
+                stop.what,
+                None,
+            );
+        }
+        return Ok(decoded.findings_for(Some(source))?.report_clean(err)?);
+    }
     Ok(decoded.findings()?.report_clean(err)?)
+}
+
+pub(crate) fn diagnose_clipping(
+    watcher: &dyn crate::source::Watcher,
+    conversion: Option<crate::output::Clipping>,
+    clipped: u64,
+    member: Option<u8>,
+) {
+    let count = clipped + conversion.map_or(0, |c| c.samples);
+    if count > 0 {
+        let severity = if clipped > 0 {
+            oadec_diag::Severity::Error
+        } else {
+            oadec_diag::Severity::Warning
+        };
+        watcher.diagnostic(
+            "clipping",
+            severity,
+            &format!("{count} samples clipped"),
+            member,
+        );
+    }
 }
 
 /// Decodes a presentation of a TrueHD stream into `sink` and prints nothing.
@@ -1769,6 +1814,9 @@ pub fn run_every(
     err: &mut dyn Write,
 ) -> Result<Verdict> {
     let started = Instant::now();
+    let input_guard = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
     // the checks of `verify`, beside the decode, as every TrueHD delivery runs
     // them
     let check = crate::verify::spawn_stream_check(source);
@@ -1776,6 +1824,14 @@ pub fn run_every(
     let mut decoder: Option<(oadec_truehd::MultiDecoder, u32)> = None;
     let mut every: Vec<Written> = Vec::new();
     let mut buf = Vec::with_capacity(160 * 16 * 3);
+    let member_failed = |presentation, error: &(dyn std::error::Error + 'static)| {
+        if let Some(watcher) = source.diagnostic_watcher() {
+            watcher.member_failed(
+                u8::try_from(presentation).expect("presentation index fits"),
+                error,
+            );
+        }
+    };
     let pass = input::for_each_unit(source, |unit| {
         if decoder.is_none() {
             let (au, _) = AccessUnit::parse(&unit.bytes, None)?;
@@ -1790,20 +1846,15 @@ pub fn run_every(
             made.keep_duplicates(keep_duplicates);
             for &p in &carried {
                 let path = presentation_file(output, p);
+                if !form.split {
+                    input_guard
+                        .check(&path)
+                        .inspect_err(|error| member_failed(p, error))?;
+                }
                 let mut shaper = Shaper::new(order, OnError::Conceal);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
-                let file = match PcmFile::create_as(&path, form) {
-                    Ok(file) => file,
-                    Err(e) => {
-                        // a file that cannot be made fails the output as a
-                        // write does: the others made before it go
-                        for w in &mut every {
-                            PcmSink::nothing(&mut w.file);
-                        }
-                        return Err(e);
-                    }
-                };
+                let file = PcmFile::deferred(&path, form, input_guard.clone());
                 every.push(Written {
                     presentation: p,
                     file,
@@ -1897,13 +1948,15 @@ pub fn run_every(
                         mask: frame.channel_mask,
                         sample: WavSample::Int24,
                     },
-                )?;
+                )
+                .inspect_err(|error| member_failed(w.presentation, error))?;
             }
             buf.clear();
             buf.resize(frame.lead_silence * frame.order.len() * 3, 0);
             let clipped = pack_24le(frame.pcm, frame.order, &mut buf);
             w.samples += (frame.lead_silence + frame.pcm.len()) as u64;
-            PcmSink::write(&mut w.file, &buf)?;
+            PcmSink::write(&mut w.file, &buf)
+                .inspect_err(|error| member_failed(w.presentation, error))?;
             w.shaper.clipped += clipped;
         }
         Ok(())
@@ -1918,6 +1971,7 @@ pub fn run_every(
     };
     for k in 0..every.len() {
         if let Err(e) = PcmSink::finish(&mut every[k].file) {
+            member_failed(every[k].presentation, &e);
             let lines = take_back_if_one_failed(
                 &mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>(),
             );
@@ -1927,7 +1981,8 @@ pub fn run_every(
     let Some((multi, _)) = decoder else {
         return Err(crate::info::no_stream(source));
     };
-    let stream = crate::verify::join_stream_check(check)?;
+    let checked = crate::verify::join_delivery_check(check)?;
+    let stream = checked.verdict.clone();
     let elapsed = started.elapsed().as_secs_f64();
     let mut worst = Verdict::Clean;
     for w in every {
@@ -1940,6 +1995,19 @@ pub fn run_every(
         print_summary(&summary, elapsed, err)?;
         for line in w.file.said() {
             writeln!(err, "{line}")?;
+        }
+        if let Some(watcher) = source.diagnostic_watcher() {
+            let member = u8::try_from(w.presentation).ok();
+            checked.say(source, member);
+            diagnose_clipping(watcher, w.file.clipping(), summary.clipped, member);
+            if let Some(stop) = &w.stopped {
+                watcher.diagnostic(
+                    "layout_change",
+                    oadec_diag::Severity::Warning,
+                    stop.what,
+                    member,
+                );
+            }
         }
         let mut f = truehd_findings(&pass, stats, &stream);
         f.note(summary.clipped, "samples clipped to 24 bits");
@@ -1960,6 +2028,64 @@ pub fn run_every(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn r14_p1_another_writer_can_open_the_input_during_decode() {
+        use crate::source::{Walk, Watcher};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct Probe {
+            path: PathBuf,
+            opened_for_writing: AtomicBool,
+        }
+
+        struct NoProgress;
+        impl Walk for NoProgress {
+            fn at(&mut self, _: u64) {}
+        }
+
+        impl Watcher for Probe {
+            fn begin(&self, what: &'static str, _: u64) -> Box<dyn Walk> {
+                if what == "reading" {
+                    let open = std::fs::File::options().append(true).open(&self.path);
+                    self.opened_for_writing
+                        .store(open.is_ok(), Ordering::Relaxed);
+                }
+                Box::new(NoProgress)
+            }
+        }
+
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oadec-cli/tests/fixtures/truehd-20-44k.thd");
+        let dir = std::env::temp_dir().join(format!("oadec-shared-input-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("input.thd");
+        std::fs::copy(fixture, &path).unwrap();
+        let probe = Arc::new(Probe {
+            path: path.clone(),
+            opened_for_writing: AtomicBool::new(false),
+        });
+        let source = Source::file(&path).watched(probe.clone());
+        let out = dir.join("output.wav");
+        let options = Options {
+            presentation: None,
+            format: Format::Wav,
+            order: Order::Interchange,
+            keep_duplicates: false,
+            start: None,
+            on_error: OnError::Conceal,
+            sample_format: None,
+            split_mono: false,
+            bext: false,
+            threads: 1,
+        };
+        assert!(run(&source, &out, &options, &mut Vec::new()).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(probe.opened_for_writing.load(Ordering::Relaxed));
+    }
 
     /// A programme's file is named as a presentation's is, with a `g`.
     #[test]

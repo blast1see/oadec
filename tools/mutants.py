@@ -624,8 +624,8 @@ MUTANTS = [
      'let to = k;'),
     ('a block-switched block transformed with the twiddles of a long one',
      'crates/oadec-eac3/src/imdct.rs',
-     'x2_re: core::array::from_fn(|k| -angle(k, 4.0).cos()),',
-     'x2_re: core::array::from_fn(|k| -angle(k, 8.0).cos()),'),
+     'x2_re: IMDCT_SHORT.map(|v| v.re),',
+     'x2_re: core::array::from_fn(|k| IMDCT_LONG[k].re),'),
     ('the odd coefficients of a block-switched block taken for the even ones',
      'crates/oadec-eac3/src/imdct.rs',
      'let (ar, ai) = (xk[255 - 4 * k], xk[4 * k + 1]);',
@@ -1446,8 +1446,9 @@ MUTANTS = [
      'loc: start + t.loc as u64,'),
     ('a pre-noise fade along a straight line',
      'crates/oadec-eac3/src/tpnp.rs',
-     '(0.5 - 0.5 * phase.cos()) as f32',
-     '((i as f64 + 0.5) / len as f64) as f32'),
+     'fade1: crate::phase_data::TPNP_256,\n            fade2: crate::phase_data::TPNP_128,',
+     'fade1: core::array::from_fn(|i| ((i as f64 + 0.5) / TC1 as f64) as f32),\n'
+     '            fade2: core::array::from_fn(|i| ((i as f64 + 0.5) / TC2 as f64) as f32),'),
     ('the fade out of a correction turned round',
      'crates/oadec-eac3/src/tpnp.rs',
      '*out * w + s * (1.0 - w)',
@@ -3285,63 +3286,6 @@ MUTANTS = [
         if flags & 1 != 0 {'''),
     ('round 6: M2 obj_render_info position and screen swapped',
      'crates/oadec-emdf/src/oamd.rs',
-     '''        if flags & 8 != 0 {
-            r.differential = if block == 0 {
-                false
-            } else {
-                reader.read_bool()?
-            };
-            if r.differential {
-                let dx = reader.read_signed(3)? as i8;
-                let dy = reader.read_signed(3)? as i8;
-                let dz = reader.read_signed(3)? as i8;
-                r.position_code = [
-                    (prev.position_code[0] + dx).clamp(0, 62),
-                    (prev.position_code[1] + dy).clamp(0, 62),
-                    (prev.position_code[2] + dz).clamp(-15, 15),
-                ];
-            } else {
-                let x = (reader.read(6)? as i8).min(62);
-                let y = (reader.read(6)? as i8).min(62);
-                let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
-                let z = reader.read(4)? as i8;
-                r.position_code = [x, y, sign * z];
-            }
-            r.distance = if reader.read_bool()? {
-                if reader.read_bool()? {
-                    Distance::Infinity
-                } else {
-                    Distance::Factor(DISTANCE_FACTOR[reader.read(4)? as usize])
-                }
-            } else {
-                Distance::Unspecified
-            };
-        }
-        if flags & 4 != 0 {
-            r.zone_constraints = reader.read(3)? as u8;
-            r.enable_elevation = reader.read_bool()?;
-        }
-        if flags & 2 != 0 {
-            let size_idx = reader.read(2)?;
-            r.size_reserved = size_idx == 3;
-            r.size = match size_idx {
-                0 => [0.0; 3],
-                1 => {
-                    let s = reader.read(5)? as f32 / 31.0;
-                    [s, s, s]
-                }
-                2 => [
-                    reader.read(5)? as f32 / 31.0,
-                    reader.read(5)? as f32 / 31.0,
-                    reader.read(5)? as f32 / 31.0,
-                ],
-                // Table 17 reserves 3 and the syntax reads nothing for it:
-                // the rest of the payload is where it should be, and only the
-                // size is unknown. It reads as table 29's default and is flagged.
-                _ => [0.0; 3],
-            };
-        }
-        if flags & 1 != 0 {''',
      '''        if flags & 1 != 0 {
             r.differential = if block == 0 {
                 false
@@ -3374,11 +3318,11 @@ MUTANTS = [
                 Distance::Unspecified
             };
         }
-        if flags & 4 != 0 {
+        if flags & 2 != 0 {
             r.zone_constraints = reader.read(3)? as u8;
             r.enable_elevation = reader.read_bool()?;
         }
-        if flags & 2 != 0 {
+        if flags & 4 != 0 {
             let size_idx = reader.read(2)?;
             r.size_reserved = size_idx == 3;
             r.size = match size_idx {
@@ -3398,7 +3342,64 @@ MUTANTS = [
                 _ => [0.0; 3],
             };
         }
-        if flags & 8 != 0 {'''),
+        if flags & 8 != 0 {''',
+     '''        if flags & 8 != 0 {
+            r.differential = if block == 0 {
+                false
+            } else {
+                reader.read_bool()?
+            };
+            if r.differential {
+                let dx = reader.read_signed(3)? as i8;
+                let dy = reader.read_signed(3)? as i8;
+                let dz = reader.read_signed(3)? as i8;
+                r.position_code = [
+                    (prev.position_code[0] + dx).clamp(0, 62),
+                    (prev.position_code[1] + dy).clamp(0, 62),
+                    (prev.position_code[2] + dz).clamp(-15, 15),
+                ];
+            } else {
+                let x = (reader.read(6)? as i8).min(62);
+                let y = (reader.read(6)? as i8).min(62);
+                let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
+                let z = reader.read(4)? as i8;
+                r.position_code = [x, y, sign * z];
+            }
+            r.distance = if reader.read_bool()? {
+                if reader.read_bool()? {
+                    Distance::Infinity
+                } else {
+                    Distance::Factor(DISTANCE_FACTOR[reader.read(4)? as usize])
+                }
+            } else {
+                Distance::Unspecified
+            };
+        }
+        if flags & 2 != 0 {
+            r.zone_constraints = reader.read(3)? as u8;
+            r.enable_elevation = reader.read_bool()?;
+        }
+        if flags & 4 != 0 {
+            let size_idx = reader.read(2)?;
+            r.size_reserved = size_idx == 3;
+            r.size = match size_idx {
+                0 => [0.0; 3],
+                1 => {
+                    let s = reader.read(5)? as f32 / 31.0;
+                    [s, s, s]
+                }
+                2 => [
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                    reader.read(5)? as f32 / 31.0,
+                ],
+                // Table 17 reserves 3 and the syntax reads nothing for it:
+                // the rest of the payload is where it should be, and only the
+                // size is unknown. It reads as table 29's default and is flagged.
+                _ => [0.0; 3],
+            };
+        }
+        if flags & 1 != 0 {'''),
     ('round 6: M3 content_description highest index first',
      'crates/oadec-emdf/src/oamd.rs',
      '''        if p.content_description & 1 != 0 {
@@ -4128,8 +4129,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by cli_eac3::joc_compat_dolby_says_nothing_before_a_refusal
     ('round 8: WP1c --joc-compat dolby said before the first frame is checked',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '    std::fs::create_dir_all(dir)?;\n    if let Some(line) = opts.joc.line() {',
-     '    std::fs::create_dir_all(dir)?;\n    if compat == JocCompat::Dolby {\n        writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;\n    }\n    if let Some(line) = opts.joc.line() {'),
+     '        .to_string();\n    if let Some(line) = opts.joc.line() {',
+     '        .to_string();\n    if compat == JocCompat::Dolby {\n        writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;\n    }\n    if let Some(line) = opts.joc.line() {'),
     # caught by joc_tap::mute_keep_own_zeroes_one_frame_and_the_next_meets_its_matrix
     ('round 8: WP1 the tap takes the splice rule from nowhere',
      'crates/oadec-engine/src/eac3_objects.rs',
@@ -5771,7 +5772,11 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # Killer: cli_object_columns, damf::tests::the_pass_ahead_reads_a_second_at_most
     ('r10-k64-ahead-past-where-the-decode-stops',
      'crates/oadec-engine/src/damf.rs',
+     '                Ok(Some(_)) => {}\n'
+     '                Ok(None) => return self.reads_on(),\n'
      '                Err(_) => return false,',
+     '                Ok(Some(_)) => {}\n'
+     '                Ok(None) => return self.reads_on(),\n'
      '                Err(_) => return true,'),
     ('r10-k64-ahead-first-whole-only',
      'crates/oadec-engine/src/damf.rs',
@@ -5885,12 +5890,28 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # the hold.
     ('r10-p13-hold-only-where-the-whole-payload-is-wanted',
      'crates/oadec-engine/src/damf.rs',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = feed.whole_too.then(|| (held(opts, feed.whole_too), false));'),
     ('r10-p13-hold-reads-no-whole-payload',
      'crates/oadec-engine/src/damf.rs',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '            // after it (round 10, R2).\n'
      '            feed.hold = Some((held(opts, false), false));'),
+    ('r14-p3-metadata-hold-reads-no-whole-payload',
+     'crates/oadec-engine/src/damf.rs',
+     '        if streamed {\n'
+     '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '        if streamed {\n'
+     '            feed.hold = Some((held(opts, false), false));'),
+    ('r14-p3-metadata-hold-only-where-the-whole-payload-is-wanted',
+     'crates/oadec-engine/src/damf.rs',
+     '        if streamed {\n'
+     '            feed.hold = Some((held(opts, feed.whole_too), false));',
+     '        if streamed {\n'
+     '            feed.hold = feed.whole_too.then(|| (held(opts, feed.whole_too), false));'),
     ('r10-p13-hold-gives-back-nothing-it-read-at-the-end',
      'crates/oadec-engine/src/damf.rs',
      '            let ahead = Box::new(std::mem::take(&mut h.pass.ahead));',
@@ -7027,8 +7048,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # damf::tests::r11_p9_sets_taken_away_say_a_file_they_cannot_remove.
     ('r11-p9-sets-taken-away-say-nothing',
      'crates/oadec-engine/src/damf.rs',
-     '    fn discard(&self) -> Vec<String> {\n        self.files\n            .iter()\n            .filter_map(|path| oadec_spatial::remove_taken_back(path))\n            .collect()',
-     '    fn discard(&self) -> Vec<String> {\n        for path in &self.files {\n            let _ = std::fs::remove_file(path);\n        }\n        Vec::new()'),
+     '    fn discard(&mut self) -> Vec<String> {\n        self.files\n            .drain(..)\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))\n            .collect()',
+     '    fn discard(&mut self) -> Vec<String> {\n        for path in self.files.drain(..) {\n            let _ = oadec_spatial::remove_taken_back(&path);\n        }\n        Vec::new()'),
     # round 12, P1: the top targets of annex A at the points of the OAMD
     # position code (15/62 and 47/62 of the room), as Dolby's render has them
     ('r12-p1-top-targets-at-a-printed-quarter',
@@ -7626,7 +7647,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '            let _ = fill;'),
     ('r13-p6-keep-the-help-silent-about-an-existing-file',
      'crates/oadec-cli/src/lib.rs',
-     '        /// A sample output file replaces an existing file, and is opened\n        /// before the input: an input that cannot be opened leaves it empty,\n        /// and an input that contains no stream has it removed.\n',
+     '        /// A decode opens its output after accepting the input stream.\n        /// An existing output stays intact if the input cannot be opened\n        /// or contains no usable stream.\n',
      ''),
     # Round 13, package 5: held bytes and worker panic reporting.
     ('r13-p5-unit-bytes-counted-at-length',
@@ -7665,6 +7686,242 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/stream.rs',
      'self.reader.take().filter(JoinHandle::is_finished)',
      'self.reader.take()'),
+    ('r14-p4-imdct-short-real-sign',
+     'crates/oadec-eac3/src/imdct.rs',
+     'x2_re: IMDCT_SHORT.map(|v| v.re),',
+     'x2_re: IMDCT_SHORT.map(|v| -v.re),'),
+    ('r14-p4-tpnp-first-fade-shifted',
+     'crates/oadec-eac3/src/tpnp.rs',
+     'fade1: crate::phase_data::TPNP_256,',
+     'fade1: core::array::from_fn(|i| crate::phase_data::TPNP_256[(i + 1) % TC1]),'),
+    ('r14-p4-joc-analysis-with-synthesis-phases',
+     'crates/oadec-joc/src/qmf.rs',
+     'pre: ANALYSIS_PRE,',
+     'pre: SYNTHESIS_POST,'),
+    ('r14-p4-ecpl-pre-rotation-shifted',
+     'crates/oadec-eac3/src/ecpl.rs',
+     'let (lo_re, lo_im) = unit_twiddle(n);',
+     'let (lo_re, lo_im) = unit_twiddle(n + 1);'),
+    ('r14-p4-ecpl-post-one-ulp',
+     'crates/oadec-eac3/src/phase_data.rs',
+     'f64::from_bits(0x3fe68ed1eaa19c72),',
+     'f64::from_bits(0x3fe68ed1eaa19c73),'),
+    ('r14-p4-tpnp-output-one-ulp',
+     'crates/oadec-eac3/src/tpnp.rs',
+     '*out * (1.0 - w) + s * w',
+     'f32::from_bits((*out * (1.0 - w) + s * w).to_bits() ^ 1)'),
+    ('r14-p4-render-gain-one-ulp',
+     'crates/oadec-render/src/gain_data.rs',
+     'f64::from_bits(0x3ff1f3c99f6bc436),',
+     'f64::from_bits(0x3ff1f3c99f6bc437),'),
+    ('r14-p4-render-gain-index-shifted',
+     'crates/oadec-render/src/renderer.rs',
+     'gain_data::DB_FACTORS[usize::from(db.cast_unsigned())]',
+     'gain_data::DB_FACTORS[usize::from(db.cast_unsigned().wrapping_add(1))]'),
+    # Round 14 P2: the measured 9.1.6 ceiling targets, in channel order.
+    ('r14-p2-front-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,',
+     'Speaker { position: [-1.0, 1.0, 1.0], ..LTF_045_A }, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,'),
+    ('r14-p2-back-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,',
+     'LTF_045_A, RTF_045_A, LTB_135_A, Speaker { position: [1.0, -1.0, 1.0], ..RTB_135_A }, LTM_A,'),
+    ('r14-p2-middle-ceiling-at-the-wall',
+     'crates/oadec-render/src/layout.rs',
+     'RTM_A, LW, RW,',
+     'Speaker { position: [1.0, 0.0, 1.0], ..RTM_A }, LW, RW,'),
+    ('r14-p2-middle-ceiling-pair-at-the-walls',
+     'crates/oadec-render/src/layout.rs',
+     'LTM_A,\n            RTM_A, LW, RW,',
+     'Speaker { position: [-1.0, 0.0, 1.0], ..LTM_A },\n'
+     '            Speaker { position: [1.0, 0.0, 1.0], ..RTM_A }, LW, RW,'),
+    # Round 14, P1: output acceptance, rollback and reader failures.
+    ('r14-p1-open-the-output-before-acceptance',
+     'crates/oadec-engine/src/decode.rs',
+     'PcmFile::deferred(output, opts.pcm_form(), input)',
+     '{ let _ = input; PcmFile::create_as(output, opts.pcm_form())? }'),
+    ('r14-p1-replace-the-input-through-a-link-on-windows',
+     'crates/oadec-engine/src/output.rs',
+     '.share_mode(SHARE_WRITE_AND_DELETE)',
+     '.share_mode(SHARE_WRITE_AND_DELETE | 0x1)'),
+    ('r14-p1-lock-the-named-input-again',
+     'crates/oadec-engine/src/output.rs',
+     'input: Some(std::sync::Arc::new(File::open(path)?)),',
+     'input: Some(std::sync::Arc::new({\n'
+     '    use std::os::windows::fs::OpenOptionsExt as _;\n'
+     '    File::options().read(true).share_mode(0x1 | 0x4).open(path)?\n'
+     '})),'),
+    ('r14-p1-reject-a-report-device-at-the-metadata-check',
+     'crates/oadec-engine/src/output.rs',
+     '            // A device can refuse the metadata query (for example NUL or\n'
+     '            // CON). The actual open will report any write error.\n'
+     '            _ => {}',
+     '            Err(e) => return Err(e),\n'
+     '            _ => {}'),
+    ('r14-p1-leave-a-render-when-its-close-fails',
+     'crates/oadec-engine/src/render.rs',
+     'self.close().map_err(|e| {\n            self.out.nothing();',
+     'self.close().map_err(|e| {'),
+    ('r14-p1-treat-a-readers-panic-as-end-of-stream',
+     'crates/oadec-engine/src/stream.rs',
+     'if let Err(panic) = reader.join() {',
+     'if let Err(panic) = reader.join().or::<Box<dyn std::any::Any + Send>>(Ok(())) {'),
+    ('r14-p1-take-back-a-special-file-on-unix',
+     'crates/oadec-spatial/src/lib.rs',
+     'Ok(m) if m.is_file() => {}',
+     'Ok(_) => {}'),
+    ('r14-p1-take-back-the-same-path-again',
+     'crates/oadec-engine/src/damf.rs',
+     '.drain(..)\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))',
+     '.iter().cloned()\n            .filter_map(|path| oadec_spatial::remove_taken_back(&path))'),
+    ('r14-p1-drop-pending-remarks-during-a-panic',
+     'crates/oadec-cli/src/lib.rs',
+     'if std::thread::panicking() {\n            let _ = self.err.write_all(&self.pending);',
+     'if false {\n            let _ = self.err.write_all(&self.pending);'),
+    # Round 14, P3: metadata-only DAMF.
+    ('r14-p3-open-the-audio-file',
+     'crates/oadec-spatial/src/damf.rs',
+     'Self::create_files(dir, base, program, sample_rate, options, false)',
+     'Self::create_files(dir, base, program, sample_rate, options, true)'),
+    ('r14-p3-check-the-unwritten-audio-path',
+     'crates/oadec-engine/src/damf.rs',
+     '            &["atmos", "atmos.metadata"]',
+     '            &["atmos", "atmos.metadata", "atmos.audio"]'),
+    ('r14-p3-count-the-joc-decoder-delay-in-the-metadata-length',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'sink.finish_metadata(timeline.events, target)?',
+     'sink.finish_metadata(timeline.events, core_samples)?'),
+    ('r14-p3-ignore-the-unread-restart',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let late_channel_change = visible_channels.is_some() && self.channels != visible_channels;',
+     'let late_channel_change = false;'),
+    ('r14-p3-trust-the-footer-shaped-audio-word',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let trimmed = if !concealed {',
+     'let trimmed = if looks_like_trim(segment, entry.crc_present) {\n'
+     '            let end = segment.len() - usize::from(entry.crc_present) * 2;\n'
+     '            u16::from_be_bytes(segment[end - 2..end].try_into().unwrap()) & 0x1fff\n'
+     '        } else if !concealed {'),
+    ('r14-p3-ignore-the-confirmed-trim-count',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'trim.map_or(0, |t| t.zero_samples)',
+     'trim.map_or(0, |_| 1)'),
+    ('r14-p3-buffer-past-the-major-sync-limit',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'if self.segments.len() == REPLAY_UNITS {',
+     'if self.segments.len() == REPLAY_UNITS + 1 {'),
+    ('r14-p3-never-fill-timing-gaps',
+     'crates/oadec-engine/src/damf_clock.rs',
+     '(Some(gap), Some(delta)) if self.given != 0 => gap_samples(',
+     '(Some(gap), Some(delta)) if self.given == u64::MAX => gap_samples('),
+    ('r14-p3-never-drop-duplicate-units',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let repeated = !concealed',
+     'let repeated = false && !concealed'),
+    ('r14-p3-trim-a-concealed-unit',
+     'crates/oadec-engine/src/damf_clock.rs',
+     'let trimmed = if !concealed {',
+     'let trimmed = if true {'),
+    ('r14-p3-skip-an-unreadable-unit',
+     'crates/oadec-engine/src/damf.rs',
+     'samples: u64::from(cfg.samples_per_au),\n                        late_channel_change: false,',
+     'samples: 0,\n                        late_channel_change: false,'),
+    ('r14-p3-ignore-major-sync-config-change',
+     'crates/oadec-engine/src/damf.rs',
+     'changed.or(metadata_channels.change(&au, &unit.bytes, &cfg))',
+     'metadata_channels.change(&au, &unit.bytes, &cfg)'),
+    ('r14-p3-ignore-extra-data-integrity',
+     'crates/oadec-engine/src/damf.rs',
+     'if bad {\n                    payload_errors += 1;',
+     'if bad && false {\n                    payload_errors += 1;'),
+    ('r14-p3-keep-files-after-read-error',
+     'crates/oadec-engine/src/damf.rs',
+     'if e.is::<Moved>() || opts.metadata_only {',
+     'if e.is::<Moved>() {'),
+    ('r14-p9-render-mask-reversed',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''        // The indices in clause 5.5.11 are bit numbers in this field.
+        let flags = if status == Status::Full {
+            15
+        } else {
+            reader.read(4)?
+        };''',
+     '''        let flags = if status == Status::Full {
+            15
+        } else {
+            reader.read(4)?.reverse_bits() >> 28
+        };'''),
+    ('r14-p9-render-mask-zone-and-size-swapped',
+     'crates/oadec-emdf/src/oamd.rs',
+     '''        // The indices in clause 5.5.11 are bit numbers in this field.
+        let flags = if status == Status::Full {
+            15
+        } else {
+            reader.read(4)?
+        };''',
+     '''        let flags = if status == Status::Full {
+            15
+        } else {
+            let mask = reader.read(4)?;
+            (mask & 0b1001) | ((mask & 0b0010) << 1) | ((mask & 0b0100) >> 1)
+        };'''),
+    ('r14-p8-skip-the-checks-between-object-sets',
+     'crates/oadec-engine/src/damf.rs',
+     'Some(au) => metadata_clock.check_segments(unit, au),',
+     'Some(_) => {}'),
+    ('r14-p8-let-an-object-call-overwrite-its-input',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'crate::damf::check_object_output(&input, base, opts)?;',
+     'let _ = &input;'),
+    ('r14-p6-sequence-starts-at-zero',
+     'crates/oadec-cli/src/events.rs',
+     'event["seq"] = json!(self.sequence);',
+     'event["seq"] = json!(self.sequence - 1);'),
+    ('r14-p6-never-finishes-the-log',
+     'crates/oadec-cli/src/events.rs',
+     'log.write(json!({"type": "finish", "exit_code": number}));',
+     'log.write(json!({"type": "progress", "walk": "reading", "bytes": 0, "final": true}));'),
+    ('r14-p6-invent-a-total-for-stdin',
+     'crates/oadec-cli/src/events.rs',
+     'total: (!log.stdin).then_some(total),',
+     'total: (log.stdin || total > 0).then_some(total),'),
+    ('r14-p6-swallow-event-write-failure',
+     'crates/oadec-cli/src/events.rs',
+     'return if code == ExitCode::SUCCESS {',
+     'return if code != ExitCode::SUCCESS {'),
+    ('r14-p6-claim-silent-damf-wrote-audio',
+     'crates/oadec-engine/src/damf.rs',
+     '"audio_written": !opts.metadata_only,',
+     '"audio_written": true,'),
+    ('r14-p6-fix-skip-the-open-file-path-check',
+     'crates/oadec-cli/src/events.rs',
+     'guard.check_open_target(other).map_err(|error| {',
+     'guard.check_open_target(Path::new("none")).map_err(|error| {'),
+    ('r14-p6-fix-skip-redirected-file-identities',
+     'crates/oadec-cli/src/events.rs',
+     'if OutputGuard::same_open_file(file, other)? {',
+     'if OutputGuard::same_open_file(file, other)? && false {'),
+    ('r14-p6-fix-write-every-warning',
+     'crates/oadec-cli/src/events.rs',
+     'if told.written >= WARNING_LIMIT {',
+     'if told.written >= WARNING_LIMIT && false {'),
+    ('r14-p6-fix-trust-the-length-announced-before-reading',
+     'crates/oadec-engine/src/input.rs',
+     'file_bytes: bytes,',
+     'file_bytes,'),
+    ('r14-p8-write-a-report-over-the-audio-it-describes',
+     'crates/oadec-cli/src/object_report.rs',
+     'crate::events::open_apart(path, &made, std::iter::empty())',
+     'crate::events::open_apart(path, &[], std::iter::empty())'),
+    ('r14-p8-say-nothing-of-findings-not-listed',
+     'crates/oadec-cli/src/events.rs',
+     '.total += count;',
+     '.total += count * 0;'),
+    ('r14-p8-ask-for-the-report-folder-before-it-is-made',
+     'crates/oadec-cli/src/object_report.rs',
+     'std::fs::create_dir_all(dir)?;',
+     'let _ = dir;'),
 ]
 
 
@@ -7829,6 +8086,20 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'a change of the assignment or follows it before it takes the samples, '
         'and no sample depends on the labels: the section ends there so that '
         'it holds one layout, and gives the same samples where it does not',
+    'wiring: the file of a programme that is not there kept':
+        'the file opens with the first frame of the programme (round 14), and a '
+        'programme that is not there has none, so there is no file to take '
+        'back: the call is defensive',
+    'r12-p5-uyari-a-discarded-render-keeps-its-lines':
+        'a render takes itself back (round 14) and returns before this close; '
+        'the DAMF and ADM writers it still closes never take a file back as '
+        'they finish, so their error carries no line, and every file of the '
+        'set is said by the removal after it',
+    'r12-p5-uyari-presentations-taken-back-before-left-to-the-drop':
+        'a presentation file opens with its first frame (round 14), so one '
+        'that cannot be made is a failed write and the files before it are '
+        'taken back, and their lines handed over, with every other failure: '
+        'nothing is left to this call to hand over',
 }
 
 
@@ -7839,7 +8110,7 @@ def run(cmd, env=None, timeout=1800):
     own: a suite that never ends, a mutation that loops, is not left running
     behind the pass, nor holding the files the next run of it builds."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=env, start_new_session=os.name != 'nt')
+                            errors='backslashreplace', env=env, start_new_session=os.name != 'nt')
     try:
         out, err = proc.communicate(timeout=timeout)
         timed_out = False
@@ -7875,8 +8146,19 @@ def kill_tree(proc):
 SCRATCH = os.path.join(ROOT, 'target', 'mutants-tmp')
 
 
-def suite(args):
+def empty_scratch():
+    """Removes `SCRATCH`. A test that fails can leave a file closed to
+    writing, which Windows does not delete: it is opened to writing first."""
+    for folder, _, names in os.walk(SCRATCH):
+        for name in names:
+            path = os.path.join(folder, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o600)
     shutil.rmtree(SCRATCH, ignore_errors=True)
+
+
+def suite(args):
+    empty_scratch()
     os.makedirs(SCRATCH)
     return run(['cargo', 'test', '--workspace', '--locked'] + (['--release'] if args.release else []),
                dict(os.environ, TMP=SCRATCH, TEMP=SCRATCH, TMPDIR=SCRATCH), args.timeout)
@@ -7930,8 +8212,23 @@ def main():
     began = time.monotonic()
     base = suite(args)
     if base.returncode != 0:
+        target = os.environ.get('CARGO_TARGET_DIR') or os.path.join(ROOT, 'target')
+        log = os.path.abspath(os.path.join(target, 'mutants-baseline.log'))
         print('the suite does not pass before any mutation'
-              + (f' (it did not end in {args.timeout} s)' if base.timed_out else ''))
+              + (f' (it did not end in {args.timeout} s)' if base.timed_out else ''),
+              file=sys.stderr)
+        try:
+            os.makedirs(target, exist_ok=True)
+            with open(log, 'w', encoding='utf-8') as report:
+                report.write(f'cargo exit: {base.returncode}; timed out: {base.timed_out}\n')
+                report.write(f'\n--- stdout ---\n{base.stdout}\n--- stderr ---\n{base.stderr}')
+        except OSError as error:
+            print(f'could not save cargo output to {log}: {error}', file=sys.stderr)
+        else:
+            print(f'cargo output: {log}', file=sys.stderr)
+        for channel, output in (('stdout', base.stdout), ('stderr', base.stderr)):
+            print(f'--- end of cargo {channel} ---', file=sys.stderr)
+            print('\n'.join(output.splitlines()[-25:]), file=sys.stderr)
         return 2
     print(f'baseline green [{round(time.monotonic() - began)} s]\n')
 
@@ -8007,7 +8304,7 @@ def summary(rows, args):
     for r in stale:
         print('  caught, though expected to survive:', r['mutation'],
               '-- take it out of EXPECTED_SURVIVORS')
-    shutil.rmtree(SCRATCH, ignore_errors=True)
+    empty_scratch()
     if not clean():
         print('the tree was left dirty')
         return 2

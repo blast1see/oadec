@@ -63,7 +63,7 @@ pub(crate) const WARP_IS_SMALL_RENDER: &str = "--warp-mode with --render picks t
 /// What `--render` with a report or the stream options of a decode to
 /// samples is told.
 pub(crate) const RENDER_HAS_NO_REPORT: &str = "--render is the object decode, which says \
-     what it did on stderr: --json, --report, --pipeline-stats, --on-layout-change and \
+     what it did on stderr: --pipeline-stats, --on-layout-change and \
      --start are of a decode of channels to samples";
 
 /// What `--render` with options of an AC-3 family decode of channels is
@@ -84,7 +84,7 @@ pub(crate) const RENDER_HAS_NO_TAP: &str =
     clippy::struct_excessive_bools,
     reason = "the switches of the command line, each given or not"
 )]
-pub(crate) struct Asked {
+pub(crate) struct Asked<'a> {
     pub(crate) file: PathBuf,
     pub(crate) output: PathBuf,
     pub(crate) target: Target,
@@ -106,7 +106,7 @@ pub(crate) struct Asked {
     pub(crate) object_options: bool,
     pub(crate) order: bool,
     pub(crate) warp: Option<Warp>,
-    /// `--json`, `--report`, `--pipeline-stats`, `--on-layout-change` or
+    /// `--pipeline-stats`, `--on-layout-change` or
     /// `--start`.
     pub(crate) sample_options: bool,
     /// `--core-only`, `--decorrelate` or `--programme`.
@@ -130,9 +130,10 @@ pub(crate) struct Asked {
     pub(crate) aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// The fill `--aht-coupling-fill` names, where it is given.
     pub(crate) fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
+    pub(crate) report: crate::object_report::Asked<'a>,
 }
 
-impl Asked {
+impl Asked<'_> {
     /// The layout rendered to: of a binaural render, the virtual one.
     fn layout(&self) -> &'static Layout {
         match self.target {
@@ -212,13 +213,20 @@ fn warp_of(given: Option<Warp>, to: &RenderTo) -> Option<Warp> {
 /// `compat`; `given` is the mode the command line gave, which alone is said,
 /// as in a decode to objects (round 10).
 pub(crate) fn decode(
-    asked: Asked,
+    asked: Asked<'_>,
     compat: JocCompat,
     given: Option<JocCompat>,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<Verdict> {
+    let report = asked.report;
     if let Some(words) = asked.refused() {
         anyhow::bail!(words);
+    }
+    if let (Some(input), Some(path)) = (&asked.hrir, report.path)
+        && path.as_os_str() != crate::pipe::STDOUT
+    {
+        let (wave, metadata) = oadec_engine::hrir::files(input);
+        crate::events::distinct(path, &[wave, metadata])?;
     }
     let form = PcmForm {
         container: Format::from(asked.format)
@@ -293,6 +301,7 @@ pub(crate) fn decode(
         ..damf::Options::default()
     };
     if ac3 {
+        report.check(&source, &asked.output, &options, None)?;
         // what the decode was given, not what was asked
         let said = asked.fill_given.map(|_| options.aht_coupling_fill);
         crate::run_eac3_objects(
@@ -302,12 +311,13 @@ pub(crate) fn decode(
             compat,
             given.is_some(),
             said,
+            report,
             err,
         )
     } else {
         crate::say_aht_coupling_fill_of_truehd(err, asked.fill_given, &source)?;
         crate::joc_compat_does_nothing(given, err, |err| {
-            damf::run(&source, &asked.output, &options, err)
+            crate::object_report::truehd(&source, &asked.output, &options, report, err)
         })
     }
 }

@@ -4,7 +4,7 @@
 //! unit in order, and what it says, counts and writes is what it says,
 //! counts and writes alone. What the other threads do is read runs of units
 //! ahead of it ([`oadec_truehd::Section`]), each from a major sync that
-//! restarts every substream. [`Sections`] stands between the framing and the
+//! restarts every substream. `Sections` stands between the framing and the
 //! decode: units go in as they are framed and come out in the same order,
 //! each with its samples already made where a thread got to it.
 //!
@@ -15,9 +15,9 @@
 //!   thread is one of the threads asked for, and a machine with fewer
 //!   processors than threads loses little.
 //! - **What is held is bounded** by its number and by its size: a run has
-//!   [`MOST_UNITS`] units at most, one run more than there are threads is on
-//!   its way, no more than another [`MOST_UNITS`] units wait behind them, and
-//!   what is on its way is charged up to [`MOST_HELD`] bytes and one run,
+//!   `MOST_UNITS` units at most, one run more than there are threads is on
+//!   its way, no more than another `MOST_UNITS` units wait behind them, and
+//!   what is on its way is charged up to `MOST_HELD` bytes and one run,
 //!   whatever the rate and the number of threads. Past any of these the
 //!   decode takes the next run, read or not. A section handed over still
 //!   counts until the decode takes it or passes over it. A stream whose next
@@ -28,7 +28,7 @@
 //!   either, and the decode, reading it, panics where it would have alone.
 //!   The panic of the thread is told as well, by the panic hook of the
 //!   process, unless the program has asked otherwise ([`quiet_threads`]).
-//! - **No thread outlives** the [`Sections`] that began it, however that
+//! - **No thread outlives** the `Sections` that began it, however that
 //!   ends: dropping it joins them.
 
 use std::borrow::Cow;

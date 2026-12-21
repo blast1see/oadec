@@ -958,6 +958,10 @@ fn vector_v15_basic_info_priority_only() {
 #[test]
 fn vector_v16_render_info_position_only() {
     known_answer("v16");
+    let vector = vector("v16");
+    let mut payload = (vector.payload)();
+    payload.array_order = ArrayOrder::HighestIndexFirst;
+    assert_eq!(payload.write().unwrap(), vector.bytes);
 }
 
 // v3a and v4a are sent with ArrayOrder::HighestIndexFirst, the reading round
@@ -1124,7 +1128,7 @@ fn round_trip_render_status_00_01_10_11() {
 
 #[test]
 fn round_trip_mixed_render_one_group_at_a_time() {
-    // obj_render_info[] with one flag set, each in turn (Table 31).
+    // obj_render_info[] with just one bit set, from position to screen.
     for group in 0..4 {
         let mut p = statuses(2, 3);
         if let ElementBody::Object(o) = &mut p.elements[0].body {
@@ -1152,7 +1156,7 @@ fn round_trip_mixed_render_one_group_at_a_time() {
                 snap: true,
             };
         }
-        round_trip(&format!("mixed render, group {group} of Table 31"), &p);
+        round_trip(&format!("mixed render, bit {group}"), &p);
     }
 }
 

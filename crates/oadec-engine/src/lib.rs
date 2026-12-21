@@ -8,7 +8,7 @@
 //! the files an object output is.
 //!
 //! There are two doors. The calls at the root of the crate, [`probe`],
-//! [`verify`], [`decode`], [`decode_objects`] and [`metadata`], are for a
+//! [`fn@verify`], [`fn@decode`], [`decode_objects`] and [`metadata`], are for a
 //! caller that is not the command line: one shape whatever the stream, and
 //! an [`Error`] that says which kind of thing went wrong. [`api`] is what
 //! they stand on, the commands as calls: family by family the report a

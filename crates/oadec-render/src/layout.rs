@@ -25,9 +25,11 @@
 //! - 5.1.2 has a top middle pair (`Ltm`, `Rtm`, U+090), as annex A's 3/2/2,
 //!   not a top front one.
 //!
-//! 9.1.6 is in neither document: its loudspeakers sit where ETSI TS 103 420
-//! table B.10 puts the bed channel of the same role (top middle at the top
-//! side position, wides at y = 0.677419).
+//! For 9.1.6, the top front and back targets are those of 7.1.4, and the
+//! top middle targets are those of 7.1.2. Round 14 measured these positions
+//! with a point object in TrueHD Atmos and E-AC-3 JOC. The ear-level positions
+//! of ITU-R BS.2127-1 clause 11.2 agree with the corresponding bed positions
+//! in ETSI TS 103 420 table B.10, which also gives the wides at y = 0.677419.
 //!
 //! The channels of each layout are in the bit order of the WAVE channel mask
 //! (front, LFE, back, side, top front, top back), with the top middle and
@@ -145,12 +147,6 @@ const LSS: Speaker = sp("Lss", "M+090", -1.0, 0.0, 0.0);
 const RSS: Speaker = sp("Rss", "M-090", 1.0, 0.0, 0.0);
 const LRS: Speaker = sp("Lrs", "M+135", -1.0, -1.0, 0.0);
 const RRS: Speaker = sp("Rrs", "M-135", 1.0, -1.0, 0.0);
-const LTF_045: Speaker = sp("Ltf", "U+045", -1.0, 1.0, 1.0);
-const RTF_045: Speaker = sp("Rtf", "U-045", 1.0, 1.0, 1.0);
-const LTB_135: Speaker = sp("Ltb", "U+135", -1.0, -1.0, 1.0);
-const RTB_135: Speaker = sp("Rtb", "U-135", 1.0, -1.0, 1.0);
-const LTM: Speaker = sp("Ltm", "U+090", -1.0, 0.0, 1.0);
-const RTM: Speaker = sp("Rtm", "U-090", 1.0, 0.0, 1.0);
 // TS 103 448 annex A: the surrounds of 3/2/2 and 3/2/4 (tables A.7 and A.8)
 const LS_SIDE: Speaker = sp("Ls", "M+110", -1.0, 0.0, 0.0);
 const RS_SIDE: Speaker = sp("Rs", "M-110", 1.0, 0.0, 0.0);
@@ -221,7 +217,8 @@ pub const LAYOUTS: [Layout; 8] = [
         name: "9.1.6",
         itu: None,
         speakers: &[
-            L, R, C, LFE, LRS, RRS, LSS, RSS, LTF_045, RTF_045, LTB_135, RTB_135, LTM, RTM, LW, RW,
+            L, R, C, LFE, LRS, RRS, LSS, RSS, LTF_045_A, RTF_045_A, LTB_135_A, RTB_135_A, LTM_A,
+            RTM_A, LW, RW,
         ],
     },
 ];
@@ -330,13 +327,13 @@ mod tests {
             assert!(off.fold(0.0, f64::max) < 1e-12, "{got:?} {want:?}");
         };
         let (q, t) = (2.0 * 15.0 / 62.0 - 1.0, 2.0 * 47.0 / 62.0 - 1.0);
-        for l in ["5.1.4", "7.1.4"] {
+        for l in ["5.1.4", "7.1.4", "9.1.6"] {
             near(at(l, "Ltf"), [q, t, 1.0]);
             near(at(l, "Rtf"), [t, t, 1.0]);
             near(at(l, "Ltb"), [q, q, 1.0]);
             near(at(l, "Rtb"), [t, q, 1.0]);
         }
-        for l in ["5.1.2", "7.1.2"] {
+        for l in ["5.1.2", "7.1.2", "9.1.6"] {
             near(at(l, "Ltm"), [q, 0.0, 1.0]);
             near(at(l, "Rtm"), [t, 0.0, 1.0]);
         }
@@ -345,7 +342,40 @@ mod tests {
         }
         assert_eq!(at("7.1", "Lss"), [-1.0, 0.0, 0.0]);
         assert_eq!(at("7.1", "Lrs"), [-1.0, -1.0, 0.0]);
-        assert_eq!(at("9.1.6", "Ltf"), [-1.0, 1.0, 1.0]);
-        assert_eq!(at("9.1.6", "Ltm"), [-1.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn nine_one_six_bed_channels_keep_their_single_speaker_gains() {
+        use crate::direct::{BedMode, bed_gains_with};
+        use oadec_emdf::oamd::BedChannel::*;
+
+        let layout = layout("9.1.6").unwrap();
+        for (channel, speaker) in [
+            (L, "L"),
+            (R, "R"),
+            (C, "C"),
+            (LFE, "LFE"),
+            (Ls, "Lss"),
+            (Rs, "Rss"),
+            (Lb, "Lrs"),
+            (Rb, "Rrs"),
+            (Tfl, "Ltf"),
+            (Tfr, "Rtf"),
+            (Tsl, "Ltm"),
+            (Tsr, "Rtm"),
+            (Tbl, "Ltb"),
+            (Tbr, "Rtb"),
+            (Lw, "Lw"),
+            (Rw, "Rw"),
+            (LFE2, "LFE"),
+        ] {
+            let mut expected = vec![0.0_f64.to_bits(); layout.channels()];
+            expected[layout.index(speaker).unwrap()] = 1.0_f64.to_bits();
+            for mode in [BedMode::SpeakerAnchored, BedMode::Object] {
+                let actual = bed_gains_with(layout, channel, mode, true);
+                let actual_bits: Vec<_> = actual.into_iter().map(f64::to_bits).collect();
+                assert_eq!(actual_bits, expected, "{mode:?} {channel:?}");
+            }
+        }
     }
 }

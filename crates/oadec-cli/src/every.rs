@@ -129,6 +129,13 @@ fn noun(every: Every) -> &'static str {
     }
 }
 
+fn event_member(every: Every, id: u8) -> crate::events::Member {
+    match every {
+        Every::Programmes => crate::events::Member::programme(id),
+        Every::Presentations => crate::events::Member::presentation(id),
+    }
+}
+
 /// One member as the run writes it.
 struct Member {
     out: PcmFile,
@@ -140,6 +147,7 @@ struct Member {
 struct Members<'a> {
     asked: &'a Asked,
     err: &'a mut dyn Write,
+    input: oadec_engine::output::OutputGuard,
     by_id: BTreeMap<u8, Member>,
     /// The fill of a hybrid-transform coupling channel, where given, and the
     /// dither, until the first member has opened and the fill is said
@@ -163,7 +171,11 @@ impl Members<'_> {
 
 impl EverySink for Members<'_> {
     fn open(&mut self, id: u8) -> Result<()> {
-        let out = PcmFile::create_as(&file_of(self.asked, id), self.asked.form)?;
+        let out = PcmFile::deferred(
+            &file_of(self.asked, id),
+            self.asked.form,
+            self.input.clone(),
+        );
         self.by_id.insert(
             id,
             Member {
@@ -175,6 +187,19 @@ impl EverySink for Members<'_> {
     }
 
     fn event(&mut self, id: u8, event: &StreamEvent) -> Result<()> {
+        match event {
+            StreamEvent::Finding(f) => {
+                crate::events::finding(f, Some(event_member(self.asked.every, id)))
+            }
+            StreamEvent::ConfigChange { what, .. } => {
+                crate::events::warning(
+                    "layout_change",
+                    what,
+                    Some(event_member(self.asked.every, id)),
+                );
+            }
+            _ => {}
+        }
         if let StreamEvent::Remark(line) = event {
             // what the decode of one says, said of its member
             let noun = noun(self.asked.every);
@@ -234,15 +259,23 @@ fn say_not_taken_back(lines: Vec<String>) -> io::Result<()> {
 /// Runs the decode of every member, says what it says, and returns the
 /// combined exit code.
 pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
+    let mut input = oadec_engine::output::OutputGuard::default();
     let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) =
         if asked.file.as_os_str() == STDIN {
             (Box::new(piped_stdin()?), STDIN_NAME.to_string(), None)
         } else {
             let name = asked.file.display().to_string();
             let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
+            input = oadec_engine::output::OutputGuard::for_open_input(&file)
+                .with_context(|| format!("opening {name}"))?;
             let size = file.metadata().ok().map(|m| m.len());
             (Box::new(file), name, size)
         };
+    crate::samples::check_reports(
+        &input,
+        asked.report.as_deref(),
+        asked.pipeline_stats.as_deref(),
+    )?;
     let watcher: Arc<dyn Watcher> = Arc::new(Terminal);
     let options = StreamOptions {
         name: name.clone(),
@@ -258,6 +291,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     let mut members = Members {
         asked,
         err,
+        input: input.clone(),
         by_id: BTreeMap::new(),
         aht_coupling_fill: Some((asked.fill_given, asked.pcm.dither)),
     };
@@ -307,10 +341,31 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             "units_waiting_bound": end.queue.units_bound,
             "units_waiting_high_water": end.queue.units_high_water,
         });
-        std::fs::write(path, format!("{stats:#}\n"))
-            .with_context(|| format!("writing {}", path.display()))?;
+        crate::samples::write_report(&input, path, format!("{stats:#}\n").as_bytes())?;
     }
     let combined = combined_exit_code(members.iter().map(|(_, m)| m.exit_code()));
+    if crate::events::active() {
+        for (id, member) in &members {
+            if let MemberEnd::Failed { error, .. } = member {
+                crate::events::member_error(error.as_ref(), event_member(asked.every, *id));
+            }
+            if let MemberEnd::Ended(end) = member {
+                for &(kind, count) in end.unlisted() {
+                    crate::events::unlisted(kind, count, Some(event_member(asked.every, *id)));
+                }
+            }
+            let packed = match member {
+                MemberEnd::Ended(end) => end.clipped_samples(),
+                MemberEnd::Failed { .. } => 0,
+            };
+            let count = packed
+                + written
+                    .get(id)
+                    .and_then(|w| w.clipped)
+                    .map_or(0, |c| c.samples);
+            crate::events::clipping(count, packed, Some(event_member(asked.every, *id)));
+        }
+    }
     let report = report(
         &name,
         asked,
@@ -325,7 +380,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         if path.as_os_str() == crate::pipe::STDOUT {
             io::stdout().write_all(text.as_bytes())?;
         } else {
-            std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+            crate::samples::write_report(&input, path, text.as_bytes())?;
         }
     }
     if asked.json {
@@ -346,11 +401,17 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     }
     let noun = noun(asked.every);
     let mut stdout = io::stdout();
+    let mut summary_err = io::stderr();
+    let out: &mut dyn Write = if crate::events::stdout() {
+        &mut summary_err
+    } else {
+        &mut stdout
+    };
     for (id, member) in &members {
         writeln!(err, "{noun} {id}: {}", file_of(asked, *id).display())?;
         match member {
             MemberEnd::Ended(end) => {
-                end.print_summary(&mut stdout, &mut *err)?;
+                end.print_summary(out, &mut *err)?;
                 for line in written.get(id).map_or(&[][..], |w| w.said.as_slice()) {
                     writeln!(err, "{line}")?;
                 }

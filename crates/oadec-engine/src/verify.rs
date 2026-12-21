@@ -454,6 +454,70 @@ pub struct StreamCheck {
     pub first_problem: Option<String>,
 }
 
+pub(crate) fn visit_diagnostics<R: oadec_diag::Rule>(
+    tally: &oadec_diag::Tally<R>,
+    mut visit: impl FnMut(&str, Severity, &str),
+) {
+    for (rule, findings) in tally.iter() {
+        let info = rule.info();
+        for finding in &findings.listed {
+            visit(info.id, info.severity, &finding.message);
+        }
+    }
+}
+
+/// The rules of `tally` with findings counted and not listed.
+pub(crate) fn visit_unlisted<R: oadec_diag::Rule>(
+    tally: &oadec_diag::Tally<R>,
+    mut visit: impl FnMut(&'static str, u64),
+) {
+    for (rule, findings) in tally.iter() {
+        if findings.suppressed() > 0 {
+            visit(rule.info().id, findings.suppressed());
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct DeliveryCheck {
+    pub(crate) verdict: StreamCheck,
+    diagnostics: Vec<(String, Severity, String)>,
+    unlisted: Vec<(&'static str, u64)>,
+}
+
+impl DeliveryCheck {
+    pub(crate) fn new<R: oadec_diag::Rule>(
+        source: &Source,
+        tally: &oadec_diag::Tally<R>,
+        verdict: StreamCheck,
+    ) -> Self {
+        let mut diagnostics = Vec::new();
+        let mut unlisted = Vec::new();
+        if source.diagnostic_watcher().is_some() {
+            visit_diagnostics(tally, |kind, severity, message| {
+                diagnostics.push((kind.to_owned(), severity, message.to_owned()));
+            });
+            visit_unlisted(tally, |kind, count| unlisted.push((kind, count)));
+        }
+        Self {
+            verdict,
+            diagnostics,
+            unlisted,
+        }
+    }
+
+    pub(crate) fn say(&self, source: &Source, member: Option<u8>) {
+        if let Some(watcher) = source.diagnostic_watcher() {
+            for (kind, severity, message) in &self.diagnostics {
+                watcher.diagnostic(kind, *severity, message, member);
+            }
+            for (kind, count) in &self.unlisted {
+                watcher.unlisted(kind, *count, member);
+            }
+        }
+    }
+}
+
 /// Runs the checks of `verify` (without `--decode`) over a stream of either
 /// codec. Given up with an error at the first access unit or syncframe at
 /// which `go_on` says no.
@@ -475,6 +539,10 @@ pub(crate) fn truehd_check(scan: scan::Scan) -> StreamCheck {
 /// delivery followed is not a fault of what it delivered, so
 /// `config.changed` is left out of the verdict; every other rule is in it.
 pub(crate) fn truehd_check_of(scan: scan::Scan, followed: bool) -> StreamCheck {
+    truehd_check_of_ref(&scan, followed)
+}
+
+fn truehd_check_of_ref(scan: &scan::Scan, followed: bool) -> StreamCheck {
     let counts = |rule: RuleId| !(followed && rule == RuleId::ConfigChanged);
     let clean = if followed {
         !scan
@@ -496,7 +564,7 @@ pub(crate) fn truehd_check_of(scan: scan::Scan, followed: bool) -> StreamCheck {
     {
         None
     } else {
-        scan.first_error
+        scan.first_error.clone()
     };
     StreamCheck {
         clean: scan.first_major_sync.is_some() && clean,
@@ -697,7 +765,7 @@ impl io::Read for Handed {
 /// which ended with the process and so was harmless only in a process.
 #[derive(Debug)]
 pub struct StreamChecking {
-    thread: Option<std::thread::JoinHandle<Result<StreamCheck>>>,
+    thread: Option<std::thread::JoinHandle<Result<DeliveryCheck>>>,
     given_up: Arc<AtomicBool>,
 }
 
@@ -719,19 +787,33 @@ fn spawn_under(source: &Source, given_up: Arc<AtomicBool>, followed: bool) -> St
     let flag = Arc::clone(&given_up);
     StreamChecking {
         thread: Some(std::thread::spawn(move || {
-            if followed && !crate::eac3::is_eac3(&source)? {
-                let go_on = || !flag.load(Ordering::Relaxed);
-                let scan = scan::scan_while(&source, Tally::DEFAULT_MAX_PER_RULE, false, &go_on)?;
-                return Ok(truehd_check_of(scan, true));
+            if !followed && source.diagnostic_watcher().is_none() {
+                return stream_check(&source, &|| !flag.load(Ordering::Relaxed)).map(|verdict| {
+                    DeliveryCheck {
+                        verdict,
+                        diagnostics: Vec::new(),
+                        unlisted: Vec::new(),
+                    }
+                });
             }
-            stream_check(&source, &|| !flag.load(Ordering::Relaxed))
+            let go_on = || !flag.load(Ordering::Relaxed);
+            if crate::eac3::is_eac3(&source)? {
+                return crate::eac3::delivery_check(&source, &go_on);
+            }
+            let scan = scan::scan_while(&source, Tally::DEFAULT_MAX_PER_RULE, false, &go_on)?;
+            let verdict = truehd_check_of_ref(&scan, followed);
+            Ok(DeliveryCheck::new(&source, &scan.diag.tally, verdict))
         })),
         given_up,
     }
 }
 
 /// The verdict of a check started with [`spawn_stream_check`].
-pub fn join_stream_check(mut check: StreamChecking) -> Result<StreamCheck> {
+pub fn join_stream_check(check: StreamChecking) -> Result<StreamCheck> {
+    join_delivery_check(check).map(|check| check.verdict)
+}
+
+pub(crate) fn join_delivery_check(mut check: StreamChecking) -> Result<DeliveryCheck> {
     let thread = check
         .thread
         .take()
@@ -1455,6 +1537,10 @@ fn concluded(
 }
 
 impl Report {
+    pub(crate) fn diagnostics(&self) -> &oadec_diag::Tally<RuleId> {
+        &self.scan.diag.tally
+    }
+
     /// Whether the stream is of the FBB syntax, Meridian Lossless Packing as
     /// DVD-Audio carries it, and not Dolby TrueHD.
     #[must_use]

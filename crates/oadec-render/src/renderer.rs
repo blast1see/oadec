@@ -41,6 +41,9 @@ use crate::layout::Layout;
 use crate::point::PointPanner;
 use crate::trim::{LayoutTrim, Trims};
 
+#[path = "gain_data.rs"]
+mod gain_data;
+
 /// What an input element is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Element {
@@ -481,7 +484,7 @@ fn trim_position(pos: [f32; 3]) -> [f64; 3] {
 /// element's audio).
 fn linear(gain: Gain) -> f64 {
     match gain {
-        Gain::Db(db) => 10f64.powf(f64::from(db) / 20.0),
+        Gain::Db(db) => gain_data::DB_FACTORS[usize::from(db.cast_unsigned())],
         Gain::MinusInfinity => 0.0,
     }
 }
@@ -972,6 +975,19 @@ mod tests {
     use crate::direct::bed_gains;
     use crate::layout::layout;
     use oadec_spatial::program::{BedState, ObjectState};
+
+    #[test]
+    fn integer_gain_bits_match_windows() {
+        let gains = (u8::MIN..=u8::MAX)
+            .map(|index| Gain::Db(index.cast_signed()))
+            .chain(std::iter::once(Gain::MinusInfinity));
+        let bytes = gains.flat_map(|gain| linear(gain).to_bits().to_le_bytes());
+        let digest = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        // FNV-1a of the former Windows UCRT powf results, followed by +0.0 for mute.
+        assert_eq!(digest, 0x377c_8ddb_484a_11c5);
+    }
 
     fn object(pos: [f32; 3], ramp: u32) -> ElementState {
         ElementState::Object(ObjectState {
@@ -2014,12 +2030,12 @@ mod tests {
         ));
     }
 
-    /// What was not measured keeps the table 6 reading, untrimmed: the top
-    /// side and wide channels, and every channel on 9.1.6 (BS.2127-1 clause
-    /// 8 there); the LFE goes to the LFE. Under the Lo/Ro downmix the
-    /// measured channels still take the 5.1 of room balance.
+    /// The top side and wide channels use table 6. Beds on 9.1.6 keep
+    /// the untrimmed BS.2127-1 clause 8 path, and the LFE goes to the LFE.
+    /// Under the Lo/Ro downmix the channels covered by the object rule
+    /// still take the 5.1 of room balance.
     #[test]
-    fn beds_not_measured_keep_table_6() {
+    fn beds_outside_the_object_rule_keep_their_routing() {
         let a = Trims::Automatic;
         let normal = WarpMode::Normal;
         let five = layout("5.1").unwrap();
@@ -2044,8 +2060,8 @@ mod tests {
         // a stream's trims of configuration 8 trim the back bed channel of
         // 7.1.4 as they trim an object there: inferred from the object
         // measurement, not measured on beds, which took a stream's own trims
-        // in configuration 1 alone (5.1 and 2.0); and not that of 9.1.6,
-        // whose beds keep table 6
+        // in configuration 1 alone (5.1 and 2.0). The 9.1.6 bed stays
+        // untrimmed on the Cartesian path.
         use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
         let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
         configs[8].surround_db = Some(-6.0);

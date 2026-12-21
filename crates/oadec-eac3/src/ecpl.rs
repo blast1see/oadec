@@ -18,8 +18,11 @@
 
 use std::f64::consts::PI;
 
+use oadec_bits::unit_twiddle;
+
 use crate::frame::{EcplBlock, MAX_FBW, N, Noise, ecpl_amplitude};
 use crate::imdct::{Complex, Dft512, Imdct};
+use crate::phase_data::ECPL_POST;
 use crate::tables::{ECPL_ANGLE_TAB, ECPL_CHAOS_TAB};
 
 /// Transform size of the carrier reconstruction (clause E.3.5.5.1).
@@ -129,17 +132,13 @@ impl Synth {
                 *v = fixed.uniform();
             }
         }
-        let mut y = [0.0; N];
-        for (k, v) in y.iter_mut().enumerate() {
-            *v = (2.0 * PI * (NN as f64 / 4.0 + 0.5) * (k as f64 + 0.5) / NN as f64).cos();
-        }
         Self {
             dft: Dft512::new(),
             prev: [0.0; NN],
             notrans,
             trans: Noise::new(0x85EB_CA6B),
             given_trans: None,
-            y,
+            y: ECPL_POST,
         }
     }
 
@@ -213,17 +212,17 @@ impl Synth {
         let w = imdct.window();
         let mut seg = [Complex::default(); NN];
         for n in 0..N {
-            let a = PI * n as f64 / NN as f64;
-            let b = PI * (N + n) as f64 / NN as f64;
+            let (lo_re, lo_im) = unit_twiddle(n);
+            let (hi_re, hi_im) = unit_twiddle(N + n);
             let lo = pcm[n] * w[n];
             let hi = pcm[N + n] * w[N - n - 1];
             seg[n] = Complex {
-                re: lo * a.cos(),
-                im: -lo * a.sin(),
+                re: lo * lo_re,
+                im: -lo * lo_im,
             };
             seg[N + n] = Complex {
-                re: hi * b.cos(),
-                im: -hi * b.sin(),
+                re: hi * hi_re,
+                im: -hi * hi_im,
             };
         }
 

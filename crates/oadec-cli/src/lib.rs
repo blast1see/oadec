@@ -25,9 +25,11 @@ mod catalog;
 mod compare;
 mod eac3_fields;
 mod ecpl_inject;
+mod events;
 mod every;
 mod joc_config;
 mod joc_offset;
+mod object_report;
 mod pipe;
 mod progress;
 mod render;
@@ -97,6 +99,9 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Write JSON Lines events to FILE, or to standard output with `-`.
+        #[arg(long, value_name = "FILE")]
+        events: Option<PathBuf>,
         /// TrueHD: also decode every presentation the stream carries and
         /// evaluate the lossless check word of every restart header, which
         /// the integrity pass alone cannot; several times slower. AC-3 and
@@ -216,9 +221,9 @@ enum Command {
         /// else is written to standard output then: the summary, the
         /// warnings and the verdict go to standard error.
         ///
-        /// A sample output file replaces an existing file, and is opened
-        /// before the input: an input that cannot be opened leaves it empty,
-        /// and an input that contains no stream has it removed.
+        /// A decode opens its output after accepting the input stream.
+        /// An existing output stays intact if the input cannot be opened
+        /// or contains no usable stream.
         #[arg(short, long)]
         output: PathBuf,
         /// Presentation to decode (0 = 2ch, 1 = 6ch, 2 = 8ch, 3 = 16ch objects);
@@ -271,7 +276,9 @@ enum Command {
         /// for integers, --split-mono for a file of each); 5.1 and 2.0 are the
         /// downmixes the stream's warp mode names, or --warp-mode, and 5.1.2
         /// and 5.1.4 have their surrounds where it puts them. The
-        /// loudspeakers are the panner targets of ETSI TS 103 448 annex A,
+        /// loudspeakers are the panner targets of ETSI TS 103 448 annex A
+        /// (for objects, the 9.1.6 tops take the measured front and rear
+        /// targets of 7.1.4 and middle targets of 7.1.2),
         /// and objects behind the front and away from ear level are trimmed
         /// as its clause 5.3 says, by the stream's trims (2.0 by those of the
         /// 5.1 it folds; 7.1.4 and 9.1.6 only by trims the stream gives; a
@@ -281,8 +288,8 @@ enum Command {
         /// where that was measured; elsewhere they are untrimmed, by table 6
         /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
         /// programme is refused. For both TrueHD Atmos and E-AC-3 JOC, 2.0,
-        /// 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2 and 7.1.4 passed exams against Dolby's
-        /// renderer. 9.1.6 and binaural remain EXPERIMENTAL. See docs/render.md
+        /// 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against
+        /// Dolby's renderer. Binaural remains EXPERIMENTAL. See docs/render.md
         /// for the results.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
@@ -333,6 +340,11 @@ enum Command {
         /// or E-AC-3 stream refuse it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=oadec_engine::threads::MOST_THREADS as i64))]
         threads: Option<u8>,
+        /// DAMF: write only .atmos and .atmos.metadata. Audio damage may go
+        /// undetected. Dolby tools require the .atmos.audio file to open the set.
+        #[arg(long)]
+        metadata_only: bool,
+
         /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
         #[arg(long)]
         no_bed_conform: bool,
@@ -487,15 +499,18 @@ enum Command {
         /// ... for ADM); an E-AC-3 programme and --render refuse it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
-        /// PCM/WAV/CAF/W64: the report of the decode as JSON, instead of the
+        /// The report of the decode as JSON, instead of the
         /// summary in text: on standard output, or on standard error when the
         /// samples go to standard output (-o -).
         #[arg(long)]
         json: bool,
-        /// PCM/WAV/CAF/W64: write the JSON report of the decode to FILE, `-`
+        /// Write the JSON report of the decode to FILE, `-`
         /// for standard output, which -o - refuses.
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
+        /// Write JSON Lines events to FILE, or to standard output with `-`.
+        #[arg(long, value_name = "FILE")]
+        events: Option<PathBuf>,
         /// Measurement of a decode that reads or writes a pipe: write how the
         /// queue between the reader and the decode was used, and how many
         /// bytes were read, as JSON to FILE.
@@ -829,6 +844,18 @@ impl std::io::Write for ObjectRemarks<'_> {
     }
 }
 
+impl Drop for ObjectRemarks<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.err.write_all(&self.pending);
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the delivery and its existing diagnostic options"
+)]
 fn run_eac3_objects(
     source: &Source,
     output: &std::path::Path,
@@ -836,20 +863,70 @@ fn run_eac3_objects(
     compat: JocCompat,
     compat_given: bool,
     fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
+    report: object_report::Asked<'_>,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<Verdict> {
+    use anyhow::Context as _;
+
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
+    if let Some(dir) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    damf::check_object_output(&input, output, options)?;
     let fill = args::aht_coupling_fill_said(fill_given, true, options.core.dither);
+    let run = |err: &mut dyn std::io::Write| {
+        if !report.enabled() && !events::active() {
+            return eac3_objects::run_as(source, output, options, compat, compat_given, err);
+        }
+        let written = eac3_objects::write_as(source, output, options, compat, compat_given, err)?;
+        written.print_summary(err)?;
+        written.write_loss_report()?;
+        report.finish(
+            source,
+            Some(written.output_report()),
+            options.loss_report.as_deref(),
+            written.findings(),
+            err,
+        )
+    };
     let Some(fill) = fill else {
-        return eac3_objects::run_as(source, output, options, compat, compat_given, err);
+        return run(err);
     };
     let mut remarks = ObjectRemarks {
         err,
         fill: Some(fill),
         pending: Vec::new(),
     };
+    if report.enabled() || events::active() {
+        let result = run(&mut remarks);
+        remarks.err.write_all(&remarks.pending)?;
+        return result;
+    }
     let result = eac3_objects::run_as(source, output, options, compat, compat_given, &mut remarks);
     remarks.err.write_all(&remarks.pending)?;
     result
+}
+
+#[cfg(test)]
+#[test]
+fn r14_p1_a_panic_releases_pending_object_remarks() {
+    use std::io::Write as _;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut err = Vec::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut remarks = ObjectRemarks {
+            err: &mut err,
+            fill: Some("accepted job"),
+            pending: Vec::new(),
+        };
+        writeln!(remarks, "early remark").unwrap();
+        panic!("before acceptance");
+    }));
+    assert!(result.is_err());
+    assert_eq!(err, b"early remark\n");
 }
 
 /// Standard input, where the command line names it (`-`), to be read once as
@@ -897,11 +974,34 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     let cli = Cli::parse_from(args);
+    let result = events::start(&cli.command).and_then(|_| execute(cli.command));
+    let code = match result {
+        Ok(code) => code,
+        Err(err) => {
+            for line in oadec_engine::output::not_taken_back(&err) {
+                eprintln!("{line}");
+            }
+            eprintln!("error: {err:#}");
+            events::error(err);
+            ExitCode::from(2)
+        }
+    };
+    events::finish(code, &mut std::io::stderr())
+}
+
+#[allow(clippy::print_stderr, reason = "printing is what this one is for")]
+fn execute(command: Command) -> anyhow::Result<ExitCode> {
     // Where a command writes: what it reports to stdout, what it remarks to
     // stderr. Neither is held locked while the command runs, so each line
     // goes out as it did when it was printed.
-    let (out, err) = (&mut std::io::stdout(), &mut std::io::stderr());
-    let result = match cli.command {
+    let (mut stdout, mut summary_err, err) =
+        (std::io::stdout(), std::io::stderr(), &mut std::io::stderr());
+    let out: &mut dyn std::io::Write = if events::stdout() {
+        &mut summary_err
+    } else {
+        &mut stdout
+    };
+    match command {
         Command::Info {
             file,
             json,
@@ -925,6 +1025,7 @@ where
             require_profile,
             census,
             programme,
+            events: _,
         } => {
             let asked = api::VerifyOptions {
                 decode,
@@ -948,15 +1049,29 @@ where
                 }),
                 None => stream_named(&file).and_then(|source| api::verify(&source, &asked)),
             }
+            .and_then(|report| {
+                if events::active() {
+                    let threshold = asked.fail_on.unwrap_or(Severity::Error);
+                    report.visit_diagnostics(|kind, severity, message| {
+                        events::warning_at(
+                            kind,
+                            severity,
+                            message,
+                            None,
+                            severity >= threshold,
+                            false,
+                        );
+                    });
+                    report.visit_unlisted(|kind, count| events::unlisted(kind, count, None));
+                }
+                report.print(json, out, err)?;
+                Ok(if report.clean() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(EXIT_NONCONFORMANT)
+                })
+            })
         }
-        .and_then(|report| report.print(json, out, err).map(|()| report.clean()))
-        .map(|clean| {
-            if clean {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(EXIT_NONCONFORMANT)
-            }
-        }),
         Command::Emdf { file, json, dump } => {
             let asked = emdf::Options { json, dump };
             match piped(&file) {
@@ -1005,6 +1120,7 @@ where
             on_error,
             start,
             threads,
+            metadata_only,
             no_bed_conform,
             all_events,
             dolby_origin_tag,
@@ -1032,11 +1148,78 @@ where
             on_layout_change,
             json,
             report,
+            events: _,
             pipeline_stats,
             programme,
             decorrelate,
             aht_coupling_fill,
         } => 'decode: {
+            let object_report = object_report::Asked {
+                json,
+                path: report.as_deref(),
+            };
+            if (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
+                && json
+                && report
+                    .as_deref()
+                    .is_some_and(|p| p.as_os_str() == pipe::STDOUT)
+            {
+                break 'decode Err(anyhow::anyhow!(
+                    "--json and --report - both use standard output"
+                ));
+            }
+            if metadata_only {
+                let conflict = [
+                    (
+                        format != FormatArg::Damf || render.is_some(),
+                        "requires --format damf without --render",
+                    ),
+                    (
+                        output.as_os_str() == pipe::STDOUT,
+                        "requires a named output base",
+                    ),
+                    (split_mono, "cannot be combined with --split-mono"),
+                    (start.is_some(), "cannot be combined with --start"),
+                    (
+                        loss_report.is_some(),
+                        "cannot be combined with --loss-report",
+                    ),
+                    (joc_tap.is_some(), "cannot be combined with --joc-tap"),
+                    (joc_compat.is_some(), "cannot be combined with --joc-compat"),
+                    (no_clip_gain, "cannot be combined with --no-clip-gain"),
+                    (flat_quadrature, "cannot be combined with --flat-quadrature"),
+                    (
+                        steep_as_printed,
+                        "cannot be combined with --steep-as-printed",
+                    ),
+                    (no_dither, "cannot be combined with --no-dither"),
+                    (no_tpnp, "cannot be combined with --no-tpnp"),
+                    (ecpl_spec, "cannot be combined with --ecpl-spec"),
+                    (
+                        aht_coupling_fill.is_some(),
+                        "cannot be combined with --aht-coupling-fill",
+                    ),
+                    (joc_lag.is_some(), "cannot be combined with --joc-lag"),
+                    (
+                        joc_low_band.is_some(),
+                        "cannot be combined with --joc-low-band",
+                    ),
+                    (joc_phase.is_some(), "cannot be combined with --joc-phase"),
+                    (
+                        joc_low_fir.is_some(),
+                        "cannot be combined with --joc-low-fir",
+                    ),
+                    (on_error.is_some(), "cannot be combined with --on-error"),
+                    (threads.is_some(), "cannot be combined with --threads"),
+                    (
+                        pipeline_stats.is_some(),
+                        "cannot be combined with --pipeline-stats",
+                    ),
+                ];
+                if let Some((_, reason)) = conflict.into_iter().find(|(given, _)| *given) {
+                    break 'decode Err(anyhow::anyhow!("--metadata-only {reason}"));
+                }
+            }
             // The fill reaches every decode of an AC-3 family core and is
             // refused nowhere. What it says (`args::aht_coupling_fill_said`)
             // is said once the command line is accepted and the stream has
@@ -1123,9 +1306,7 @@ where
                     object_options: given_for_objects || trim_mode.is_some(),
                     order: order.is_some(),
                     warp: warp_mode.map(Warp::from),
-                    sample_options: json
-                        || report.is_some()
-                        || pipeline_stats.is_some()
+                    sample_options: pipeline_stats.is_some()
                         || on_layout_change.is_some()
                         || start.is_some(),
                     channel_options: core_only || decorrelate || programme.is_some(),
@@ -1146,6 +1327,7 @@ where
                     joc_tap: joc_tap.is_some(),
                     aht_coupling_fill,
                     fill_given,
+                    report: object_report,
                 };
                 break 'decode render::decode(asked, joc_compat, joc_compat_given, err).map(
                     |verdict| {
@@ -1288,7 +1470,7 @@ where
                             say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                             joc_compat_does_nothing(joc_compat_given, err, |err| {
                                 decode::run_every(
-                                    &source,
+                                    &progress::diagnosed(&source),
                                     &output,
                                     form.expect("an object output is refused above"),
                                     order,
@@ -1312,7 +1494,6 @@ where
             if let Err(e) = pipe::check(&pipe::Asked {
                 format: Format::from(format),
                 to_stdout,
-                json,
                 report: report.as_deref(),
                 stdout_is_terminal: to_stdout && std::io::stdout().is_terminal(),
                 on_layout_change,
@@ -1528,6 +1709,7 @@ where
                         ))
                     } else {
                         let options = damf::Options {
+                            metadata_only,
                             keep_duplicates,
                             bed_conform: !no_bed_conform,
                             all_events,
@@ -1571,7 +1753,9 @@ where
                         let free = joc_tap
                             .as_deref()
                             .map_or(Ok(()), eac3_objects::check_tap_dir);
-                        match free {
+                        match free.and_then(|()| {
+                            object_report.check(&source, &output, &options, joc_tap.as_deref())
+                        }) {
                             Err(e) => Err(e),
                             Ok(()) => {
                                 run_eac3_objects(
@@ -1581,6 +1765,7 @@ where
                                     joc_compat,
                                     joc_compat_given.is_some(),
                                     fill_given.map(|_| options.aht_coupling_fill),
+                                    object_report,
                                     err,
                                 )
                                 .and_then(|verdict| {
@@ -1606,7 +1791,7 @@ where
                     crate::args::say_aht_coupling_fill(err, fill_given, true, !no_dither)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
-                            &source,
+                            &progress::diagnosed(&source),
                             &output,
                             &eac3::DecodeOptions {
                                 format,
@@ -1631,6 +1816,7 @@ where
                     say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     // a TrueHD stream carries no JOC
                     let options = damf::Options {
+                        metadata_only,
                         keep_duplicates,
                         bed_conform: !no_bed_conform,
                         all_events,
@@ -1644,19 +1830,28 @@ where
                         warp: warp_mode,
                         trim_mode,
                         // TrueHD carries no JOC, so neither of these apply.
-                        clip_gain: false,
+                        clip_gain: metadata_only,
                         flat_quadrature: false,
                         sparse_as_printed: false,
                         steep_as_printed: false,
                         // TrueHD carries no E-AC-3 core.
                         core: oadec_eac3::Options::default(),
-                        aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                        aht_coupling_fill: if metadata_only {
+                            Default::default()
+                        } else {
+                            oadec_eac3::frame::AhtCouplingFill::None
+                        },
                         joc: JocOverrides::default(),
                         on_error,
                         render: None,
                         split: on_layout_change == Some(LayoutChange::Split),
                         threads,
                     };
+                    if object_report.enabled() || events::active() {
+                        return joc_compat_does_nothing(joc_compat_given, err, |err| {
+                            object_report::truehd(&source, &output, &options, object_report, err)
+                        });
+                    }
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         damf::run(&source, &output, &options, err)
                     })
@@ -1664,7 +1859,7 @@ where
                     say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         decode::run(
-                            &source,
+                            &progress::diagnosed(&source),
                             &output,
                             &decode::Options {
                                 presentation,
@@ -1836,17 +2031,6 @@ where
         } => joc_offset::run(&file, &output, offset_ts_bits).map(|()| ExitCode::SUCCESS),
         Command::Repair { file, output, json } => {
             repair::run(&file, &output, json).map(|()| ExitCode::SUCCESS)
-        }
-    };
-    match result {
-        Ok(code) => code,
-        Err(err) => {
-            // the files the failure could not take back, before its error
-            for line in oadec_engine::output::not_taken_back(&err) {
-                eprintln!("{line}");
-            }
-            eprintln!("error: {err:#}");
-            ExitCode::from(2)
         }
     }
 }

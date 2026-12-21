@@ -22,20 +22,19 @@
 //! # Bit order of the flag arrays
 //!
 //! The standard reads `content_description[]`, `obj_basic_info[]`,
-//! `obj_render_info[]`, `trim_balance_presence[]`, `ext_prec_pos_presence[]`
+//! `trim_balance_presence[]`, `ext_prec_pos_presence[]`
 //! and the two bed channel assignment arrays as one field of N bits, and
 //! names their elements by index, without saying which element is sent
 //! first. The model holds each array as an integer whose bit `i` is element
-//! `i`; [`ArrayOrder`] says how it is sent, the same rule for all seven
+//! `i`; [`ArrayOrder`] says how it is sent, the same rule for all six
 //! arrays, from one place ([`put_array`]). The default is
 //! [`ArrayOrder::ElementZeroFirst`]: the rule round 6 settled on, on a
 //! measurement of Dolby-written `ext_prec_pos_presence[]` and by extension
-//! for the other arrays (no Dolby anchor for those).
+//! for the other arrays.
 //!
-//! Which element of `obj_render_info[]` gates which group follows the
-//! syntax of clause 5.5.11 (`[0]` position, `[1]` zone, `[2]` size, `[3]`
-//! screen); Table 31 indexes the groups the other way round, a conflict in
-//! the standard itself that the round 6 design note sets out.
+//! `obj_render_info[]` always uses the indices in the syntax of clause 5.5.11
+//! as bit numbers: 0 for position, 1 for zones, 2 for size and 3 for screen
+//! reference. See `docs/oamd.md` for the measured order and Table 31.
 
 use crate::bits::BitWriter;
 
@@ -189,7 +188,7 @@ pub struct Payload {
     /// 5.6.4.8); `None` counts them from the program assignment, see
     /// [`Program::bed_or_isf_objects`].
     pub bed_or_isf_objects: Option<usize>,
-    /// How every flag array of the payload is sent.
+    /// How the flag arrays are sent. The mixed render mask has fixed bit numbers.
     pub array_order: ArrayOrder,
     /// Writes an `object_count` other than the objects the program assignment
     /// describes. Off, the writer refuses such a payload: `object_count` is
@@ -552,13 +551,13 @@ pub enum PriorityCode {
 /// from `obj_render_info[]`; under status 1 all four are required.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderInfo {
-    /// The position group (Table 31, index 3).
+    /// The position group (bit 0).
     pub position: Option<Position>,
-    /// `zone_constraints_idx` and `b_enable_elevation` (Table 31, index 2).
+    /// `zone_constraints_idx` and `b_enable_elevation` (bit 1).
     pub zone: Option<Zone>,
-    /// The size group (Table 31, index 1).
+    /// The size group (bit 2).
     pub size: Option<Size>,
-    /// The screen group (Table 31, index 0).
+    /// The screen group (bit 3).
     pub screen: Option<Screen>,
     /// `b_object_snap` (clause 5.6.1.5.1), written whenever render info is.
     pub snap: bool,
@@ -1174,7 +1173,7 @@ fn write_info_block(
         )?;
     }
     if !b.not_active && !in_bed && (b.render_status == 1 || b.render_status == 3) {
-        write_render(w, &b.render, b.render_status == 1, blk, order)?;
+        write_render(w, &b.render, b.render_status == 1, blk)?;
     }
     match &b.additional {
         None => w.put_bool(false),
@@ -1224,22 +1223,13 @@ fn write_basic(w: &mut BitWriter, basic: &BasicInfo, full: bool, order: ArrayOrd
     Ok(())
 }
 
-fn write_render(
-    w: &mut BitWriter,
-    r: &RenderInfo,
-    full: bool,
-    blk: usize,
-    order: ArrayOrder,
-) -> Result<()> {
+fn write_render(w: &mut BitWriter, r: &RenderInfo, full: bool, blk: usize) -> Result<()> {
     if full {
         if r.position.is_none() || r.zone.is_none() || r.size.is_none() || r.screen.is_none() {
             return err("full render info with a group absent");
         }
     } else {
-        // obj_render_info[] as the syntax of clause 5.5.11 indexes it: [0]
-        // position, [1] zone, [2] size, [3] screen (Table 31 has it reversed).
-        put_array(
-            w,
+        w.put(
             4,
             flags(&[
                 r.position.is_some(),
@@ -1247,9 +1237,7 @@ fn write_render(
                 r.size.is_some(),
                 r.screen.is_some(),
             ]),
-            order,
-            "obj_render_info[]",
-        )?;
+        );
     }
     if let Some(p) = r.position {
         match p.coords {
@@ -2133,9 +2121,10 @@ pub mod vectors {
             name: "v6",
             what: "four blocks of status 01/11/10/00, differential position, timing codes, \
                    additional table data",
+            // The position-only mask at bit offset 170 is 0001.
             bytes: &[
                 0x01, 0x04, 0x42, 0x83, 0x30, 0x39, 0x95, 0x9F, 0x42, 0x83, 0xD2, 0xA9, 0x48, 0x00,
-                0x0E, 0x54, 0x7F, 0xEE, 0x14, 0x0D, 0x62, 0xE2, 0x7C, 0x10, 0x00,
+                0x0E, 0x54, 0x7F, 0xEE, 0x14, 0x0D, 0x62, 0xC6, 0x7C, 0x10, 0x00,
             ],
             payload: v6,
         },
@@ -2219,9 +2208,10 @@ pub mod vectors {
         },
         Vector {
             name: "v16",
-            what: "obj_render_info[] with only the position (element 0)",
+            what: "obj_render_info[] with only the position (bit 0)",
+            // The position-only mask at bit offset 82 is 0001.
             bytes: &[
-                0x01, 0x04, 0x68, 0x08, 0x00, 0x04, 0x40, 0x02, 0x01, 0x02, 0xE1, 0xF0, 0x21, 0x00,
+                0x01, 0x04, 0x68, 0x08, 0x00, 0x04, 0x40, 0x02, 0x01, 0x02, 0xC5, 0xF0, 0x21, 0x00,
             ],
             payload: v16,
         },

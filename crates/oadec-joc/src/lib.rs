@@ -5,6 +5,7 @@
 //! delivers the downmix channels; this crate turns them into the coded
 //! objects with the side information of EMDF payload 14.
 
+mod phase_data;
 pub mod qmf;
 pub mod qmf_window;
 pub mod quadrature;
@@ -554,6 +555,9 @@ impl JocDecoder {
         }
     }
 }
+
+#[cfg(test)]
+mod platform_bits;
 
 #[cfg(test)]
 mod tests {

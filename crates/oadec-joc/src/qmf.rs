@@ -13,7 +13,12 @@
 //! `(2j - 2n - 1)`, which does not invert the analysis (0.2 dB instead of
 //! 78 dB reconstruction with the QWIN prototype).
 
+#[cfg(test)]
 use std::f64::consts::PI;
+
+use oadec_bits::unit_twiddle;
+
+use crate::phase_data::{ANALYSIS_POST, ANALYSIS_PRE, SYNTHESIS_POST, SYNTHESIS_PRE};
 
 use crate::qmf_window::QWIN;
 
@@ -92,9 +97,7 @@ impl Idft128 {
         while len <= 128 {
             let step = 128 / len;
             for k in 0..len / 2 {
-                let a = 2.0 * PI * (k * step) as f64 / 128.0;
-                stage_re[at] = a.cos();
-                stage_im[at] = a.sin();
+                (stage_re[at], stage_im[at]) = unit_twiddle(8 * k * step);
                 at += 1;
             }
             len *= 2;
@@ -171,27 +174,11 @@ impl Analysis {
     /// A filter with empty history.
     #[must_use]
     pub fn new() -> Self {
-        let mut pre = [Complex::default(); 128];
-        for (j, p) in pre.iter_mut().enumerate() {
-            let a = PI * (j as f64 - 0.5) / 128.0;
-            *p = Complex {
-                re: a.cos(),
-                im: a.sin(),
-            };
-        }
-        let mut post = [Complex::default(); BANDS];
-        for (sb, p) in post.iter_mut().enumerate() {
-            let a = -PI * sb as f64 / 128.0;
-            *p = Complex {
-                re: a.cos(),
-                im: a.sin(),
-            };
-        }
         Self {
             buf: [0.0; LENGTH],
             idft: Idft128::new(),
-            pre,
-            post,
+            pre: ANALYSIS_PRE,
+            post: ANALYSIS_POST,
         }
     }
 
@@ -264,28 +251,12 @@ impl Synthesis {
     /// A filter with empty history.
     #[must_use]
     pub fn new() -> Self {
-        let mut pre = [Complex::default(); BANDS];
-        for (sb, p) in pre.iter_mut().enumerate() {
-            let a = -PI * 255.0 * sb as f64 / 128.0;
-            *p = Complex {
-                re: a.cos(),
-                im: a.sin(),
-            };
-        }
-        let mut post = [Complex::default(); 128];
-        for (j, p) in post.iter_mut().enumerate() {
-            let a = PI * (2.0 * j as f64 - 255.0) / 256.0;
-            *p = Complex {
-                re: a.cos() / BANDS as f64,
-                im: a.sin() / BANDS as f64,
-            };
-        }
         Self {
             blocks: [[0.0; 2 * BANDS]; RING],
             head: 0,
             idft: Idft128::new(),
-            pre,
-            post,
+            pre: SYNTHESIS_PRE,
+            post: SYNTHESIS_POST,
         }
     }
 
@@ -433,8 +404,8 @@ mod tests {
     }
 
     /// The inverse DFT of 128 points the plain way: one complex value at a
-    /// time, the values swapped into bit-reversed order, a twiddle computed
-    /// where it is used.
+    /// time, the values swapped into bit-reversed order. Use the fixed
+    /// twiddles so this test measures arithmetic order independently of libm.
     fn plain_idft(data: &mut [Complex; 128]) {
         for i in 0..128usize {
             let j = usize::from((i as u8).reverse_bits() >> 1);
@@ -447,11 +418,8 @@ mod tests {
             let step = 128 / len;
             for start in (0..128).step_by(len) {
                 for k in 0..len / 2 {
-                    let a = 2.0 * PI * (k * step) as f64 / 128.0;
-                    let w = Complex {
-                        re: a.cos(),
-                        im: a.sin(),
-                    };
+                    let (re, im) = unit_twiddle(8 * k * step);
+                    let w = Complex { re, im };
                     let x = data[start + k];
                     let b = data[start + k + len / 2].times(w);
                     data[start + k] = x.plus(b);
@@ -459,14 +427,6 @@ mod tests {
                 }
             }
             len *= 2;
-        }
-    }
-
-    /// `exp(i a)`.
-    fn turn(a: f64) -> Complex {
-        Complex {
-            re: a.cos(),
-            im: a.sin(),
         }
     }
 
@@ -489,10 +449,10 @@ mod tests {
                     acc += self.buf[k] * QWIN[k];
                     k += 2 * BANDS;
                 }
-                *vj = turn(PI * (j as f64 - 0.5) / 128.0).scale(acc);
+                *vj = ANALYSIS_PRE[j].scale(acc);
             }
             plain_idft(&mut v);
-            core::array::from_fn(|sb| v[sb].times(turn(-PI * sb as f64 / 128.0)))
+            core::array::from_fn(|sb| v[sb].times(ANALYSIS_POST[sb]))
         }
     }
 
@@ -506,16 +466,11 @@ mod tests {
             self.buf.copy_within(0..2 * LENGTH - 2 * BANDS, 2 * BANDS);
             let mut v = [Complex::default(); 128];
             for (sb, (vv, qq)) in v.iter_mut().zip(q.iter()).enumerate() {
-                *vv = qq.times(turn(-PI * 255.0 * sb as f64 / 128.0));
+                *vv = qq.times(SYNTHESIS_PRE[sb]);
             }
             plain_idft(&mut v);
             for (j, b) in self.buf[..2 * BANDS].iter_mut().enumerate() {
-                let a = PI * (2.0 * j as f64 - 255.0) / 256.0;
-                let post = Complex {
-                    re: a.cos() / BANDS as f64,
-                    im: a.sin() / BANDS as f64,
-                };
-                *b = v[j].times(post).re;
+                *b = v[j].times(SYNTHESIS_POST[j]).re;
             }
             let mut w = [0.0f64; LENGTH];
             for j in 0..LENGTH / (2 * BANDS) {

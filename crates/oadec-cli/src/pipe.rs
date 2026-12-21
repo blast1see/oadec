@@ -36,8 +36,6 @@ pub(crate) struct Asked<'a> {
     pub format: Format,
     /// The samples go to standard output (`-o -`).
     pub to_stdout: bool,
-    /// The report is asked for as JSON (`--json`).
-    pub json: bool,
     /// Where `--report` writes the JSON report; `-` is standard output.
     pub report: Option<&'a Path>,
     /// Standard output is a terminal.
@@ -104,12 +102,6 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
              samples: name a file, or use --json, which writes it to standard error"
         );
     }
-    if objects.is_some() && (asked.json || asked.report.is_some()) {
-        anyhow::bail!(
-            "--json and --report report a decode to samples: they apply to --format pcm, wav, \
-             caf or w64; an object output writes its ledger with --loss-report"
-        );
-    }
     // a TrueHD object output takes split (round 11), which writes a set of
     // each configuration; it has no other way to go on past a change
     if objects.is_some()
@@ -167,7 +159,6 @@ mod tests {
         Asked {
             format,
             to_stdout: true,
-            json: false,
             report: None,
             stdout_is_terminal: false,
             on_layout_change: None,
@@ -275,10 +266,6 @@ mod tests {
             Asked {
                 report: Some(file),
                 ..asked(Format::Wav)
-            },
-            Asked {
-                json: true,
-                ..asked(Format::Pcm)
             },
             Asked {
                 report: Some(dash),

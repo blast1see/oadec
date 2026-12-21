@@ -182,7 +182,7 @@ pub(crate) fn mono_mask(masks: &[u32], mask: u32, channels: usize, k: usize) -> 
 /// What a decode split into a file of each channel warns of: the channels,
 /// `names` in the order written, whose speaker bit in `masks`
 /// ([`PcmSink::channel_names`]) is none, so that their files carry an
-/// unassigned mask ([`mono_mask`]), in the words of a render's note; `None`
+/// unassigned mask (`mono_mask`), in the words of a render's note; `None`
 /// where every file carries its bit. The mask of the whole output, and the
 /// order it is written in, say nothing of the files.
 #[must_use]
@@ -252,7 +252,7 @@ impl Clipping {
     /// The gain in dB, in hundredths rounded down, that would have kept
     /// every sample inside the range, applied to the floats before their
     /// conversion as a 32-bit factor or in double precision: one that brings
-    /// the peak to the largest float kept ([`largest_kept`]), and a hundredth
+    /// the peak to the largest float kept (`largest_kept`), and a hundredth
     /// lower where the rounding of the factor or of the product would still
     /// land past it. `None` where nothing was clipped.
     #[must_use]
@@ -600,8 +600,8 @@ impl Output {
 pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 
 /// Makes a file of an output.
-fn create_file(path: &Path) -> io::Result<File> {
-    let file = File::create(path)?;
+fn create_file(path: &Path, input: &OutputGuard) -> io::Result<File> {
+    let file = input.create(path)?;
     #[cfg(any(test, feature = "fails-to-write"))]
     if path
         .file_name()
@@ -611,6 +611,281 @@ fn create_file(path: &Path) -> io::Result<File> {
         return File::open(path);
     }
     Ok(file)
+}
+
+/// Guards a file input when opening the files a decode writes. A stream
+/// supplied in memory or on standard input uses the default, empty guard.
+#[derive(Clone, Debug, Default)]
+pub struct OutputGuard {
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
+    #[cfg(windows)]
+    input: Option<std::sync::Arc<File>>,
+}
+
+impl OutputGuard {
+    pub(crate) fn for_input(path: &Path) -> io::Result<Self> {
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_file() {
+            return Ok(Self::default());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Ok(Self {
+                identity: Some((metadata.dev(), metadata.ino())),
+            })
+        }
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                input: Some(std::sync::Arc::new(File::open(path)?)),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(Self::default())
+    }
+
+    /// Protects an input opened for reading, using the same file the reader
+    /// has open. On Windows the duplicate keeps its normal share mode.
+    ///
+    /// # Errors
+    /// When the input cannot be inspected or its handle cannot be duplicated.
+    pub fn for_open_input(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Ok(Self::default());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Ok(Self {
+                identity: Some((metadata.dev(), metadata.ino())),
+            })
+        }
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                input: Some(std::sync::Arc::new(file.try_clone()?)),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(Self::default())
+    }
+
+    /// Checks metadata from an already opened regular destination.
+    fn check_regular(&self, path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        #[cfg(unix)]
+        if self.identity == Some((metadata.dev(), metadata.ino())) {
+            return Err(Self::input_alias(path));
+        }
+        #[cfg(windows)]
+        if let Some(input) = &self.input {
+            use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+            // Hard links share a creation time. When the times match, an
+            // open that denies read sharing collides with our input reader.
+            // A different file with the same time and an active reader
+            // can also be refused.
+            const SHARE_WRITE_AND_DELETE: u32 = 0x2 | 0x4;
+            const SHARING_VIOLATION: i32 = 32;
+            if metadata.creation_time() == input.metadata()?.creation_time()
+                && File::options()
+                    .write(true)
+                    .share_mode(SHARE_WRITE_AND_DELETE)
+                    .open(path)
+                    .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+            {
+                return Err(Self::input_alias(path));
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = (path, metadata);
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    fn input_alias(path: &Path) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is the input file", path.display()),
+        )
+    }
+
+    fn check_writable(&self, path: &Path) -> io::Result<()> {
+        let file = File::options().write(true).open(path)?;
+        if let Ok(metadata) = file.metadata()
+            && metadata.is_file()
+        {
+            self.check_regular(path, &metadata)?;
+        }
+        Ok(())
+    }
+
+    /// Checks an existing target before opening any of a group of files.
+    /// Special files are opened only when the writer is ready to use them.
+    ///
+    /// # Errors
+    /// On an alias of the input file or an existing file that cannot be
+    /// opened for writing on Windows.
+    pub fn check(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        if self.identity.is_some()
+            && let Ok(metadata) = path.metadata()
+        {
+            self.check_regular(path, &metadata)?;
+        }
+        #[cfg(windows)]
+        if self.input.is_some() && path.metadata().is_ok_and(|m| m.is_file()) {
+            self.check_writable(path).map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    e
+                } else {
+                    io::Error::new(e.kind(), format!("creating {}: {e}", path.display()))
+                }
+            })?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = path;
+        Ok(())
+    }
+
+    /// Checks a path against an open input or output handle. The target only
+    /// needs to be readable. On Windows either kind of existing access can
+    /// identify an alias, including a standard output opened for writing.
+    ///
+    /// # Errors
+    /// An alias, or a target whose identity cannot be checked.
+    pub fn check_open_target(&self, path: &Path) -> io::Result<()> {
+        let metadata = match path.metadata() {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        #[cfg(unix)]
+        self.check_regular(path, &metadata)?;
+        #[cfg(windows)]
+        if let Some(input) = &self.input {
+            use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+            if metadata.creation_time() == input.metadata()?.creation_time() {
+                const SHARE_DELETE: u32 = 0x4;
+                const SHARING_VIOLATION: i32 = 32;
+                match File::options()
+                    .read(true)
+                    .share_mode(SHARE_DELETE)
+                    .open(path)
+                {
+                    Ok(_) => {}
+                    Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => {
+                        return Err(Self::input_alias(path));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = metadata;
+        Ok(())
+    }
+
+    /// Whether two open regular file handles identify the same file.
+    ///
+    /// # Errors
+    /// If a handle cannot be inspected or the filesystem refuses a lock
+    /// used to distinguish open handles on Windows.
+    pub fn same_open_file(first: &File, second: &File) -> io::Result<bool> {
+        let (a, b) = (first.metadata()?, second.metadata()?);
+        if !a.is_file() || !b.is_file() {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if a.creation_time() != b.creation_time() {
+                return Ok(false);
+            }
+            first.try_lock().map_err(io::Error::from)?;
+            let same = match second.try_lock() {
+                Ok(()) => second.unlock().map(|()| false),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+                Err(e) => Err(e.into()),
+            };
+            first.unlock()?;
+            same
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(false)
+    }
+
+    /// Creates or truncates an accepted output, preserving the input even
+    /// where its name can also reach the output.
+    ///
+    /// # Errors
+    /// When the output cannot be opened or would overwrite the input.
+    pub fn create(&self, path: &Path) -> io::Result<File> {
+        #[cfg(unix)]
+        let guarded = self.identity.is_some();
+        #[cfg(windows)]
+        let guarded = self.input.is_some();
+        #[cfg(not(any(unix, windows)))]
+        let guarded = false;
+        if guarded {
+            let file = File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)?;
+            // Devices can have no file metadata. Truncate only regular files,
+            // using the same handle that was opened without truncation.
+            #[cfg(unix)]
+            let metadata = Some(file.metadata()?);
+            #[cfg(not(unix))]
+            let metadata = file.metadata().ok();
+            if let Some(metadata) = metadata
+                && metadata.is_file()
+            {
+                self.check_regular(path, &metadata)?;
+                file.set_len(0)?;
+            }
+            return Ok(file);
+        }
+        File::create(path)
+    }
+
+    /// Checks a late-written report without creating it or truncating a
+    /// previous report. A device or pipe is only opened for the actual write.
+    ///
+    /// # Errors
+    /// On an input alias, an inaccessible existing file, or a missing or
+    /// invalid parent directory.
+    pub fn check_sidecar(&self, path: &Path) -> io::Result<()> {
+        match path.metadata() {
+            Ok(m) if m.is_file() || m.is_dir() => self.check_writable(path)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                if !parent.metadata()?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "report parent is not a directory",
+                    ));
+                }
+            }
+            // A device can refuse the metadata query (for example NUL or
+            // CON). The actual open will report any write error.
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// `e`, what a write to `path`, or its closing, failed with, with the file
@@ -768,6 +1043,8 @@ pub fn causes(error: &anyhow::Error) -> impl Iterator<Item = &(dyn std::error::E
 pub struct PcmFile {
     path: PathBuf,
     form: PcmForm,
+    input: OutputGuard,
+    buffer: usize,
     /// The channels' names, as the decode gave them before the first frame.
     names: Vec<String>,
     /// The WAVE speaker bit of each channel, as the decode gave them.
@@ -836,20 +1113,30 @@ impl PcmFile {
     }
 
     fn create_buffered(path: &Path, form: PcmForm, buffer: usize) -> Result<Self> {
-        let mut outs = Vec::new();
-        let mut made = Vec::new();
+        let mut out = Self::configured(path, form, OutputGuard::default(), buffer);
         if !form.split {
-            let file = create_file(path).with_context(|| format!("creating {}", path.display()))?;
-            outs.push(Output::Raw(BufWriter::with_capacity(buffer, file)));
-            made.push(path.to_path_buf());
+            out.open_single()
+                .with_context(|| format!("creating {}", path.display()))?;
         }
-        Ok(Self {
+        Ok(out)
+    }
+
+    /// Prepares a decode output without touching any destination. The
+    /// first accepted frame's call to [`PcmSink::begin`] creates the files.
+    pub fn deferred(path: &Path, form: PcmForm, input: OutputGuard) -> Self {
+        Self::configured(path, form, input, BUFFER)
+    }
+
+    fn configured(path: &Path, form: PcmForm, input: OutputGuard, buffer: usize) -> Self {
+        Self {
             path: path.to_path_buf(),
             form,
+            input,
+            buffer,
             names: Vec::new(),
             masks: Vec::new(),
-            outs,
-            made,
+            outs: Vec::new(),
+            made: Vec::new(),
             converter: None,
             sample_bytes: 0,
             begun: false,
@@ -860,7 +1147,15 @@ impl PcmFile {
             labels_last: false,
             converted: Vec::new(),
             lanes: Vec::new(),
-        })
+        }
+    }
+
+    fn open_single(&mut self) -> io::Result<()> {
+        let file = create_file(&self.path, &self.input)?;
+        self.outs
+            .push(Output::Raw(BufWriter::with_capacity(self.buffer, file)));
+        self.made.push(self.path.clone());
+        Ok(())
     }
 
     /// The files of a split output are named with the label after the
@@ -981,13 +1276,18 @@ impl PcmFile {
     fn open_split(&mut self, spec: WavSpec) -> io::Result<()> {
         let channels = usize::from(spec.channels);
         let labels = file_labels(&self.names, channels);
-        for (k, label) in labels.iter().enumerate() {
+        let mut paths = Vec::with_capacity(labels.len());
+        for label in &labels {
             let path = if self.labels_last {
                 label_after(&self.path, label)
             } else {
                 mono_file(&self.path, label)
             };
-            let file = create_file(&path)
+            self.input.check(&path)?;
+            paths.push(path);
+        }
+        for (k, path) in paths.into_iter().enumerate() {
+            let file = create_file(&path, &self.input)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             self.made.push(path);
             let raw = BufWriter::with_capacity(MONO_BUFFER, file);
@@ -1034,6 +1334,13 @@ impl PcmSink for PcmFile {
         let begun = if self.form.split {
             self.open_split(written)
         } else {
+            if self.outs.is_empty()
+                && self.made.is_empty()
+                && let Err(e) = self.open_single()
+            {
+                let e = io::Error::new(e.kind(), format!("creating {}: {e}", self.path.display()));
+                return self.failing(Err(e));
+            }
             match self.outs.pop() {
                 Some(Output::Raw(raw)) => {
                     match Output::begin(raw, self.form.container, written, self.bext()) {

@@ -175,6 +175,20 @@ jobs:
           done
           cmp "target/release/$EXE" "unpacked/$NAME/$EXE"
 
+      - name: The binary is of the architecture the archive names
+        shell: bash
+        run: |
+          case "$NAME" in
+            *-windows-x64) wanted='PE32\+.*x86-64' ;;
+            *-linux-x64) wanted='ELF 64-bit.*x86-64' ;;
+            *-linux-arm64) wanted='ELF 64-bit.*aarch64' ;;
+            *-macos-arm64) wanted='Mach-O 64-bit.*arm64' ;;
+            *) echo "no architecture is known for $NAME"; exit 1 ;;
+          esac
+          kind=$(file -b "unpacked/$NAME/$EXE")
+          echo "$kind"
+          grep -Eq "$wanted" <<< "$kind"
+
       - name: The binary of the archive writes the recorded transcripts
         shell: bash
         run: |

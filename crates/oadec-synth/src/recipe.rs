@@ -12,7 +12,7 @@ use crate::write::{
     write,
 };
 
-/// A recipe made: everything [`write`] takes.
+/// A recipe made: everything [`write()`] takes.
 #[derive(Debug, Clone)]
 pub struct Made {
     /// What the stream is.

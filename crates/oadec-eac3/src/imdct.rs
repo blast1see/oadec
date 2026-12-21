@@ -8,6 +8,10 @@
 
 use std::f64::consts::PI;
 
+use oadec_bits::unit_twiddle;
+
+use crate::phase_data::{IMDCT_LONG, IMDCT_SHORT};
+
 /// Transform coefficients per block.
 pub const N2: usize = 256;
 
@@ -41,7 +45,7 @@ struct Ifft<const N: usize> {
 
 impl<const N: usize> Ifft<N> {
     fn new() -> Self {
-        assert!(N.is_power_of_two());
+        assert!(N.is_power_of_two() && N <= 1024);
         let bits = N.trailing_zeros();
         let rev = core::array::from_fn(|i| {
             if bits == 0 {
@@ -57,9 +61,7 @@ impl<const N: usize> Ifft<N> {
         while len <= N {
             let step = N / len;
             for k in 0..len / 2 {
-                let a = 2.0 * PI * (k * step) as f64 / N as f64;
-                stage_re[at] = a.cos();
-                stage_im[at] = a.sin();
+                (stage_re[at], stage_im[at]) = unit_twiddle(k * step * (1024 / N));
                 at += 1;
             }
             len *= 2;
@@ -209,13 +211,12 @@ impl Imdct {
         let mut window = [0.0; N2];
         window.copy_from_slice(&w);
         // -(cos + j sin) of 2 pi (8k + 1) / (8 N) and of 2 pi (8k + 1) / (4 N)
-        let angle = |k: usize, of: f64| 2.0 * PI * (8.0 * k as f64 + 1.0) / (of * 512.0);
         Self {
             window,
-            x1_re: core::array::from_fn(|k| -angle(k, 8.0).cos()),
-            x1_im: core::array::from_fn(|k| -angle(k, 8.0).sin()),
-            x2_re: core::array::from_fn(|k| -angle(k, 4.0).cos()),
-            x2_im: core::array::from_fn(|k| -angle(k, 4.0).sin()),
+            x1_re: IMDCT_LONG.map(|v| v.re),
+            x1_im: IMDCT_LONG.map(|v| v.im),
+            x2_re: IMDCT_SHORT.map(|v| v.re),
+            x2_im: IMDCT_SHORT.map(|v| v.im),
             ifft128: Ifft::new(),
             ifft64: Ifft::new(),
         }
@@ -376,11 +377,8 @@ mod tests {
             }
         }
         let twiddle = |k: usize| {
-            let a = 2.0 * PI * k as f64 / n as f64;
-            Complex {
-                re: a.cos(),
-                im: a.sin(),
-            }
+            let (re, im) = unit_twiddle(k * (1024 / n));
+            Complex { re, im }
         };
         let mut len = 2;
         while len <= n {
@@ -400,11 +398,59 @@ mod tests {
 
     /// The twiddle of clause 6.9.4: `-(cos + j sin)` of `2 pi (8k + 1) / of`.
     fn plain_twiddle(k: usize, of: f64) -> Complex {
-        let a = 2.0 * PI * (8.0 * k as f64 + 1.0) / of;
-        Complex {
-            re: -a.cos(),
-            im: -a.sin(),
+        if of == 4096.0 {
+            IMDCT_LONG[k]
+        } else {
+            IMDCT_SHORT[k]
         }
+    }
+
+    /// Check the fixed short-block phase against the original formula.
+    #[test]
+    fn short_real_twiddle_matches_its_formula() {
+        for (k, actual) in Imdct::new().x2_re.into_iter().enumerate() {
+            let angle = 2.0 * PI * (8.0 * k as f64 + 1.0) / (4.0 * 512.0);
+            let expected = -angle.cos();
+            assert!((actual - expected).abs() <= f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn platform_bits_imdct_outputs() {
+        let imdct = Imdct::new();
+        let mut seed = 417;
+        let input: [[f64; N2]; 3] =
+            core::array::from_fn(|_| core::array::from_fn(|_| lcg(&mut seed)));
+        let transform = |short| {
+            let mut delay = [0.0; N2];
+            let mut out = [0.0; N2];
+            crate::platform_bits::fingerprint(input.iter().flat_map(|block| {
+                imdct.process(block, short, &mut delay, &mut out);
+                out.into_iter()
+                    .flat_map(|value| value.to_bits().to_le_bytes())
+            }))
+        };
+        assert_eq!(
+            [transform(false), transform(true)],
+            [0xb7f3_26de_1cfd_084a, 0xa311_584a_9481_2926],
+            "long and short overlap-add PCM",
+        );
+    }
+
+    #[test]
+    fn platform_bits_dft512_output() {
+        let mut seed = 613;
+        let mut spectrum = core::array::from_fn(|_| Complex {
+            re: lcg(&mut seed),
+            im: lcg(&mut seed),
+        });
+        Dft512::new().forward(&mut spectrum);
+        let hash = crate::platform_bits::fingerprint(spectrum.into_iter().flat_map(|value| {
+            [value.re, value.im]
+                .into_iter()
+                .flat_map(|part| part.to_bits().to_le_bytes())
+        }));
+        assert_eq!(hash, 0xb6c5_9aa8_c392_acd9);
     }
 
     /// Clause 6.9.4.1, steps 1 to 5, as the clause writes them.

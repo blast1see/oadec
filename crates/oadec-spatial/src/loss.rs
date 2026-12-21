@@ -234,7 +234,7 @@ impl LossKind {
     }
 
     /// Wording after a count of one and after a larger count.
-    const fn wording(self) -> (&'static str, &'static str) {
+    pub const fn wording(self) -> (&'static str, &'static str) {
         match self {
             Self::RampReplaced => (
                 "interpolation length replaced by 250 samples",
