@@ -28,13 +28,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use oadec_emdf::oamd::{BedChannel, Gain};
+use oadec_emdf::oamd::{Bed, BedChannel, Gain};
 use oadec_spatial::program::{
     ElementState, Event, FIRST_OBJECT_ID, Program, WarpMode, bed_channel_id,
 };
 
 use crate::direct::{
-    BedMode, bed_gains_with, bed_position, is_lfe, measured_as_object, object_gains,
+    BedMode, Distribution, bed_gains_with, bed_position, is_lfe, measured_as_object, object_gains,
     speaker_anchored_gains,
 };
 use crate::layout::Layout;
@@ -293,11 +293,15 @@ struct Slot {
     ramp_outputs: Vec<usize>,
     fixed_outputs: Vec<(usize, f32)>,
     pending: VecDeque<Change>,
-    /// Gains of a bed channel, computed once, before any trim.
+    /// Gains of a bed channel before any trim, with distribution off.
     bed: Vec<f64>,
     /// Where a bed channel rendered as an object is trimmed; `None` for one
     /// that is not trimmed.
     bed_trim: Option<[f32; 3]>,
+    /// The replacement bed row while distribution is on.
+    distributed: Option<Vec<f64>>,
+    /// The end of the minimum gain ramp when distribution switches.
+    distribution_until: u64,
     /// Position and gain factor at `start` and at `start + len`, when the
     /// ramp moves the position.
     from_target: Option<([f64; 3], f64)>,
@@ -513,6 +517,7 @@ pub struct Renderer {
     trim: LayoutTrim,
     /// The trims the programme asks for.
     trims: Trims,
+    bed_distribution: bool,
 }
 
 impl Renderer {
@@ -577,6 +582,8 @@ impl Renderer {
                     pending: VecDeque::new(),
                     bed,
                     bed_trim,
+                    distributed: None,
+                    distribution_until: 0,
                     from_target: None,
                     to_target: None,
                     state: None,
@@ -613,7 +620,61 @@ impl Renderer {
             options,
             trim,
             trims: Trims::default(),
+            bed_distribution: false,
         })
+    }
+
+    /// Apply a change of the OAMD bed distribution flag, in payload order,
+    /// from sample `from` on. Each bed instance is matched independently.
+    /// Return the number of unmeasured instances left on the ordinary path.
+    /// An already playing bed moves to its new row over at least 64 samples.
+    /// Before the first bed event the flag selects the initial row directly.
+    pub fn set_bed_distribution(&mut self, enabled: bool, beds: &[Bed], from: u64) -> usize {
+        if enabled == self.bed_distribution {
+            return 0;
+        }
+        self.bed_distribution = enabled;
+        if self.options.bed != BedMode::Object
+            || !matches!(self.layout.name, "9.1.6" | "7.1.4" | "7.1" | "7.1.2")
+        {
+            return 0;
+        }
+
+        let mut unmeasured = 0;
+        for bed in beds {
+            let shape = Distribution::of(&bed.channels);
+            if enabled && shape.is_none() && bed.channels.iter().any(|&ch| !is_lfe(ch)) {
+                unmeasured += 1;
+            }
+            for index in 0..self.slots.len() {
+                let Element::Bed(channel) = self.slots[index].kind else {
+                    continue;
+                };
+                if !bed.channels.contains(&channel) {
+                    continue;
+                }
+                let row = if enabled {
+                    shape.and_then(|shape| shape.gains(self.layout, channel))
+                } else {
+                    None
+                };
+                let slot = &mut self.slots[index];
+                if row.is_none() && slot.distributed.is_none() {
+                    continue;
+                }
+                let from = from.max(self.position);
+                // A split is trimmed at its source position. On the 7.1
+                // layouts the ordinary side row also uses that trim.
+                slot.bed_trim = (row.is_some() || self.layout.name != "9.1.6")
+                    .then(|| bed_position(channel).map(|v| v as f32));
+                slot.distributed = row;
+                if slot.started || slot.pending.front().is_some_and(|c| c.at < from) {
+                    slot.distribution_until = from.saturating_add(64);
+                }
+                self.replace_pending_gains(index, from);
+            }
+        }
+        unmeasured
     }
 
     /// The trims the programme asks for from sample `from` on. Every object,
@@ -632,7 +693,14 @@ impl Renderer {
             if slot.kind != Element::Object && slot.bed_trim.is_none() {
                 continue;
             }
-            let pending = &self.slots[index].pending;
+            self.replace_pending_gains(index, from);
+        }
+    }
+
+    /// Recompute already queued events and insert a target for a held state.
+    fn replace_pending_gains(&mut self, index: usize, from: u64) {
+        let pending = &self.slots[index].pending;
+        if !pending.is_empty() || self.slots[index].state.is_some() {
             let retrimmed: Vec<(usize, ElementState)> = pending
                 .iter()
                 .enumerate()
@@ -650,21 +718,24 @@ impl Renderer {
                     .map(|c| c.state.clone())
                     .or_else(|| self.slots[index].state.clone())
             };
+            let distribution_until = self.slots[index].distribution_until;
             for (k, state) in retrimmed {
                 let gains = self.gains(index, &state).expect("pushed already");
                 let target = self.target(&state);
                 let c = &mut self.slots[index].pending[k];
+                c.ramp = c.ramp.max(distribution_until.saturating_sub(c.at));
                 (c.gains, c.target) = (gains, target);
             }
             if let Some(state) = held {
                 let gains = self.gains(index, &state).expect("pushed already");
-                let change = Change {
+                let mut change = Change {
                     at: from,
                     gains,
                     ramp: u64::from(ramp_of(&state)),
                     target: self.target(&state),
                     state,
                 };
+                change.ramp = change.ramp.max(distribution_until.saturating_sub(from));
                 let pending = &mut self.slots[index].pending;
                 let k = pending.partition_point(|c| c.at <= from);
                 pending.insert(k, change);
@@ -763,12 +834,14 @@ impl Renderer {
         let mut g = vec![0.0f32; outputs];
         match (self.slots[index].kind, state) {
             (Element::Bed(_), ElementState::Bed(s)) => {
-                let k = match (s.active, self.slots[index].bed_trim) {
+                let slot = &self.slots[index];
+                let k = match (s.active, slot.bed_trim) {
                     (false, _) => 0.0,
                     (true, None) => linear(s.gain),
                     (true, Some(at)) => linear(s.gain) * self.trim_at(at),
                 };
-                for (o, b) in g.iter_mut().zip(&self.slots[index].bed) {
+                let row = slot.distributed.as_ref().unwrap_or(&slot.bed);
+                for (o, b) in g.iter_mut().zip(row) {
                     *o = (k * b) as f32;
                 }
             }
@@ -834,7 +907,11 @@ impl Renderer {
         } else {
             None
         };
-        let ramp = ramp_of(state);
+        let ramp = u64::from(ramp_of(state)).max(
+            self.slots[index]
+                .distribution_until
+                .saturating_sub(sample_pos.max(self.position)),
+        );
         if sample_pos < self.position {
             self.late += 1;
         }
@@ -845,7 +922,7 @@ impl Renderer {
             Change {
                 at: sample_pos,
                 gains,
-                ramp: u64::from(ramp),
+                ramp,
                 target,
                 state: state.clone(),
             },
@@ -1014,6 +1091,217 @@ mod tests {
             ramp,
             trim_bypass: false,
         })
+    }
+
+    fn distribution_bed(mask: u16) -> Bed {
+        Bed {
+            lfe_only: mask == 4,
+            standard: true,
+            channels: BedChannel::from_standard(mask),
+        }
+    }
+
+    #[test]
+    fn measured_bed_distribution_rows() {
+        // Standard assignments: 5.1 = 15, back = 16, top middle = 64,
+        // top corners = 160 and wide = 256.
+        for (name, mask, channel, expected) in [
+            (
+                "9.1.6",
+                15,
+                BedChannel::Ls,
+                &[
+                    ("Lss", 0.805929780),
+                    ("Lrs", 0.432809889),
+                    ("Lw", 0.403921694),
+                ][..],
+            ),
+            (
+                "9.1.6",
+                31,
+                BedChannel::Rs,
+                &[("Rss", 0.894002259), ("Rw", 0.448062479)],
+            ),
+            (
+                "9.1.6",
+                271,
+                BedChannel::Ls,
+                &[("Lss", 0.880996406), ("Lrs", 0.473123044)],
+            ),
+            (
+                "9.1.6",
+                95,
+                BedChannel::Tsl,
+                &[
+                    ("Ltf", 0.500296354),
+                    ("Ltb", 0.500296354),
+                    ("Ltm", 0.706687450),
+                ],
+            ),
+            (
+                "9.1.6",
+                191,
+                BedChannel::Tfr,
+                &[("Rtf", 0.816173673), ("Rtm", 0.577806711)],
+            ),
+            (
+                "9.1.6",
+                191,
+                BedChannel::Tbl,
+                &[("Ltb", 0.816173673), ("Ltm", 0.577806711)],
+            ),
+            ("9.1.6", 255, BedChannel::Tsl, &[("Ltm", 1.0)]),
+            ("9.1.6", 511, BedChannel::Ls, &[("Lss", 1.0)]),
+            (
+                "7.1.4",
+                175,
+                BedChannel::Ls,
+                &[("Lss", 0.880996406), ("Lrs", 0.473123044)],
+            ),
+            (
+                "7.1",
+                79,
+                BedChannel::Ls,
+                &[("Lss", 0.763423085), ("Lrs", 0.409982443)],
+            ),
+            (
+                "7.1.2",
+                271,
+                BedChannel::Rs,
+                &[("Rss", 0.820248365), ("Rrs", 0.440499395)],
+            ),
+            ("7.1.4", 191, BedChannel::Ls, &[("Lss", 1.0)]),
+        ] {
+            let layout = layout(name).unwrap();
+            let input_bed = distribution_bed(mask);
+            let program = Program {
+                beds: vec![input_bed.channels.clone()],
+                isf_index: None,
+                isf_objects: 0,
+                dynamic_objects: 0,
+            };
+            let mut renderer = Renderer::for_program(layout, &program).unwrap();
+            let index = input_bed
+                .channels
+                .iter()
+                .position(|&ch| ch == channel)
+                .unwrap();
+            assert_eq!(renderer.set_bed_distribution(true, &[input_bed], 0), 0);
+            renderer.push(index, 0, &bed(Gain::Db(0), 0)).unwrap();
+            let mut input = vec![0.0; renderer.elements()];
+            input[index] = 1.0;
+            let output = run(&mut renderer, &input);
+            for (speaker, &actual) in layout.speakers.iter().zip(&output) {
+                let reference = expected.iter().find(|(name, _)| *name == speaker.name);
+                if let Some((_, reference)) = reference {
+                    assert!(
+                        (20.0 * (f64::from(actual) / reference).log10()).abs() <= 0.01,
+                        "{name} {mask} {channel:?} {}: {actual} != {reference}",
+                        speaker.name
+                    );
+                } else {
+                    assert_eq!(actual, 0.0, "{name} {mask} {channel:?} {}", speaker.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bed_distribution_changes_ramp_queued_and_held_gains() {
+        let input_bed = distribution_bed(15);
+        let program = Program {
+            beds: vec![input_bed.channels.clone()],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let layout = layout("7.1.4").unwrap();
+        let mut renderer = Renderer::for_program(layout, &program).unwrap();
+        let state = bed(Gain::Db(0), 0);
+        for at in [0, 16, 32] {
+            renderer.push(4, at, &state).unwrap();
+        }
+        let mut input = vec![0.0; 160 * renderer.elements()];
+        for row in input.chunks_exact_mut(renderer.elements()) {
+            row[4] = 1.0;
+        }
+        assert_eq!(
+            renderer.set_bed_distribution(true, std::slice::from_ref(&input_bed), 16),
+            0
+        );
+        assert_eq!(renderer.set_bed_distribution(false, &[input_bed], 96), 0);
+        let output = run(&mut renderer, &input);
+        let rear = |at| output[at * layout.channels() + layout.index("Lrs").unwrap()];
+        assert_eq!(rear(15), 0.0);
+        assert_eq!(rear(16), 0.0);
+        assert!((rear(48) - 0.473_123_04 / 2.0).abs() < 1e-6);
+        assert_eq!(rear(80), rear(96));
+        assert!((rear(128) - rear(80) / 2.0).abs() < 1e-6);
+        assert!((rear(159) - rear(80) / 64.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn distribution_uses_each_bed_instance_and_only_measured_layouts() {
+        let main = distribution_bed(15);
+        let back = distribution_bed(16);
+        let lfe = distribution_bed(512);
+        let beds = [main, back, lfe];
+        let program = Program {
+            beds: beds.iter().map(|bed| bed.channels.clone()).collect(),
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut elements = program_elements(&program);
+        elements[4].id = None;
+        for name in ["7.1.4", "2.0", "5.1", "5.1.2", "5.1.4"] {
+            let layout = layout(name).unwrap();
+            let mut renderer = Renderer::new(layout, &elements).unwrap();
+            let mut ordinary = renderer.clone();
+            assert_eq!(
+                renderer.set_bed_distribution(true, &beds, 0),
+                usize::from(name == "7.1.4")
+            );
+            let side = bed(Gain::Db(0), 0);
+            renderer.push(4, 0, &side).unwrap();
+            ordinary.push(4, 0, &side).unwrap();
+            let mut input = vec![0.0; renderer.elements()];
+            input[4] = 1.0;
+            let output = run(&mut renderer, &input);
+            if name == "7.1.4" {
+                assert!((output[layout.index("Lrs").unwrap()] - 0.473_123_04).abs() < 1e-6);
+            } else {
+                assert_eq!(output, run(&mut ordinary, &input));
+            }
+        }
+    }
+
+    #[test]
+    fn distributed_rows_use_one_trim_at_the_input_channel_position() {
+        use oadec_emdf::oamd::TrimConfig;
+        let input_bed = distribution_bed(31);
+        let program = Program {
+            beds: vec![input_bed.channels.clone()],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let layout = layout("9.1.6").unwrap();
+        let mut renderer = Renderer::for_program(layout, &program).unwrap();
+        renderer.set_bed_distribution(true, &[input_bed], 0);
+        renderer.set_trims(Trims::Off, 0);
+        renderer.push(4, 0, &bed(Gain::Db(0), 0)).unwrap();
+        let mut input = vec![0.0; renderer.elements()];
+        input[4] = 1.0;
+        let flat = run(&mut renderer, &input);
+        let mut configs = [TrimConfig::default(); 9];
+        configs[8].surround_db = Some(-6.0);
+        renderer.set_trims(Trims::PerConfiguration(Box::new(configs)), 1);
+        let manual = run(&mut renderer, &input);
+        for speaker in ["Lss", "Lw"] {
+            let i = layout.index(speaker).unwrap();
+            assert!((f64::from(manual[i] / flat[i]) - db(-6.0)).abs() < 1e-6);
+        }
     }
 
     fn one_object(layout_name: &str) -> Renderer {
