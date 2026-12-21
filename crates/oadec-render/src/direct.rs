@@ -13,8 +13,10 @@
 //! side bed channel whole on the surround of a programme whose mode was
 //! normal. This rule covers L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr
 //! on the layouts of table A.1 of TS 103 448 ([`measured_as_object`]).
-//! Tsl, Tsr, Lw and Rw take [`BedMode::SpeakerAnchored`]. So do beds on 9.1.6,
-//! where the round 14 JOC bed measurements showed different side and top
+//! Wide and top middle beds also pan at their nominal positions and take
+//! their trims there. In normal mode they use the object panner's surround
+//! positions. Beds on 9.1.6 take [`BedMode::SpeakerAnchored`]. The round 14
+//! JOC bed measurements there showed different side and top
 //! routing in Dolby's render. The same mode applies to the beds of a 5.1
 //! and 2.0 rendered through the Pro Logic IIx downmix, which was not
 //! measured with a bed: the renderer sees to that by the downmix it uses,
@@ -56,7 +58,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use oadec_emdf::oamd::BedChannel;
 
-use crate::layout::Layout;
+use crate::layout::{Layout, Speaker};
 use crate::point::point_gains;
 
 /// The tolerance of clause 8.5.
@@ -298,19 +300,32 @@ fn table_6(config: usize, channel: BedChannel) -> Option<&'static [(&'static str
 }
 
 /// Whether bed channel `channel` on `layout` is rendered as an object under
-/// [`BedMode::Object`]: one of the eleven channels that followed the measured
-/// object rule (L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl, Tbr)
-/// on a layout of TS 103 448 table A.1 (2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4,
+/// [`BedMode::Object`]: a non-LFE bed channel on a layout of TS 103 448
+/// table A.1 (2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4,
 /// 7.1.4). On 9.1.6 the renderer uses the Cartesian bed path. Dolby's measured
 /// side and top bed gains there differ from the object rule.
 #[must_use]
 pub fn measured_as_object(layout: &Layout, channel: BedChannel) -> bool {
     use BedChannel as B;
+    if is_wide_or_top_middle(channel) {
+        const LAYOUTS: &[&str] = &[
+            "2.0", // Inferred from its 5.1 downmix.
+            "5.1", "7.1", "5.1.2", "7.1.2", "5.1.4", "7.1.4",
+        ];
+        return LAYOUTS.contains(&layout.name);
+    }
     table_a1(layout).is_some()
         && matches!(
             channel,
             B::L | B::R | B::C | B::Ls | B::Rs | B::Lb | B::Rb | B::Tfl | B::Tfr | B::Tbl | B::Tbr
         )
+}
+
+pub(crate) const fn is_wide_or_top_middle(channel: BedChannel) -> bool {
+    matches!(
+        channel,
+        BedChannel::Lw | BedChannel::Rw | BedChannel::Tsl | BedChannel::Tsr
+    )
 }
 
 /// The `output_speaker_config` of TS 103 448 table A.1 of `layout`, if it
@@ -584,13 +599,21 @@ pub fn bed_gains(layout: &Layout, channel: BedChannel) -> Vec<f64> {
 /// `position`, nothing on an LFE output.
 #[must_use]
 pub fn object_gains(layout: &Layout, position: [f64; 3]) -> Vec<f64> {
+    object_gains_with_positions(layout, position, |(i, s)| (i, s.position))
+}
+
+pub(crate) fn object_gains_with_positions(
+    layout: &Layout,
+    position: [f64; 3],
+    speaker_position: impl Fn((usize, &Speaker)) -> (usize, [f64; 3]),
+) -> Vec<f64> {
     let mut gains = vec![0.0; layout.channels()];
     let (index, positions): (Vec<usize>, Vec<[f64; 3]>) = layout
         .speakers
         .iter()
         .enumerate()
         .filter(|(_, s)| !s.lfe)
-        .map(|(i, s)| (i, s.position))
+        .map(speaker_position)
         .unzip();
     for (i, g) in index.into_iter().zip(point_gains(&positions, position)) {
         gains[i] = g;
