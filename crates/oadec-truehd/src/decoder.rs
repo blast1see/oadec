@@ -478,6 +478,9 @@ impl SubstreamDecoder {
         buf: &SampleBuffer,
     ) -> Result<()> {
         let (lo, hi) = (ss.min_chan, ss.max_chan);
+        if lo > hi {
+            return Ok(());
+        }
         let fir_before = self.fir_hist;
         let iir_before = self.iir_hist;
         let Some(last) = self.recorrelate_side_by_side(ss, n0, n1, buf) else {
@@ -968,6 +971,9 @@ impl Lane {
                 continue;
             }
             let (lo, hi) = (sub[j].min_chan, sub[j].max_chan);
+            if lo > hi {
+                continue;
+            }
             for n in n0..n1 {
                 let src = &sub[j].recorrelated[n];
                 self.rematrix[n][lo..=hi].copy_from_slice(&src[lo..=hi]);
@@ -1317,8 +1323,10 @@ impl Engine {
             .iter()
             .map(|&p| Lane::new(p, &config, StreamTiming::new(major_sync, &config)))
             .collect::<Result<Vec<_>>>()?;
+        let mut parser = ParserState::new(&config);
+        parser.set_channel_meaning(major_sync);
         Ok(Self {
-            parser: ParserState::new(&config),
+            parser,
             buffers: core::array::from_fn(|_| Box::default()),
             sub: core::array::from_fn(|_| SubstreamDecoder::default()),
             samples_per_au: usize::from(config.samples_per_au),
@@ -1599,6 +1607,7 @@ impl Engine {
                 }
                 self.config = config;
             }
+            self.parser.set_channel_meaning(ms);
             self.sync = ms.clone();
         }
         // what each presentation is decoded with before the unit, to be held

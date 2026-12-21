@@ -7922,6 +7922,23 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/object_report.rs',
      'std::fs::create_dir_all(dir)?;',
      'let _ = dir;'),
+    # --- round 15 P5: TrueHD restart ranges and matrix outputs ---------------
+    ('r15-p5-empty-range-rejected',
+     'crates/oadec-truehd/src/restart.rs',
+     'rh.min_chan > rh.max_chan + 1 ||',
+     'rh.min_chan > rh.max_chan ||'),
+    ('r15-p5-wider-reversal-accepted',
+     'crates/oadec-truehd/src/restart.rs',
+     'rh.min_chan > rh.max_chan + 1 ||',
+     'rh.min_chan > rh.max_chan + 2 ||'),
+    ('r15-p5-empty-range-ignores-declared-width',
+     'crates/oadec-truehd/src/restart.rs',
+     'rh.coded_channels() == 0 && declared != 0 && rh.max_matrix_chan + 1 != declared',
+     'rh.coded_channels() == 0 && declared != 0 && rh.max_matrix_chan + 2 > declared + 3'),
+    ('r15-p5-empty-substream-skips-matrices',
+     'crates/oadec-truehd/src/decoder.rs',
+     'if (reading >> k) & 1 == 1 && lane.top == i {\n            lane.rematrix_block',
+     'if (reading >> k) & 1 == 1 && lane.top == i && ss.min_chan <= ss.max_chan {\n            lane.rematrix_block'),
 ]
 
 

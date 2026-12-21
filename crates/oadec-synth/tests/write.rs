@@ -73,6 +73,30 @@ fn plain_samples_come_back() {
 }
 
 #[test]
+fn a_substream_with_no_coded_channels_can_rematrix_the_lower_channels() {
+    let mut layout = stereo(48_000);
+    layout.above = vec![Above::new(4), Above::new(0)];
+    let plan = UnitPlan::uniform(&[40], &plain())
+        .over(UnitPlan::uniform(&[40], &vec![Coding::default(); 4]))
+        .over(UnitPlan::uniform(&[16, 24], &[]).matrixed(&[Matrix::new(
+            0,
+            0,
+            &[-1, 0, 0, 0, 0, 0],
+        )]));
+    let units = 17;
+    let pcm: Vec<_> = (0..6).map(|ch| noise(40 * units, 12, ch + 1)).collect();
+    let stream = write(&layout, &vec![plan; units], &pcm).unwrap();
+    let (decoded, stats) = decode_at(&stream.bytes, 2);
+    assert_eq!(decoded, pcm);
+    assert_eq!(stats.lossless_mismatches, 0);
+    assert_eq!(stats.first_problem, None);
+    let (lower, stats) = decode_at(&stream.bytes, 1);
+    assert!(lower[0].iter().zip(&pcm[0]).all(|(a, b)| *a == -*b));
+    assert_eq!(lower[1..], pcm[1..]);
+    assert_eq!(stats.first_problem, None);
+}
+
+#[test]
 fn filtered_and_coded_samples_come_back() {
     let layout = stereo(48_000);
     let units = 16;
@@ -850,7 +874,7 @@ fn substreams_the_writer_cannot_lay_out_are_refused() {
         layout
     };
     // six channels and eight are what the major sync of the writer names
-    let why = "a second substream of four channels and a third of two";
+    let why = "a second substream of four channels and a third of zero or two";
     refused(
         &with(|l| l.above[0].channels = 3),
         &unit(&[3]),

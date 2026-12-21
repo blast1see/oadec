@@ -191,6 +191,9 @@ impl Repairer {
         }
 
         if let Some(parser) = self.parser.as_mut() {
+            if let Some(sync) = &au.major_sync {
+                parser.set_channel_meaning(sync);
+            }
             for (i, entry) in au.directory.iter().enumerate().take(parser.substreams) {
                 let Some(segment) = unit.get_mut(au.segment_range(i)) else {
                     continue;

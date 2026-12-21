@@ -73,11 +73,12 @@ fn describe(
             "crc_ok": ms.crc_ok,
         })
     });
-    if au.major_sync.is_some() {
+    if let Some(sync) = &au.major_sync {
         match parser {
             Some(p) => p.update(&config),
             None => *parser = Some(ParserState::new(&config)),
         }
+        parser.as_mut().unwrap().set_channel_meaning(sync);
     }
     let mut substreams = Vec::new();
     for (i, entry) in au.directory.iter().enumerate() {
@@ -306,6 +307,9 @@ fn run_by(index: u64, json_out: bool, drive: impl FnOnce(UnitFn<'_>) -> Result<(
                 }
             }
             if let Some(state) = parser.as_mut() {
+                if let Some(sync) = &au.major_sync {
+                    state.set_channel_meaning(sync);
+                }
                 for (s, entry) in au.directory.iter().enumerate().take(state.substreams) {
                     let Some(bytes) = unit.bytes.get(au.segment_range(s)) else {
                         continue;

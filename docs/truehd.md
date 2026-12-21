@@ -637,6 +637,15 @@ Every other recipe codes the eight samples at a restart header as encoders
 do, without a filter (`AtRestart::Unfiltered`), so that all three decoders
 can judge what it is about.
 
+### Substreams with an empty coded channel range
+
+A restart with `min_chan = max_chan + 1` carries no channel residuals.
+The substream still supplies block headers, matrices and any bypassed bits.
+Its matrices act on channels decoded from the other substreams in the
+presentation. A wider reversal or a matrix width that disagrees with the
+declared presentation width is malformed. The empty range was investigated
+following truehdd 0.7.0 and verified with the Dolby Reference Player.
+
 ### A bypassed bit over a quantiser step
 
 A matrix writes its channel as the sum cut to the quantiser step of that

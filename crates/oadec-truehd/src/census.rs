@@ -468,8 +468,7 @@ impl RestartCensus {
         self.max_lsbs.add(i64::from(header.max_lsbs));
         self.max_bits.add(i64::from(header.max_bits));
         self.dither_shift.add(i64::from(header.dither_shift));
-        self.coded_channels
-            .add(i64::from(header.max_chan) - i64::from(header.min_chan) + 1);
+        self.coded_channels.add(i64::from(header.coded_channels()));
         self.matrix_channels
             .add(i64::from(header.max_matrix_chan) + 1);
         let reordered = (0..=usize::from(header.max_matrix_chan))

@@ -228,7 +228,7 @@ pub struct Layout {
 /// far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Above {
-    /// Channels it codes: four in the second substream, two in the third.
+    /// Channels it codes: four in the second substream, zero or two in the third.
     pub channels: usize,
     /// Its restart sync word is `0x31EB`, as encoders write it: no noise
     /// channels, and a table of dither a matrix may draw on. Without, it is
@@ -874,10 +874,10 @@ fn major_sync(layout: &Layout, peak_data_rate: u64) -> Vec<u8> {
             // right, centre, LFE and the two surrounds, of which the
             // eight-channel one is a copy until a third adds the two back
             // channels to it.
-            let (six, eight) = match layout.above.len() {
-                0 => (0x01, 0x0001),
-                1 => (0x0F, 0x000F),
-                _ => (0x0F, 0x004F),
+            let (six, eight) = match layout.above.as_slice() {
+                [] => (0x01, 0x0001),
+                [_, third, ..] if third.channels == 2 => (0x0F, 0x004F),
+                _ => (0x0F, 0x000F),
             };
             w.put(2, 0);
             w.put(2, 0);
@@ -1935,11 +1935,11 @@ fn check_above(layout: &Layout) -> Result<(), String> {
     }
     let objects = layout.above.len() == 3;
     if layout.above.len() > 3
+        || layout.above[0].channels != 4
         || layout
             .above
-            .iter()
-            .zip([4, 2])
-            .any(|(above, channels)| above.channels != channels)
+            .get(1)
+            .is_some_and(|third| !matches!(third.channels, 0 | 2))
         || layout
             .above
             .iter()
@@ -1949,7 +1949,7 @@ fn check_above(layout: &Layout) -> Result<(), String> {
         || objects != layout.sixteen.is_some()
     {
         return Err(
-            "a second substream of four channels and a third of two, and a fourth of one to eight \
+            "a second substream of four channels and a third of zero or two, and a fourth of one to eight \
              channels of objects with what the major sync says of them: six channels, eight and \
              sixteen are the layouts the major sync of this writer names"
                 .into(),

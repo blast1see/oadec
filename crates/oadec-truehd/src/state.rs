@@ -188,6 +188,8 @@ pub struct ParserState {
     pub substreams: usize,
     /// The stream is FBB (DVD-Audio): every restart header is 0x31EA.
     pub fbb: bool,
+    /// Presentation widths from the major sync, or zero when unspecified.
+    pub(crate) declared_channels: [u8; MAX_PRESENTATIONS],
     /// Per-substream state.
     pub substream: [SubstreamState; MAX_PRESENTATIONS],
     /// Set while a unit's checksums are being repaired (`crate::repair`): a
@@ -208,6 +210,7 @@ impl ParserState {
             sampling_frequency: config.sampling_frequency,
             substreams: usize::from(config.substreams),
             fbb: config.format_sync == crate::sync::SYNC_FBB,
+            declared_channels: [0; MAX_PRESENTATIONS],
             substream: core::array::from_fn(|_| SubstreamState::default()),
         }
     }
@@ -227,9 +230,25 @@ impl ParserState {
         self.substreams = usize::from(config.substreams);
         self.fbb = config.format_sync == crate::sync::SYNC_FBB;
         if changed {
+            self.declared_channels = [0; MAX_PRESENTATIONS];
             for ss in &mut self.substream {
                 ss.restart_seen = false;
             }
         }
+    }
+
+    /// Records the presentation widths the major sync declares.
+    pub fn set_channel_meaning(&mut self, sync: &crate::MajorSync) {
+        use crate::ChannelLabel;
+
+        self.declared_channels = [
+            ChannelLabel::presentation(sync, 0).len() as u8,
+            ChannelLabel::presentation(sync, 1).len() as u8,
+            ChannelLabel::presentation(sync, 2).len() as u8,
+            sync.channel_meaning
+                .extra
+                .as_ref()
+                .map_or(0, |extra| extra.channels()),
+        ];
     }
 }
