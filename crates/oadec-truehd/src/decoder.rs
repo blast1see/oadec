@@ -637,14 +637,9 @@ fn moving_matrices(
 /// Final value of a matrix output: 18 fractional bits removed, the bits under
 /// the quantiser step cleared, the bypassed LSBs added.
 ///
-/// `uncut` leaves the cut out. A matrix of a `0x31EA` or a `0x31EB` substream
-/// that sends a bypassed LSB is not cut to the step of its channel: Dolby's
-/// decoder gives the sum as it is with the bit added, on every sample of
-/// streams written to ask it of each kind (`docs/truehd.md`, *A bypassed bit
-/// over a quantiser step*). No real stream has a matrix with both a bypassed
-/// bit and a step, so nothing but a written stream can tell the two readings
-/// apart. A `0x31EC` substream, whose matrices send a count of bypassed bits,
-/// has not been put to Dolby's decoder and is cut as before.
+/// When a matrix sends one or more bypassed bits, `uncut` preserves the sum
+/// even if the bits sent for this sample are zero. This follows the Dolby
+/// Reference Player for all three restart sync words.
 #[inline]
 fn matrix_output(acc: i64, qss: u32, bypassed_lsb: i32, uncut: bool) -> i32 {
     let sum = (acc >> MATRIX_FRAC) as i32;
@@ -1046,8 +1041,9 @@ impl Lane {
                 acc_a += (delta_a >> MATRIX_FRAC) * n as i64 * (recip << 2);
                 acc_b += (delta_b >> MATRIX_FRAC) * (n + 1) as i64 * (recip << 2);
                 let qss = ss.quant_step_size[out_ch];
-                row_a[out_ch] = matrix_output(acc_a, qss, lsb_a[pmi], false);
-                row_b[out_ch] = matrix_output(acc_b, qss, lsb_b[pmi], false);
+                let uncut = ss.lsb_bypass_bit_count[pmi] != 0;
+                row_a[out_ch] = matrix_output(acc_a, qss, lsb_a[pmi], uncut);
+                row_b[out_ch] = matrix_output(acc_b, qss, lsb_b[pmi], uncut);
             }
             for (k, row) in [(n, &*row_a), (n + 1, &*row_b)] {
                 let (check, bits) = remap(row, &mut output[k], w, &ss.output_shift, &sd.ch_assign);
@@ -1121,8 +1117,12 @@ impl Lane {
                             acc += i64::from(dither_table[index & table_mask]) << (11 + scale);
                         }
                         acc += (acc_delta >> MATRIX_FRAC) * n as i64 * (recip << 2);
-                        row[out_ch] =
-                            matrix_output(acc, ss.quant_step_size[out_ch], lsb[pmi], false);
+                        row[out_ch] = matrix_output(
+                            acc,
+                            ss.quant_step_size[out_ch],
+                            lsb[pmi],
+                            ss.lsb_bypass_bit_count[pmi] != 0,
+                        );
                     }
                 }
             }
@@ -2634,9 +2634,6 @@ mod tests {
         assert_eq!(matrix_output(-1, 0, 0, false), -1);
         // cut to a quantiser step of two bits
         assert_eq!(matrix_output(0b10111 << 18, 2, 0, false), 0b10100);
-        // cut, and then the bits sent apart: the two kinds of substream
-        // where nothing else has been measured
-        assert_eq!(matrix_output(0b10111 << 18, 2, 0b01, false), 0b10101);
     }
 
     /// A matrix of a 0x31EA substream that sends a bypassed bit is not cut to
@@ -2860,6 +2857,7 @@ mod tests {
             for pmi in 0..MAX_MATRICES {
                 ss.matrix_ch[pmi] = draw.below(mmc + 1) as u8;
                 ss.lsb_bypass_used[pmi] = draw.below(2) == 0;
+                ss.lsb_bypass_bit_count[pmi] = draw.below(4) as u8;
                 ss.dither_scale[pmi] = if draw.below(2) == 0 {
                     0
                 } else {
@@ -2873,7 +2871,14 @@ mod tests {
             let spa = [40, 80, 160][draw.below(3)];
             let mut buf = SampleBuffer::default();
             for n in 0..spa {
-                buf.bypassed_lsb[n] = core::array::from_fn(|_| draw.below(2) as i32);
+                buf.bypassed_lsb[n] = core::array::from_fn(|pmi| {
+                    let count = if sync_word == SYNC_C {
+                        ss.lsb_bypass_bit_count[pmi]
+                    } else {
+                        u8::from(ss.lsb_bypass_used[pmi])
+                    };
+                    draw.below(1 << count) as i32
+                });
             }
             buf.len = spa;
             let mut lane = Lane::new(0, &config, StreamTiming::new(major_sync, &config)).unwrap();

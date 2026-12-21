@@ -7939,6 +7939,18 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-truehd/src/decoder.rs',
      'if (reading >> k) & 1 == 1 && lane.top == i {\n            lane.rematrix_block',
      'if (reading >> k) & 1 == 1 && lane.top == i && ss.min_chan <= ss.max_chan {\n            lane.rematrix_block'),
+    ('r15-p5-paired-matrix-cuts-with-bypass',
+     'crates/oadec-truehd/src/decoder.rs',
+     'let uncut = ss.lsb_bypass_bit_count[pmi] != 0;',
+     'let uncut = false;'),
+    ('r15-p5-single-matrix-cuts-with-bypass',
+     'crates/oadec-truehd/src/decoder.rs',
+     '                            ss.lsb_bypass_bit_count[pmi] != 0,',
+     '                            false,'),
+    ('r15-p5-single-matrix-cuts-when-bypass-is-zero',
+     'crates/oadec-truehd/src/decoder.rs',
+     '                            ss.lsb_bypass_bit_count[pmi] != 0,',
+     '                            lsb[pmi] != 0,'),
 ]
 
 
