@@ -15,13 +15,13 @@
 //! on the layouts of table A.1 of TS 103 448 ([`measured_as_object`]).
 //! Wide and top middle beds also pan at their nominal positions and take
 //! their trims there. In normal mode they use the object panner's surround
-//! positions. Beds on 9.1.6 take [`BedMode::SpeakerAnchored`]. The round 14
-//! JOC bed measurements there showed different side and top
-//! routing in Dolby's render. The same mode applies to the beds of a 5.1
-//! and 2.0 rendered through the Pro Logic IIx downmix, which was not
-//! measured with a bed: the renderer sees to that by the downmix it uses,
-//! the stream's warp mode or the one asked for; the LFE channels go to the
-//! LFE.
+//! positions. Beds on 9.1.6 use speaker-anchored routing. Round 14 JOC
+//! measurements there showed different side and top routing in Dolby's
+//! render. Round 15 measured configuration 8 trim at the nominal bed
+//! position with this routing. Speaker-anchored routing also applies to the
+//! 5.1 and 2.0 Pro Logic IIx downmix, which was not measured with a bed.
+//! The renderer selects the downmix from the effective warp mode.
+//! LFE channels go to the LFE.
 //!
 //! [`BedMode::SpeakerAnchored`], the reading of the text: a bed channel is a
 //! position by channel, which ETSI TS 103 448 V1.1.1 clause 5.2.5 routes by
@@ -366,6 +366,7 @@ impl Distribution {
     ]);
     const WIDE: u32 = Self::mask(&[BedChannel::Lw, BedChannel::Rw]);
     const SEVEN: u32 = Self::BASE | Self::BACK;
+    const SEVEN_NO_LFE: u32 = Self::SEVEN & !(1 << BedChannel::LFE as u32);
     const FIVE_TWO: u32 = Self::BASE | Self::MIDDLE;
     const FIVE_FOUR: u32 = Self::BASE | Self::CORNERS;
     const FIVE_WIDE: u32 = Self::BASE | Self::WIDE;
@@ -395,6 +396,7 @@ impl Distribution {
             | Self::FIVE_FOUR
             | Self::FIVE_WIDE
             | Self::SEVEN
+            | Self::SEVEN_NO_LFE
             | Self::SEVEN_TWO
             | Self::SEVEN_FOUR
             | Self::SEVEN_SIX
@@ -403,6 +405,11 @@ impl Distribution {
             | Self::WIDE => Some(Self(mask)),
             _ => None,
         }
+    }
+
+    /// Whether this input set was measured on a layout that can split beds.
+    pub(crate) fn measured_on(self, layout: &Layout) -> bool {
+        self.0 != Self::SEVEN_NO_LFE || layout.name == "9.1.6"
     }
 
     /// Untrimmed gains measured with a single active input channel and steady
@@ -421,7 +428,11 @@ impl Distribution {
             (
                 "9.1.6",
                 B::Ls | B::Rs,
-                Self::SEVEN | Self::SEVEN_TWO | Self::SEVEN_FOUR | Self::SEVEN_SIX,
+                Self::SEVEN
+                | Self::SEVEN_NO_LFE
+                | Self::SEVEN_TWO
+                | Self::SEVEN_FOUR
+                | Self::SEVEN_SIX,
             ) => &[("Lss", "Rss", 0.894_002_259), ("Lw", "Rw", 0.448_062_479)],
             ("9.1.6", B::Ls | B::Rs, Self::FIVE_WIDE)
             | (
