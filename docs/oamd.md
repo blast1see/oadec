@@ -508,7 +508,12 @@ The entries are written in index order.
 |---|---|---|
 | `b_default_trim` 1 | nothing | the masters wrote none for a default configuration |
 | `b_disable_trim` 1 | `autoTrim: false`, and nothing else | the form Dolby's encoders read for a disabled configuration, nine of them for mode 1 (round 8, M9.21 B); trims a disabled configuration also gives are not written |
-| `trim_centre`, `trim_surround`, `trim_height` | `centerTrim`, `surroundTrim`, `heightTrim`, in dB (tables 35, 36 and 37) | written into its stream by Dolby's TrueHD encoder and read back: centre -0.75 to -12 dB and -16 dB (M8.3) and -3 dB (round 8, M9.21 B); the E-AC-3 JOC encoder does not keep a centre trim (M8.3 wrote a configuration with only a centre trim as disabled, M9.21 B kept the surround trim beside it and dropped the centre). By both encoders: surround -3 dB (M8.3) and -4.5 dB, height -6 dB (round 8, M9.21 B). The other codes are written with the published tables' values (centre 0 to 3 as +6, +3, +1.5 and +0.75 dB, 15 as -36 dB; 14 as -16 dB, which no measurement has told from -15): **from the standard, not measured by Dolby** |
+| `trim_centre`, `trim_surround`, `trim_height` | `centerTrim`, `surroundTrim`, `heightTrim`, in dB (tables 35, 36 and 37) | The TrueHD encoder wrote code 14 from a master with -16 dB centre trim (M8.3). The published text gives -16 dB for that code. The reference player applies -15 dB to measured surround and height trims, so oadec decodes code 14 as -15 dB for all three fields. The measured centre bed level stayed the same for every code. Code 15 uses the published -36 dB value (not measured). The other codes use the published tables. Both encoders were measured to carry -3 and -4.5 dB surround and -6 dB height trims (M8.3 and M9.21 B). The TrueHD encoder also carried centre trims from -0.75 to -12 dB. The E-AC-3 JOC encoder dropped the centre trim in M8.3 and M9.21 B. |
+
+The DAMF writer records explicit trim values in dB, including either -15
+or -16 when supplied directly. The `atmos-author` scene accepts object
+gain in dB and has no trim configuration input. ADM reports custom trim
+configurations in the loss ledger.
 | the top/bottom and listener balances | `frontBackBalanceOverheadFloor`, `frontBackBalanceListener`: the 4-bit amount `a` as `(a + 1) / 16`, negative when the sign bit is 0 | the names, scale and sign Dolby's encoders read (M9.21 B: +0.5, -0.5, +0.25 and -0.75 came back exactly); the other amounts are clause 5.5.12's, **from the standard, not measured by Dolby** |
 | a reserved surround or height code (tables 36 and 37, codes 0 to 3) | nothing | it gives no value |
 

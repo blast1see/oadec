@@ -1410,7 +1410,7 @@ mod tests {
             oadec_emdf::oamd::TRIM_CONFIGS
         ];
         custom[4] = TrimConfig {
-            centre_db: Some(-16.0),
+            centre_db: Some(-15.0),
             ..TrimConfig::default()
         };
         assert_eq!(

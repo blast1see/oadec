@@ -17,10 +17,13 @@ use std::path::{Path, PathBuf};
 
 use oadec_engine::api::Source;
 use oadec_engine::damf::{self, Options, Warp};
+use oadec_engine::output::{Container, PcmForm};
+use oadec_engine::render::{RenderTo, layout_named};
 use oadec_synth::bits::BitWriter;
 use oadec_synth::oamd::{
-    BasicInfo, BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Program,
-    Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock, Timing, put_variable_bits,
+    BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
+    Position, Program, Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock, Timing, TrimConfig,
+    TrimElement, TrimValues, put_variable_bits,
 };
 use oadec_synth::recipe::Made;
 use oadec_synth::signal::noise;
@@ -115,6 +118,8 @@ enum Kind {
     Table,
     /// An active update with both kinds of payload offset and a ramp.
     Timed,
+    /// As Timed, but with a custom trim.
+    Trim,
     /// An LFE before its objects, where the major sync declares objects
     /// alone: the first column moves to another element.
     Lfe,
@@ -132,8 +137,22 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
             ..InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)
         }];
     }
-    let timing = if matches!(kind, Kind::Timed) {
-        blocks[0] = vec![InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)];
+    let timing = if matches!(kind, Kind::Timed | Kind::Trim) {
+        blocks[0] = vec![InfoBlock::full(
+            BasicInfo::UNITY,
+            RenderInfo {
+                position: Some(Position {
+                    coords: Coords::Absolute {
+                        x: 0,
+                        y: 63,
+                        z_positive: true,
+                        z: 0,
+                    },
+                    distance: None,
+                }),
+                ..RenderInfo::CENTRE
+            },
+        )];
         Timing {
             sample_offset: SampleOffset::Bits(17),
             blocks: vec![BlockTiming {
@@ -158,8 +177,26 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
     let program = Program::DynamicOnly {
         lfe_present: matches!(kind, Kind::Lfe),
     };
+    let mut elements = vec![ElementMd::new(ElementBody::Object(element))];
+    if matches!(kind, Kind::Trim) {
+        elements.push(ElementMd::new(ElementBody::Trim(TrimElement {
+            warp_mode: 1,
+            reserved: 0,
+            global_trim_mode: 2,
+            configs: vec![
+                TrimConfig::Custom(TrimValues {
+                    centre: Some(14),
+                    surround: Some(14),
+                    height: Some(14),
+                    ..TrimValues::default()
+                });
+                9
+            ],
+            disable_per_object: None,
+        })));
+    }
     Payload {
-        elements: vec![ElementMd::new(ElementBody::Object(element))],
+        elements,
         program,
         ..Payload::dynamic(objects)
     }
@@ -223,6 +260,61 @@ fn truehd_object_outputs_place_events_at_the_stream_rate() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn truehd_trim_starts_on_the_pcm_clock_and_is_reported_by_adm() {
+    let dir = temp("trim-clock");
+    let audio = with_objects_at(96_000, 4, 1, PART)
+        .stream()
+        .expect("it writes");
+    let audio = units(&audio);
+    let trim = with_payloads_of(&audio, |_| None, Kind::Trim).concat();
+    let plain = with_payloads_of(&audio, |_| None, Kind::Timed).concat();
+    let pcm_sample = 4 * 80 + 6 + 2 * 17;
+
+    let report = dir.join("adm.json");
+    let opts = Options {
+        adm: true,
+        allow_non_profile_rate: true,
+        loss_report: Some(report.clone()),
+        ..Options::default()
+    };
+    let (said, code) = write(&dir, "adm", &trim, &opts, false);
+    assert_eq!(code, 4, "{said}");
+    let ledger: serde_json::Value = serde_json::from_slice(&read(&report)).unwrap();
+    let config = ledger["losses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|loss| loss["kind"] == "trim-config-dropped")
+        .expect("ADM counts the trim configuration as dropped");
+    assert_eq!(config["count"], 1);
+    assert_eq!(config["examples"][0]["sample"], pcm_sample);
+
+    let opts = Options {
+        render: Some(RenderTo::speakers(
+            layout_named("5.1").unwrap(),
+            PcmForm::of(Container::Pcm),
+        )),
+        ..Options::default()
+    };
+    for (name, input) in [("plain.pcm", plain), ("trim.pcm", trim)] {
+        let (said, code) = write(&dir, name, &input, &opts, false);
+        assert_eq!(code, 0, "{said}");
+    }
+    let plain = read(&dir.join("plain.pcm"));
+    let trim = read(&dir.join("trim.pcm"));
+    assert_eq!(plain.len(), trim.len());
+    let first = plain
+        .as_chunks::<{ 6 * 4 }>()
+        .0
+        .iter()
+        .zip(trim.as_chunks::<{ 6 * 4 }>().0)
+        .position(|(a, b)| a != b)
+        .expect("the payload trim changes the render");
+    assert_eq!(first, pcm_sample + 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The extra data that carries `frame` (TrueHD description section 4.8):
 /// the header word, the frame's length word and the frame, zero padding to
 /// a whole word, and the parity byte. The check nibble and the parity are
@@ -267,7 +359,12 @@ fn with_payloads_of(
                     .copy_from_slice(&(flags | EVOLUTION).to_be_bytes());
             }
             let n = objects(k).unwrap_or(declared);
-            let offset = matches!(kind, Kind::Timed).then_some(7);
+            let kind = if matches!(kind, Kind::Trim) && k < 4 {
+                Kind::Timed
+            } else {
+                kind
+            };
+            let offset = matches!(kind, Kind::Timed | Kind::Trim).then_some(7);
             unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind), offset)));
             let words = (unit.len() / 2) as u16;
             assert!(words < 0x1000, "unit {k} is too long");
