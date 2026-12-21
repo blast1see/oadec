@@ -343,6 +343,29 @@ pub(crate) fn open_apart<'a>(
     Ok(file)
 }
 
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn a_late_open_checks_a_redirected_file_even_without_its_path() {
+    let dir = std::env::temp_dir().join(format!("oadec-late-events-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let original = dir.join("redirected");
+    let alias = dir.join("events.jsonl");
+    std::fs::write(&original, b"already written").unwrap();
+    std::fs::hard_link(&original, &alias).unwrap();
+    let modified = original.metadata().unwrap().modified().unwrap();
+    let redirected = File::open(&original).unwrap();
+
+    let error = open_apart(&alias, &[], std::iter::once(&redirected)).unwrap_err();
+    assert!(error.to_string().contains("redirected standard stream"));
+    assert_eq!(std::fs::read(&original).unwrap(), b"already written");
+    assert_eq!(original.metadata().unwrap().modified().unwrap(), modified);
+
+    drop(redirected);
+    std::fs::remove_file(alias).unwrap();
+    std::fs::remove_file(original).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 pub(crate) fn object_paths(
     base: &Path,
     format: crate::args::FormatArg,
