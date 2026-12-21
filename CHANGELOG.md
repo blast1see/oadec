@@ -15,8 +15,9 @@ Semantic Versioning.
   See [docs/render.md](docs/render.md#bed-channel-distribution).
 - `--render` places wide (Lw, Rw) and top middle (Tsl, Tsr) bed channels as
   Dolby's renderer was measured to on 5.1 to 7.1.4: panned at their nominal
-  positions and trimmed there, by the stream's warp mode. 2.0 and binaural
-  follow from that. Table 6 of TS 103 448 decided them before.
+  positions and trimmed there, by the stream's warp mode, Pro Logic IIx
+  included. Binaural follows from that. Table 6 of TS 103 448 decided them
+  before.
 - `--render` fades each element in over its first ramp, from silence, for
   TrueHD Atmos and E-AC-3 JOC. It started at the full level before.
 - `--render` of TrueHD Atmos moves objects on the timing measured on Dolby's
