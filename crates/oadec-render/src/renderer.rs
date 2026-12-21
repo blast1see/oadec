@@ -132,8 +132,9 @@ pub enum SmallLayout {
     /// Bed channels rendered as objects ([`BedMode::Object`]) take the 5.1
     /// of [`WarpMode::Warping`] whatever the option, as Dolby's render was
     /// measured to, and the 2.0 its Lo/Ro, but under
-    /// [`WarpMode::ProLogicIIx`], which was not measured with a bed: there
-    /// they go as [`BedMode::SpeakerAnchored`] has them. Those routes go to
+    /// [`WarpMode::ProLogicIIx`], where only the side surround, the wide and
+    /// the top middle channels were measured: there the channels other than
+    /// wide and top middle go as [`BedMode::SpeakerAnchored`] has them. Those routes go to
     /// the 5.1 by TS 103 448 table 6, whatever the option, and
     /// to the 2.0 by its Lo/Ro; under another [`BedMode`] they take the
     /// path of the objects.
@@ -400,7 +401,7 @@ fn bed_row(
     let wide_or_top_middle = is_wide_or_top_middle(channel);
     let measured_downmix = fold.is_none() || small != SmallLayout::Downmix(WarpMode::ProLogicIIx);
     let measured_downmix = if wide_or_top_middle {
-        matches!(small, SmallLayout::Downmix(mode) if mode != WarpMode::ProLogicIIx)
+        matches!(small, SmallLayout::Downmix(_))
     } else {
         measured_downmix
     };
@@ -2374,13 +2375,17 @@ mod tests {
     #[test]
     fn wide_and_middle_top_beds_follow_the_effective_warp_mode() {
         use BedChannel::{Ls, Lw, Rw, Tsl, Tsr};
-        use WarpMode::{LoRo, Normal, Warping};
+        use WarpMode::{LoRo, Normal, ProLogicIIx, Warping};
         for (name, mode, channel, expected) in [
             ("5.1", Normal, Lw, &[("L", 0.96808), ("Ls", 0.25065)][..]),
             ("5.1", Normal, Rw, &[("R", 0.96808), ("Rs", 0.25065)]),
             ("5.1", Normal, Tsl, &[("L", 0.70709), ("Ls", 0.70712)]),
             ("5.1", Normal, Tsr, &[("R", 0.70709), ("Rs", 0.70712)]),
             ("5.1", LoRo, Tsl, &[("Ls", 1.0)]),
+            ("5.1", ProLogicIIx, Tsl, &[("Ls", 1.0)]),
+            ("5.1", ProLogicIIx, Rw, &[("R", 0.87435), ("Rs", 0.48530)]),
+            ("5.1.2", ProLogicIIx, Lw, &[("L", 0.87435), ("Ls", 0.48530)]),
+            ("5.1.4", ProLogicIIx, Tsl, &[("Ltf", H), ("Ltb", H)]),
             ("5.1", Warping, Tsr, &[("Rs", 1.0)]),
             ("5.1.2", Normal, Rw, &[("R", 0.96808), ("Rs", 0.25065)]),
             ("5.1.2", Normal, Tsr, &[("Rtm", 1.0)]),
@@ -2417,23 +2422,19 @@ mod tests {
     }
 
     #[test]
-    fn wide_and_middle_top_beds_keep_table_6_in_direct_and_pro_logic_iix() {
+    fn wide_and_middle_top_beds_keep_table_6_in_direct() {
         for name in ["2.0", "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2", "7.1.4"] {
             let target = layout(name).unwrap();
-            for small in [
-                SmallLayout::Direct,
-                SmallLayout::Downmix(WarpMode::ProLogicIIx),
+            let small = SmallLayout::Direct;
+            let fold = fold_for(target, small);
+            for channel in [
+                BedChannel::Lw,
+                BedChannel::Rw,
+                BedChannel::Tsl,
+                BedChannel::Tsr,
             ] {
-                let fold = fold_for(target, small);
-                for channel in [
-                    BedChannel::Lw,
-                    BedChannel::Rw,
-                    BedChannel::Tsl,
-                    BedChannel::Tsr,
-                ] {
-                    let gains = |mode| bed_row(target, fold.as_ref(), small, channel, mode, false);
-                    assert_eq!(gains(BedMode::Object), gains(BedMode::SpeakerAnchored));
-                }
+                let gains = |mode| bed_row(target, fold.as_ref(), small, channel, mode, false);
+                assert_eq!(gains(BedMode::Object), gains(BedMode::SpeakerAnchored));
             }
         }
     }

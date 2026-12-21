@@ -305,8 +305,8 @@ its encoder carried as beds:
 Lw, Rw, Tsl and Tsr also use their nominal object positions and trims.
 On 5.1, 5.1.2 and 5.1.4 the effective warp mode selects the panner for
 these four channels. Normal mode uses the surround pair at the back.
-Warping and Lo/Ro use room balance, which has the surround pair at the
-side. On 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural),
+Warping, Lo/Ro and Pro Logic IIx use room balance, which has the surround
+pair at the side. On 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural),
 their position and trim follow the same rule in each of those modes.
 The 2.0 downmix uses the Lo/Ro of its 5.1. The routing of these four
 channels was measured in the six loudspeaker layouts and inferred for 2.0.
@@ -314,9 +314,8 @@ The ordinary 9.1.6 bed routing uses BS.2127-1 clause 8 at the positions of
 TS 103 420 annex B. In the default mode, each non-LFE bed channel uses the
 stream's configuration 8 trim at its nominal position. LFE channels go to
 the LFE at unity. The
-Pro Logic IIx downmix uses table 6 for every bed channel in 5.1 and its
-2.0 Lo/Ro, untrimmed, as in oadec 0.13.0. The wide and top middle pairs
-also retain table 6 in Pro Logic IIx on the larger layouts through 7.1.4.
+Pro Logic IIx downmix uses table 6 for every other bed channel in 5.1 and
+its 2.0 Lo/Ro, untrimmed, as in oadec 0.13.0.
 The renderer uses the stream's warp mode unless `--warp-mode` overrides it.
 
 #### Bed channel distribution
