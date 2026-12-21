@@ -319,9 +319,9 @@ every major sync decodes to the samples of the fixture here, in FFmpeg, in
   adds `(Σ in·D >> 18) · n · ((65536 / spa) << 2)` and does `M += D` at the end
   of the access unit. Output: `((acc >> 18) & ~((1 << qss) − 1)) +
   bypassed_lsb`, `qss` being the step the substream of the matrix states for
-  the channel, except that a matrix of a `0x31EA` or a `0x31EB` substream
-  which sends a bypassed LSB is not cut to the step: `(acc >> 18) +
-  bypassed_lsb` (*A bypassed bit over a quantiser step*, below).
+  the channel, except that a matrix which sends a bypassed LSB is not cut to
+  the step, in every kind of substream: `(acc >> 18) + bypassed_lsb` (*A
+  bypassed bit over a quantiser step*, below).
 * The 256-entry noise table is part of the format; it appears identically in
   FFmpeg (`noise_table`) and truehdd (`DITHER_LUT`); `oadec` carries it in
   `crates/oadec-truehd/src/dither.rs`.
@@ -691,9 +691,7 @@ So `oadec` leaves such a matrix uncut in both kinds
 In a `0x31EC` substream a matrix declares a count of bypassed bits. With
 a positive count, the Dolby Reference Player adds the bypassed value to the
 unmasked sum, including on samples where the bypassed value is zero. The
-encoder's verifier masks the sum before adding the value. The measured streams
-that pass the verifier give identical PCM under both rules. The decoder
-follows the player. The investigation followed truehdd commit `c96106c`.
+decoder follows the player. The investigation followed truehdd commit `c96106c`.
 
 ### The step a substream states for a channel it does not code
 
