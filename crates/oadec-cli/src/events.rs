@@ -13,7 +13,7 @@ use oadec_diag::{Rule as _, Severity};
 use serde_json::{Value, json};
 
 use crate::{Command, pipe};
-use oadec_engine::output::OutputGuard;
+use oadec_engine::output::{OutputGuard, is_regular, regular_handle};
 
 thread_local! {
     static LOG: RefCell<Option<Log>> = const { RefCell::new(None) };
@@ -190,7 +190,7 @@ pub(crate) fn member_error(error: &(dyn std::error::Error + 'static), member: Me
     });
 }
 
-pub(crate) fn start(command: &Command) -> Result<()> {
+pub(crate) fn start(command: &Command, destinations: &[PathBuf]) -> Result<()> {
     let (name, input, events, json_output) = match command {
         Command::Verify {
             file, events, json, ..
@@ -210,105 +210,34 @@ pub(crate) fn start(command: &Command) -> Result<()> {
     };
     let redirected_out = regular_handle(&io::stdout())?;
     let redirected_err = regular_handle(&io::stderr())?;
-    let check_paths = !stdout || redirected_out.is_some();
-    let mut destinations = Vec::new();
-    match command {
-        Command::Verify { trace_fifo, .. } => destinations.extend(trace_fifo.iter().cloned()),
-        Command::Decode {
-            output,
-            report,
-            format,
-            metadata_only,
-            pipeline_stats,
-            loss_report,
-            hrir,
-            presentation,
-            programme,
-            split_mono,
-            on_layout_change,
-            joc_tap,
-            render,
-            ..
-        } => {
-            if stdout
-                && (output.as_os_str() == pipe::STDOUT
-                    || report
-                        .as_deref()
-                        .is_some_and(|p| p.as_os_str() == pipe::STDOUT))
-            {
-                anyhow::bail!(
-                    "--events - requires standard output for the event log; -o - or --report - also uses it"
-                );
-            }
-            if check_paths {
-                if !stdout
-                    && ((*split_mono && render.is_none())
-                        || on_layout_change == &Some(crate::args::LayoutChangeArg::Split)
-                        || joc_tap.is_some())
-                {
-                    anyhow::bail!(
-                        "a named --events file cannot be checked against generated output paths with --split-mono, --on-layout-change split or --joc-tap; use --events -"
-                    );
-                }
-                if matches!(presentation, Some(crate::args::PresentationArg::All)) {
-                    destinations.extend(
-                        (0..oadec_truehd::MAX_PRESENTATIONS)
-                            .map(|p| oadec_engine::decode::presentation_file(output, p)),
-                    );
-                } else if matches!(programme, Some(crate::every::ProgrammeArg::All)) {
-                    destinations
-                        .extend((0..8).map(|p| oadec_engine::decode::programme_file(output, p)));
-                } else if let Some(target) = render {
-                    destinations.extend(oadec_engine::render::output_paths(
-                        output,
-                        *target,
-                        *split_mono,
-                    ));
-                } else if matches!(
-                    format,
-                    crate::args::FormatArg::Damf | crate::args::FormatArg::Adm
-                ) {
-                    destinations.extend(object_paths(output, *format, *metadata_only)?);
-                } else if output.as_os_str() != pipe::STDOUT {
-                    destinations.push(output.clone());
-                }
-                destinations.extend(
-                    report
-                        .iter()
-                        .filter(|p| p.as_os_str() != pipe::STDOUT)
-                        .cloned(),
-                );
-                destinations.extend(pipeline_stats.iter().chain(loss_report).cloned());
-                if let Some(path) = hrir {
-                    let (wave, metadata) = oadec_engine::hrir::files(path);
-                    destinations.extend([wave, metadata]);
-                }
-            }
-        }
-        _ => unreachable!(),
+    if let Command::Decode { output, report, .. } = command
+        && stdout
+        && (output.as_os_str() == pipe::STDOUT
+            || report
+                .as_deref()
+                .is_some_and(|p| p.as_os_str() == pipe::STDOUT))
+    {
+        anyhow::bail!(
+            "--events - requires standard output for the event log; -o - or --report - also uses it"
+        );
     }
     if stdout && json_output {
         anyhow::bail!("--events - and --json both use standard output");
-    }
-    if !stdin && check_paths {
-        destinations.push(input.clone());
     }
     let writer: Box<dyn Write> = if stdout {
         if let Some(out) = &redirected_out {
             check_open_apart(
                 out,
-                &destinations,
+                destinations,
                 redirected_in.iter().chain(&redirected_err),
             )?;
         }
         Box::new(io::stdout())
     } else {
-        distinct(path, &destinations)
-            .with_context(|| format!("checking --events {}", path.display()))?;
         Box::new(
             open_apart(
                 path,
-                &destinations,
+                destinations,
                 redirected_in
                     .iter()
                     .chain(&redirected_out)
@@ -335,70 +264,6 @@ pub(crate) fn start(command: &Command) -> Result<()> {
     }));
     LOG.with_borrow_mut(|slot| *slot = Some(log));
     Ok(())
-}
-
-fn regular_handle(
-    #[cfg(unix)] stream: &impl std::os::fd::AsFd,
-    #[cfg(windows)] stream: &impl std::os::windows::io::AsHandle,
-    #[cfg(not(any(unix, windows)))] _stream: &impl Sized,
-) -> io::Result<Option<File>> {
-    #[cfg(unix)]
-    let owned = stream.as_fd().try_clone_to_owned();
-    #[cfg(windows)]
-    let owned = stream.as_handle().try_clone_to_owned();
-    #[cfg(any(unix, windows))]
-    {
-        // A closed standard channel is not a redirected regular file.
-        #[cfg(unix)]
-        const CLOSED: i32 = 9;
-        #[cfg(windows)]
-        const CLOSED: i32 = 6;
-        let owned = match owned {
-            Ok(owned) => owned,
-            Err(error) if error.raw_os_error() == Some(CLOSED) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let file = File::from(owned);
-        Ok(is_regular(&file)?.then_some(file))
-    }
-    #[cfg(not(any(unix, windows)))]
-    Ok(None)
-}
-
-fn is_regular(file: &File) -> io::Result<bool> {
-    let metadata = match file.metadata() {
-        Ok(metadata) => metadata,
-        Err(error) if special_file(&error) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        // Windows supplies synthetic file information for a pipe.
-        // It has no timestamps and rejects a file lock as unsupported.
-        if metadata.creation_time() == 0 {
-            match file.try_lock() {
-                Ok(()) => file.unlock()?,
-                Err(std::fs::TryLockError::Error(error)) if special_file(&error) => {
-                    return Ok(false);
-                }
-                Err(std::fs::TryLockError::WouldBlock) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-    Ok(metadata.is_file())
-}
-
-fn special_file(error: &io::Error) -> bool {
-    #[cfg(windows)]
-    if matches!(error.raw_os_error(), Some(1 | 6 | 50 | 109 | 232 | 233)) {
-        return true;
-    }
-    matches!(
-        error.kind(),
-        io::ErrorKind::Unsupported | io::ErrorKind::BrokenPipe
-    )
 }
 
 fn check_open_apart<'a>(
@@ -486,57 +351,11 @@ pub(crate) fn object_paths(
     oadec_engine::damf::object_paths(base, format == crate::args::FormatArg::Adm, silent)
 }
 
-/// Resolve parent aliases even when the file has yet to be created, and use
-/// the engine's file guard for aliases of existing regular files.
 pub(crate) fn distinct(path: &Path, others: &[PathBuf]) -> Result<()> {
-    let resolved = location(path)?;
     for other in others {
-        let other_location = location(other)?;
-        let same_location = if cfg!(windows) {
-            resolved.to_string_lossy().to_lowercase()
-                == other_location.to_string_lossy().to_lowercase()
-        } else {
-            resolved == other_location
-        };
-        if same_location {
-            anyhow::bail!(
-                "{} shares a destination with {}",
-                path.display(),
-                other.display()
-            );
-        }
-        if other.metadata().is_ok_and(|m| m.is_file()) {
-            let guard: OutputGuard = oadec_engine::source::Source::file(other).output_guard()?;
-            guard.check(path)?;
-        }
+        OutputGuard::check_distinct(path, other)?;
     }
     Ok(())
-}
-
-fn location(path: &Path) -> io::Result<PathBuf> {
-    if let Ok(resolved) = path.canonicalize() {
-        return Ok(resolved);
-    }
-    // A pipe behind /dev/fd has no path to resolve, and is no file to lose.
-    if path.metadata().is_ok_and(|m| !m.is_file() && !m.is_dir()) {
-        return std::path::absolute(path);
-    }
-    // A dangling link can become the same destination once the log is made.
-    // Refuse it while the link is still safe to leave untouched.
-    if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-        return Err(io::Error::other("unresolved destination symlink"));
-    }
-    let absolute = std::path::absolute(path)?;
-    let Some(name) = absolute.file_name() else {
-        return Ok(absolute);
-    };
-    let parent = absolute.parent().unwrap_or(Path::new("."));
-    if parent == absolute {
-        return Ok(absolute);
-    }
-    // Resolve the first existing ancestor for an output directory a writer
-    // may create later.
-    Ok(location(parent)?.join(name))
 }
 
 pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
