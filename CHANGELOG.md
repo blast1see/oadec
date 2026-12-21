@@ -6,6 +6,22 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- `--render` honours the OAMD bed distribution flag for the bed sets it was
+  measured on: 9.1.6, and the side surrounds of beds without a back pair on
+  7.1, 7.1.2, 7.1.4 and binaural. An unmeasured bed set keeps its ordinary
+  routing and the render says so. Streams without the flag render as before.
+  See [docs/render.md](docs/render.md#bed-channel-distribution).
+
+### Fixed
+
+- TrueHD: a substream that codes no channel of its own, only a matrix, is
+  decoded instead of refused as damaged.
+- TrueHD: the sum of a `0x31EC` matrix that sends bypassed bits is no longer
+  cut to the quantiser step, as Dolby's player gives it. See
+  [docs/truehd.md](docs/truehd.md#a-bypassed-bit-over-a-quantiser-step).
+
 ### Documentation
 
 - The documents, the recorded evidence and the media tests name real streams
