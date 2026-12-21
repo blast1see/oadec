@@ -212,6 +212,27 @@ default configuration. Other devices were outside the measurements. The
 counts by inference. At 176.4 and 192 kHz, `player` uses only the 32-sample
 grid.
 
+The timing was put to an exam sealed before Dolby's render was seen: 18
+synthetic streams of six moving objects at 48 and 96 kHz, 66 renders of 2.0
+to 9.1.6, every loudspeaker's error at most -60 dB of its signal and every
+window of 1024 samples within 0.01 dB. **It did not pass whole**: 57 renders
+met it, among them all 36 at 48 kHz, and 9 at 96 kHz did not.
+
+- Eight are one stream, in every layout. The player did not apply its first
+  payload, which was the first of the stream and not in its first access
+  unit, and stayed silent until the second. oadec plays the objects from the
+  first payload. After the second, the 9.1.6 render agrees to -84.6 dB. Why
+  the player drops it is not known, and oadec does not copy the silence.
+- One is a 9.1.6 render with a single window 0.0105 dB off, at -53 dBFS. Its
+  error over the whole file is below -75 dB of every loudspeaker judged.
+
+On the same 18 streams `stream` was nearer to the player than oadec 0.17.0
+on every one, compared in 9.1.6. Two streams made with Dolby's encoder, each as TrueHD
+and as E-AC-3 JOC, passed a second sealed exam on 5.1, 7.1.4 and 9.1.6. The
+error of the TrueHD renders is -69 to -86 dB with `player`, -42 to -47 dB
+with `stream` and about -28 dB with oadec 0.17.0. The first ramp of the JOC
+renders is within -58 dB, against -6 dB before.
+
 ### Warp mode
 
 The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
@@ -555,7 +576,7 @@ is not met. **Not measured**: no stream that would show it was measured.
 | Warp mode `warping` | (not used) | as the points above, which are rendered with it |
 | Warp mode `normal` | (not used) | not measured since the trim was added; before it, the geometry agreed |
 | Warp mode `lo-ro` | (not used) | meets: the 5.1 is the 7.1 render folded and trimmed by the 5.1's configuration (−3.0 dB at the back and at the ceiling), and the 2.0 that 5.1's Lo/Ro, to 0.015 dB on two streams that declare it (below) |
-| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects; bed channels not measured (table 6 kept) |
+| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects and for wide and top middle bed channels; the other bed channels not measured (table 6 kept) |
 | Automatic trim | (none to apply) | see below |
 | The stream's own trims | meets: configurations 1, 2, 4, 5, 7 and 8 on their layouts, with the surround trim giving way to the height trim away from ear level ([Trims](#trims)) | meets: configuration 1 on 5.1, and on 2.0 through its Lo/Ro (bed channels) |
 | Bed channels as beds | meets: E-AC-3 JOC bed channels are panned and trimmed at their positions. Round 15 measured TrueHD bed trims and distribution ([Bed channels](#bed-channels)) | meets for E-AC-3 JOC with room balance |

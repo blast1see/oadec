@@ -6,14 +6,20 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_engine::render::RenderTo` takes `timing`**, `RenderTiming::Stream`
+  in its speaker and binaural constructors. Code outside the workspace that
+  builds it with every field named must name it.
+
 ### Added
 
 - `decode --render --render-timing stream|player` selects TrueHD render
   timing. `stream` is the default and uses exact sample positions and ramp
   lengths. `player` follows the timing measured on Dolby Reference Player
   at its default setting. E-AC-3 JOC uses stream timing in either mode.
-  Library callers using a `RenderTo` struct literal specify its new `timing`
-  field. The speaker and binaural constructors default to `RenderTiming::Stream`.
   See [docs/render.md](docs/render.md#render-timing).
 
 ### Changed
