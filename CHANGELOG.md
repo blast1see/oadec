@@ -3165,7 +3165,7 @@ reports under Fixed.
   data rate in the major sync and may change it at a branch and nowhere else,
   so the change is the stream saying that access unit is one. This model
   counted those changes and never used them: it judged a branch only where a
-  clock jumped, and a library TrueHD track spliced twice splices once
+  clock jumped, and title-214 splices once
   without moving either clock. Six of
   its lossless check words failed, in a stream `truehdd` calls conformant;
   four survived the fix that gave the branch to every substream of its access
