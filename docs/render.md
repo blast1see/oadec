@@ -218,13 +218,21 @@ to 9.1.6, every loudspeaker's error at most -60 dB of its signal and every
 window of 1024 samples within 0.01 dB. **It did not pass whole**: 57 renders
 met it, among them all 36 at 48 kHz, and 9 at 96 kHz did not.
 
-- Eight are one stream, in every layout. The player did not apply its first
-  payload, which was the first of the stream and not in its first access
-  unit, and stayed silent until the second. oadec plays the objects from the
-  first payload. After the second, the 9.1.6 render agrees to -84.6 dB. Why
-  the player drops it is not known, and oadec does not copy the silence.
+- Eight are one 96 kHz stream, in every layout. The player did not apply its
+  first payload and stayed silent until the second. oadec plays the objects
+  from the first. After the second, the 9.1.6 render agrees to -84.6 dB. Six
+  more player runs, after the exam, gave the same bytes again and the same
+  loss in access unit 1 and 3, with or without a payload before it. In each
+  case the payload's grid sample is before the start of its access unit.
+  Such payloads later in a stream are applied, and so were those tried at
+  48 kHz. Why, and up to which access unit, is not known. oadec does not
+  copy the loss.
 - One is a 9.1.6 render with a single window 0.0105 dB off, at -53 dBFS. Its
   error over the whole file is below -75 dB of every loudspeaker judged.
+
+One of those runs also showed the player going silent 10,240 samples after
+the last payload of a 48 kHz stream. oadec keeps the last state, with either
+timing. This was seen once and not measured on real streams.
 
 On the same 18 streams `stream` was nearer to the player than oadec 0.17.0
 on every one, compared in 9.1.6. Two streams made with Dolby's encoder, each as TrueHD
