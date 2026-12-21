@@ -637,6 +637,15 @@ Every other recipe codes the eight samples at a restart header as encoders
 do, without a filter (`AtRestart::Unfiltered`), so that all three decoders
 can judge what it is about.
 
+### Substreams with an empty coded channel range
+
+A restart with `min_chan = max_chan + 1` carries no channel residuals.
+The substream still supplies block headers, matrices and any bypassed bits.
+Its matrices act on channels decoded from the other substreams in the
+presentation. A wider reversal or a matrix width that disagrees with the
+declared presentation width is malformed. The empty range was investigated
+following truehdd 0.7.0 and verified with the Dolby Reference Player.
+
 ### A bypassed bit over a quantiser step
 
 A matrix writes its channel as the sum cut to the quantiser step of that
@@ -676,25 +685,17 @@ with a bypassed bit are in force in the blocks of the second substreams of
 So `oadec` leaves such a matrix uncut in both kinds
 (`docs/audit/evidence/engine-round-2026-11/15-synthetic-substreams.json`).
 
-Two things stay as they were. A `0x31EC` substream sends a count of bypassed
-bits, and Dolby's decoder has not been asked about it: there the sum is
-still cut and the bits added. The writer now writes a `0x31EC` substream
-(the ISF streams of `crates/oadec-cli/tests/cli_isf.rs`), but without its
-matrices, and Dolby's element will not decode the 16-channel presentation of
-a written stream: with `presentation=16` it says the selected presentation
-is not available, and without it gives two channels. A probe of the count
-needs the 16-channel presentation as Dolby's decoder takes it, which by what
-real streams carry means an Evolution frame of object metadata the writer
-does not write yet; until then the reading of the static code is a reading,
-not a finding, and the decoder is not changed. And a stream that has both is
-a probe in either kind, `probe-bypass-over-step` and
-`probe-dither-bypass-over-step`, not a recipe: one decoder from outside gives
-its samples, and that the one is Dolby's own does not make two.
+In a `0x31EC` substream a matrix declares a count of bypassed bits. With
+a positive count, the Dolby Reference Player adds the bypassed value to the
+unmasked sum, including on samples where the bypassed value is zero. The
+encoder's verifier masks the sum before adding the value. The measured streams
+that pass the verifier give identical PCM under both rules. The decoder
+follows the player. The investigation followed truehdd commit `c96106c`.
 
 ### The step a substream states for a channel it does not code
 
 A block of a substream states `quant_step_size` for every channel from 0 to
-the last it codes, and a matrix is cut to the step of the channel it writes.
+`max_chan`. A matrix without bypassed bits is cut to the step of the channel it writes.
 For a channel under the substream's own, two substreams state a step: the one
 that codes the channel and the one whose matrix writes it. Every encoder
 states the same in both, so no real stream says which of the two a decoder

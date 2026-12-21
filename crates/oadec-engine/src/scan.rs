@@ -1192,6 +1192,9 @@ impl Scan {
             }
         }
         if let Some(ms) = &au.major_sync {
+            if let Some(parser) = &mut self.parser {
+                parser.set_channel_meaning(ms);
+            }
             let timing = StreamTiming::new(ms, &config);
             match &mut self.timing {
                 Some(model) => model.update_config(timing),
@@ -1467,7 +1470,7 @@ impl Scan {
             }
             if let Some(rh) = seg.blocks.first().and_then(|b| b.restart.as_ref()) {
                 layout.output_timing[i] = Some(rh.output_timing);
-                layout.restart_channels[i] = Some(rh.max_chan.saturating_sub(rh.min_chan) + 1);
+                layout.restart_channels[i] = Some(rh.coded_channels());
                 match unit_output_timing {
                     Some(first) if first != rh.output_timing && !timing_disagrees => {
                         timing_disagrees = true;

@@ -61,6 +61,12 @@ pub struct RestartHeader {
 }
 
 impl RestartHeader {
+    /// Number of channels carrying residual samples, which may be zero.
+    #[must_use]
+    pub const fn coded_channels(&self) -> u8 {
+        (self.max_chan + 1).saturating_sub(self.min_chan)
+    }
+
     /// Parses a restart header at the reader position and re-initialises the
     /// substream state.
     pub fn parse(
@@ -75,6 +81,13 @@ impl RestartHeader {
             state.flags,
             substream,
         )?;
+        let declared = state.declared_channels[substream];
+        if rh.coded_channels() == 0 && declared != 0 && rh.max_matrix_chan + 1 != declared {
+            return Err(Error::malformed(format!(
+                "substream {substream}: empty channel range has {} matrix channels, but the presentation declares {declared}",
+                rh.max_matrix_chan + 1
+            )));
+        }
         if let Some(sites) = state.crc_sites.as_mut() {
             // a repair is under way: it wants the place and the value, and
             // the header read on as it will be once the CRC is written
@@ -202,7 +215,7 @@ impl RestartHeader {
                 rh.max_bits, rh.max_bits_repeat
             )));
         }
-        if rh.min_chan > rh.max_chan || rh.max_chan > rh.max_matrix_chan {
+        if rh.min_chan > rh.max_chan + 1 || rh.max_chan > rh.max_matrix_chan {
             return Err(Error::malformed(format!(
                 "channel range {}..={} exceeds max_matrix_chan {}",
                 rh.min_chan, rh.max_chan, rh.max_matrix_chan
@@ -328,6 +341,41 @@ pub(crate) mod tests {
         assert!(ss.error_protect);
         assert_eq!(ss.lossless_check, 0x5A);
         assert_eq!(r.position(), w.len);
+    }
+
+    #[test]
+    fn empty_restart_range_keeps_its_matrix_channels() {
+        let mut state = atmos_state();
+        for max in 0..15 {
+            for min in 0..16 {
+                let mut w = BitWriter::default();
+                push_restart_header(&mut w, SYNC_B, min, max, max, false);
+                let result = RestartHeader::parse(&mut BitReader::new(&w.bytes), &mut state, 2);
+                if min > max + 1 {
+                    assert!(result.is_err(), "{min}..={max}");
+                } else {
+                    let header = result.unwrap();
+                    assert_eq!(header.coded_channels(), max + 1 - min);
+                    assert_eq!(state.substream[2].max_matrix_chan, usize::from(max));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_restart_range_must_match_the_declared_presentation_width() {
+        let mut sync = crate::MajorSync::parse(&atmos_major_sync()).unwrap();
+        let mut state = atmos_state();
+        let mut w = BitWriter::default();
+        push_restart_header(&mut w, SYNC_B, 6, 5, 5, false);
+
+        sync.format_info.eightch_channel_assignment = 0x004F;
+        state.set_channel_meaning(&sync);
+        assert!(RestartHeader::parse(&mut BitReader::new(&w.bytes), &mut state, 2).is_err());
+
+        sync.format_info.eightch_channel_assignment = 0x000F;
+        state.set_channel_meaning(&sync);
+        assert!(RestartHeader::parse(&mut BitReader::new(&w.bytes), &mut state, 2).is_ok());
     }
 
     /// What a decoder asks of a segment before it decodes the unit (round 8,
