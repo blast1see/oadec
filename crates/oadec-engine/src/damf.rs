@@ -1293,13 +1293,18 @@ impl Sink {
     /// Tells a render the trims of a payload the timeline has taken, from
     /// `at`, its first sample. The object outputs carry the trim element
     /// through the timeline and take nothing here.
-    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: crate::render::PayloadTime) {
         if let Writer::Render(w) = self.writer() {
             w.note_payload(oamd, at);
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        self.push_event_at(event, None)
+    }
+
+    pub(crate) fn push_event_at(&mut self, event: &Event, au_start: Option<u64>) -> io::Result<()> {
         // a render counts the events it has no element for itself
         if !matches!(self.writer, Some(Writer::Render(_))) && !self.ids.contains(&event.id) {
             self.left_out += 1;
@@ -1312,7 +1317,7 @@ impl Sink {
                 w.push_event(event);
                 Ok(())
             }
-            Writer::Render(w) => w.push_event(event),
+            Writer::Render(w) => w.push_event(event, au_start),
         }
     }
 
@@ -2700,10 +2705,13 @@ pub fn write(
                             same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
-                        let result =
-                            timeline.push(&oamd, emitted, offset, |event| w.push_event(event));
-                        let payload_start =
-                            |at, offset, oamd| timeline.payload_start(at, offset, oamd);
+                        let result = timeline.push(&oamd, emitted, offset, |event| {
+                            w.push_event_at(event, Some(emitted));
+                        });
+                        let payload_start = |at, offset, oamd| crate::render::PayloadTime {
+                            sample: timeline.payload_start(at, offset, oamd),
+                            au_start: Some(at),
+                        };
                         if result.is_ok() {
                             w.note_payload(&oamd, payload_start(emitted, offset, &oamd));
                         }

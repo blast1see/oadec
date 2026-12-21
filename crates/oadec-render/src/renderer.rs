@@ -893,6 +893,16 @@ impl Renderer {
         sample_pos: u64,
         state: &ElementState,
     ) -> Result<(), RenderError> {
+        self.queue(index, sample_pos, state, false)
+    }
+
+    fn queue(
+        &mut self,
+        index: usize,
+        sample_pos: u64,
+        state: &ElementState,
+        replace_future: bool,
+    ) -> Result<(), RenderError> {
         if index >= self.slots.len() {
             return Err(RenderError::UnknownElement(index));
         }
@@ -916,6 +926,11 @@ impl Renderer {
             self.late += 1;
         }
         let pending = &mut self.slots[index].pending;
+        if replace_future {
+            while pending.back().is_some_and(|c| c.at >= sample_pos) {
+                pending.pop_back();
+            }
+        }
         let k = pending.partition_point(|c| c.at <= sample_pos);
         pending.insert(
             k,
@@ -936,11 +951,24 @@ impl Renderer {
     /// An id no element has, a state of the other kind, or an object
     /// position that is not a finite number.
     pub fn push_event(&mut self, event: &Event) -> Result<(), RenderError> {
+        self.queue_event(event, false)
+    }
+
+    /// Queues a stream update that supersedes this element's pending
+    /// targets at or after the update's sample.
+    ///
+    /// # Errors
+    /// As for [`Self::push_event`].
+    pub fn push_event_replacing_future(&mut self, event: &Event) -> Result<(), RenderError> {
+        self.queue_event(event, true)
+    }
+
+    fn queue_event(&mut self, event: &Event, replace_future: bool) -> Result<(), RenderError> {
         let index = *self
             .ids
             .get(&event.id)
             .ok_or(RenderError::UnknownId(event.id))?;
-        self.push(index, event.sample_pos, &event.state)
+        self.queue(index, event.sample_pos, &event.state, replace_future)
     }
 
     /// Renders the next frames: `input` holds [`Self::elements`] samples per

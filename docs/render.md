@@ -159,6 +159,16 @@ Wave64 and mono files carry them too.
 | 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
 | Ear level of 5.1.2 and 5.1.4 | under the stream's warp mode `normal`, measured Dolby behaviour (on E-AC-3 JOC) that the text does not have: objects panned with the surrounds at the back, as in the 5.1 of `normal`. Under any other mode the surrounds are at the sides (annex A), measured for `warping`; for Lo/Ro and Pro Logic IIx no rule has been confirmed; they are rendered as before, and Dolby's Lo/Ro was seen, in one unsealed look, to differ by up to 2.9 dB in the rear half of the room ([below](#the-surrounds-of-512-and-514-round-12)) |
 
+TrueHD render rounds the access unit start down to a multiple of 32 PCM
+samples and adds the rounded offset within that unit. The offset and ramp
+length round to the nearest multiple of 32, with ties rounded down, after
+conversion to the PCM sample rate. Trims and the bed distribution flag
+start on the same grid, using the payload offset. A later update replaces
+pending updates for its element at or after its effective sample. JOC
+render uses the original timing. The grid is a render rule, verified against
+a model of the measured timing. DAMF, ADM and event dumps retain the
+original timestamps and durations.
+
 The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
 Metadata payload (of a TrueHD stream, the first whose elements fit their
 sizes). A stream that declares none is read as warping, as Dolby's encoders

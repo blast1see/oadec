@@ -55,6 +55,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MUTANTS = [
+    # Round 15, P6: TrueHD render timing.
+    ('r15-p6-round-the-absolute-time',
+     'crates/oadec-engine/src/render.rs',
+     'au_start / GRID * GRID + round_to_grid(sample - au_start)',
+     'round_to_grid(sample - au_start + au_start)'),
+    ('r15-p6-round-half-up',
+     'crates/oadec-engine/src/render.rs',
+     '(samples + GRID / 2 - 1) / GRID * GRID',
+     '(samples + GRID / 2) / GRID * GRID'),
+    ('r15-p6-keep-the-raw-ramp',
+     'crates/oadec-engine/src/render.rs',
+     '            *ramp = round_to_grid(u64::from(*ramp)) as u32;',
+     '            let _ = ramp;'),
+    ('r15-p6-keep-future-targets',
+     'crates/oadec-render/src/renderer.rs',
+     'c.at >= sample_pos) {',
+     'c.at == sample_pos) {'),
+    ('r15-p6-keep-equal-time-targets',
+     'crates/oadec-render/src/renderer.rs',
+     'c.at >= sample_pos) {',
+     'c.at > sample_pos) {'),
+    ('r15-p6-use-the-raw-payload-time',
+     'crates/oadec-engine/src/render.rs',
+     'let sample = truehd_sample(au_start, at.sample);',
+     'let sample = { let _ = au_start; at.sample };'),
     # Round 15, P3: the measured OAMD bed channel distribution.
     ('r15-p3-drop-distribution-without-trim',
      'crates/oadec-engine/src/behind.rs',

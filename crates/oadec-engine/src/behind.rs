@@ -30,6 +30,7 @@ use oadec_emdf::oamd::Oamd;
 use oadec_spatial::Event;
 
 use crate::damf::Sink;
+use crate::render::PayloadTime;
 
 /// What [`Behind`] writes to: a [`Sink`], or in the tests one that keeps
 /// what it was given.
@@ -39,10 +40,10 @@ pub(crate) trait Target: Send + 'static {
         rows: impl Iterator<Item = &'a [i32]>,
         elements: usize,
     ) -> io::Result<()>;
-    fn push_event(&mut self, event: &Event) -> io::Result<()>;
+    fn push_event(&mut self, event: &Event, au_start: Option<u64>) -> io::Result<()>;
     /// Takes a payload the timeline has taken, from `at`, its first sample;
     /// see [`Sink::note_payload`].
-    fn note_payload(&mut self, _oamd: &Oamd, _at: u64) {}
+    fn note_payload(&mut self, _oamd: &Oamd, _at: PayloadTime) {}
     /// Whether [`Target::note_payload`] does anything: the payloads are
     /// held for the writer only then.
     fn takes_payloads(&self) -> bool {
@@ -67,11 +68,11 @@ impl Target for Sink {
         Sink::write_frames(self, rows, elements)
     }
 
-    fn push_event(&mut self, event: &Event) -> io::Result<()> {
-        Sink::push_event(self, event)
+    fn push_event(&mut self, event: &Event, au_start: Option<u64>) -> io::Result<()> {
+        self.push_event_at(event, au_start)
     }
 
-    fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+    fn note_payload(&mut self, oamd: &Oamd, at: PayloadTime) {
         Sink::note_payload(self, oamd, at);
     }
 
@@ -97,9 +98,9 @@ enum Op {
         end: usize,
     },
     /// A metadata event.
-    Event(Box<Event>),
+    Event(Box<Event>, Option<u64>),
     /// A payload the timeline has taken, from `at`, its first sample.
-    Payload { oamd: Box<Oamd>, at: u64 },
+    Payload { oamd: Box<Oamd>, at: PayloadTime },
     /// One write call of what the decode said, the text up to `end` in
     /// [`Batch::text`] from where the call before it ends.
     Said { end: usize },
@@ -197,16 +198,23 @@ impl<S: Target> Behind<S> {
         });
     }
 
-    /// Writes an event, as [`Sink::push_event`].
+    /// Writes an event on the original PCM clock.
     pub(crate) fn push_event(&mut self, event: &Event) {
-        self.batch.ops.push(Op::Event(Box::new(event.clone())));
+        self.push_event_at(event, None);
+    }
+
+    /// Carries the TrueHD AU start alongside the unchanged timeline event.
+    pub(crate) fn push_event_at(&mut self, event: &Event, au_start: Option<u64>) {
+        self.batch
+            .ops
+            .push(Op::Event(Box::new(event.clone()), au_start));
     }
 
     /// Hands a payload the timeline has taken to the sink, as
     /// [`Sink::note_payload`], in its place among the events. Nothing is
     /// held for a sink that takes none. A render takes trim elements and
     /// changes of the bed distribution flag, including a return to zero.
-    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: impl Into<PayloadTime>) {
         if !self.payloads {
             return;
         }
@@ -215,7 +223,7 @@ impl<S: Target> Behind<S> {
             self.bed_distribution = distribute;
             self.batch.ops.push(Op::Payload {
                 oamd: Box::new(oamd.clone()),
-                at,
+                at: at.into(),
             });
         }
     }
@@ -290,7 +298,7 @@ impl<S: Target> Behind<S> {
                         start = *end;
                     }
                     Op::Flushed => remarks.flush()?,
-                    Op::Frames { .. } | Op::Event(_) | Op::Payload { .. } => {}
+                    Op::Frames { .. } | Op::Event(..) | Op::Payload { .. } => {}
                 }
             }
         }
@@ -420,7 +428,7 @@ fn write<S: Target>(mut sink: S, batches: &Receiver<Batch>, written: &Sender<Don
                             sink.write_frames(samples.chunks_exact(elements), elements)
                         }
                     }
-                    Op::Event(event) => sink.push_event(event),
+                    Op::Event(event, au_start) => sink.push_event(event, *au_start),
                     Op::Payload { oamd, at } => {
                         sink.note_payload(oamd, *at);
                         Ok(())
@@ -485,7 +493,7 @@ mod tests {
             self.call(format!("frames {elements} {rows:?}"))
         }
 
-        fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        fn push_event(&mut self, event: &Event, _au_start: Option<u64>) -> io::Result<()> {
             self.call(format!("event {} {}", event.id, event.sample_pos))
         }
 
@@ -574,7 +582,7 @@ mod tests {
                             sink.write_frames(samples.chunks_exact(*elements), *elements)?;
                         }
                     }
-                    Step::Event(id) => sink.push_event(&event(*id))?,
+                    Step::Event(id) => sink.push_event(&event(*id), None)?,
                     Step::Fail => anyhow::bail!("the decode failed"),
                     Step::EndUnit => {}
                 }

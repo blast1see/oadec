@@ -261,7 +261,7 @@ fn truehd_object_outputs_place_events_at_the_stream_rate() {
 }
 
 #[test]
-fn truehd_trim_starts_on_the_pcm_clock_and_is_reported_by_adm() {
+fn truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock() {
     let dir = temp("trim-clock");
     let audio = with_objects_at(96_000, 4, 1, PART)
         .stream()
@@ -311,7 +311,9 @@ fn truehd_trim_starts_on_the_pcm_clock_and_is_reported_by_adm() {
         .zip(trim.as_chunks::<{ 6 * 4 }>().0)
         .position(|(a, b)| a != b)
         .expect("the payload trim changes the render");
-    assert_eq!(first, pcm_sample + 1);
+    // On the render clock, the 40-sample local offset rounds to 32.
+    // The first sample of the gain ramp still has the previous gains.
+    assert_eq!(first, 4 * 80 + 32 + 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
