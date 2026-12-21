@@ -120,6 +120,8 @@ enum Kind {
     Timed,
     /// As Timed, but with a custom trim.
     Trim,
+    /// A first access unit with an update in each of two blocks.
+    Later,
     /// An LFE before its objects, where the major sync declares objects
     /// alone: the first column moves to another element.
     Lfe,
@@ -159,6 +161,38 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
                 offset_factor: 1,
                 ramp: Ramp::Bits(71),
             }],
+        }
+    } else if matches!(kind, Kind::Later) {
+        for object in &mut blocks[1..] {
+            object.push(InfoBlock::inactive());
+        }
+        blocks[0] = [0, 62]
+            .map(|x| {
+                InfoBlock::full(
+                    BasicInfo::UNITY,
+                    RenderInfo {
+                        position: Some(Position {
+                            coords: Coords::Absolute {
+                                x,
+                                y: 63,
+                                z_positive: true,
+                                z: 0,
+                            },
+                            distance: None,
+                        }),
+                        ..RenderInfo::CENTRE
+                    },
+                )
+            })
+            .into();
+        Timing {
+            sample_offset: SampleOffset::Zero,
+            blocks: [0, 1]
+                .map(|offset_factor| BlockTiming {
+                    offset_factor,
+                    ramp: Ramp::Code(0),
+                })
+                .into(),
         }
     } else {
         Timing {
@@ -326,6 +360,28 @@ fn truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn player_render_delays_later_blocks_of_a_decoded_payload() {
+    let dir = temp("later-block");
+    let audio = with_objects(4, 1, PART).stream().expect("it writes");
+    let source = with_payloads_of(&units(&audio), |_| None, Kind::Later).concat();
+    let mut to = RenderTo::speakers(layout_named("2.0").unwrap(), PcmForm::of(Container::Pcm));
+    to.timing = RenderTiming::Player;
+    let opts = Options {
+        render: Some(to),
+        ..Options::default()
+    };
+    let (said, code) = write(&dir, "later.pcm", &source, &opts, false);
+    assert_eq!(code, 0, "{said}");
+    let pcm = read(&dir.join("later.pcm"));
+    let (frames, _) = pcm.as_chunks::<8>();
+    let first_right = frames
+        .iter()
+        .position(|frame| f32::from_le_bytes(frame[4..].try_into().unwrap()) != 0.0);
+    assert_eq!(first_right, Some(64));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The extra data that carries `frame` (TrueHD description section 4.8):
 /// the header word, the frame's length word and the frame, zero padding to
 /// a whole word, and the parity byte. The check nibble and the parity are
@@ -368,6 +424,9 @@ fn with_payloads_of(
                 let flags = u16::from_be_bytes([unit[FLAGS_BYTE], unit[FLAGS_BYTE + 1]]);
                 unit[FLAGS_BYTE..FLAGS_BYTE + 2]
                     .copy_from_slice(&(flags | EVOLUTION).to_be_bytes());
+            }
+            if matches!(kind, Kind::Later) && k != 0 {
+                return unit;
             }
             let n = objects(k).unwrap_or(declared);
             let kind = if matches!(kind, Kind::Trim) && k < 4 {

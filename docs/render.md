@@ -192,10 +192,18 @@ AU start plus that length is off the 32-sample grid, the first block starts
 at its grid sample. If its rounded ramp is longer than the extra delay,
 it ramps again at that delay from the gains it has reached, over the full
 rounded length. Later blocks of the payload start once, at their grid
-sample plus the delay. If the AU end is on the grid, the delay is zero.
+sample plus the delay. This later-block delay was measured at 96 kHz and
+is inferred for 48 kHz. If the AU end is on the grid, the delay is zero.
 A superseding update can replace a restart that is still pending. An
-explicitly timed repetition can retarget a ramp still in progress.
-The clock includes samples of concealed gaps.
+explicitly timed repetition can retarget a ramp still in progress. The
+effect of an untimed restatement during an active ramp was outside the
+player measurements. The clock includes samples of concealed gaps.
+
+When a payload is scheduled before a previous payload's still-pending
+settings, those settings move to the new payload's sample. Settings at
+the same sample are applied in arrival order, so the latest distribution
+flag and latest supplied trims hold. This ordering was outside the
+player measurements.
 
 With a 40-sample processing block, the measured render component used a
 40-sample grid and a single ramp start. The `player` mode represents the

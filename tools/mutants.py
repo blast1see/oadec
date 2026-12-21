@@ -59,6 +59,34 @@ MUTANTS = [
      'crates/oadec-engine/src/render.rs',
      '    const DEFAULT: Self = Self::Stream;',
      '    const DEFAULT: Self = Self::Player;'),
+    ('r15-p6-treat-every-payload-block-as-first',
+     'crates/oadec-engine/src/damf.rs',
+     '                                        first_block: block == 0,',
+     '                                        first_block: { let _ = block; true },'),
+    ('r15-p6-use-the-48-khz-au-length-at-96-khz',
+     'crates/oadec-engine/src/render.rs',
+     '(au_start + 40 * self.motion_scale).is_multiple_of(GRID)',
+     '(au_start + 40).is_multiple_of(GRID)'),
+    ('r15-p6-defer-payloads-in-the-final-grid-interval',
+     'crates/oadec-engine/src/render.rs',
+     'self.payloads.front().is_some_and(|(at, _)| *at < end)',
+     'self.payloads.front().is_some_and(|(at, _)| *at < end.saturating_sub(GRID))'),
+    ('r15-p6-apply-the-earlier-payload-last-at-one-sample',
+     'crates/oadec-engine/src/render.rs',
+     '            self.payloads.push_back((sample, Box::new(oamd.clone())));',
+     '            let index = self.payloads.partition_point(|(at, _)| *at < sample);\n'
+     '            self.payloads.insert(index, (sample, Box::new(oamd.clone())));'),
+    ('r15-p6-sort-future-payload-settings-by-sample',
+     'crates/oadec-engine/src/render.rs',
+     '            for (at, _) in self.payloads.iter_mut().rev() {\n'
+     '                if *at <= sample {\n'
+     '                    break;\n'
+     '                }\n'
+     '                *at = sample;\n'
+     '            }\n'
+     '            self.payloads.push_back((sample, Box::new(oamd.clone())));',
+     '            let index = self.payloads.partition_point(|(at, _)| *at <= sample);\n'
+     '            self.payloads.insert(index, (sample, Box::new(oamd.clone())));'),
     # Round 15, P6: TrueHD ramp restart and later payload blocks.
     ('r15-p6-skip-the-second-start',
      'crates/oadec-engine/src/render.rs',

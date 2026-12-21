@@ -447,9 +447,16 @@ impl RenderWriter {
     pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: PayloadTime) {
         if let Some(au_start) = at.au_start {
             let sample = truehd_sample(au_start, at.sample);
-            let index = self.payloads.partition_point(|(at, _)| *at <= sample);
-            self.payloads
-                .insert(index, (sample, Box::new(oamd.clone())));
+            // Keep arrival order when a new setting falls before one still
+            // waiting. A missing trim element lets the older trim carry on
+            // from the same sample.
+            for (at, _) in self.payloads.iter_mut().rev() {
+                if *at <= sample {
+                    break;
+                }
+                *at = sample;
+            }
+            self.payloads.push_back((sample, Box::new(oamd.clone())));
         } else {
             self.apply_payload(oamd, at.sample);
         }
@@ -973,6 +980,170 @@ mod tests {
             [44_100, 88_200, 176_400, 192_000].map(motion_scale),
             [1, 2, 0, 0]
         );
+    }
+
+    fn player_bed_with_payloads(
+        tag: &str,
+        payloads: &[(&Oamd, u64, u64)],
+        frames: usize,
+    ) -> Vec<[f32; 12]> {
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let path =
+            std::env::temp_dir().join(format!("oadec-player-bed-{tag}-{}.pcm", std::process::id()));
+        let program = Program {
+            beds: vec![BedChannel::from_standard(15)],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        writer
+            .push_event(
+                &Event {
+                    id: bed_channel_id(BedChannel::Ls),
+                    sample_pos: 0,
+                    state: ElementState::Bed(BedState {
+                        active: true,
+                        importance: 1.0,
+                        gain: Gain::Db(0),
+                        ramp: 0,
+                        trim_bypass: false,
+                    }),
+                    previous: None,
+                },
+                truehd_first(0),
+            )
+            .unwrap();
+        let row = [0, 0, 0, 0, 4_194_304, 0];
+        let mut written = 0;
+        for &(oamd, au, offset) in payloads {
+            let au_frame = au as usize;
+            writer
+                .write_frames(std::iter::repeat_n(&row[..], au_frame - written), 6)
+                .unwrap();
+            written = au_frame;
+            writer.note_payload(
+                oamd,
+                PayloadTime {
+                    sample: au + offset,
+                    au_start: Some(au),
+                },
+            );
+        }
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], frames - written), 6)
+            .unwrap();
+        writer.finish().unwrap();
+        let pcm = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        pcm.as_chunks::<48>()
+            .0
+            .iter()
+            .map(|frame| {
+                std::array::from_fn(|ch| {
+                    f32::from_le_bytes(frame[4 * ch..4 * ch + 4].try_into().unwrap())
+                })
+            })
+            .collect()
+    }
+
+    fn player_bed_payload(surround_db: Option<f32>, distribute: bool) -> Oamd {
+        use oadec_emdf::oamd::{Bed, Element, TrimConfig};
+        let mut oamd = Oamd::parse(&crate::oamd::vectors::trim_surround(6)).unwrap();
+        oamd.elements
+            .retain(|md| matches!(md.element, Element::Trim(_)) && surround_db.is_some());
+        if let Some(md) = oamd.elements.first_mut()
+            && let Element::Trim(trim) = &mut md.element
+        {
+            trim.configs = vec![
+                TrimConfig {
+                    surround_db,
+                    ..TrimConfig::default()
+                };
+                9
+            ];
+        }
+        oamd.program.beds = vec![Bed {
+            lfe_only: false,
+            standard: true,
+            channels: BedChannel::from_standard(15),
+        }];
+        oamd.program.bed_chan_distribute = distribute;
+        oamd
+    }
+
+    #[test]
+    fn player_payloads_keep_the_last_arriving_bed_settings() {
+        let latest = player_bed_payload(Some(0.0), false);
+        let control = player_bed_with_payloads("control", &[(&latest, 200, 0)], 480);
+        for (tag, earlier) in [
+            ("trim", player_bed_payload(Some(-6.0), false)),
+            ("distribution", player_bed_payload(None, true)),
+        ] {
+            let earlier_alone = player_bed_with_payloads(tag, &[(&earlier, 160, 100)], 480);
+            assert_ne!(earlier_alone[400], control[400], "{tag} changes the bed");
+            for offset in [24, 100] {
+                let rendered = player_bed_with_payloads(
+                    tag,
+                    &[(&earlier, 160, offset), (&latest, 200, 0)],
+                    480,
+                );
+                assert_eq!(rendered[400], control[400], "{tag}, offset {offset}");
+            }
+        }
+
+        // A payload without trims leaves the most recently supplied trims in force.
+        let trim = player_bed_payload(Some(-6.0), false);
+        let flag_only = player_bed_payload(None, true);
+        let both = player_bed_payload(Some(-6.0), true);
+        let combined =
+            player_bed_with_payloads("separate", &[(&trim, 160, 100), (&flag_only, 200, 0)], 480);
+        let expected = player_bed_with_payloads("combined", &[(&both, 200, 0)], 480);
+        assert_eq!(combined[400], expected[400]);
+    }
+
+    #[test]
+    fn player_payload_before_the_pcm_block_end_applies_in_that_block() {
+        let trim = player_bed_payload(Some(-6.0), false);
+        let within = player_bed_with_payloads("within", &[(&trim, 80, 0)], 128);
+        let seam = player_bed_with_payloads("seam", &[(&trim, 4080, 0)], BLOCK + 32);
+        assert_ne!(within[63], within[64]);
+        assert_eq!(&seam[BLOCK - 33..], &within[63..]);
+    }
+
+    #[test]
+    fn player_restart_uses_the_96_khz_au_length() {
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
+        let path =
+            std::env::temp_dir().join(format!("oadec-player-96-au-{}.pcm", std::process::id()));
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let mut writer = RenderWriter::create(&path, &program, 96_000, &to, None).unwrap();
+        let row = [4_194_304];
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 80), 1)
+            .unwrap();
+        writer
+            .push_event(&object_event(80, [-1.0, 1.0, 0.0], 128), truehd_first(80))
+            .unwrap();
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 160), 1)
+            .unwrap();
+        writer.finish().unwrap();
+        let pcm = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        // The AU ends at 160, on the grid. At frame 160 the original ramp
+        // from frame 64 is three quarters through, with no restart.
+        let i = 160 * 8;
+        assert_eq!(f32::from_le_bytes(pcm[i..i + 4].try_into().unwrap()), 0.375);
     }
 
     #[test]
