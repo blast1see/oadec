@@ -17,6 +17,10 @@ Semantic Versioning.
   Dolby's renderer was measured to on 5.1 to 7.1.4: panned at their nominal
   positions and trimmed there, by the stream's warp mode. 2.0 and binaural
   follow from that. Table 6 of TS 103 448 decided them before.
+- `--render 9.1.6` applies a stream's own trims to its bed channels, each at
+  its nominal position, and splits the side channels of a 7.0 bed as those of
+  a 7.1 bed when the distribution flag asks for it, as Dolby's renderer was
+  measured to. Beds without trims of their own render as before.
 
 ### Fixed
 
