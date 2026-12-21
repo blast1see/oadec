@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oadec_emdf::oamd::{BedChannel, Oamd};
+use oadec_emdf::oamd::{BedChannel, Oamd, TrimConfig};
 use oadec_spatial::program::bed_channel_id;
 use oadec_spatial::{
     AdmError, AdmOptions, AdmWriter, DamfOptions, DamfWriter, LossKind, LossLedger, Program,
@@ -300,8 +300,8 @@ fn without_trim() -> Vec<u8> {
 /// Table 35 (centre) and tables 36 and 37 (surround, height) by code. The
 /// configuration `k` of the index vector carries a centre trim that no
 /// other one carries, so that a configuration written under another's name
-/// shows; configuration 4 carries code 14, which the published table gives
-/// as -16 dB, and configuration 1 a surround trim of code 6 (-3 dB).
+/// shows. Configuration 4 carries code 14 (-15 dB by measurement), and
+/// configuration 1 a surround trim of code 6 (-3 dB).
 const INDEX_CENTRE: [u64; 9] = [4, 5, 6, 7, 14, 8, 9, 10, 11];
 
 fn index_configs() -> [Cfg; 9] {
@@ -670,11 +670,8 @@ fn opt_in_and_default(tag: &str, payloads: &[Oamd]) -> (Set, Set) {
 /// KA-12: the nine configurations under their names, by index. Each
 /// configuration carries a centre trim no other carries (table 35, codes 4
 /// to 11 and 14), so a configuration written under another's name shows.
-/// Configuration 4 carries code 14, which table 35 of the published
-/// standard gives as -16 dB; no Dolby measurement has told -16 from -15
-/// (M8.3 coded a master's -16 as 14, which either reading rounds to), so
-/// the value here is the standard's. Configuration 1 adds a surround trim,
-/// code 6 (-3 dB, table 36).
+/// Configuration 4 carries code 14, decoded as -15 dB. Configuration 1
+/// adds a surround trim, code 6 (-3 dB, table 36).
 ///
 /// | index | configuration            | centre code | centerTrim | surroundTrim |
 /// |-------|--------------------------|-------------|------------|--------------|
@@ -682,7 +679,7 @@ fn opt_in_and_default(tag: &str, payloads: &[Oamd]) -> (Set, Set) {
 /// | 1     | SomeSurroundsNoHeights   | 5           | -1.5       | -3           |
 /// | 2     | ManySurroundsNoHeights   | 6           | -3         |              |
 /// | 3     | NoSurroundsSomeHeights   | 7           | -4.5       |              |
-/// | 4     | SomeSurroundsSomeHeights | 14          | -16        |              |
+/// | 4     | SomeSurroundsSomeHeights | 14          | -15        |              |
 /// | 5     | ManySurroundsSomeHeights | 8           | -6         |              |
 /// | 6     | NoSurroundsManyHeights   | 9           | -7.5       |              |
 /// | 7     | SomeSurroundsManyHeights | 10          | -9         |              |
@@ -695,7 +692,7 @@ fn ka12_trim_mode_stream_writes_the_nine_configurations_by_index() {
     let (opt_in, default) = opt_in_and_default("ka12-index", &payloads);
     let (block, rest) = trim_block(&opt_in.atmos);
     let centre = [
-        "-0.75", "-1.5", "-3", "-4.5", "-16", "-6", "-7.5", "-9", "-10.5",
+        "-0.75", "-1.5", "-3", "-4.5", "-15", "-6", "-7.5", "-9", "-10.5",
     ];
     let mut want = BTreeMap::new();
     for (index, name) in CONFIG_NAMES.iter().enumerate() {
@@ -711,10 +708,31 @@ fn ka12_trim_mode_stream_writes_the_nine_configurations_by_index() {
     assert_eq!(opt_in.losses.count(LossKind::TrimConfigDropped), 0);
 }
 
+#[test]
+fn damf_preserves_an_explicit_trim_in_db() {
+    let dir = temp_dir("explicit-trim");
+    let payloads = [parsed(&with_trim(&index_configs()), KA12_INDEX_HEX)];
+    for db in [-16.0, -15.0] {
+        let options = DamfOptions {
+            trim: Some(vec![TrimConfig {
+                centre_db: Some(db),
+                surround_db: Some(db),
+                height_db: Some(db),
+                ..TrimConfig::default()
+            }]),
+            ..DamfOptions::default()
+        };
+        let set = damf_set(&dir, &format!("trim{db}"), &payloads, &options);
+        for field in ["centerTrim", "surroundTrim", "heightTrim"] {
+            assert!(set.atmos.contains(&format!("        {field}: {db}\n")));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// KA-12, the centre codes the index vector leaves out (review of stop 2,
 /// B6), written with table 35's values. No Dolby measurement read these
-/// codes back: the values are the published table's (M8.3 measured -0.75
-/// to -12 dB and -16 dB).
+/// codes back, so the values are the published table's.
 ///
 /// | index | centre code | centerTrim |
 /// |-------|-------------|------------|

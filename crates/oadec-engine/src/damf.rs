@@ -290,6 +290,7 @@ fn open_truehd_sink(
     first: Option<&Oamd>,
     timeline: &mut Timeline,
 ) -> Result<Sink> {
+    timeline.set_truehd_rate(rate);
     open_sink_for(dir, name, program, rate, opts, first, timeline)
 }
 
@@ -304,8 +305,8 @@ pub(crate) fn payload_start(at: u64, offset: u64, oamd: &Oamd) -> u64 {
 }
 
 /// An OAMD update placed on the output's sample clock, before its own
-/// internal event offsets. Both object decoders deliver these to the same
-/// timeline irrespective of whether they also deliver samples.
+/// internal event offsets. The E-AC-3 decoder supplies this position on
+/// the PCM clock.
 pub(crate) struct TimedOamd<'a> {
     pub(crate) payload: &'a Oamd,
     pub(crate) sample: u64,
@@ -2699,11 +2700,10 @@ pub fn write(
                             same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
-                        let result = TimedOamd {
-                            payload: &oamd,
-                            sample: emitted + offset,
-                        }
-                        .push(&mut timeline, w);
+                        let result =
+                            timeline.push(&oamd, emitted, offset, |event| w.push_event(event));
+                        let payload_start =
+                            |at, offset, oamd| timeline.payload_start(at, offset, oamd);
                         if result.is_ok() {
                             w.note_payload(&oamd, payload_start(emitted, offset, &oamd));
                         }

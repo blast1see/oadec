@@ -4617,12 +4617,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/damf.rs',
      '("surroundTrim", c.surround_db),',
      '("centerTrim", c.surround_db),'),
-    # caught by ka12_trim_mode_stream_writes_the_nine_configurations_by_index;
-    # the -16 there is table 35's, not Dolby's (no measurement tells -16 from -15)
-    ('round 8: WP4 trim code 14 read as -15 dB, as another public decoder reads it',
-     'crates/oadec-emdf/src/oamd.rs',
-     '-13.5, -16.0,',
-     '-13.5, -15.0,'),
     # caught by damf::tests::trim_mode_stream_keeps_the_configurations_of_the_first_payload
     ('round 8: WP4 --trim-mode stream not reading the stream',
      'crates/oadec-engine/src/damf.rs',
@@ -7972,6 +7966,27 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-truehd/src/decoder.rs',
      '                            ss.lsb_bypass_bit_count[pmi] != 0,',
      '                            lsb[pmi] != 0,'),
+    # --- round 15 P2: the TrueHD object clock and trim code 14 ----------------
+    ('r15-p2-use-local-oamd-timing-at-all-rates',
+     'crates/oadec-engine/src/damf.rs',
+     '    timeline.set_truehd_rate(rate);',
+     '    timeline.set_truehd_rate(48_000);'),
+    ('r15-p2-retain-the-low-container-offset-bit',
+     'crates/oadec-spatial/src/program.rs',
+     '        let container_offset = container_offset & !u64::from(self.double_rate);',
+     '        let container_offset = container_offset & !0;'),
+    ('r15-p2-use-unscaled-block-offsets',
+     'crates/oadec-spatial/src/program.rs',
+     ' * BLOCK_OFFSET_STEP * u64::from(scale);',
+     ' * BLOCK_OFFSET_STEP;'),
+    ('r15-p2-use-unscaled-ramps',
+     'crates/oadec-spatial/src/program.rs',
+     '            let ramp = u32::from(bt.ramp_duration) * scale;',
+     '            let ramp = u32::from(bt.ramp_duration);'),
+    ('r15-p2-decode-trim-code-14-as-minus-16',
+     'crates/oadec-emdf/src/oamd.rs',
+     '-12.0, -13.5, -15.0,\n    -36.0,',
+     '-12.0, -13.5, -16.0,\n    -36.0,'),
 ]
 
 
@@ -7979,6 +7994,11 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
 # written so the record of what the suite was held to is not lost; the run
 # never applies them, and a name here may not come back in MUTANTS.
 RETIRED = [
+    # Round 15 makes -15 dB the expected value and tests the inverse mutation.
+    ('round 8: WP4 trim code 14 read as -15 dB, as another public decoder reads it',
+     'crates/oadec-emdf/src/oamd.rs',
+     '-13.5, -16.0,',
+     '-13.5, -15.0,'),
     # retired in round 10 (K64): both engines give the first sample of a payload by
     # damf::payload_start, held by r10-p8t-payload-offset-ignored and
     # r10-p8t-payload-start-without-the-container-offset
