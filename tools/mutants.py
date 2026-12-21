@@ -55,6 +55,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MUTANTS = [
+    ('r15-p6-default-to-player-timing',
+     'crates/oadec-engine/src/render.rs',
+     '    const DEFAULT: Self = Self::Stream;',
+     '    const DEFAULT: Self = Self::Player;'),
     # Round 15, P6: TrueHD ramp restart and later payload blocks.
     ('r15-p6-skip-the-second-start',
      'crates/oadec-engine/src/render.rs',

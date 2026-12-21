@@ -2351,6 +2351,10 @@ pub fn write(
         session.take_from(sections.ahead());
     }
     let mut timeline = Timeline::new(opts.all_events);
+    let player_timing = opts
+        .render
+        .as_ref()
+        .is_some_and(|to| to.timing == crate::render::RenderTiming::Player);
     let mut sink: Option<Behind> = None;
     let mut config: Option<StreamConfig> = None;
     let mut emitted: u64 = 0;
@@ -2709,25 +2713,29 @@ pub fn write(
                             same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
                         let offset = u64::from(p.config.sample_offset.unwrap_or(0));
-                        let result = timeline.push_with_block(
-                            &oamd,
-                            emitted,
-                            offset,
-                            opts.render.is_some(),
-                            |event, block, counted| {
-                                w.push_event_at(
-                                    event,
-                                    Some(crate::render::TrueHdEventTime {
-                                        au_start: emitted,
-                                        first_block: block == 0,
-                                        counted,
-                                    }),
-                                );
-                            },
-                        );
+                        let result = if player_timing {
+                            timeline.push_with_block(
+                                &oamd,
+                                emitted,
+                                offset,
+                                true,
+                                |event, block, counted| {
+                                    w.push_event_at(
+                                        event,
+                                        Some(crate::render::TrueHdEventTime {
+                                            au_start: emitted,
+                                            first_block: block == 0,
+                                            counted,
+                                        }),
+                                    );
+                                },
+                            )
+                        } else {
+                            timeline.push(&oamd, emitted, offset, |event| w.push_event(event))
+                        };
                         let payload_start = |at, offset, oamd| crate::render::PayloadTime {
                             sample: timeline.payload_start(at, offset, oamd),
-                            au_start: Some(at),
+                            au_start: player_timing.then_some(at),
                         };
                         if result.is_ok() {
                             w.note_payload(&oamd, payload_start(emitted, offset, &oamd));

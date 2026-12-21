@@ -14,7 +14,7 @@ use oadec_engine::decode::{Format, OnError};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
 use oadec_engine::output::PcmForm;
-use oadec_engine::render::{LFE_DB, Layout, RenderTo, Target};
+use oadec_engine::render::{LFE_DB, Layout, RenderTiming, RenderTo, Target};
 use oadec_engine::{api, eac3};
 
 use crate::args::{FormatArg, OnErrorArg, SampleFormatArg};
@@ -88,6 +88,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) file: PathBuf,
     pub(crate) output: PathBuf,
     pub(crate) target: Target,
+    pub(crate) timing: Option<RenderTiming>,
     /// `--hrir`.
     pub(crate) hrir: Option<PathBuf>,
     /// `--binaural-lfe`: `Some(None)` is `off`.
@@ -230,7 +231,7 @@ pub(crate) fn decode(
         split: asked.split_mono,
         bext: asked.bext,
     };
-    let to = match (&asked.target, &asked.hrir) {
+    let mut to = match (&asked.target, &asked.hrir) {
         (Target::Binaural, Some(path)) => RenderTo::binaural(
             oadec_engine::hrir::load(path)?,
             asked.lfe_db.unwrap_or(Some(LFE_DB)),
@@ -238,6 +239,9 @@ pub(crate) fn decode(
         ),
         _ => RenderTo::speakers(asked.layout(), form),
     };
+    if let Some(timing) = asked.timing {
+        to.timing = timing;
+    }
     let warp = warp_of(asked.warp, &to);
     // the object decode under a render reads its stream once, as `--format
     // damf` does: standard input is read as it arrives, not taken into

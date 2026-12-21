@@ -27,6 +27,20 @@ use crate::decode::{PcmSink, WavSample, WavSpec};
 use crate::hrir::Hrir;
 use crate::output::{PcmFile, PcmForm};
 
+/// The timing of a TrueHD object render. E-AC-3 JOC uses stream timing in
+/// either mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderTiming {
+    /// The stream's sample positions and ramp lengths.
+    Stream,
+    /// The timing measured on Dolby Reference Player at its default setting.
+    Player,
+}
+
+impl RenderTiming {
+    const DEFAULT: Self = Self::Stream;
+}
+
 /// What `--render` asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderTo {
@@ -38,6 +52,8 @@ pub struct RenderTo {
     pub form: PcmForm,
     /// A binaural render: the layout folded to two ears.
     pub binaural: Option<Arc<Headphones>>,
+    /// The timing of a TrueHD render, [`RenderTiming::Stream`] by default.
+    pub timing: RenderTiming,
 }
 
 impl RenderTo {
@@ -57,6 +73,7 @@ impl RenderTo {
             layout,
             form,
             binaural: None,
+            timing: RenderTiming::DEFAULT,
         }
     }
 
@@ -68,6 +85,7 @@ impl RenderTo {
             layout: virtual_layout(),
             form,
             binaural: Some(Arc::new(Headphones { hrir, lfe_db })),
+            timing: RenderTiming::DEFAULT,
         }
     }
 

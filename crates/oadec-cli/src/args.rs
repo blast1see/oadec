@@ -219,6 +219,22 @@ impl LfeArg {
     }
 }
 
+/// `--render-timing`: which clock to use for a TrueHD render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RenderTimingArg {
+    Stream,
+    Player,
+}
+
+impl From<RenderTimingArg> for oadec_engine::render::RenderTiming {
+    fn from(arg: RenderTimingArg) -> Self {
+        match arg {
+            RenderTimingArg::Stream => Self::Stream,
+            RenderTimingArg::Player => Self::Player,
+        }
+    }
+}
+
 /// `--trim-mode`: the trim configurations a DAMF set writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TrimModeArg {

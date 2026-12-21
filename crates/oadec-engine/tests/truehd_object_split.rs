@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use oadec_engine::api::Source;
 use oadec_engine::damf::{self, Options, Warp};
 use oadec_engine::output::{Container, PcmForm};
-use oadec_engine::render::{RenderTo, layout_named};
+use oadec_engine::render::{RenderTiming, RenderTo, layout_named};
 use oadec_synth::bits::BitWriter;
 use oadec_synth::oamd::{
     BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
@@ -290,30 +290,39 @@ fn truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock() {
     assert_eq!(config["count"], 1);
     assert_eq!(config["examples"][0]["sample"], pcm_sample);
 
-    let opts = Options {
+    let mut opts = Options {
         render: Some(RenderTo::speakers(
             layout_named("5.1").unwrap(),
             PcmForm::of(Container::Pcm),
         )),
         ..Options::default()
     };
-    for (name, input) in [("plain.pcm", plain), ("trim.pcm", trim)] {
-        let (said, code) = write(&dir, name, &input, &opts, false);
-        assert_eq!(code, 0, "{said}");
+    assert_eq!(opts.render.as_ref().unwrap().timing, RenderTiming::Stream);
+    for (timing, trim_start) in [
+        (RenderTiming::Stream, pcm_sample),
+        (RenderTiming::Player, 4 * 80 + 32),
+    ] {
+        opts.render.as_mut().unwrap().timing = timing;
+        for (name, input) in [("plain.pcm", &plain), ("trim.pcm", &trim)] {
+            let (said, code) = write(&dir, name, input, &opts, false);
+            assert_eq!(code, 0, "{said}");
+        }
+        let plain = read(&dir.join("plain.pcm"));
+        let trim = read(&dir.join("trim.pcm"));
+        assert_eq!(plain.len(), trim.len());
+        let plain_frames = plain.as_chunks::<{ 6 * 4 }>().0;
+        if timing == RenderTiming::Stream {
+            let onset = plain_frames.iter().position(|frame| *frame != [0; 6 * 4]);
+            assert_eq!(onset, Some(105));
+        }
+        let first = plain_frames
+            .iter()
+            .zip(trim.as_chunks::<{ 6 * 4 }>().0)
+            .position(|(a, b)| a != b)
+            .expect("the payload trim changes the render");
+        // The first sample of the gain ramp still has the previous gains.
+        assert_eq!(first, trim_start + 1, "{timing:?}");
     }
-    let plain = read(&dir.join("plain.pcm"));
-    let trim = read(&dir.join("trim.pcm"));
-    assert_eq!(plain.len(), trim.len());
-    let first = plain
-        .as_chunks::<{ 6 * 4 }>()
-        .0
-        .iter()
-        .zip(trim.as_chunks::<{ 6 * 4 }>().0)
-        .position(|(a, b)| a != b)
-        .expect("the payload trim changes the render");
-    // On the render clock, the 40-sample local offset rounds to 32.
-    // The first sample of the gain ramp still has the previous gains.
-    assert_eq!(first, 4 * 80 + 32 + 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

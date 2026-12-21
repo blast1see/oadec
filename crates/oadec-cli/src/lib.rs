@@ -47,7 +47,7 @@ use clap::{Parser, Subcommand};
 use crate::args::TrimModeArg;
 use crate::args::{
     FormatArg, InterpolationArg, IsfArg, JocCompatArg, JocLowBandArg, LayoutChangeArg, OnErrorArg,
-    OrderArg, PresentationArg, SampleFormatArg, WarpArg,
+    OrderArg, PresentationArg, RenderTimingArg, SampleFormatArg, WarpArg,
 };
 use crate::compare::RefFormat;
 use crate::every::ProgrammeArg;
@@ -294,6 +294,11 @@ enum Command {
         /// for the results.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
+        /// With --render, TrueHD timing: exact stream positions and ramps
+        /// (`stream`, the default) or the measured Reference Player timing
+        /// (`player`). E-AC-3 JOC uses stream timing in either mode.
+        #[arg(long, value_enum, value_name = "MODE")]
+        render_timing: Option<RenderTimingArg>,
         /// --render binaural: the head-related impulse responses to fold the
         /// render through, an HRIR set of oadec's own (FILE.wav and FILE.json
         /// beside it) that tools/sofa_to_hrir.py makes from a SOFA file.
@@ -1118,6 +1123,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             bext,
             order,
             render,
+            render_timing,
             hrir,
             binaural_lfe,
             keep_duplicates,
@@ -1286,6 +1292,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             // the mode the command line gave
             let joc_compat_given = joc_compat.map(JocCompat::from);
             let joc_compat = joc_compat_given.unwrap_or(JocCompat::Dolby);
+            if render.is_none() && render_timing.is_some() {
+                break 'decode Err(anyhow::anyhow!("--render-timing requires --render"));
+            }
             if !matches!(render, Some(Target::Binaural))
                 && (hrir.is_some() || binaural_lfe.is_some())
             {
@@ -1299,6 +1308,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     file,
                     output,
                     target,
+                    timing: render_timing.map(Into::into),
                     hrir,
                     lfe_db: binaural_lfe.map(|l| l.0),
                     format,
