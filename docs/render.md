@@ -84,6 +84,14 @@ measured](#what-was-measured), including where it is only approximate.
   change of it, is no loss to it and is not counted. The trims of a stream
   are applied ([Trims](#trims)), so they are not counted as lost either.
 
+The opening ramp applies per element, including beds and LFE, in both
+TrueHD and JOC. A zero-duration update reaches its target immediately. An
+inactive first update has a silent target. In binaural render the ramp
+shapes the loudspeaker feeds before the headphone fold. A restart or a
+programme change within a render continues from the gains already in use.
+The timing row below describes the library default, which applies the first
+target at once.
+
 ### Where a render stops
 
 - **A sample that is not a finite number**: the render stops there with an
@@ -158,6 +166,33 @@ Wave64 and mono files carry them too.
 | 5.1 | the option of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2) the programme's `warp_mode` names: "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it, the back half of the room to the surrounds), "Lo/Ro" and "Dolby Pro Logic IIx" (rendered to 7.1 and folded as the guide gives) |
 | 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
 | Ear level of 5.1.2 and 5.1.4 | under the stream's warp mode `normal`, measured Dolby behaviour (on E-AC-3 JOC) that the text does not have: objects panned with the surrounds at the back, as in the 5.1 of `normal`. Under any other mode the surrounds are at the sides (annex A), measured for `warping`; for Lo/Ro and Pro Logic IIx no rule has been confirmed; they are rendered as before, and Dolby's Lo/Ro was seen, in one unsealed look, to differ by up to 2.9 dB in the rear half of the room ([below](#the-surrounds-of-512-and-514-round-12)) |
+
+TrueHD render rounds the access unit start down to a multiple of 32 PCM
+samples and adds the rounded offset within that unit. The offset and ramp
+length round to the nearest multiple of 32, with ties rounded down, after
+conversion to the PCM sample rate. Trims and the bed distribution flag
+start on the same grid, using the payload offset. A later update replaces
+pending updates for its element at or after its effective sample. JOC
+render uses the original timing. The grid is a render rule, verified against
+a model of the measured timing. DAMF, ADM and event dumps retain the
+original timestamps and durations.
+
+The TrueHD render also follows a second-start rule measured on Dolby's
+Reference Player. At 48 kHz let the AU length on this clock be 40 samples
+and the extra delay be 32. At 96 kHz these are 80 and 64 samples. If the
+AU start plus that length is off the 32-sample grid, the first block starts
+at its grid sample. If its rounded ramp is longer than the extra delay,
+it ramps again at that delay from the gains it has reached, over the full
+rounded length. Later blocks of the payload start once, at their grid
+sample plus the delay. If the AU end is on the grid, the delay is zero.
+A superseding update can replace a restart that is still pending. An
+explicitly timed repetition can retarget a ramp still in progress.
+The clock includes samples of concealed gaps.
+
+The 44.1 and 88.2 kHz families follow the corresponding 48 and 96 kHz
+sample counts by inference. At 176.4 and 192 kHz the render uses the grid
+alone. These families and other consumer devices were outside the
+second-start measurements.
 
 The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
 Metadata payload (of a TrueHD stream, the first whose elements fit their

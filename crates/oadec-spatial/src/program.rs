@@ -711,6 +711,23 @@ impl Timeline {
         container_offset: u64,
         mut emit: impl FnMut(&Event),
     ) -> Result<usize, ProgramError> {
+        self.push_with_block(oamd, base, container_offset, false, |event, _, _| {
+            emit(event);
+        })
+    }
+
+    /// Applies a payload as in [`Self::push`], with the zero-based payload
+    /// block index alongside each emitted event. A render can request
+    /// repeated updates with timing. The callback's last argument says
+    /// whether the timeline counts the update as an event.
+    pub fn push_with_block(
+        &mut self,
+        oamd: &Oamd,
+        base: u64,
+        container_offset: u64,
+        timed_repeats: bool,
+        mut emit: impl FnMut(&Event, usize, bool),
+    ) -> Result<usize, ProgramError> {
         self.payloads += 1;
         let objects = take_payload(&mut self.program, oamd)?;
         // the programme of this payload, which is the programme of the first
@@ -861,19 +878,24 @@ impl Timeline {
                         self.losses.note(LossKind::ReservedZoneReadAsAll, id, pos);
                     }
                 }
+                if is_event || timed_repeats && !restates {
+                    emit(
+                        &Event {
+                            id,
+                            sample_pos: pos,
+                            state: state.clone(),
+                            previous,
+                        },
+                        blk,
+                        is_event,
+                    );
+                }
                 if is_event {
                     if let Some(&last) = self.last_pos.get(&id)
                         && pos < last
                     {
                         self.out_of_order += 1;
                     }
-                    let event = Event {
-                        id,
-                        sample_pos: pos,
-                        state: state.clone(),
-                        previous,
-                    };
-                    emit(&event);
                     self.last_pos.insert(id, pos);
                     self.events += 1;
                     emitted += 1;
@@ -1174,6 +1196,37 @@ mod tests {
                 "base {base}, container {container}, sample_offset {so}, block_offset_factor {bof}"
             );
         }
+    }
+
+    #[test]
+    fn timed_repetitions_reach_a_render_with_their_payload_block() {
+        let mut oamd = one_update(0, 1);
+        let Element::Object(objects) = &mut oamd.elements[0].element else {
+            unreachable!("one_update supplies an object element");
+        };
+        objects.timing.blocks[0].ramp_duration = 96;
+        let mut second = objects.timing.blocks[0];
+        second.block_offset_factor = 2;
+        objects.timing.blocks.push(second);
+        let repeated = objects.objects[0][0].clone();
+        objects.objects[0].push(repeated);
+
+        let mut timeline = Timeline::new(false);
+        let mut seen = Vec::new();
+        let counted = timeline
+            .push_with_block(&oamd, 40, 0, true, |event, block, counted| {
+                seen.push((event.sample_pos, block, counted));
+            })
+            .unwrap();
+        assert_eq!(counted, 1);
+        assert_eq!(seen, [(72, 0, true), (104, 1, false)]);
+
+        let mut timeline = Timeline::new(false);
+        let mut seen = Vec::new();
+        timeline
+            .push(&oamd, 40, 0, |event| seen.push(event.sample_pos))
+            .unwrap();
+        assert_eq!(seen, [72]);
     }
 
     #[test]
