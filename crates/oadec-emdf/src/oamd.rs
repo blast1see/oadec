@@ -104,8 +104,9 @@ pub const RAMP_DURATION: [u16; 16] = [
 
 /// Trim values in dB of tables 35–37 (indices 0–3 are reserved for surround and
 /// height). The published text gives −16 dB for code 14, which measures
-/// −15 dB on the reference player. Code 15 uses the published −36 dB and
-/// has not been measured.
+/// −15 dB on the reference player. Code 15 is the published −36 dB, which the
+/// player applies as a surround and a height trim; as a centre trim it has not
+/// been measured.
 pub const TRIM_DB: [f32; 16] = [
     6.0, 3.0, 1.5, 0.75, -0.75, -1.5, -3.0, -4.5, -6.0, -7.5, -9.0, -10.5, -12.0, -13.5, -15.0,
     -36.0,

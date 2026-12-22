@@ -1,10 +1,11 @@
 //! JOC downmix configurations 1 and 2 (ETSI TS 103 420 V1.2.1 tables 47, 48,
 //! 53, 54 and clause 6.6), on payloads no encoder wrote.
 //!
-//! No stream and no Dolby encoder carries configuration 1 or 2, and Dolby's
-//! decoder refuses a rewritten payload (`docs/joc.md`), so what is shown
-//! here is authored-stream and spec-reference agreement, not Dolby
-//! conformance. The payloads come from `support::joc_writer`, which shares no
+//! Dolby's decoder refuses a rewritten payload (`docs/joc.md`), so what is
+//! shown here is authored-stream and spec-reference agreement, not Dolby
+//! conformance. Real streams of configuration 1 exist and were compared with
+//! Dolby's renderer apart from these tests (`docs/eac3.md`); none of
+//! configuration 2 is known. The payloads come from `support::joc_writer`, which shares no
 //! code with oadec's parser, inside the carriers of `support::carrier`; the
 //! f64 values are held to `tools/joc_reference.py`.
 //!

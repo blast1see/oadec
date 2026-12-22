@@ -229,8 +229,22 @@ four are the same specification, and for enhanced coupling they disagree.
   In 5.1 that is a gain in the centre. In 2.0 it says only that no harm was
   seen. In neither does the fill alone bring the channels Dolby's decoders
   decorrelate closer to Dolby's decode (L, R, Ls and Rs; the next point).
-  Not measured: 7.1 with dependent substreams, enhanced coupling, and other
-  rates than these two in the exam. The thirteen streams are not thirteen
+  Not measured in the exam: 7.1 with dependent substreams, enhanced
+  coupling, and other rates than these two.
+
+  One channel-based 7.1 stream was measured outside the exam, in round 16
+  (archive id `8b86743f`, 60 s at 640 kbit/s: a core of 384 and a dependent
+  substream of 256, coupled in 9720 of its 11 250 blocks, with the hybrid
+  transform in both; no JOC). With the fill the coupled band of the centre
+  went from 43,08 to 121,04 dB against Dolby's decode. The side and rear
+  pairs gained less than 0,003 dB, as their channels are decorrelated in
+  Dolby's decode and not in this one by default. With the experimental
+  `--decorrelate dolby` the fill is what they lack: 13,36 to 18,91 dB more,
+  to 47,32 to 50,27 dB. This is one stream that was known before, a
+  measurement and not an exam. In the coupled 7.1 fixture of the tests
+  (`eac3-71-coupled.ec3`) the fill changes none of the 40 frames, so that
+  file does not test it. No JOC stream with a coupled 7.1 dependent
+  substream has been found. The thirteen streams are not thirteen
   encoders: five of the 5.1 ones look to come from one encoding chain
   (`docs/audit/evidence/round-12-2026-12/p7-aht-coupling-fill-default.json`).
 
@@ -359,8 +373,9 @@ four are the same specification, and for enhanced coupling they disagree.
   below), and to 129 to 154 dB on both 7.1 streams of libraries. The last
   two 7.1 streams were made for the check: eight channels of noise that
   share part of their signal, encoded by the Dolby Encoding Engine 5.2.1
-  (`pcm_to_ddp`, `encoder_mode` `ddp71`; the engine's later command-line
-  encoder writes no 7.1), the core coupled from bin 61 and the dependent
+  (`pcm_to_ddp`, `encoder_mode` `ddp71`; the later command-line encoder
+  writes no 7.1 with an E-AC-3 core, but its Blu-ray mode writes one with an
+  AC-3 core, on which `--decorrelate` changes no sample), the core coupled from bin 61 and the dependent
   substream from bin 37 in every block, 75 frame groups measured. With
   `--aht-coupling-fill dolby` the side and rear pairs of the 384 kbit/s
   stream stand at 52,3 51,8 50,8 49,5; the rest is unchanged. Forty groups

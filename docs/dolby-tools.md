@@ -1110,8 +1110,9 @@ It matters unevenly. Rendered by the player's own renderer, on the same objects
 - normal against warping changes the render: on two film heads at 5.1, the surround
   pair 1 to 3 dB down and the front pair up to 1 dB up, with the difference 10 to
   16 dB below the signal in the front pair; at 2.0 about the same.
-- Lo/Ro against warping is below any level that matters: −58 dB and lower, on every
-  channel of two heads. The two readings part only for an object in the back half
+- Lo/Ro against warping was −58 dB and lower on every channel of two heads. That is
+  a statement about those two heads and not about Lo/Ro: `oadec`'s own 5.1 renders of
+  the two readings part by up to 2.7 dB on another title. The two readings part only for an object in the back half
   of the room, where the guide's Lo/Ro folds the 7.1 surrounds and warping plays
   the surround alone; on a synthetic E-AC-3 stream that declares Lo/Ro, with
   objects there, the player follows the 7.1 fold (`docs/render.md`).
@@ -1295,7 +1296,8 @@ TrueHD stream. The ids oadec gives those channels (130 and up) are not the
 cause: the same set with the six renumbered 10 to 15, in the header,
 `scBedConfiguration` and the events, came out silent too. The same six
 signals as six static objects at those loudspeakers' places beside a 7.1.2
-bed came through both: the TrueHD stream carries them in four elements with
+bed came through both, so such channels reach a stream as objects and not as
+bed channels: the TrueHD stream carries them in four elements with
 the power of the six to 0.1 dB, the E-AC-3 JOC one 1.0 dB under it. Dolby's
 Renderer guide lists bed widths up to 7.1.2 ("Bed audio is multichannel
 audio (stereo to 7.1.2)"), which agrees. No stream of the library has a bed

@@ -395,10 +395,12 @@ that the decoder relies on. Clause numbers refer to that document.
   another channel count, because `joc_data` is coded per channel and a
   five-channel payload read as seven is no matrix at all.
 
-- **Configurations 1 and 2 are checked on authored streams against the
-  standard, not against Dolby.** No stream and no Dolby encoder carries
-  either, and Dolby's decoder refuses a rewritten payload (above), so there is
-  nothing of Dolby's to hold them to. What there is: payloads written by a
+- **Configurations 1 and 2 were first checked on authored streams against
+  the standard.** No library stream carried either then, and Dolby's decoder
+  refuses a rewritten payload (above). Configuration 1 has since been found
+  in demonstration streams, and five short samples of it were rendered and
+  compared with Dolby's renderer (`docs/eac3.md`, *JOC object rendering from a
+  7.1 programme*). Configuration 2 still has no stream. The authored check: payloads written by a
   writer of the test support that shares no code with the parser, from the
   syntax of clause 6.2, put into two carriers -- the 7.1 fixture for
   configuration 1, and `joc-512-tones.ec3`, a 5.1.2 stream with an AC-3 core
