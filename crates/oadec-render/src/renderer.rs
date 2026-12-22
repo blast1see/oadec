@@ -508,16 +508,6 @@ fn room_position(pos: [f32; 3]) -> [f64; 3] {
     ]
 }
 
-/// A programme-model position clipped to the room for the trim: z from the
-/// floor, −1, as TS 103 448 pseudocode 16 and 17 take |Z|.
-fn trim_position(pos: [f32; 3]) -> [f64; 3] {
-    [
-        clip(f64::from(pos[0]), -1.0, 1.0),
-        clip(f64::from(pos[1]), -1.0, 1.0),
-        clip(f64::from(pos[2]), -1.0, 1.0),
-    ]
-}
-
 /// The linear factor of an OAMD gain (TS 103 420 clause B.2.4: applied to the
 /// element's audio).
 fn linear(gain: Gain) -> f64 {
@@ -749,7 +739,7 @@ impl Renderer {
             if self.layout.name == "9.1.6"
                 && slot.distributed.is_none()
                 && slot.bed_trim.is_some_and(|at| {
-                    let pos = trim_position(at);
+                    let pos = room_position(at);
                     self.trim.db(&previous, pos) == self.trim.db(&self.trims, pos)
                 })
             {
@@ -826,7 +816,7 @@ impl Renderer {
 
     /// The trim factor of an object at `pos`.
     fn trim_at(&self, pos: [f32; 3]) -> f64 {
-        db(self.trim.db(&self.trims, trim_position(pos)))
+        db(self.trim.db(&self.trims, room_position(pos)))
     }
 
     /// A renderer of the elements of `program` (see [`program_elements`]).
@@ -2268,16 +2258,19 @@ mod tests {
         assert_eq!(direct.layout_trim().max_db, -4.5);
     }
 
-    /// The trim takes |Z| below ear level, where the panner puts the object
-    /// at ear level: at the floor the whole automatic trim of the 5.1.
+    /// The panner and the trim both put an object below ear level at ear
+    /// level: at the front no trim, at the back the surround share alone.
     #[test]
-    fn an_object_below_ear_level_is_trimmed_by_its_height() {
-        let mut r = one_object("5.1");
-        r.push(0, 0, &object([-1.0, 1.0, -1.0], 0)).unwrap();
-        assert!(near(
-            &run(&mut r, &[1.0]),
-            &[db(-3.0), 0.0, 0.0, 0.0, 0.0, 0.0]
-        ));
+    fn an_object_below_ear_level_is_rendered_at_ear_level() {
+        for (x, y) in [(-1.0, 1.0), (0.3, 0.2), (1.0, -1.0)] {
+            let at = |z: f32| {
+                let mut r = one_object("5.1");
+                r.push(0, 0, &object([x, y, z], 0)).unwrap();
+                run(&mut r, &[1.0])
+            };
+            assert_eq!(at(-1.0), at(0.0), "{x} {y}");
+            assert_eq!(at(-0.3), at(0.0), "{x} {y}");
+        }
     }
 
     /// Bed channels follow table 6 where a point at their position would

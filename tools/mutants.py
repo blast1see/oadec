@@ -6211,10 +6211,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-render/src/trim.rs',
      '((x - 0.5).abs() - siz).max(y - siz).max(z - siz);',
      '((x - 0.5).abs() - siz).max(y - siz);'),
-    ('r10-p8t-trim-z-from-the-floor-up',
-     'crates/oadec-render/src/renderer.rs',
-     '        clip(f64::from(pos[2]), -1.0, 1.0),',
-     '        clip(f64::from(pos[2]), 0.0, 1.0),'),
+    ('r16-trim-by-the-depth-below-ear-level',
+     'crates/oadec-render/src/trim.rs',
+     '        let z = pos[2].clamp(0.0, 1.0);',
+     '        let z = pos[2].abs().min(1.0);'),
     ('r10-p8t-beds-not-by-table-6',
      'crates/oadec-render/src/renderer.rs',
      '    if mode == BedMode::SpeakerAnchored && !is_lfe(channel) {',
@@ -8222,6 +8222,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
 # written so the record of what the suite was held to is not lost; the run
 # never applies them, and a name here may not come back in MUTANTS.
 RETIRED = [
+    # Round 16 trims an object below ear level as at ear level: the mutation
+    # became the rule, held by r16-trim-by-the-depth-below-ear-level.
+    ('r10-p8t-trim-z-from-the-floor-up',
+     'crates/oadec-render/src/renderer.rs',
+     '        clip(f64::from(pos[2]), -1.0, 1.0),',
+     '        clip(f64::from(pos[2]), 0.0, 1.0),'),
     # Round 16 measures the Pro Logic IIx object route for these beds.
     ('r11-p2k-pliix-beds-as-objects',
      'crates/oadec-render/src/renderer.rs',
