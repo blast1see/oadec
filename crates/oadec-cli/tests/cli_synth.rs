@@ -221,7 +221,7 @@ fn verify_notes_only_observed_object_matrix_bypass_differences() {
     let path = dir.join("matrix.thd");
     let input = path.to_str().unwrap();
     let key = "matrix_bypass_differences";
-    let note = "note: 0x31EC matrix bypass differences";
+    let note = "0x31EC bypass changes";
 
     for (step, unaligned) in [(2, true), (2, false), (0, true)] {
         let plain = vec![Coding::default(); 2];
@@ -273,18 +273,18 @@ fn verify_notes_only_observed_object_matrix_bypass_differences() {
         let out = oadec(&["verify", "--decode", input]);
         assert!(out.status.success(), "{}", text(&out.stderr));
         let lines = text(&out.stdout);
-        let notes: Vec<_> = lines
-            .lines()
-            .filter(|line| line.starts_with(note))
-            .collect();
+        let notes: Vec<_> = lines.lines().filter(|line| line.contains(note)).collect();
         if step > 0 && unaligned {
             assert_eq!(
                 report[key],
-                json!([{"substream": 3, "samples": 80, "first_au": 31}])
+                json!([{"substream": 3, "outputs": 80, "first_au": 31}])
             );
             assert_eq!(
                 notes,
-                [format!("{note} (substream 3, 80 samples, first AU 31)")]
+                [format!(
+                    "{:19}substream 3: {note} 80 matrix outputs, the first in access unit 31",
+                    ""
+                )]
             );
             let mut extractor = oadec_truehd::Extractor::new();
             extractor.push(&stream.bytes);
@@ -303,8 +303,10 @@ fn verify_notes_only_observed_object_matrix_bypass_differences() {
             for unit in framed {
                 decoder.decode(&unit.bytes).unwrap();
             }
-            let difference = decoder.stats().matrix_bypass_differences[3];
-            assert_eq!((difference.samples, difference.first_au), (80, 31));
+            let stats = decoder.stats();
+            let difference = stats.matrix_bypass_differences[3];
+            assert_eq!((difference.outputs, difference.first_au), (80, 31));
+            assert!(format!("{stats:?}").contains("outputs: 80, first_au: 31"));
         } else {
             assert!(report.get(key).is_none());
             assert!(notes.is_empty());

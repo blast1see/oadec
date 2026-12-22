@@ -46,7 +46,7 @@ pub struct PresentationChecks {
 #[derive(Serialize)]
 struct SubstreamMatrixBypassDifference {
     substream: usize,
-    samples: u64,
+    outputs: u64,
     first_au: u64,
 }
 
@@ -67,10 +67,10 @@ impl LosslessChecks {
             p.matrix_bypass_differences
                 .iter()
                 .enumerate()
-                .filter(|(_, difference)| difference.samples != 0)
+                .filter(|(_, difference)| difference.outputs != 0)
                 .map(|(substream, difference)| SubstreamMatrixBypassDifference {
                     substream,
-                    samples: difference.samples,
+                    outputs: difference.outputs,
                     first_au: difference.first_au,
                 })
         })
@@ -1758,20 +1758,12 @@ impl Report {
                     )?;
                 }
             }
-            let differences: Vec<_> = c
-                .matrix_bypass_differences()
-                .map(|d| {
-                    format!(
-                        "substream {}, {} samples, first AU {}",
-                        d.substream, d.samples, d.first_au
-                    )
-                })
-                .collect();
-            if !differences.is_empty() {
+            for d in c.matrix_bypass_differences() {
                 writeln!(
                     out,
-                    "note: 0x31EC matrix bypass differences ({})",
-                    differences.join(" | ")
+                    "                   substream {}: 0x31EC bypass changes {} matrix outputs, \
+                     the first in access unit {}",
+                    d.substream, d.outputs, d.first_au
                 )?;
             }
         }

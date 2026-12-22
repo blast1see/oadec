@@ -48,12 +48,13 @@ const REMATRIX_COLUMNS: usize = MAX_CHANNELS + 2;
 /// Fractional bits of the scaled matrix coefficients.
 const MATRIX_FRAC: u32 = 18;
 
-/// Matrix output samples for which masking a bypassed `0x31EC` sum would
-/// give a different value.
+/// Matrix outputs (one per matrix and sample) for which masking a bypassed
+/// `0x31EC` sum would give a different value. Later matrices, and samples a
+/// stream repeats or cuts, are not looked at.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MatrixBypassDifference {
-    pub samples: u64,
-    /// Zero-based access unit of the first difference, if `samples` is nonzero.
+    pub outputs: u64,
+    /// Zero-based access unit of the first difference, if `outputs` is nonzero.
     pub first_au: u64,
 }
 
@@ -105,10 +106,10 @@ pub struct DecodeStats {
 
 impl core::fmt::Debug for DecodeStats {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // Preserve the decoder counters' debug representation. The matrix
-        // observation is reported separately by verify.
-        f.debug_struct("DecodeStats")
-            .field("units", &self.units)
+        // Tests compare two ways of decoding by this text, so every field
+        // belongs here; the last only where it says something.
+        let mut s = f.debug_struct("DecodeStats");
+        s.field("units", &self.units)
             .field("samples", &self.samples)
             .field("lossless_checks", &self.lossless_checks)
             .field("lossless_mismatches", &self.lossless_mismatches)
@@ -129,8 +130,15 @@ impl core::fmt::Debug for DecodeStats {
             .field("duplicates", &self.duplicates)
             .field("concealed_units", &self.concealed_units)
             .field("concealed_samples", &self.concealed_samples)
-            .field("first_problem", &self.first_problem)
-            .finish()
+            .field("first_problem", &self.first_problem);
+        if self
+            .matrix_bypass_differences
+            .iter()
+            .any(|d| d.outputs != 0)
+        {
+            s.field("matrix_bypass_differences", &self.matrix_bypass_differences);
+        }
+        s.finish()
     }
 }
 
@@ -802,7 +810,7 @@ struct Lane {
     /// Output rows.
     output: Box<[[i32; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]>,
     stats: DecodeStats,
-    matrix_bypass_samples: u64,
+    matrix_bypass_outputs: u64,
     unit_index: u64,
     /// The restart header of `top` repeats the output timing of the one
     /// before, and the unit's samples repeat the unit before: duplicate
@@ -870,7 +878,7 @@ impl Lane {
             rematrix: Box::new([[0; REMATRIX_COLUMNS]; MAX_SAMPLES_PER_AU]),
             output: Box::new([[0; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]),
             stats: DecodeStats::default(),
-            matrix_bypass_samples: 0,
+            matrix_bypass_outputs: 0,
             unit_index: 0,
             duplicate_timing: false,
             duplicate_samples: false,
@@ -1071,7 +1079,7 @@ impl Lane {
         let mut lossless_au = self.lossless_au;
         let mut lossless_accum = self.lossless_accum;
         let mut output_bits = self.output_bits;
-        let mut matrix_bypass_samples = 0;
+        let mut matrix_bypass_outputs = 0;
         let pairs = pairs && sd.sync_word != SYNC_A && sd.sync_word != SYNC_B;
         let w = mmc + 1;
         let mut n = n0;
@@ -1110,9 +1118,9 @@ impl Lane {
                 let qss = ss.quant_step_size[out_ch];
                 let uncut = ss.lsb_bypass_bit_count[pmi] != 0;
                 row_a[out_ch] =
-                    object_matrix_output(acc_a, qss, lsb_a[pmi], uncut, &mut matrix_bypass_samples);
+                    object_matrix_output(acc_a, qss, lsb_a[pmi], uncut, &mut matrix_bypass_outputs);
                 row_b[out_ch] =
-                    object_matrix_output(acc_b, qss, lsb_b[pmi], uncut, &mut matrix_bypass_samples);
+                    object_matrix_output(acc_b, qss, lsb_b[pmi], uncut, &mut matrix_bypass_outputs);
             }
             for (k, row) in [(n, &*row_a), (n + 1, &*row_b)] {
                 let (check, bits) = remap(row, &mut output[k], w, &ss.output_shift, &sd.ch_assign);
@@ -1191,7 +1199,7 @@ impl Lane {
                             ss.quant_step_size[out_ch],
                             lsb[pmi],
                             ss.lsb_bypass_bit_count[pmi] != 0,
-                            &mut matrix_bypass_samples,
+                            &mut matrix_bypass_outputs,
                         );
                     }
                 }
@@ -1205,7 +1213,7 @@ impl Lane {
         self.lossless_au = lossless_au;
         self.lossless_accum = lossless_accum;
         self.output_bits = output_bits;
-        self.matrix_bypass_samples += matrix_bypass_samples;
+        self.matrix_bypass_outputs += matrix_bypass_outputs;
     }
 
     /// Marks substream `from` and every substream of the presentation after
@@ -1713,7 +1721,7 @@ impl Engine {
             }
             lane.duplicate_timing = false;
             lane.duplicate_samples = false;
-            lane.matrix_bypass_samples = 0;
+            lane.matrix_bypass_outputs = 0;
             if lane
                 .timing
                 .begin_unit(au.header.input_timing, u32::from(au.header.length_words))
@@ -1940,12 +1948,12 @@ impl Engine {
             let len = spa.saturating_sub(self.sub[lane.top].zero_samples);
             let duplicate =
                 lane.duplicate_timing && lane.duplicate_samples && repeats && !lane.keep_duplicates;
-            if lane.matrix_bypass_samples != 0 {
+            if lane.matrix_bypass_outputs != 0 {
                 let differences = &mut lane.stats.matrix_bypass_differences[lane.top];
-                if differences.samples == 0 {
+                if differences.outputs == 0 {
                     differences.first_au = index;
                 }
-                differences.samples += lane.matrix_bypass_samples;
+                differences.outputs += lane.matrix_bypass_outputs;
             }
             lane.stats.units += 1;
             if duplicate {
@@ -2980,13 +2988,15 @@ mod tests {
                         pairs.lossless_au,
                         pairs.lossless_accum,
                         pairs.output_bits,
-                        pairs.dither_seed
+                        pairs.dither_seed,
+                        pairs.matrix_bypass_outputs
                     ),
                     (
                         alone.lossless_au,
                         alone.lossless_accum,
                         alone.output_bits,
-                        alone.dither_seed
+                        alone.dither_seed,
+                        alone.matrix_bypass_outputs
                     ),
                     "trial {trial}, {n0}..{n1}"
                 );
