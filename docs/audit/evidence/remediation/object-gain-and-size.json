@@ -35,21 +35,21 @@
   "streams_with_object_size": []
  },
  "the_disagreement_it_uncovered": {
-  "what_the_counter_printed": "thirteen TrueHD streams of 198 reported a parse error, always an object element whose declared size runs past its payload, and always at the very head: access unit 0 in every one of them, with Green Book carrying a second in access unit 1 (bisected, not assumed). The byte counts differ between titles -- 9, 34, 51 -- so it is not one bad payload copied around",
+  "what_the_counter_printed": "thirteen TrueHD streams of 198 reported a parse error, always an object element whose declared size runs past its payload, and always at the very head: access unit 0 in every one of them, with title-082 carrying a second in access unit 1 (bisected, not assumed). The byte counts differ between titles -- 9, 34, 51 -- so it is not one bad payload copied around",
   "titles": [
-   "American Psycho (2000) Unrated_1.thd",
-   "Avengers Infinity War (2018)_1.thd",
-   "Black Panther (2018)_1.thd",
-   "Coco (2017)_1.thd",
-   "Deadpool 2 (2018)_1.thd",
-   "Green Book (2018)_1.thd",
-   "Guardians.of.the.Galaxy.Vol.2.2017.U_1.thd",
-   "John Wick Chapter 2 (2017)_1.thd",
-   "Pirates.of.the.Caribbean.Dead.Men.Te_1.thd",
-   "The Avengers (2012)_1.thd",
-   "The Incredibles (2004)_1.thd",
-   "The Matrix (1999)_1.thd",
-   "Thor Ragnarok (2017)_1.thd"
+   "title-011 Unrated_1.thd",
+   "title-023_1.thd",
+   "title-032_1.thd",
+   "title-048_1.thd",
+   "title-053_1.thd",
+   "title-082_1.thd",
+   "title-084_1.thd",
+   "title-101_1.thd",
+   "title-140_1.thd",
+   "title-173_1.thd",
+   "title-185_1.thd",
+   "title-195_1.thd",
+   "title-205_1.thd"
   ],
   "a_second_opinion": "`truehdd` reads the same clip and warns `Truncated oa_element_md with id 1`, so a decoder that is neither ours nor Dolby's agrees the element is truncated. The material is at fault, not the parse",
   "the_decoder_fault": {

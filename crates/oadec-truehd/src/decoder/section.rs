@@ -177,6 +177,7 @@ impl Engine {
         self.config = config.clone();
         self.samples_per_au = usize::from(config.samples_per_au);
         self.parser = ParserState::new(config);
+        self.parser.set_channel_meaning(sync);
         for sub in &mut self.sub {
             // a restart header sets the rest; the samples it does not are
             // written before they are read, or the section is not made
@@ -209,6 +210,7 @@ impl Engine {
                 return None;
             }
             self.parser.update(&config);
+            self.parser.set_channel_meaning(sync);
             self.config = config.clone();
             self.sync = sync.clone();
         }

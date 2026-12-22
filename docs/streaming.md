@@ -654,9 +654,8 @@ text summaries then go to standard error. Standard output can carry only
 one stream, so `--events -` conflicts with `--json`, `-o -` and
 `--report -`. A named log requires a destination distinct from the input,
 outputs and reports, and from a file any standard stream is redirected to.
-With stream-dependent output paths
-(channel decode with `--split-mono`, `--on-layout-change split`, or
-`--joc-tap`), use `--events -`.
+It can be used with `--split-mono`, `--on-layout-change split` and
+`--joc-tap`: the names those may write are checked first.
 
 Every record has a `type` and a `seq` starting at 1. The `start` record
 identifies the schema, oadec version, command and input. `progress`

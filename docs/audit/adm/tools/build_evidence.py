@@ -21,7 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from admaudit import dolby, evidence, provenance  # noqa: E402
 
-SPECS = r"oadec-work\specs"
+SPECS = r"work\specs"
 PROFILE_TXT = os.path.join(SPECS, "dolby_atmos_master_adm_profile_v1.0.txt")
 BS2076_TXT = os.path.join(SPECS, "itu_bs2076-3.txt")
 TS103420_TXT = os.path.join(SPECS, "ts_103420v010201p.txt")
@@ -121,14 +121,14 @@ def main() -> int:
     }, title="Verbatim specification extracts the audit rests on", topics=["spec"], evidence_class="SPEC", structural_result=None, semantic_result=None,
         classification="record", method="pdftotext -layout; line ranges quoted verbatim", inputs=inp(PROFILE_TXT, BS2076_TXT, TS103420_TXT, EBU3306_TXT), generated_by=gen)
 
-    # ---------------------------------------------------------------- batch results (TrueHD, JOC, pi-head50m)
+    # ---------------------------------------------------------------- batch results (TrueHD, JOC, title-137-head50m)
     batches = {}
     per_input = {}
     for kind in ("thd", "joc"):
         b = load(f"{W}/work/{kind}/batch-summary.json")
         if b:
             batches[kind] = b
-    for stem in ("pi-head50m",):
+    for stem in ("title-137-head50m",):
         for variant in ("default", "nbc"):
             c = load(f"{W}/work/{stem}/{variant}/compare.json")
             if c:
@@ -137,9 +137,9 @@ def main() -> int:
         for c in glob.glob(f"{W}/work/{kind}/*/default/compare.json"):
             stem = c.replace("\\", "/").split("/")[-3]
             per_input[f"{kind}/{stem}"] = load(c)
-    full = load(f"{W}/big/pi/compare.json")
+    full = load(f"{W}/big/title-137/compare.json")
     if full:
-        per_input["pi-full-film"] = full
+        per_input["title-137-full-film"] = full
 
     def rows(fn):
         return {k: fn(v) for k, v in per_input.items()}
@@ -167,7 +167,7 @@ def main() -> int:
                    method="axml.check_references + axml.check_chna + profile.check on every produced ADM", inputs=[], generated_by=gen)
 
     timing = rows(ledger_summary)
-    for c in glob.glob(f"{W}/work/thd/*/default/oamd-timing.json") + [f"{W}/work/pi-head50m/default/oamd-timing.json"]:
+    for c in glob.glob(f"{W}/work/thd/*/default/oamd-timing.json") + [f"{W}/work/title-137-head50m/default/oamd-timing.json"]:
         d = load(c)
         if d:
             stem = c.replace("\\", "/").split("/")[-3]
@@ -220,18 +220,18 @@ def main() -> int:
     if neg:
         evidence.write(out, "adm-negative-controls", neg, title="Negative controls: injected defects and the detectors that fired", topics=["negative-controls"],
                        evidence_class="MEASURED", structural_result=None, semantic_result=None, classification="tool validation",
-                       method="run_negative_controls.py on the pi-head50m ADM/DAMF pair", inputs=inp(f"{W}/work/negative/negative-controls.json"), generated_by=gen)
+                       method="run_negative_controls.py on the title-137-head50m ADM/DAMF pair", inputs=inp(f"{W}/work/negative/negative-controls.json"), generated_by=gen)
 
-    cont = {"pi-full-film": load(f"{W}/big/pi/container.json"), "C22-rf64": load(f"{W}/work/harness/out/C22-rf64/container.json"), "C22b-riff-max": load(f"{W}/work/harness/out/C22b-riff-max/container.json"),
+    cont = {"title-137-full-film": load(f"{W}/big/title-137/container.json"), "C22-rf64": load(f"{W}/work/harness/out/C22-rf64/container.json"), "C22b-riff-max": load(f"{W}/work/harness/out/C22b-riff-max/container.json"),
             "batch_adm_findings": rows(lambda c: {"container_and_reference_findings": c["adm"]["findings"], "fourcc": c["adm"]["source"]["fourcc"], "chunks": c["adm"]["source"]["chunks"], "format_tag": c["adm"]["source"].get("format_tag")})}
-    for k in ("pi-full-film", "C22-rf64", "C22b-riff-max"):
+    for k in ("title-137-full-film", "C22-rf64", "C22b-riff-max"):
         if cont[k]:
             for tool in ("bwf_info", "atmos_info_5.7.2", "atmos_info_1.1", "ffprobe"):
                 if tool in cont[k] and isinstance(cont[k][tool], dict) and "run" in cont[k][tool]:
                     cont[k][tool]["run"] = {kk: cont[k][tool]["run"].get(kk) for kk in ("argv", "exit_code", "seconds", "stdout_tail")}
     evidence.write(out, "adm-container-validation", cont, title="BW64/RF64 container validation: our walker, ffprobe, bwf_info, atmos_info; > 4 GiB files and the two size thresholds", topics=["container", "rf64"],
                    evidence_class="MEASURED", structural_result="PASS", semantic_result=None, classification="RF64 FourCC (not BW64) noted",
-                   method="run_container.py", inputs=inp(f"{W}/big/pi/container.json"), generated_by=gen)
+                   method="run_container.py", inputs=inp(f"{W}/big/title-137/container.json"), generated_by=gen)
 
     renders = {os.path.relpath(p, f"{W}/work/render").replace(os.sep, "/"): load(p) for p in glob.glob(f"{W}/work/render/*/render-report*.json")}
     for r in renders.values():
@@ -243,8 +243,8 @@ def main() -> int:
                    method="run_render.py (audioStreamFormat pack reference removed identically for EAR)", inputs=[], generated_by=gen)
 
     if full:
-        big = {"frames": full["adm"]["source"]["frames"], "channels": full["adm"]["source"]["channels"], "ledger": ledger_summary(full), "adm_run": load(f"{W}/big/pi/pi.adm.run.json"), "damf_run": load(f"{W}/big/pi/pi.damf.run.json"),
-               "container": {k: (load(f"{W}/big/pi/container.json") or {}).get(k) for k in ("fourcc", "ds64", "data", "programme_span_samples", "u32_overflow")},
+        big = {"frames": full["adm"]["source"]["frames"], "channels": full["adm"]["source"]["channels"], "ledger": ledger_summary(full), "adm_run": load(f"{W}/big/title-137/title-137.adm.run.json"), "damf_run": load(f"{W}/big/title-137/title-137.damf.run.json"),
+               "container": {k: (load(f"{W}/big/title-137/container.json") or {}).get(k) for k in ("fourcc", "ds64", "data", "programme_span_samples", "u32_overflow")},
                "first_last_events": {k: {"first": min(v["max_e"] and [0] or [0]), } for k, v in {}.items()}}
         # first and last event per object from the ledger items
         items = full["ledger"]["items"]
@@ -260,9 +260,9 @@ def main() -> int:
         for rr in ("adm_run", "damf_run"):
             if big[rr]:
                 big[rr] = {"exit": big[rr]["run"]["exit_code"], "seconds": big[rr]["run"]["seconds"], "stderr_tail": big[rr]["run"]["stderr_tail"][-1200:], "outputs": big[rr]["outputs"], "binary": big[rr]["binary"]["sha256"]}
-        evidence.write(out, "adm-long-duration", big, title="Whole-film Pi (1:24:08, 242 322 080 frames): ledger, timing drift, RF64 container", topics=["long-duration", "rf64"],
+        evidence.write(out, "adm-long-duration", big, title="Whole-film title-137 (1:24:08, 242 322 080 frames): ledger, timing drift, RF64 container", topics=["long-duration", "rf64"],
                        evidence_class="MEASURED", structural_result="PASS", semantic_result="PASS", classification="no drift; identical PCM",
-                       method="run_decode.py (whole film) + run_compare.py --pcm full + run_container.py", inputs=inp(f"{W}/big/pi/compare.json", f"{W}/big/pi/container.json"), generated_by=gen)
+                       method="run_decode.py (whole film) + run_compare.py --pcm full + run_container.py", inputs=inp(f"{W}/big/title-137/compare.json", f"{W}/big/title-137/container.json"), generated_by=gen)
 
     # ---------------------------------------------------------------- work-directory inventory
     # Written before the reproducible work tree is deleted: every file's size and

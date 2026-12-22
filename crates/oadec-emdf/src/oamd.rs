@@ -103,11 +103,11 @@ pub const RAMP_DURATION: [u16; 16] = [
 ];
 
 /// Trim values in dB of tables 35–37 (indices 0–3 are reserved for surround and
-/// height). The published table steps by 1.5 dB from index 4 to 13 and then
-/// lists −16 dB and −36 dB; the other public decoder uses −15 dB at index 14.
-/// This table follows the published text.
+/// height). The published text gives −16 dB for code 14, which measures
+/// −15 dB on the reference player. Code 15 uses the published −36 dB and
+/// has not been measured.
 pub const TRIM_DB: [f32; 16] = [
-    6.0, 3.0, 1.5, 0.75, -0.75, -1.5, -3.0, -4.5, -6.0, -7.5, -9.0, -10.5, -12.0, -13.5, -16.0,
+    6.0, 3.0, 1.5, 0.75, -0.75, -1.5, -3.0, -4.5, -6.0, -7.5, -9.0, -10.5, -12.0, -13.5, -15.0,
     -36.0,
 ];
 
@@ -1815,7 +1815,7 @@ mod tests {
                 trim.push(5, 0b00111); // centre, surround, height
                 trim.push(4, 0); // +6
                 trim.push(4, 6); // -3
-                trim.push(4, 14); // -16
+                trim.push(4, 14); // -15
             } else if cfg == 1 {
                 trim.push(1, 0);
                 trim.push(1, 0);
@@ -1866,7 +1866,7 @@ mod tests {
         assert_eq!(t.configs.len(), TRIM_CONFIGS);
         assert_eq!(t.configs[0].centre_db, Some(6.0));
         assert_eq!(t.configs[0].surround_db, Some(-3.0));
-        assert_eq!(t.configs[0].height_db, Some(-16.0));
+        assert_eq!(t.configs[0].height_db, Some(-15.0));
         assert_eq!(
             t.configs[1].balance_top_bottom,
             Some(Balance {

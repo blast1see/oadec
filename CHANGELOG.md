@@ -6,6 +6,68 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_engine::render::RenderTo` takes `timing`**, `RenderTiming::Stream`
+  in its speaker and binaural constructors. Code outside the workspace that
+  builds it with every field named must name it.
+
+### Added
+
+- `decode --render --render-timing stream|player` selects TrueHD render
+  timing. `stream` is the default and uses exact sample positions and ramp
+  lengths. `player` follows the timing measured on Dolby Reference Player
+  at its default setting. E-AC-3 JOC uses stream timing in either mode.
+  See [docs/render.md](docs/render.md#render-timing).
+
+### Changed
+
+- `--render` honours the OAMD bed distribution flag for the bed sets it was
+  measured on: 9.1.6, and the side surrounds of beds without a back pair on
+  7.1, 7.1.2, 7.1.4 and binaural. An unmeasured bed set keeps its ordinary
+  routing and the render says so. Streams without the flag render as before.
+  See [docs/render.md](docs/render.md#bed-channel-distribution).
+- `--render` places wide (Lw, Rw) and top middle (Tsl, Tsr) bed channels as
+  Dolby's renderer was measured to on 5.1 to 7.1.4: panned at their nominal
+  positions and trimmed there, by the stream's warp mode, Pro Logic IIx
+  included. Binaural follows from that. Table 6 of TS 103 448 decided them
+  before.
+- `--render` fades each element in over its first ramp, from silence, for
+  TrueHD Atmos and E-AC-3 JOC. It started at the full level before.
+- `--render 9.1.6` applies a stream's own trims to its bed channels, each at
+  its nominal position, and splits the side channels of a 7.0 bed as those of
+  a 7.1 bed when the distribution flag asks for it, as Dolby's renderer was
+  measured to. Beds without trims of their own render as before.
+
+### Fixed
+
+- Output, report, event log, trace and HRIR names that lead to the same file,
+  or to the input, are refused before anything is opened. This covers a file
+  redirected to standard input, generated channel and part names, hard links
+  and Windows data streams, and the `atmos-author`, `thd-demux`, `repair` and
+  E-AC-3 rewrite commands. Some of these used to overwrite the input or an
+  output and exit 0. See [docs/output.md](docs/output.md).
+- TrueHD object events and their ramps at 88.2 and 96 kHz are placed on the
+  stream's own sample clock in renders, DAMF, ADM and event listings; they
+  were early and short before. Measured at 96 kHz, applied to 88.2 kHz by
+  the same rule.
+- OAMD trim code 14 is read as -15 dB, as Dolby's player plays it; the
+  published table gives -16 dB.
+- TrueHD: a substream that codes no channel of its own, only a matrix, is
+  decoded instead of refused as damaged.
+- TrueHD: the sum of a `0x31EC` matrix that sends bypassed bits is no longer
+  cut to the quantiser step, as Dolby's player gives it. See
+  [docs/truehd.md](docs/truehd.md#a-bypassed-bit-over-a-quantiser-step).
+
+### Documentation
+
+- The documents, the recorded evidence and the media tests name real streams
+  by a neutral code (`title-037`) and carry no local paths. Every recorded
+  SHA-256 of a file whose text changed was computed again. Measured figures
+  are as they were.
+
 ## [0.17.0] - 2026-12-21
 
 ### Breaking
@@ -2500,9 +2562,9 @@ reports under Fixed.
   replays, and their inputs had gone with the old work directory too. Dolby's
   object dumps were made again with the Reference Player. The TrueHD fuzz
   input was found again: the five access units its recorded rows name all
-  start in Pi's first 400,000 bytes and in no other title's. The JOC object
-  gate now measures five of the six titles the audit measured, Disclosure
-  Day's source being gone, and four of them give the audit's figures to the
+  start in title-137's first 400,000 bytes and in no other title's. The JOC object
+  gate now measures five of the six titles the audit measured, title-056's
+  source being gone, and four of them give the audit's figures to the
   last printed digit. Every step passes. The ADM step is skipped without its
   Python environment; CI runs the same stage on every pull request
   (evidence 12).
@@ -2739,7 +2801,7 @@ reports under Fixed.
   refused that frame. Found on a rebuilt test clip; a unit test now holds the
   frame's pattern.
 - **Three media tests could pass without testing anything.** A missing clip
-  made the branch test return early. A missing reference made the Pi test skip
+  made the branch test return early. A missing reference made the title-137 test skip
   its comparison with truehdd. The fuzz replay cut its clip mid-frame, so every
   trial exited 7 whatever the flip. They now require their material, and the
   replay first checks that its whole-frame prefix decodes clean.
@@ -3136,7 +3198,7 @@ reports under Fixed.
   data rate in the major sync and may change it at a branch and nowhere else,
   so the change is the stream saying that access unit is one. This model
   counted those changes and never used them: it judged a branch only where a
-  clock jumped, and a library TrueHD track spliced twice splices once
+  clock jumped, and title-214 splices once
   without moving either clock. Six of
   its lossless check words failed, in a stream `truehdd` calls conformant;
   four survived the fix that gave the branch to every substream of its access
@@ -3295,7 +3357,7 @@ reports under Fixed.
 - **A frame that ends inside its own tail no longer fails an E-AC-3 delivery.**
   `docs/exit-codes.md` counts such a frame without changing the verdict of a
   decode, and both E-AC-3 delivery paths noted it anyway, so `decode` and
-  `compare` exited 7 on the frame of *The 400 Blows* the policy was written
+  `compare` exited 7 on the frame of *title-172* the policy was written
   about. The counts are still printed, `verify` still calls the file
   non-conformant, and a tail overrun is no longer named as the first problem
   in front of a real fault further on.
@@ -3459,7 +3521,7 @@ reports under Fixed.
   runs unbroken across the bands whatever channel each one selects, instead of
   restarting at the offset every time the channel changes. Measured on every
   sparse frame there was, and then on fifty-five times as much: one clip of
-  Extraction 2 holds 825 sparse objects and no steep object at all, and with all
+  title-069 holds 825 sparse objects and no steep object at all, and with all
   three corrections its sparse frames sit at 46,78 dB against Dolby where the
   rest of the clip is 46,69. The printed reading puts them at -3,92. The seed of the chain is the printed 50/100 and
   stays there; reading it as 48/96 costs 50 dB. `--sparse-as-printed` restores
@@ -3472,8 +3534,8 @@ reports under Fixed.
   the `ts` of clause 6.6.5 counts from zero, but the printed pseudo-code
   compares them directly. Dolby's decoder switches at the slot the offset
   names. Steep is 737 503 of 32 493 245 object updates, so this reaches most
-  streams: Glass Onion's worst object goes from 25,24 dB against Dolby's
-  objects to 49,93 and its median from 47,76 to 65,44; Shaun of the Dead's
+  streams: title-080's worst object goes from 25,24 dB against Dolby's
+  objects to 49,93 and its median from 47,76 to 65,44; title-157's
   frame 581 from 23,51 dB to 58,90. Titles with no steep object are
   bit-identical either way. `--steep-as-printed` restores the printed
   reading.
@@ -3546,7 +3608,7 @@ reports under Fixed.
   test on two committed Dolby Encoding Engine encodes of one synthetic scene
   (E-AC-3 JOC, 113 KB; TrueHD Atmos, 546 KB; provenance in
   `crates/oadec-cli/tests/fixtures/README.md`), TrueHD and JOC separately; a
-  media-gated gate that the default ADM of pi-head50m stays byte-identical to
+  media-gated gate that the default ADM of title-137-head50m stays byte-identical to
   the audited file (the crate version in the `dbmd` tool string aside); and a CI job that runs the audit toolkit's 136 self-tests
   and its 27 writer-level cases, each with an expectation.
 - **The ADM remediation report** (`docs/audit/adm-remediation-report.md`) with
@@ -3660,19 +3722,20 @@ reports under Fixed.
   could be authored at any data rate or from any scene tried.
 - A library-wide answer to what Dolby's own object decoder opens: 226 Dolby
   Digital Plus tracks across 210 files, 223 opened as sixteen objects and **two**
-  refused. The one stream known to be refused is not a singleton -- The King
-  (2019), a streaming release, gets the same six channels. With nine
-  configuration-0 streams instead of two, exactly one field splits the refused
-  from the opened: `dialnorm`, 31 in both refused and 23 to 27 in every accepted
-  one. Neither half is the answer alone, since Dolby opens seven configuration-0
-  streams and 90 streams carrying `dialnorm` 31. That conjunction is a candidate
-  and not a finding: with two refused streams among 225 there are 25 200 ways to
-  choose two rows, and a search over 13 530 field pairs is of the same order, so
-  a pair that isolates exactly those two is what chance produces. `tools/ec3_patch_dialnorm.py`
-  can move the field and repair the frame CRC exactly -- it round-trips byte for
-  byte -- and the answer is still no: Dolby refuses a patched stream for a legal
-  value that is not 31, so it is reacting to the edit. A fourth instrument with
-  a limit on it, and a false positive caught by its control.
+  refused. The one stream known to be refused is not a singleton -- title-186,
+  a streaming release, gets the same six channels. With nine configuration-0
+  streams instead of two, exactly one field splits the refused from the
+  opened: `dialnorm`, 31 in both refused and 23 to 27 in every accepted one.
+  Neither half is the answer alone, since Dolby opens seven configuration-0
+  streams and 90 streams carrying `dialnorm` 31. That conjunction is a
+  candidate and not a finding: with two refused streams among 225 there are 25
+  200 ways to choose two rows, and a search over 13 530 field pairs is of the
+  same order, so a pair that isolates exactly those two is what chance
+  produces. `tools/ec3_patch_dialnorm.py` can move the field and repair the
+  frame CRC exactly -- it round-trips byte for byte -- and the answer is still
+  no: Dolby refuses a patched stream for a legal value that is not 31, so it
+  is reacting to the edit. A fourth instrument with a limit on it, and a false
+  positive caught by its control.
 - A third decoder's opinion, which is neither ours nor Dolby's. `truehdd` 0.6.1
   opens the object presentation on all six TrueHD Atmos titles, including the
   three Dolby's object path refuses, with the element counts oadec reports and
@@ -3713,7 +3776,7 @@ reports under Fixed.
   stream from configuration 3 to 0 makes Dolby drop to six channels, but so
   does discarding the payload, and the experiment cannot tell them apart. The
   claim does not survive either: a second stream carrying configuration 0
-  unmodified, Dredd, is decoded to sixteen objects by Dolby and agrees with ours
+  unmodified, title-061, is decoded to sixteen objects by Dolby and agrees with ours
   to 52,44 dB at worst. Whatever makes it refuse the other one belongs to that
   stream.
 - The parsers now report where they found things: `Frame::skip_bits` gives the
@@ -3723,7 +3786,7 @@ reports under Fixed.
 - `docs/evidence/2026-09-10.md`, which records that the TrueHD object
   presentation is bit-exact against the Dolby decoder's own object output.
   That decoder refuses a raw elementary stream but takes the same audio in an
-  MP4; with that, Pi's twelve objects and Talk to Me's sixteen come out
+  MP4; with that, title-137's twelve objects and title-171's sixteen come out
   identical, all 60 909 600 and 30 720 000 samples, worst difference zero.
 
 ## [0.2.0] - 2026-09-10

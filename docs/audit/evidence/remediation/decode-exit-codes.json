@@ -4,7 +4,7 @@
  "before": {
   "utc": "2026-09-10T07:10:38.615991+00:00",
   "joc": {
-   "source": "oadec-work/audit/tmp/fz-joc.ec3",
+   "source": "work/audit/tmp/fz-joc.ec3",
    "seed": 1,
    "trials": 120,
    "summary": {
@@ -2311,7 +2311,7 @@
    ]
   },
   "truehd": {
-   "source": "oadec-work/audit/tmp/fz-thd.thd",
+   "source": "work/audit/tmp/fz-thd.thd",
    "seed": 7,
    "trials": 100,
    "summary": {
@@ -3742,7 +3742,7 @@
   "binary_sha256": "41e17f44eb4e7c2d5242050b2124b2af20c14f367774dfe16b569ba7610a2f42",
   "commit": "bd29390cde473fc63d2293f794d9c644c136af4f",
   "joc": {
-   "source": "oadec-work/audit/tmp/fz-joc.ec3",
+   "source": "work/audit/tmp/fz-joc.ec3",
    "seed": 1,
    "trials": 120,
    "summary": {
@@ -6049,7 +6049,7 @@
    ]
   },
   "truehd": {
-   "source": "oadec-work/audit/tmp/fz-thd.thd",
+   "source": "work/audit/tmp/fz-thd.thd",
    "seed": 7,
    "trials": 100,
    "summary": {

@@ -75,7 +75,7 @@
   },
   "real_mode_run": {
     "exit": 7,
-    "stderr_tail": "es x 21 channels (0:01:45.746) in oadec-work/audit/adm/remed/val\\render\\pi-head50m-real.wav, 130 object blocks, 319859810 bytes\nADM BWF written outside the Dolby Atmos master ADM profile: interpolation lengths are the source ramps\nmetadata: 3306 payloads in 3306 access units, 132 events (0 restating payloads, 0 out-of-order events), 0 payload errors\nintegrity: 84 trailing bytes that formed no access unit\nthe output was written and is not trustworthy; `oadec verify` reports the same faults\n"
+    "stderr_tail": "es x 21 channels (0:01:45.746) in work/audit/adm/remed/val\\render\\title-137-head50m-real.wav, 130 object blocks, 319859810 bytes\nADM BWF written outside the Dolby Atmos master ADM profile: interpolation lengths are the source ramps\nmetadata: 3306 payloads in 3306 access units, 132 events (0 restating payloads, 0 out-of-order events), 0 payload errors\nintegrity: 84 trailing bytes that formed no access unit\nthe output was written and is not trustworthy; `oadec verify` reports the same faults\n"
   },
   "audit_variant": {
     "blocks_with_real_ramp": 117,

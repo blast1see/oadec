@@ -6,7 +6,7 @@ the new binary have been run over real material and every change of verdict has
 been named. This does the running and the comparing:
 
     python tools/old_new.py --old old/oadec.exe --new new/oadec.exe \
-        --out measure/old-new.json E:/work/thd E:/work/clips
+        --out measure/old-new.json work/thd work/clips
 
 For every stream (files ending in .thd, .mlp, .truehd, .ec3, .eac3 or .ac3, or
 given by name) it runs the four report commands, `info`, `verify`, `emdf` and

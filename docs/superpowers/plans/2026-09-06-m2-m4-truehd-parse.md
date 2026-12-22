@@ -22,7 +22,7 @@ for typed errors; `clap` for the CLI (added in M3).
 ## Global Constraints
 
 - `#![forbid(unsafe_code)]` everywhere (workspace lint); parsers return typed errors, never panic on malformed input.
-- Real media lives only under `OADEC_MEDIA` (default `oadec-work`); tests that need it are `#[ignore]` and skip cleanly when the variable is absent.
+- Real media lives only under `OADEC_MEDIA` (default `work`); tests that need it are `#[ignore]` and skip cleanly when the variable is absent.
 - Nothing from truehdd or FFmpeg is copied; syntax is re-derived from the spec appendix and cited in `docs/`.
 - All arithmetic on samples is integer (`i64` accumulators); no floating point in `oadec-truehd`.
 - Commit after every green task; messages in English, conventional-commit style.
@@ -104,7 +104,7 @@ for typed errors; `clap` for the CLI (added in M3).
 
 - `oadec info <file.thd>`: format (TrueHD/FBA), sampling rate, samples/AU, substreams, presentations with channel labels, 16-channel info (bed assignment, dynamic object count, dyn-object-only, LFE), peak data rate, AU count, duration, Evolution/OAMD payload presence (ids seen), major sync interval.
 - `oadec verify --parse-only <file.thd> [--json]`: counters (AUs, major syncs, CRC-16 failures, header parity failures, extra-data parity failures, resyncs/skipped bytes, AU length consistency), exit 7 on any failure.
-- [x] Real-media test (`OADEC_MEDIA`): `pi.thd` → 0 failures; AU count equals `truehdd verify --json` (stored in `ref/manifest.json`).
+- [x] Real-media test (`OADEC_MEDIA`): `title-137.thd` → 0 failures; AU count equals `truehdd verify --json` (stored in `ref/manifest.json`).
 - [x] Commit `feat(cli): info and parse-only verify`.
 
 ### Task 7: Substream syntax — restart header, block header, matrices, filters, block data, segment end (M4)

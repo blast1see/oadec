@@ -21,7 +21,7 @@
  "truehd": {
   "summary": {
    "scene": "docs/audit/evidence/remediation/controlled-atmos-scene.json",
-   "decoded": "oadec-work\\audit\\remediation\\truth\\thd-decoded",
+   "decoded": "work\\audit\\remediation\\truth\\thd-decoded",
    "sample_rate": 48000.0,
    "decoded_channels": 16,
    "authored_objects": 8,
@@ -391,7 +391,7 @@
  "eac3_joc": {
   "summary": {
    "scene": "docs/audit/evidence/remediation/controlled-atmos-scene.json",
-   "decoded": "oadec-work\\audit\\remediation\\truth\\joc-decoded",
+   "decoded": "work\\audit\\remediation\\truth\\joc-decoded",
    "sample_rate": 48000.0,
    "decoded_channels": 16,
    "authored_objects": 8,

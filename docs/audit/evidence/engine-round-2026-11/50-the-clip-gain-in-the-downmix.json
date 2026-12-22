@@ -1024,8 +1024,8 @@
    "how": "with `tools/joc_bands.py`: medians over the objects, and the worst object",
    "clips": [
     {
-     "clip": "clips/quietplace-web-head.ec3",
-     "reference": "ref-oar/quietplace-web-obj.f32",
+     "clip": "clips/title-017-web-head.ec3",
+     "reference": "ref-oar/title-017-web-obj.f32",
      "before": {
       "objects": 11,
       "lag": 0,
@@ -1048,8 +1048,8 @@
      }
     },
     {
-     "clip": "clips/kingsman-joc-head.ec3",
-     "reference": "ref-oar/kingsman-joc-head-obj.f32",
+     "clip": "clips/title-108-joc-head.ec3",
+     "reference": "ref-oar/title-108-joc-head-obj.f32",
      "before": {
       "objects": 13,
       "lag": 0,
@@ -1072,8 +1072,8 @@
      }
     },
     {
-     "clip": "clips/knivesout-joc-head.ec3",
-     "reference": "ref-oar/knivesout-joc-obj.f32",
+     "clip": "clips/title-111-joc-head.ec3",
+     "reference": "ref-oar/title-111-joc-obj.f32",
      "before": {
       "objects": 3,
       "lag": 0,
@@ -1096,8 +1096,8 @@
      }
     },
     {
-     "clip": "clips/fifthelement-joc-head.ec3",
-     "reference": "ref-oar/fifthelement-joc-obj.f32",
+     "clip": "clips/title-179-joc-head.ec3",
+     "reference": "ref-oar/title-179-joc-obj.f32",
      "before": {
       "objects": 10,
       "lag": 0,
@@ -1120,8 +1120,8 @@
      }
     },
     {
-     "clip": "clips/shaun-joc1024-head.ec3",
-     "reference": "ref-oar/shaun-joc1024-obj.f32",
+     "clip": "clips/title-157-joc1024-head.ec3",
+     "reference": "ref-oar/title-157-joc1024-obj.f32",
      "before": {
       "objects": 11,
       "lag": 0,
@@ -1144,8 +1144,8 @@
      }
     },
     {
-     "clip": "clips/br2049-joc-head.ec3",
-     "reference": "ref-oar/br2049-obj.f32",
+     "clip": "clips/title-037-joc-head.ec3",
+     "reference": "ref-oar/title-037-obj.f32",
      "before": {
       "objects": 11,
       "lag": 0,
@@ -1168,8 +1168,8 @@
      }
     },
     {
-     "clip": "clips/joc-steep-jackal.ec3",
-     "reference": "ref-drp/joc/joc-steep-jackal.f32",
+     "clip": "clips/joc-steep-title-177.ec3",
+     "reference": "ref-drp/joc/joc-steep-title-177.f32",
      "before": {
       "objects": 9,
       "lag": 0,

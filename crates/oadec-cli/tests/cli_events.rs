@@ -864,11 +864,422 @@ fn an_object_report_cannot_replace_the_audio_under_another_name() {
         let o = run(&[&args[..], asked].concat());
         status(&o, 2);
         let said = String::from_utf8_lossy(&o.stderr).into_owned();
-        assert!(said.contains("the file is also"), "{said}");
-        let magic = fs::read(&wave).unwrap();
+        assert!(said.contains("shares a destination"), "{said}");
+        assert!(!wave.exists(), "a refused delivery opened the audio");
+        fs::write(&wave, b"previous output").unwrap();
+        let modified = wave.metadata().unwrap().modified().unwrap();
+        let o = run(&[&args[..], asked].concat());
+        status(&o, 2);
+        assert_preserved(&wave, b"previous output", modified);
+    }
+}
+#[cfg(any(unix, windows))]
+fn assert_preserved(path: &Path, before: &[u8], modified: std::time::SystemTime) {
+    assert_eq!(fs::read(path).unwrap(), before, "{path:?}");
+    assert_eq!(
+        path.metadata().unwrap().modified().unwrap(),
+        modified,
+        "{path:?}"
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn r15_p4_decode_refuses_all_file_collisions_before_opening_the_log() {
+    let dir = Dir::new();
+    let audio = dir.0.join("audio.wav");
+    let log = dir.0.join("events.jsonl");
+    fs::write(&audio, b"old audio").unwrap();
+    fs::write(&log, b"old log").unwrap();
+    let audio_time = audio.metadata().unwrap().modified().unwrap();
+    let log_time = log.metadata().unwrap().modified().unwrap();
+    let alias = dir.0.join("alias");
+    fs::hard_link(&audio, &alias).unwrap();
+
+    for args in [
+        vec!["--report", path(&alias)],
+        vec!["--report", path(&log)],
+        vec!["--pipeline-stats", path(&audio)],
+        vec!["--report", path(&alias), "--pipeline-stats", path(&audio)],
+    ] {
+        let out = run(&[
+            &["decode", PCM, "-o", path(&audio), "--events", path(&log)][..],
+            &args,
+        ]
+        .concat());
+        status(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("shares a destination"));
+        assert_preserved(&audio, b"old audio", audio_time);
+        assert_preserved(&log, b"old log", log_time);
+    }
+
+    let out = cli(&["decode", PCM, "-o", path(&audio), "--json"])
+        .stdout(fs::File::options().append(true).open(&audio).unwrap())
+        .output()
+        .unwrap();
+    status(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("standard output"));
+    assert_preserved(&audio, b"old audio", audio_time);
+}
+
+#[test]
+fn r15_p4_derived_audio_paths_are_reserved_before_creating_any_output() {
+    let dir = Dir::new();
+    let out = dir.0.join("audio.wav");
+    for (source, flags, name, sidecar) in [
+        (
+            PCM,
+            &["--on-layout-change", "split"][..],
+            "audio.002.wav",
+            "--report",
+        ),
+        (PCM, &["--split-mono"][..], "audio.L.wav", "--events"),
+        (OBJECTS, &["-p", "all"][..], "audio.p2.wav", "--report"),
+        (
+            OBJECTS,
+            &["-p", "all", "--split-mono"][..],
+            "audio.p2.L.wav",
+            "--report",
+        ),
+        (JOC, &["--programme", "all"][..], "audio.g0.wav", "--report"),
+        (
+            OBJECTS,
+            &["--format", "damf"][..],
+            "audio.wav.atmos.audio",
+            "--loss-report",
+        ),
+        (
+            OBJECTS,
+            &["--format", "damf", "--on-layout-change", "split"][..],
+            "audio.wav.002.atmos.metadata",
+            "--loss-report",
+        ),
+    ] {
+        let collision = dir.0.join(name);
+        let mut args = vec![
+            "decode",
+            source,
+            "-o",
+            path(&out),
+            sidecar,
+            path(&collision),
+        ];
+        args.extend_from_slice(flags);
+        let out = run(&args);
+        status(&out, 2);
         assert!(
-            magic.starts_with(b"RIFF") || magic.starts_with(b"RF64") || magic.starts_with(b"BW64"),
-            "the audio was replaced"
+            String::from_utf8_lossy(&out.stderr).contains("shares a destination"),
+            "{args:?}"
         );
+        assert!(fs::read_dir(&dir.0).unwrap().next().is_none(), "{args:?}");
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn r15_p4_redirected_stdin_cannot_be_overwritten_through_a_hard_link() {
+    let dir = Dir::new();
+    let stdin = dir.0.join("source.thd");
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(PCM), &stdin).unwrap();
+    let before = fs::read(&stdin).unwrap();
+    let modified = stdin.metadata().unwrap().modified().unwrap();
+    let alias = dir.0.join("alias.wav");
+    fs::hard_link(&stdin, &alias).unwrap();
+    let log = dir.0.join("events.jsonl");
+    for output in [&stdin, &alias] {
+        let out = cli(&["decode", "-", "-o", path(output), "--events", path(&log)])
+            .stdin(fs::File::open(&stdin).unwrap())
+            .output()
+            .unwrap();
+        status(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("standard input"));
+        assert_preserved(&stdin, &before, modified);
+        assert_preserved(&alias, &before, modified);
+        assert!(!log.exists());
+    }
+    let out = cli(&["decode", "-", "-o", path(&dir.0.join("independent.wav"))])
+        .stdin(fs::File::open(&stdin).unwrap())
+        .output()
+        .unwrap();
+    status(&out, 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn r15_p4_windows_streams_reserve_the_base_file() {
+    let dir = Dir::new();
+    let audio = dir.0.join("audio.wav");
+    let stream = dir.0.join("audio.wav:log");
+    fs::write(&audio, b"existing audio").unwrap();
+    fs::write(&stream, b"existing log").unwrap();
+    let audio_time = audio.metadata().unwrap().modified().unwrap();
+    let stream_time = stream.metadata().unwrap().modified().unwrap();
+    for other in ["AUDIO.WAV:log", "audio.wav::$DATA", "audio.wav:absent"] {
+        let other = dir.0.join(other);
+        let out = run(&["decode", PCM, "-o", path(&audio), "--events", path(&other)]);
+        status(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("shares a destination"));
+        assert_preserved(&audio, b"existing audio", audio_time);
+        assert_preserved(&stream, b"existing log", stream_time);
+    }
+    let absent = dir.0.join("new.wav");
+    let other = dir.0.join("new.wav:log");
+    status(
+        &run(&["decode", PCM, "-o", path(&absent), "--events", path(&other)]),
+        2,
+    );
+    assert!(!absent.exists());
+
+    // A stream of the input itself, with nothing else on the command line.
+    let input = dir.0.join("input.thd");
+    fs::copy(PCM, &input).unwrap();
+    let held = dir.0.join("input.thd:notes");
+    fs::write(&held, b"existing notes").unwrap();
+    let held_time = held.metadata().unwrap().modified().unwrap();
+    for name in ["input.thd:notes", "INPUT.THD:absent"] {
+        let output = dir.0.join(name);
+        status(&run(&["decode", path(&input), "-o", path(&output)]), 2);
+    }
+    assert_preserved(&held, b"existing notes", held_time);
+    assert!(!dir.0.join("input.thd:absent").exists());
+    let free = dir.0.join("free.wav:take");
+    status(&run(&["decode", path(&input), "-o", path(&free)]), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn r15_p4_parent_aliases_and_special_outputs() {
+    use std::os::unix::fs::symlink;
+    let dir = Dir::new();
+    let parent = dir.0.join("target");
+    let alias = dir.0.join("alias");
+    fs::create_dir(&parent).unwrap();
+    symlink(&parent, &alias).unwrap();
+    let audio = parent.join("audio.wav");
+    let report = alias.join("audio.wav");
+    status(
+        &run(&["decode", PCM, "-o", path(&audio), "--report", path(&report)]),
+        2,
+    );
+    assert!(!audio.exists());
+    let lower = parent.join("audio.l.wav");
+    status(
+        &run(&[
+            "decode",
+            PCM,
+            "-o",
+            path(&audio),
+            "--split-mono",
+            "--report",
+            path(&lower),
+        ]),
+        0,
+    );
+    assert!(parent.join("audio.L.wav").is_file() && lower.is_file());
+    status(
+        &run(&["decode", PCM, "-o", "/dev/null", "--report", "/dev/null"]),
+        0,
+    );
+    status(
+        &run(&[
+            "decode",
+            PCM,
+            "--format",
+            "pcm",
+            "-o",
+            "/dev/stdout",
+            "--events",
+            "/dev/null",
+        ]),
+        0,
+    );
+}
+
+#[test]
+fn r15_p4_hrir_wave_and_metadata_are_inputs() {
+    let dir = Dir::new();
+    let wave = dir.0.join("hrir.wav");
+    let json = dir.0.join("hrir.json");
+    fs::write(&wave, b"wave input").unwrap();
+    fs::write(&json, b"metadata input").unwrap();
+    for (p, flags, bytes) in [
+        (&wave, &[][..], &b"wave input"[..]),
+        (&json, &[][..], &b"metadata input"[..]),
+        (&wave, &["--report"][..], &b"wave input"[..]),
+        (&json, &["--events"][..], &b"metadata input"[..]),
+    ] {
+        let modified = p.metadata().unwrap().modified().unwrap();
+        let audio = dir.0.join("audio.wav");
+        let mut args = vec![
+            "decode",
+            OBJECTS,
+            "--render",
+            "binaural",
+            "--hrir",
+            path(&wave),
+            "-o",
+        ];
+        if flags.is_empty() {
+            args.push(path(p));
+        } else {
+            args.push(path(&audio));
+            args.extend_from_slice(flags);
+            args.push(path(p));
+        }
+        let got = run(&args);
+        status(&got, 2);
+        assert!(String::from_utf8_lossy(&got.stderr).contains("shares a destination"));
+        assert_eq!(fs::read(p).unwrap(), bytes);
+        assert_eq!(p.metadata().unwrap().modified().unwrap(), modified);
+        assert!(!audio.exists());
+    }
+}
+
+#[test]
+fn r15_p4_other_file_writers_refuse_collisions_before_work() {
+    let dir = Dir::new();
+    let input = dir.0.join("input.thd");
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(PCM), &input).unwrap();
+    let before = fs::read(&input).unwrap();
+    let modified = input.metadata().unwrap().modified().unwrap();
+    let output = dir.0.join("out.thd");
+    for args in [
+        vec!["repair", path(&input), "-o", path(&input)],
+        vec![
+            "thd-demux",
+            path(&input),
+            "-o",
+            path(&output),
+            "--core",
+            path(&input),
+        ],
+        vec![
+            "thd-demux",
+            path(&input),
+            "-o",
+            path(&output),
+            "--core",
+            path(&output),
+        ],
+        vec![
+            "eac3-joc-config",
+            path(&input),
+            "-o",
+            path(&input),
+            "--dmx-config",
+            "3",
+        ],
+        vec![
+            "eac3-joc-offset",
+            path(&input),
+            "-o",
+            path(&input),
+            "--offset-ts-bits",
+            "12",
+        ],
+        vec!["eac3-ecpl-inject", path(&input), "-o", path(&input)],
+        vec![
+            "eac3-ecpl-inject",
+            path(&input),
+            "-o",
+            path(&output),
+            "--plan",
+            path(&output),
+        ],
+        vec!["verify", path(&input), "--trace-fifo", path(&input)],
+        vec![
+            "verify",
+            path(&input),
+            "--trace-fifo",
+            path(&output),
+            "--events",
+            path(&output),
+        ],
+    ] {
+        let out = run(&args);
+        status(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("shares a destination"));
+        assert_eq!(fs::read(&input).unwrap(), before);
+        assert_eq!(input.metadata().unwrap().modified().unwrap(), modified);
+        assert!(!output.exists());
+    }
+    let base = dir.0.join("scene");
+    let scene = dir.0.join("scene.atmos.metadata");
+    fs::write(&scene, b"scene").unwrap();
+    let modified = scene.metadata().unwrap().modified().unwrap();
+    let out = run(&["atmos-author", path(&scene), "-o", path(&base)]);
+    status(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("shares a destination"));
+    assert_eq!(fs::read(&scene).unwrap(), b"scene");
+    assert_eq!(scene.metadata().unwrap().modified().unwrap(), modified);
+}
+
+#[cfg(windows)]
+#[test]
+fn r15_p4_verbatim_paths_and_dos_devices() {
+    let dir = Dir::new();
+    let audio = dir.0.join("audio.wav");
+    fs::write(&audio, b"old audio").unwrap();
+    let modified = audio.metadata().unwrap().modified().unwrap();
+    let literal = audio.canonicalize().unwrap();
+    let dotted = dir.0.join(".").join("AUDIO.WAV");
+    for alias in [&literal, &dotted] {
+        let out = run(&["decode", PCM, "-o", path(&audio), "--report", path(alias)]);
+        status(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("shares a destination"));
+        assert_preserved(&audio, b"old audio", modified);
+    }
+    let literal_device_name = dir.0.canonicalize().unwrap().join("NUL");
+    status(
+        &run(&[
+            "decode",
+            PCM,
+            "-o",
+            path(&literal_device_name),
+            "--report",
+            path(&literal_device_name),
+        ]),
+        2,
+    );
+    assert!(!literal_device_name.exists());
+    status(&run(&["decode", PCM, "-o", "NUL", "--report", "NUL"]), 0);
+}
+
+#[test]
+fn r15_p4_named_events_work_with_distinct_mono_destinations() {
+    let dir = Dir::new();
+    let audio = dir.0.join("audio.wav");
+    let events = dir.0.join("events.jsonl");
+    let out = run(&[
+        "decode",
+        PCM,
+        "-o",
+        path(&audio),
+        "--split-mono",
+        "--events",
+        path(&events),
+    ]);
+    status(&out, 0);
+    assert!(dir.0.join("audio.L.wav").is_file());
+    assert!(dir.0.join("audio.R.wav").is_file());
+    records(&fs::read(events).unwrap(), 0);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn r15_p4_read_only_reports_cannot_share_the_redirected_audio_file() {
+    let dir = Dir::new();
+    let input = dir.0.join("input.thd");
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(PCM), &input).unwrap();
+    let before = fs::read(&input).unwrap();
+    let modified = input.metadata().unwrap().modified().unwrap();
+    for command in ["info", "verify"] {
+        let out = cli(&[command, path(&input), "--json"])
+            .stdout(fs::File::options().append(true).open(&input).unwrap())
+            .output()
+            .unwrap();
+        status(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("standard output"));
+        assert_preserved(&input, &before, modified);
     }
 }

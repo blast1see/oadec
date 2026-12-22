@@ -190,7 +190,7 @@ impl ChannelLoc {
     /// front pair that table E.1.4 calls `Vhl` and `Vhr`. Configurations 0 and
     /// 3 have five channels and no such pair. Reading the seven-channel
     /// configurations as if they all ended in the rear pair leaves a real
-    /// stream's two height channels unmapped: Green Book's Dolby Digital Plus
+    /// stream's two height channels unmapped: title-082's Dolby Digital Plus
     /// track is configuration 4 over `L C R Ls Rs LFE Vhl Vhr`.
     #[must_use]
     pub const fn joc_input(self, dmx_config: u8) -> Option<usize> {

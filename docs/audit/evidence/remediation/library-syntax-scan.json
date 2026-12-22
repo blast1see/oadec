@@ -60,17 +60,17 @@
    "size_mismatches": 0,
    "non_zero_padding": 0,
    "streams_with_sparse": [
-    "Dangal (2016).mkv#3"
+    "title-051.mkv#3"
    ],
    "streams_with_coarse": [
-    "Indiana Jones and the Dial of Destiny (2023).mkv#2",
-    "Dangal (2016).mkv#2",
-    "Dangal (2016).mkv#3",
-    "Klaus (2019).mkv#1",
-    "The Lord of the Rings The Two Towers (2002).mkv#2",
-    "The Hobbit The Desolation of Smaug (2013).mkv#2",
-    "Jurassic Park (1993).mkv#3",
-    "Back to the Future (1985).mkv#3"
+    "title-091.mkv#2",
+    "title-051.mkv#2",
+    "title-051.mkv#3",
+    "title-110.mkv#1",
+    "title-191.mkv#2",
+    "title-184.mkv#2",
+    "title-105.mkv#3",
+    "title-026.mkv#3"
    ],
    "streams_with_two_data_points": []
   },
@@ -84,7 +84,7 @@
  "what_changed_in_the_negatives": [
   {
    "was": "sparse and coarse appear only in streaming material",
-   "now": "false. Dangal, a Blu-ray remux, carries 15 sparse objects, and eight streams across discs and streaming carry coarse quantisation."
+   "now": "false. title-051, a Blu-ray remux, carries 15 sparse objects, and eight streams across discs and streaming carry coarse quantisation."
   },
   {
    "was": "downmix configurations 1, 2 and 4 never occur; relabelling cannot make any",
@@ -93,9 +93,9 @@
  ],
  "configuration_4": {
   "titles": [
-   "Green Book (2018), track 3",
-   "Dangal (2016), track 3",
-   "Jurassic Park (1993), track 4"
+   "title-082, track 3",
+   "title-051, track 3",
+   "title-105, track 4"
   ],
   "structure": "every one is an AC-3 core plus an E-AC-3 dependent substream, chanmap 0xa010, giving L C R Ls Rs LFE Vhl Vhr -- a 5.1.2 programme. Before the dependent-substream work these decoded as 5.1 and the configuration was structurally unreachable, which is why it had never been seen.",
   "defect_found": {
@@ -104,7 +104,7 @@
    "fix": "ChannelLoc::joc_input takes the configuration"
   },
   "against_dolby": {
-   "green_book": {
+   "title_082": {
     "default_window_samples_200000_to_1400000": {
      "worst_db": 50.13,
      "median_db": 51.97,
@@ -165,9 +165,9 @@
   "utc": "2026-09-10T19:25:56.390474+00:00",
   "clause": "TS 103 420 clause 8.2: when dependent substreams exist, the EMDF container carrying the object metadata shall be in the last dependent substream of the bitstream",
   "why_it_had_never_been_checked": "it needs a stream that has both a dependent substream and object metadata, and no stream measured before had both. The counter that reports a container found in the independent part while dependents exist was added as evidence and had nothing to report on.",
-  "material": "the configuration 4 streams: Green Book and Dangal, ten minutes each",
+  "material": "the configuration 4 streams: title-082 and title-051, ten minutes each",
   "measured": {
-   "green_book": {
+   "title_082": {
     "dependent_frames": 18750,
     "containers": 18750,
     "containers_in_independent_substream": 0

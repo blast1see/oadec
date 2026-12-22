@@ -7,10 +7,10 @@
  "branch_binary_sha256": "5cd48fc596613885eb7d00230cb7fab90bba340515880938d598dca4a3f45ae5",
  "why": "The table was fitted on three titles; three fresh titles leave their residual in exactly that subband.",
  "method": "quad_diag.py: Dolby's operator R(f) measured per title with tools/gen_joc_quadrature.py's method; the current table's weighted error against it; each title's own 37-tap fit; pooled refits scored on every title; and the part of Dolby-minus-flat no per-frequency complex gain explains",
- "reading": "the same fixed network on all twelve titles (e.g. 48 Hz: |R| 0.375-0.403 at -88 to -94 deg); the table is within 1-3 dB of each title's own best fit on ten titles and pooled refits are worse, so the table is not the problem; -22 to -37 dB (-15/-17 dB on two titles) of Dolby-minus-flat is explained by no fixed R(f), which points at the order of the network and the time-varying matrix. An experiment on a side branch (exp/lowband-after-matrix) tested that suspect and ruled it out. Its default reading decodes all six fresh titles to exactly the released numbers; every alternative (the correction after the matrix at pairings -1, 0 and +1, and subband 0 mixed with the matrix one slot early or late) moves subband 0 further from Dolby wherever it changes anything, the median object by 1.7 to 18.1 dB: Mercy 40.30 to 32.67-37.70, A Man Called Otto 44.12 to 41.18-42.39, Damsel 50.98 to 37.88-43.52, Kar Kardesligi 53.72 to 35.61-48.77. The order oadec uses is the best of the six; the cause of the remaining residual is open",
+ "reading": "the same fixed network on all twelve titles (e.g. 48 Hz: |R| 0.375-0.403 at -88 to -94 deg); the table is within 1-3 dB of each title's own best fit on ten titles and pooled refits are worse, so the table is not the problem; -22 to -37 dB (-15/-17 dB on two titles) of Dolby-minus-flat is explained by no fixed R(f), which points at the order of the network and the time-varying matrix. An experiment on a side branch (exp/lowband-after-matrix) tested that suspect and ruled it out. Its default reading decodes all six fresh titles to exactly the released numbers; every alternative (the correction after the matrix at pairings -1, 0 and +1, and subband 0 mixed with the matrix one slot early or late) moves subband 0 further from Dolby wherever it changes anything, the median object by 1.7 to 18.1 dB: Mercy 40.30 to 32.67-37.70, title-009 44.12 to 41.18-42.39, title-050 50.98 to 37.88-43.52, title-106 53.72 to 35.61-48.77. The order oadec uses is the best of the six; the cause of the remaining residual is open",
  "data": {
   "titles": {
-   "disclosure-web-head": {
+   "title-056-web-head": {
     "group": "audit",
     "basis_energy": 4775841.416285492,
     "current_table_error_db": -31.36,
@@ -55,7 +55,7 @@
      ]
     }
    },
-   "kingsman-joc-head": {
+   "title-108-joc-head": {
     "group": "audit",
     "basis_energy": 9740702.853774223,
     "current_table_error_db": -25.09,
@@ -100,7 +100,7 @@
      ]
     }
    },
-   "knivesout-joc-head": {
+   "title-111-joc-head": {
     "group": "audit",
     "basis_energy": 11611.162142679765,
     "current_table_error_db": -41.26,
@@ -145,7 +145,7 @@
      ]
     }
    },
-   "extraction-web-head": {
+   "title-068-web-head": {
     "group": "audit",
     "basis_energy": 8306697.361512018,
     "current_table_error_db": -33.42,
@@ -190,7 +190,7 @@
      ]
     }
    },
-   "glassonion-web-head": {
+   "title-080-web-head": {
     "group": "audit",
     "basis_energy": 74212.28986157237,
     "current_table_error_db": -26.17,
@@ -235,7 +235,7 @@
      ]
     }
    },
-   "br2049-joc-head": {
+   "title-037-joc-head": {
     "group": "audit",
     "basis_energy": 1336835331.2642379,
     "current_table_error_db": -32.66,
@@ -280,7 +280,7 @@
      ]
     }
    },
-   "mercy-2026": {
+   "title-121": {
     "group": "fresh",
     "basis_energy": 48091686.853389196,
     "current_table_error_db": -39.63,
@@ -325,7 +325,7 @@
      ]
     }
    },
-   "a-man-called-otto-2022": {
+   "title-009": {
     "group": "fresh",
     "basis_energy": 1124743.8625994625,
     "current_table_error_db": -35.5,
@@ -370,7 +370,7 @@
      ]
     }
    },
-   "damsel-2024": {
+   "title-050": {
     "group": "fresh",
     "basis_energy": 68745177.20778506,
     "current_table_error_db": -35.34,
@@ -415,7 +415,7 @@
      ]
     }
    },
-   "lion-of-the-desert-1980": {
+   "title-116": {
     "group": "fresh",
     "basis_energy": 132206.85992368302,
     "current_table_error_db": -34.12,
@@ -460,7 +460,7 @@
      ]
     }
    },
-   "kar-kardesligi-2024": {
+   "title-106": {
     "group": "fresh",
     "basis_energy": 32334476.20030611,
     "current_table_error_db": -15.63,
@@ -505,7 +505,7 @@
      ]
     }
    },
-   "dexter-resurrection-s01e01-a-beating-hea": {
+   "title-055-s01e01": {
     "group": "fresh",
     "basis_energy": 2083132.6804646426,
     "current_table_error_db": -20.23,
@@ -633,18 +633,18 @@
     -0.002209626601950518
    ],
    "per_title_error_db": {
-    "disclosure-web-head": -30.35,
-    "kingsman-joc-head": -22.21,
-    "knivesout-joc-head": -20.66,
-    "extraction-web-head": -29.67,
-    "glassonion-web-head": -16.43,
-    "br2049-joc-head": -36.87,
-    "mercy-2026": -16.0,
-    "a-man-called-otto-2022": -16.2,
-    "damsel-2024": -33.81,
-    "lion-of-the-desert-1980": -18.0,
-    "kar-kardesligi-2024": -11.25,
-    "dexter-resurrection-s01e01-a-beating-hea": -20.31
+    "title-056-web-head": -30.35,
+    "title-108-joc-head": -22.21,
+    "title-111-joc-head": -20.66,
+    "title-068-web-head": -29.67,
+    "title-080-web-head": -16.43,
+    "title-037-joc-head": -36.87,
+    "title-121": -16.0,
+    "title-009": -16.2,
+    "title-050": -33.81,
+    "title-116": -18.0,
+    "title-106": -11.25,
+    "title-055-s01e01": -20.31
    }
   },
   "pooled_fresh": {
@@ -691,18 +691,18 @@
     0.0006307725816142697
    ],
    "per_title_error_db": {
-    "disclosure-web-head": -31.49,
-    "kingsman-joc-head": -24.71,
-    "knivesout-joc-head": -41.19,
-    "extraction-web-head": -34.91,
-    "glassonion-web-head": -24.41,
-    "br2049-joc-head": -32.7,
-    "mercy-2026": -41.66,
-    "a-man-called-otto-2022": -35.62,
-    "damsel-2024": -36.06,
-    "lion-of-the-desert-1980": -34.11,
-    "kar-kardesligi-2024": -15.57,
-    "dexter-resurrection-s01e01-a-beating-hea": -20.1
+    "title-056-web-head": -31.49,
+    "title-108-joc-head": -24.71,
+    "title-111-joc-head": -41.19,
+    "title-068-web-head": -34.91,
+    "title-080-web-head": -24.41,
+    "title-037-joc-head": -32.7,
+    "title-121": -41.66,
+    "title-009": -35.62,
+    "title-050": -36.06,
+    "title-116": -34.11,
+    "title-106": -15.57,
+    "title-055-s01e01": -20.1
    }
   },
   "pooled_all": {
@@ -749,22 +749,22 @@
     0.0006977420195924619
    ],
    "per_title_error_db": {
-    "disclosure-web-head": -32.02,
-    "kingsman-joc-head": -24.78,
-    "knivesout-joc-head": -30.71,
-    "extraction-web-head": -33.33,
-    "glassonion-web-head": -23.34,
-    "br2049-joc-head": -34.57,
-    "mercy-2026": -27.98,
-    "a-man-called-otto-2022": -28.02,
-    "damsel-2024": -34.57,
-    "lion-of-the-desert-1980": -29.39,
-    "kar-kardesligi-2024": -15.62,
-    "dexter-resurrection-s01e01-a-beating-hea": -20.17
+    "title-056-web-head": -32.02,
+    "title-108-joc-head": -24.78,
+    "title-111-joc-head": -30.71,
+    "title-068-web-head": -33.33,
+    "title-080-web-head": -23.34,
+    "title-037-joc-head": -34.57,
+    "title-121": -27.98,
+    "title-009": -28.02,
+    "title-050": -34.57,
+    "title-116": -29.39,
+    "title-106": -15.62,
+    "title-055-s01e01": -20.17
    }
   },
   "order_experiment": {
-   "binary": "oadec-work/verify-2026-09-14/wt/lowband-experiment/target/release/oadec.exe",
+   "binary": "work/verify-2026-09-14/wt/lowband-experiment/target/release/oadec.exe",
    "reference": "dlbac3dec out-ch-config=21 drc-suppress drc-mode=custom-0 drop-delay",
    "window": "samples 200000 to 1400000",
    "variants": [
@@ -776,7 +776,7 @@
     "band0-shift:+1"
    ],
    "titles": {
-    "mercy-2026": {
+    "title-121": {
      "released_binary": {
       "objects": 15,
       "worst_full": 28.72,
@@ -1634,7 +1634,7 @@
       ]
      }
     },
-    "a-man-called-otto-2022": {
+    "title-009": {
      "released_binary": {
       "objects": 9,
       "worst_full": 29.74,
@@ -1649,7 +1649,7 @@
       "exit": 0,
       "secs": 0.9,
       "stderr_tail": [
-       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in oadec-work/verify-2026-09-14/exp\\a-man-called-otto-2022-baseline.atmos.audio",
+       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in work/verify-2026-09-14/exp\\title-009-baseline.atmos.audio",
        "metadata: 940 payloads, 22 events (0 restating payloads, 0 out-of-order events), 0 payload errors; 0 frames without JOC, 0 without OAMD",
        "core: 940 frames decoded, 0 decode errors, 0.83 s (36x realtime)"
       ],
@@ -1742,7 +1742,7 @@
       "exit": 0,
       "secs": 0.9,
       "stderr_tail": [
-       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in oadec-work/verify-2026-09-14/exp\\a-man-called-otto-2022-after-matrix.atmos.audio",
+       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in work/verify-2026-09-14/exp\\title-009-after-matrix.atmos.audio",
        "metadata: 940 payloads, 22 events (0 restating payloads, 0 out-of-order events), 0 payload errors; 0 frames without JOC, 0 without OAMD",
        "core: 940 frames decoded, 0 decode errors, 0.85 s (35x realtime)"
       ],
@@ -1835,7 +1835,7 @@
       "exit": 0,
       "secs": 0.9,
       "stderr_tail": [
-       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in oadec-work/verify-2026-09-14/exp\\a-man-called-otto-2022-after-matrix_-1.atmos.audio",
+       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in work/verify-2026-09-14/exp\\title-009-after-matrix_-1.atmos.audio",
        "metadata: 940 payloads, 22 events (0 restating payloads, 0 out-of-order events), 0 payload errors; 0 frames without JOC, 0 without OAMD",
        "core: 940 frames decoded, 0 decode errors, 0.85 s (35x realtime)"
       ],
@@ -1928,7 +1928,7 @@
       "exit": 0,
       "secs": 0.9,
       "stderr_tail": [
-       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in oadec-work/verify-2026-09-14/exp\\a-man-called-otto-2022-after-matrix_p1.atmos.audio",
+       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in work/verify-2026-09-14/exp\\title-009-after-matrix_p1.atmos.audio",
        "metadata: 940 payloads, 22 events (0 restating payloads, 0 out-of-order events), 0 payload errors; 0 frames without JOC, 0 without OAMD",
        "core: 940 frames decoded, 0 decode errors, 0.84 s (36x realtime)"
       ],
@@ -2021,7 +2021,7 @@
       "exit": 0,
       "secs": 0.9,
       "stderr_tail": [
-       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in oadec-work/verify-2026-09-14/exp\\a-man-called-otto-2022-band0-shift_-1.atmos.audio",
+       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in work/verify-2026-09-14/exp\\title-009-band0-shift_-1.atmos.audio",
        "metadata: 940 payloads, 22 events (0 restating payloads, 0 out-of-order events), 0 payload errors; 0 frames without JOC, 0 without OAMD",
        "core: 940 frames decoded, 0 decode errors, 0.83 s (36x realtime)"
       ],
@@ -2114,7 +2114,7 @@
       "exit": 0,
       "secs": 0.9,
       "stderr_tail": [
-       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in oadec-work/verify-2026-09-14/exp\\a-man-called-otto-2022-band0-shift_p1.atmos.audio",
+       "DAMF: 1443584 frames x 16 channels (0:00:30.075) in work/verify-2026-09-14/exp\\title-009-band0-shift_p1.atmos.audio",
        "metadata: 940 payloads, 22 events (0 restating payloads, 0 out-of-order events), 0 payload errors; 0 frames without JOC, 0 without OAMD",
        "core: 940 frames decoded, 0 decode errors, 0.87 s (35x realtime)"
       ],
@@ -2204,7 +2204,7 @@
       ]
      }
     },
-    "damsel-2024": {
+    "title-050": {
      "released_binary": {
       "objects": 11,
       "worst_full": 44.28,
@@ -2870,7 +2870,7 @@
       ]
      }
     },
-    "lion-of-the-desert-1980": {
+    "title-116": {
      "released_binary": {
       "objects": 5,
       "worst_full": 35.35,
@@ -3248,7 +3248,7 @@
       ]
      }
     },
-    "kar-kardesligi-2024": {
+    "title-106": {
      "released_binary": {
       "objects": 9,
       "worst_full": 39.39,
@@ -3818,7 +3818,7 @@
       ]
      }
     },
-    "dexter-resurrection-s01e01-a-beating-hea": {
+    "title-055-s01e01": {
      "released_binary": {
       "objects": 5,
       "worst_full": 49.61,

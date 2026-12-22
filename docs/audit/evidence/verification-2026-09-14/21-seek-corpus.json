@@ -8,7 +8,7 @@
   "method": "verify-2026-09-14/measure_seek.py: for each clip a full decode of presentation 2 to raw PCM, then a decode with --start at each time; the started output is compared byte for byte against the last N bytes of the full output, and the announced sample is checked against the byte offset (offset must be the announced sample count times the bytes of a frame). Edges run separately: past the end, negative, non-numeric, smaller than one access unit, and WAVE.",
   "cases": [
     {
-      "clip": "pi-head50m.thd",
+      "clip": "title-137-head50m.thd",
       "presentation": "2",
       "full": {
         "rc": 7,
@@ -70,7 +70,7 @@
       ]
     },
     {
-      "clip": "pi-head50m.mlp",
+      "clip": "title-137-head50m.mlp",
       "presentation": "2",
       "full": {
         "rc": 7,
@@ -94,7 +94,7 @@
       ]
     },
     {
-      "clip": "shaun-head20m.thd",
+      "clip": "title-157-head20m.thd",
       "presentation": "2",
       "full": {
         "rc": 7,
@@ -118,7 +118,7 @@
       ]
     },
     {
-      "clip": "talktome-head.thd",
+      "clip": "title-171-head.thd",
       "presentation": "2",
       "full": {
         "rc": 0,
@@ -142,7 +142,7 @@
       ]
     },
     {
-      "clip": "thd-96k-revenant.thd",
+      "clip": "thd-96k-title-199.thd",
       "presentation": "2",
       "full": {
         "rc": 0,
@@ -166,7 +166,7 @@
       ]
     },
     {
-      "clip": "concat-pi-shaun.thd",
+      "clip": "concat-title-137-title-157.thd",
       "presentation": "2",
       "full": {
         "rc": 2,
@@ -199,7 +199,7 @@
       ],
       "rc": 2,
       "bytes": 0,
-      "said": "error: no TrueHD access unit or E-AC-3 syncframe found in pi-head50m.thd"
+      "said": "error: no TrueHD access unit or E-AC-3 syncframe found in title-137-head50m.thd"
     },
     {
       "case": "a negative start",
@@ -248,5 +248,5 @@
     }
   ],
   "outcome": "The first edge recorded here is the defect, not the behaviour: a start past the end exited 2 -- the right code -- while saying 'no TrueHD access unit or E-AC-3 syncframe found', which is false of a file holding 126 895 access units. That complaint belongs to an empty or unframed file. It now says how long the stream actually is: '--start 99999 s is past the end of the stream, which is 105.746 s long (126895 access units, 5075800 samples)', held by a_start_past_the_end_of_the_stream_names_its_own_cause. An empty file, an unframed file, and a run with no --start were re-checked and still get the original complaint.",
-  "reading": "9 starts across 6 titles: every started decode is the byte-identical tail of a full decode, every announced sample is truthful (the byte offset is exactly the announced sample count times 24 bytes per frame, 8 channels of 24-bit), and every exit code equals the one the full decode of the same clip returns -- 7 where the clip is a truncated head, 2 at the append in concat-pi-shaun, 0 where the stream is whole. The WAVE header declares what was written, not the length of the stream."
+  "reading": "9 starts across 6 titles: every started decode is the byte-identical tail of a full decode, every announced sample is truthful (the byte offset is exactly the announced sample count times 24 bytes per frame, 8 channels of 24-bit), and every exit code equals the one the full decode of the same clip returns -- 7 where the clip is a truncated head, 2 at the append in concat-title-137-title-157, 0 where the stream is whole. The WAVE header declares what was written, not the length of the stream."
 }

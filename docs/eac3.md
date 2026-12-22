@@ -510,7 +510,7 @@ four are the same specification, and for enhanced coupling they disagree.
   times `sqrt(3)`. The centre of six 5.1 streams with spectral extension, the
   ones the rule was read off among them, stood 3,0 to 17,1 dB above its
   difference from Dolby's decode and stands 63,8 to 81,6 dB above it; that of
-  `pi-head-spx192.ec3`, opened after the rule was written down, stood at 47,4
+  `title-137-head-spx192.ec3`, opened after the rule was written down, stood at 47,4
   and stands at 71,9.
   `--no-dither` does not turn this noise off. It is drawn from the same state,
   which has then not been moved by the mantissas. Not measured: frames of fewer
@@ -783,7 +783,7 @@ transform drops what the rotation moves out of it.
 
 **The default reading against Dolby's decoder.** Measured again with the
 Reference Player's `dlbac3dec` element (`drc-suppress=true
-drc-mode=custom-0 drop-delay=true`) on `pi-head-aht384.ec3` converted three
+drc-mode=custom-0 drop-delay=true`) on `title-137-head-aht384.ec3` converted three
 ways by `eac3-ecpl-inject --plan`: every angle and chaos code zero, every
 code of both spread over the channels and bands, and one amplitude code a
 frame (0 to 31 in turn, angle and chaos zero). The first two decode to the
@@ -976,7 +976,7 @@ the fields and applies nothing.
   streams.
 - **Measured effect.** Over the corrected samples of a stream, the distance to
   the Dolby decode, in dB below it, without the tool and with it: 0,9 and
-  21,8 on `pi-head-spx192.ec3`, a 5.1 stream of Dolby's own encoder with 24
+  21,8 on `title-137-head-spx192.ec3`, a 5.1 stream of Dolby's own encoder with 24
   transients; -6,1 and 29,5 on pink noise in level steps (4) and 1,9 and 26,7
   on bursts (18), both stereo at 64 kbit/s from another encoder; -1,6 and
   35,5 (5) and 2,4 and 26,0 (35) on the heads of two film tracks, stereo and
@@ -1000,7 +1000,7 @@ the fields and applies nothing.
 ## A frame that ends inside its own tail
 
 A frame closes with at least `auxdatae` and the error check, eighteen bits. On
-`The 400 Blows` (1959, AC-3 2.0 at 192 kbit/s) one frame in 1 875 ends three
+`title-172` (AC-3 2.0 at 192 kbit/s) one frame in 1 875 ends three
 bits inside that space. Its CRC checks, and FFmpeg, the Dolby decoder and this
 one all produce audio for it that agrees to the usual dither floor: measured
 against FFmpeg, frame 224 sits at 44,5 dB, its neighbours at 50,1 and 50,4.

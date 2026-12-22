@@ -55,7 +55,7 @@ Everything else it lists is an addition under `evidence/remediation/`.
 ### Symptom
 
 A real Dolby Digital Plus 7.1 programme decoded to 5.1 and `verify` called the
-file clean. On a 60-second cut of the 1917 remux's secondary track:
+file clean. On a 60-second cut of the title-002 remux's secondary track:
 
 | Decoder | samples | channels |
 |---|---:|---:|
@@ -255,8 +255,8 @@ and two decoders' dither is not a measurement.
 All 40 decode to eight channels and FFmpeg agrees on the count for every one. Of
 320 channel comparisons, 271 matched by at least 10 dB, 5 won by less, 44 were
 silent, and **none was mismatched**. The five narrow cases are content rather
-than placement: Jurassic Park's two height channels carry nearly the same signal,
-and Vertigo's surrounds sit between −66 and −76 dBFS where most of what is
+than placement: title-105's two height channels carry nearly the same signal,
+and title-215's surrounds sit between −66 and −76 dBFS where most of what is
 compared is the two decoders' noise.
 
 Two custom channel maps occur in the wild, and the second was a surprise:
@@ -367,7 +367,7 @@ cannot drift.
 `docs/exit-codes.md` writes the policy down: 0 clean, 2 fatal, 7 an integrity
 fault affecting what was delivered. Output is still written — throwing away
 audio that decodes is the wrong trade, and this project already declined it once
-over a frame in *The 400 Blows* that FFmpeg, Dolby and oadec all agree on. What
+over a frame in *title-172* that FFmpeg, Dolby and oadec all agree on. What
 changed is that the run says what it found and does not exit clean. There is no
 flag to turn the verdict off.
 
@@ -415,16 +415,16 @@ that gap turned it into a demonstrated defect.
 
 Frames carrying sparse matrices decode to objects that bear almost no relation
 to Dolby's. Per-object median distance on the first sparse material found, the
-three frames of two Extraction clips, against the frames either side of them:
+three frames of two title-068 clips, against the frames either side of them:
 
 | Frame | oadec | frames either side |
 |---|---:|---:|
-| Extraction 63 325 | 1,05 dB | 38-48 dB |
-| Extraction 208 315 | −3,23 dB | 55-58 dB |
-| Extraction 208 333 | −13,48 dB | 54-56 dB |
+| title-068 63 325 | 1,05 dB | 38-48 dB |
+| title-068 208 315 | −3,23 dB | 55-58 dB |
+| title-068 208 333 | −13,48 dB | 54-56 dB |
 
-Seven more sparse frames were cut later — one more from Extraction and the
-whole of Glass Onion's and Red Notice's — and they behave the same way:
+Seven more sparse frames were cut later — one more from title-068 and the
+whole of title-080's and title-150's — and they behave the same way:
 −16 to +6 dB where the same clips run at 52 to 60 elsewhere.
 
 ### Why the audit could not see it
@@ -481,7 +481,7 @@ so it is pinned by a unit test rather than by a measurement.
 
 `evidence/remediation/sparse-differential.json`. **Every** sparse frame in the
 library is measured: ten frames, 150 object updates, three streaming titles, five
-clips cut around the frames `verify --json` names. Glass Onion and Red Notice
+clips cut around the frames `verify --json` names. title-080 and title-150
 had never been decoded against Dolby on their sparse frames at all, and one of
 Extraction's four had been missed; the first round of this work had three of
 the ten.
@@ -492,13 +492,13 @@ frames of the same decode of the same material:
 
 | Clip | Sparse frames | as printed | + zero gain, resolved index | + unbroken chain |
 |---|---|---:|---:|---:|
-| Extraction A | 1 | −36,9 dB | −13,8 dB | **−9,9 dB** |
-| Extraction B | 2 | −71,3 dB | −12,1 dB | **−4,7 dB** |
-| Extraction C | 1 | −46,3 dB | −19,7 dB | **−5,7 dB** |
-| Glass Onion | 5 | −75,2 dB | −50,1 dB | **−9,2 dB** |
-| Red Notice | 1 | −58,7 dB | −10,7 dB | **−4,9 dB** |
+| title-068 A | 1 | −36,9 dB | −13,8 dB | **−9,9 dB** |
+| title-068 B | 2 | −71,3 dB | −12,1 dB | **−4,7 dB** |
+| title-068 C | 1 | −46,3 dB | −19,7 dB | **−5,7 dB** |
+| title-080 | 5 | −75,2 dB | −50,1 dB | **−9,2 dB** |
+| title-150 | 1 | −58,7 dB | −10,7 dB | **−4,9 dB** |
 
-Glass Onion is where the third correction shows: two corrections leave its five
+title-080 is where the third correction shows: two corrections leave its five
 frames 50 dB below their clip, all three bring them to 9. In absolute terms the
 ten sparse frames end at 34,6 to 68,4 dB against clip levels of 44 to 60.
 
@@ -514,7 +514,7 @@ was already right: 50 to 57 dB, unchanged.
 
 The material that settles it came later, from a streaming collection the user
 pointed at: 3 375 sparse objects across eleven streams, where the whole corpus
-before it had 150. One clip of Extraction 2 holds 825 of them in 55 frames and
+before it had 150. One clip of title-069 holds 825 of them in 55 frames and
 carries **no steep object at all**, which separates the two for the first time.
 
 | | sparse frames | the rest of the clip |
@@ -530,7 +530,7 @@ What remains is one frame, and it is the one that is also steep with offset 23:
 one more question**; the section below says so.
 
 **The combination is not the cause either.** `verify --json` now counts objects
-that are sparse and steep at once and reports where they are, and Extraction 2
+that are sparse and steep at once and reports where they are, and title-069
 carries 120 of them across eight frames. A clip around two of them measures
 51,32 and 49,57 dB against a clip median of 48,76 -- at or above their clip's
 level, with neighbours at 56 to 63. Nor is a large switch offset the cause: both
@@ -560,7 +560,7 @@ The other boundaries are the control and are identical between the two decodes,
 because the reading touches only sparse frames. Under the reading in use the
 sparse boundaries are quieter than the ordinary ones; under the printed reading
 they are noisier and the worst is nearly twice as big. Three smaller clips point
-the same way, Red Notice most clearly at 2,60 against 4,59.
+the same way, title-150 most clearly at 2,60 against 4,59.
 
 This is worth much less than the 50 dB the corrections are worth against Dolby,
 and it answers something that measurement cannot. The effect is small — a fifth
@@ -569,7 +569,7 @@ badly affected either way. `evidence/remediation/sparse-continuity.json`.
 
 ### There is no outlier
 
-The frame is Extraction (2020) frame 63325 — not Glass Onion, whose sparse
+The frame is title-068 frame 63325 — not title-080, whose sparse
 frames carry no steep object at all and measure 50 to 68 dB from four different
 clip windows. It is sparse, steep and coarse at once, fifteen objects all three,
 which is why every correction moved it: as decoded 34,55 dB, with the printed
@@ -588,8 +588,8 @@ spread is wide:
 
 Nine frames of the first window are worse, down to 22,85 dB, and none of them is
 sparse; forty-seven are worse in the second, down to 21,37. The passage as a
-whole sits at 40 to 42 dB where Extraction 2's sparse clip sits at 46,78 and
-Glass Onion's at 58. A frame six decibels under its window's median, with
+whole sits at 40 to 42 dB where title-069's sparse clip sits at 46,78 and
+title-080's at 58. A frame six decibels under its window's median, with
 forty-seven frames beneath it, is not something left to explain.
 
 The mistake was comparing one frame with a clip median and never asking where it
@@ -646,9 +646,9 @@ one takes 1 to 24. Over three whole streams and 515 205 steep objects:
 
 | | steep objects | offsets seen | at 24 |
 |---|---:|---|---:|
-| Glass Onion | 181 080 | every value 1 to 24, none outside | 7 410 |
-| Extraction | 143 730 | every value 1 to 24, none outside | 4 620 |
-| Red Notice | 190 395 | every value 1 to 24, none outside | 7 920 |
+| title-080 | 181 080 | every value 1 to 24, none outside | 7 410 |
+| title-068 | 143 730 | every value 1 to 24, none outside | 4 620 |
+| title-150 | 190 395 | every value 1 to 24, none outside | 7 920 |
 
 Zero never occurs and 24 does, which is what a one-based field looks like and
 not what a zero-based one looks like.
@@ -673,26 +673,26 @@ and both are compared per object against Dolby's object decoder in the window
 Ten titles. Six carry steep objects; four are the negative control and are
 bit-identical under the two readings, because a stream with no steep object
 cannot reach the code that changed. The sixth came last, from the streaming
-collection: an Extraction 2 clip carrying 1 020 steep objects, a different
+collection: an title-069 clip carrying 1 020 steep objects, a different
 encoder generation from the disc remuxes, better on every measure and with its
 inter-object correlation structure halved.
 
 | Title | Steep objects | Worst, as printed | Worst, corrected | Median |
 |---|---:|---:|---:|---|
-| Glass Onion | 195 | 25,24 dB | **49,93 dB** | 47,76 → 65,44 |
-| The Jackal | 840 | 26,77 dB | **35,12 dB** | 37,89 → 39,34 |
-| Shaun of the Dead | 30 | 40,75 dB | **43,62 dB** | 46,79 → 53,79 |
-| Red Notice | 105 | 36,21 dB | 36,21 dB | unchanged |
-| Extraction | 30 | 50,51 dB | 50,51 dB | unchanged |
-| Extraction 2 | 1 020 | 21,74 dB | **30,30 dB** | 27,11 → 36,70 |
+| title-080 | 195 | 25,24 dB | **49,93 dB** | 47,76 → 65,44 |
+| title-177 | 840 | 26,77 dB | **35,12 dB** | 37,89 → 39,34 |
+| title-157 | 30 | 40,75 dB | **43,62 dB** | 46,79 → 53,79 |
+| title-150 | 105 | 36,21 dB | 36,21 dB | unchanged |
+| title-068 | 30 | 50,51 dB | 50,51 dB | unchanged |
+| title-069 | 1 020 | 21,74 dB | **30,30 dB** | 27,11 → 36,70 |
 
-The Jackal came last, from the sweep that measured which outputs the corrections
+title-177 came last, from the sweep that measured which outputs the corrections
 changed: it carries more steep objects than any title measured before it and had
 no reference until then. Two of its damaged frames go 26,51 → 37,76 and
 31,46 → 39,18 dB while the rest do not move, which is the same shape as
-Glass Onion's.
+title-080's.
 
-Per frame it is sharper. Of Glass Onion's thirteen frames with steep objects,
+Per frame it is sharper. Of title-080's thirteen frames with steep objects,
 four were damaged and nine were already right:
 
 | Frame | as printed | corrected |
@@ -703,7 +703,7 @@ four were damaged and nine were already right:
 | 929 | 34,09 dB | 64,37 dB |
 | the other nine | 58 to 65 dB | identical |
 
-and Shaun of the Dead's frame 581 goes from 23,51 dB to 58,90.
+and title-157's frame 581 goes from 23,51 dB to 58,90.
 
 Where the two matrices either side of the switch are nearly equal the reading
 makes no audible difference, which is why two titles that do carry steep
@@ -838,7 +838,7 @@ loudest in reports a position at the room edge rather than the authored one,
 which is what a spread across the room gives. So size is not carried; it is
 rendered, and the decoder is reading correctly what the encoder wrote.
 
-Neither is peculiar to authored material. Pi decoded from TrueHD and Disclosure
+Neither is peculiar to authored material. title-137 decoded from TrueHD and title-056
 decoded from E-AC-3 JOC carry gain 0 and size 0,0 on every object of every
 event, so nothing in the wild exercises these fields either.
 
@@ -863,10 +863,10 @@ the encoder resamples a trajectory onto its own grid.
 
 ## The Dolby refusal, chased again
 
-Dolby's TrueHD decoder opens the object presentation on Pi, Talk to Me and
-Braveheart and refuses it on Shaun of the Dead, Knives Out and Kingsman. The
+Dolby's TrueHD decoder opens the object presentation on title-137, title-171 and
+title-038 and refuses it on title-157, title-111 and title-108. The
 audit found `2ch_control_enabled` perfectly correlated across the six, set it in
-all 383 major syncs of a Shaun clip with the CRC repaired, saw no change, and
+all 383 major syncs of a title-157 clip with the CRC repaired, saw no change, and
 concluded the field was not causal.
 
 Three things came out of going back to it. Read them as the six-title round they
@@ -882,8 +882,8 @@ refused.
 
 **Nothing in the header separates the sets.** Across all 74 fields oadec reports
 from the major sync and the 16-channel declaration, not one separates the three
-accepted from the three refused. Shaun of the Dead and Knives Out are
-indistinguishable from Pi and Braveheart: four substreams,
+accepted from the three refused. title-157 and title-111 are
+indistinguishable from title-137 and title-038: four substreams,
 `extended_substream_info` 3, flags 0x1000, presentation masks 1/3/7/15, and a
 16-channel declaration of 12 channels, 11 dynamic objects, dialogue norm 31,
 mix level 35. One is accepted and the other refused.
@@ -899,17 +899,17 @@ other gave this, which two later sections take apart:
 
 | Title | `2ch_control_enabled` | Dolby |
 |---|---|---|
-| Pi | 1, as authored | accepted |
-| Pi | 0, cleared | **refused** |
-| Braveheart | 1, as authored | accepted |
-| Braveheart | 0, cleared | **refused** |
-| Shaun of the Dead | 0, as authored | refused |
-| Shaun of the Dead | 1, set | refused |
-| Knives Out | 0 → 1 | refused |
-| Kingsman | 0 → 1 | refused |
+| title-137 | 1, as authored | accepted |
+| title-137 | 0, cleared | **refused** |
+| title-038 | 1, as authored | accepted |
+| title-038 | 0, cleared | **refused** |
+| title-157 | 0, as authored | refused |
+| title-157 | 1, set | refused |
+| title-111 | 0 → 1 | refused |
+| title-108 | 0 → 1 | refused |
 
 The flag is flipped in every major sync and the CRC-16 repaired; `verify` on the
-patched Pi reports nothing but the 84 trailing bytes the 50 MB cut already had,
+patched title-137 reports nothing but the 84 trailing bytes the 50 MB cut already had,
 so the patch is clean. Clearing the flag turns an accepted title into a refused
 one, on both accepted titles tested.
 
@@ -1020,13 +1020,13 @@ through the same command.
 | opened | 105 |
 | **refused** | **89, or 46 per cent** |
 
-Shaun of the Dead and Knives Out sit alongside A Quiet Place and its sequel,
-three John Wick films, three Thor films, Aliens, Apocalypse Now, District 9,
-Alita, The Northman, Zombieland and Dredd. What looked like three odd streams is
+title-157 and title-111 sit alongside title-017, title-018,
+three title-100 films, three title-203 films, title-007, title-016, title-057,
+title-008, title-196, title-220 and title-061. What looked like three odd streams is
 most of a catalogue.
 
 The verdict belongs to the stream and not to the measurement. The same file
-gives the same answer three runs running; A Quiet Place is refused at 20, 60 and
+gives the same answer three runs running; title-017 is refused at 20, 60 and
 180 seconds of input; and it is specific to the object mode, exactly as it was
 for the three — the same clip decodes at `presentation=16` with the default
 channel configuration and at `presentation=2` with `out-ch-config=21`, and only
@@ -1138,11 +1138,10 @@ three names, so the count was one against one. There is a third: `truehdd`
 0.6.1, a TrueHD decoder written by other people, in a separate codebase, which
 this project already used as the presentation-3 PCM baseline.
 
-**It opens all six.** `truehdd decode --presentation 3` exits 0 on Pi, Talk to
-Me, Braveheart, Shaun of the Dead, Knives Out and Kingsman, writing a DAMF set
+**It opens all six.** `truehdd decode --presentation 3` exits 0 on title-137, title-171, title-038, title-157, title-111 and title-108, writing a DAMF set
 with the same element count oadec reports on each -- 12, 16, 12, 12, 12 and 14 --
 and reporting `Dolby Atmos true` with an independent presentation 3 for all six.
-The one structural difference it shows is that Kingsman's presentation 1 is
+The one structural difference it shows is that title-108's presentation 1 is
 independent where the other five downmix it from presentation 2, and the other
 two refused titles do not share that, so it separates nothing.
 
@@ -1189,8 +1188,8 @@ so take every written event position modulo 1536:
 | oadec | **4** | one or two per stream, the second being the one-per-element opening event |
 | `truehdd` | 7 | the same residues, with one of them split in two, 32 apart |
 
-Braveheart's 201 events are all at residue 0 under oadec and split 167/34 under
-`truehdd`. Shaun's 338 sit at 1152 and split 252/74. On the authored master --
+title-038's 201 events are all at residue 0 under oadec and split 167/34 under
+`truehdd`. title-157's 338 sit at 1152 and split 252/74. On the authored master --
 the one case where a regular grid is expected, because Dolby's encoder snapped
 its events to frame boundaries -- all 45 of oadec's positions are exact
 multiples of 1536 and 19 of `truehdd`'s are 32 short of one.
@@ -1241,8 +1240,8 @@ Dolby opens it.
 | the scene, headphone-encoded 2ch | set | accepted |
 | the scene, legacy compatibility off | set | accepted |
 | the scene, speech DRC on the 2ch | set | accepted |
-| Shaun of the Dead, Knives Out, Kingsman | clear | refused |
-| Pi | set | accepted |
+| title-157, title-111, title-108 | clear | refused |
+| title-137 | set | accepted |
 
 The last two rows are the positive control, run in the same session through the
 same command: an experiment whose every arm is accepted has to show the
@@ -1260,16 +1259,16 @@ unclean" becomes **not sufficient**.
 ### The same question, asked of the other refusal
 
 Dolby also gives one configuration 0 stream six channels and another sixteen
-objects: Snatch is refused, Dredd is accepted, and they agree in every field
+objects: title-161 is refused, title-061 is accepted, and they agree in every field
 oadec parses. The mutation instrument is unavailable there too, for a different
 reason — Dolby discards a payload rewritten in place. But the re-encode is
 available, and it is the same experiment:
 
 | | Dolby, as it stands | Dolby, its own objects re-encoded |
 |---|---:|---:|
-| Snatch, head | 6 channels | **16** |
-| Snatch, a mid-file cut | 6 channels | **16** |
-| Dredd, the control | 16 | 16 |
+| title-161, head | 6 channels | **16** |
+| title-161, a mid-file cut | 6 channels | **16** |
+| title-061, the control | 16 | 16 |
 
 The re-encode is a real object stream and not sixteen channels of something:
 oadec and Dolby agree on all fifteen active objects of it at 43,81 to 111,05 dB,
@@ -1293,11 +1292,11 @@ library at once.
 | opened by Dolby as sixteen objects | 223 |
 | refused | **2** |
 
-**Snatch is not a singleton.** The King (2019), a streaming release made by a
+**title-161 is not a singleton.** title-186, a streaming release made by a
 different chain on a different day, gets the same six channels. Whatever the
 property is, it is not one disc's accident.
 
-A third came back at 15 channels and was not a refusal: F1 The Movie, from a
+A third came back at 15 channels and was not a refusal: title-070, from a
 five-second head that yielded under a second of audio, where the plugin's
 decoder-delay padding makes the ratio of bytes to samples land between the
 integers. Twenty seconds from ten minutes in gives 15,976, which is sixteen. The
@@ -1333,21 +1332,21 @@ there the refused set is 89 rather than 2, and no pair of 3 486 splits it.
 And unlike everything else this report has wanted to test, `dialnorm` looked
 reachable. It is not in an EMDF payload — which Dolby discards when rewritten —
 but five bits of `bsi()` at bit 45 of an E-AC-3 syncframe, with a recomputable
-frame CRC. `tools/ec3_patch_dialnorm.py` round-trips: patching Dredd from 25 to
+frame CRC. `tools/ec3_patch_dialnorm.py` round-trips: patching title-061 from 25 to
 31 and back to 25 reproduces the original file byte for byte, so the repair is
 exact, and `oadec verify` calls every patched file clean.
 
 | | `dialnorm` | Dolby |
 |---|---:|---|
-| Dredd, as it stands | 25 | 16 objects |
-| Dredd, patched to 31 | 31 | **6 channels** |
-| **Dredd, patched to 20** | **20** | **6 channels** |
-| Togo, as it stands | 27 | 16 objects |
-| Togo, patched to 31 | 31 | 6 channels |
-| Snatch, as it stands | 31 | 6 channels |
-| Snatch, patched to 27 | 27 | 6 channels |
-| The King, as it stands | 31 | 6 channels |
-| The King, patched to 27 | 27 | 6 channels |
+| title-061, as it stands | 25 | 16 objects |
+| title-061, patched to 31 | 31 | **6 channels** |
+| **title-061, patched to 20** | **20** | **6 channels** |
+| title-209, as it stands | 27 | 16 objects |
+| title-209, patched to 31 | 31 | 6 channels |
+| title-161, as it stands | 31 | 6 channels |
+| title-161, patched to 27 | 27 | 6 channels |
+| title-186, as it stands | 31 | 6 channels |
+| title-186, patched to 27 | 27 | 6 channels |
 
 The third row is the experiment. Without it the reading is "`dialnorm` 31 causes
 the refusal", supported by two streams turning refused when set to 31 — and it
@@ -1373,10 +1372,10 @@ path:
 
 | | elements | re-encode |
 |---|---:|---|
-| Shaun of the Dead | 12 | accepted |
-| Knives Out | 12 | accepted |
-| Kingsman | 14 | accepted |
-| Pi, the control | 12 | accepted |
+| title-157 | 12 | accepted |
+| title-111 | 12 | accepted |
+| title-108 | 14 | accepted |
+| title-137, the control | 12 | accepted |
 
 So the refusal is not about the object programme: not the objects, not their
 count, not their metadata. A re-encode keeps the content and replaces the
@@ -1387,8 +1386,8 @@ What is left is the same question with three fewer answers. The streams are not
 undecodable, the flag that correlates is not sufficient, and the content is
 acceptable. Nothing in the 74 fields oadec reports separates the sets;
 `truehdd verify`, a conformance checker written by other people, does not
-separate them either — Shaun and Kingsman draw DRC warnings, Knives Out draws
-none, and Talk to Me draws the same warnings while being accepted. It is a
+separate them either — title-157 and title-108 draw DRC warnings, title-111 draws
+none, and title-171 draws the same warnings while being accepted. It is a
 property of how those three streams were written, and no instrument here reaches
 it. `evidence/remediation/twoch-control-authored.json`.
 
@@ -1441,7 +1440,7 @@ more than count.
 That added 77 858 940 object updates to the 32 493 245 already scanned. Two
 data points: still zero. EMDF in auxiliary data: still zero. Two negatives did
 fall, though. Sparse matrices and coarse quantisation are not a streaming habit —
-Dangal, a Blu-ray remux, carries fifteen sparse objects and eight streams
+title-051, a Blu-ray remux, carries fifteen sparse objects and eight streams
 across discs and streaming carry coarse quantisation. And **downmix
 configuration 4 exists**: three of the sixteen titles carry it, where nothing
 measured before ever had.
@@ -1482,18 +1481,18 @@ there since the substream work did its job on the first real stream to reach it.
 
 | | worst | median |
 |---|---:|---:|
-| Green Book, the window the comparison tool uses by default | 50,13 dB | 51,97 dB |
-| Green Book, the window where the height pair carries signal | 37,20 dB | 41,96 dB |
-| Dangal, likewise, thirteen objects with signal | 34,19 dB | 39,91 dB |
+| title-082, the window the comparison tool uses by default | 50,13 dB | 51,97 dB |
+| title-082, the window where the height pair carries signal | 37,20 dB | 41,96 dB |
+| title-051, likewise, thirteen objects with signal | 34,19 dB | 39,91 dB |
 
-Dangal's other two objects read 5,65 and 5,30 dB and carry an RMS of 0,000001 in
+title-051's other two objects read 5,65 and 5,30 dB and carry an RMS of 0,000001 in
 both decoders, so that figure is the ratio of two noise floors and not a
 measurement.
 
 **The order within the pair is measured.** Swapping `Tfl` and `Tfr` costs 29 dB
 in the window where the height channels carry signal — 1,66 dB worst against
 37,20. In the default window it costs nothing at all, to the decimal, because
-Green Book's height channels are digitally silent there. A control run in the
+title-082's height channels are digitally silent there. A control run in the
 wrong window would have said the two mappings were the same thing.
 
 This also settles something left open: the 90-degree phase correction of
@@ -1522,8 +1521,7 @@ root, with the lossless Dolby tracks kept:
 | at 96 kHz | **1** |
 
 One, and the first major sync of all 204 TrueHD files already on disk reads 48
-kHz too. It is The
-Revenant, whose track announces itself as *Dolby TrueHD Audio w/ Advanced
+kHz too. It is title-199, whose track announces itself as *Dolby TrueHD Audio w/ Advanced
 Upsampling / 7.1 / 96 kHz / 3587 kbps / 18-bit*. Thirty seconds of it reads as
 96 000 Hz at 80 samples per access unit, 36 000 access units for thirty seconds
 at twelve hundred a second, three substreams, and `verify` says CLEAN.
@@ -1557,7 +1555,7 @@ collide:
 | 192 kHz and 176,4 kHz | 160 |
 
 A stream can cross between the two families and the guard sees nothing. The
-reproduction is a splice: the head of Pi, with every major sync after byte
+reproduction is a splice: the head of title-137, with every major sync after byte
 1 101 614 patched from rate code 0 to code 8 and the CRC-16 repaired, so the
 first 48 major syncs say 48 kHz and the remaining 93 say 44,1. `decode` took it
 with exit 0, no diagnostic, and a WAVE header announcing 48 000 Hz over fifteen
@@ -1702,7 +1700,7 @@ matrix stream were misaligned for some other reason. Moving the field and
 watching both decoders follow it is the experiment that settles that, so
 `oadec eac3-joc-offset` was written to move it: five bits per steep data point,
 frame check redone, nothing else touched. `oadec verify` reads the new value
-back on all 195 of Glass Onion's steep objects and calls the stream clean.
+back on all 195 of title-080's steep objects and calls the stream clean.
 
 Dolby does not follow it.
 
@@ -1750,7 +1748,7 @@ Neither is supported by that experiment, because dropping to the core's six
 channels is also what discarding the payload gives.
 
 Neither survives. A second stream carrying configuration 0 unmodified turned up
-later, in material the earlier sweeps had not read: Dolby decodes **Dredd's**
+later, in material the earlier sweeps had not read: Dolby decodes **title-061's**
 configuration 0 to sixteen objects, and ours agree with its to 52,44 dB at worst
 and 54,38 median, with an inter-object correlation structure identical to four
 decimal places. The configuration does not turn Dolby's upmix off. Something
@@ -1977,15 +1975,15 @@ the two sweeps read, this decoder reported no failure of any kind.
   `evidence/remediation/atmos-sink.json`.
 - **Why Dolby refuses two configuration 0 streams and accepts seven.** A
   library-wide sweep of its object path over 226 Dolby Digital Plus tracks finds
-  two refusals: Snatch and The King (2019), a streaming release, so it is not
+  two refusals: title-161 and title-186, a streaming release, so it is not
   one disc's accident either. They agree with the seven it opens in every field
   this decoder parses — frame header, programme, EMDF container version and key,
   payload configuration, the small payloads, the OAMD shape, the JOC header.
 
-  Two answers are excluded. The sequence counter: Snatch's 48 zeros are all in
+  Two answers are excluded. The sequence counter: title-161's 48 zeros are all in
   its first 48 frames, a mid-file cut has none, and Dolby refuses that cut too.
-  The content: Snatch's own objects, re-encoded by DEE, come back as sixteen
-  objects Dolby opens, on the head clip and the mid-file cut alike, with Dredd
+  The content: title-161's own objects, re-encoded by DEE, come back as sixteen
+  objects Dolby opens, on the head clip and the mid-file cut alike, with title-061
   at sixteen either way.
 
   What is left is one conjunction and it is a candidate rather than a finding.

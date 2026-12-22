@@ -10,9 +10,9 @@
  "reading": "truehdd: 16/16 byte-identical; FFmpeg presentation 2: 16/16 bit-exact; Dolby: opens 15, bit-exact on the 10 at dialogue norm -31, and on the 5 at -27/-28 differs only by the dialnorm gain plus dither (06)",
  "data": [
   {
-   "title": "alien-romulus-2024",
+   "title": "title-006",
    "kind": "truehd",
-   "clip": "alien-romulus-2024.thd",
+   "clip": "title-006.thd",
    "bytes": 42090424,
    "verify_exit": 0,
    "verify_clean": true,
@@ -28,13 +28,13 @@
    "dolby_bit_exact": false,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "io file: oadec-work\\verify-2026-09-14\\ref\\alien-romulus-2024-truehdd.atmos.audio (1 bed channel + 13 objects)\n[2026-09-14T13:24:10Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:24:10Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "io file: work\\verify-2026-09-14\\ref\\title-006-truehdd.atmos.audio (1 bed channel + 13 objects)\n[2026-09-14T13:24:10Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:24:10Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Alien Romulus (2024).mkv",
+   "source": "films\\title-006.mkv",
    "stream": 0,
    "truehdd_objects": 14,
    "truehdd_frames_compared": 4320000,
@@ -50,9 +50,9 @@
    "dolby_after_gain_within_1_lsb": false
   },
   {
-   "title": "the-dark-tower-2017",
+   "title": "title-176",
    "kind": "truehd",
-   "clip": "the-dark-tower-2017.thd",
+   "clip": "title-176.thd",
    "bytes": 46436414,
    "verify_exit": 0,
    "verify_clean": true,
@@ -68,13 +68,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "o file: oadec-work\\verify-2026-09-14\\ref\\the-dark-tower-2017-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:24:22Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:24:22Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "o file: work\\verify-2026-09-14\\ref\\title-176-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:24:22Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:24:22Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\The Dark Tower (2017).mkv",
+   "source": "films\\title-176.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4319960,
@@ -90,9 +90,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "up-2009",
+   "title": "title-214",
    "kind": "truehd",
-   "clip": "up-2009.thd",
+   "clip": "title-214.thd",
    "bytes": 70502586,
    "verify_exit": 0,
    "verify_clean": true,
@@ -110,7 +110,7 @@
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Up (2009).mkv",
+   "source": "films\\title-214.mkv",
    "stream": 0,
    "truehdd_objects": 14,
    "truehdd_frames_compared": 4319960,
@@ -121,9 +121,9 @@
    "twoch_dialogue_norm": 63
   },
   {
-   "title": "bugonia-2025",
+   "title": "title-039",
    "kind": "truehd",
-   "clip": "bugonia-2025.thd",
+   "clip": "title-039.thd",
    "bytes": 30027856,
    "verify_exit": 0,
    "verify_clean": true,
@@ -139,13 +139,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "ng audio file: oadec-work\\verify-2026-09-14\\ref\\bugonia-2025-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:25:09Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:25:09Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "ng audio file: work\\verify-2026-09-14\\ref\\title-039-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:25:09Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:25:09Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Bugonia (2025).mkv",
+   "source": "films\\title-039.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4320000,
@@ -161,9 +161,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "captain-america-brave-new-world-2025",
+   "title": "title-040",
    "kind": "truehd",
-   "clip": "captain-america-brave-new-world-2025.thd",
+   "clip": "title-040.thd",
    "bytes": 47094254,
    "verify_exit": 0,
    "verify_clean": true,
@@ -179,13 +179,13 @@
    "dolby_bit_exact": false,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "work\\verify-2026-09-14\\ref\\captain-america-brave-new-world-2025-truehdd.atmos.audio (1 bed channel + 13 objects)\n[2026-09-14T13:25:23Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:25:23Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "work\\verify-2026-09-14\\ref\\title-040-truehdd.atmos.audio (1 bed channel + 13 objects)\n[2026-09-14T13:25:23Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:25:23Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Captain America Brave New World (2025).mkv",
+   "source": "films\\title-040.mkv",
    "stream": 0,
    "truehdd_objects": 14,
    "truehdd_frames_compared": 4320000,
@@ -201,9 +201,9 @@
    "dolby_after_gain_within_1_lsb": false
   },
   {
-   "title": "gattaca-1997",
+   "title": "title-077",
    "kind": "truehd",
-   "clip": "gattaca-1997.thd",
+   "clip": "title-077.thd",
    "bytes": 45557510,
    "verify_exit": 0,
    "verify_clean": true,
@@ -219,13 +219,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "ng audio file: oadec-work\\verify-2026-09-14\\ref\\gattaca-1997-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:25:38Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:25:38Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "ng audio file: work\\verify-2026-09-14\\ref\\title-077-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:25:38Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:25:38Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Gattaca (1997).mkv",
+   "source": "films\\title-077.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4319960,
@@ -241,9 +241,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "moon-2009",
+   "title": "title-126",
    "kind": "truehd",
-   "clip": "moon-2009.thd",
+   "clip": "title-126.thd",
    "bytes": 18446206,
    "verify_exit": 0,
    "verify_clean": true,
@@ -259,13 +259,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "ating audio file: oadec-work\\verify-2026-09-14\\ref\\moon-2009-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:25:53Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:25:53Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "ating audio file: work\\verify-2026-09-14\\ref\\title-126-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:25:53Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:25:53Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Moon (2009).mkv",
+   "source": "films\\title-126.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4320000,
@@ -281,9 +281,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "prey-2022",
+   "title": "title-143",
    "kind": "truehd",
-   "clip": "prey-2022.thd",
+   "clip": "title-143.thd",
    "bytes": 52753724,
    "verify_exit": 0,
    "verify_clean": true,
@@ -299,13 +299,13 @@
    "dolby_bit_exact": false,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "ating audio file: oadec-work\\verify-2026-09-14\\ref\\prey-2022-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:26:06Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:26:06Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "ating audio file: work\\verify-2026-09-14\\ref\\title-143-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:26:06Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:26:06Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Prey (2022).mkv",
+   "source": "films\\title-143.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4320000,
@@ -321,9 +321,9 @@
    "dolby_after_gain_within_1_lsb": false
   },
   {
-   "title": "sinners-2025",
+   "title": "title-160",
    "kind": "truehd",
-   "clip": "sinners-2025.thd",
+   "clip": "title-160.thd",
    "bytes": 29562454,
    "verify_exit": 0,
    "verify_clean": true,
@@ -339,13 +339,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "ng audio file: oadec-work\\verify-2026-09-14\\ref\\sinners-2025-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:26:19Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:26:19Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "ng audio file: work\\verify-2026-09-14\\ref\\title-160-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:26:19Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:26:19Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Sinners (2025).mkv",
+   "source": "films\\title-160.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4319960,
@@ -361,9 +361,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "deadpool-and-wolverine-2024",
+   "title": "title-054",
    "kind": "truehd",
-   "clip": "deadpool-and-wolverine-2024.thd",
+   "clip": "title-054.thd",
    "bytes": 44472592,
    "verify_exit": 0,
    "verify_clean": true,
@@ -379,13 +379,13 @@
    "dolby_bit_exact": false,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "oadec-work\\verify-2026-09-14\\ref\\deadpool-and-wolverine-2024-truehdd.atmos.audio (1 bed channel + 13 objects)\n[2026-09-14T13:28:08Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:28:08Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "work\\verify-2026-09-14\\ref\\title-054-truehdd.atmos.audio (1 bed channel + 13 objects)\n[2026-09-14T13:28:08Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:28:08Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Deadpool and Wolverine (2024).mkv",
+   "source": "films\\title-054.mkv",
    "stream": 0,
    "truehdd_objects": 14,
    "truehdd_frames_compared": 4320000,
@@ -401,9 +401,9 @@
    "dolby_after_gain_within_1_lsb": false
   },
   {
-   "title": "ben-hur-1959",
+   "title": "title-029",
    "kind": "truehd",
-   "clip": "ben-hur-1959.thd",
+   "clip": "title-029.thd",
    "bytes": 21474302,
    "verify_exit": 0,
    "verify_clean": true,
@@ -419,13 +419,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "ng audio file: oadec-work\\verify-2026-09-14\\ref\\ben-hur-1959-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:28:57Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:28:57Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "ng audio file: work\\verify-2026-09-14\\ref\\title-029-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:28:57Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:28:57Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Ben-Hur (1959).mkv",
+   "source": "films\\title-029.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4319960,
@@ -441,9 +441,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "oblivion-2013",
+   "title": "title-130",
    "kind": "truehd",
-   "clip": "oblivion-2013.thd",
+   "clip": "title-130.thd",
    "bytes": 38116820,
    "verify_exit": 0,
    "verify_clean": true,
@@ -459,13 +459,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "g audio file: oadec-work\\verify-2026-09-14\\ref\\oblivion-2013-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:29:16Z INFO  truehdd::cli::decode] Processing complete: 107998 frames, 4319920 samples\n[2026-09-14T13:29:16Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "g audio file: work\\verify-2026-09-14\\ref\\title-130-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:29:16Z INFO  truehdd::cli::decode] Processing complete: 107998 frames, 4319920 samples\n[2026-09-14T13:29:16Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Oblivion (2013).mkv",
+   "source": "films\\title-130.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4319920,
@@ -481,9 +481,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "the-green-knight-2021",
+   "title": "title-180",
    "kind": "truehd",
-   "clip": "the-green-knight-2021.thd",
+   "clip": "title-180.thd",
    "bytes": 41956804,
    "verify_exit": 0,
    "verify_clean": true,
@@ -499,13 +499,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "file: oadec-work\\verify-2026-09-14\\ref\\the-green-knight-2021-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:29:34Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:29:34Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "file: work\\verify-2026-09-14\\ref\\title-180-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:29:34Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:29:34Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\The Green Knight (2021).mkv",
+   "source": "films\\title-180.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4320000,
@@ -521,9 +521,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "evil-dead-rise-2023",
+   "title": "title-067",
    "kind": "truehd",
-   "clip": "evil-dead-rise-2023.thd",
+   "clip": "title-067.thd",
    "bytes": 59043148,
    "verify_exit": 0,
    "verify_clean": true,
@@ -539,13 +539,13 @@
    "dolby_bit_exact": false,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "o file: oadec-work\\verify-2026-09-14\\ref\\evil-dead-rise-2023-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:29:56Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:29:56Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "o file: work\\verify-2026-09-14\\ref\\title-067-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:29:56Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:29:56Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Evil Dead Rise (2023).mkv",
+   "source": "films\\title-067.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4320000,
@@ -561,9 +561,9 @@
    "dolby_after_gain_within_1_lsb": false
   },
   {
-   "title": "mission-impossible-fallout-2018",
+   "title": "title-122",
    "kind": "truehd",
-   "clip": "mission-impossible-fallout-2018.thd",
+   "clip": "title-122.thd",
    "bytes": 52367034,
    "verify_exit": 0,
    "verify_clean": true,
@@ -579,13 +579,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "adec-work\\verify-2026-09-14\\ref\\mission-impossible-fallout-2018-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:30:15Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:30:15Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "adec-work\\verify-2026-09-14\\ref\\title-122-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:30:15Z INFO  truehdd::cli::decode] Processing complete: 107999 frames, 4319960 samples\n[2026-09-14T13:30:15Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\Mission Impossible Fallout (2018).mkv",
+   "source": "films\\title-122.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4319960,
@@ -601,9 +601,9 @@
    "dolby_after_gain_within_1_lsb": true
   },
   {
-   "title": "john-wick-chapter-4-2023",
+   "title": "title-103",
    "kind": "truehd",
-   "clip": "john-wick-chapter-4-2023.thd",
+   "clip": "title-103.thd",
    "bytes": 41507742,
    "verify_exit": 0,
    "verify_clean": true,
@@ -619,13 +619,13 @@
    "dolby_bit_exact": true,
    "dolby_padding_silent": true,
    "truehdd_exit": 0,
-   "truehdd_note": "e: oadec-work\\verify-2026-09-14\\ref\\john-wick-chapter-4-2023-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:30:37Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:30:37Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
+   "truehdd_note": "e: work\\verify-2026-09-14\\ref\\title-103-truehdd.atmos.audio (1 bed channel + 11 objects)\n[2026-09-14T13:30:37Z INFO  truehdd::cli::decode] Processing complete: 108000 frames, 4320000 samples\n[2026-09-14T13:30:37Z INFO  truehdd::cli::decode] Decoding completed successfully\n",
    "ffmpeg_p2_compare_exit": 0,
    "ffmpeg_p2_bit_exact": true,
    "ffmpeg_p2_result": [
     "result: BIT-EXACT"
    ],
-   "source": "films\\John Wick Chapter 4 (2023).mkv",
+   "source": "films\\title-103.mkv",
    "stream": 0,
    "truehdd_objects": 12,
    "truehdd_frames_compared": 4320000,

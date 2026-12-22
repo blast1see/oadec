@@ -12,7 +12,7 @@
   "method": "run_container.py",
   "inputs": [
     {
-      "path": "oadec-work\\audit\\adm\\big\\pi\\container.json",
+      "path": "work\\audit\\adm\\big\\title-137\\container.json",
       "bytes": 6001,
       "sha256": "0ed343e1b60e6f6c86069768fb45cbf977d20bfc700e77e15902a18454e91d79",
       "mtime": "2026-09-12T05:20:50Z"
@@ -21,9 +21,9 @@
   "tolerance": null,
   "generated_by": "docs/audit/adm/tools/build_evidence.py",
   "utc": "2026-09-12T06:06:49Z",
-  "pi-full-film": {
+  "title-137-full-film": {
     "file": {
-      "path": "oadec-work\\audit\\adm\\big\\pi\\pi.wav",
+      "path": "work\\audit\\adm\\big\\title-137\\title-137.wav",
       "bytes": 15278169042,
       "sha256": null
     },
@@ -146,7 +146,7 @@
           "stream=codec_name,sample_rate,channels,bits_per_sample,duration_ts,duration:format=format_name,size,duration",
           "-of",
           "json",
-          "oadec-work/audit/adm/big/pi/pi.wav"
+          "work/audit/adm/big/title-137/title-137.wav"
         ],
         "exit_code": 0,
         "seconds": 0.031,
@@ -179,7 +179,7 @@
         "argv": [
           "dee\\bwf_info.exe",
           "-i",
-          "oadec-work/audit/adm/big/pi/pi.wav"
+          "work/audit/adm/big/title-137/title-137.wav"
         ],
         "exit_code": 0,
         "seconds": 0.016,
@@ -193,13 +193,13 @@
         "argv": [
           "C:\\Program Files\\Dolby Media Encoder\\resources\\dee\\atmos_info.exe",
           "-i",
-          "oadec-work/audit/adm/big/pi/pi.wav",
+          "work/audit/adm/big/title-137/title-137.wav",
           "--validate",
           "1"
         ],
         "exit_code": 1,
         "seconds": 0.062,
-        "stdout_tail": "\n[2026-09-12 08:20:50.441] Getting info from oadec-work/audit/adm/big/pi/pi.wav\n\n[2026-09-12 08:20:50.502] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.0614637 seconds\nExit code: 1\n"
+        "stdout_tail": "\n[2026-09-12 08:20:50.441] Getting info from work/audit/adm/big/title-137/title-137.wav\n\n[2026-09-12 08:20:50.502] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.0614637 seconds\nExit code: 1\n"
       },
       "findings": [
         {
@@ -219,11 +219,11 @@
         "argv": [
           "dee\\atmos_info.exe",
           "-i",
-          "oadec-work/audit/adm/big/pi/pi.wav"
+          "work/audit/adm/big/title-137/title-137.wav"
         ],
         "exit_code": 4294967295,
         "seconds": 0.078,
-        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from oadec-work/audit/adm/big/pi/pi.wav\n\nERROR: Content was not authored with Dolby tools.\n"
+        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from work/audit/adm/big/title-137/title-137.wav\n\nERROR: Content was not authored with Dolby tools.\n"
       },
       "findings": [
         {
@@ -237,7 +237,7 @@
   },
   "C22-rf64": {
     "file": {
-      "path": "oadec-work\\audit\\adm\\work\\harness\\out\\C22-rf64\\C22-rf64.wav",
+      "path": "work\\audit\\adm\\work\\harness\\out\\C22-rf64\\C22-rf64.wav",
       "bytes": 4294972786,
       "sha256": null
     },
@@ -369,7 +369,7 @@
           "stream=codec_name,sample_rate,channels,bits_per_sample,duration_ts,duration:format=format_name,size,duration",
           "-of",
           "json",
-          "oadec-work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav"
+          "work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav"
         ],
         "exit_code": 0,
         "seconds": 0.015,
@@ -402,7 +402,7 @@
         "argv": [
           "dee\\bwf_info.exe",
           "-i",
-          "oadec-work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav"
+          "work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav"
         ],
         "exit_code": 0,
         "seconds": 0.016,
@@ -416,13 +416,13 @@
         "argv": [
           "C:\\Program Files\\Dolby Media Encoder\\resources\\dee\\atmos_info.exe",
           "-i",
-          "oadec-work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav",
+          "work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav",
           "--validate",
           "1"
         ],
         "exit_code": 1,
         "seconds": 0.015,
-        "stdout_tail": "\n[2026-09-12 07:48:37.602] Getting info from oadec-work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav\n\n[2026-09-12 07:48:37.611] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.0096024 seconds\nExit code: 1\n"
+        "stdout_tail": "\n[2026-09-12 07:48:37.602] Getting info from work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav\n\n[2026-09-12 07:48:37.611] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.0096024 seconds\nExit code: 1\n"
       },
       "findings": [
         {
@@ -442,11 +442,11 @@
         "argv": [
           "dee\\atmos_info.exe",
           "-i",
-          "oadec-work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav"
+          "work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav"
         ],
         "exit_code": 4294967295,
         "seconds": 0.016,
-        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from oadec-work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav\n\nERROR: Content was not authored with Dolby tools.\n"
+        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from work/audit/adm/work/harness/out/C22-rf64/C22-rf64.wav\n\nERROR: Content was not authored with Dolby tools.\n"
       },
       "findings": [
         {
@@ -460,7 +460,7 @@
   },
   "C22b-riff-max": {
     "file": {
-      "path": "oadec-work\\audit\\adm\\work\\harness\\out\\C22b-riff-max\\C22b-riff-max.wav",
+      "path": "work\\audit\\adm\\work\\harness\\out\\C22b-riff-max\\C22b-riff-max.wav",
       "bytes": 4294972430,
       "sha256": null
     },
@@ -592,7 +592,7 @@
           "stream=codec_name,sample_rate,channels,bits_per_sample,duration_ts,duration:format=format_name,size,duration",
           "-of",
           "json",
-          "oadec-work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav"
+          "work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav"
         ],
         "exit_code": 0,
         "seconds": 0.015,
@@ -625,7 +625,7 @@
         "argv": [
           "dee\\bwf_info.exe",
           "-i",
-          "oadec-work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav"
+          "work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav"
         ],
         "exit_code": 0,
         "seconds": 0.063,
@@ -639,13 +639,13 @@
         "argv": [
           "C:\\Program Files\\Dolby Media Encoder\\resources\\dee\\atmos_info.exe",
           "-i",
-          "oadec-work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav",
+          "work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav",
           "--validate",
           "1"
         ],
         "exit_code": 1,
         "seconds": 0.016,
-        "stdout_tail": "\n[2026-09-12 07:50:17.174] Getting info from oadec-work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav\n\n[2026-09-12 07:50:17.182] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.008912 seconds\nExit code: 1\n"
+        "stdout_tail": "\n[2026-09-12 07:50:17.174] Getting info from work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav\n\n[2026-09-12 07:50:17.182] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.008912 seconds\nExit code: 1\n"
       },
       "findings": [
         {
@@ -665,11 +665,11 @@
         "argv": [
           "dee\\atmos_info.exe",
           "-i",
-          "oadec-work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav"
+          "work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav"
         ],
         "exit_code": 4294967295,
         "seconds": 0.015,
-        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from oadec-work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav\n\nERROR: Content was not authored with Dolby tools.\n"
+        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from work/audit/adm/work/harness/out/C22b-riff-max/C22b-riff-max.wav\n\nERROR: Content was not authored with Dolby tools.\n"
       },
       "findings": [
         {
@@ -682,7 +682,7 @@
     }
   },
   "batch_adm_findings": {
-    "pi-head50m/default": {
+    "title-137-head50m/default": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -713,7 +713,7 @@
       ],
       "format_tag": 1
     },
-    "pi-head50m/nbc": {
+    "title-137-head50m/nbc": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -744,7 +744,7 @@
       ],
       "format_tag": 1
     },
-    "thd/braveheart-h": {
+    "thd/title-038-h": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -837,7 +837,7 @@
       ],
       "format_tag": 1
     },
-    "thd/kingsman-h": {
+    "thd/title-108-h": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -868,7 +868,7 @@
       ],
       "format_tag": 1
     },
-    "thd/knivesout-h": {
+    "thd/title-111-h": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -930,7 +930,7 @@
       ],
       "format_tag": 1
     },
-    "thd/shaun-head20m": {
+    "thd/title-157-head20m": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -961,7 +961,7 @@
       ],
       "format_tag": 1
     },
-    "thd/talktome-head": {
+    "thd/title-171-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -992,7 +992,7 @@
       ],
       "format_tag": 1
     },
-    "joc/disclosure-web-head": {
+    "joc/title-056-web-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1023,7 +1023,7 @@
       ],
       "format_tag": 1
     },
-    "joc/extraction-web-head": {
+    "joc/title-068-web-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1116,7 +1116,7 @@
       ],
       "format_tag": 1
     },
-    "joc/glassonion-web-head": {
+    "joc/title-080-web-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1147,7 +1147,7 @@
       ],
       "format_tag": 1
     },
-    "joc/greenbook-cfg4-head": {
+    "joc/title-082-cfg4-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1178,7 +1178,7 @@
       ],
       "format_tag": 1
     },
-    "joc/joc-steep-jackal": {
+    "joc/joc-steep-title-177": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1209,7 +1209,7 @@
       ],
       "format_tag": 1
     },
-    "joc/kingsman-joc-head": {
+    "joc/title-108-joc-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1240,7 +1240,7 @@
       ],
       "format_tag": 1
     },
-    "joc/knivesout-joc-head": {
+    "joc/title-111-joc-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1333,7 +1333,7 @@
       ],
       "format_tag": 1
     },
-    "joc/snatch-joc-head": {
+    "joc/title-161-joc-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1364,7 +1364,7 @@
       ],
       "format_tag": 1
     },
-    "joc/talktome-joc-head": {
+    "joc/title-171-joc-head": {
       "container_and_reference_findings": [],
       "fourcc": "RIFF",
       "chunks": [
@@ -1426,7 +1426,7 @@
       ],
       "format_tag": 1
     },
-    "pi-full-film": {
+    "title-137-full-film": {
       "container_and_reference_findings": [],
       "fourcc": "RF64",
       "chunks": [

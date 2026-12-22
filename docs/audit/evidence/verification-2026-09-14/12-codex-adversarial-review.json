@@ -88,7 +88,7 @@
      "line_end": 880,
      "severity": "medium",
      "confidence": 1.0,
-     "issue": "Frame-tail overruns now force delivery exit 7, contrary to the approved exception. docs/exit-codes.md and docs/audit/decoder-remediation-report.md explicitly retain a clean decode verdict when this is the only anomaly; docs/eac3.md documents the CRC-valid, decodable The 400 Blows example. This unconditional note, the dependent-substream equivalent, and eac3_objects.rs:644 instead classify the output as untrustworthy, breaking callers relying on that policy.",
+     "issue": "Frame-tail overruns now force delivery exit 7, contrary to the approved exception. docs/exit-codes.md and docs/audit/decoder-remediation-report.md explicitly retain a clean decode verdict when this is the only anomaly; docs/eac3.md documents the CRC-valid, decodable title-172 example. This unconditional note, the dependent-substream equivalent, and eac3_objects.rs:644 instead classify the output as untrustworthy, breaking callers relying on that policy.",
      "suggestion": "Continue counting and displaying tail overruns, and retain verify's non-conformant result, but exclude tail-only anomalies from delivery Findings. Add a regression asserting verify exits 7 while decode exits 0 when all other checks pass.",
      "status": "open"
     }
@@ -164,7 +164,7 @@
    },
    "R1F6": {
     "disposition": "AGREE",
-    "confirmed_by": "The 400 Blows (AC-3, one frame ending inside its tail): verify 7 as the policy says, decode 7 where the policy says 0",
+    "confirmed_by": "title-172 (AC-3, one frame ending inside its tail): verify 7 as the policy says, decode 7 where the policy says 0",
     "fixed_in": [
      "d8b06ba"
     ],
@@ -282,7 +282,7 @@
         "line_end": 212,
         "severity": "medium",
         "confidence": 0.99,
-        "issue": "The shared walker discards for_each_frame's skipped-byte count. A truncated final syncframe increases that count without increasing sync_errors, so emdf and oamd silently omit it and report clean. Confirmed with the prebuilt binary on oadec-work/clips/disclosure-web-head.ec3: 976 complete frames followed by 1728 bytes of another frame; both metadata commands exit 0 with clean=true, while verify exits 7. The TrueHD walk similarly discards pass.trailing_bytes at oamd.rs:486: pi-head50m.thd returns clean from oamd despite 84 trailing bytes reported by verify. This contradicts docs/exit-codes.md's explicit skipped/trailing-byte policy.",
+        "issue": "The shared walker discards for_each_frame's skipped-byte count. A truncated final syncframe increases that count without increasing sync_errors, so emdf and oamd silently omit it and report clean. Confirmed with the prebuilt binary on work/clips/title-056-web-head.ec3: 976 complete frames followed by 1728 bytes of another frame; both metadata commands exit 0 with clean=true, while verify exits 7. The TrueHD walk similarly discards pass.trailing_bytes at oamd.rs:486: title-137-head50m.thd returns clean from oamd despite 84 trailing bytes reported by verify. This contradicts docs/exit-codes.md's explicit skipped/trailing-byte policy.",
         "suggestion": "Propagate skipped bytes through Walk and both metadata summaries into their clean predicates and diagnostics. On TrueHD, propagate extractor skipped bytes and trailing_bytes too. Add partial-final-frame regressions for both codecs, preserving exit 2 when no complete stream unit exists.",
         "status": "open"
        },
@@ -474,7 +474,7 @@
       "oamd_and_emdf_judge_the_same_unread_metadata",
       "a_corrupted_evolution_block_fails_every_delivery_like_verify"
      ],
-     "real_clips": "1 of 30 clips changes its oamd exit code: concat-pi-shaun.thd 0 -> 7 on the extractor resync at the splice, where verify exits 7; cut heads keep 0",
+     "real_clips": "1 of 30 clips changes its oamd exit code: concat-title-137-title-157.thd 0 -> 7 on the extractor resync at the splice, where verify exits 7; cut heads keep 0",
      "resolved_in_round": 2
     },
     "R2F1": {
@@ -495,7 +495,7 @@
      ],
      "found_while_fixing": [
       "bd6c4a5 counted skip fields carrying no EMDF at all into verify and the PCM delivery: 1 099 and 1 091 frames on two AC-3 clips, and every_eac3_stream_is_clean failed on both whole files",
-      "a first version of the fix judged the whole stream: the AC-3 core of greenbook-cfg4-head.ec3 read as 1 748 lost containers; the walk now judges each substream apart"
+      "a first version of the fix judged the whole stream: the AC-3 core of title-082-cfg4-head.ec3 read as 1 748 lost containers; the walk now judges each substream apart"
      ],
      "resolved_in_round": 3
     },
@@ -506,7 +506,7 @@
      "file": "crates/oadec-cli/src/emdf.rs",
      "issue": "the walk emdf and oamd share dropped the skipped-byte count of the framing, and the TrueHD walk of oamd its skipped and trailing bytes, so a clip whose last syncframe or access unit is cut short was clean for both while verify exited 7",
      "disposition": "AGREE",
-     "confirmed_by": "code read: the walk kept the sync errors of for_each_frame and dropped its skipped bytes, walk_truehd copied the resyncs of the pass and not its skipped or trailing bytes; on the binary before the fix disclosure-web-head.ec3 (1 728 bytes skipped) and pi-head50m.thd (84 trailing bytes) exited 0 from emdf and oamd and 7 from verify",
+     "confirmed_by": "code read: the walk kept the sync errors of for_each_frame and dropped its skipped bytes, walk_truehd copied the resyncs of the pass and not its skipped or trailing bytes; on the binary before the fix title-056-web-head.ec3 (1 728 bytes skipped) and title-137-head50m.thd (84 trailing bytes) exited 0 from emdf and oamd and 7 from verify",
      "fixed_in": [
       "d7f2993"
      ],
@@ -539,7 +539,7 @@
       "the_verdict_of_verify_makes_a_decode_unclean (unit)"
      ],
      "tests_fail_before": "the CLI test failed on decode -p 0 --format pcm (exit 0) and the media test on decode --format pcm (exit 0) before the change",
-     "real_clips": "Of the 24 TrueHD inputs of the work directory only the clip whose object metadata will not parse changes, its PCM decodes from 0 to 7. Two inputs keep a delivery that does not exit as verify does, both unchanged: Up (2009), whose decodes fail a lossless check word verify reads only with --decode, and the spliced clip, whose presentation 2 decode cannot continue past the splice (exit 2)",
+     "real_clips": "Of the 24 TrueHD inputs of the work directory only the clip whose object metadata will not parse changes, its PCM decodes from 0 to 7. Two inputs keep a delivery that does not exit as verify does, both unchanged: title-214, whose decodes fail a lossless check word verify reads only with --decode, and the spliced clip, whose presentation 2 decode cannot continue past the splice (exit 2)",
      "timing": "a PCM decode of presentation 2 from a 2.6 GB TrueHD film took 68 s before and 62 s after, the 28 s scan of verify running beside it on another core",
      "resolved_in_round": 5
     }

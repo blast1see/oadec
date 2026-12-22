@@ -1,6 +1,6 @@
 """Dolby Atmos Master ADM Profile v1.0 (22 July 2019) rule checks.
 
-Transcribed from the profile document (``oadec-work/specs/
+Transcribed from the profile document (``work/specs/
 dolby_atmos_master_adm_profile_v1.0.pdf``), tables 9 to 23 and section 2.5.
 Every finding names the table it comes from so that a reader can check the
 rule against the text.  These are *structural* rules: passing them says the

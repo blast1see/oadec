@@ -52,7 +52,7 @@ byte. The segment ends exactly at the directory's end pointer.
   `0xA2`, fed with every segment byte before the parity byte **only**. Feeding
   the parity byte as well (an equally plausible reading of the other decoders)
   fails on every real segment; the data-only form passes on 24,232,208 segments
-  of Pi.
+  of title-137.
 
 ## Restart header
 
@@ -91,8 +91,8 @@ starts, every one of them a byte-identical tail, the worst snap was 126, 123,
 127 and 122 access units -- about 105 ms. It is bounded by the maximum major
 sync interval `oadec info` reports as `max_major_sync_interval`, 128 in all four
 streams, but the landing points are not on a fixed grid, because a cut clip's
-sync points are irregular: pi-head50m carries one at access unit 1 and
-shaun-head20m at unit 18. Evidence:
+sync points are irregular: title-137-head50m carries one at access unit 1 and
+title-157-head20m at unit 18. Evidence:
 `docs/audit/evidence/verification-2026-09-14/21-seek-corpus.json` and
 `22-seek-grid.json`.
 
@@ -211,6 +211,9 @@ whose first OAMD arrived after the opening access unit, then opened it after
 It rejected a second track's object presentation until the major-sync level
 fields and header CRCs were updated, while oadec opened both original tracks.
 
+At 96 kHz, [the OAMD clock](oamd.md#timing) counts 48 kHz samples within an
+access unit whose first sample is already on the PCM clock.
+
 A block of a substream states `quant_step_size` for every channel from 0 to
 its `max_chan`, the ones under its own included, and its matrices are cut to
 what it states for the channel they write, whatever the substream that codes
@@ -316,9 +319,9 @@ every major sync decodes to the samples of the fixture here, in FFmpeg, in
   adds `(Σ in·D >> 18) · n · ((65536 / spa) << 2)` and does `M += D` at the end
   of the access unit. Output: `((acc >> 18) & ~((1 << qss) − 1)) +
   bypassed_lsb`, `qss` being the step the substream of the matrix states for
-  the channel, except that a matrix of a `0x31EA` or a `0x31EB` substream
-  which sends a bypassed LSB is not cut to the step: `(acc >> 18) +
-  bypassed_lsb` (*A bypassed bit over a quantiser step*, below).
+  the channel, except that a matrix which sends a bypassed LSB is not cut to
+  the step, in every kind of substream: `(acc >> 18) + bypassed_lsb` (*A
+  bypassed bit over a quantiser step*, below).
 * The 256-entry noise table is part of the format; it appears identically in
   FFmpeg (`noise_table`) and truehdd (`DITHER_LUT`); `oadec` carries it in
   `crates/oadec-truehd/src/dither.rs`.
@@ -379,13 +382,13 @@ The lossless check inside the format is self-validating, and `truehdd` is not
 a Dolby decoder, so until now nothing said that this decoder agrees with
 Dolby's. It does, exactly. Plex ships a licensed Dolby engine
 (`EasyAudioEncoder`, driven through `Plex Transcoder -c:a truehd_eae`); on
-`pi-head50m.thd` decoded to the eight-channel presentation, oadec and that
+`title-137-head50m.thd` decoded to the eight-channel presentation, oadec and that
 engine agree on **all 40 606 400 samples**, zero lag, no sample different at
 24 bits. See `docs/evidence/2026-09-09-b.md`.
 - **The object presentation is bit-exact against Dolby.** Dolby's TrueHD
   element refuses a raw elementary stream but takes the same audio in an MP4,
   and `out-ch-config=21` with `presentation=16` then writes the coded objects
-  as PCM. Against that, Pi's twelve objects and Talk to Me's sixteen come out
+  as PCM. Against that, title-137's twelve objects and title-171's sixteen come out
   identical, every sample: 60 909 600 and 30 720 000 of them, worst difference
   zero. TrueHD invents nothing at decode time, so two correct decoders have
   nothing to differ about. `docs/dolby-tools.md` has the pipeline and
@@ -637,6 +640,15 @@ Every other recipe codes the eight samples at a restart header as encoders
 do, without a filter (`AtRestart::Unfiltered`), so that all three decoders
 can judge what it is about.
 
+### Substreams with an empty coded channel range
+
+A restart with `min_chan = max_chan + 1` carries no channel residuals.
+The substream still supplies block headers, matrices and any bypassed bits.
+Its matrices act on channels decoded from the other substreams in the
+presentation. A wider reversal or a matrix width that disagrees with the
+declared presentation width is malformed. The empty range was investigated
+following truehdd 0.7.0 and verified with the Dolby Reference Player.
+
 ### A bypassed bit over a quantiser step
 
 A matrix writes its channel as the sum cut to the quantiser step of that
@@ -676,25 +688,15 @@ with a bypassed bit are in force in the blocks of the second substreams of
 So `oadec` leaves such a matrix uncut in both kinds
 (`docs/audit/evidence/engine-round-2026-11/15-synthetic-substreams.json`).
 
-Two things stay as they were. A `0x31EC` substream sends a count of bypassed
-bits, and Dolby's decoder has not been asked about it: there the sum is
-still cut and the bits added. The writer now writes a `0x31EC` substream
-(the ISF streams of `crates/oadec-cli/tests/cli_isf.rs`), but without its
-matrices, and Dolby's element will not decode the 16-channel presentation of
-a written stream: with `presentation=16` it says the selected presentation
-is not available, and without it gives two channels. A probe of the count
-needs the 16-channel presentation as Dolby's decoder takes it, which by what
-real streams carry means an Evolution frame of object metadata the writer
-does not write yet; until then the reading of the static code is a reading,
-not a finding, and the decoder is not changed. And a stream that has both is
-a probe in either kind, `probe-bypass-over-step` and
-`probe-dither-bypass-over-step`, not a recipe: one decoder from outside gives
-its samples, and that the one is Dolby's own does not make two.
+In a `0x31EC` substream a matrix declares a count of bypassed bits. With
+a positive count, the Dolby Reference Player adds the bypassed value to the
+unmasked sum, including on samples where the bypassed value is zero. The
+decoder follows the player. The investigation followed truehdd commit `c96106c`.
 
 ### The step a substream states for a channel it does not code
 
 A block of a substream states `quant_step_size` for every channel from 0 to
-the last it codes, and a matrix is cut to the step of the channel it writes.
+`max_chan`. A matrix without bypassed bits is cut to the step of the channel it writes.
 For a channel under the substream's own, two substreams state a step: the one
 that codes the channel and the one whose matrix writes it. Every encoder
 states the same in both, so no real stream says which of the two a decoder

@@ -2,7 +2,9 @@
 //! workspace, and the plans it refuses.
 
 use oadec_synth::signal::noise;
-use oadec_synth::{Above, BlockPlan, Coding, Family, Filter, Layout, Matrix, UnitPlan, write};
+use oadec_synth::{
+    Above, BlockPlan, Coding, Family, Filter, Layout, Matrix, Sixteen, UnitPlan, write,
+};
 use oadec_truehd::{AccessUnit, DecodeStats, Decoder, Extractor};
 
 /// Decodes `stream` at presentation 0, as [`decode_at`] does.
@@ -69,6 +71,68 @@ fn plain_samples_come_back() {
     assert_eq!(stats.lossless_checks, 2);
     assert_eq!(stats.lossless_mismatches, 0);
     assert_eq!(stats.segment_problems, 0);
+    assert_eq!(stats.first_problem, None);
+}
+
+#[test]
+fn a_substream_with_no_coded_channels_can_rematrix_the_lower_channels() {
+    let mut layout = stereo(48_000);
+    layout.above = vec![Above::new(4), Above::new(0)];
+    let plan = UnitPlan::uniform(&[40], &plain())
+        .over(UnitPlan::uniform(&[40], &vec![Coding::default(); 4]))
+        .over(UnitPlan::uniform(&[16, 24], &[]).matrixed(&[Matrix::new(
+            0,
+            0,
+            &[-1, 0, 0, 0, 0, 0],
+        )]));
+    let units = 17;
+    let pcm: Vec<_> = (0..6).map(|ch| noise(40 * units, 12, ch + 1)).collect();
+    let stream = write(&layout, &vec![plan; units], &pcm).unwrap();
+    let (decoded, stats) = decode_at(&stream.bytes, 2);
+    assert_eq!(decoded, pcm);
+    assert_eq!(stats.lossless_mismatches, 0);
+    assert_eq!(stats.first_problem, None);
+    let (lower, stats) = decode_at(&stream.bytes, 1);
+    assert!(lower[0].iter().zip(&pcm[0]).all(|(a, b)| *a == -*b));
+    assert_eq!(lower[1..], pcm[1..]);
+    assert_eq!(stats.first_problem, None);
+}
+
+#[test]
+fn an_object_matrix_keeps_the_sum_when_it_sends_a_bypassed_bit() {
+    let mut layout = stereo(48_000);
+    layout.above = vec![Above::new(4), Above::new(2), Above::objects(2)];
+    layout.sixteen = Some(Sixteen {
+        channel_count: None,
+        content_description: 4,
+        lfe_only: false,
+        assignment: 0,
+        isf: 0,
+        dynamic_object_count: 9,
+    });
+    let mut weights = [0; 10];
+    weights[2] = 1;
+    let mut uncut = Matrix::new(8, 0, &weights);
+    uncut.bypass = true;
+    let cut = Matrix::new(9, 0, &weights);
+    let coded = Coding {
+        step: 2,
+        ..Coding::default()
+    };
+    let plan = UnitPlan::uniform(&[40], &plain())
+        .over(UnitPlan::uniform(&[40], &vec![Coding::default(); 4]))
+        .over(UnitPlan::uniform(&[40], &plain()))
+        .over(UnitPlan::uniform(&[15, 25], &[coded.clone(), coded]).matrixed(&[uncut, cut]));
+    let units = 17;
+    let samples = units * 40;
+    let mut pcm = vec![vec![0; samples]; 10];
+    pcm[2].fill(3);
+    pcm[8] = (0..samples).map(|n| 23 + (n % 2) as i32).collect();
+    pcm[9].fill(20);
+    let stream = write(&layout, &vec![plan; units], &pcm).unwrap();
+    let (decoded, stats) = decode_at(&stream.bytes, 3);
+    assert_eq!(decoded, pcm);
+    assert_eq!(stats.lossless_mismatches, 0);
     assert_eq!(stats.first_problem, None);
 }
 
@@ -850,7 +914,7 @@ fn substreams_the_writer_cannot_lay_out_are_refused() {
         layout
     };
     // six channels and eight are what the major sync of the writer names
-    let why = "a second substream of four channels and a third of two";
+    let why = "a second substream of four channels and a third of zero or two";
     refused(
         &with(|l| l.above[0].channels = 3),
         &unit(&[3]),

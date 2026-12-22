@@ -36,7 +36,7 @@ def numbers(ev: str) -> dict:
     pcm = load(ev, "adm-object-pcm-compare")
     inputs = [k for k in timing if not k.startswith(("id", "title", "topics", "evidence_class", "structural_result", "semantic_result", "classification", "method", "inputs", "tolerance", "generated_by", "utc"))]
     n["inputs"] = len(inputs)
-    n["inputs_thd"] = sum(1 for k in inputs if k.startswith("thd/") or k.startswith("pi-head50m") or k == "pi-full-film")
+    n["inputs_thd"] = sum(1 for k in inputs if k.startswith("thd/") or k.startswith("title-137-head50m") or k == "title-137-full-film")
     n["inputs_joc"] = sum(1 for k in inputs if k.startswith("joc/"))
     n["defects_total"] = sum(len(timing[k]["defects"]) for k in inputs)
     n["matched_total"] = sum(timing[k]["classes"].get("matched", 0) for k in inputs)
@@ -69,7 +69,7 @@ def numbers(ev: str) -> dict:
     n["neg_nt"] = neg["not_testable"]
     n["neg_specificity"] = list(neg["specificity_violations"])
     cont = load(ev, "adm-container-validation")
-    full = cont.get("pi-full-film") or {}
+    full = cont.get("title-137-full-film") or {}
     n["full_frames"] = full.get("data", {}).get("frames")
     n["full_bytes"] = full.get("file_size")
     n["full_fourcc"] = full.get("fourcc")

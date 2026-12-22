@@ -7,13 +7,13 @@
  "branch_binary_sha256": "5cd48fc596613885eb7d00230cb7fab90bba340515880938d598dca4a3f45ae5",
  "why": "The object-domain figures came from clips the matrix alignment and the quadrature filter were fitted on.",
  "method": "30 s cut from 10 minutes (tools/ec3_cut.py); dlbac3dec out-ch-config=21 drc-suppress=true drc-mode=custom-0 drop-delay=true; oadec decode --format damf --no-bed-conform; tools/objcmp.py; then --no-dither (dither-check) and a per-subband split of the residual (lowband, residual-bands)",
- "reading": "worst object 29.55-49.53 dB, median 40.09-53.64 dB, lag 0, correlation-structure delta <= 0.0021 on every title. On Lion of the Desert and Kar Kardesligi switching our dither off gains 3.0 dB (dither-limited); on Mercy, A Man Called Otto and Damsel 72-96% of the residual lies in subband 0 (0-375 Hz) and the dither switch moves it by 0.0 dB",
+ "reading": "worst object 29.55-49.53 dB, median 40.09-53.64 dB, lag 0, correlation-structure delta <= 0.0021 on every title. On title-116 and title-106 switching our dither off gains 3.0 dB (dither-limited); on Mercy, title-009 and title-050 72-96% of the residual lies in subband 0 (0-375 Hz) and the dither switch moves it by 0.0 dB",
  "data": {
   "titles": [
    {
-    "title": "a-man-called-otto-2022",
+    "title": "title-009",
     "kind": "joc",
-    "clip": "a-man-called-otto-2022.ec3",
+    "clip": "title-009.ec3",
     "bytes": 2887680,
     "duration_s": 30.08,
     "bit_rate": 768000,
@@ -45,7 +45,7 @@
     "oadec_channels": 16,
     "dolby_channel_ratio": 15.987,
     "dolby_opens_as_objects": true,
-    "name": "a-man-called-otto-2022",
+    "name": "title-009",
     "lag_samples": 0,
     "lag_corr": 0.999999,
     "compared_samples": 1200000,
@@ -95,13 +95,13 @@
      0.0,
      0.0
     ],
-    "source": "films\\A Man Called Otto (2022).mkv",
+    "source": "films\\title-009.mkv",
     "stream": 0
    },
    {
-    "title": "damsel-2024",
+    "title": "title-050",
     "kind": "joc",
-    "clip": "damsel-2024.ec3",
+    "clip": "title-050.ec3",
     "bytes": 2887680,
     "duration_s": 30.08,
     "bit_rate": 768000,
@@ -133,7 +133,7 @@
     "oadec_channels": 16,
     "dolby_channel_ratio": 15.987,
     "dolby_opens_as_objects": true,
-    "name": "damsel-2024",
+    "name": "title-050",
     "lag_samples": 0,
     "lag_corr": 1.0,
     "compared_samples": 1200000,
@@ -183,13 +183,13 @@
      0.0,
      0.009357
     ],
-    "source": "streaming\\Damsel (2024).mka",
+    "source": "streaming\\title-050.mka",
     "stream": 0
    },
    {
-    "title": "kar-kardesligi-2024",
+    "title": "title-106",
     "kind": "joc",
-    "clip": "kar-kardesligi-2024.ec3",
+    "clip": "title-106.ec3",
     "bytes": 2887680,
     "duration_s": 30.08,
     "bit_rate": 768000,
@@ -221,7 +221,7 @@
     "oadec_channels": 16,
     "dolby_channel_ratio": 15.987,
     "dolby_opens_as_objects": true,
-    "name": "kar-kardesligi-2024",
+    "name": "title-106",
     "lag_samples": 0,
     "lag_corr": 0.999999,
     "compared_samples": 1200000,
@@ -271,13 +271,13 @@
      0.0,
      0.0
     ],
-    "source": "streaming\\Kar Kardesligi (2024).mka",
+    "source": "streaming\\title-106.mka",
     "stream": 1
    },
    {
-    "title": "dexter-resurrection-s01e01-a-beating-hea",
+    "title": "title-055-s01e01",
     "kind": "joc",
-    "clip": "dexter-resurrection-s01e01-a-beating-hea.ec3",
+    "clip": "title-055-s01e01.ec3",
     "bytes": 2887680,
     "duration_s": 30.08,
     "bit_rate": 768000,
@@ -309,7 +309,7 @@
     "oadec_channels": 16,
     "dolby_channel_ratio": 15.987,
     "dolby_opens_as_objects": true,
-    "name": "dexter-resurrection-s01e01-a-beating-hea",
+    "name": "title-055-s01e01",
     "lag_samples": 0,
     "lag_corr": 1.0,
     "compared_samples": 1200000,
@@ -359,13 +359,13 @@
      0.0,
      0.0
     ],
-    "source": "series\\Dexter Resurrection S01\\Dexter Resurrection S01E01.mkv",
+    "source": "series\\title-055 S01\\title-055 S01E01.mkv",
     "stream": 0
    },
    {
-    "title": "mercy-2026",
+    "title": "title-121",
     "kind": "joc",
-    "clip": "mercy-2026.ec3",
+    "clip": "title-121.ec3",
     "bytes": 2887680,
     "duration_s": 30.08,
     "bit_rate": 768000,
@@ -397,7 +397,7 @@
     "oadec_channels": 16,
     "dolby_channel_ratio": 15.987,
     "dolby_opens_as_objects": true,
-    "name": "mercy-2026",
+    "name": "title-121",
     "lag_samples": 0,
     "lag_corr": 0.999986,
     "compared_samples": 1200000,
@@ -447,13 +447,13 @@
      0.030035,
      0.006647
     ],
-    "source": "films\\Mercy (2026).mkv",
+    "source": "films\\title-121.mkv",
     "stream": 0
    },
    {
-    "title": "lion-of-the-desert-1980",
+    "title": "title-116",
     "kind": "joc",
-    "clip": "lion-of-the-desert-1980.ec3",
+    "clip": "title-116.ec3",
     "bytes": 2887680,
     "duration_s": 30.08,
     "bit_rate": 768000,
@@ -485,7 +485,7 @@
     "oadec_channels": 16,
     "dolby_channel_ratio": 15.987,
     "dolby_opens_as_objects": true,
-    "name": "lion-of-the-desert-1980",
+    "name": "title-116",
     "lag_samples": 0,
     "lag_corr": 1.0,
     "compared_samples": 1200000,
@@ -535,12 +535,12 @@
      0.0,
      0.0
     ],
-    "source": "films\\Lion of the Desert (1980).mkv",
+    "source": "films\\title-116.mkv",
     "stream": 3
    }
   ],
   "dither_check": {
-   "mercy-2026": {
+   "title-121": {
     "decode_exit": 0,
     "dither_on": {
      "objects_worst_sdr_db": 29.55,
@@ -659,7 +659,7 @@
     ],
     "median_gain_db": 0.52
    },
-   "a-man-called-otto-2022": {
+   "title-009": {
     "decode_exit": 0,
     "dither_on": {
      "objects_worst_sdr_db": 30.33,
@@ -736,7 +736,7 @@
     ],
     "median_gain_db": 0.68
    },
-   "lion-of-the-desert-1980": {
+   "title-116": {
     "decode_exit": 0,
     "dither_on": {
      "objects_worst_sdr_db": 35.31,
@@ -785,7 +785,7 @@
     ],
     "median_gain_db": 3.0
    },
-   "kar-kardesligi-2024": {
+   "title-106": {
     "decode_exit": 0,
     "dither_on": {
      "objects_worst_sdr_db": 39.29,
@@ -864,7 +864,7 @@
    }
   },
   "low_band": {
-   "mercy-2026": {
+   "title-121": {
     "summary": {
      "objects": 15,
      "worst_full": 28.72,
@@ -1315,7 +1315,7 @@
      }
     }
    },
-   "a-man-called-otto-2022": {
+   "title-009": {
     "summary": {
      "objects": 9,
      "worst_full": 29.74,
@@ -1410,7 +1410,7 @@
      }
     ]
    },
-   "lion-of-the-desert-1980": {
+   "title-116": {
     "summary": {
      "objects": 5,
      "worst_full": 35.35,
@@ -1469,7 +1469,7 @@
      }
     ]
    },
-   "kar-kardesligi-2024": {
+   "title-106": {
     "summary": {
      "objects": 9,
      "worst_full": 39.39,
@@ -1564,7 +1564,7 @@
      }
     ]
    },
-   "damsel-2024": {
+   "title-050": {
     "summary": {
      "objects": 11,
      "worst_full": 44.28,
@@ -1677,7 +1677,7 @@
      }
     ]
    },
-   "dexter-resurrection-s01e01-a-beating-hea": {
+   "title-055-s01e01": {
     "summary": {
      "objects": 5,
      "worst_full": 49.61,
@@ -1738,7 +1738,7 @@
    }
   },
   "residual_bands": {
-   "mercy-2026": {
+   "title-121": {
     "obj5": {
      "sdr_db": 29.55,
      "object_level_dbfs": -67.24,
@@ -2094,7 +2094,7 @@
      ]
     }
    },
-   "a-man-called-otto-2022": {
+   "title-009": {
     "obj5": {
      "sdr_db": 30.33,
      "object_level_dbfs": -63.4,

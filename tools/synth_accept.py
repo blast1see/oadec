@@ -51,8 +51,8 @@ recipe is confirmed when both give its samples. They are recorded in
 `crates/oadec-synth/specs/ac3.tsv`, the probes with them.
 
     cargo build --release -p oadec-synth -p oadec-cli
-    python tools/synth_accept.py --out oadec-work/synth
-    python tools/synth_accept.py --out oadec-work/synth --record
+    python tools/synth_accept.py --out work/synth
+    python tools/synth_accept.py --out work/synth --record
 
 `--record` rewrites `crates/oadec-synth/specs/digests.tsv`, which the tests of
 that crate hold the writer to. It refuses when a recipe is not confirmed.

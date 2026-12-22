@@ -228,7 +228,7 @@ pub struct Layout {
 /// far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Above {
-    /// Channels it codes: four in the second substream, two in the third.
+    /// Channels it codes: four in the second substream, zero or two in the third.
     pub channels: usize,
     /// Its restart sync word is `0x31EB`, as encoders write it: no noise
     /// channels, and a table of dither a matrix may draw on. Without, it is
@@ -248,7 +248,7 @@ pub struct Above {
     pub protection: Option<Protection>,
     /// It is the substream of the 16-channel object presentation, the
     /// fourth: its restart sync word is `0x31EC` and it has no noise
-    /// channels. The writer gives it no matrices.
+    /// channels.
     pub object: bool,
 }
 
@@ -269,7 +269,7 @@ impl Above {
     }
 
     /// The fourth substream, of the 16-channel object presentation: `channels`
-    /// more channels, restart sync word `0x31EC`, no matrices.
+    /// more channels and restart sync word `0x31EC`.
     #[must_use]
     pub fn objects(channels: usize) -> Self {
         Self {
@@ -874,10 +874,10 @@ fn major_sync(layout: &Layout, peak_data_rate: u64) -> Vec<u8> {
             // right, centre, LFE and the two surrounds, of which the
             // eight-channel one is a copy until a third adds the two back
             // channels to it.
-            let (six, eight) = match layout.above.len() {
-                0 => (0x01, 0x0001),
-                1 => (0x0F, 0x000F),
-                _ => (0x0F, 0x004F),
+            let (six, eight) = match layout.above.as_slice() {
+                [] => (0x01, 0x0001),
+                [_, third, ..] if third.channels == 2 => (0x0F, 0x004F),
+                _ => (0x0F, 0x000F),
             };
             w.put(2, 0);
             w.put(2, 0);
@@ -1602,8 +1602,12 @@ fn segment(
             return Err("an output shift for each channel, of -8 to 7".into());
         }
         let steps = stated_steps(work.subs, &sub, plan, block, within)?;
-        if sub.object && !block.matrices.is_empty() {
-            return Err("the writer gives the 0x31EC substream no matrices".into());
+        if sub.object && block.matrices.is_empty() && !run.matrices.is_empty() {
+            return Err("a 0x31EC matrix configuration can be cleared on a restart".into());
+        }
+        let max_matrices = if sub.object { 16 } else { 15 };
+        if block.matrices.len() > max_matrices {
+            return Err(format!("at most {max_matrices} matrices per substream"));
         }
         let matrices_change = block.matrices != run.matrices;
         let shifts_change = shifts != run.shifts;
@@ -1768,7 +1772,31 @@ fn segment(
                 run.block_size = size;
             }
             flag(&mut w, GUARD_MATRICES, matrices_change, "the matrices")?;
-            if matrices_change {
+            if matrices_change && sub.object {
+                // Send a complete configuration and its static coefficients.
+                w.put_bool(true); // new_matrix
+                w.put_bool(true); // new_matrix_config
+                w.put(4, run.matrices.len() as u64 - 1);
+                for matrix in &run.matrices {
+                    w.put(4, matrix.out as u64);
+                    w.put(4, u64::from(matrix.frac_bits));
+                    w.put(3, 1); // no coefficient shift
+                    w.put(2, u64::from(matrix.bypass));
+                    w.put(4, u64::from(matrix.dither));
+                    let mask = matrix
+                        .coefficients
+                        .iter()
+                        .enumerate()
+                        .fold(0, |bits, (i, &c)| bits | (u64::from(c != 0) << i));
+                    w.put(reach as u32, mask);
+                }
+                for matrix in &run.matrices {
+                    for &c in matrix.coefficients.iter().filter(|&&c| c != 0) {
+                        w.put_signed(u32::from(matrix.frac_bits) + 2, i64::from(c));
+                    }
+                }
+                w.put_bool(false); // interpolation_used
+            } else if matrices_change {
                 w.put(4, run.matrices.len() as u64);
                 for matrix in &run.matrices {
                     w.put(4, matrix.out as u64);
@@ -1935,11 +1963,11 @@ fn check_above(layout: &Layout) -> Result<(), String> {
     }
     let objects = layout.above.len() == 3;
     if layout.above.len() > 3
+        || layout.above[0].channels != 4
         || layout
             .above
-            .iter()
-            .zip([4, 2])
-            .any(|(above, channels)| above.channels != channels)
+            .get(1)
+            .is_some_and(|third| !matches!(third.channels, 0 | 2))
         || layout
             .above
             .iter()
@@ -1949,7 +1977,7 @@ fn check_above(layout: &Layout) -> Result<(), String> {
         || objects != layout.sixteen.is_some()
     {
         return Err(
-            "a second substream of four channels and a third of two, and a fourth of one to eight \
+            "a second substream of four channels and a third of zero or two, and a fourth of one to eight \
              channels of objects with what the major sync says of them: six channels, eight and \
              sixteen are the layouts the major sync of this writer names"
                 .into(),

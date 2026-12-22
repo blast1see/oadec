@@ -30,7 +30,7 @@
    "runs_each": 9,
    "bound_to": "the fast cores (mask 0xFFFF)",
    "streams": {
-    "br2049-joc-head.ec3": {
+    "title-037-joc-head.ec3": {
      "verify": {
       "main_seconds": 0.0989,
       "the_change_seconds": 0.0675,
@@ -117,7 +117,7 @@
       }
      }
     },
-    "quietplace-web-head.ec3": {
+    "title-017-web-head.ec3": {
      "verify": {
       "main_seconds": 0.0662,
       "the_change_seconds": 0.065,
@@ -166,7 +166,7 @@
    "streams": 136,
    "streams_changed": 3,
    "the_streams_that_change": [
-    "br2049-joc-head.ec3",
+    "title-037-joc-head.ec3",
     "joc-clip-gain.ec3",
     "joc-onset-steep.ec3"
    ],

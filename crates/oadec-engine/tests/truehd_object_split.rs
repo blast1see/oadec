@@ -17,10 +17,13 @@ use std::path::{Path, PathBuf};
 
 use oadec_engine::api::Source;
 use oadec_engine::damf::{self, Options, Warp};
+use oadec_engine::output::{Container, PcmForm};
+use oadec_engine::render::{RenderTiming, RenderTo, layout_named};
 use oadec_synth::bits::BitWriter;
 use oadec_synth::oamd::{
-    BasicInfo, BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Program,
-    Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock, Timing, put_variable_bits,
+    BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
+    Position, Program, Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock, Timing, TrimConfig,
+    TrimElement, TrimValues, put_variable_bits,
 };
 use oadec_synth::recipe::Made;
 use oadec_synth::signal::noise;
@@ -75,11 +78,12 @@ fn with_objects_at(rate: u32, objects: usize, seed: u64, units: usize) -> Made {
         dynamic_object_count: (channels - 1) as u8,
     });
     let plain = |n: usize| vec![Coding::default(); n];
-    let plan = UnitPlan::uniform(&[SPA], &plain(2))
-        .over(UnitPlan::uniform(&[SPA], &plain(4)))
-        .over(UnitPlan::uniform(&[SPA], &plain(2)))
-        .over(UnitPlan::uniform(&[SPA], &plain(objects)));
-    let n = units * SPA;
+    let samples = if rate >= 88_200 { 2 * SPA } else { SPA };
+    let plan = UnitPlan::uniform(&[samples], &plain(2))
+        .over(UnitPlan::uniform(&[samples], &plain(4)))
+        .over(UnitPlan::uniform(&[samples], &plain(2)))
+        .over(UnitPlan::uniform(&[samples], &plain(objects)));
+    let n = units * samples;
     Made {
         layout,
         plans: vec![plan; units],
@@ -112,6 +116,12 @@ enum Kind {
     /// Its first object active, with additional table data, which an object
     /// output drops and counts (`additional-table-data-dropped`).
     Table,
+    /// An active update with both kinds of payload offset and a ramp.
+    Timed,
+    /// As Timed, but with a custom trim.
+    Trim,
+    /// A first access unit with an update in each of two blocks.
+    Later,
     /// An LFE before its objects, where the major sync declares objects
     /// alone: the first column moves to another element.
     Lfe,
@@ -129,22 +139,98 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
             ..InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)
         }];
     }
-    let element = ObjectElement {
-        timing: Timing {
+    let timing = if matches!(kind, Kind::Timed | Kind::Trim) {
+        blocks[0] = vec![InfoBlock::full(
+            BasicInfo::UNITY,
+            RenderInfo {
+                position: Some(Position {
+                    coords: Coords::Absolute {
+                        x: 0,
+                        y: 63,
+                        z_positive: true,
+                        z: 0,
+                    },
+                    distance: None,
+                }),
+                ..RenderInfo::CENTRE
+            },
+        )];
+        Timing {
+            sample_offset: SampleOffset::Bits(17),
+            blocks: vec![BlockTiming {
+                offset_factor: 1,
+                ramp: Ramp::Bits(71),
+            }],
+        }
+    } else if matches!(kind, Kind::Later) {
+        for object in &mut blocks[1..] {
+            object.push(InfoBlock::inactive());
+        }
+        blocks[0] = [0, 62]
+            .map(|x| {
+                InfoBlock::full(
+                    BasicInfo::UNITY,
+                    RenderInfo {
+                        position: Some(Position {
+                            coords: Coords::Absolute {
+                                x,
+                                y: 63,
+                                z_positive: true,
+                                z: 0,
+                            },
+                            distance: None,
+                        }),
+                        ..RenderInfo::CENTRE
+                    },
+                )
+            })
+            .into();
+        Timing {
+            sample_offset: SampleOffset::Zero,
+            blocks: [0, 1]
+                .map(|offset_factor| BlockTiming {
+                    offset_factor,
+                    ramp: Ramp::Code(0),
+                })
+                .into(),
+        }
+    } else {
+        Timing {
             sample_offset: SampleOffset::Zero,
             blocks: vec![BlockTiming {
                 offset_factor: 0,
                 ramp: Ramp::Code(0),
             }],
-        },
+        }
+    };
+    let element = ObjectElement {
+        timing,
         reserved: None,
         objects: blocks,
     };
     let program = Program::DynamicOnly {
         lfe_present: matches!(kind, Kind::Lfe),
     };
+    let mut elements = vec![ElementMd::new(ElementBody::Object(element))];
+    if matches!(kind, Kind::Trim) {
+        elements.push(ElementMd::new(ElementBody::Trim(TrimElement {
+            warp_mode: 1,
+            reserved: 0,
+            global_trim_mode: 2,
+            configs: vec![
+                TrimConfig::Custom(TrimValues {
+                    centre: Some(14),
+                    surround: Some(14),
+                    height: Some(14),
+                    ..TrimValues::default()
+                });
+                9
+            ],
+            disable_per_object: None,
+        })));
+    }
     Payload {
-        elements: vec![ElementMd::new(ElementBody::Object(element))],
+        elements,
         program,
         ..Payload::dynamic(objects)
     }
@@ -153,16 +239,20 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
 }
 
 /// An Evolution frame of one Object Audio Metadata payload: version 0, key
-/// 0, payload id 11 with no sample offset, duration, group or codec data
+/// 0, payload id 11 with an optional sample offset, no duration, group or codec data
 /// and the discard flag set, the end of the payloads, and a protection
 /// word of one byte (TS 103 420 clause 8.2, the container of TS 102 366
 /// Annex H).
-fn evolution_frame(payload: &[u8]) -> Vec<u8> {
+fn evolution_frame(payload: &[u8], offset: Option<u64>) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put(2, 0);
     w.put(3, 0);
     w.put(5, 11);
-    for _ in 0..4 {
+    w.put_bool(offset.is_some());
+    if let Some(offset) = offset {
+        put_variable_bits(&mut w, 11, 2, offset).expect("the offset writes");
+    }
+    for _ in 0..3 {
         w.put_bool(false);
     }
     w.put_bool(true);
@@ -174,6 +264,122 @@ fn evolution_frame(payload: &[u8]) -> Vec<u8> {
     w.put(8, 0);
     w.align(8);
     w.into_bytes()
+}
+
+#[test]
+fn truehd_object_outputs_place_events_at_the_stream_rate() {
+    let dir = temp("stream-rate");
+    for (rate, step, first, ramp) in [(48_000, 40, 56, 71), (96_000, 80, 104, 142)] {
+        let audio = with_objects_at(rate, 4, 1, PART)
+            .stream()
+            .expect("it writes");
+        let source = with_payloads_of(&units(&audio), |_| None, Kind::Timed).concat();
+        for metadata_only in [false, true] {
+            let name = format!("{rate}-{metadata_only}");
+            let opts = Options {
+                all_events: true,
+                metadata_only,
+                ..Options::default()
+            };
+            let (said, code) = write(&dir, &name, &source, &opts, false);
+            assert_eq!(code, 0, "{said}");
+            let metadata =
+                std::fs::read_to_string(dir.join(format!("{name}.atmos.metadata"))).unwrap();
+            assert!(metadata.contains(&format!("    rampLength: {ramp}\n")));
+            for sample in [first, first + step, first + 2 * step] {
+                assert!(metadata.contains(&format!("    samplePos: {sample}\n")));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock() {
+    let dir = temp("trim-clock");
+    let audio = with_objects_at(96_000, 4, 1, PART)
+        .stream()
+        .expect("it writes");
+    let audio = units(&audio);
+    let trim = with_payloads_of(&audio, |_| None, Kind::Trim).concat();
+    let plain = with_payloads_of(&audio, |_| None, Kind::Timed).concat();
+    let pcm_sample = 4 * 80 + 6 + 2 * 17;
+
+    let report = dir.join("adm.json");
+    let opts = Options {
+        adm: true,
+        allow_non_profile_rate: true,
+        loss_report: Some(report.clone()),
+        ..Options::default()
+    };
+    let (said, code) = write(&dir, "adm", &trim, &opts, false);
+    assert_eq!(code, 4, "{said}");
+    let ledger: serde_json::Value = serde_json::from_slice(&read(&report)).unwrap();
+    let config = ledger["losses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|loss| loss["kind"] == "trim-config-dropped")
+        .expect("ADM counts the trim configuration as dropped");
+    assert_eq!(config["count"], 1);
+    assert_eq!(config["examples"][0]["sample"], pcm_sample);
+
+    let mut opts = Options {
+        render: Some(RenderTo::speakers(
+            layout_named("5.1").unwrap(),
+            PcmForm::of(Container::Pcm),
+        )),
+        ..Options::default()
+    };
+    assert_eq!(opts.render.as_ref().unwrap().timing, RenderTiming::Stream);
+    for (timing, trim_start) in [
+        (RenderTiming::Stream, pcm_sample),
+        (RenderTiming::Player, 4 * 80 + 32),
+    ] {
+        opts.render.as_mut().unwrap().timing = timing;
+        for (name, input) in [("plain.pcm", &plain), ("trim.pcm", &trim)] {
+            let (said, code) = write(&dir, name, input, &opts, false);
+            assert_eq!(code, 0, "{said}");
+        }
+        let plain = read(&dir.join("plain.pcm"));
+        let trim = read(&dir.join("trim.pcm"));
+        assert_eq!(plain.len(), trim.len());
+        let plain_frames = plain.as_chunks::<{ 6 * 4 }>().0;
+        if timing == RenderTiming::Stream {
+            let onset = plain_frames.iter().position(|frame| *frame != [0; 6 * 4]);
+            assert_eq!(onset, Some(105));
+        }
+        let first = plain_frames
+            .iter()
+            .zip(trim.as_chunks::<{ 6 * 4 }>().0)
+            .position(|(a, b)| a != b)
+            .expect("the payload trim changes the render");
+        // The first sample of the gain ramp still has the previous gains.
+        assert_eq!(first, trim_start + 1, "{timing:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn player_render_delays_later_blocks_of_a_decoded_payload() {
+    let dir = temp("later-block");
+    let audio = with_objects(4, 1, PART).stream().expect("it writes");
+    let source = with_payloads_of(&units(&audio), |_| None, Kind::Later).concat();
+    let mut to = RenderTo::speakers(layout_named("2.0").unwrap(), PcmForm::of(Container::Pcm));
+    to.timing = RenderTiming::Player;
+    let opts = Options {
+        render: Some(to),
+        ..Options::default()
+    };
+    let (said, code) = write(&dir, "later.pcm", &source, &opts, false);
+    assert_eq!(code, 0, "{said}");
+    let pcm = read(&dir.join("later.pcm"));
+    let (frames, _) = pcm.as_chunks::<8>();
+    let first_right = frames
+        .iter()
+        .position(|frame| f32::from_le_bytes(frame[4..].try_into().unwrap()) != 0.0);
+    assert_eq!(first_right, Some(64));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The extra data that carries `frame` (TrueHD description section 4.8):
@@ -219,8 +425,17 @@ fn with_payloads_of(
                 unit[FLAGS_BYTE..FLAGS_BYTE + 2]
                     .copy_from_slice(&(flags | EVOLUTION).to_be_bytes());
             }
+            if matches!(kind, Kind::Later) && k != 0 {
+                return unit;
+            }
             let n = objects(k).unwrap_or(declared);
-            unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind))));
+            let kind = if matches!(kind, Kind::Trim) && k < 4 {
+                Kind::Timed
+            } else {
+                kind
+            };
+            let offset = matches!(kind, Kind::Timed | Kind::Trim).then_some(7);
+            unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind), offset)));
             let words = (unit.len() / 2) as u16;
             assert!(words < 0x1000, "unit {k} is too long");
             let head = u16::from_be_bytes([unit[0], unit[1]]) & 0xF000;

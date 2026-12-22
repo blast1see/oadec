@@ -6,7 +6,7 @@
  "branch_commit": "52729db478d103bc5f6043f01a300a856493e5fc",
  "branch_binary_sha256": "5cd48fc596613885eb7d00230cb7fab90bba340515880938d598dca4a3f45ae5",
  "why": "A decoder that passes its own tests can still fail at the command line.",
- "method": "oadec-work/verify-2026-09-14/smoke.py (all 12 subcommands, 28 media clips, the committed fixtures, empty and random input); smoke_fix.py re-ran the cases whose first run used a wrong tool syntax; smoke_final.py is the same matrix with the branch-head binary",
+ "method": "work/verify-2026-09-14/smoke.py (all 12 subcommands, 28 media clips, the committed fixtures, empty and random input); smoke_fix.py re-ran the cases whose first run used a wrong tool syntax; smoke_final.py is the same matrix with the branch-head binary",
  "reading": "212 cases, 56 not as the matrix expected. 46 are head cuts that verify and decode rightly call faulty (a TrueHD head ends inside an access unit, an E-AC-3 head starts inside a frame); 4 used an option atmos_info 1.1 does not have, and on re-run every DAMF set and every tagged ADM file passed both atmos_info versions and bwf_info; 1 was eac3-ecpl-inject correctly refusing a stream without coupling, and on a 384 kbit/s stream it converted 3305 of 3305 frames, verify was clean and Dolby's decoder played it. 5 were defects: info and oamd exited 0 on an empty file and on random bytes, and decode exited 0 on an empty file. All five are fixed on the branch. At the branch head: 212 cases, 51 unexpected: the 46 head cuts, the 4 atmos_info 1.1 syntax cases and the coupling refusal, nothing else. 10 cases changed exit code, each by a fix: info and oamd on empty and random input 0 to 2, decode on empty input 0 to 2 and on random input 7 to 2, emdf on the configuration 4 head 7 to 0 (AC-3 framing), oamd on E-AC-3 2 to 0. At b2cc917, after the changes of the review loop, the same 212 cases gave the same exit codes as at 52729db, 51 unexpected and all of them the designed ones. At 5f0bc1e, after round 4, W4 and G4, the same 212 cases gave the same 51 designed unexpected ones, and 13 exit codes changed against b2cc917, every one emdf or oamd on a clip cut inside a frame or an access unit, 0 to 7",
  "data": {
   "cases": 212,
@@ -96,97 +96,97 @@
     "ok": true
    },
    {
-    "name": "info pi-head50m.thd",
+    "name": "info title-137-head50m.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json pi-head50m.thd",
+    "name": "info --json title-137-head50m.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify pi-head50m.thd",
+    "name": "verify title-137-head50m.thd",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json pi-head50m.thd",
+    "name": "verify --json title-137-head50m.thd",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info pi-head50m.mlp",
+    "name": "info title-137-head50m.mlp",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json pi-head50m.mlp",
+    "name": "info --json title-137-head50m.mlp",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify pi-head50m.mlp",
+    "name": "verify title-137-head50m.mlp",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json pi-head50m.mlp",
+    "name": "verify --json title-137-head50m.mlp",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info talktome-head.thd",
+    "name": "info title-171-head.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json talktome-head.thd",
+    "name": "info --json title-171-head.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify talktome-head.thd",
+    "name": "verify title-171-head.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify --json talktome-head.thd",
+    "name": "verify --json title-171-head.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info thd-96k-revenant.thd",
+    "name": "info thd-96k-title-199.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json thd-96k-revenant.thd",
+    "name": "info --json thd-96k-title-199.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify thd-96k-revenant.thd",
+    "name": "verify thd-96k-title-199.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify --json thd-96k-revenant.thd",
+    "name": "verify --json thd-96k-title-199.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
@@ -216,193 +216,193 @@
     "ok": true
    },
    {
-    "name": "info thd-refused-aqp.thd",
+    "name": "info thd-refused-title-017.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json thd-refused-aqp.thd",
+    "name": "info --json thd-refused-title-017.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify thd-refused-aqp.thd",
-    "rc": 0,
-    "expect": null,
-    "ok": true
-   },
-   {
-    "name": "verify --json thd-refused-aqp.thd",
+    "name": "verify thd-refused-title-017.thd",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "info concat-pi-shaun.thd",
+    "name": "verify --json thd-refused-title-017.thd",
+    "rc": 0,
+    "expect": null,
+    "ok": true
+   },
+   {
+    "name": "info concat-title-137-title-157.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json concat-pi-shaun.thd",
+    "name": "info --json concat-title-137-title-157.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify concat-pi-shaun.thd",
+    "name": "verify concat-title-137-title-157.thd",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "verify --json concat-pi-shaun.thd",
+    "name": "verify --json concat-title-137-title-157.thd",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "info shaun-head20m.thd",
+    "name": "info title-157-head20m.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json shaun-head20m.thd",
+    "name": "info --json title-157-head20m.thd",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify shaun-head20m.thd",
+    "name": "verify title-157-head20m.thd",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json shaun-head20m.thd",
+    "name": "verify --json title-157-head20m.thd",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info pi-dd51-head.ac3",
+    "name": "info title-137-dd51-head.ac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json pi-dd51-head.ac3",
+    "name": "info --json title-137-dd51-head.ac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify pi-dd51-head.ac3",
+    "name": "verify title-137-dd51-head.ac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json pi-dd51-head.ac3",
+    "name": "verify --json title-137-dd51-head.ac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info nightcrawler-dd20-head.ac3",
+    "name": "info title-127-dd20-head.ac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json nightcrawler-dd20-head.ac3",
+    "name": "info --json title-127-dd20-head.ac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify nightcrawler-dd20-head.ac3",
+    "name": "verify title-127-dd20-head.ac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json nightcrawler-dd20-head.ac3",
+    "name": "verify --json title-127-dd20-head.ac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info talktome-dd51-head.ac3",
+    "name": "info title-171-dd51-head.ac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json talktome-dd51-head.ac3",
+    "name": "info --json title-171-dd51-head.ac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify talktome-dd51-head.ac3",
+    "name": "verify title-171-dd51-head.ac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json talktome-dd51-head.ac3",
+    "name": "verify --json title-171-dd51-head.ac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info hannibal-ddp20-head.eac3",
+    "name": "info title-088-ddp20-head.eac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json hannibal-ddp20-head.eac3",
+    "name": "info --json title-088-ddp20-head.eac3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify hannibal-ddp20-head.eac3",
+    "name": "verify title-088-ddp20-head.eac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json hannibal-ddp20-head.eac3",
+    "name": "verify --json title-088-ddp20-head.eac3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info childrenofmen-ddp51-head.ec3",
+    "name": "info title-046-ddp51-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json childrenofmen-ddp51-head.ec3",
+    "name": "info --json title-046-ddp51-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify childrenofmen-ddp51-head.ec3",
+    "name": "verify title-046-ddp51-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json childrenofmen-ddp51-head.ec3",
+    "name": "verify --json title-046-ddp51-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
@@ -432,73 +432,73 @@
     "ok": true
    },
    {
-    "name": "info greenbook-cfg4-head.ec3",
+    "name": "info title-082-cfg4-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json greenbook-cfg4-head.ec3",
+    "name": "info --json title-082-cfg4-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify greenbook-cfg4-head.ec3",
+    "name": "verify title-082-cfg4-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify --json greenbook-cfg4-head.ec3",
+    "name": "verify --json title-082-cfg4-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info snatch-joc-head.ec3",
+    "name": "info title-161-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json snatch-joc-head.ec3",
+    "name": "info --json title-161-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify snatch-joc-head.ec3",
+    "name": "verify title-161-joc-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "verify --json snatch-joc-head.ec3",
+    "name": "verify --json title-161-joc-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "info pi-head-dee-head.ec3",
+    "name": "info title-137-head-dee-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json pi-head-dee-head.ec3",
+    "name": "info --json title-137-head-dee-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify pi-head-dee-head.ec3",
+    "name": "verify title-137-head-dee-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json pi-head-dee-head.ec3",
+    "name": "verify --json title-137-head-dee-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
@@ -528,205 +528,205 @@
     "ok": true
    },
    {
-    "name": "info talktome-joc-head.ec3",
+    "name": "info title-171-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json talktome-joc-head.ec3",
+    "name": "info --json title-171-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify talktome-joc-head.ec3",
+    "name": "verify title-171-joc-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json talktome-joc-head.ec3",
+    "name": "verify --json title-171-joc-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info kingsman-joc-head.ec3",
+    "name": "info title-108-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json kingsman-joc-head.ec3",
+    "name": "info --json title-108-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify kingsman-joc-head.ec3",
+    "name": "verify title-108-joc-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json kingsman-joc-head.ec3",
+    "name": "verify --json title-108-joc-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info disclosure-web-head.ec3",
+    "name": "info title-056-web-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json disclosure-web-head.ec3",
+    "name": "info --json title-056-web-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify disclosure-web-head.ec3",
+    "name": "verify title-056-web-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "verify --json disclosure-web-head.ec3",
+    "name": "verify --json title-056-web-head.ec3",
     "rc": 7,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "info br2049-joc-head.ec3",
+    "name": "info title-037-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "info --json br2049-joc-head.ec3",
+    "name": "info --json title-037-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify br2049-joc-head.ec3",
+    "name": "verify title-037-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "verify --json br2049-joc-head.ec3",
+    "name": "verify --json title-037-joc-head.ec3",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "emdf talktome-joc-head.ec3",
+    "name": "emdf title-171-joc-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --json talktome-joc-head.ec3",
+    "name": "emdf --json title-171-joc-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --dump 1 talktome-joc-head.ec3",
+    "name": "emdf --dump 1 title-171-joc-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf greenbook-cfg4-head.ec3",
+    "name": "emdf title-082-cfg4-head.ec3",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --json greenbook-cfg4-head.ec3",
+    "name": "emdf --json title-082-cfg4-head.ec3",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --dump 1 greenbook-cfg4-head.ec3",
+    "name": "emdf --dump 1 title-082-cfg4-head.ec3",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf pi-head-dee-head.ec3",
+    "name": "emdf title-137-head-dee-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --json pi-head-dee-head.ec3",
+    "name": "emdf --json title-137-head-dee-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --dump 1 pi-head-dee-head.ec3",
+    "name": "emdf --dump 1 title-137-head-dee-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf childrenofmen-ddp51-head.ec3",
+    "name": "emdf title-046-ddp51-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --json childrenofmen-ddp51-head.ec3",
+    "name": "emdf --json title-046-ddp51-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "emdf --dump 1 childrenofmen-ddp51-head.ec3",
+    "name": "emdf --dump 1 title-046-ddp51-head.ec3",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "oamd pi-head50m.thd",
+    "name": "oamd title-137-head50m.thd",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "oamd --json pi-head50m.thd",
+    "name": "oamd --json title-137-head50m.thd",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "oamd --dump 1 pi-head50m.thd",
+    "name": "oamd --dump 1 title-137-head50m.thd",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "oamd talktome-head.thd",
+    "name": "oamd title-171-head.thd",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "oamd --json talktome-head.thd",
+    "name": "oamd --json title-171-head.thd",
     "rc": 0,
     "expect": null,
     "ok": true
    },
    {
-    "name": "oamd --dump 1 talktome-head.thd",
+    "name": "oamd --dump 1 title-171-head.thd",
     "rc": 0,
     "expect": null,
     "ok": true
@@ -964,7 +964,7 @@
     "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
    },
    {
-    "name": "decode talktome damf",
+    "name": "decode title-171 damf",
     "rc": 0,
     "expect": 0,
     "ok": true
@@ -982,13 +982,13 @@
     "ok": true
    },
    {
-    "name": "decode refused-aqp damf",
+    "name": "decode refused-title-017 damf",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "decode concat-pi-shaun -p 2 wav",
+    "name": "decode concat-title-137-title-157 -p 2 wav",
     "rc": 2,
     "expect": null,
     "ok": true
@@ -1006,7 +1006,7 @@
     "ok": true
    },
    {
-    "name": "decode childrenofmen-ddp51-head.ec3 wav",
+    "name": "decode title-046-ddp51-head.ec3 wav",
     "rc": 7,
     "expect": 0,
     "ok": false,
@@ -1019,34 +1019,34 @@
     "ok": true
    },
    {
-    "name": "decode pi-dd51-head.ac3 wav",
+    "name": "decode title-137-dd51-head.ac3 wav",
     "rc": 7,
     "expect": 0,
     "ok": false,
     "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
    },
    {
-    "name": "decode nightcrawler-dd20-head.ac3 wav",
+    "name": "decode title-127-dd20-head.ac3 wav",
     "rc": 7,
     "expect": 0,
     "ok": false,
     "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
    },
    {
-    "name": "decode hannibal-ddp20-head.eac3 wav",
+    "name": "decode title-088-ddp20-head.eac3 wav",
     "rc": 7,
     "expect": 0,
     "ok": false,
     "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
    },
    {
-    "name": "decode greenbook-cfg4-head.ec3 wav",
+    "name": "decode title-082-cfg4-head.ec3 wav",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "decode talktome-joc-head.ec3 wav",
+    "name": "decode title-171-joc-head.ec3 wav",
     "rc": 7,
     "expect": 0,
     "ok": false,
@@ -1066,20 +1066,20 @@
     "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
    },
    {
-    "name": "decode talktome-joc-head.ec3 damf",
+    "name": "decode title-171-joc-head.ec3 damf",
     "rc": 7,
     "expect": 0,
     "ok": false,
     "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
    },
    {
-    "name": "decode greenbook-cfg4-head.ec3 damf",
+    "name": "decode title-082-cfg4-head.ec3 damf",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "decode pi-head-dee-head.ec3 damf",
+    "name": "decode title-137-head-dee-head.ec3 damf",
     "rc": 7,
     "expect": 0,
     "ok": false,
@@ -1092,20 +1092,20 @@
     "ok": true
    },
    {
-    "name": "decode br2049-joc-head.ec3 damf",
+    "name": "decode title-037-joc-head.ec3 damf",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "decode talktome-joc adm tag",
+    "name": "decode title-171-joc adm tag",
     "rc": 7,
     "expect": 0,
     "ok": false,
     "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
    },
    {
-    "name": "decode talktome-joc damf measurement flags",
+    "name": "decode title-171-joc damf measurement flags",
     "rc": 7,
     "expect": 0,
     "ok": false,
@@ -1124,7 +1124,7 @@
     "ok": true
    },
    {
-    "name": "decode snatch damf",
+    "name": "decode title-161 damf",
     "rc": 0,
     "expect": null,
     "ok": true
@@ -1136,37 +1136,37 @@
     "ok": true
    },
    {
-    "name": "compare childrenofmen-ddp51-head",
+    "name": "compare title-046-ddp51-head",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "compare disclosure-web-head",
+    "name": "compare title-056-web-head",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "compare extraction-web-head",
+    "name": "compare title-068-web-head",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "compare hannibal-ddp20-head",
+    "name": "compare title-088-ddp20-head",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "compare kingsman-joc-head",
+    "name": "compare title-108-joc-head",
     "rc": 7,
     "expect": null,
     "ok": true
    },
    {
-    "name": "compare nightcrawler-dd20-head",
+    "name": "compare title-127-dd20-head",
     "rc": 7,
     "expect": null,
     "ok": true
@@ -1257,13 +1257,13 @@
     "ok": false
    },
    {
-    "name": "atmos_info dee pi-damf.atmos",
+    "name": "atmos_info dee title-137-damf.atmos",
     "rc": 4294967295,
     "expect": 0,
     "ok": false
    },
    {
-    "name": "atmos_info dee talktome-joc-head.ec3-damf.atmos",
+    "name": "atmos_info dee title-171-joc-head.ec3-damf.atmos",
     "rc": 4294967295,
     "expect": 0,
     "ok": false
@@ -1281,13 +1281,13 @@
     "ok": true
    },
    {
-    "name": "atmos_info dee pi-damf.atmos",
+    "name": "atmos_info dee title-137-damf.atmos",
     "rc": 0,
     "expect": 0,
     "ok": true
    },
    {
-    "name": "atmos_info dee talktome-joc-head.ec3-damf.atmos",
+    "name": "atmos_info dee title-171-joc-head.ec3-damf.atmos",
     "rc": 0,
     "expect": 0,
     "ok": true
@@ -1299,7 +1299,7 @@
     "ok": true
    },
    {
-    "name": "bwf_info pi-adm-tag.wav",
+    "name": "bwf_info title-137-adm-tag.wav",
     "rc": 1,
     "expect": null,
     "ok": true
@@ -1311,7 +1311,7 @@
     "ok": true
    },
    {
-    "name": "bwf_info pi-adm.wav",
+    "name": "bwf_info title-137-adm.wav",
     "rc": 1,
     "expect": null,
     "ok": true
@@ -1323,7 +1323,7 @@
     "ok": true
    },
    {
-    "name": "atmos_info adm pi-adm-tag.wav",
+    "name": "atmos_info adm title-137-adm-tag.wav",
     "rc": 4294967295,
     "expect": null,
     "ok": true
@@ -1335,7 +1335,7 @@
     "ok": true
    },
    {
-    "name": "thd-demux cloudatlas",
+    "name": "thd-demux title-047",
     "rc": 0,
     "expect": null,
     "ok": true
@@ -1375,7 +1375,7 @@
     ]
    },
    {
-    "name": "atmos_info 1.1 pi-damf.atmos",
+    "name": "atmos_info 1.1 title-137-damf.atmos",
     "rc": 0,
     "tail": [
      "        Height trim: 0",
@@ -1391,7 +1391,7 @@
     ]
    },
    {
-    "name": "atmos_info 5.7.2 pi-damf.atmos",
+    "name": "atmos_info 5.7.2 title-137-damf.atmos",
     "rc": 0,
     "tail": [
      "[2026-09-15 00:49:58.651]         Auto trim: yes",
@@ -1407,7 +1407,7 @@
     ]
    },
    {
-    "name": "atmos_info 1.1 talktome-damf.atmos",
+    "name": "atmos_info 1.1 title-171-damf.atmos",
     "rc": 0,
     "tail": [
      "        Height trim: 0",
@@ -1423,7 +1423,7 @@
     ]
    },
    {
-    "name": "atmos_info 5.7.2 talktome-damf.atmos",
+    "name": "atmos_info 5.7.2 title-171-damf.atmos",
     "rc": 0,
     "tail": [
      "[2026-09-15 00:49:58.712]         Auto trim: yes",
@@ -1439,7 +1439,7 @@
     ]
    },
    {
-    "name": "atmos_info 1.1 talktome-joc-head.ec3-damf.atmos",
+    "name": "atmos_info 1.1 title-171-joc-head.ec3-damf.atmos",
     "rc": 0,
     "tail": [
      "        Height trim: 0",
@@ -1455,7 +1455,7 @@
     ]
    },
    {
-    "name": "atmos_info 5.7.2 talktome-joc-head.ec3-damf.atmos",
+    "name": "atmos_info 5.7.2 title-171-joc-head.ec3-damf.atmos",
     "rc": 0,
     "tail": [
      "[2026-09-15 00:49:58.775]         Auto trim: yes",
@@ -1471,7 +1471,7 @@
     ]
    },
    {
-    "name": "atmos_info 1.1 greenbook-cfg4-head.ec3-damf.atmos",
+    "name": "atmos_info 1.1 title-082-cfg4-head.ec3-damf.atmos",
     "rc": 0,
     "tail": [
      "        Height trim: 0",
@@ -1487,7 +1487,7 @@
     ]
    },
    {
-    "name": "atmos_info 5.7.2 greenbook-cfg4-head.ec3-damf.atmos",
+    "name": "atmos_info 5.7.2 title-082-cfg4-head.ec3-damf.atmos",
     "rc": 0,
     "tail": [
      "[2026-09-15 00:49:58.820]         Auto trim: yes",
@@ -1567,7 +1567,7 @@
     ]
    },
    {
-    "name": "bwf_info pi-adm-tag.wav",
+    "name": "bwf_info title-137-adm-tag.wav",
     "rc": 0,
     "tail": [
      "Content duration (in samples): 5075800",
@@ -1579,7 +1579,7 @@
     ]
    },
    {
-    "name": "atmos_info 1.1 pi-adm-tag.wav",
+    "name": "atmos_info 1.1 title-137-adm-tag.wav",
     "rc": 0,
     "tail": [
      "        Height trim: 0",
@@ -1595,7 +1595,7 @@
     ]
    },
    {
-    "name": "atmos_info 5.7.2 pi-adm-tag.wav",
+    "name": "atmos_info 5.7.2 title-137-adm-tag.wav",
     "rc": 0,
     "tail": [
      "[2026-09-15 00:49:59.553]         Auto trim: yes",
@@ -1699,7 +1699,7 @@
     ]
    },
    {
-    "name": "bwf_info pi-adm.wav",
+    "name": "bwf_info title-137-adm.wav",
     "rc": 0,
     "tail": [
      "Content duration (in samples): 5075800",
@@ -1711,20 +1711,20 @@
     ]
    },
    {
-    "name": "atmos_info 1.1 pi-adm.wav",
+    "name": "atmos_info 1.1 title-137-adm.wav",
     "rc": 4294967295,
     "tail": [
      "AtmosInfo Tool (version 1.1)",
-     "Getting info from oadec-work\\verify-2026-09-14\\smoke\\pi-adm.wav",
+     "Getting info from work\\verify-2026-09-14\\smoke\\title-137-adm.wav",
      "",
      "ERROR: Content was not authored with Dolby tools."
     ]
    },
    {
-    "name": "atmos_info 5.7.2 pi-adm.wav",
+    "name": "atmos_info 5.7.2 title-137-adm.wav",
     "rc": 1,
     "tail": [
-     "[2026-09-15 00:49:59.788] Getting info from oadec-work\\verify-2026-09-14\\smoke\\pi-adm.wav",
+     "[2026-09-15 00:49:59.788] Getting info from work\\verify-2026-09-14\\smoke\\title-137-adm.wav",
      "",
      "[2026-09-15 00:49:59.798] ERROR: Content was not authored with Dolby tools.",
      "",
@@ -1736,7 +1736,7 @@
     ]
    },
    {
-    "name": "bwf_info pi-adm-real.wav",
+    "name": "bwf_info title-137-adm-real.wav",
     "rc": 0,
     "tail": [
      "Content duration (in samples): 5075800",
@@ -1748,20 +1748,20 @@
     ]
    },
    {
-    "name": "atmos_info 1.1 pi-adm-real.wav",
+    "name": "atmos_info 1.1 title-137-adm-real.wav",
     "rc": 4294967295,
     "tail": [
      "AtmosInfo Tool (version 1.1)",
-     "Getting info from oadec-work\\verify-2026-09-14\\smoke\\pi-adm-real.wav",
+     "Getting info from work\\verify-2026-09-14\\smoke\\title-137-adm-real.wav",
      "",
      "ERROR: Content was not authored with Dolby tools."
     ]
    },
    {
-    "name": "atmos_info 5.7.2 pi-adm-real.wav",
+    "name": "atmos_info 5.7.2 title-137-adm-real.wav",
     "rc": 1,
     "tail": [
-     "[2026-09-15 00:49:59.888] Getting info from oadec-work\\verify-2026-09-14\\smoke\\pi-adm-real.wav",
+     "[2026-09-15 00:49:59.888] Getting info from work\\verify-2026-09-14\\smoke\\title-137-adm-real.wav",
      "",
      "[2026-09-15 00:49:59.897] ERROR: Content was not authored with Dolby tools.",
      "",
@@ -1789,7 +1789,7 @@
     ]
    },
    {
-    "name": "compare childrenofmen-ddp51-head vs ffmpeg",
+    "name": "compare title-046-ddp51-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "L          1.868e-6   2.629e-7       -0.4  0.4314      259        0        0        0",
@@ -1805,7 +1805,7 @@
     ]
    },
    {
-    "name": "compare disclosure-web-head vs ffmpeg",
+    "name": "compare title-056-web-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "L          1.257e-4   9.084e-6       61.2  1.0000   687052       84        0        0",
@@ -1821,7 +1821,7 @@
     ]
    },
    {
-    "name": "compare extraction-web-head vs ffmpeg",
+    "name": "compare title-068-web-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "C          1.446e-3   8.148e-6       53.5  1.0000   213013      190       19        0",
@@ -1837,7 +1837,7 @@
     ]
    },
    {
-    "name": "compare hannibal-ddp20-head vs ffmpeg",
+    "name": "compare title-088-ddp20-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "Lengths:           ours 3428352 samples, reference 3429888 samples (DIFFER)",
@@ -1853,7 +1853,7 @@
     ]
    },
    {
-    "name": "compare kingsman-joc-head vs ffmpeg",
+    "name": "compare title-108-joc-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "C          5.647e-3   2.156e-4       36.3  0.9999  1307870   313626    11983        0",
@@ -1869,7 +1869,7 @@
     ]
    },
    {
-    "name": "compare nightcrawler-dd20-head vs ffmpeg",
+    "name": "compare title-127-dd20-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "Lengths:           ours 3428352 samples, reference 3429888 samples (DIFFER)",
@@ -1885,7 +1885,7 @@
     ]
    },
    {
-    "name": "compare pi-dd51-head vs ffmpeg",
+    "name": "compare title-137-dd51-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "C          9.759e-5   5.081e-6       43.4  1.0000   971651        0        0        0",
@@ -1901,7 +1901,7 @@
     ]
    },
    {
-    "name": "compare pi-head-dee-head vs ffmpeg",
+    "name": "compare title-137-head-dee-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "C          5.558e-5   3.108e-6       44.7  1.0000   927279        0        0        0",
@@ -1917,7 +1917,7 @@
     ]
    },
    {
-    "name": "compare talktome-dd51-head vs ffmpeg",
+    "name": "compare title-171-dd51-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "C          3.699e-3   4.053e-5       54.1  1.0000   872888    44852      136        0",
@@ -1933,7 +1933,7 @@
     ]
    },
    {
-    "name": "compare talktome-joc-head vs ffmpeg",
+    "name": "compare title-171-joc-head vs ffmpeg",
     "rc": 7,
     "tail": [
      "C          4.546e-3   4.099e-5       54.7  1.0000   838824    13000      169        0",
@@ -1949,7 +1949,7 @@
     ]
    },
    {
-    "name": "eac3-ecpl-inject --chaos 7 pi-head-joc384.ec3",
+    "name": "eac3-ecpl-inject --chaos 7 title-137-head-joc384.ec3",
     "rc": 0,
     "tail": [
      "enhanced coupling injected into 3305 of 3305 frames (0 copied unchanged, 0 sync errors, 0 bytes skipped)"
@@ -2026,7 +2026,7 @@
    "unexpected": 51,
    "exit_code_changes": [
     {
-     "name": "emdf greenbook-cfg4-head.ec3",
+     "name": "emdf title-082-cfg4-head.ec3",
      "rc_v0.3.0": 7,
      "rc_branch_head": 0,
      "expect": null,
@@ -2034,7 +2034,7 @@
      "note": ""
     },
     {
-     "name": "emdf --json greenbook-cfg4-head.ec3",
+     "name": "emdf --json title-082-cfg4-head.ec3",
      "rc_v0.3.0": 7,
      "rc_branch_head": 0,
      "expect": null,
@@ -2042,7 +2042,7 @@
      "note": ""
     },
     {
-     "name": "emdf --dump 1 greenbook-cfg4-head.ec3",
+     "name": "emdf --dump 1 title-082-cfg4-head.ec3",
      "rc_v0.3.0": 7,
      "rc_branch_head": 0,
      "expect": null,
@@ -2066,7 +2066,7 @@
       7
      ],
      "as_expected_now": true,
-     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in oadec-work\\verify-2026-09-14\\smoke-final\\empty.bin"
+     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in work\\verify-2026-09-14\\smoke-final\\empty.bin"
     },
     {
      "name": "oamd empty.bin",
@@ -2077,7 +2077,7 @@
       7
      ],
      "as_expected_now": true,
-     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in oadec-work\\verify-2026-09-14\\smoke-final\\empty.bin"
+     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in work\\verify-2026-09-14\\smoke-final\\empty.bin"
     },
     {
      "name": "decode empty.bin",
@@ -2088,7 +2088,7 @@
       7
      ],
      "as_expected_now": true,
-     "note": "error: no TrueHD access unit found in oadec-work\\verify-2026-09-14\\smoke-final\\empty.bin"
+     "note": "error: no TrueHD access unit found in work\\verify-2026-09-14\\smoke-final\\empty.bin"
     },
     {
      "name": "info random.bin",
@@ -2099,7 +2099,7 @@
       7
      ],
      "as_expected_now": true,
-     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in oadec-work\\verify-2026-09-14\\smoke-final\\random.bin"
+     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in work\\verify-2026-09-14\\smoke-final\\random.bin"
     },
     {
      "name": "oamd random.bin",
@@ -2110,7 +2110,7 @@
       7
      ],
      "as_expected_now": true,
-     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in oadec-work\\verify-2026-09-14\\smoke-final\\random.bin"
+     "note": "error: no TrueHD access unit or E-AC-3 syncframe found in work\\verify-2026-09-14\\smoke-final\\random.bin"
     },
     {
      "name": "decode random.bin",
@@ -2121,7 +2121,7 @@
       7
      ],
      "as_expected_now": true,
-     "note": "error: no TrueHD access unit found in oadec-work\\verify-2026-09-14\\smoke-final\\random.bin"
+     "note": "error: no TrueHD access unit found in work\\verify-2026-09-14\\smoke-final\\random.bin"
     }
    ],
    "results": [
@@ -2210,97 +2210,97 @@
      "ok": true
     },
     {
-     "name": "info pi-head50m.thd",
+     "name": "info title-137-head50m.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json pi-head50m.thd",
+     "name": "info --json title-137-head50m.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify pi-head50m.thd",
+     "name": "verify title-137-head50m.thd",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json pi-head50m.thd",
+     "name": "verify --json title-137-head50m.thd",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info pi-head50m.mlp",
+     "name": "info title-137-head50m.mlp",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json pi-head50m.mlp",
+     "name": "info --json title-137-head50m.mlp",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify pi-head50m.mlp",
+     "name": "verify title-137-head50m.mlp",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json pi-head50m.mlp",
+     "name": "verify --json title-137-head50m.mlp",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info talktome-head.thd",
+     "name": "info title-171-head.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json talktome-head.thd",
+     "name": "info --json title-171-head.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify talktome-head.thd",
+     "name": "verify title-171-head.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify --json talktome-head.thd",
+     "name": "verify --json title-171-head.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info thd-96k-revenant.thd",
+     "name": "info thd-96k-title-199.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json thd-96k-revenant.thd",
+     "name": "info --json thd-96k-title-199.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify thd-96k-revenant.thd",
+     "name": "verify thd-96k-title-199.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify --json thd-96k-revenant.thd",
+     "name": "verify --json thd-96k-title-199.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
@@ -2330,193 +2330,193 @@
      "ok": true
     },
     {
-     "name": "info thd-refused-aqp.thd",
+     "name": "info thd-refused-title-017.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json thd-refused-aqp.thd",
+     "name": "info --json thd-refused-title-017.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify thd-refused-aqp.thd",
-     "rc": 0,
-     "expect": null,
-     "ok": true
-    },
-    {
-     "name": "verify --json thd-refused-aqp.thd",
+     "name": "verify thd-refused-title-017.thd",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "info concat-pi-shaun.thd",
+     "name": "verify --json thd-refused-title-017.thd",
+     "rc": 0,
+     "expect": null,
+     "ok": true
+    },
+    {
+     "name": "info concat-title-137-title-157.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json concat-pi-shaun.thd",
+     "name": "info --json concat-title-137-title-157.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify concat-pi-shaun.thd",
+     "name": "verify concat-title-137-title-157.thd",
      "rc": 7,
      "expect": null,
      "ok": true
     },
     {
-     "name": "verify --json concat-pi-shaun.thd",
+     "name": "verify --json concat-title-137-title-157.thd",
      "rc": 7,
      "expect": null,
      "ok": true
     },
     {
-     "name": "info shaun-head20m.thd",
+     "name": "info title-157-head20m.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json shaun-head20m.thd",
+     "name": "info --json title-157-head20m.thd",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify shaun-head20m.thd",
+     "name": "verify title-157-head20m.thd",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json shaun-head20m.thd",
+     "name": "verify --json title-157-head20m.thd",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info pi-dd51-head.ac3",
+     "name": "info title-137-dd51-head.ac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json pi-dd51-head.ac3",
+     "name": "info --json title-137-dd51-head.ac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify pi-dd51-head.ac3",
+     "name": "verify title-137-dd51-head.ac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json pi-dd51-head.ac3",
+     "name": "verify --json title-137-dd51-head.ac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info nightcrawler-dd20-head.ac3",
+     "name": "info title-127-dd20-head.ac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json nightcrawler-dd20-head.ac3",
+     "name": "info --json title-127-dd20-head.ac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify nightcrawler-dd20-head.ac3",
+     "name": "verify title-127-dd20-head.ac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json nightcrawler-dd20-head.ac3",
+     "name": "verify --json title-127-dd20-head.ac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info talktome-dd51-head.ac3",
+     "name": "info title-171-dd51-head.ac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json talktome-dd51-head.ac3",
+     "name": "info --json title-171-dd51-head.ac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify talktome-dd51-head.ac3",
+     "name": "verify title-171-dd51-head.ac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json talktome-dd51-head.ac3",
+     "name": "verify --json title-171-dd51-head.ac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info hannibal-ddp20-head.eac3",
+     "name": "info title-088-ddp20-head.eac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json hannibal-ddp20-head.eac3",
+     "name": "info --json title-088-ddp20-head.eac3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify hannibal-ddp20-head.eac3",
+     "name": "verify title-088-ddp20-head.eac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json hannibal-ddp20-head.eac3",
+     "name": "verify --json title-088-ddp20-head.eac3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info childrenofmen-ddp51-head.ec3",
+     "name": "info title-046-ddp51-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json childrenofmen-ddp51-head.ec3",
+     "name": "info --json title-046-ddp51-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify childrenofmen-ddp51-head.ec3",
+     "name": "verify title-046-ddp51-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json childrenofmen-ddp51-head.ec3",
+     "name": "verify --json title-046-ddp51-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
@@ -2546,73 +2546,73 @@
      "ok": true
     },
     {
-     "name": "info greenbook-cfg4-head.ec3",
+     "name": "info title-082-cfg4-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json greenbook-cfg4-head.ec3",
+     "name": "info --json title-082-cfg4-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify greenbook-cfg4-head.ec3",
+     "name": "verify title-082-cfg4-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify --json greenbook-cfg4-head.ec3",
+     "name": "verify --json title-082-cfg4-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info snatch-joc-head.ec3",
+     "name": "info title-161-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json snatch-joc-head.ec3",
+     "name": "info --json title-161-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify snatch-joc-head.ec3",
+     "name": "verify title-161-joc-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "verify --json snatch-joc-head.ec3",
+     "name": "verify --json title-161-joc-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "info pi-head-dee-head.ec3",
+     "name": "info title-137-head-dee-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json pi-head-dee-head.ec3",
+     "name": "info --json title-137-head-dee-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify pi-head-dee-head.ec3",
+     "name": "verify title-137-head-dee-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json pi-head-dee-head.ec3",
+     "name": "verify --json title-137-head-dee-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
@@ -2642,205 +2642,205 @@
      "ok": true
     },
     {
-     "name": "info talktome-joc-head.ec3",
+     "name": "info title-171-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json talktome-joc-head.ec3",
+     "name": "info --json title-171-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify talktome-joc-head.ec3",
+     "name": "verify title-171-joc-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json talktome-joc-head.ec3",
+     "name": "verify --json title-171-joc-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info kingsman-joc-head.ec3",
+     "name": "info title-108-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json kingsman-joc-head.ec3",
+     "name": "info --json title-108-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify kingsman-joc-head.ec3",
+     "name": "verify title-108-joc-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json kingsman-joc-head.ec3",
+     "name": "verify --json title-108-joc-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info disclosure-web-head.ec3",
+     "name": "info title-056-web-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json disclosure-web-head.ec3",
+     "name": "info --json title-056-web-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify disclosure-web-head.ec3",
+     "name": "verify title-056-web-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "verify --json disclosure-web-head.ec3",
+     "name": "verify --json title-056-web-head.ec3",
      "rc": 7,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "info br2049-joc-head.ec3",
+     "name": "info title-037-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "info --json br2049-joc-head.ec3",
+     "name": "info --json title-037-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify br2049-joc-head.ec3",
+     "name": "verify title-037-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "verify --json br2049-joc-head.ec3",
+     "name": "verify --json title-037-joc-head.ec3",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "emdf talktome-joc-head.ec3",
+     "name": "emdf title-171-joc-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --json talktome-joc-head.ec3",
+     "name": "emdf --json title-171-joc-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --dump 1 talktome-joc-head.ec3",
+     "name": "emdf --dump 1 title-171-joc-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf greenbook-cfg4-head.ec3",
+     "name": "emdf title-082-cfg4-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --json greenbook-cfg4-head.ec3",
+     "name": "emdf --json title-082-cfg4-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --dump 1 greenbook-cfg4-head.ec3",
+     "name": "emdf --dump 1 title-082-cfg4-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf pi-head-dee-head.ec3",
+     "name": "emdf title-137-head-dee-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --json pi-head-dee-head.ec3",
+     "name": "emdf --json title-137-head-dee-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --dump 1 pi-head-dee-head.ec3",
+     "name": "emdf --dump 1 title-137-head-dee-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf childrenofmen-ddp51-head.ec3",
+     "name": "emdf title-046-ddp51-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --json childrenofmen-ddp51-head.ec3",
+     "name": "emdf --json title-046-ddp51-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "emdf --dump 1 childrenofmen-ddp51-head.ec3",
+     "name": "emdf --dump 1 title-046-ddp51-head.ec3",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "oamd pi-head50m.thd",
+     "name": "oamd title-137-head50m.thd",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "oamd --json pi-head50m.thd",
+     "name": "oamd --json title-137-head50m.thd",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "oamd --dump 1 pi-head50m.thd",
+     "name": "oamd --dump 1 title-137-head50m.thd",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "oamd talktome-head.thd",
+     "name": "oamd title-171-head.thd",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "oamd --json talktome-head.thd",
+     "name": "oamd --json title-171-head.thd",
      "rc": 0,
      "expect": null,
      "ok": true
     },
     {
-     "name": "oamd --dump 1 talktome-head.thd",
+     "name": "oamd --dump 1 title-171-head.thd",
      "rc": 0,
      "expect": null,
      "ok": true
@@ -3077,7 +3077,7 @@
      "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
     },
     {
-     "name": "decode talktome damf",
+     "name": "decode title-171 damf",
      "rc": 0,
      "expect": 0,
      "ok": true
@@ -3095,13 +3095,13 @@
      "ok": true
     },
     {
-     "name": "decode refused-aqp damf",
+     "name": "decode refused-title-017 damf",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "decode concat-pi-shaun -p 2 wav",
+     "name": "decode concat-title-137-title-157 -p 2 wav",
      "rc": 2,
      "expect": null,
      "ok": true
@@ -3119,7 +3119,7 @@
      "ok": true
     },
     {
-     "name": "decode childrenofmen-ddp51-head.ec3 wav",
+     "name": "decode title-046-ddp51-head.ec3 wav",
      "rc": 7,
      "expect": 0,
      "ok": false,
@@ -3132,34 +3132,34 @@
      "ok": true
     },
     {
-     "name": "decode pi-dd51-head.ac3 wav",
+     "name": "decode title-137-dd51-head.ac3 wav",
      "rc": 7,
      "expect": 0,
      "ok": false,
      "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
     },
     {
-     "name": "decode nightcrawler-dd20-head.ac3 wav",
+     "name": "decode title-127-dd20-head.ac3 wav",
      "rc": 7,
      "expect": 0,
      "ok": false,
      "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
     },
     {
-     "name": "decode hannibal-ddp20-head.eac3 wav",
+     "name": "decode title-088-ddp20-head.eac3 wav",
      "rc": 7,
      "expect": 0,
      "ok": false,
      "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
     },
     {
-     "name": "decode greenbook-cfg4-head.ec3 wav",
+     "name": "decode title-082-cfg4-head.ec3 wav",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "decode talktome-joc-head.ec3 wav",
+     "name": "decode title-171-joc-head.ec3 wav",
      "rc": 7,
      "expect": 0,
      "ok": false,
@@ -3179,20 +3179,20 @@
      "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
     },
     {
-     "name": "decode talktome-joc-head.ec3 damf",
+     "name": "decode title-171-joc-head.ec3 damf",
      "rc": 7,
      "expect": 0,
      "ok": false,
      "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
     },
     {
-     "name": "decode greenbook-cfg4-head.ec3 damf",
+     "name": "decode title-082-cfg4-head.ec3 damf",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "decode pi-head-dee-head.ec3 damf",
+     "name": "decode title-137-head-dee-head.ec3 damf",
      "rc": 7,
      "expect": 0,
      "ok": false,
@@ -3205,20 +3205,20 @@
      "ok": true
     },
     {
-     "name": "decode br2049-joc-head.ec3 damf",
+     "name": "decode title-037-joc-head.ec3 damf",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "decode talktome-joc adm tag",
+     "name": "decode title-171-joc adm tag",
      "rc": 7,
      "expect": 0,
      "ok": false,
      "note": "the output was written and is not trustworthy; `oadec verify` reports the same faults"
     },
     {
-     "name": "decode talktome-joc damf measurement flags",
+     "name": "decode title-171-joc damf measurement flags",
      "rc": 7,
      "expect": 0,
      "ok": false,
@@ -3237,7 +3237,7 @@
      "ok": true
     },
     {
-     "name": "decode snatch damf",
+     "name": "decode title-161 damf",
      "rc": 0,
      "expect": null,
      "ok": true
@@ -3249,37 +3249,37 @@
      "ok": true
     },
     {
-     "name": "compare childrenofmen-ddp51-head",
+     "name": "compare title-046-ddp51-head",
      "rc": 7,
      "expect": null,
      "ok": true
     },
     {
-     "name": "compare disclosure-web-head",
+     "name": "compare title-056-web-head",
      "rc": 7,
      "expect": null,
      "ok": true
     },
     {
-     "name": "compare extraction-web-head",
+     "name": "compare title-068-web-head",
      "rc": 7,
      "expect": null,
      "ok": true
     },
     {
-     "name": "compare hannibal-ddp20-head",
+     "name": "compare title-088-ddp20-head",
      "rc": 7,
      "expect": null,
      "ok": true
     },
     {
-     "name": "compare kingsman-joc-head",
+     "name": "compare title-108-joc-head",
      "rc": 7,
      "expect": null,
      "ok": true
     },
     {
-     "name": "compare nightcrawler-dd20-head",
+     "name": "compare title-127-dd20-head",
      "rc": 7,
      "expect": null,
      "ok": true
@@ -3370,13 +3370,13 @@
      "ok": false
     },
     {
-     "name": "atmos_info dee pi-damf.atmos",
+     "name": "atmos_info dee title-137-damf.atmos",
      "rc": 4294967295,
      "expect": 0,
      "ok": false
     },
     {
-     "name": "atmos_info dee talktome-joc-head.ec3-damf.atmos",
+     "name": "atmos_info dee title-171-joc-head.ec3-damf.atmos",
      "rc": 4294967295,
      "expect": 0,
      "ok": false
@@ -3394,13 +3394,13 @@
      "ok": true
     },
     {
-     "name": "atmos_info dee pi-damf.atmos",
+     "name": "atmos_info dee title-137-damf.atmos",
      "rc": 0,
      "expect": 0,
      "ok": true
     },
     {
-     "name": "atmos_info dee talktome-joc-head.ec3-damf.atmos",
+     "name": "atmos_info dee title-171-joc-head.ec3-damf.atmos",
      "rc": 0,
      "expect": 0,
      "ok": true
@@ -3412,7 +3412,7 @@
      "ok": true
     },
     {
-     "name": "bwf_info pi-adm-tag.wav",
+     "name": "bwf_info title-137-adm-tag.wav",
      "rc": 1,
      "expect": null,
      "ok": true
@@ -3424,7 +3424,7 @@
      "ok": true
     },
     {
-     "name": "bwf_info pi-adm.wav",
+     "name": "bwf_info title-137-adm.wav",
      "rc": 1,
      "expect": null,
      "ok": true
@@ -3436,7 +3436,7 @@
      "ok": true
     },
     {
-     "name": "atmos_info adm pi-adm-tag.wav",
+     "name": "atmos_info adm title-137-adm-tag.wav",
      "rc": 4294967295,
      "expect": null,
      "ok": true
@@ -3448,7 +3448,7 @@
      "ok": true
     },
     {
-     "name": "thd-demux cloudatlas",
+     "name": "thd-demux title-047",
      "rc": 0,
      "expect": null,
      "ok": true
@@ -3466,30 +3466,30 @@
    "cases": 212,
    "unexpected": 51,
    "unexpected_cases": [
-    "verify pi-head50m.thd",
-    "verify --json pi-head50m.thd",
-    "verify pi-head50m.mlp",
-    "verify --json pi-head50m.mlp",
-    "verify shaun-head20m.thd",
-    "verify --json shaun-head20m.thd",
-    "verify pi-dd51-head.ac3",
-    "verify --json pi-dd51-head.ac3",
-    "verify nightcrawler-dd20-head.ac3",
-    "verify --json nightcrawler-dd20-head.ac3",
-    "verify talktome-dd51-head.ac3",
-    "verify --json talktome-dd51-head.ac3",
-    "verify hannibal-ddp20-head.eac3",
-    "verify --json hannibal-ddp20-head.eac3",
-    "verify childrenofmen-ddp51-head.ec3",
-    "verify --json childrenofmen-ddp51-head.ec3",
-    "verify pi-head-dee-head.ec3",
-    "verify --json pi-head-dee-head.ec3",
-    "verify talktome-joc-head.ec3",
-    "verify --json talktome-joc-head.ec3",
-    "verify kingsman-joc-head.ec3",
-    "verify --json kingsman-joc-head.ec3",
-    "verify disclosure-web-head.ec3",
-    "verify --json disclosure-web-head.ec3",
+    "verify title-137-head50m.thd",
+    "verify --json title-137-head50m.thd",
+    "verify title-137-head50m.mlp",
+    "verify --json title-137-head50m.mlp",
+    "verify title-157-head20m.thd",
+    "verify --json title-157-head20m.thd",
+    "verify title-137-dd51-head.ac3",
+    "verify --json title-137-dd51-head.ac3",
+    "verify title-127-dd20-head.ac3",
+    "verify --json title-127-dd20-head.ac3",
+    "verify title-171-dd51-head.ac3",
+    "verify --json title-171-dd51-head.ac3",
+    "verify title-088-ddp20-head.eac3",
+    "verify --json title-088-ddp20-head.eac3",
+    "verify title-046-ddp51-head.ec3",
+    "verify --json title-046-ddp51-head.ec3",
+    "verify title-137-head-dee-head.ec3",
+    "verify --json title-137-head-dee-head.ec3",
+    "verify title-171-joc-head.ec3",
+    "verify --json title-171-joc-head.ec3",
+    "verify title-108-joc-head.ec3",
+    "verify --json title-108-joc-head.ec3",
+    "verify title-056-web-head.ec3",
+    "verify --json title-056-web-head.ec3",
     "decode pi -p 0 wav",
     "decode pi -p 1 wav",
     "decode pi -p 2 wav",
@@ -3502,81 +3502,81 @@
     "decode pi adm --dolby-origin-tag --fps 25",
     "decode pi adm --adm-interpolation real",
     "decode pi damf --isf drop",
-    "decode childrenofmen-ddp51-head.ec3 wav",
-    "decode pi-dd51-head.ac3 wav",
-    "decode nightcrawler-dd20-head.ac3 wav",
-    "decode hannibal-ddp20-head.eac3 wav",
-    "decode talktome-joc-head.ec3 wav",
+    "decode title-046-ddp51-head.ec3 wav",
+    "decode title-137-dd51-head.ac3 wav",
+    "decode title-127-dd20-head.ac3 wav",
+    "decode title-088-ddp20-head.eac3 wav",
+    "decode title-171-joc-head.ec3 wav",
     "decode ddp51 pcm --no-dither --no-tpnp --ecpl-spec",
-    "decode talktome-joc-head.ec3 damf",
-    "decode pi-head-dee-head.ec3 damf",
-    "decode talktome-joc adm tag",
-    "decode talktome-joc damf measurement flags",
+    "decode title-171-joc-head.ec3 damf",
+    "decode title-137-head-dee-head.ec3 damf",
+    "decode title-171-joc adm tag",
+    "decode title-171-joc damf measurement flags",
     "eac3-ecpl-inject --chaos 7",
     "atmos_info dee authored.atmos",
-    "atmos_info dee pi-damf.atmos",
-    "atmos_info dee talktome-joc-head.ec3-damf.atmos",
+    "atmos_info dee title-137-damf.atmos",
+    "atmos_info dee title-171-joc-head.ec3-damf.atmos",
     "atmos_info dee fx-ec3-damf.atmos"
    ],
    "exit_code_changes": {
     "52729db": [
      {
-      "name": "emdf talktome-joc-head.ec3",
+      "name": "emdf title-171-joc-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --json talktome-joc-head.ec3",
+      "name": "emdf --json title-171-joc-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --dump 1 talktome-joc-head.ec3",
+      "name": "emdf --dump 1 title-171-joc-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf pi-head-dee-head.ec3",
+      "name": "emdf title-137-head-dee-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --json pi-head-dee-head.ec3",
+      "name": "emdf --json title-137-head-dee-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --dump 1 pi-head-dee-head.ec3",
+      "name": "emdf --dump 1 title-137-head-dee-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf childrenofmen-ddp51-head.ec3",
+      "name": "emdf title-046-ddp51-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --json childrenofmen-ddp51-head.ec3",
+      "name": "emdf --json title-046-ddp51-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --dump 1 childrenofmen-ddp51-head.ec3",
+      "name": "emdf --dump 1 title-046-ddp51-head.ec3",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "oamd pi-head50m.thd",
+      "name": "oamd title-137-head50m.thd",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "oamd --json pi-head50m.thd",
+      "name": "oamd --json title-137-head50m.thd",
       "52729db": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "oamd --dump 1 pi-head50m.thd",
+      "name": "oamd --dump 1 title-137-head50m.thd",
       "52729db": 0,
       "5f0bc1e": 7
      },
@@ -3588,62 +3588,62 @@
     ],
     "b2cc917": [
      {
-      "name": "emdf talktome-joc-head.ec3",
+      "name": "emdf title-171-joc-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --json talktome-joc-head.ec3",
+      "name": "emdf --json title-171-joc-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --dump 1 talktome-joc-head.ec3",
+      "name": "emdf --dump 1 title-171-joc-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf pi-head-dee-head.ec3",
+      "name": "emdf title-137-head-dee-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --json pi-head-dee-head.ec3",
+      "name": "emdf --json title-137-head-dee-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --dump 1 pi-head-dee-head.ec3",
+      "name": "emdf --dump 1 title-137-head-dee-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf childrenofmen-ddp51-head.ec3",
+      "name": "emdf title-046-ddp51-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --json childrenofmen-ddp51-head.ec3",
+      "name": "emdf --json title-046-ddp51-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "emdf --dump 1 childrenofmen-ddp51-head.ec3",
+      "name": "emdf --dump 1 title-046-ddp51-head.ec3",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "oamd pi-head50m.thd",
+      "name": "oamd title-137-head50m.thd",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "oamd --json pi-head50m.thd",
+      "name": "oamd --json title-137-head50m.thd",
       "b2cc917": 0,
       "5f0bc1e": 7
      },
      {
-      "name": "oamd --dump 1 pi-head50m.thd",
+      "name": "oamd --dump 1 title-137-head50m.thd",
       "b2cc917": 0,
       "5f0bc1e": 7
      },

@@ -13,13 +13,15 @@
 //! side bed channel whole on the surround of a programme whose mode was
 //! normal. This rule covers L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr
 //! on the layouts of table A.1 of TS 103 448 ([`measured_as_object`]).
-//! Tsl, Tsr, Lw and Rw take [`BedMode::SpeakerAnchored`]. So do beds on 9.1.6,
-//! where the round 14 JOC bed measurements showed different side and top
-//! routing in Dolby's render. The same mode applies to the beds of a 5.1
-//! and 2.0 rendered through the Pro Logic IIx downmix, which was not
-//! measured with a bed: the renderer sees to that by the downmix it uses,
-//! the stream's warp mode or the one asked for; the LFE channels go to the
-//! LFE.
+//! Wide and top middle beds also pan at their nominal positions and take
+//! their trims there. In normal mode they use the object panner's surround
+//! positions. Beds on 9.1.6 use speaker-anchored routing. Round 14 JOC
+//! measurements there showed different side and top routing in Dolby's
+//! render. Round 15 measured configuration 8 trim at the nominal bed
+//! position with this routing. Speaker-anchored routing also applies to the
+//! 5.1 and 2.0 Pro Logic IIx downmix, which was not measured with a bed.
+//! The renderer selects the downmix from the effective warp mode.
+//! LFE channels go to the LFE.
 //!
 //! [`BedMode::SpeakerAnchored`], the reading of the text: a bed channel is a
 //! position by channel, which ETSI TS 103 448 V1.1.1 clause 5.2.5 routes by
@@ -56,7 +58,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use oadec_emdf::oamd::BedChannel;
 
-use crate::layout::Layout;
+use crate::layout::{Layout, Speaker};
 use crate::point::point_gains;
 
 /// The tolerance of clause 8.5.
@@ -298,19 +300,32 @@ fn table_6(config: usize, channel: BedChannel) -> Option<&'static [(&'static str
 }
 
 /// Whether bed channel `channel` on `layout` is rendered as an object under
-/// [`BedMode::Object`]: one of the eleven channels that followed the measured
-/// object rule (L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl, Tbr)
-/// on a layout of TS 103 448 table A.1 (2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4,
+/// [`BedMode::Object`]: a non-LFE bed channel on a layout of TS 103 448
+/// table A.1 (2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4,
 /// 7.1.4). On 9.1.6 the renderer uses the Cartesian bed path. Dolby's measured
 /// side and top bed gains there differ from the object rule.
 #[must_use]
 pub fn measured_as_object(layout: &Layout, channel: BedChannel) -> bool {
     use BedChannel as B;
+    if is_wide_or_top_middle(channel) {
+        const LAYOUTS: &[&str] = &[
+            "2.0", // Inferred from its 5.1 downmix.
+            "5.1", "7.1", "5.1.2", "7.1.2", "5.1.4", "7.1.4",
+        ];
+        return LAYOUTS.contains(&layout.name);
+    }
     table_a1(layout).is_some()
         && matches!(
             channel,
             B::L | B::R | B::C | B::Ls | B::Rs | B::Lb | B::Rb | B::Tfl | B::Tfr | B::Tbl | B::Tbr
         )
+}
+
+pub(crate) const fn is_wide_or_top_middle(channel: BedChannel) -> bool {
+    matches!(
+        channel,
+        BedChannel::Lw | BedChannel::Rw | BedChannel::Tsl | BedChannel::Tsr
+    )
 }
 
 /// The `output_speaker_config` of TS 103 448 table A.1 of `layout`, if it
@@ -326,6 +341,125 @@ fn table_a1(layout: &Layout) -> Option<usize> {
         "5.1.2" => 6,
         _ => return None,
     })
+}
+
+/// A measured input bed, classified separately for each bed instance.
+#[derive(Clone, Copy)]
+pub(crate) struct Distribution(u32);
+
+impl Distribution {
+    const BASE: u32 = Self::mask(&[
+        BedChannel::L,
+        BedChannel::R,
+        BedChannel::C,
+        BedChannel::LFE,
+        BedChannel::Ls,
+        BedChannel::Rs,
+    ]);
+    const BACK: u32 = Self::mask(&[BedChannel::Lb, BedChannel::Rb]);
+    const MIDDLE: u32 = Self::mask(&[BedChannel::Tsl, BedChannel::Tsr]);
+    const CORNERS: u32 = Self::mask(&[
+        BedChannel::Tfl,
+        BedChannel::Tfr,
+        BedChannel::Tbl,
+        BedChannel::Tbr,
+    ]);
+    const WIDE: u32 = Self::mask(&[BedChannel::Lw, BedChannel::Rw]);
+    const SEVEN: u32 = Self::BASE | Self::BACK;
+    const SEVEN_NO_LFE: u32 = Self::SEVEN & !(1 << BedChannel::LFE as u32);
+    const FIVE_TWO: u32 = Self::BASE | Self::MIDDLE;
+    const FIVE_FOUR: u32 = Self::BASE | Self::CORNERS;
+    const FIVE_WIDE: u32 = Self::BASE | Self::WIDE;
+    const SEVEN_TWO: u32 = Self::SEVEN | Self::MIDDLE;
+    const SEVEN_FOUR: u32 = Self::SEVEN | Self::CORNERS;
+    const SEVEN_SIX: u32 = Self::SEVEN_FOUR | Self::MIDDLE;
+    const NINE_SIX: u32 = Self::SEVEN_SIX | Self::WIDE;
+
+    const fn mask(channels: &[BedChannel]) -> u32 {
+        let mut mask = 0;
+        let mut i = 0;
+        while i < channels.len() {
+            mask |= 1 << channels[i] as u32;
+            i += 1;
+        }
+        mask
+    }
+
+    pub(crate) fn of(channels: &[BedChannel]) -> Option<Self> {
+        let mask = Self::mask(channels);
+        if mask.count_ones() as usize != channels.len() {
+            return None;
+        }
+        match mask {
+            Self::BASE
+            | Self::FIVE_TWO
+            | Self::FIVE_FOUR
+            | Self::FIVE_WIDE
+            | Self::SEVEN
+            | Self::SEVEN_NO_LFE
+            | Self::SEVEN_TWO
+            | Self::SEVEN_FOUR
+            | Self::SEVEN_SIX
+            | Self::NINE_SIX
+            | Self::MIDDLE
+            | Self::WIDE => Some(Self(mask)),
+            _ => None,
+        }
+    }
+
+    /// Whether this input set was measured on a layout that can split beds.
+    pub(crate) fn measured_on(self, layout: &Layout) -> bool {
+        self.0 != Self::SEVEN_NO_LFE || layout.name == "9.1.6"
+    }
+
+    /// Untrimmed gains measured with a single active input channel and steady
+    /// PCM. The existing point panner at the nominal input positions gives
+    /// single-speaker routes here. These measured splits have unit power.
+    pub(crate) fn gains(self, layout: &Layout, channel: BedChannel) -> Option<Vec<f64>> {
+        use BedChannel as B;
+        const SIDE_BACK: &[(&str, &str, f64)] =
+            &[("Lss", "Rss", 0.880_996_406), ("Lrs", "Rrs", 0.473_123_044)];
+        let row: &[(&str, &str, f64)] = match (layout.name, channel, self.0) {
+            ("9.1.6", B::Ls | B::Rs, Self::BASE | Self::FIVE_TWO | Self::FIVE_FOUR) => &[
+                ("Lss", "Rss", 0.805_929_780),
+                ("Lrs", "Rrs", 0.432_809_889),
+                ("Lw", "Rw", 0.403_921_694),
+            ],
+            (
+                "9.1.6",
+                B::Ls | B::Rs,
+                Self::SEVEN
+                | Self::SEVEN_NO_LFE
+                | Self::SEVEN_TWO
+                | Self::SEVEN_FOUR
+                | Self::SEVEN_SIX,
+            ) => &[("Lss", "Rss", 0.894_002_259), ("Lw", "Rw", 0.448_062_479)],
+            ("9.1.6", B::Ls | B::Rs, Self::FIVE_WIDE)
+            | (
+                "7.1.4" | "7.1" | "7.1.2",
+                B::Ls | B::Rs,
+                Self::BASE | Self::FIVE_TWO | Self::FIVE_FOUR | Self::FIVE_WIDE,
+            ) => SIDE_BACK,
+            ("9.1.6", B::Tsl | B::Tsr, Self::FIVE_TWO | Self::SEVEN_TWO | Self::MIDDLE) => &[
+                ("Ltf", "Rtf", 0.500_296_354),
+                ("Ltb", "Rtb", 0.500_296_354),
+                ("Ltm", "Rtm", 0.706_687_450),
+            ],
+            ("9.1.6", B::Tfl | B::Tfr, Self::FIVE_FOUR | Self::SEVEN_FOUR) => {
+                &[("Ltf", "Rtf", 0.816_173_673), ("Ltm", "Rtm", 0.577_806_711)]
+            }
+            ("9.1.6", B::Tbl | B::Tbr, Self::FIVE_FOUR | Self::SEVEN_FOUR) => {
+                &[("Ltb", "Rtb", 0.816_173_673), ("Ltm", "Rtm", 0.577_806_711)]
+            }
+            _ => return None,
+        };
+        let right = matches!(channel, B::Rs | B::Tsr | B::Tfr | B::Tbr);
+        let mut gains = vec![0.0; layout.channels()];
+        for &(left, mirror, gain) in row {
+            gains[layout.index(if right { mirror } else { left })?] = gain;
+        }
+        Some(gains)
+    }
 }
 
 /// The gains of TS 103 448 table 6 for bed channel `channel` on `layout`,
@@ -476,13 +610,21 @@ pub fn bed_gains(layout: &Layout, channel: BedChannel) -> Vec<f64> {
 /// `position`, nothing on an LFE output.
 #[must_use]
 pub fn object_gains(layout: &Layout, position: [f64; 3]) -> Vec<f64> {
+    object_gains_with_positions(layout, position, |(i, s)| (i, s.position))
+}
+
+pub(crate) fn object_gains_with_positions(
+    layout: &Layout,
+    position: [f64; 3],
+    speaker_position: impl Fn((usize, &Speaker)) -> (usize, [f64; 3]),
+) -> Vec<f64> {
     let mut gains = vec![0.0; layout.channels()];
     let (index, positions): (Vec<usize>, Vec<[f64; 3]>) = layout
         .speakers
         .iter()
         .enumerate()
         .filter(|(_, s)| !s.lfe)
-        .map(|(i, s)| (i, s.position))
+        .map(speaker_position)
         .unzip();
     for (i, g) in index.into_iter().zip(point_gains(&positions, position)) {
         gains[i] = g;

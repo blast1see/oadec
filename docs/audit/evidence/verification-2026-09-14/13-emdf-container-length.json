@@ -17,12 +17,12 @@
    "length_mismatches": 0,
    "rows": [
     {
-     "file": "br2049-joc-head.ec3",
+     "file": "title-037-joc-head.ec3",
      "containers": 1250,
      "length_mismatches": 0
     },
     {
-     "file": "childrenofmen-ddp51-head.ec3",
+     "file": "title-046-ddp51-head.ec3",
      "containers": 732,
      "length_mismatches": 0
     },
@@ -32,27 +32,27 @@
      "length_mismatches": 0
     },
     {
-     "file": "disclosure-web-head.ec3",
+     "file": "title-056-web-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "extraction-web-head.ec3",
+     "file": "title-068-web-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "glassonion-web-head.ec3",
+     "file": "title-080-web-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "greenbook-cfg4-head.ec3",
+     "file": "title-082-cfg4-head.ec3",
      "containers": 1875,
      "length_mismatches": 0
     },
     {
-     "file": "jackal-s01e07-head.ec3",
+     "file": "title-177-s01e07-head.ec3",
      "containers": 1171,
      "length_mismatches": 0
     },
@@ -62,82 +62,82 @@
      "length_mismatches": 0
     },
     {
-     "file": "joc-steep-jackal.ec3",
+     "file": "joc-steep-title-177.ec3",
      "containers": 900,
      "length_mismatches": 0
     },
     {
-     "file": "kingsman-joc-head.ec3",
+     "file": "title-108-joc-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "knivesout-joc-head.ec3",
+     "file": "title-111-joc-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "pi-head-dee-head.ec3",
+     "file": "title-137-head-dee-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "rednotice-web-head.ec3",
+     "file": "title-150-web-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "shaun-joc1024-head.ec3",
+     "file": "title-157-joc1024-head.ec3",
      "containers": 732,
      "length_mismatches": 0
     },
     {
-     "file": "snatch-joc-head.ec3",
+     "file": "title-161-joc-head.ec3",
      "containers": 1250,
      "length_mismatches": 0
     },
     {
-     "file": "snatch-mid.ec3",
+     "file": "title-161-mid.ec3",
      "containers": 1280,
      "length_mismatches": 0
     },
     {
-     "file": "talktome-joc-head.ec3",
+     "file": "title-171-joc-head.ec3",
      "containers": 976,
      "length_mismatches": 0
     },
     {
-     "file": "hannibal-ddp20-head.eac3",
+     "file": "title-088-ddp20-head.eac3",
      "containers": 0,
      "length_mismatches": 0
     },
     {
-     "file": "a-man-called-otto-2022.ec3",
+     "file": "title-009.ec3",
      "containers": 940,
      "length_mismatches": 0
     },
     {
-     "file": "damsel-2024.ec3",
+     "file": "title-050.ec3",
      "containers": 940,
      "length_mismatches": 0
     },
     {
-     "file": "dexter-resurrection-s01e01-a-beating-hea.ec3",
+     "file": "title-055-s01e01.ec3",
      "containers": 940,
      "length_mismatches": 0
     },
     {
-     "file": "kar-kardesligi-2024.ec3",
+     "file": "title-106.ec3",
      "containers": 940,
      "length_mismatches": 0
     },
     {
-     "file": "lion-of-the-desert-1980.ec3",
+     "file": "title-116.ec3",
      "containers": 940,
      "length_mismatches": 0
     },
     {
-     "file": "mercy-2026.ec3",
+     "file": "title-121.ec3",
      "containers": 940,
      "length_mismatches": 0
     },
@@ -156,7 +156,7 @@
    "changed": [],
    "rows": [
     {
-     "clip": "br2049-joc-head.ec3",
+     "clip": "title-037-joc-head.ec3",
      "verify": [
       0,
       0
@@ -171,7 +171,7 @@
      ]
     },
     {
-     "clip": "childrenofmen-ddp51-head.ec3",
+     "clip": "title-046-ddp51-head.ec3",
      "verify": [
       7,
       7
@@ -201,7 +201,7 @@
      ]
     },
     {
-     "clip": "disclosure-web-head.ec3",
+     "clip": "title-056-web-head.ec3",
      "verify": [
       7,
       7
@@ -216,7 +216,7 @@
      ]
     },
     {
-     "clip": "extraction-web-head.ec3",
+     "clip": "title-068-web-head.ec3",
      "verify": [
       7,
       7
@@ -231,7 +231,7 @@
      ]
     },
     {
-     "clip": "glassonion-web-head.ec3",
+     "clip": "title-080-web-head.ec3",
      "verify": [
       7,
       7
@@ -246,7 +246,7 @@
      ]
     },
     {
-     "clip": "greenbook-cfg4-head.ec3",
+     "clip": "title-082-cfg4-head.ec3",
      "verify": [
       0,
       0
@@ -261,7 +261,7 @@
      ]
     },
     {
-     "clip": "jackal-s01e07-head.ec3",
+     "clip": "title-177-s01e07-head.ec3",
      "verify": [
       7,
       7
@@ -291,7 +291,7 @@
      ]
     },
     {
-     "clip": "joc-steep-jackal.ec3",
+     "clip": "joc-steep-title-177.ec3",
      "verify": [
       0,
       0
@@ -306,7 +306,7 @@
      ]
     },
     {
-     "clip": "kingsman-joc-head.ec3",
+     "clip": "title-108-joc-head.ec3",
      "verify": [
       7,
       7
@@ -321,7 +321,7 @@
      ]
     },
     {
-     "clip": "knivesout-joc-head.ec3",
+     "clip": "title-111-joc-head.ec3",
      "verify": [
       7,
       7
@@ -336,7 +336,7 @@
      ]
     },
     {
-     "clip": "pi-head-dee-head.ec3",
+     "clip": "title-137-head-dee-head.ec3",
      "verify": [
       7,
       7
@@ -351,7 +351,7 @@
      ]
     },
     {
-     "clip": "rednotice-web-head.ec3",
+     "clip": "title-150-web-head.ec3",
      "verify": [
       7,
       7
@@ -366,7 +366,7 @@
      ]
     },
     {
-     "clip": "shaun-joc1024-head.ec3",
+     "clip": "title-157-joc1024-head.ec3",
      "verify": [
       7,
       7
@@ -381,22 +381,7 @@
      ]
     },
     {
-     "clip": "snatch-joc-head.ec3",
-     "verify": [
-      0,
-      0
-     ],
-     "decode_pcm": [
-      0,
-      0
-     ],
-     "decode_damf": [
-      0,
-      0
-     ]
-    },
-    {
-     "clip": "snatch-mid.ec3",
+     "clip": "title-161-joc-head.ec3",
      "verify": [
       0,
       0
@@ -411,7 +396,22 @@
      ]
     },
     {
-     "clip": "talktome-joc-head.ec3",
+     "clip": "title-161-mid.ec3",
+     "verify": [
+      0,
+      0
+     ],
+     "decode_pcm": [
+      0,
+      0
+     ],
+     "decode_damf": [
+      0,
+      0
+     ]
+    },
+    {
+     "clip": "title-171-joc-head.ec3",
      "verify": [
       7,
       7
@@ -426,7 +426,7 @@
      ]
     },
     {
-     "clip": "hannibal-ddp20-head.eac3",
+     "clip": "title-088-ddp20-head.eac3",
      "verify": [
       7,
       7
@@ -441,7 +441,7 @@
      ]
     },
     {
-     "clip": "a-man-called-otto-2022.ec3",
+     "clip": "title-009.ec3",
      "verify": [
       0,
       0
@@ -456,7 +456,7 @@
      ]
     },
     {
-     "clip": "damsel-2024.ec3",
+     "clip": "title-050.ec3",
      "verify": [
       0,
       0
@@ -471,7 +471,7 @@
      ]
     },
     {
-     "clip": "dexter-resurrection-s01e01-a-beating-hea.ec3",
+     "clip": "title-055-s01e01.ec3",
      "verify": [
       0,
       0
@@ -486,7 +486,7 @@
      ]
     },
     {
-     "clip": "kar-kardesligi-2024.ec3",
+     "clip": "title-106.ec3",
      "verify": [
       0,
       0
@@ -501,7 +501,7 @@
      ]
     },
     {
-     "clip": "lion-of-the-desert-1980.ec3",
+     "clip": "title-116.ec3",
      "verify": [
       0,
       0
@@ -516,7 +516,7 @@
      ]
     },
     {
-     "clip": "mercy-2026.ec3",
+     "clip": "title-121.ec3",
      "verify": [
       0,
       0
@@ -534,34 +534,34 @@
   },
   "after_the_review_loop": {
    "binaries": {
-    "52729db": "oadec-work/verify-2026-09-14/bin/oadec-52729db.exe",
-    "bd6c4a5": "oadec-work/verify-2026-09-14/bin/oadec-bd6c4a5.exe",
-    "fix": "oadec-work/verify-2026-09-14/bin/oadec-r2f1.exe"
+    "52729db": "work/verify-2026-09-14/bin/oadec-52729db.exe",
+    "bd6c4a5": "work/verify-2026-09-14/bin/oadec-bd6c4a5.exe",
+    "fix": "work/verify-2026-09-14/bin/oadec-r2f1.exe"
    },
    "columns": "exit code with 52729db / bd6c4a5 / the fix",
    "inputs": 31,
    "changed_by_the_fix_against_e379930": [],
    "changed_by_d3993be_against_e379930": [
     {
-     "clip": "pi-dd51-head-whole-frames.ac3",
+     "clip": "title-137-dd51-head-whole-frames.ac3",
      "command": "verify",
      "52729db": 0,
      "bd6c4a5": 7
     },
     {
-     "clip": "pi-dd51-head-whole-frames.ac3",
+     "clip": "title-137-dd51-head-whole-frames.ac3",
      "command": "decode_pcm",
      "52729db": 0,
      "bd6c4a5": 7
     },
     {
-     "clip": "talktome-dd51-head-whole-frames.ac3",
+     "clip": "title-171-dd51-head-whole-frames.ac3",
      "command": "verify",
      "52729db": 0,
      "bd6c4a5": 7
     },
     {
-     "clip": "talktome-dd51-head-whole-frames.ac3",
+     "clip": "title-171-dd51-head-whole-frames.ac3",
      "command": "decode_pcm",
      "52729db": 0,
      "bd6c4a5": 7
@@ -569,8 +569,8 @@
    ],
    "rows": [
     {
-     "clip": "nightcrawler-dd20-head-whole-frames.ac3",
-     "trimmed_from": "nightcrawler-dd20-head.ac3",
+     "clip": "title-127-dd20-head-whole-frames.ac3",
+     "trimmed_from": "title-127-dd20-head.ac3",
      "frames": 2232,
      "bytes_before": 0,
      "bytes_after": 128,
@@ -627,7 +627,7 @@
      }
     },
     {
-     "clip": "nightcrawler-dd20-head.ac3",
+     "clip": "title-127-dd20-head.ac3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -681,8 +681,8 @@
      }
     },
     {
-     "clip": "pi-dd51-head-whole-frames.ac3",
-     "trimmed_from": "pi-dd51-head.ac3",
+     "clip": "title-137-dd51-head-whole-frames.ac3",
+     "trimmed_from": "title-137-dd51-head.ac3",
      "frames": 1171,
      "bytes_before": 0,
      "bytes_after": 2240,
@@ -739,7 +739,7 @@
      }
     },
     {
-     "clip": "pi-dd51-head.ac3",
+     "clip": "title-137-dd51-head.ac3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -793,8 +793,8 @@
      }
     },
     {
-     "clip": "talktome-dd51-head-whole-frames.ac3",
-     "trimmed_from": "talktome-dd51-head.ac3",
+     "clip": "title-171-dd51-head-whole-frames.ac3",
+     "trimmed_from": "title-171-dd51-head.ac3",
      "frames": 1171,
      "bytes_before": 0,
      "bytes_after": 2240,
@@ -851,7 +851,7 @@
      }
     },
     {
-     "clip": "talktome-dd51-head.ac3",
+     "clip": "title-171-dd51-head.ac3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -905,7 +905,7 @@
      }
     },
     {
-     "clip": "br2049-joc-head.ec3",
+     "clip": "title-037-joc-head.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -933,7 +933,7 @@
      }
     },
     {
-     "clip": "childrenofmen-ddp51-head.ec3",
+     "clip": "title-046-ddp51-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -989,7 +989,7 @@
      }
     },
     {
-     "clip": "disclosure-web-head.ec3",
+     "clip": "title-056-web-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1017,7 +1017,7 @@
      }
     },
     {
-     "clip": "extraction-web-head.ec3",
+     "clip": "title-068-web-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1045,7 +1045,7 @@
      }
     },
     {
-     "clip": "glassonion-web-head.ec3",
+     "clip": "title-080-web-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1073,7 +1073,7 @@
      }
     },
     {
-     "clip": "greenbook-cfg4-head.ec3",
+     "clip": "title-082-cfg4-head.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1101,7 +1101,7 @@
      }
     },
     {
-     "clip": "hannibal-ddp20-head.eac3",
+     "clip": "title-088-ddp20-head.eac3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1129,7 +1129,7 @@
      }
     },
     {
-     "clip": "jackal-s01e07-head.ec3",
+     "clip": "title-177-s01e07-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1185,7 +1185,7 @@
      }
     },
     {
-     "clip": "joc-steep-jackal.ec3",
+     "clip": "joc-steep-title-177.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1213,7 +1213,7 @@
      }
     },
     {
-     "clip": "kingsman-joc-head.ec3",
+     "clip": "title-108-joc-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1241,7 +1241,7 @@
      }
     },
     {
-     "clip": "knivesout-joc-head.ec3",
+     "clip": "title-111-joc-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1269,7 +1269,7 @@
      }
     },
     {
-     "clip": "pi-head-dee-head.ec3",
+     "clip": "title-137-head-dee-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1297,7 +1297,7 @@
      }
     },
     {
-     "clip": "rednotice-web-head.ec3",
+     "clip": "title-150-web-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1325,7 +1325,7 @@
      }
     },
     {
-     "clip": "shaun-joc1024-head.ec3",
+     "clip": "title-157-joc1024-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1353,7 +1353,7 @@
      }
     },
     {
-     "clip": "snatch-joc-head.ec3",
+     "clip": "title-161-joc-head.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1381,7 +1381,7 @@
      }
     },
     {
-     "clip": "snatch-mid.ec3",
+     "clip": "title-161-mid.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1409,7 +1409,7 @@
      }
     },
     {
-     "clip": "talktome-joc-head.ec3",
+     "clip": "title-171-joc-head.ec3",
      "verify": {
       "52729db": 7,
       "bd6c4a5": 7,
@@ -1437,7 +1437,7 @@
      }
     },
     {
-     "clip": "a-man-called-otto-2022.ec3",
+     "clip": "title-009.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1465,7 +1465,7 @@
      }
     },
     {
-     "clip": "damsel-2024.ec3",
+     "clip": "title-050.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1493,7 +1493,7 @@
      }
     },
     {
-     "clip": "dexter-resurrection-s01e01-a-beating-hea.ec3",
+     "clip": "title-055-s01e01.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1521,7 +1521,7 @@
      }
     },
     {
-     "clip": "kar-kardesligi-2024.ec3",
+     "clip": "title-106.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1549,7 +1549,7 @@
      }
     },
     {
-     "clip": "lion-of-the-desert-1980.ec3",
+     "clip": "title-116.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,
@@ -1577,7 +1577,7 @@
      }
     },
     {
-     "clip": "mercy-2026.ec3",
+     "clip": "title-121.ec3",
      "verify": {
       "52729db": 0,
       "bd6c4a5": 0,

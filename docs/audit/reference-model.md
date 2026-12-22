@@ -4,7 +4,7 @@ What is technically recoverable from each of the four formats, established from
 the specifications before any code was examined. Every finding in the audit is
 judged against this document.
 
-Spec copies used, all in `oadec-work\specs\`:
+Spec copies used, all in `work\specs\`:
 
 | Document | Use |
 |---|---|

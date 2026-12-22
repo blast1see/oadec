@@ -12,7 +12,7 @@
   "method": "run_dolby_reference.py",
   "inputs": [
     {
-      "path": "oadec-work\\audit\\adm\\work\\f5\\f5-report.json",
+      "path": "work\\audit\\adm\\work\\f5\\f5-report.json",
       "bytes": 3130858,
       "sha256": "5fc6fc7865b04a881b0040565903b1eeff4718414c64430360b9686814407b5e",
       "mtime": "2026-09-12T05:01:02Z"
@@ -51730,7 +51730,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:04.368] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S1-ramps\\S1-ramps.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:04.368] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S1-ramps\\S1-ramps.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -51738,7 +51738,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S1-ramps\\S1-ramps.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S1-ramps\\S1-ramps.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -104309,7 +104309,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:10.810] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:10.810] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -104317,7 +104317,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S2-gain-size\\S2-gain-size.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -106088,7 +106088,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:16.912] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:16.912] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -106096,7 +106096,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S3-importance\\S3-importance.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -107904,7 +107904,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:23.191] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:23.191] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -107912,7 +107912,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S5-inactive\\S5-inactive.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -109769,7 +109769,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:29.149] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S6-late-first\\S6-late-first.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:29.149] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S6-late-first\\S6-late-first.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -109777,7 +109777,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S6-late-first\\S6-late-first.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S6-late-first\\S6-late-first.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -111597,7 +111597,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:35.492] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S7-zones\\S7-zones.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:35.492] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S7-zones\\S7-zones.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -111605,7 +111605,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S7-zones\\S7-zones.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S7-zones\\S7-zones.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -113380,7 +113380,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:41.990] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:41.990] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -113388,7 +113388,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S8-bed-gain\\S8-bed-gain.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -115163,7 +115163,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:47.946] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S9-screen\\S9-screen.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:47.946] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S9-screen\\S9-screen.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -115171,7 +115171,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S9-screen\\S9-screen.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S9-screen\\S9-screen.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -116931,7 +116931,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:53.918] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S10-fps\\S10-fps.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:53.918] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S10-fps\\S10-fps.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -116939,7 +116939,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S10-fps\\S10-fps.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S10-fps\\S10-fps.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -118714,7 +118714,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:45:59.956] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S12-trailing-ramp\\S12-trailing-ramp.atmos.dbmd\"."
+            "line": "[2026-09-12 00:45:59.956] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S12-trailing-ramp\\S12-trailing-ramp.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -118722,7 +118722,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S12-trailing-ramp\\S12-trailing-ramp.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S12-trailing-ramp\\S12-trailing-ramp.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -120533,7 +120533,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:46:05.927] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S13-same-pos\\S13-same-pos.atmos.dbmd\"."
+            "line": "[2026-09-12 00:46:05.927] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S13-same-pos\\S13-same-pos.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -120541,7 +120541,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S13-same-pos\\S13-same-pos.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S13-same-pos\\S13-same-pos.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -121440,8 +121440,8 @@
         }
       }
     },
-    "S0-pihead": {
-      "what": "pi-head50m decoded DAMF (default bed conform), unchanged",
+    "S0-title-137-head": {
+      "what": "title-137-head50m decoded DAMF (default bed conform), unchanged",
       "elements": {
         "beds": [
           [
@@ -124932,7 +124932,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:53:05.371] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S0-pihead\\S0-pihead.atmos.dbmd\"."
+            "line": "[2026-09-12 00:53:05.371] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S0-title-137-head\\S0-title-137-head.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -124940,7 +124940,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S0-pihead\\S0-pihead.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S0-title-137-head\\S0-title-137-head.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -128360,7 +128360,7 @@
       }
     },
     "S11-nbc": {
-      "what": "pi-head50m decoded DAMF with --no-bed-conform (LFE-only bed)",
+      "what": "title-137-head50m decoded DAMF with --no-bed-conform (LFE-only bed)",
       "elements": {
         "beds": [
           [
@@ -131413,7 +131413,7 @@
           },
           {
             "level": "WARNING",
-            "line": "[2026-09-12 00:53:12.209] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S11-nbc\\S11-nbc.atmos.dbmd\"."
+            "line": "[2026-09-12 00:53:12.209] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S11-nbc\\S11-nbc.atmos.dbmd\"."
           },
           {
             "level": "WARNING",
@@ -131421,7 +131421,7 @@
           },
           {
             "level": "WARNING",
-            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\work\\f5\\stimuli\\S11-nbc\\S11-nbc.atmos.dbmd\"."
+            "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\work\\f5\\stimuli\\S11-nbc\\S11-nbc.atmos.dbmd\"."
           }
         ],
         "adm": {
@@ -134443,9 +134443,9 @@
     "ct-S0": {
       "damf_source": {
         "kind": "damf",
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\ct-S0\\output",
-        "metadata_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\ct-S0\\output.atmos.metadata",
-        "audio_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\ct-S0\\output.atmos.audio",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\ct-S0\\output",
+        "metadata_path": "work\\audit\\adm\\work\\f5\\reverse\\ct-S0\\output.atmos.metadata",
+        "audio_path": "work\\audit\\adm\\work\\f5\\reverse\\ct-S0\\output.atmos.audio",
         "sha256": null,
         "sample_rate": 48000,
         "frames": 5075800,
@@ -134482,7 +134482,7 @@
         ]
       },
       "findings": [],
-      "ref_damf": "oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m",
+      "ref_damf": "work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m",
       "events_back": {
         "1": 1,
         "2": 10,
@@ -134710,9 +134710,9 @@
     "ct-S1": {
       "damf_source": {
         "kind": "damf",
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\ct-S1\\output",
-        "metadata_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\ct-S1\\output.atmos.metadata",
-        "audio_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\ct-S1\\output.atmos.audio",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\ct-S1\\output",
+        "metadata_path": "work\\audit\\adm\\work\\f5\\reverse\\ct-S1\\output.atmos.metadata",
+        "audio_path": "work\\audit\\adm\\work\\f5\\reverse\\ct-S1\\output.atmos.audio",
         "sha256": null,
         "sample_rate": 48000,
         "frames": 480000,
@@ -134737,7 +134737,7 @@
         ]
       },
       "findings": [],
-      "ref_damf": "oadec-work/audit/adm/work/f5\\stimuli\\S1-ramps\\S1-ramps",
+      "ref_damf": "work/audit/adm/work/f5\\stimuli\\S1-ramps\\S1-ramps",
       "events_back": {
         "1": 625,
         "2": 938,
@@ -134884,9 +134884,9 @@
     "dee-S0": {
       "damf_source": {
         "kind": "damf",
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\dee-S0\\output",
-        "metadata_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\dee-S0\\output.atmos.metadata",
-        "audio_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\dee-S0\\output.atmos.audio",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\dee-S0\\output",
+        "metadata_path": "work\\audit\\adm\\work\\f5\\reverse\\dee-S0\\output.atmos.metadata",
+        "audio_path": "work\\audit\\adm\\work\\f5\\reverse\\dee-S0\\output.atmos.audio",
         "sha256": null,
         "sample_rate": 48000,
         "frames": 5075800,
@@ -134923,7 +134923,7 @@
         ]
       },
       "findings": [],
-      "ref_damf": "oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m",
+      "ref_damf": "work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m",
       "events_back": {
         "1": 1,
         "2": 10,
@@ -135151,9 +135151,9 @@
     "oadec-default": {
       "damf_source": {
         "kind": "damf",
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-default\\output",
-        "metadata_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-default\\output.atmos.metadata",
-        "audio_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-default\\output.atmos.audio",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-default\\output",
+        "metadata_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-default\\output.atmos.metadata",
+        "audio_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-default\\output.atmos.audio",
         "sha256": null,
         "sample_rate": 48000,
         "frames": 5075800,
@@ -135190,7 +135190,7 @@
         ]
       },
       "findings": [],
-      "ref_damf": "oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m",
+      "ref_damf": "work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m",
       "events_back": {
         "1": 1,
         "2": 10,
@@ -135418,9 +135418,9 @@
     "oadec-nbc": {
       "damf_source": {
         "kind": "damf",
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-nbc\\output",
-        "metadata_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-nbc\\output.atmos.metadata",
-        "audio_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-nbc\\output.atmos.audio",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-nbc\\output",
+        "metadata_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-nbc\\output.atmos.metadata",
+        "audio_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-nbc\\output.atmos.audio",
         "sha256": null,
         "sample_rate": 48000,
         "frames": 5075800,
@@ -135448,7 +135448,7 @@
         ]
       },
       "findings": [],
-      "ref_damf": "oadec-work\\audit\\adm\\work\\pi-head50m\\nbc\\pi-head50m",
+      "ref_damf": "work\\audit\\adm\\work\\title-137-head50m\\nbc\\title-137-head50m",
       "events_back": {
         "1": 1,
         "2": 10,
@@ -135631,9 +135631,9 @@
     "oadec-realramps": {
       "damf_source": {
         "kind": "damf",
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-realramps\\output",
-        "metadata_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-realramps\\output.atmos.metadata",
-        "audio_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-realramps\\output.atmos.audio",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-realramps\\output",
+        "metadata_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-realramps\\output.atmos.metadata",
+        "audio_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-realramps\\output.atmos.audio",
         "sha256": null,
         "sample_rate": 48000,
         "frames": 5075800,
@@ -135670,7 +135670,7 @@
         ]
       },
       "findings": [],
-      "ref_damf": "oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m",
+      "ref_damf": "work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m",
       "events_back": {
         "1": 1,
         "2": 10,
@@ -135898,9 +135898,9 @@
     "oadec-tag": {
       "damf_source": {
         "kind": "damf",
-        "path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-tag\\output",
-        "metadata_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-tag\\output.atmos.metadata",
-        "audio_path": "oadec-work\\audit\\adm\\work\\f5\\reverse\\oadec-tag\\output.atmos.audio",
+        "path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-tag\\output",
+        "metadata_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-tag\\output.atmos.metadata",
+        "audio_path": "work\\audit\\adm\\work\\f5\\reverse\\oadec-tag\\output.atmos.audio",
         "sha256": null,
         "sample_rate": 48000,
         "frames": 5075800,
@@ -135937,7 +135937,7 @@
         ]
       },
       "findings": [],
-      "ref_damf": "oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m",
+      "ref_damf": "work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m",
       "events_back": {
         "1": 1,
         "2": 10,
@@ -136171,14 +136171,14 @@
           "[2026-09-12 00:55:12.871] ERROR: Content was not authored with Dolby tools.",
           "ERROR: Content was not authored with Dolby tools."
         ],
-        "stdout_tail": "\n[2026-09-12 00:55:12.861] Getting info from oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m.wav\n\n[2026-09-12 00:55:12.871] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.01005 seconds\nExit code: 1\n"
+        "stdout_tail": "\n[2026-09-12 00:55:12.861] Getting info from work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m.wav\n\n[2026-09-12 00:55:12.871] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.01005 seconds\nExit code: 1\n"
       },
       "atmos_info_1.1": {
         "exit": 4294967295,
         "findings": [
           "ERROR: Content was not authored with Dolby tools."
         ],
-        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from oadec-work\\audit\\adm\\work\\pi-head50m\\default\\pi-head50m.wav\n\nERROR: Content was not authored with Dolby tools.\n"
+        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from work\\audit\\adm\\work\\title-137-head50m\\default\\title-137-head50m.wav\n\nERROR: Content was not authored with Dolby tools.\n"
       },
       "bwf_info": {
         "exit": 0,
@@ -136210,14 +136210,14 @@
           "[2026-09-12 00:55:13.452] ERROR: Content was not authored with Dolby tools.",
           "ERROR: Content was not authored with Dolby tools."
         ],
-        "stdout_tail": "\n[2026-09-12 00:55:13.443] Getting info from oadec-work\\audit\\adm\\work\\pi-head50m\\nbc\\pi-head50m.wav\n\n[2026-09-12 00:55:13.452] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.0095922 seconds\nExit code: 1\n"
+        "stdout_tail": "\n[2026-09-12 00:55:13.443] Getting info from work\\audit\\adm\\work\\title-137-head50m\\nbc\\title-137-head50m.wav\n\n[2026-09-12 00:55:13.452] ERROR: Content was not authored with Dolby tools.\n\n---- Summary of errors and warnings ----\nERROR: Content was not authored with Dolby tools.\n----------------------------------------\nExecution time: 0.0095922 seconds\nExit code: 1\n"
       },
       "atmos_info_1.1": {
         "exit": 4294967295,
         "findings": [
           "ERROR: Content was not authored with Dolby tools."
         ],
-        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from oadec-work\\audit\\adm\\work\\pi-head50m\\nbc\\pi-head50m.wav\n\nERROR: Content was not authored with Dolby tools.\n"
+        "stdout_tail": "AtmosInfo Tool (version 1.1)\nGetting info from work\\audit\\adm\\work\\title-137-head50m\\nbc\\title-137-head50m.wav\n\nERROR: Content was not authored with Dolby tools.\n"
       },
       "bwf_info": {
         "exit": 0,

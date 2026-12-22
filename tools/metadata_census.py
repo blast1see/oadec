@@ -66,7 +66,7 @@ YEAR = re.compile(r"[ ._(]((?:19|20)\d\d)(?=[ ._)]|$)")
 def public_title(file_name: str) -> str:
     """Title and year, without the release name around them."""
     stem = re.split(r"[. ](?:\d{3,4}p|UHD|BluRay|Blu-ray|WEB|REMUX)", Path(file_name).stem)[0]
-    # the last year-like word: "Blade Runner 2049 2017" and "1917 2019" are titles first
+    # the last year-like word: "Name 2049 2017" and "1900 2019" are titles first
     years = list(YEAR.finditer(stem))
     if not years:
         return stem.replace(".", " ").strip()

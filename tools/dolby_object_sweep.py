@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which library streams does Dolby's own object decoder open, and which does it refuse?
 
-One stream in the library is refused: Dolby gives Snatch's Dolby Digital Plus
+One stream in the library is refused: Dolby gives title-161's Dolby Digital Plus
 track six channels where it gives every other Atmos track sixteen objects. Every
 field this decoder parses agrees between it and an accepted stream at the same
 downmix configuration, and the content is not the cause -- its own objects,
@@ -11,7 +11,7 @@ Before any more effort goes into that difference it is worth knowing whether it
 is a class or a singleton. This sweeps the library through Dolby's object path
 and counts the channels it returns.
 
-    python tools/dolby_object_sweep.py "films-a" "films-b" --out oadec-work/dolbysweep
+    python tools/dolby_object_sweep.py "films-a" "films-b" --out work/dolbysweep
 
 The channel count is computed from the size of what Dolby wrote and the sample
 count oadec reports, because the plugin does not print a layout in a form worth

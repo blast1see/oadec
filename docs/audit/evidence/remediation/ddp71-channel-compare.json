@@ -28,7 +28,7 @@
  },
  "titles": [
   {
-   "title": "1917 (2019).mkv",
+   "title": "title-002.mkv",
    "stream_index": 3,
    "head_bytes": 2058240,
    "structure": {
@@ -367,7 +367,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "3 Idiots (2009).mkv",
+   "title": "title-003.mkv",
    "stream_index": 2,
    "head_bytes": 1323008,
    "structure": {
@@ -706,7 +706,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Aliens (1986) Special Edition.mkv",
+   "title": "title-007 Special Edition.mkv",
    "stream_index": 3,
    "head_bytes": 2015232,
    "structure": {
@@ -1033,7 +1033,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "American History X (1998).mkv",
+   "title": "title-010.mkv",
    "stream_index": 2,
    "head_bytes": 2123264,
    "structure": {
@@ -1360,7 +1360,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Apocalypse Now (1979) Final Cut.mkv",
+   "title": "title-016 Final Cut.mkv",
    "stream_index": 3,
    "head_bytes": 2027520,
    "structure": {
@@ -1679,7 +1679,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Avatar The Way of Water (2022).mkv",
+   "title": "title-021.mkv",
    "stream_index": 4,
    "head_bytes": 878080,
    "structure": {
@@ -2018,7 +2018,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Avengers Endgame (2019).mkv",
+   "title": "title-022.mkv",
    "stream_index": 3,
    "head_bytes": 2015232,
    "structure": {
@@ -2353,7 +2353,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Avengers Infinity War (2018).mkv",
+   "title": "title-023.mkv",
    "stream_index": 3,
    "head_bytes": 2082816,
    "structure": {
@@ -2692,7 +2692,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Braveheart (1995).mkv",
+   "title": "title-038.mkv",
    "stream_index": 4,
    "head_bytes": 1331200,
    "structure": {
@@ -3027,7 +3027,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Casino (1995).mkv",
+   "title": "title-045.mkv",
    "stream_index": 3,
    "head_bytes": 2070528,
    "structure": {
@@ -3362,7 +3362,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Coco (2017).mkv",
+   "title": "title-048.mkv",
    "stream_index": 2,
    "head_bytes": 1363968,
    "structure": {
@@ -3689,7 +3689,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Dangal (2016).mkv",
+   "title": "title-051.mkv",
    "stream_index": 3,
    "head_bytes": 2039808,
    "structure": {
@@ -4020,7 +4020,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Doctor Sleep (2019).mkv",
+   "title": "title-058.mkv",
    "stream_index": 3,
    "head_bytes": 2076672,
    "structure": {
@@ -4359,7 +4359,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Dune Part Two (2024).mkv",
+   "title": "title-063.mkv",
    "stream_index": 3,
    "head_bytes": 2095104,
    "structure": {
@@ -4694,7 +4694,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Dune Part One (2021).mkv",
+   "title": "title-062.mkv",
    "stream_index": 3,
    "head_bytes": 2196480,
    "structure": {
@@ -5033,7 +5033,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Finding Nemo (2003).mkv",
+   "title": "title-073.mkv",
    "stream_index": 3,
    "head_bytes": 1966080,
    "structure": {
@@ -5372,7 +5372,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Green Book (2018).mkv",
+   "title": "title-082.mkv",
    "stream_index": 3,
    "head_bytes": 2131968,
    "structure": {
@@ -5707,7 +5707,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Indiana Jones and the Last Crusade (1989).mkv",
+   "title": "title-093.mkv",
    "stream_index": 3,
    "head_bytes": 1947648,
    "structure": {
@@ -6046,7 +6046,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Jurassic Park (1993).mkv",
+   "title": "title-105.mkv",
    "stream_index": 4,
    "head_bytes": 1966080,
    "structure": {
@@ -6385,7 +6385,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Lawrence of Arabia (1962).mkv",
+   "title": "title-112.mkv",
    "stream_index": 3,
    "head_bytes": 2002944,
    "structure": {
@@ -6724,7 +6724,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Leon (1994) International Cut.mkv",
+   "title": "title-115 International Cut.mkv",
    "stream_index": 2,
    "head_bytes": 2263040,
    "structure": {
@@ -7059,7 +7059,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "North by Northwest (1959).mkv",
+   "title": "title-128.mkv",
    "stream_index": 5,
    "head_bytes": 2070528,
    "structure": {
@@ -7386,7 +7386,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Psycho (1960) Uncut.mkv",
+   "title": "title-144 Uncut.mkv",
    "stream_index": 2,
    "head_bytes": 2269696,
    "structure": {
@@ -7721,7 +7721,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Raiders of the Lost Ark (1981).mkv",
+   "title": "title-146.mkv",
    "stream_index": 3,
    "head_bytes": 2107392,
    "structure": {
@@ -8056,7 +8056,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Requiem for A Dream (2000).mkv",
+   "title": "title-151.mkv",
    "stream_index": 3,
    "head_bytes": 1996800,
    "structure": {
@@ -8375,7 +8375,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Saving Private Ryan (1998).mkv",
+   "title": "title-153.mkv",
    "stream_index": 3,
    "head_bytes": 2129920,
    "structure": {
@@ -8714,7 +8714,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Scarface (1983).mkv",
+   "title": "title-154.mkv",
    "stream_index": 5,
    "head_bytes": 2143232,
    "structure": {
@@ -9049,7 +9049,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Sicario (2015).mkv",
+   "title": "title-158.mkv",
    "stream_index": 3,
    "head_bytes": 2276352,
    "structure": {
@@ -9376,7 +9376,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Sicario Day of The Soldado (2018).mkv",
+   "title": "title-159.mkv",
    "stream_index": 3,
    "head_bytes": 2123264,
    "structure": {
@@ -9711,7 +9711,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Spider-Man Across the Spider-Verse (2023).mkv",
+   "title": "title-162.mkv",
    "stream_index": 2,
    "head_bytes": 1947648,
    "structure": {
@@ -10050,7 +10050,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Spider-Man Into the Spider-Verse (2018).mkv",
+   "title": "title-164.mkv",
    "stream_index": 3,
    "head_bytes": 1959936,
    "structure": {
@@ -10381,7 +10381,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Star Wars Episode VI Return of the Jedi (1983).mkv",
+   "title": "title-168.mkv",
    "stream_index": 3,
    "head_bytes": 2131968,
    "structure": {
@@ -10716,7 +10716,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "The Lion King (1994).mkv",
+   "title": "title-188.mkv",
    "stream_index": 2,
    "head_bytes": 2183168,
    "structure": {
@@ -11051,7 +11051,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "The Martian (2015) Theatrical.mkv",
+   "title": "title-193 Theatrical.mkv",
    "stream_index": 4,
    "head_bytes": 2256384,
    "structure": {
@@ -11390,7 +11390,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Top Gun Maverick (2022) IMAX.mkv",
+   "title": "title-210 IMAX.mkv",
    "stream_index": 3,
    "head_bytes": 1947648,
    "structure": {
@@ -11729,7 +11729,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Toy Story 3 (2010).mkv",
+   "title": "title-212.mkv",
    "stream_index": 3,
    "head_bytes": 2131968,
    "structure": {
@@ -12064,7 +12064,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Up (2009).mkv",
+   "title": "title-214.mkv",
    "stream_index": 3,
    "head_bytes": 2107392,
    "structure": {
@@ -12403,7 +12403,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Vertigo (1958).mkv",
+   "title": "title-215.mkv",
    "stream_index": 3,
    "head_bytes": 1978368,
    "structure": {
@@ -12738,7 +12738,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "WALL-E (2008).mkv",
+   "title": "title-217.mkv",
    "stream_index": 3,
    "head_bytes": 2095104,
    "structure": {
@@ -13077,7 +13077,7 @@
    "mismatched_channels": 0
   },
   {
-   "title": "Whiplash (2014).mkv",
+   "title": "title-219.mkv",
    "stream_index": 2,
    "head_bytes": 2243072,
    "structure": {
@@ -13416,7 +13416,7 @@
   "All 40 titles decode to eight channels and FFmpeg agrees on the count for every one.",
   "Two custom channel maps occur in the wild: 0x1a00 on 35 titles, which names Ls, Rs and the Lrs/Rrs pair and gives 7.1, and 0xa010 on 5 titles, which names L, R and the Vhl/Vhr pair and gives 5.1.2. FFmpeg reports the same two layouts, 7.1 and 5.1.2, on the same titles.",
   "Of 320 channel comparisons, 271 matched, 5 were narrow, 44 were silent and none was mismatched. Every title had every channel in the right place.",
-  "The five narrow cases are content, not placement: Jurassic Park's two height channels carry nearly the same signal, so the intended pairing wins by 7.85 dB rather than by a wide margin; Vertigo's surrounds sit between -66 and -76 dBFS, close enough to the dither floor that most of what is compared is the two decoders' noise. In both the intended pairing still wins.",
+  "The five narrow cases are content, not placement: title-105's two height channels carry nearly the same signal, so the intended pairing wins by 7.85 dB rather than by a wide margin; title-215's surrounds sit between -66 and -76 dBFS, close enough to the dither floor that most of what is compared is the two decoders' noise. In both the intended pairing still wins.",
   "A 5.1.2 track advertised as 7.1 in its file name is a reminder that the channel map, not the title, says what a dependent substream carries."
  ]
 }

@@ -434,6 +434,7 @@ impl Default for Extras {
 /// Accumulates events from payloads and keeps the state of every element.
 #[derive(Debug, Clone, Default)]
 pub struct Timeline {
+    double_rate: bool,
     /// The program, fixed by the first payload.
     pub program: Option<Program>,
     /// Current state per element id.
@@ -677,6 +678,29 @@ impl Timeline {
         }
     }
 
+    /// Selects the OAMD clock for a TrueHD object set at the given PCM rate.
+    pub fn set_truehd_rate(&mut self, rate: u32) {
+        self.double_rate = matches!(rate, 88_200 | 96_000);
+    }
+
+    fn sample_scale(&self) -> u32 {
+        1 + u32::from(self.double_rate)
+    }
+
+    fn object_start(&self, base: u64, container_offset: u64, sample_offset: u16) -> u64 {
+        // At double rate the container still carries a local offset, but
+        // its low bit is discarded when it enters the OAMD clock.
+        let container_offset = container_offset & !u64::from(self.double_rate);
+        base + container_offset + u64::from(sample_offset) * u64::from(self.sample_scale())
+    }
+
+    /// First sample of the payload on the PCM clock, where its trims apply.
+    #[must_use]
+    pub fn payload_start(&self, base: u64, container_offset: u64, oamd: &Oamd) -> u64 {
+        let sample_offset = oamd.object_element().map_or(0, |o| o.timing.sample_offset);
+        self.object_start(base, container_offset, sample_offset)
+    }
+
     /// Applies a payload whose first sample is `base` (emitted samples before
     /// the access unit or frame carrying it) plus `container_offset` (the
     /// container's `smploffst`), calling `emit` for every event.
@@ -686,6 +710,23 @@ impl Timeline {
         base: u64,
         container_offset: u64,
         mut emit: impl FnMut(&Event),
+    ) -> Result<usize, ProgramError> {
+        self.push_with_block(oamd, base, container_offset, false, |event, _, _| {
+            emit(event);
+        })
+    }
+
+    /// Applies a payload as in [`Self::push`], with the zero-based payload
+    /// block index alongside each emitted event. A render can request
+    /// repeated updates with timing. The callback's last argument says
+    /// whether the timeline counts the update as an event.
+    pub fn push_with_block(
+        &mut self,
+        oamd: &Oamd,
+        base: u64,
+        container_offset: u64,
+        timed_repeats: bool,
+        mut emit: impl FnMut(&Event, usize, bool),
     ) -> Result<usize, ProgramError> {
         self.payloads += 1;
         let objects = take_payload(&mut self.program, oamd)?;
@@ -702,7 +743,7 @@ impl Timeline {
             None => vec![false; object_count],
         };
         let timing = &objects.timing;
-        let at = base + container_offset + u64::from(timing.sample_offset);
+        let at = self.object_start(base, container_offset, timing.sample_offset);
         self.note_payload_wide(oamd, objects, at);
         // Warp mode and explicit trims are payload-wide and change rarely: one
         // note per change, not one per payload.
@@ -740,12 +781,10 @@ impl Timeline {
             self.restatements += 1;
         }
         let mut emitted = 0;
+        let scale = self.sample_scale();
         for (blk, bt) in timing.blocks.iter().enumerate() {
-            let pos = base
-                + container_offset
-                + u64::from(timing.sample_offset)
-                + u64::from(bt.block_offset_factor) * BLOCK_OFFSET_STEP;
-            let ramp = u32::from(bt.ramp_duration);
+            let pos = at + u64::from(bt.block_offset_factor) * BLOCK_OFFSET_STEP * u64::from(scale);
+            let ramp = u32::from(bt.ramp_duration) * scale;
             for (index, updates) in objects.objects.iter().enumerate() {
                 let Some(block) = updates.get(blk) else {
                     continue;
@@ -839,19 +878,24 @@ impl Timeline {
                         self.losses.note(LossKind::ReservedZoneReadAsAll, id, pos);
                     }
                 }
+                if is_event || timed_repeats && !restates {
+                    emit(
+                        &Event {
+                            id,
+                            sample_pos: pos,
+                            state: state.clone(),
+                            previous,
+                        },
+                        blk,
+                        is_event,
+                    );
+                }
                 if is_event {
                     if let Some(&last) = self.last_pos.get(&id)
                         && pos < last
                     {
                         self.out_of_order += 1;
                     }
-                    let event = Event {
-                        id,
-                        sample_pos: pos,
-                        state: state.clone(),
-                        previous,
-                    };
-                    emit(&event);
                     self.last_pos.insert(id, pos);
                     self.events += 1;
                     emitted += 1;
@@ -1154,6 +1198,101 @@ mod tests {
         }
     }
 
+    #[test]
+    fn timed_repetitions_reach_a_render_with_their_payload_block() {
+        let mut oamd = one_update(0, 1);
+        let Element::Object(objects) = &mut oamd.elements[0].element else {
+            unreachable!("one_update supplies an object element");
+        };
+        objects.timing.blocks[0].ramp_duration = 96;
+        let mut second = objects.timing.blocks[0];
+        second.block_offset_factor = 2;
+        objects.timing.blocks.push(second);
+        let repeated = objects.objects[0][0].clone();
+        objects.objects[0].push(repeated);
+
+        let mut timeline = Timeline::new(false);
+        let mut seen = Vec::new();
+        let counted = timeline
+            .push_with_block(&oamd, 40, 0, true, |event, block, counted| {
+                seen.push((event.sample_pos, block, counted));
+            })
+            .unwrap();
+        assert_eq!(counted, 1);
+        assert_eq!(seen, [(72, 0, true), (104, 1, false)]);
+
+        let mut timeline = Timeline::new(false);
+        let mut seen = Vec::new();
+        timeline
+            .push(&oamd, 40, 0, |event| seen.push(event.sample_pos))
+            .unwrap();
+        assert_eq!(seen, [72]);
+    }
+
+    #[test]
+    fn truehd_double_rate_places_updates_and_losses_on_the_pcm_clock() {
+        use oadec_emdf::oamd::BlockTiming;
+
+        let mut oamd = one_update(17, 6);
+        let Element::Object(objects) = &mut oamd.elements[0].element else {
+            unreachable!("one_update supplies an object element");
+        };
+        objects.timing.blocks[0].ramp_duration = 64;
+        for (factor, ramp) in [(7, 0), (8, 2047), (9, 2048)] {
+            objects.timing.blocks.push(BlockTiming {
+                block_offset_factor: factor,
+                ramp_duration: ramp,
+            });
+            let update = objects.objects[0][0].clone();
+            objects.objects[0].push(update);
+        }
+        oamd.elements.push(element_md(
+            2,
+            Element::Trim(TrimElement {
+                warp_mode: WarpMode::LoRo.code(),
+                reserved: 0,
+                global_trim_mode: 0,
+                configs: Vec::new(),
+                disable_per_object: None,
+            }),
+        ));
+
+        for (rate, scale, offset) in [
+            (44_100, 1, 7),
+            (48_000, 1, 7),
+            (88_200, 2, 6),
+            (96_000, 2, 6),
+            (176_400, 1, 7),
+            (192_000, 1, 7),
+        ] {
+            let mut timeline = Timeline::new(true);
+            timeline.set_truehd_rate(rate);
+            for base in [80, 160] {
+                let start = base + offset + 17 * scale;
+                let mut events = Vec::new();
+                timeline
+                    .push(&oamd, base, 7, |e| events.push(e.clone()))
+                    .unwrap();
+                assert_eq!(timeline.payload_start(base, 7, &oamd), start, "{rate}");
+                assert_eq!(timeline.payload_start(base, 6, &oamd), start + 6 - offset);
+                assert_eq!(events.len(), 4);
+                for (index, (event, encoded_ramp)) in
+                    events.iter().zip([64, 0, 2047, 2048]).enumerate()
+                {
+                    let ElementState::Object(state) = &event.state else {
+                        panic!("expected an object update");
+                    };
+                    assert_eq!(event.sample_pos, start + (6 + index as u64) * 32 * scale);
+                    assert_eq!(u64::from(state.ramp), encoded_ramp * scale);
+                }
+            }
+            assert_eq!(
+                timeline.losses.examples(LossKind::WarpModeDropped),
+                &[(0, 80 + offset + 17 * scale)]
+            );
+        }
+    }
+
     /// What a programme refuses a payload for, and that a command which only
     /// reads is told what a command which writes is told.
     #[test]
@@ -1324,7 +1463,7 @@ mod tests {
             oadec_emdf::oamd::TRIM_CONFIGS
         ];
         custom[4] = TrimConfig {
-            centre_db: Some(-16.0),
+            centre_db: Some(-15.0),
             ..TrimConfig::default()
         };
         assert_eq!(

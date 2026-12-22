@@ -71,7 +71,8 @@ measured](#what-was-measured), including where it is only approximate.
 - **What it says**: the summary of the object decode, with the line of what
   was written beginning `render LAYOUT:`, and lines beginning `render:` for
   the warp mode a 5.1, 2.0, 5.1.2 or 5.1.4 followed, a WAVE mask that could not be written,
-  the trims of the stream a layout does not apply ([Trims](#trims)),
+  the trims of the stream a layout does not apply ([Trims](#trims)), an
+  unmeasured bed set for which distribution was requested,
   intermediate-spatial-format objects that were not rendered, events of
   elements the audio has no column of ([below](#where-a-render-stops)),
   events that arrived late and samples above full scale. What the stream said
@@ -82,6 +83,14 @@ measured](#what-was-measured), including where it is only approximate.
   5.1.4; any other layout, 7.1.4 and binaural among them, does not use it, so what the stream says of it, or a
   change of it, is no loss to it and is not counted. The trims of a stream
   are applied ([Trims](#trims)), so they are not counted as lost either.
+
+The opening ramp applies per element, including beds and LFE, in both
+TrueHD and JOC. A zero-duration update reaches its target immediately. An
+inactive first update has a silent target. In binaural render the ramp
+shapes the loudspeaker feeds before the headphone fold. A restart or a
+programme change within a render continues from the gains already in use.
+The timing row below describes the library default, which applies the first
+target at once.
 
 ### Where a render stops
 
@@ -151,12 +160,88 @@ Wave64 and mono files carry them too.
 | Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 a quarter of the room in from the walls, the top middle pair of 5.1.2 and 7.1.2 a quarter in from the side walls, the surrounds of 5.1.2 and 5.1.4 at the sides, but for objects under the warp mode `normal`, which has them at the back ([below](#the-surrounds-of-512-and-514-round-12)). The quarter is measured Dolby behaviour; the text says otherwise: 15/62 and 47/62 of the room (x = ∓16/31, y = ±16/31), the points of the OAMD position code, where the tables print 0.25 and 0.75 ([below](#the-top-targets-round-12)). The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; the bed channels rendered as objects take that path whatever the warp mode but Pro Logic IIx (below) |
 | 9.1.6, which neither BS.2051 nor annex A defines | the ear-level positions of ITU-R BS.2127-1 clause 11.2, with the wide pair where ETSI TS 103 420 table B.10 puts its bed channels. The top front and back targets match those of 7.1.4, and the top middle targets match those of 7.1.2, as measured on Dolby's renderer ([round 14](#the-916-targets-round-14)) |
 | Objects | the Cartesian point source panner of ITU-R BS.2127-1 clause 7.3.10, which is the point source panner of TS 103 448 clause 5.2.2 (the same steps and tolerance), the object's gain and its trim applied |
-| Trims | TS 103 448 clause 5.3, of objects and of the bed channels rendered as objects: the automatic trim of pseudocode 16, or the stream's own of pseudocode 17 with the surround trim giving way to the height trim away from ear level, as Dolby's render was measured to apply it ([Trims](#trims)) |
-| Bed channels | measured Dolby behaviour; the text says otherwise. L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr, on 2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4 (and the virtual 7.1.4 of binaural): each rendered as an object at its nominal position (TS 103 420 table B.10) and trimmed as an object there, by the automatic trim or the stream's own (the stream's own measured on beds in configuration 1 alone, on 5.1 and 2.0; on 7.1 to 7.1.4 and binaural inferred from the object measurement, not measured on beds); on 5.1 and 2.0 through the 5.1 of room balance (`warping`) whatever the stream's warp mode, with 2.0 that 5.1's Lo/Ro; not measured under the Pro Logic IIx downmix, the downmix the render uses (so `--warp-mode` decides), whose 5.1 and 2.0 keep table 6. Measured on E-AC-3 JOC; applies to TrueHD beds by inference (the renderer is codec-independent after OAMD), not measured. TS 103 448 routes a bed channel by table 6 (clause 5.2.5) and does not trim it (clause 5.3.2); Dolby's render does neither ([Bed channels](#bed-channels)). Tsl, Tsr, Lw and Rw, which were not measured, by table 6 on those layouts, untrimmed: each to the loudspeaker of its role, or at fixed gains (√½, and ½ on 2.0) to one or two others, the 5.1 of a downmix by table 6's 5.1 and its 2.0 as that 5.1's Lo/Ro. On 9.1.6, every channel by BS.2127-1 clause 8 (DirectSpeakers) at the positions of TS 103 420 annex B, untrimmed. Dolby split the measured side and top bed channels across two speakers ([round 14](#the-916-targets-round-14)). LFE beds to the LFE |
+| Trims | TS 103 448 clause 5.3, at the object position or the nominal position of a measured bed channel: the automatic trim of pseudocode 16 or the stream's own of pseudocode 17, with the surround trim giving way to the height trim away from ear level as measured ([Trims](#trims)) |
+| Bed channels | The default renderer uses the nominal object positions of TS 103 420 table B.10 for routing and trim through 7.1.4, including virtual 7.1.4. The warp mode selects the routing for wide and top middle channels in the 5.1 layouts. The Pro Logic IIx downmix uses untrimmed table 6 routes in 5.1 and 2.0. Ordinary 9.1.6 routing uses BS.2127-1 clause 8 (DirectSpeakers), with configuration 8 trim at the nominal input positions. When requested by OAMD, measured beds use [bed distribution splits](#bed-channel-distribution). LFE channels go to the LFE without trim. [Bed channels](#bed-channels) gives the measured layouts and exceptions |
 | Timing | BS.2127-1 clauses 6.4.1 and 7.2: an element is silent until its first event, which takes effect at once; a later event moves the gains linearly over its ramp (`ramp_duration`, TS 103 420 clause 5.3.2) |
 | 5.1 | the option of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2) the programme's `warp_mode` names: "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it, the back half of the room to the surrounds), "Lo/Ro" and "Dolby Pro Logic IIx" (rendered to 7.1 and folded as the guide gives) |
 | 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
 | Ear level of 5.1.2 and 5.1.4 | under the stream's warp mode `normal`, measured Dolby behaviour (on E-AC-3 JOC) that the text does not have: objects panned with the surrounds at the back, as in the 5.1 of `normal`. Under any other mode the surrounds are at the sides (annex A), measured for `warping`; for Lo/Ro and Pro Logic IIx no rule has been confirmed; they are rendered as before, and Dolby's Lo/Ro was seen, in one unsealed look, to differ by up to 2.9 dB in the rear half of the room ([below](#the-surrounds-of-512-and-514-round-12)) |
+
+### Render timing
+
+`--render-timing stream` is the default. TrueHD uses the exact sample
+positions and ramp lengths from the stream, on its PCM clock. Trims and
+bed distribution changes use the exact payload sample. Each element still
+ramps in from silence on its first target. A batch can pass the same timing
+option to its TrueHD and E-AC-3 JOC renders. JOC uses stream timing with
+either setting. `--render-timing` requires `--render`.
+
+`--render-timing player` reproduces the timing measured on Dolby Reference
+Player at its default 32-sample processing block size. For TrueHD it rounds
+the access unit start down to a multiple of 32 PCM
+samples and adds the rounded offset within that unit. The offset and ramp
+length round to the nearest multiple of 32, with ties rounded down, after
+conversion to the PCM sample rate. Trims and the bed distribution flag
+start on the same grid, using the payload offset. A later update replaces
+pending updates for its element at or after its effective sample. DAMF,
+ADM and event dumps retain the original timestamps and durations.
+
+In `player` mode, at 48 kHz let the AU length on this clock be 40 samples
+and the extra delay be 32. At 96 kHz these are 80 and 64 samples. If the
+AU start plus that length is off the 32-sample grid, the first block starts
+at its grid sample. If its rounded ramp is longer than the extra delay,
+it ramps again at that delay from the gains it has reached, over the full
+rounded length. Later blocks of the payload start once, at their grid
+sample plus the delay. This later-block delay was measured at 96 kHz and
+is inferred for 48 kHz. If the AU end is on the grid, the delay is zero.
+A superseding update can replace a restart that is still pending. An
+explicitly timed repetition can retarget a ramp still in progress. The
+effect of an untimed restatement during an active ramp was outside the
+player measurements. The clock includes samples of concealed gaps.
+
+When a payload is scheduled before a previous payload's still-pending
+settings, those settings move to the new payload's sample. Settings at
+the same sample are applied in arrival order, so the latest distribution
+flag and latest supplied trims hold. This ordering was outside the
+player measurements.
+
+With a 40-sample processing block, the measured render component used a
+40-sample grid and a single ramp start. The `player` mode represents the
+default configuration. Other devices were outside the measurements. The
+44.1 and 88.2 kHz families follow the corresponding 48 and 96 kHz sample
+counts by inference. At 176.4 and 192 kHz, `player` uses only the 32-sample
+grid.
+
+The timing was put to an exam sealed before Dolby's render was seen: 18
+synthetic streams of six moving objects at 48 and 96 kHz, 66 renders of 2.0
+to 9.1.6, every loudspeaker's error at most -60 dB of its signal and every
+window of 1024 samples within 0.01 dB. **It did not pass whole**: 57 renders
+met it, among them all 36 at 48 kHz, and 9 at 96 kHz did not.
+
+- Eight are one 96 kHz stream, in every layout. The player did not apply its
+  first payload and stayed silent until the second. oadec plays the objects
+  from the first. After the second, the 9.1.6 render agrees to -84.6 dB. Six
+  more player runs, after the exam, gave the same bytes again and the same
+  loss in access unit 1 and 3, with or without a payload before it. In each
+  case the payload's grid sample is before the start of its access unit.
+  Such payloads later in a stream are applied, and so were those tried at
+  48 kHz. Why, and up to which access unit, is not known. oadec does not
+  copy the loss.
+- One is a 9.1.6 render with a single window 0.0105 dB off, at -53 dBFS. Its
+  error over the whole file is below -75 dB of every loudspeaker judged.
+
+One of those runs also showed the player going silent 10,240 samples after
+the last payload of a 48 kHz stream. oadec keeps the last state, with either
+timing. This was seen once and not measured on real streams.
+
+On the same 18 streams `stream` was nearer to the player than oadec 0.17.0
+on every one, compared in 9.1.6. Two streams made with Dolby's encoder, each as TrueHD
+and as E-AC-3 JOC, passed a second sealed exam on 5.1, 7.1.4 and 9.1.6. The
+error of the TrueHD renders is -69 to -86 dB with `player`, -42 to -47 dB
+with `stream` and about -28 dB with oadec 0.17.0. The first ramp of the JOC
+renders is within -58 dB, against -6 dB before.
+
+### Warp mode
 
 The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
 Metadata payload (of a TrueHD stream, the first whose elements fit their
@@ -220,10 +305,9 @@ Z from the floor, though the panner takes nothing below ear level):
   it (below). Below ear level (Z < 0), which neither measurement reached,
   |Z| is taken as it is above.
 - **When.** A trim element holds until the next one. Its trims reach every
-  object, and every bed channel rendered as one, at the first sample of the
-  payload that carries it, an object that does not move as well as one that
-  does; one without an event there moves to its new level over the ramp its
-  own metadata gives.
+  object and each bed channel with a trim position at the first sample of
+  the payload. An element without an event there moves to its new level
+  over the ramp its metadata gives.
 
 | Layout | Middle, top | Trim configuration | Largest automatic trim |
 |---|---|---|---|
@@ -248,31 +332,25 @@ Z from the floor, though the panner takes nothing below ear level):
   (v5.5, clauses 11.1 and 11.2) makes normal stereo: it takes the 5.1's trim,
   not the −4.5 dB of a direct stereo render, and the stream's stereo
   configuration (0, with its centre trim) is not used.
-- **Bed channels are trimmed as objects at their nominal positions**, where
-  that was measured ([Bed channels](#bed-channels)): by the automatic trim,
-  or by the stream's own trims as above. TS 103 448 clause 5.3.2 gives a
-  position by channel a trim gain of 1; Dolby's render, measured on beds
-  that reached it as beds, does not. The stream's own trims were measured
-  on beds in configuration 1 alone (5.1 and 2.0); on 7.1, 5.1.2, 7.1.2,
-  5.1.4, 7.1.4 and binaural they reach the beds as they reach objects,
-  which is inferred from the object measurement, not measured on beds.
-  Tsl, Tsr, Lw, Rw, the LFE and all beds on 9.1.6 or in a Pro Logic IIx
-  downmix to 5.1 or 2.0 are rendered untrimmed. Round 14 measured 9.1.6
-  bed routing on E-AC-3 JOC without a stream-supplied configuration 8 trim.
+- **Bed channels take trim at their nominal input positions** on the
+  [measured routes](#bed-channels). In 9.1.6, configuration 8 applies to
+  ordinary speaker routes and to each share of a distributed row. The
+  automatic trim has unity gain in 9.1.6. LFE routes and bed routes that
+  use table 6 stay at their untrimmed levels.
 - **What is not applied**: the balance fields of a trim configuration (TS
   103 448 has no rule for them), and an object's own `b_disable_trim`, which
   Dolby's encoders were not seen to carry. The run says how many changes of
   the stream's trims carried a balance of the layout's configuration, and,
   on the 2.0 of a downmix, a stereo configuration not left to the automatic
   trim; it says nothing of an object's own `b_disable_trim`.
-- **Measured** against Dolby: the automatic trim on 2.0, 5.1, 7.1, 5.1.2,
-  7.1.2, 5.1.4 and 7.1.4, of objects and of bed channels; the stream's own
-  trims of configurations 1, 2, 4, 5, 7 and 8 on those layouts, of objects
-  and (configuration 1, on 5.1 and 2.0) of bed channels, the other
-  configurations reaching bed channels by inference; the 5.1 and 2.0 of
-  the Lo/Ro and Pro Logic IIx warp modes (below). The centre trim, the
-  timing of a change and an object below ear level follow from the text and
-  were not measured.
+- **Measured** against Dolby: automatic trim on 2.0, 5.1, 7.1, 5.1.2,
+  7.1.2, 5.1.4 and 7.1.4, for objects and bed channels. The stream's own
+  trims were measured on objects in configurations 1, 2, 4, 5, 7 and 8.
+  Bed measurements cover 2.0 and 5.1 (configuration 1), and in round 15
+  also 7.1, 7.1.2, 5.1.4, 7.1.4 and 9.1.6. For 5.1.2 and binaural the
+  rule for the stream's own trims follows from the object measurements.
+  The centre trim, the timing of a change and an object below ear level
+  follow from the text.
 - **Dolby's encoder carried positions at the base resolution of the OAMD
   position code** (x and y in 62nds of the room, z in 15ths), without its
   extension bits (0.25 became 0.2667,
@@ -301,33 +379,71 @@ its encoder carried as beds:
   whole on the surround), and trimmed it by the automatic trim of that
   position (on 5.1: the side −2.5 dB, the back and the top −3.0 dB) and by
   the stream's own trims of configuration 1 (surround −9 dB and height
-  −12 dB, then surround −6 dB and height −9 dB) on 5.1 and 2.0 (the beds
-  were not given trims of their own in the other configurations: on 7.1,
-  5.1.2, 7.1.2, 5.1.4, 7.1.4 and binaural a stream's own trims reach them
-  as they reach objects, inferred from the object measurement, not
-  measured on beds);
+  −12 dB, then surround −6 dB and height −9 dB) on 5.1 and 2.0;
 - did so on all seven layouts: every share within 0.006 dB of this rule,
   measured on a second master with other trims after the rule had been
   written down and sealed (the first measurement found it, with table 6
   up to 6 dB away on 2.0 and on 7.1.4 the same as table 6, which puts each
   channel on its own loudspeaker there).
 
-Tsl, Tsr, Lw and Rw use table 6 on those seven layouts, untrimmed. In 9.1.6
-the beds use BS.2127-1 clause 8 at the positions of TS 103 420 annex B,
-untrimmed. Dolby spread some of the measured beds over two loudspeakers
-there ([round 14](#the-916-targets-round-14)). The Cartesian routing is
-retained pending a verified rule. LFE channels go to the LFE. The
-Pro Logic IIx downmix uses table 6 for beds. The rule follows the downmix the render uses,
-so `--warp-mode` decides: a render whose 5.1 is Pro Logic IIx, by the
-stream's warp mode or by `--warp-mode`, takes every bed channel of its 5.1
-and 2.0 by table 6 of the 5.1, untrimmed, with the 2.0 that 5.1's Lo/Ro, as
-in oadec 0.13.0; a stream that names Pro Logic IIx rendered with another
-`--warp-mode` takes the path above.
+Lw, Rw, Tsl and Tsr also use their nominal object positions and trims.
+On 5.1, 5.1.2 and 5.1.4 the effective warp mode selects the panner for
+these four channels. Normal mode uses the surround pair at the back.
+Warping, Lo/Ro and Pro Logic IIx use room balance, which has the surround
+pair at the side. On 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural),
+their position and trim follow the same rule in each of those modes.
+The 2.0 downmix uses the Lo/Ro of its 5.1. The routing and trims of these
+four channels passed an exam sealed before Dolby's render was seen, on 2.0
+to 7.1.4 and 9.1.6: 19 TrueHD streams of the four warp modes, with
+automatic trims, none and the stream's own, every share within 0.006 dB.
+The ordinary 9.1.6 bed routing uses BS.2127-1 clause 8 at the positions of
+TS 103 420 annex B. In the default mode, each non-LFE bed channel uses the
+stream's configuration 8 trim at its nominal position. LFE channels go to
+the LFE at unity. The
+Pro Logic IIx downmix uses table 6 for every other bed channel in 5.1 and
+its 2.0 Lo/Ro, untrimmed, as in oadec 0.13.0.
+The renderer uses the stream's warp mode unless `--warp-mode` overrides it.
 
-The beds measured were E-AC-3 JOC. A TrueHD bed was not measured: Dolby's
-TrueHD chain was not given a bed that reached its renderer as one. The rule
-applies to TrueHD beds by inference (the renderer is codec-independent
-after OAMD: it reads the same metadata from either codec); not measured.
+#### Bed channel distribution
+
+The OAMD `b_bed_chan_distribute` flag enables measured speaker splits for
+specific input beds. In 9.1.6 these are the side surrounds of 5.1, 5.1.2,
+5.1.4, 5.1 with wides, 7.0, and 7.1 through 7.1.6. The 7.0 and 7.1 beds
+use the same split. They also include the front
+and rear height pairs of 5.1.4 and 7.1.4, and the middle height pair of
+5.1.2, 7.1.2 or a bed of just that pair. The front and rear heights share
+with the middle speaker on their side. The lone middle pair and the
+middle pairs of the `.2` beds share with both heights on their side.
+In 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural), only the
+side surrounds of the measured beds without a back pair split, between
+the side and rear surrounds. The flag has no effect in 2.0 or the 5.1 layouts.
+
+The gains are rounded steady-state input/output measurements from synthetic
+PCM probes, E-AC-3 JOC and synthetic TrueHD. Each split uses the automatic,
+flat or stream-supplied trim at the input channel's nominal position.
+All shares of a row receive the same trim, including a share sent to a wide
+speaker. Bed instances are matched by their own channel sets. If a bed has
+an unmeasured set on a layout that uses the flag, the render reports it and
+uses the ordinary routing. LFE-only beds use ordinary routing without a note.
+
+Round 15 exam A measured TrueHD 5.1, 5.1.2, 5.1.4, 5.1 with wides
+and 7.1 beds in 7.1, 7.1.2 and 7.1.4, including a 5.1 bed with
+stream-supplied trims. The 9.1.6 measurements additionally covered
+2.0, 7.0, 7.1.2 and 7.1.4 beds, with stream-supplied trims on the
+5.1, 7.1.2 and 7.1.4 beds. The side share sent to a wide speaker
+retained the full side trim. A second sealed exam, on eight new streams with
+7.0, 7.1, 7.1.2, 7.1.4, 7.1.6 and 5.1 with wides beds and other trims, passed
+on 7.1.4 and 9.1.6 within 0.006 dB. A separate 5.1 bed exercised 2.0 and the
+5.1 layouts. The trim-code test also measured a 5.1.4 bed with
+stream-supplied trims on 5.1, 5.1.4, 7.1 and 7.1.4.
+
+The flag takes effect at its payload's first sample, even when the payload
+carries no trim element. An initial bed target starts with its selected row.
+A playing bed moves from its current gains when the flag changes, using a
+gain ramp of at least 64 samples. This transition length is a renderer choice.
+`--no-bed-conform` is an object export option. `--start` and
+`--on-layout-change` are options of the channel decode. The render uses the
+time-stamped OAMD flag directly.
 
 ### Other presentations of the same stream
 
@@ -468,10 +584,10 @@ is not met. **Not measured**: no stream that would show it was measured.
 | Warp mode `warping` | (not used) | as the points above, which are rendered with it |
 | Warp mode `normal` | (not used) | not measured since the trim was added; before it, the geometry agreed |
 | Warp mode `lo-ro` | (not used) | meets: the 5.1 is the 7.1 render folded and trimmed by the 5.1's configuration (−3.0 dB at the back and at the ceiling), and the 2.0 that 5.1's Lo/Ro, to 0.015 dB on two streams that declare it (below) |
-| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects; bed channels not measured (table 6 kept) |
+| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects and for wide and top middle bed channels; the other bed channels not measured (table 6 kept) |
 | Automatic trim | (none to apply) | see below |
 | The stream's own trims | meets: configurations 1, 2, 4, 5, 7 and 8 on their layouts, with the surround trim giving way to the height trim away from ear level ([Trims](#trims)) | meets: configuration 1 on 5.1, and on 2.0 through its Lo/Ro (bed channels) |
-| Bed channels as beds | meets: as objects at their positions, trimmed ([Bed channels](#bed-channels)), on E-AC-3 JOC; the stream's own trims in configuration 1 alone (other configurations inferred). Round 14 measured different routing for side and top beds in 9.1.6. The Pro Logic IIx downmix and TrueHD beds remain unmeasured | meets, as for 7.1.4 |
+| Bed channels as beds | meets: E-AC-3 JOC bed channels are panned and trimmed at their positions. Round 15 measured TrueHD bed trims and distribution ([Bed channels](#bed-channels)) | meets for E-AC-3 JOC with room balance |
 | Size, zones, snap, divergence, screen | not rendered | not rendered |
 
 The automatic trim was measured on two masters of a test signal, one of ten
@@ -536,8 +652,12 @@ streams (two of each, 33 and 12 positions): Dolby's 5.1 is its 7.1 of the
 same stream folded as the guide gives and trimmed by the 5.1's configuration
 (−3.0 dB at the back and at the ceiling, where the 7.1's own trim is
 −1.5 dB), within 0.015 dB at every position; Dolby's 2.0 of those streams is
-the Lo/Ro of that 5.1, within 0.001 dB. This renderer was within 0.014 dB of
-Dolby on all four.
+the Lo/Ro of that 5.1, within 0.001 dB. These figures are of the level over
+all loudspeakers together, in which this renderer was within 0.014 dB of
+Dolby on all four. By loudspeaker the Pro Logic IIx fold differs a little
+more: a back source is up to 0.06 dB high in the surround on its side and
+0.18 dB low in the opposite one, as Dolby's shares were measured at
+−1.25 and −6.02 dB and the guide's −1.2 and −6.2 dB are used here.
 
 **Films, held out.** Twelve titles (eight TrueHD, four E-AC-3 JOC, two 30 s
 windows each), rendered to 2.0, 5.1 and 7.1.4 and compared with Dolby's
@@ -790,10 +910,12 @@ The exams of round 14 then tested the new targets on held-out titles.
 
 On an E-AC-3 JOC bed with automatic trim, Dolby sent Ls to Lss at 0.894
 and Lw at 0.448. It sent Tfl to Ltf at 0.816 and Ltm at 0.578, and Tbl to
-Ltb at 0.816 and Ltm at 0.578. The render here sends each of those bed
-channels at unity to the speaker of its role. Automatic trim applies zero
-attenuation in 9.1.6. The measurements used E-AC-3 JOC beds and did not
-cover a stream's own configuration 8 trims or TrueHD beds in this layout.
+Ltb at 0.816 and Ltm at 0.578. The distribution flag selects the measured
+splits for supported beds. Automatic trim applies zero attenuation in
+9.1.6. Round 15 TrueHD measurements with the distribution flag off
+found configuration 8 trim at the nominal input positions for front,
+side, back, height and wide channels. The ordinary routes stayed
+speaker-anchored.
 
 ### The surrounds of 5.1.2 and 5.1.4 (round 12)
 

@@ -34,7 +34,7 @@ use `dee`, Dolby Media Encoder, Dolby Reference Player.
 | Decision | Choice |
 |---|---|
 | Language | **Rust** (stable-msvc). The author asked to run `rustup update` if outdated — first step of M0 |
-| Name / location | **`oadec`** — GitHub `blast1see/oadec`, **GPL-3.0**, work dir `oadec-work` |
+| Name / location | **`oadec`** — GitHub `blast1see/oadec`, **GPL-3.0**, work dir `work` |
 | E-AC-3 core | **Native decoder from ETSI TS 102 366**; FFmpeg only as a test oracle |
 | Output priority | DAMF first (what DEE and truehdd ecosystems use), ADM BWF second, validated against DEE's own DAMF→ADM conversion |
 
@@ -71,13 +71,13 @@ system-wide configs, nothing copyrighted or Dolby-proprietary committed to the r
 
 **Test material (MediaInfo 26.05, all 159 MKVs parsed):**
 - TrueHD Atmos: 20 tracks / 17 files, all `16-ch`, 48 kHz, 11–15 objects. Smallest:
-  `films\Pi (1998).mkv` (26 GB, track ID 3, 11
-  objects). Extremes: The Kings Man 7.6 Mbps, Knives Out 2.6 Mbps; Talk to Me 15
-  objects; Avatar Fire and Ash EN+TR TrueHD and JOC. Raw 6.4 GB `.thd` (Braveheart,
+  `films\title-137.mkv` (26 GB, track ID 3, 11
+  objects). Extremes: title-187 7.6 Mbps, title-111 2.6 Mbps; title-171 15
+  objects; title-020 EN+TR TrueHD and JOC. Raw 6.4 GB `.thd` (title-038,
   seamless-branching Blu-ray).
 - E-AC-3 JOC: 27 tracks (640/768/1024 kbps). Raw ES already present:
-  `samples\Nightcrawler (2014)-English.ec3` (0.63 GB).
-  Smallest container: The Day Of The Jackal S01E07 (4.9 GB, 640 kbps). Disclosure Day
+  `samples\title-127-English.ec3` (0.63 GB).
+  Smallest container: title-177 (4.9 GB, 640 kbps). title-056
   exists as streaming JOC and as two TrueHD Atmos remuxes (disc vs streaming mix).
 - Controls: plain E-AC-3/AC-3 abundant; **no non-Atmos TrueHD** (generate with DEE).
   No ADM/DAMF sets anywhere.
@@ -180,7 +180,7 @@ Sizes: S ≈ half a day, M ≈ 1–2 days, L ≈ 3–5 days of focused work.
 **M0 — Bootstrap (S).** `rustup update stable`; create the workspace, LICENSE
 (GPL-3.0), README skeleton, `.gitignore` (`/target`, media extensions, work dirs),
 CI, `deny.toml`; `git init` + first commit. Create
-`oadec-work\{specs,thd,ec3,clips,ref-ffmpeg,ref-truehdd,ref-drp,dee,out}`.
+`work\{specs,thd,ec3,clips,ref-ffmpeg,ref-truehdd,ref-drp,dee,out}`.
 Download specs to `specs/` (never committed): TS 103 420 PDF + `p0.zip`, TS 102 366
 V1.4.1, Dolby TrueHD high-level bitstream description, Dolby Atmos Master ADM Profile,
 EBU 3285 + s7, BS.2076-3; `pip install pypdf` to read them. Record the real CLI flags of
@@ -188,9 +188,9 @@ EBU 3285 + s7, BS.2076-3; `pip install pypdf` to read them. Record the real CLI 
 in `docs/dolby-tools.md`. Gate: `cargo build` green, specs on disk and readable.
 
 **M1 — Test corpus and reference oracles (M, mostly machine time).**
-- `mkvextract tracks` → `thd/pi.thd`, `talktome.thd`, `kingsman.thd`, `knivesout.thd`,
-  the Disclosure Day TrueHD remux; copy `braveheart.thd`; JOC → `ec3/jackal-s01e07.ec3`,
-  `disclosure-web.ec3`, `shaun-1024.ec3`; copy `nightcrawler.ec3`; one plain E-AC-3 5.1,
+- `mkvextract tracks` → `thd/title-137.thd`, `title-171.thd`, `title-108.thd`, `title-111.thd`,
+  the title-056 TrueHD remux; copy `title-038.thd`; JOC → `ec3/title-177-s01e07.ec3`,
+  `title-056-web.ec3`, `title-157-1024.ec3`; copy `title-127.ec3`; one plain E-AC-3 5.1,
   one AC-3. `.mlp` copies for DRP.
 - 60-second clips via `ffmpeg -c copy -t 60 -f truehd|eac3` → `clips/`.
 - References: `ffmpeg -c:a pcm_s32le -f s32le` for presentation 2, and via `-downmix
@@ -259,7 +259,7 @@ lossless check `^= (out & 0xFFFFFF) << (ch & 7)` folded and compared at the next
 restart header, `max_bits` check, zero-sample trimming. `oadec decode --presentation
 0|1|2 --out wav|pcm` and `oadec compare`.
 Gate: **byte-identical** to FFmpeg (S32 `>> 8`) over whole films for presentations
-0/1/2 on Pi, Talk to Me, The Kings Man, Knives Out, Braveheart, synth, the DEE 7.1
+0/1/2 on title-137, title-171, title-187, title-111, title-038, synth, the DEE 7.1
 control; lossless-check mismatches = 0 (except the AU right after a valid branch).
 
 **M6 — Presentation 3, `0x31EC` (L).** Exact syntax and formula in the appendix:
@@ -269,7 +269,7 @@ range, dither table regenerated per AU, 16 output channels and labels from
 `sixteench_channel_assignment` / `dyn_object_only`.
 Gate: substream-3 lossless check passes on every AU of every film (the built-in
 bit-exactness oracle — FFmpeg cannot help here); PCM equals truehdd's presentation-3
-CAF sample-for-sample on Pi + ≥ 3 more films (mapping columns, ignoring its bed-conform
+CAF sample-for-sample on title-137 + ≥ 3 more films (mapping columns, ignoring its bed-conform
 padding); every disagreement root-caused with the lossless check as arbiter; `synth.thd`
 returns the element signals DEE was fed (measured); ≥ 60× realtime for all four
 presentations.
@@ -302,7 +302,7 @@ Gate: 100 % of payloads parse; hand-built unit vectors for every status-index sh
 multiple blocks, multiple beds, ISF, differential positions; dump equals DRP's
 `--metadata-directory` CSV (object count, bed assignment, per-event position / gain /
 size / zone / snap and event times — this pins the `block_offset_factor` semantics) on
-Pi, Talk to Me, Braveheart; truehdd's `.atmos.metadata` events compared, divergences
+title-137, title-171, title-038; truehdd's `.atmos.metadata` events compared, divergences
 recorded with DRP as tie-breaker.
 
 **M8 — Timing model, seamless branches, robustness (L).** `latency = (au_offset·spa +
@@ -319,7 +319,7 @@ major sync every ≤ 128 AUs, restart gap 1 or ≥ 8. The sample clock is emitte
 never AU index × 40.
 Gate: all films decode end-to-end; branch list identical to truehdd's `verify --json`;
 duplicates dropped at the same AUs; presentation-2 length equals FFmpeg's with
-`--keep-duplicates`; OAMD timeline monotonic across branches (Braveheart); byte-flipped
+`--keep-duplicates`; OAMD timeline monotonic across branches (title-038); byte-flipped
 clip resyncs at the next major sync with skipped AUs reported and valid output files;
 concatenated TrueHD files (`copy /b`) resync.
 
@@ -335,10 +335,10 @@ Gate: `atmos_info -i` (5.2.1) and `atmos_info --validate 1` (5.7.2) pass for eve
 film; DEE `encode_to_dthd` (`spatial_clusters 16`) succeeds; decoding DEE's output
 with `oadec` gives per-element PCM equality or a documented exact deviation and OAMD
 equality within quantisation; same on `synth.thd`; truehdd's `--bed-conform` DAMF for
-Pi is event-equivalent.
+title-137 is event-equivalent.
 
 **M10 — ADM BWF writer (L).** Reference ADM via `convert_atmos_mezz` from `synth.atmos`
-and `pi.atmos`; `tools/bwf_dump.py` dumps `axml`, `chna`, `dbmd`. Writer: one
+and `title-137.atmos`; `tools/bwf_dump.py` dumps `axml`, `chna`, `dbmd`. Writer: one
 `audioProgramme`; bed audioObject(s) with DirectSpeakers pack/channel formats; one
 audioObject per dynamic object with Objects formats and gapless Cartesian
 `audioBlockFormat`s from rtime 0 (`gain`, size, zone exclusion, `jumpPosition
@@ -369,7 +369,7 @@ native layout out, no DRC/dialnorm/downmix (values reported by `info`), `emdf` s
 every `skipfld` for `0x5838` + length + container (location recorded; JOC streams are
 expected to carry it in the last substream).
 Gate: vs FFmpeg (`-drc_scale 0`): max |diff| ≤ 1e-6 full scale on ≥ 99.99 % of
-samples and none > 1e-4 on Nightcrawler (full), Jackal, Disclosure Day, Shaun, synth,
+samples and none > 1e-4 on title-127 (full), title-177, title-056, title-157, synth,
 and 5 plain E-AC-3/AC-3 controls (if larger, mirror FFmpeg's IMDCT/window operation
 order); zero CRC failures; `info` object count equals MediaInfo's complexity index;
 EMDF found in 100 % of JOC frames and its OAMD equals DRP's CSV; feature-coverage table
@@ -445,7 +445,7 @@ oracle round trips scripted (`tools/roundtrip.py`) as one command each.
 | JOC time-differential coding at clip starts | zero history + warning; JOC test clips start at stream start |
 | `dbmd`/`axml` unknowns → DEE rejects | structural diff against `convert_atmos_mezz` output; validators before DEE; DAMF stays the primary hand-off |
 | BW64 > 4 GB and chunk-after-data acceptance | 3-hour synthetic test; two-pass fallback |
-| Seamless-branch drift (prior art's failure) | sample clock = emitted samples; Braveheart branch tests; timeline monotonicity assertion in writers |
+| Seamless-branch drift (prior art's failure) | sample clock = emitted samples; title-038 branch tests; timeline monotonicity assertion in writers |
 | Multiple bed instances / ISF | model supports them; writers refuse with a message when the target cannot express them |
 | Disk/perf (16-ch 24-bit 2 h ≈ 41 GB) | streaming writers, free-space check, `--workdir` required, intermediates deleted |
 | Licence hygiene | GPL-3.0; truehdd (Apache-2.0) read for facts and cited in docs, code re-derived; Cavern never read as a template; `cargo deny`; no Dolby binaries, XML templates, outputs, logs or keys committed; DEE licensing is the author's responsibility and never referenced |
@@ -516,13 +516,13 @@ facts to re-derive in our own code, cited in `docs/`.)
 
 ```powershell
 rustup update stable; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test --workspace
-$env:OADEC_MEDIA = 'oadec-work'; cargo test --release -p oadec-cli --test real -- --ignored
-oadec verify --json oadec-work\thd\pi.thd                       # 0 parity/CRC/lossless failures
-oadec decode oadec-work\thd\pi.thd --presentation 2 --out pcm  ; oadec compare --ref ref-ffmpeg\pi-p2.s32 --bits 24
-oadec decode oadec-work\thd\pi.thd --presentation 3 --out damf --output oadec-work\out\pi
-& "C:\Program Files\Dolby Media Encoder\resources\dee\atmos_info.exe" -i oadec-work\out\pi.atmos --validate 1
-& "C:\Program Files\Dolby Media Encoder\resources\dee\dee_ddpjoc_encoder.exe" --input-format atmos_mezz --input pi.atmos --output pi_joc.ec3 --data-rate 768
-oadec decode pi_joc.ec3 --out damf                                    # objects + OAMD back out
+$env:OADEC_MEDIA = 'work'; cargo test --release -p oadec-cli --test real -- --ignored
+oadec verify --json work\thd\title-137.thd                       # 0 parity/CRC/lossless failures
+oadec decode work\thd\title-137.thd --presentation 2 --out pcm  ; oadec compare --ref ref-ffmpeg\title-137-p2.s32 --bits 24
+oadec decode work\thd\title-137.thd --presentation 3 --out damf --output work\out\title-137
+& "<dme>\resources\dee\atmos_info.exe" -i work\out\title-137.atmos --validate 1
+& "<dme>\resources\dee\dee_ddpjoc_encoder.exe" --input-format atmos_mezz --input title-137.atmos --output title_137_joc.ec3 --data-rate 768
+oadec decode title_137_joc.ec3 --out damf                                    # objects + OAMD back out
 python tools\evidence.py --out docs\evidence\<date>.md                # all oracle comparisons as tables
 ```
 
@@ -553,11 +553,11 @@ Deviations from the plan above:
   metadata, so it could not serve as the OAMD oracle of M7. The truehdd event
   lists and the encoder round trips (TrueHD and E-AC-3 JOC) took its place.
 - No synthetic DAMF ground truth was built in M1. The round trips used real
-  content (the first 1:45 of Pi, then the whole film) and measured the
+  content (the first 1:45 of title-137, then the whole film) and measured the
   encoder deviations directly: LFE bit-exact, objects at −0.00565 dB and
   permuted, events one frame boundary earlier.
 - The E-AC-3 corpus grew by three streaming JOC tracks supplied on
-  2026-09-07 (Extraction, Red Notice, Glass Onion).
+  2026-09-07 (title-068, title-150, title-080).
 - The Dolby Atmos Conversion Tool 2.1.2, installed on 2026-09-07, became a
   second independent DAMF/ADM oracle. Its DAMF diff format omits unchanged
   `ID` and `samplePos` keys.

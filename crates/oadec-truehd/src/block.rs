@@ -1021,6 +1021,10 @@ pub(crate) mod tests {
             };
             ss.min_chan = (next() % 4) as usize;
             ss.max_chan = ss.min_chan + (next() % (MAX_CHANNELS - ss.min_chan) as u64) as usize;
+            if trial % 7 == 0 {
+                ss.min_chan = 1;
+                ss.max_chan = 0;
+            }
             ss.max_lsbs = 24;
             ss.primitive_matrices = (next() % (MAX_MATRICES as u64 + 1)) as usize;
             for pmi in 0..MAX_MATRICES {
@@ -1066,7 +1070,7 @@ pub(crate) mod tests {
             } else {
                 failed += 1;
             }
-            let most = 9 * (ss.max_chan - ss.min_chan + 1) + 24 * 16 + 3 * MAX_MATRICES;
+            let most = 9 * (ss.max_chan + 1 - ss.min_chan) + 24 * 16 + 3 * MAX_MATRICES;
             if start + most + FAST_LOOKAHEAD <= len * 8 {
                 fast_samples += 1;
             }

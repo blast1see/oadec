@@ -11,6 +11,7 @@
 //! `--render binaural` renders to a virtual 7.1.4 and folds it to the two
 //! ears through the HRIR set `--hrir` names ([`oadec_render::binaural`]).
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,11 +21,25 @@ pub use oadec_render::Layout;
 use oadec_render::binaural::{Binaural, BinauralOptions};
 pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
 use oadec_render::{RenderError, RenderOptions, Renderer, SmallLayout, Trims, program_elements};
-use oadec_spatial::{Event, LossKind, LossLedger, Program, WarpMode};
+use oadec_spatial::{ElementState, Event, LossKind, LossLedger, Program, WarpMode};
 
 use crate::decode::{PcmSink, WavSample, WavSpec};
 use crate::hrir::Hrir;
 use crate::output::{PcmFile, PcmForm};
+
+/// The timing of a TrueHD object render. E-AC-3 JOC uses stream timing in
+/// either mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderTiming {
+    /// The stream's sample positions and ramp lengths.
+    Stream,
+    /// The timing measured on Dolby Reference Player at its default setting.
+    Player,
+}
+
+impl RenderTiming {
+    const DEFAULT: Self = Self::Stream;
+}
 
 /// What `--render` asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +52,8 @@ pub struct RenderTo {
     pub form: PcmForm,
     /// A binaural render: the layout folded to two ears.
     pub binaural: Option<Arc<Headphones>>,
+    /// The timing of a TrueHD render, [`RenderTiming::Stream`] by default.
+    pub timing: RenderTiming,
 }
 
 impl RenderTo {
@@ -56,6 +73,7 @@ impl RenderTo {
             layout,
             form,
             binaural: None,
+            timing: RenderTiming::DEFAULT,
         }
     }
 
@@ -67,6 +85,7 @@ impl RenderTo {
             layout: virtual_layout(),
             form,
             binaural: Some(Arc::new(Headphones { hrir, lfe_db })),
+            timing: RenderTiming::DEFAULT,
         }
     }
 
@@ -222,12 +241,59 @@ fn warp_said(layout: &Layout, mode: WarpMode) -> String {
 /// Frames rendered at a time: the buffers are this long whatever the stream.
 const BLOCK: usize = 4096;
 
+const GRID: u64 = 32;
+const _: () = assert!((BLOCK as u64).is_multiple_of(GRID));
+
+/// TrueHD timing context kept alongside the event from the timeline.
+#[derive(Clone, Copy)]
+pub(crate) struct TrueHdEventTime {
+    pub(crate) au_start: u64,
+    pub(crate) first_block: bool,
+    pub(crate) counted: bool,
+}
+
+/// The payload's first sample and, in TrueHD, the start of its access unit.
+#[derive(Clone, Copy)]
+pub(crate) struct PayloadTime {
+    pub(crate) sample: u64,
+    pub(crate) au_start: Option<u64>,
+}
+
+impl From<u64> for PayloadTime {
+    fn from(sample: u64) -> Self {
+        Self {
+            sample,
+            au_start: None,
+        }
+    }
+}
+
+fn round_to_grid(samples: u64) -> u64 {
+    // Nearest multiple, with the half-way point rounded down.
+    (samples + GRID / 2 - 1) / GRID * GRID
+}
+
+fn truehd_sample(au_start: u64, sample: u64) -> u64 {
+    au_start / GRID * GRID + round_to_grid(sample - au_start)
+}
+
+fn motion_scale(rate: u32) -> u64 {
+    match rate {
+        44_100 | 48_000 => 1,
+        88_200 | 96_000 => 2,
+        _ => 0,
+    }
+}
+
 /// Full scale of the 24-bit element rows.
 const SCALE: f32 = 1.0 / 8_388_608.0;
 
 /// The renderer and the file it writes.
 pub(crate) struct RenderWriter {
     renderer: Renderer,
+    motion_scale: u64,
+    /// TrueHD payload settings, in effective sample order.
+    payloads: VecDeque<(u64, Box<Oamd>)>,
     /// The fold to two ears of a binaural render, and what it folds through.
     binaural: Option<Box<(Binaural, Arc<Headphones>)>>,
     /// The two ears' frames of the last block.
@@ -262,6 +328,7 @@ pub(crate) struct RenderWriter {
     trim_changes: u64,
     trims_unapplied: u64,
     unapplied: std::collections::BTreeSet<&'static str>,
+    unmeasured_bed_distributions: usize,
 }
 
 impl RenderWriter {
@@ -284,7 +351,8 @@ impl RenderWriter {
             small: SmallLayout::for_warp_mode(warp),
             ..RenderOptions::default()
         };
-        let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?;
+        let renderer = Renderer::with_options(to.layout, &program_elements(program), options)?
+            .with_initial_ramp();
         let binaural = match &to.binaural {
             Some(h) => {
                 let fold = Binaural::new(
@@ -343,6 +411,8 @@ impl RenderWriter {
         });
         Ok(Self {
             renderer,
+            motion_scale: motion_scale(rate),
+            payloads: VecDeque::new(),
             binaural,
             ears: Vec::new(),
             peak: 0.0,
@@ -367,15 +437,42 @@ impl RenderWriter {
             trim_changes: 0,
             trims_unapplied: 0,
             unapplied: std::collections::BTreeSet::new(),
+            unmeasured_bed_distributions: 0,
         })
     }
 
-    /// Takes the trims of a payload's trim element from `at`, the payload's
+    /// Takes bed distribution and the trims of a payload on the render clock.
+    /// On the TrueHD grid, later AUs can still supply earlier targets. Wait
+    /// until the PCM block is ready before applying its payload settings.
+    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: PayloadTime) {
+        if let Some(au_start) = at.au_start {
+            let sample = truehd_sample(au_start, at.sample);
+            // Keep arrival order when a new setting falls before one still
+            // waiting. A missing trim element lets the older trim carry on
+            // from the same sample.
+            for (at, _) in self.payloads.iter_mut().rev() {
+                if *at <= sample {
+                    break;
+                }
+                *at = sample;
+            }
+            self.payloads.push_back((sample, Box::new(oamd.clone())));
+        } else {
+            self.apply_payload(oamd, at.sample);
+        }
+    }
+
+    /// Applies bed distribution and the trims of a payload from `at`, its
     /// first sample, for every object and every bed channel rendered as one,
     /// its events pushed already included; a payload without one keeps the
     /// trims before it. Called once the timeline has taken the payload. What
     /// the layout leaves out of them is counted, once per change.
-    pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: u64) {
+    fn apply_payload(&mut self, oamd: &Oamd, at: u64) {
+        self.unmeasured_bed_distributions += self.renderer.set_bed_distribution(
+            oamd.program.bed_chan_distribute,
+            &oamd.program.beds,
+            at,
+        );
         let Some(element) = oamd.trim_element() else {
             return;
         };
@@ -396,16 +493,55 @@ impl RenderWriter {
     /// ADM count the events they write. One of an element the output has no
     /// audio of (an id the programme does not have) is counted apart and
     /// left out, as it has nothing to place.
-    pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
-        match self.renderer.push_event(event) {
+    pub(crate) fn push_event(
+        &mut self,
+        event: &Event,
+        truehd: Option<TrueHdEventTime>,
+    ) -> io::Result<()> {
+        let counted = truehd.is_none_or(|time| time.counted);
+        let queued = if let Some(TrueHdEventTime {
+            au_start,
+            first_block,
+            ..
+        }) = truehd
+        {
+            if !counted && self.motion_scale == 0 {
+                return Ok(());
+            }
+            let mut event = event.clone();
+            event.sample_pos = truehd_sample(au_start, event.sample_pos);
+            let ramp = match &mut event.state {
+                ElementState::Bed(state) => &mut state.ramp,
+                ElementState::Object(state) => &mut state.ramp,
+            };
+            *ramp = round_to_grid(u64::from(*ramp)) as u32;
+            let extra = if !(au_start + 40 * self.motion_scale).is_multiple_of(GRID) {
+                GRID * self.motion_scale
+            } else {
+                0
+            };
+            let restart_after = if first_block {
+                if u64::from(*ramp) > extra { extra } else { 0 }
+            } else {
+                event.sample_pos += extra;
+                0
+            };
+            self.renderer
+                .push_event_replacing_future(&event, restart_after, !counted)
+        } else {
+            self.renderer.push_event(event)
+        };
+        match queued {
             Err(RenderError::UnknownId(id)) => {
-                self.left_out += 1;
-                self.left_out_ids.insert(id);
+                if counted {
+                    self.left_out += 1;
+                    self.left_out_ids.insert(id);
+                }
                 Ok(())
             }
             other => {
                 other.map_err(io::Error::other)?;
-                self.events += 1;
+                self.events += u64::from(counted);
                 Ok(())
             }
         }
@@ -438,6 +574,11 @@ impl RenderWriter {
         let frames = self.input.len().checked_div(n).unwrap_or(0);
         if frames == 0 {
             return Ok(());
+        }
+        let end = self.renderer.position() + frames as u64;
+        while self.payloads.front().is_some_and(|(at, _)| *at < end) {
+            let (at, oamd) = self.payloads.pop_front().expect("front exists");
+            self.apply_payload(&oamd, at);
         }
         let outs = self.renderer.layout().channels();
         self.output.resize(frames * outs, 0.0);
@@ -517,6 +658,10 @@ impl RenderWriter {
 
     fn close(&mut self) -> io::Result<Rendered> {
         self.flush()?;
+        // Still account for metadata whose effective sample was beyond EOF.
+        while let Some((at, oamd)) = self.payloads.pop_front() {
+            self.apply_payload(&oamd, at);
+        }
         let mut said = Vec::new();
         let ears = self.binaural.is_some();
         if let Some(taken) = self.binaural.take() {
@@ -545,6 +690,14 @@ impl RenderWriter {
                 self.trims_unapplied,
                 self.trim_changes,
                 what.join(" and "),
+                layout.name
+            ));
+        }
+        if self.unmeasured_bed_distributions > 0 {
+            let count = self.unmeasured_bed_distributions;
+            let suffix = if count == 1 { "" } else { "s" };
+            said.push(format!(
+                "render: used ordinary routing on {} for {count} unmeasured bed instance{suffix} with distribution requested (docs/render.md)",
                 layout.name
             ));
         }
@@ -692,6 +845,407 @@ mod tests {
         }
     }
 
+    fn truehd_first(au_start: u64) -> Option<TrueHdEventTime> {
+        Some(TrueHdEventTime {
+            au_start,
+            first_block: true,
+            counted: true,
+        })
+    }
+
+    #[test]
+    fn truehd_updates_use_the_au_grid_and_supersede_future_targets() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let path =
+            std::env::temp_dir().join(format!("oadec-render-grid-{}.pcm", std::process::id()));
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
+        let mut w = RenderWriter::create(&path, &program, 96_000, &to, None).unwrap();
+        let row = [4_194_304];
+        let left = [-1.0, 1.0, 0.0];
+        let right = [1.0, 1.0, 0.0];
+        assert_eq!([15, 16, 17].map(round_to_grid), [0, 0, 32]);
+        w.push_event(&object_event(0, left, 0), truehd_first(0))
+            .unwrap();
+        w.push_event(&object_event(113, left, 0), truehd_first(0))
+            .unwrap();
+        w.write_frames(std::iter::repeat_n(&row[..], 80), 1)
+            .unwrap();
+        // P2 has put the local offset and ramp on the 96 kHz clock already.
+        // 80 + (7 & !1) + 2*5 rounds to 64; 2*9 rounds to 32.
+        w.push_event(&object_event(96, right, 0), truehd_first(80))
+            .unwrap();
+        w.push_event(&object_event(96, right, 18), truehd_first(80))
+            .unwrap();
+        w.write_frames(std::iter::repeat_n(&row[..], BLOCK + 5 - 80), 1)
+            .unwrap();
+        w.push_event(
+            &object_event(BLOCK as u64 + 5, left, 16),
+            truehd_first(BLOCK as u64 + 5),
+        )
+        .unwrap();
+        w.write_frames(std::iter::repeat_n(&row[..], 2), 1).unwrap();
+        assert_eq!(w.renderer.late_events(), 0);
+        assert_eq!(w.finish().unwrap().frames, BLOCK as u64 + 7);
+        let output = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let samples = |at: usize| {
+            [0, 4]
+                .map(|c| f32::from_le_bytes(output[at * 8 + c..at * 8 + c + 4].try_into().unwrap()))
+        };
+        assert_eq!(samples(64), [0.5, 0.0]);
+        assert_eq!(samples(80), [0.25, 0.25]);
+        assert_eq!(samples(95), [0.015625, 0.484375]);
+        assert_eq!(samples(96), [0.0, 0.5]);
+        assert_eq!(samples(128), [0.0, 0.5]);
+        assert_eq!(samples(BLOCK - 1), [0.0, 0.5]);
+        assert_eq!(samples(BLOCK), [0.5, 0.0]);
+    }
+
+    #[test]
+    fn truehd_ramp_restarts_and_later_blocks_shift_on_the_au_clock() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
+        let left = [-1.0, 1.0, 0.0];
+        let right = [1.0, 1.0, 0.0];
+        let row = [4_194_304];
+        for (rate, au, start, extra) in [(48_000, 40, 32, 32), (96_000, 160, 160, 64)] {
+            for supersede in [false, true] {
+                let path = std::env::temp_dir().join(format!(
+                    "oadec-render-restart-{}-{rate}-{supersede}.pcm",
+                    std::process::id(),
+                ));
+                let mut w = RenderWriter::create(&path, &program, rate, &to, None).unwrap();
+                // These rows can also be concealment before the first OAMD.
+                w.write_frames(std::iter::repeat_n(&row[..], au), 1)
+                    .unwrap();
+                w.push_event(
+                    &object_event(au as u64, left, 2 * extra),
+                    truehd_first(au as u64),
+                )
+                .unwrap();
+                w.push_event(
+                    &object_event(au as u64 + 2 * u64::from(extra), left, 0),
+                    Some(TrueHdEventTime {
+                        au_start: au as u64,
+                        first_block: false,
+                        counted: true,
+                    }),
+                )
+                .unwrap();
+                if supersede {
+                    let next_au = start + u64::from(extra);
+                    w.push_event(&object_event(next_au, right, 0), truehd_first(next_au))
+                        .unwrap();
+                }
+                w.write_frames(std::iter::repeat_n(&row[..], 400), 1)
+                    .unwrap();
+                assert_eq!(w.finish().unwrap().events, if supersede { 3 } else { 2 });
+                let output = std::fs::read(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                let left_at = |at: u64| {
+                    let i = at as usize * 8;
+                    f32::from_le_bytes(output[i..i + 4].try_into().unwrap())
+                };
+                let mid = u64::from(extra);
+                assert_eq!(left_at(start), 0.0);
+                assert_eq!(left_at(start + mid / 2), 0.125);
+                if supersede {
+                    assert_eq!(left_at(start + mid), 0.0);
+                    assert_eq!(left_at(start + 3 * mid), 0.0);
+                } else {
+                    assert_eq!(left_at(start + mid), 0.25);
+                    assert_eq!(left_at(start + 2 * mid), 0.375);
+                    assert!(left_at(start + 3 * mid - 1) < 0.5);
+                    assert_eq!(left_at(start + 3 * mid), 0.5);
+                }
+            }
+        }
+        assert_eq!(
+            [44_100, 88_200, 176_400, 192_000].map(motion_scale),
+            [1, 2, 0, 0]
+        );
+    }
+
+    fn player_bed_with_payloads(
+        tag: &str,
+        payloads: &[(&Oamd, u64, u64)],
+        frames: usize,
+    ) -> Vec<[f32; 12]> {
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let path =
+            std::env::temp_dir().join(format!("oadec-player-bed-{tag}-{}.pcm", std::process::id()));
+        let program = Program {
+            beds: vec![BedChannel::from_standard(15)],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        writer
+            .push_event(
+                &Event {
+                    id: bed_channel_id(BedChannel::Ls),
+                    sample_pos: 0,
+                    state: ElementState::Bed(BedState {
+                        active: true,
+                        importance: 1.0,
+                        gain: Gain::Db(0),
+                        ramp: 0,
+                        trim_bypass: false,
+                    }),
+                    previous: None,
+                },
+                truehd_first(0),
+            )
+            .unwrap();
+        let row = [0, 0, 0, 0, 4_194_304, 0];
+        let mut written = 0;
+        for &(oamd, au, offset) in payloads {
+            let au_frame = au as usize;
+            writer
+                .write_frames(std::iter::repeat_n(&row[..], au_frame - written), 6)
+                .unwrap();
+            written = au_frame;
+            writer.note_payload(
+                oamd,
+                PayloadTime {
+                    sample: au + offset,
+                    au_start: Some(au),
+                },
+            );
+        }
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], frames - written), 6)
+            .unwrap();
+        writer.finish().unwrap();
+        let pcm = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        pcm.as_chunks::<48>()
+            .0
+            .iter()
+            .map(|frame| {
+                std::array::from_fn(|ch| {
+                    f32::from_le_bytes(frame[4 * ch..4 * ch + 4].try_into().unwrap())
+                })
+            })
+            .collect()
+    }
+
+    fn player_bed_payload(surround_db: Option<f32>, distribute: bool) -> Oamd {
+        use oadec_emdf::oamd::{Bed, Element, TrimConfig};
+        let mut oamd = Oamd::parse(&crate::oamd::vectors::trim_surround(6)).unwrap();
+        oamd.elements
+            .retain(|md| matches!(md.element, Element::Trim(_)) && surround_db.is_some());
+        if let Some(md) = oamd.elements.first_mut()
+            && let Element::Trim(trim) = &mut md.element
+        {
+            trim.configs = vec![
+                TrimConfig {
+                    surround_db,
+                    ..TrimConfig::default()
+                };
+                9
+            ];
+        }
+        oamd.program.beds = vec![Bed {
+            lfe_only: false,
+            standard: true,
+            channels: BedChannel::from_standard(15),
+        }];
+        oamd.program.bed_chan_distribute = distribute;
+        oamd
+    }
+
+    #[test]
+    fn player_payloads_keep_the_last_arriving_bed_settings() {
+        let latest = player_bed_payload(Some(0.0), false);
+        let control = player_bed_with_payloads("control", &[(&latest, 200, 0)], 480);
+        for (tag, earlier) in [
+            ("trim", player_bed_payload(Some(-6.0), false)),
+            ("distribution", player_bed_payload(None, true)),
+        ] {
+            let earlier_alone = player_bed_with_payloads(tag, &[(&earlier, 160, 100)], 480);
+            assert_ne!(earlier_alone[400], control[400], "{tag} changes the bed");
+            for offset in [24, 100] {
+                let rendered = player_bed_with_payloads(
+                    tag,
+                    &[(&earlier, 160, offset), (&latest, 200, 0)],
+                    480,
+                );
+                assert_eq!(rendered[400], control[400], "{tag}, offset {offset}");
+            }
+        }
+
+        // A payload without trims leaves the most recently supplied trims in force.
+        let trim = player_bed_payload(Some(-6.0), false);
+        let flag_only = player_bed_payload(None, true);
+        let both = player_bed_payload(Some(-6.0), true);
+        let combined =
+            player_bed_with_payloads("separate", &[(&trim, 160, 100), (&flag_only, 200, 0)], 480);
+        let expected = player_bed_with_payloads("combined", &[(&both, 200, 0)], 480);
+        assert_eq!(combined[400], expected[400]);
+    }
+
+    #[test]
+    fn player_payload_before_the_pcm_block_end_applies_in_that_block() {
+        let trim = player_bed_payload(Some(-6.0), false);
+        let within = player_bed_with_payloads("within", &[(&trim, 80, 0)], 128);
+        let seam = player_bed_with_payloads("seam", &[(&trim, 4080, 0)], BLOCK + 32);
+        assert_ne!(within[63], within[64]);
+        assert_eq!(&seam[BLOCK - 33..], &within[63..]);
+    }
+
+    #[test]
+    fn player_restart_uses_the_96_khz_au_length() {
+        let to = RenderTo::speakers(
+            oadec_render::layout("2.0").unwrap(),
+            PcmForm::of(Container::Pcm),
+        );
+        let path =
+            std::env::temp_dir().join(format!("oadec-player-96-au-{}.pcm", std::process::id()));
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let mut writer = RenderWriter::create(&path, &program, 96_000, &to, None).unwrap();
+        let row = [4_194_304];
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 80), 1)
+            .unwrap();
+        writer
+            .push_event(&object_event(80, [-1.0, 1.0, 0.0], 128), truehd_first(80))
+            .unwrap();
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 160), 1)
+            .unwrap();
+        writer.finish().unwrap();
+        let pcm = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        // The AU ends at 160, on the grid. At frame 160 the original ramp
+        // from frame 64 is three quarters through, with no restart.
+        let i = 160 * 8;
+        assert_eq!(f32::from_le_bytes(pcm[i..i + 4].try_into().unwrap()), 0.375);
+    }
+
+    #[test]
+    fn bed_distribution_payloads_without_trim_reach_the_writer() {
+        use crate::behind::{Behind, Joined, Target};
+        use oadec_emdf::oamd::Bed;
+
+        struct RenderTarget(RenderWriter);
+        impl Target for RenderTarget {
+            fn write_frames<'a>(
+                &mut self,
+                rows: impl Iterator<Item = &'a [i32]>,
+                elements: usize,
+            ) -> io::Result<()> {
+                self.0.write_frames(rows, elements)
+            }
+
+            fn push_event(
+                &mut self,
+                event: &Event,
+                truehd: Option<TrueHdEventTime>,
+            ) -> io::Result<()> {
+                self.0.push_event(event, truehd)
+            }
+
+            fn note_payload(&mut self, oamd: &Oamd, at: PayloadTime) {
+                self.0.note_payload(oamd, at);
+            }
+
+            fn takes_payloads(&self) -> bool {
+                true
+            }
+        }
+
+        let mut oamd = Oamd::parse(&crate::oamd::vectors::trim_surround(6)).unwrap();
+        oamd.elements.clear();
+        let channels = BedChannel::from_standard(15);
+        oamd.program.beds = vec![Bed {
+            lfe_only: false,
+            standard: true,
+            channels: channels.clone(),
+        }];
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let path = std::env::temp_dir().join(format!(
+            "oadec-render-distribution-{}.pcm",
+            std::process::id()
+        ));
+        let program = Program {
+            beds: vec![channels],
+            isf_objects: 0,
+            isf_index: None,
+            dynamic_objects: 0,
+        };
+        let writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let mut behind = Behind::start(RenderTarget(writer), 1);
+        let event = Event {
+            id: bed_channel_id(BedChannel::Ls),
+            sample_pos: 5,
+            state: ElementState::Bed(BedState {
+                active: true,
+                importance: 1.0,
+                gain: Gain::Db(0),
+                ramp: 0,
+                trim_bypass: false,
+            }),
+            previous: None,
+        };
+        behind.push_event_at(&event, truehd_first(5));
+        oamd.program.bed_chan_distribute = true;
+        behind.note_payload(
+            &oamd,
+            PayloadTime {
+                sample: 5,
+                au_start: Some(5),
+            },
+        );
+        oamd.program.bed_chan_distribute = false;
+        behind.note_payload(
+            &oamd,
+            PayloadTime {
+                sample: 39,
+                au_start: Some(39),
+            },
+        );
+        let row = [0, 0, 0, 0, 4_194_304, 0];
+        behind.write_frames(std::iter::repeat_n(&row[..], 100), 6);
+        let Joined::Sink(w) = behind.join(&mut Vec::new()).unwrap() else {
+            panic!("render discarded")
+        };
+        w.0.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let rear = |at: usize| {
+            let i = (at * layout.channels() + layout.index("Lrs").unwrap()) * 4;
+            f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
+        };
+        assert!((rear(0) - 0.473_123_04 / 2.0).abs() < 1e-6);
+        assert_eq!(rear(32), rear(0));
+        assert_eq!(rear(96), 0.0);
+    }
+
     /// The rows arrive in pieces of any length, the renderer takes them in
     /// blocks of its own, and the file holds what one call of the renderer
     /// over the whole programme gives: rows a block apart, events between
@@ -751,7 +1305,7 @@ mod tests {
             for len in pieces {
                 let end = (at + len).min(total);
                 while next_event < events.len() && events[next_event].sample_pos < end as u64 {
-                    w.push_event(&events[next_event]).unwrap();
+                    w.push_event(&events[next_event], None).unwrap();
                     next_event += 1;
                 }
                 if at == 0 {
@@ -788,7 +1342,8 @@ mod tests {
                 ..RenderOptions::default()
             },
         )
-        .unwrap();
+        .unwrap()
+        .with_initial_ramp();
         for e in &events {
             whole.push_event(e).unwrap();
         }
@@ -972,7 +1527,7 @@ second line"
         for len in [5, BLOCK + 1, 77, total] {
             let end = (at + len).min(total);
             while next_event < events.len() && events[next_event].sample_pos < end as u64 {
-                w.push_event(&events[next_event]).unwrap();
+                w.push_event(&events[next_event], None).unwrap();
                 next_event += 1;
             }
             w.write_frames(rows[at..end].iter().map(|r| &r[..]), 3)
@@ -990,7 +1545,9 @@ second line"
             .collect();
 
         let layout = oadec_render::layout("7.1.4").unwrap();
-        let mut whole = Renderer::new(layout, &program_elements(&program)).unwrap();
+        let mut whole = Renderer::new(layout, &program_elements(&program))
+            .unwrap()
+            .with_initial_ramp();
         for e in &events {
             whole.push_event(e).unwrap();
         }
@@ -1154,7 +1711,8 @@ second line"
             let layout = oadec_render::layout(name).unwrap();
             let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
             let mut w = RenderWriter::create(&path, &program, 48_000, &to, warp).unwrap();
-            w.push_event(&object_event(0, [-1.0, 0.0, 0.0], 0)).unwrap();
+            w.push_event(&object_event(0, [-1.0, 0.0, 0.0], 0), None)
+                .unwrap();
             w.write_frames(std::iter::once(&[4_194_304i32][..]), 1)
                 .unwrap();
             let said = w.finish().unwrap().said;
@@ -1279,10 +1837,10 @@ second line"
                 timeline
                     .push(p, base, container, |e| {
                         events += 1;
-                        w.push_event(e).unwrap();
+                        w.push_event(e, None).unwrap();
                     })
                     .unwrap();
-                w.note_payload(p, crate::damf::payload_start(base, container, p));
+                w.note_payload(p, crate::damf::payload_start(base, container, p).into());
             }
             let rows = vec![[4_194_304i32]; (payloads.len() as u64 * N) as usize];
             w.write_frames(rows.iter().map(|r| &r[..]), 1).unwrap();
@@ -1354,5 +1912,50 @@ second line"
         assert_eq!(degrees(35.3), "35.3");
         assert_eq!(degrees(4.123), "4.12");
         assert_eq!(degrees(0.0), "0");
+    }
+
+    #[test]
+    fn the_native_clock_only_changes_as_the_first_target_ramps_up() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let path =
+            std::env::temp_dir().join(format!("oadec-render-startup-{}.pcm", std::process::id()));
+        let layout = oadec_render::layout("2.0").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        let first = object_event(17, [-1.0, 1.0, 0.0], 8);
+        let next = object_event(47, [1.0, 1.0, 0.0], 21);
+        let row = [4_194_304];
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 17), 1)
+            .unwrap();
+        writer.renderer.push_event(&first).unwrap();
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 30), 1)
+            .unwrap();
+        writer.renderer.push_event(&next).unwrap();
+        writer
+            .write_frames(std::iter::repeat_n(&row[..], 53), 1)
+            .unwrap();
+        let done = writer.finish().unwrap();
+        assert_eq!(done.frames, 100);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut instant = Renderer::new(layout, &program_elements(&program)).unwrap();
+        instant.push_event(&first).unwrap();
+        instant.push_event(&next).unwrap();
+        let mut expected = [0.0; 200];
+        instant.render(&[0.5; 100], &mut expected);
+        let expected: Vec<_> = expected.into_iter().flat_map(f32::to_le_bytes).collect();
+        assert_eq!(&bytes[..17 * 8], &expected[..17 * 8]);
+        for sample in 17..25 {
+            let left = f32::from_le_bytes(bytes[sample * 8..sample * 8 + 4].try_into().unwrap());
+            assert_eq!(left, (sample - 17) as f32 / 16.0);
+        }
+        assert_eq!(&bytes[25 * 8..], &expected[25 * 8..]);
     }
 }

@@ -12,11 +12,11 @@ a head out of a remux in about two seconds without touching the video, and the
 head exercises framing, the major syncs, the channel layout, the metadata
 containers and every coding tool the encoder chose.
 
-    python tools/sweep.py "films-a" "films-b" --out oadec-work/sweep
-    python tools/sweep.py "films-a" --codecs ac3,eac3 --out oadec-work/sweep-ddp
-    python tools/sweep.py "films-a" --seconds 0 --out oadec-work/sweep-whole \
-        --tmp fast-disk/cuts --low-priority --stop-file oadec-work/sweep-whole/stop
-    python tools/sweep.py --report oadec-work/sweep/report.json
+    python tools/sweep.py "films-a" "films-b" --out work/sweep
+    python tools/sweep.py "films-a" --codecs ac3,eac3 --out work/sweep-ddp
+    python tools/sweep.py "films-a" --seconds 0 --out work/sweep-whole \
+        --tmp fast-disk/cuts --low-priority --stop-file work/sweep-whole/stop
+    python tools/sweep.py --report work/sweep/report.json
 
 Heads that verify clean are deleted; anything with a failure is kept next to
 the report so it can be looked at.

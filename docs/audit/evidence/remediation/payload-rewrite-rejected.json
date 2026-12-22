@@ -2,7 +2,7 @@
  "what": "Whether Dolby's decoder honours a field rewritten in place inside an EMDF payload, which every in-place rewriting experiment in this project has assumed",
  "utc": "2026-09-10T15:38:23.871538+00:00",
  "commit": "f905817eaf1cdf56fbbeaaa1070d93c1c5b98472",
- "clip": "clips/glassonion-web-head.ec3, 195 steep objects in 13 frames",
+ "clip": "clips/title-080-web-head.ec3, 195 steep objects in 13 frames",
  "instrument": "oadec eac3-joc-offset rewrites joc_offset_ts_bits (clause 6.3.4.4) in place, five bits per steep data point, and redoes the frame check. oadec verify reads the new value back on all 195 fields and reports the stream clean.",
  "design": "the same clip rewritten to several values, each decoded by the Dolby Reference Player's object decoder and by oadec, and the two compared frame by frame",
  "dolby_moves_the_same_distance_whatever_is_written": {

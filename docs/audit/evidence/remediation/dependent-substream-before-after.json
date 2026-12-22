@@ -1,13 +1,13 @@
 {
  "what": "E-AC-3 dependent substreams are never decoded: the before-state, reproduced",
  "source": {
-  "file": "oadec-work\\audit\\tmp\\ddp71-1917-head.ec3",
+  "file": "work\\audit\\tmp\\ddp71-title-002-head.ec3",
   "sha256": "b8c436b61baa242fcbb73bf7ac02924205374767c076723ba7a2147200cd8e4e",
   "bytes": 11520000,
-  "title": "1917 (2019) UHD remux, secondary Dolby Digital Plus 7.1 track, first 60 s"
+  "title": "title-002 UHD remux, secondary Dolby Digital Plus 7.1 track, first 60 s"
  },
  "structure": {
-  "file": "oadec-work\\audit\\tmp\\ddp71-1917-head.ec3",
+  "file": "work\\audit\\tmp\\ddp71-title-002-head.ec3",
   "bytes": 11520000,
   "bytes_consumed": 11520000,
   "frames": 3750,

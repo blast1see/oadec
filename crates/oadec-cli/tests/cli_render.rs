@@ -134,6 +134,41 @@ fn render(input: &str, layout: &str, out: &Path, extra: &[&str]) -> Output {
     oadec(&args)
 }
 
+#[test]
+fn render_timing_requires_a_render_and_defaults_to_the_stream() {
+    let dir = temp("timing");
+    let no_render = dir.join("no-render.wav");
+    let input = fixture("authored-scene.mlp");
+    let o = oadec(&[
+        "decode",
+        input.to_str().unwrap(),
+        "--render-timing",
+        "player",
+        "-o",
+        no_render.to_str().unwrap(),
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(stderr(&o).contains("--render-timing requires --render"));
+    assert!(!no_render.exists());
+    for (name, player_matches_stream) in
+        [("authored-scene.mlp", false), ("authored-scene.ec3", true)]
+    {
+        let input = fixture(name);
+        let output = |timing: &str| {
+            let path = dir.join(format!("{name}-{timing}.wav"));
+            let args = ["--render-timing", timing];
+            let extra = if timing.is_empty() { &[][..] } else { &args };
+            let o = render(input.to_str().unwrap(), "7.1.4", &path, extra);
+            assert!(o.status.success(), "{}", stderr(&o));
+            Wave::read(&path).data
+        };
+        let stream = output("stream");
+        assert!(output("") == stream, "{name}: omitted timing differs");
+        assert_eq!(output("player") == stream, player_matches_stream, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Each tone of the scene comes out of the loudspeakers at its place, from
 /// TrueHD and from E-AC-3 JOC alike, in a 32-bit float WAVE file with the
 /// 7.1.4 mask and as many frames as the DAMF set of the same decode.

@@ -9,7 +9,7 @@
  "method": "dialnorm.py: least-squares gain of Dolby's 32-bit words against oadec's samples, the residual after it, its distribution, its correlation with the signal, and Dolby's output where oadec's is digital silence",
  "reading": "gain = 10^((dialnorm-31)/20) within 3e-5 dB; residual standard deviation 0.408 LSB of 24 bits = 1/sqrt(6), the triangular (TPDF) distribution; uncorrelated with the signal (|r| < 3e-8); present in 99.6% of the samples where the coded audio is silent. Dolby's object output is the lossless decode times the dialnorm gain plus +-1 LSB TPDF dither, kept at 32-bit precision",
  "data": {
-  "prey-2022": {
+  "title-143": {
    "objects": 12,
    "frames": 1000000,
    "dialnorm": 27,
@@ -42,7 +42,7 @@
    "match24_trunc": 0.36099875,
    "match32_trunc": 0.00306875
   },
-  "evil-dead-rise-2023": {
+  "title-067": {
    "objects": 12,
    "frames": 1000000,
    "dialnorm": 28,
@@ -75,7 +75,7 @@
    "match24_trunc": 0.39653066666666664,
    "match32_trunc": 0.0035785
   },
-  "captain-america-brave-new-world-2025": {
+  "title-040": {
    "objects": 14,
    "frames": 1000000,
    "dialnorm": 27,

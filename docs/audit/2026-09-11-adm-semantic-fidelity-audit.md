@@ -37,7 +37,7 @@ against the profile's 48 kHz rule without a word.
 
 **Atmos semantic fidelity verdict: MINOR SEMANTIC LOSS** on every decoded stream tested. Object
 and bed PCM are sample-identical between DAMF and ADM on all 590 track pairs of 25 inputs,
-including the whole of Pi (1:24:08, 242 322 080 frames, 15.3 GB RF64). Every one of the 36 434
+including the whole of title-137 (1:24:08, 242 322 080 frames, 15.3 GB RF64). Every one of the 36 434
 metadata events reconciles with an ADM block at the exact sample, with exact float32 position,
 and the raw OAMD update times, including the `32 x block_offset_factor` term, are reproduced
 without exception. The ADM is behaviourally identical to what Dolby's Conversion Tool 2.1.2 and
@@ -87,11 +87,11 @@ EAR plus Dolby's converters and validators. This is stated wherever it limits a 
 
 | Group | Inputs | Notes |
 |---|---|---|
-| TrueHD Atmos, real | pi-head50m (default and `--no-bed-conform`), talktome-head, shaun-head20m, kingsman-h, knivesout-h, braveheart-h, **Pi whole film** | head cuts end in a truncated access unit, so oadec exits 7 and writes the output; the whole film exits 0 |
+| TrueHD Atmos, real | title-137-head50m (default and `--no-bed-conform`), title-171-head, title-157-head20m, title-108-h, title-111-h, title-038-h, **title-137 whole film** | head cuts end in a truncated access unit, so oadec exits 7 and writes the output; the whole film exits 0 |
 | TrueHD Atmos, authored | scene-thd, gainsize-thd, fast-thd (`.mlp` from DEE) | known positions, gains, sizes, trajectories |
-| E-AC-3 JOC, real | talktome, kingsman, disclosure-web, greenbook-cfg4, snatch, joc-steep-jackal, extraction-web, knivesout, glassonion-web heads | six exit 7 (skipped bytes at the cut), three exit 0 |
+| E-AC-3 JOC, real | title-171, title-108, title-056-web, title-082-cfg4, title-161, joc-steep-title-177, title-068-web, title-111, title-080-web heads | six exit 7 (skipped bytes at the cut), three exit 0 |
 | E-AC-3 JOC, authored | scene-joc, gainsize-joc, fast-joc, onset-768, teleport-768 | as above, JOC path |
-| Not analysable | thd-96k-revenant | 96 kHz TrueHD without Atmos: oadec exits 2, correctly |
+| Not analysable | thd-96k-title-199 | 96 kHz TrueHD without Atmos: oadec exits 2, correctly |
 
 Every corpus bed is LFE-only; every corpus object gain is 0 dB, importance 1.0, size 0; no stream
 carries ISF, distance, divergence or out-of-order events. Those semantics were tested with the
@@ -304,7 +304,7 @@ onset/teleport truth sets, not re-measured here (INFERRED for ADM). **Result: PA
 ### 9.1 The 32 x block_offset_factor term
 
 21 506 of the 99 091 OAMD updates in the six clips carry `block_offset_factor = 1`. 80 ADM blocks
-sit on times that exist only with the +32 term (e.g. 4672, 12352, 20032 in pi-head50m), and every
+sit on times that exist only with the +32 term (e.g. 4672, 12352, 20032 in title-137-head50m), and every
 such DAMF state has its ADM block at the identical sample. The term survives ADM export
 unquantised. **Result: PASS (MEASURED).**
 
@@ -328,14 +328,14 @@ Classification, following the decision tree agreed in the plan:
 3. **REFERENCE.** Dolby's reader ignores the value: every ADM converted back to DAMF by the
    Conversion Tool returns `rampLength 0` for every event, whether the ADM came from oadec, from a
    variant carrying the real 1536-sample ramps (M-A6 style), or from Dolby's own converter
-   (3 286 of 3 286 events in S1, 128 of 128 in the pi-head50m variants).
+   (3 286 of 3 286 events in S1, 128 of 128 in the title-137-head50m variants).
 4. **MEASURED loss.** The trajectory evaluator (validated by M-T1: a synthetic ADM carrying the
    real ramps scores exactly 0) probes each transition at 25/50/75 % and at both ramp ends under
    the start-anchored semantics of TS 103 420 and BS.2076-3 section 9.3. Worst deviation 1.674 room
    units in X and Y and 0.837 in Z (a full-width move probed when the 250-sample ramp has finished
    and the 1536-sample ramp is at 16 %); 105 580 of 1 465 155 axis probes exceed 0.01 room units.
    Rendered with EAR against a real-ramp variant of the same file: minimum SDR 36.5-63.0 dB across
-   layouts on pi-head50m, 6.9-17.4 dB on the fast authored scene with lags of 218-982 samples
+   layouts on title-137-head50m, 6.9-17.4 dB on the fast authored scene with lags of 218-982 samples
    between the two renders.
 
 Interpolation **mode** is right: both formats describe a ramp that starts at the event, and
@@ -368,7 +368,7 @@ Container walker plus ffprobe, `bwf_info` and `atmos_info` (`adm-container-valid
 
 | File | FourCC | Size (bytes) | ds64 riffSize / dataSize / sampleCount | Frames agreed by | Findings |
 |---|---|---:|---|---|---|
-| Pi whole film, 21 ch | RF64 | 15 278 169 042 | 15 278 169 034 / 15 266 291 040 / 242 322 080 | walker, ds64, ffprobe, bwf_info, DAMF CAF: 242 322 080 | 0 |
+| title-137 whole film, 21 ch | RF64 | 15 278 169 042 | 15 278 169 034 / 15 266 291 040 / 242 322 080 | walker, ds64, ffprobe, bwf_info, DAMF CAF: 242 322 080 | 0 |
 | Harness C22 (data > 4 GiB, 2 ch) | RF64 | 4 294 972 786 | 4 294 972 778 / 4 294 967 298 / 715 827 883 | walker = DAMF CAF | 0 container findings |
 | Harness C22b (data < 4 GiB, RIFF size > u32) | RF64 | 4 294 972 430 | 4 294 972 422 / 4 294 967 292 / 715 827 882 | walker = DAMF CAF = bwf_info | 0 container findings |
 | 24 RIFF-sized files | RIFF | - | JUNK(28) placeholder | walker = DAMF | 0 |
@@ -385,7 +385,7 @@ fired. **Result: PASS (MEASURED)**, with the FourCC question open.
 
 ## 13. TrueHD-specific results
 
-11 inputs on this path (three Pi variants, five film heads, three authored scenes).
+11 inputs on this path (three title-137 variants, five film heads, three authored scenes).
 
 - Ledger: 32 945 matched, 0 defects, 32 879 ramp losses, 73 duplicate blocks and 59 trailing pops
   (ramp-only changes the profile cannot express), 22 bed events (static LFE), identity holds.
@@ -411,7 +411,7 @@ fired. **Result: PASS (MEASURED)**, with the FourCC question open.
 - PCM: 350 of 350 pairs identical between DAMF and ADM.
 - Programme length is the E-AC-3 frame grid minus the 256-sample decoder delay (480 512 frames for
   the 10 s authored scenes); the last block of every object ends exactly there.
-- The greenbook `cfg4` head is a downmix configuration, not a 5.1.2 bed: OAMD declares one LFE bed
+- title-082 `cfg4` head is a downmix configuration, not a 5.1.2 bed: OAMD declares one LFE bed
   and 15 objects, and DAMF and ADM agree.
 - What this proves: the ADM carries the **reconstructed** JOC object signals and the OAMD metadata
   exactly as decoded. It does not prove the reconstruction equals the authoring master; that layer
@@ -435,11 +435,11 @@ side file and range conversion; neither warning concerns the content.
 **EBU ADM Renderer 2.1.0.** EAR refuses Dolby-profile files, oadec's and Dolby's alike, because the
 profile requires `audioStreamFormat` to reference both a channel format and a pack format while
 BS.2076 allows one. With the pack reference removed identically from every input (22 references in
-pi-head50m, 26 in fast-thd) all renders succeed (`adm-render-comparison.json`):
+title-137-head50m, 26 in fast-thd) all renders succeed (`adm-render-comparison.json`):
 
 | Scene | Layouts | oadec vs Dolby CT | oadec (250-sample ramp) vs real-ramp variant |
 |---|---|---|---|
-| pi-head50m (1:45) | 0+2+0, 0+5+0, 4+7+0 | sample-identical, lag 0 | min SDR 63.0 / 47.0 / 36.5 dB |
+| title-137-head50m (1:45) | 0+2+0, 0+5+0, 4+7+0 | sample-identical, lag 0 | min SDR 63.0 / 47.0 / 36.5 dB |
 | fast-thd (10 s authored) | 0+2+0, 0+5+0, 4+5+0, 4+7+0 | sample-identical, lag 0 | min SDR 17.4 / 8.8 / 8.8 / 6.9 dB, lags 218-982 samples |
 
 Renderer equality is supporting evidence: EAR reads exactly the fields the profile keeps, so it
@@ -470,7 +470,7 @@ authoring master.
 
 ## 17. Negative controls
 
-22 defects were injected into copies of the pi-head50m ADM/DAMF pair before the real files were
+22 defects were injected into copies of the title-137-head50m ADM/DAMF pair before the real files were
 judged (`adm-negative-controls.json`); each names the detector expected to fire, and all 22 fired
 with no specificity violation. Positive control P-0 (the unmutated pair) reports 0 defects and
 590 identical tracks.
@@ -512,7 +512,7 @@ perturbations were run because a detector that catches +1 sample catches +1536.
   INFERRED.
 - **Gain, importance, size, distance, divergence, warp mode, trim** never occur in the corpus;
   tested only at the writer level and through Dolby's converters.
-- **96 kHz Atmos** does not exist in the library; harness C15 only. The 44.1 kHz Pi encode was not
+- **96 kHz Atmos** does not exist in the library; harness C15 only. The 44.1 kHz title-137 encode was not
   decoded in this audit.
 - **Dolby Atmos Renderer** is not installed; DRP cannot open ADM/DAMF. Renderer evidence is EAR
   plus Dolby's converters and validators.

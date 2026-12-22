@@ -9,7 +9,7 @@ numbers:
   region did, and how far it is from the Dolby decode;
 * whether the clip gain tracks the level of the coded downmix.
 
-    python tools/plots.py --out oadec-work/plots
+    python tools/plots.py --out work/plots
 """
 
 from __future__ import annotations
@@ -151,14 +151,14 @@ def main() -> int:
     made = []
     try:
         transient(args.out, w / "tpnp-on.f32", w / "tpnp-off.f32",
-                  Path("oadec-work/dee/ddp-decode/lowrate-192/pi-head-192-dolby.wav"),
+                  Path("work/dee/ddp-decode/lowrate-192/title-137-head-192-dolby.wav"),
                   w / "spx192.json")
         made.append("transient-pre-noise.png")
     except (OSError, KeyError, ValueError) as e:
         print("transient figure skipped:", e)
     try:
-        coupling(args.out, w / "orig384.f32", w / "pi-ang-dolbymode.f32",
-                 Path("oadec-work/dee/ddp-decode/ang/pi-ang-dolby.wav"), 40.0)
+        coupling(args.out, w / "orig384.f32", w / "title-137-ang-dolbymode.f32",
+                 Path("work/dee/ddp-decode/ang/title-137-ang-dolby.wav"), 40.0)
         made.append("enhanced-coupling.png")
     except (OSError, KeyError, ValueError) as e:
         print("coupling figure skipped:", e)

@@ -20,7 +20,7 @@ ATMOS_INFO = {
     "1.1": r"dee\atmos_info.exe",
 }
 BWF_INFO = r"dee\bwf_info.exe"
-DEE_TEMP = r"oadec-work\audit\adm\work\dee-tmp"
+DEE_TEMP = r"work\audit\adm\work\dee-tmp"
 
 _LEVEL = re.compile(r"\b(WARNING|WARN|ERROR|FATAL)\b\s*:?", re.I)
 _FAILED = re.compile(r"\b(failed|failure|rejected|not supported|unsupported|invalid|cannot|could not)\b", re.I)

@@ -267,7 +267,7 @@
     "what": "in the second and the third frame every block of every channel whose coefficients without bits could be read starts 5 * block + channel + 1 steps after the word of its frame; the centre, which the scene leaves silent, gives whole numbers, and four runs of them are the numbers of the test `the_dither_of_a_frame_is_the_one_dolbys_decoder_draws_for_it`"
    },
    "the_adaptive_hybrid_transform": {
-    "stream": "E-AC-3, 5.1, 384 kbit/s, the transform in nearly every frame (`ec3/pi-head-aht384.ec3`)",
+    "stream": "E-AC-3, 5.1, 384 kbit/s, the transform in nearly every frame (`ec3/title-137-head-aht384.ec3`)",
     "what": "Dolby's decode less the decode without dither, in the coefficients without bits of a channel that uses the transform, is a whole number in every block, spread as the ordinary dither and sqrt(6) as wide: in each block the run of that block's own state, each value 2 * ((s * 28378) >> 15) of the sum s the ordinary value is made of",
     "values_paired_with_the_generator": 952,
     "of_them_given_by_the_rule": 952
@@ -494,7 +494,7 @@
        108.0
       ]
      },
-     "pi-head-aht384": {
+     "title-137-head-aht384": {
       "what": "E-AC-3, 5.1, the adaptive hybrid transform in nearly every frame; the test judges the centre, the third channel, since the others are coupled",
       "the_bar_of_the_test_db": 65.0,
       "before": [
@@ -516,7 +516,7 @@
      }
     },
     "objects": {
-     "quietplace-web-head": {
+     "title-017-web-head": {
       "before": {
        "objects": 11,
        "the_middle_one_db": 67.9,
@@ -530,7 +530,7 @@
        "the_best_db": 118.1
       }
      },
-     "kingsman-joc-head": {
+     "title-108-joc-head": {
       "before": {
        "objects": 13,
        "the_middle_one_db": 40.3,
@@ -544,7 +544,7 @@
        "the_best_db": 109.1
       }
      },
-     "shaun-joc1024-head": {
+     "title-157-joc1024-head": {
       "before": {
        "objects": 11,
        "the_middle_one_db": 56.7,
@@ -558,7 +558,7 @@
        "the_best_db": 113.0
       }
      },
-     "joc-steep-jackal": {
+     "joc-steep-title-177": {
       "before": {
        "objects": 9,
        "the_middle_one_db": 41.9,
@@ -744,8 +744,8 @@
     "how": "`tools/joc_bands.py`, the dither on: the median over the objects heard of the ratio in the bands of 375 Hz that start at the frequencies named, and over the whole band",
     "clips": [
      {
-      "clip": "clips/quietplace-web-head.ec3",
-      "reference": "ref-oar/quietplace-web-obj.f32",
+      "clip": "clips/title-017-web-head.ec3",
+      "reference": "ref-oar/title-017-web-obj.f32",
       "old": {
        "objects": 11,
        "lag": 0,
@@ -778,8 +778,8 @@
       }
      },
      {
-      "clip": "clips/kingsman-joc-head.ec3",
-      "reference": "ref-oar/kingsman-joc-head-obj.f32",
+      "clip": "clips/title-108-joc-head.ec3",
+      "reference": "ref-oar/title-108-joc-head-obj.f32",
       "old": {
        "objects": 13,
        "lag": 0,
@@ -812,8 +812,8 @@
       }
      },
      {
-      "clip": "clips/knivesout-joc-head.ec3",
-      "reference": "ref-oar/knivesout-joc-obj.f32",
+      "clip": "clips/title-111-joc-head.ec3",
+      "reference": "ref-oar/title-111-joc-obj.f32",
       "old": {
        "objects": 3,
        "lag": 0,
@@ -846,8 +846,8 @@
       }
      },
      {
-      "clip": "clips/fifthelement-joc-head.ec3",
-      "reference": "ref-oar/fifthelement-joc-obj.f32",
+      "clip": "clips/title-179-joc-head.ec3",
+      "reference": "ref-oar/title-179-joc-obj.f32",
       "old": {
        "objects": 10,
        "lag": 0,
@@ -880,8 +880,8 @@
       }
      },
      {
-      "clip": "clips/shaun-joc1024-head.ec3",
-      "reference": "ref-oar/shaun-joc1024-obj.f32",
+      "clip": "clips/title-157-joc1024-head.ec3",
+      "reference": "ref-oar/title-157-joc1024-obj.f32",
       "old": {
        "objects": 11,
        "lag": 0,
@@ -914,8 +914,8 @@
       }
      },
      {
-      "clip": "clips/br2049-joc-head.ec3",
-      "reference": "ref-oar/br2049-obj.f32",
+      "clip": "clips/title-037-joc-head.ec3",
+      "reference": "ref-oar/title-037-obj.f32",
       "old": {
        "objects": 11,
        "lag": 0,
@@ -948,8 +948,8 @@
       }
      },
      {
-      "clip": "clips/joc-steep-jackal.ec3",
-      "reference": "ref-drp/joc/joc-steep-jackal.f32",
+      "clip": "clips/joc-steep-title-177.ec3",
+      "reference": "ref-drp/joc/joc-steep-title-177.f32",
       "old": {
        "objects": 9,
        "lag": 0,
@@ -1314,10 +1314,10 @@
     ]
    },
    "the_noise_of_spectral_extension": {
-    "what": "this decoder's own, as before, and another run of it than before: the dither drew from the same generator and no longer does. At the median of its channels no stream of the corpus is further from Dolby's in any band; channel by channel three channels are, by more than 1 dB, all in the band from 18 kHz up of two streams with spectral extension: the left and the right of `pi-head-spx192.ec3` (35,5 to 25,3 dB and 9,9 to 2,3) and the right of `eac3033.ec3` (2,4 to -3,0). In that band of the first a few transients carry the whole difference of the two channels (the ten worst of 2478 windows of 2048 samples hold 0,99 of it or more), and the figure is the luck of the run of the noise, before the change as after it",
+    "what": "this decoder's own, as before, and another run of it than before: the dither drew from the same generator and no longer does. At the median of its channels no stream of the corpus is further from Dolby's in any band; channel by channel three channels are, by more than 1 dB, all in the band from 18 kHz up of two streams with spectral extension: the left and the right of `title-137-head-spx192.ec3` (35,5 to 25,3 dB and 9,9 to 2,3) and the right of `eac3033.ec3` (2,4 to -3,0). In that band of the first a few transients carry the whole difference of the two channels (the ten worst of 2478 windows of 2048 samples hold 0,99 of it or more), and the figure is the luck of the run of the noise, before the change as after it",
     "how": "each stream decoded from its first frame and from 1, 2, 3, 5, 8, 13 and 21 frames in, which gives eight runs of the noise against the same content (the dither of an independent E-AC-3 substream is seeded by each frame and stays what it was), each laid on Dolby's decode of the whole stream where its frames belong and compared from frame 40 on; per channel, in the order of a WAVE file, the least and the most of the eight, in dB",
     "streams": {
-     "pi-head-spx192.ec3": {
+     "title-137-head-spx192.ec3": {
       "main": {
        "from_18_khz_up": {
         "least_by_channel": [
@@ -1679,9 +1679,9 @@
    "media_regression": "all 8 steps passed (media-suite, media-negative, truehd-gates, joc-object-gate, replay-joc, replay-truehd, adm-harness-build, adm-harness)",
    "object_gate": "6 of 6 titles measured, 0 regressed, 1 held out",
    "object_gate_titles": {
-    "how": "`tools/joc_object_gate.py`: per title the worst and the median object against Dolby's over the whole band, in dB; main is the run of the gate for the change before this one, whose binary is the code of main. The worst object of `fifthelement-joc-head` is silent for 92 % of the clip and stands at -114 dBFS",
+    "how": "`tools/joc_object_gate.py`: per title the worst and the median object against Dolby's over the whole band, in dB; main is the run of the gate for the change before this one, whose binary is the code of main. The worst object of `title-179-joc-head` is silent for 92 % of the clip and stands at -114 dBFS",
     "titles": {
-     "quietplace-web-head": {
+     "title-017-web-head": {
       "the_worst_object_db": {
        "main": 60.68,
        "the_change": 99.65
@@ -1691,7 +1691,7 @@
        "the_change": 110.29
       }
      },
-     "kingsman-joc-head": {
+     "title-108-joc-head": {
       "the_worst_object_db": {
        "main": 35.7,
        "the_change": 98.75
@@ -1701,7 +1701,7 @@
        "the_change": 104.29
       }
      },
-     "knivesout-joc-head": {
+     "title-111-joc-head": {
       "the_worst_object_db": {
        "main": 39.8,
        "the_change": 73.52
@@ -1711,7 +1711,7 @@
        "the_change": 77.29
       }
      },
-     "fifthelement-joc-head": {
+     "title-179-joc-head": {
       "the_worst_object_db": {
        "main": 8.16,
        "the_change": 45.77
@@ -1721,7 +1721,7 @@
        "the_change": 108.9
       }
      },
-     "shaun-joc1024-head": {
+     "title-157-joc1024-head": {
       "the_worst_object_db": {
        "main": 43.69,
        "the_change": 101.11
@@ -1731,7 +1731,7 @@
        "the_change": 105.85
       }
      },
-     "br2049-joc-head": {
+     "title-037-joc-head": {
       "the_worst_object_db": {
        "main": 78.38,
        "the_change": 112.96

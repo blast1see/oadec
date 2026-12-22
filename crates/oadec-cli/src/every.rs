@@ -259,7 +259,11 @@ fn say_not_taken_back(lines: Vec<String>) -> io::Result<()> {
 /// Runs the decode of every member, says what it says, and returns the
 /// combined exit code.
 pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
-    let mut input = oadec_engine::output::OutputGuard::default();
+    let mut input = if asked.file.as_os_str() == STDIN {
+        oadec_engine::output::OutputGuard::for_stdin()?
+    } else {
+        oadec_engine::output::OutputGuard::default()
+    };
     let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) =
         if asked.file.as_os_str() == STDIN {
             (Box::new(piped_stdin()?), STDIN_NAME.to_string(), None)

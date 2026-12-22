@@ -11,7 +11,7 @@ sparse objects a fortnight earlier.
 
 So this reads whole files, not heads, and reports exact counts.
 
-    python tools/joc_coverage.py --out coverage.json oadec-work/ec3
+    python tools/joc_coverage.py --out coverage.json work/ec3
     python tools/joc_coverage.py --out coverage.json --library films-a films-b
 
 With `--library` it walks the media in those trees, pulls each Dolby track out

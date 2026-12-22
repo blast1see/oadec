@@ -20,7 +20,7 @@ BIN="${OADEC_BIN:-$HOME/Documents/oadec/target/release/oadec.exe}"
 TRUEHDD="${TRUEHDD:-$HOME/.cargo/bin/truehdd}"
 TMP="$WORK/audit/remediation/tmp/gates"
 mkdir -p "$TMP"
-THD="$WORK/clips/pi-head50m.thd"
+THD="$WORK/clips/title-137-head50m.thd"
 
 json_escape() { python -c "import json,sys;print(json.dumps(sys.stdin.read()))"; }
 results=()
@@ -31,8 +31,8 @@ record() { # name verdict detail
 
 echo "== D1: presentation 2 against FFmpeg =="
 if [ -f "$THD" ]; then
-  ffmpeg -v error -y -i "$THD" -f s32le -acodec pcm_s32le "$TMP/pi-p2-ffmpeg.s32" 2>"$TMP/ffmpeg.log"
-  out=$("$BIN" compare -p 2 -r "$TMP/pi-p2-ffmpeg.s32" --reference-format s32le "$THD" 2>&1)
+  ffmpeg -v error -y -i "$THD" -f s32le -acodec pcm_s32le "$TMP/title-137-p2-ffmpeg.s32" 2>"$TMP/ffmpeg.log"
+  out=$("$BIN" compare -p 2 -r "$TMP/title-137-p2-ffmpeg.s32" --reference-format s32le "$THD" 2>&1)
   echo "$out" | tail -5
   # The verdict is the sample comparison. A cut clip ends mid-access-unit, so
   # `compare` also reports the trailing bytes and exits 7; that is the integrity
@@ -42,7 +42,7 @@ if [ -f "$THD" ]; then
   else
     record "truehd-presentation-2-vs-ffmpeg" "FAIL" "$out"
   fi
-  rm -f "$TMP/pi-p2-ffmpeg.s32"
+  rm -f "$TMP/title-137-p2-ffmpeg.s32"
 else
   record "truehd-presentation-2-vs-ffmpeg" "NOT RUN" "$THD is missing"
 fi
@@ -53,7 +53,7 @@ if [ -f "$THD" ] && [ -x "$TRUEHDD" ]; then
   "$TRUEHDD" decode --loglevel error --presentation 3 --output-path "$TMP/thdd/pi" "$THD" \
     > "$TMP/truehdd.log" 2>&1
   ref=$(ls "$TMP/thdd"/*.atmos.audio 2>/dev/null | head -1)
-  ours="$TMP/pi-p3-ours"
+  ours="$TMP/title-137-p3-ours"
   # `--no-bed-conform` writes the coded bed rather than a conformed 7.1.2 one,
   # which is what truehdd emits.
   "$BIN" decode -p 3 --format damf --no-bed-conform -o "$ours" "$THD"     > "$TMP/ours-p3.log" 2>&1
@@ -98,9 +98,9 @@ else
 fi
 
 echo "== D3: presentation 3 against Dolby =="
-DOLBY="$WORK/ref-oar/pi-thd-obj.s32"
+DOLBY="$WORK/ref-oar/title-137-thd-obj.s32"
 if [ -f "$THD" ] && [ -f "$DOLBY" ]; then
-  ours="$TMP/pi-p3-dolby.pcm"
+  ours="$TMP/title-137-p3-dolby.pcm"
   "$BIN" decode -p 3 --format pcm --order stream -o "$ours" "$THD" > "$TMP/ours-p3b.log" 2>&1
   out=$(python - "$DOLBY" "$ours" <<'PY'
 import sys, numpy as np

@@ -45,25 +45,25 @@
   },
   "regression_records": [
    {
-    "record": "work/joc/disclosure-web-head/default/disclosure-web-head.adm.run.json",
+    "record": "work/joc/title-056-web-head/default/title-056-web-head.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/disclosure-web-head/default/disclosure-web-head.damf.run.json",
+    "record": "work/joc/title-056-web-head/default/title-056-web-head.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/extraction-web-head/default/extraction-web-head.adm.run.json",
+    "record": "work/joc/title-068-web-head/default/title-068-web-head.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/extraction-web-head/default/extraction-web-head.damf.run.json",
+    "record": "work/joc/title-068-web-head/default/title-068-web-head.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
@@ -93,61 +93,61 @@
     "all_identical": true
    },
    {
-    "record": "work/joc/glassonion-web-head/default/glassonion-web-head.adm.run.json",
+    "record": "work/joc/title-080-web-head/default/title-080-web-head.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/glassonion-web-head/default/glassonion-web-head.damf.run.json",
+    "record": "work/joc/title-080-web-head/default/title-080-web-head.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/greenbook-cfg4-head/default/greenbook-cfg4-head.adm.run.json",
+    "record": "work/joc/title-082-cfg4-head/default/title-082-cfg4-head.adm.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/joc/greenbook-cfg4-head/default/greenbook-cfg4-head.damf.run.json",
+    "record": "work/joc/title-082-cfg4-head/default/title-082-cfg4-head.damf.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/joc/joc-steep-jackal/default/joc-steep-jackal.adm.run.json",
+    "record": "work/joc/joc-steep-title-177/default/joc-steep-title-177.adm.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/joc/joc-steep-jackal/default/joc-steep-jackal.damf.run.json",
+    "record": "work/joc/joc-steep-title-177/default/joc-steep-title-177.damf.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/joc/kingsman-joc-head/default/kingsman-joc-head.adm.run.json",
+    "record": "work/joc/title-108-joc-head/default/title-108-joc-head.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/kingsman-joc-head/default/kingsman-joc-head.damf.run.json",
+    "record": "work/joc/title-108-joc-head/default/title-108-joc-head.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/knivesout-joc-head/default/knivesout-joc-head.adm.run.json",
+    "record": "work/joc/title-111-joc-head/default/title-111-joc-head.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/knivesout-joc-head/default/knivesout-joc-head.damf.run.json",
+    "record": "work/joc/title-111-joc-head/default/title-111-joc-head.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
@@ -177,25 +177,25 @@
     "all_identical": true
    },
    {
-    "record": "work/joc/snatch-joc-head/default/snatch-joc-head.adm.run.json",
+    "record": "work/joc/title-161-joc-head/default/title-161-joc-head.adm.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/joc/snatch-joc-head/default/snatch-joc-head.damf.run.json",
+    "record": "work/joc/title-161-joc-head/default/title-161-joc-head.damf.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/joc/talktome-joc-head/default/talktome-joc-head.adm.run.json",
+    "record": "work/joc/title-171-joc-head/default/title-171-joc-head.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/joc/talktome-joc-head/default/talktome-joc-head.damf.run.json",
+    "record": "work/joc/title-171-joc-head/default/title-171-joc-head.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
@@ -213,43 +213,43 @@
     "all_identical": true
    },
    {
-    "record": "work/pi-head50m/default/pi-head50m.adm.run.json",
+    "record": "work/title-137-head50m/default/title-137-head50m.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/pi-head50m/default/pi-head50m.damf.run.json",
+    "record": "work/title-137-head50m/default/title-137-head50m.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/pi-head50m/nbc/pi-head50m.adm.run.json",
+    "record": "work/title-137-head50m/nbc/title-137-head50m.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": false
    },
    {
-    "record": "work/pi-head50m/nbc/pi-head50m.damf.run.json",
+    "record": "work/title-137-head50m/nbc/title-137-head50m.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/pi-head50m/tag/pi-head50m.adm.run.json",
+    "record": "work/title-137-head50m/tag/title-137-head50m.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/thd/braveheart-h/default/braveheart-h.adm.run.json",
+    "record": "work/thd/title-038-h/default/title-038-h.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/thd/braveheart-h/default/braveheart-h.damf.run.json",
+    "record": "work/thd/title-038-h/default/title-038-h.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
@@ -279,25 +279,25 @@
     "all_identical": true
    },
    {
-    "record": "work/thd/kingsman-h/default/kingsman-h.adm.run.json",
+    "record": "work/thd/title-108-h/default/title-108-h.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/thd/kingsman-h/default/kingsman-h.damf.run.json",
+    "record": "work/thd/title-108-h/default/title-108-h.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/thd/knivesout-h/default/knivesout-h.adm.run.json",
+    "record": "work/thd/title-111-h/default/title-111-h.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/thd/knivesout-h/default/knivesout-h.damf.run.json",
+    "record": "work/thd/title-111-h/default/title-111-h.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
@@ -315,37 +315,37 @@
     "all_identical": true
    },
    {
-    "record": "work/thd/shaun-head20m/default/shaun-head20m.adm.run.json",
+    "record": "work/thd/title-157-head20m/default/title-157-head20m.adm.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/thd/shaun-head20m/default/shaun-head20m.damf.run.json",
+    "record": "work/thd/title-157-head20m/default/title-157-head20m.damf.run.json",
     "exit": 7,
     "audited_exit": 7,
     "all_identical": true
    },
    {
-    "record": "work/thd/talktome-head/default/talktome-head.adm.run.json",
+    "record": "work/thd/title-171-head/default/title-171-head.adm.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/thd/talktome-head/default/talktome-head.damf.run.json",
+    "record": "work/thd/title-171-head/default/title-171-head.damf.run.json",
     "exit": 0,
     "audited_exit": 0,
     "all_identical": true
    },
    {
-    "record": "work/thd/thd-96k-revenant/default/thd-96k-revenant.adm.run.json",
+    "record": "work/thd/thd-96k-title-199/default/thd-96k-title-199.adm.run.json",
     "exit": 2,
     "audited_exit": 2,
     "all_identical": true
    },
    {
-    "record": "work/thd/thd-96k-revenant/default/thd-96k-revenant.damf.run.json",
+    "record": "work/thd/thd-96k-title-199/default/thd-96k-title-199.damf.run.json",
     "exit": 2,
     "audited_exit": 2,
     "all_identical": true
@@ -398,25 +398,25 @@
    },
    "regression_records": [
     {
-     "record": "work/joc/disclosure-web-head/default/disclosure-web-head.adm.run.json",
+     "record": "work/joc/title-056-web-head/default/title-056-web-head.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/disclosure-web-head/default/disclosure-web-head.damf.run.json",
+     "record": "work/joc/title-056-web-head/default/title-056-web-head.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/extraction-web-head/default/extraction-web-head.adm.run.json",
+     "record": "work/joc/title-068-web-head/default/title-068-web-head.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/extraction-web-head/default/extraction-web-head.damf.run.json",
+     "record": "work/joc/title-068-web-head/default/title-068-web-head.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
@@ -446,61 +446,61 @@
      "all_identical": true
     },
     {
-     "record": "work/joc/glassonion-web-head/default/glassonion-web-head.adm.run.json",
+     "record": "work/joc/title-080-web-head/default/title-080-web-head.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/glassonion-web-head/default/glassonion-web-head.damf.run.json",
+     "record": "work/joc/title-080-web-head/default/title-080-web-head.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/greenbook-cfg4-head/default/greenbook-cfg4-head.adm.run.json",
+     "record": "work/joc/title-082-cfg4-head/default/title-082-cfg4-head.adm.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/joc/greenbook-cfg4-head/default/greenbook-cfg4-head.damf.run.json",
+     "record": "work/joc/title-082-cfg4-head/default/title-082-cfg4-head.damf.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/joc/joc-steep-jackal/default/joc-steep-jackal.adm.run.json",
+     "record": "work/joc/joc-steep-title-177/default/joc-steep-title-177.adm.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/joc/joc-steep-jackal/default/joc-steep-jackal.damf.run.json",
+     "record": "work/joc/joc-steep-title-177/default/joc-steep-title-177.damf.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/joc/kingsman-joc-head/default/kingsman-joc-head.adm.run.json",
+     "record": "work/joc/title-108-joc-head/default/title-108-joc-head.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/kingsman-joc-head/default/kingsman-joc-head.damf.run.json",
+     "record": "work/joc/title-108-joc-head/default/title-108-joc-head.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/knivesout-joc-head/default/knivesout-joc-head.adm.run.json",
+     "record": "work/joc/title-111-joc-head/default/title-111-joc-head.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/knivesout-joc-head/default/knivesout-joc-head.damf.run.json",
+     "record": "work/joc/title-111-joc-head/default/title-111-joc-head.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
@@ -530,25 +530,25 @@
      "all_identical": true
     },
     {
-     "record": "work/joc/snatch-joc-head/default/snatch-joc-head.adm.run.json",
+     "record": "work/joc/title-161-joc-head/default/title-161-joc-head.adm.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/joc/snatch-joc-head/default/snatch-joc-head.damf.run.json",
+     "record": "work/joc/title-161-joc-head/default/title-161-joc-head.damf.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/joc/talktome-joc-head/default/talktome-joc-head.adm.run.json",
+     "record": "work/joc/title-171-joc-head/default/title-171-joc-head.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/joc/talktome-joc-head/default/talktome-joc-head.damf.run.json",
+     "record": "work/joc/title-171-joc-head/default/title-171-joc-head.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
@@ -566,43 +566,43 @@
      "all_identical": true
     },
     {
-     "record": "work/pi-head50m/default/pi-head50m.adm.run.json",
+     "record": "work/title-137-head50m/default/title-137-head50m.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/pi-head50m/default/pi-head50m.damf.run.json",
+     "record": "work/title-137-head50m/default/title-137-head50m.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/pi-head50m/nbc/pi-head50m.adm.run.json",
+     "record": "work/title-137-head50m/nbc/title-137-head50m.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": false
     },
     {
-     "record": "work/pi-head50m/nbc/pi-head50m.damf.run.json",
+     "record": "work/title-137-head50m/nbc/title-137-head50m.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/pi-head50m/tag/pi-head50m.adm.run.json",
+     "record": "work/title-137-head50m/tag/title-137-head50m.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/thd/braveheart-h/default/braveheart-h.adm.run.json",
+     "record": "work/thd/title-038-h/default/title-038-h.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/thd/braveheart-h/default/braveheart-h.damf.run.json",
+     "record": "work/thd/title-038-h/default/title-038-h.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
@@ -632,25 +632,25 @@
      "all_identical": true
     },
     {
-     "record": "work/thd/kingsman-h/default/kingsman-h.adm.run.json",
+     "record": "work/thd/title-108-h/default/title-108-h.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/thd/kingsman-h/default/kingsman-h.damf.run.json",
+     "record": "work/thd/title-108-h/default/title-108-h.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/thd/knivesout-h/default/knivesout-h.adm.run.json",
+     "record": "work/thd/title-111-h/default/title-111-h.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/thd/knivesout-h/default/knivesout-h.damf.run.json",
+     "record": "work/thd/title-111-h/default/title-111-h.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
@@ -668,37 +668,37 @@
      "all_identical": true
     },
     {
-     "record": "work/thd/shaun-head20m/default/shaun-head20m.adm.run.json",
+     "record": "work/thd/title-157-head20m/default/title-157-head20m.adm.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/thd/shaun-head20m/default/shaun-head20m.damf.run.json",
+     "record": "work/thd/title-157-head20m/default/title-157-head20m.damf.run.json",
      "exit": 7,
      "audited_exit": 7,
      "all_identical": true
     },
     {
-     "record": "work/thd/talktome-head/default/talktome-head.adm.run.json",
+     "record": "work/thd/title-171-head/default/title-171-head.adm.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/thd/talktome-head/default/talktome-head.damf.run.json",
+     "record": "work/thd/title-171-head/default/title-171-head.damf.run.json",
      "exit": 0,
      "audited_exit": 0,
      "all_identical": true
     },
     {
-     "record": "work/thd/thd-96k-revenant/default/thd-96k-revenant.adm.run.json",
+     "record": "work/thd/thd-96k-title-199/default/thd-96k-title-199.adm.run.json",
      "exit": 2,
      "audited_exit": 2,
      "all_identical": true
     },
     {
-     "record": "work/thd/thd-96k-revenant/default/thd-96k-revenant.damf.run.json",
+     "record": "work/thd/thd-96k-title-199/default/thd-96k-title-199.damf.run.json",
      "exit": 2,
      "audited_exit": 2,
      "all_identical": true

@@ -12,9 +12,9 @@
   "the_risk_named": "it was also the only test in the suite scoring object output against a Dolby object reference at all, so the constant rested on one test and one file"
  },
  "the_second_guard": {
-  "clip": "`clips/joc-steep-jackal.ec3`: 900 frame groups cut clean from the head of a real web stream, 28,8 s, downmix configuration 3, 15 objects, 480 steep objects, `verify` CLEAN with no skipped bytes",
+  "clip": "`clips/joc-steep-title-177.ec3`: 900 frame groups cut clean from the head of a real web stream, 28,8 s, downmix configuration 3, 15 objects, 480 steep objects, `verify` CLEAN with no skipped bytes",
   "independence": "the constant was fitted on three titles from three encoders; this is a fourth and played no part in it",
-  "reference": "`ref-drp/joc/joc-steep-jackal.f32`, Dolby's own object decoder through `dlbac3dec out-ch-config=21` with DRC suppressed and `drop-delay=true`, 88 379 328 bytes, sixteen elements",
+  "reference": "`ref-drp/joc/joc-steep-title-177.f32`, Dolby's own object decoder through `dlbac3dec out-ch-config=21` with DRC suppressed and `drop-delay=true`, 88 379 328 bytes, sixteen elements",
   "assertion": "an ordering, not a threshold: the alignment in use must score better against Dolby than the slot either side of it. The neighbours are derived from the constant rather than written down, so the test stays meaningful if the constant is ever re-measured. Nothing is tuned, and if the override stopped working all three decodes would be identical and the strict comparison would fail rather than pass quietly",
   "not_circular": "the constant chooses which three alignments to try; Dolby's output chooses the winner"
  },

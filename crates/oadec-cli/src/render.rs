@@ -14,7 +14,7 @@ use oadec_engine::decode::{Format, OnError};
 use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides, JocPhase};
 use oadec_engine::integrity::Verdict;
 use oadec_engine::output::PcmForm;
-use oadec_engine::render::{LFE_DB, Layout, RenderTo, Target};
+use oadec_engine::render::{LFE_DB, Layout, RenderTiming, RenderTo, Target};
 use oadec_engine::{api, eac3};
 
 use crate::args::{FormatArg, OnErrorArg, SampleFormatArg};
@@ -88,6 +88,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) file: PathBuf,
     pub(crate) output: PathBuf,
     pub(crate) target: Target,
+    pub(crate) timing: Option<RenderTiming>,
     /// `--hrir`.
     pub(crate) hrir: Option<PathBuf>,
     /// `--binaural-lfe`: `Some(None)` is `off`.
@@ -222,12 +223,6 @@ pub(crate) fn decode(
     if let Some(words) = asked.refused() {
         anyhow::bail!(words);
     }
-    if let (Some(input), Some(path)) = (&asked.hrir, report.path)
-        && path.as_os_str() != crate::pipe::STDOUT
-    {
-        let (wave, metadata) = oadec_engine::hrir::files(input);
-        crate::events::distinct(path, &[wave, metadata])?;
-    }
     let form = PcmForm {
         container: Format::from(asked.format)
             .container()
@@ -236,7 +231,7 @@ pub(crate) fn decode(
         split: asked.split_mono,
         bext: asked.bext,
     };
-    let to = match (&asked.target, &asked.hrir) {
+    let mut to = match (&asked.target, &asked.hrir) {
         (Target::Binaural, Some(path)) => RenderTo::binaural(
             oadec_engine::hrir::load(path)?,
             asked.lfe_db.unwrap_or(Some(LFE_DB)),
@@ -244,6 +239,9 @@ pub(crate) fn decode(
         ),
         _ => RenderTo::speakers(asked.layout(), form),
     };
+    if let Some(timing) = asked.timing {
+        to.timing = timing;
+    }
     let warp = warp_of(asked.warp, &to);
     // the object decode under a render reads its stream once, as `--format
     // damf` does: standard input is read as it arrives, not taken into
@@ -301,7 +299,7 @@ pub(crate) fn decode(
         ..damf::Options::default()
     };
     if ac3 {
-        report.check(&source, &asked.output, &options, None)?;
+        report.check(&source, &asked.output, &options)?;
         // what the decode was given, not what was asked
         let said = asked.fill_given.map(|_| options.aht_coupling_fill);
         crate::run_eac3_objects(

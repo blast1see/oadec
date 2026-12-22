@@ -20,21 +20,10 @@ impl Asked<'_> {
         self.json || self.path.is_some()
     }
 
-    pub(crate) fn check(
-        self,
-        source: &Source,
-        base: &Path,
-        opts: &Options,
-        tap: Option<&Path>,
-    ) -> Result<()> {
+    pub(crate) fn check(self, source: &Source, base: &Path, opts: &Options) -> Result<()> {
         let Some(path) = self.path.filter(|p| p.as_os_str() != crate::pipe::STDOUT) else {
             return Ok(());
         };
-        if opts.split || tap.is_some() {
-            anyhow::bail!(
-                "a named --report file cannot be checked against generated output paths with --on-layout-change split or --joc-tap; use --report -"
-            );
-        }
         let mut outputs = if let Some(to) = &opts.render {
             let target = if to.binaural.is_some() {
                 oadec_engine::render::Target::Binaural
@@ -147,7 +136,7 @@ pub(crate) fn truehd(
     if !asked.enabled() && !crate::events::active() {
         return damf::run(source, base, opts, err);
     }
-    asked.check(source, base, opts, None)?;
+    asked.check(source, base, opts)?;
     let written = damf::write(source, base, opts, err)?;
     written.print_summary(err)?;
     written.write_loss_report()?;
@@ -159,4 +148,34 @@ pub(crate) fn truehd(
         written.findings()?,
         err,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_rechecks_the_audio_identity_after_delivery() {
+        let dir = std::env::temp_dir().join(format!("oadec-late-report-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let audio = dir.join("audio.wav");
+        let report = dir.join("report.json");
+        std::fs::write(&audio, b"delivered audio").unwrap();
+        std::fs::hard_link(&audio, &report).unwrap();
+        let asked = Asked {
+            json: false,
+            path: Some(&report),
+        };
+        let source = Source::memory("test", &[][..]);
+        let result = asked.finish(
+            &source,
+            Some(json!({"parts": [audio]})),
+            None,
+            Findings::default(),
+            &mut Vec::new(),
+        );
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(audio).unwrap(), b"delivered audio");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

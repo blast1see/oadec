@@ -9,7 +9,7 @@ on hand-built payloads alone. The only thing that can answer the question is a
 stream someone else made, which means counting over a library rather than over a
 corpus.
 
-    python tools/thd_gain_size.py --out gainsize.json oadec-work/thd oadec-work/thdsweep
+    python tools/thd_gain_size.py --out gainsize.json work/thd work/thdsweep
 
 Each argument is a directory of `.thd` elementary streams or one such file.
 `oadec oamd --json` reports the counts per stream; this sums them and names the

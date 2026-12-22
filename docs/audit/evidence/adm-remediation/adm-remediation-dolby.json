@@ -137,7 +137,7 @@
       },
       {
         "level": "WARNING",
-        "line": "[2026-09-14 07:58:01.970] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\remed\\val\\harness\\out\\C02-gain\\C02-gain.atmos.dbmd\"."
+        "line": "[2026-09-14 07:58:01.970] WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\remed\\val\\harness\\out\\C02-gain\\C02-gain.atmos.dbmd\"."
       },
       {
         "level": "WARNING",
@@ -145,7 +145,7 @@
       },
       {
         "level": "WARNING",
-        "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"oadec-work\\audit\\adm\\remed\\val\\harness\\out\\C02-gain\\C02-gain.atmos.dbmd\"."
+        "line": "WARNING: convert_atmos_mezz: Sys - AtmosMasterFileStorageDesc - Error 2 while reading \"work\\audit\\adm\\remed\\val\\harness\\out\\C02-gain\\C02-gain.atmos.dbmd\"."
       }
     ],
     "outputs": [

@@ -3,7 +3,7 @@
  "method": "A decode is linear in the taps of a filter across time slots on the lowest subband of the shifted channels, and the hidden `--joc-low-fir` puts any such filter in. `tools/gen_joc_quadrature.py` decoded each of fourteen streams with no filter and with one pair of taps at a time set to 1 and to j (23 decodes a stream, our dither left out), and solved by least squares for the taps that bring the objects closest to those of Dolby's decoder below 450 Hz: on the first half of every stream, held to its second half and to the second half of every other, and on all of them together, each weighed by its own power. The streams are forty seconds from ten minutes into fourteen tracks of the library of evidence 48, cut out as they are; Dolby's decoder wrote its objects (`dlbac3dec out-ch-config=21`, `docs/dolby-tools.md`) and is run as it stands: only what it writes is read. With the taps in the decoder, the 129 tracks of evidence 48 were screened again the same way (`tools/joc_bands.py`), and the corpus of 131 streams was decoded by the binary of main and by the binary of the change (`tools/old_new.py --decode-all`). A track of the library is a number; the films are not in the repository.",
  "commands": [
   "python tools/gen_joc_quadrature.py --work <dir> --pair clips/001.ec3 dolby/001.f32 ... (fourteen pairs) --out gen-14.json",
-  "python tools/gen_joc_quadrature.py --work <dir> --self-check clips/quietplace-web-head.ec3 [--free]",
+  "python tools/gen_joc_quadrature.py --work <dir> --self-check clips/title-017-web-head.ec3 [--free]",
   "python tools/joc_bands.py <ours>.atmos.audio <dolby>.f32   (every track, before and after)",
   "python tools/old_new.py --old <main> --new <change> --decode-all <thd> <ec3> <clips> <fixtures>",
   "OADEC_MEDIA=<work> cargo test --release --locked -p oadec-cli --test real -- --ignored the_lowest_band the_matrix_alignment"
@@ -6671,8 +6671,8 @@
    "how": "the clips of `tools/joc_object_gate.py` and the two of the reference player, with `tools/joc_bands.py`: medians over the objects, and the worst object",
    "clips": [
     {
-     "clip": "clips/quietplace-web-head.ec3",
-     "reference": "ref-oar/quietplace-web-obj.f32",
+     "clip": "clips/title-017-web-head.ec3",
+     "reference": "ref-oar/title-017-web-obj.f32",
      "before": {
       "objects": 11,
       "lag": 0,
@@ -6695,8 +6695,8 @@
      }
     },
     {
-     "clip": "clips/kingsman-joc-head.ec3",
-     "reference": "ref-oar/kingsman-joc-head-obj.f32",
+     "clip": "clips/title-108-joc-head.ec3",
+     "reference": "ref-oar/title-108-joc-head-obj.f32",
      "before": {
       "objects": 13,
       "lag": 0,
@@ -6719,8 +6719,8 @@
      }
     },
     {
-     "clip": "clips/knivesout-joc-head.ec3",
-     "reference": "ref-oar/knivesout-joc-obj.f32",
+     "clip": "clips/title-111-joc-head.ec3",
+     "reference": "ref-oar/title-111-joc-obj.f32",
      "before": {
       "objects": 3,
       "lag": 0,
@@ -6743,8 +6743,8 @@
      }
     },
     {
-     "clip": "clips/fifthelement-joc-head.ec3",
-     "reference": "ref-oar/fifthelement-joc-obj.f32",
+     "clip": "clips/title-179-joc-head.ec3",
+     "reference": "ref-oar/title-179-joc-obj.f32",
      "before": {
       "objects": 10,
       "lag": 0,
@@ -6767,8 +6767,8 @@
      }
     },
     {
-     "clip": "clips/shaun-joc1024-head.ec3",
-     "reference": "ref-oar/shaun-joc1024-obj.f32",
+     "clip": "clips/title-157-joc1024-head.ec3",
+     "reference": "ref-oar/title-157-joc1024-obj.f32",
      "before": {
       "objects": 11,
       "lag": 0,
@@ -6791,8 +6791,8 @@
      }
     },
     {
-     "clip": "clips/br2049-joc-head.ec3",
-     "reference": "ref-oar/br2049-obj.f32",
+     "clip": "clips/title-037-joc-head.ec3",
+     "reference": "ref-oar/title-037-obj.f32",
      "before": {
       "objects": 11,
       "lag": 0,
@@ -6815,8 +6815,8 @@
      }
     },
     {
-     "clip": "clips/joc-steep-jackal.ec3",
-     "reference": "ref-drp/joc/joc-steep-jackal.f32",
+     "clip": "clips/joc-steep-title-177.ec3",
+     "reference": "ref-drp/joc/joc-steep-title-177.f32",
      "before": {
       "objects": 9,
       "lag": 0,
@@ -6863,23 +6863,23 @@
      }
     }
    ],
-   "two_that_stay_far": "the clip gain changes in br2049-joc-head (and 1 728 bytes of it are skipped) and in one frame of joc-onset-steep; where it does not, their lowest band is at 96 to 136 dB",
+   "two_that_stay_far": "the clip gain changes in title-037-joc-head (and 1 728 bytes of it are skipped) and in one frame of joc-onset-steep; where it does not, their lowest band is at 96 to 136 dB",
    "the_media_test_of_the_lowest_band": {
     "measure": "the worst object below 375 Hz through a plain low pass, from two seconds in",
     "bar_db": 95,
     "before_db": {
-     "quietplace-web-head": 35.04,
-     "kingsman-joc-head": 36.11,
-     "fifthelement-joc-head": 35.38,
-     "shaun-joc1024-head": 38.7,
-     "joc-steep-jackal": 34.88
+     "title-017-web-head": 35.04,
+     "title-108-joc-head": 36.11,
+     "title-179-joc-head": 35.38,
+     "title-157-joc1024-head": 38.7,
+     "joc-steep-title-177": 34.88
     },
     "after_db": {
-     "quietplace-web-head": 119.86,
-     "kingsman-joc-head": 110.5,
-     "fifthelement-joc-head": 123.34,
-     "shaun-joc1024-head": 104.66,
-     "joc-steep-jackal": 111.23
+     "title-017-web-head": 119.86,
+     "title-108-joc-head": 110.5,
+     "title-179-joc-head": 123.34,
+     "title-157-joc1024-head": 104.66,
+     "joc-steep-title-177": 111.23
     }
    },
    "the_guard_of_the_matrix_alignment": {
