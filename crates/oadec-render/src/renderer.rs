@@ -189,7 +189,7 @@ struct Fold {
     warp: bool,
 }
 
-fn fold_for(layout: &Layout, small: SmallLayout, bed: BedMode) -> Option<Fold> {
+fn fold_for(layout: &Layout, small: SmallLayout) -> Option<Fold> {
     let SmallLayout::Downmix(mode) = small else {
         return None;
     };
@@ -208,9 +208,7 @@ fn fold_for(layout: &Layout, small: SmallLayout, bed: BedMode) -> Option<Fold> {
     let to_five: Vec<Vec<f64>> = if seven {
         let (same, near, far) = match mode {
             WarpMode::LoRo => (1.0, 1.0, 0.0),
-            _ if bed == BedMode::Object => (1.0, 3.0_f64.sqrt() / 2.0, 0.5),
-            // Preserve the fold used by the explicit bed routing modes.
-            _ => (1.0, db(-1.2), db(-6.2)),
+            _ => (1.0, 3.0_f64.sqrt() / 2.0, 0.5),
         };
         let mut ls = vec![0.0; n];
         let mut rs = vec![0.0; n];
@@ -400,7 +398,7 @@ const fn ramp_of(state: &ElementState) -> u32 {
 /// both back channels (`back_pair`) or not, before any trim, and where the
 /// channel is trimmed, if it is. Under [`BedMode::Object`], where
 /// [`measured_as_object`] says so, the panner at the channel's nominal
-/// position, on the 5.1 and 2.0 of a downmix (`fold`, of the downmix
+/// position, on the small layouts of a downmix (`fold`, of the downmix
 /// `small`) through room balance or the surround fold. In normal mode,
 /// the wide and top middle pairs use the object panner's surround positions.
 /// Under [`BedMode::SpeakerAnchored`] and in the table-driven cases of
@@ -424,7 +422,7 @@ fn bed_row(
         let normal = wide_or_top_middle && small == SmallLayout::Downmix(WarpMode::Normal);
         let balance = fold
             .filter(|_| !normal && small == SmallLayout::Downmix(WarpMode::Normal))
-            .and_then(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping), mode));
+            .and_then(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping)));
         let bed_fold = balance.as_ref().or(fold);
         let inner = bed_fold.map_or(layout, |f| f.inner);
         let placed = if bed_fold.is_some_and(|f| f.warp) {
@@ -444,6 +442,7 @@ fn bed_row(
     } else {
         mode
     };
+    // these routes have rows for 5.1.2 and 5.1.4 themselves
     let fold = fold.filter(|_| matches!(layout.name, "2.0" | "5.1"));
     (
         bed_row_untrimmed(layout, fold, channel, mode, back_pair),
@@ -575,14 +574,7 @@ impl Renderer {
         options: RenderOptions,
     ) -> Result<Self, RenderError> {
         let outputs = layout.channels();
-        let fold = fold_for(layout, options.small, BedMode::Object);
-        let bed_fold = if options.bed != BedMode::Object
-            && options.small == SmallLayout::Downmix(WarpMode::ProLogicIIx)
-        {
-            fold_for(layout, options.small, options.bed)
-        } else {
-            None
-        };
+        let fold = fold_for(layout, options.small);
         let inner: &Layout = fold.as_ref().map_or(layout, |f| f.inner);
         // of the objects alone: the beds have their gains from the layout
         let at_the_back = surrounds_at_the_back(layout, options.small);
@@ -602,7 +594,7 @@ impl Renderer {
                 let (bed, bed_trim) = match e.kind {
                     Element::Bed(ch) => bed_row(
                         layout,
-                        bed_fold.as_ref().or(fold.as_ref()),
+                        fold.as_ref(),
                         options.small,
                         ch,
                         options.bed,
@@ -2609,7 +2601,7 @@ mod tests {
         for name in ["2.0", "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2", "7.1.4"] {
             let target = layout(name).unwrap();
             let small = SmallLayout::Direct;
-            let fold = fold_for(target, small, BedMode::Object);
+            let fold = fold_for(target, small);
             for channel in [
                 BedChannel::Lw,
                 BedChannel::Rw,
@@ -2838,8 +2830,8 @@ mod tests {
         );
     }
 
-    /// Beds were not measured under the Pro Logic IIx downmix: on its 5.1
-    /// and 2.0 the explicit speaker-anchored mode still uses table 6.
+    /// The explicit speaker-anchored mode uses table 6, untrimmed, under the
+    /// Pro Logic IIx downmix as well.
     #[test]
     fn speaker_anchored_pro_logic_iix_beds_keep_table_6() {
         use BedChannel::{C, L, LFE, Lb, Ls, R, Rb, Rs, Tbl, Tbr, Tfl, Tfr};
@@ -2939,7 +2931,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_panned_bed_modes_keep_the_previous_surround_fold() {
+    fn explicit_panned_bed_modes_share_the_surround_fold() {
         for bed_mode in [BedMode::Cartesian, BedMode::MappingRules] {
             let options = RenderOptions {
                 bed: bed_mode,
@@ -2955,8 +2947,36 @@ mod tests {
             r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
             assert!(near(
                 &run(&mut r, &[1.0]),
-                &[0.0, 0.0, 0.0, 0.0, db(-1.2), db(-6.2)]
+                &[0.0, 0.0, 0.0, 0.0, 3.0_f64.sqrt() / 2.0, 0.5]
             ));
+        }
+    }
+
+    /// The bed modes that are not the default route to 5.1.2 and 5.1.4
+    /// directly: the fold of the objects does not reach them.
+    #[test]
+    fn explicit_bed_modes_are_not_folded_on_height_layouts() {
+        use BedChannel::{C, L, LFE, Lb, Ls, Lw, Tbl, Tfl, Tsl};
+        for name in ["5.1.2", "5.1.4"] {
+            let target = layout(name).unwrap();
+            for warp in [WarpMode::LoRo, WarpMode::ProLogicIIx] {
+                let small = SmallLayout::Downmix(warp);
+                let fold = fold_for(target, small);
+                assert!(fold.is_some());
+                for mode in [
+                    BedMode::SpeakerAnchored,
+                    BedMode::Cartesian,
+                    BedMode::MappingRules,
+                ] {
+                    for ch in [L, C, LFE, Ls, Lb, Lw, Tfl, Tbl, Tsl] {
+                        assert_eq!(
+                            bed_row(target, fold.as_ref(), small, ch, mode, true),
+                            bed_row(target, None, small, ch, mode, true),
+                            "{name} {warp:?} {mode:?} {ch:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

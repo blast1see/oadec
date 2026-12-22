@@ -230,9 +230,11 @@ met it, among them all 36 at 48 kHz, and 9 at 96 kHz did not.
 - One is a 9.1.6 render with a single window 0.0105 dB off, at -53 dBFS. Its
   error over the whole file is below -75 dB of every loudspeaker judged.
 
-One of those runs also showed the player going silent 10,240 samples after
-the last payload of a 48 kHz stream. oadec keeps the last state, with either
-timing. This was seen once and not measured on real streams.
+The player goes silent when a 48 kHz stream stops carrying payloads: the
+sound is cut abruptly about 10,240 samples (213 ms) after the last one, give
+or take a block. The widest gap between payloads seen in real streams is
+106.7 ms, so this does not touch them. oadec does not copy the cut: it keeps
+the last state, with either timing.
 
 On the same 18 streams `stream` was nearer to the player than oadec 0.17.0
 on every one, compared in 9.1.6. Two streams made with Dolby's encoder, each as TrueHD
@@ -303,7 +305,11 @@ Z from the floor, though the panner takes nothing below ear level):
   layout, where the text's sum was up to 7.5 dB away; the rule was written
   down and sealed before that measurement, after an earlier one had found
   it (below). Below ear level (Z < 0), which neither measurement reached,
-  |Z| is taken as it is above.
+  |Z| is taken as it is above. **That is known to differ from Dolby's
+  render**: in round 16 an object below ear level was trimmed there as if it
+  were at ear level (Z = 0), within 0.006 dB, on every layout from
+  2.0 to 9.1.6. The streams were of `LoRo` and `ProLogicIIx`; the other two modes
+  were not measured.
 - **When.** A trim element holds until the next one. Its trims reach every
   object and each bed channel with a trim position at the first sample of
   the payload. An element without an event there moves to its new level
@@ -349,8 +355,8 @@ Z from the floor, though the panner takes nothing below ear level):
   Bed measurements cover 2.0 and 5.1 (configuration 1), and in round 15
   also 7.1, 7.1.2, 5.1.4, 7.1.4 and 9.1.6. For 5.1.2 and binaural the
   rule for the stream's own trims follows from the object measurements.
-  The centre trim, the timing of a change and an object below ear level
-  follow from the text.
+  The centre trim and the timing of a change follow from the text, and so
+  does the trim of an object below ear level, where Dolby's differs (above).
 - **Dolby's encoder carried positions at the base resolution of the OAMD
   position code** (x and y in 62nds of the room, z in 15ths), without its
   extension bits (0.25 became 0.2667,
@@ -586,7 +592,7 @@ is not met. **Not measured**: no stream that would show it was measured.
 | Warp mode `warping` | (not used) | as the points above, which are rendered with it |
 | Warp mode `normal` | (not used) | not measured since the trim was added; before it, the geometry agreed |
 | Warp mode `lo-ro` | (not used) | meets: the 5.1 is the 7.1 render folded and trimmed by the 5.1's configuration (−3.0 dB at the back and at the ceiling), and the 2.0 that 5.1's Lo/Ro, to 0.015 dB on two streams that declare it (below) |
-| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects and for wide and top middle bed channels; the other bed channels not measured (table 6 kept) |
+| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects and, since round 16, for every bed channel, with and without distribution ([round 16](#the-surround-fold-of-loro-and-pro-logic-iix-round-16)) |
 | Automatic trim | (none to apply) | see below |
 | The stream's own trims | meets: configurations 1, 2, 4, 5, 7 and 8 on their layouts, with the surround trim giving way to the height trim away from ear level ([Trims](#trims)) | meets: configuration 1 on 5.1, and on 2.0 through its Lo/Ro (bed channels) |
 | Bed channels as beds | meets: E-AC-3 JOC bed channels are panned and trimmed at their positions. Round 15 measured TrueHD bed trims and distribution ([Bed channels](#bed-channels)) | meets for E-AC-3 JOC with room balance |
@@ -964,6 +970,29 @@ bed channels rendered as objects.
 The figures of this section and of the one above it are of Dolby's output set
 against the input that was encoded; the targets they are compared with are
 those of TS 103 448 annex A.
+
+#### The surround fold of Lo/Ro and Pro Logic IIx (round 16)
+
+This is **measured Dolby behaviour**. The rule was found on three synthetic
+TrueHD scenes and written down, together with the thresholds,
+before an exam on new material. In that exam every bed channel, with and
+without distribution, and every object at or above ear level met the
+threshold on 2.0, 5.1, 5.1.2 and 5.1.4, the furthest 0.0097 dB off. On three
+windows of films under `LoRo` the level difference of the surrounds fell
+from up to 2.64 dB to 0.007 dB, and the residual of Ls and Rs from between
+−15 and −19 dB to between −63 and −68 dB.
+
+The exam on synthetic material **did not pass as a whole**, because its
+control rows failed. Two causes are in the render and are not of this fold:
+the trim of objects below ear level ([Trims](#trims)), which the layouts
+without a fold show as well, and streams' own trims of −36 dB, 0.010 to 0.014 dB off. The third was the
+scoring of an LFE channel that is silent in both 2.0 renders.
+
+Not measured: a bed with a single back channel, distribution of a plain 5.1
+bed under these two modes, and the behaviour in time (a position ramp, or a
+change of warp mode within a stream). The bed readings that are not the
+default use the same shares on 2.0 and 5.1, also not measured, and are not
+folded on 5.1.2 and 5.1.4.
 
 ### Speed
 
