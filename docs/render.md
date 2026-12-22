@@ -364,8 +364,9 @@ On the layouts of TS 103 448 table A.1 (2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4,
 Lb, Rb, Tfl, Tfr, Tbl and Tbr are each rendered as an object at the nominal
 position TS 103 420 table B.10 gives the channel, by the same panner, and
 trimmed as an object there. On 5.1 and 2.0 that object goes through the 5.1
-of room balance (`warping`), whatever warp mode the stream names, and the
-2.0 is that 5.1's Lo/Ro, but under the Pro Logic IIx downmix (below). This
+of room balance (`warping`) under the direct render modes. The stereo
+output is folded from 5.1. Under Lo/Ro, bed objects share the same
+surround fold and output trim as other objects. This routing
 is **measured Dolby behaviour; the text says
 otherwise**: TS 103 448 clause 5.2.5 routes a bed channel by its table 6,
 which puts the top front channel of a 5.1 into its surround at −3 dB and the
@@ -389,7 +390,7 @@ its encoder carried as beds:
 Lw, Rw, Tsl and Tsr also use their nominal object positions and trims.
 On 5.1, 5.1.2 and 5.1.4 the effective warp mode selects the panner for
 these four channels. Normal mode uses the surround pair at the back.
-Warping, Lo/Ro and Pro Logic IIx use room balance, which has the surround
+Warping and Pro Logic IIx use room balance, which has the surround
 pair at the side. On 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural),
 their position and trim follow the same rule in each of those modes.
 The 2.0 downmix uses the Lo/Ro of its 5.1. The routing and trims of these
@@ -951,13 +952,11 @@ the codec, and whether Dolby's does the same with TrueHD was not measured.
 Bed channels are not moved: rendered as objects, they were measured in round
 11 on a stream that declares `normal`, with the pair at the sides.
 
-**Under `LoRo` 5.1.2 and 5.1.4 are rendered as before, and are known to
-differ from Dolby's render**: with the pair at the sides, as for a stream
-that declares no mode. One look at Dolby's render of a third stream, under
-`LoRo`, for which no rule had been sealed, had the surrounds up to 2.9 dB
-louder than here in the rear half of the room. No rule has been confirmed for
-it. Pro Logic IIx was not measured on these layouts and is rendered the same
-way.
+Under `LoRo`, 5.1.2 and 5.1.4 fold the matching 7.1.2 and 7.1.4 render.
+Each surround adds the side and rear channels on its side, and the fronts
+and heights pass through. The output layout supplies the trim, evaluated
+at the source position. Pro Logic IIx still uses the side positions on
+these layouts.
 
 The figures of this section and of the one above it are of Dolby's output set
 against the input that was encoded; the targets they are compared with are
