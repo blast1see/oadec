@@ -6,6 +6,30 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `verify --decode` says when masking a bypassed `0x31EC` matrix sum of a
+  TrueHD object substream would change the output of the matrix, with the
+  count and the first access unit, in text and as `matrix_bypass_differences`
+  in JSON. It has no effect on the verdict. The library has the same in the
+  new field `DecodeStats::matrix_bypass_differences`.
+
+### Changed
+
+- `--render 5.1.2` and `5.1.4` of a stream whose warp mode is Lo/Ro fold the
+  surrounds from the 7.1.2 or 7.1.4 render, as Dolby's renderer was measured
+  to. In films the surrounds were up to 2.6 dB off before.
+- `--render 2.0`, `5.1`, `5.1.2` and `5.1.4` of a stream whose warp mode is
+  Pro Logic IIx fold objects, bed channels and distributed beds from the 7.1
+  layouts with the measured shares, √3/2 and 1/2. The 5.1 and 2.0 used -1.2
+  and -6.2 dB and routed most beds by table 6 of TS 103 448; 5.1.2 and 5.1.4
+  were not folded. The library's `BedMode::Cartesian` and
+  `BedMode::MappingRules` take the same shares on 5.1 and 2.0.
+- `--render` trims an object below ear level as at ear level, as Dolby's
+  renderer was measured to. It took the height below as a height above.
+  The two sealed exams behind these three changes missed their limits in a
+  few checks: see [docs/render.md](docs/render.md#trims).
+
 ## [0.18.0] - 2026-12-22
 
 ### Breaking
