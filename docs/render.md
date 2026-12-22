@@ -28,8 +28,9 @@ experimental for either codec after the exams of round 14, for
 experimental. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
-channels, the targets of the top loudspeakers and the surrounds of 5.1.2 and
-5.1.4 under the warp mode `normal`
+channels, the targets of the top loudspeakers, the surrounds of 5.1.2 and
+5.1.4 under the warp mode `normal`, the surround fold of Lo/Ro and Pro Logic
+IIx, and the trim of an object below ear level
 ([which part is from where](#what-the-renderer-does-and-from-which-document)).
 How near it comes to Dolby's own object renderer is in [What was
 measured](#what-was-measured), including where it is only approximate.
@@ -410,8 +411,9 @@ using the output layout's trim. On 7.1, 7.1.2 and 7.1.4 (including the virtual 7
 their position and trim follow the same rule in each of those modes.
 The 2.0 downmix uses the Lo/Ro of its 5.1. The routing and trims of these
 four channels passed an exam sealed before Dolby's render was seen, on 2.0
-to 7.1.4 and 9.1.6 under the routing rules used in that exam: 19 TrueHD streams of the four warp modes, with
+to 7.1.4 and 9.1.6: 19 TrueHD streams of the four warp modes, with
 automatic trims, none and the stream's own, every share within 0.006 dB.
+Its Lo/Ro and Pro Logic IIx streams still agree with the fold of round 16.
 The ordinary 9.1.6 bed routing uses BS.2127-1 clause 8 at the positions of
 TS 103 420 annex B. In the default mode, each non-LFE bed channel uses the
 stream's configuration 8 trim at its nominal position. LFE channels go to
@@ -990,8 +992,9 @@ windows of films under `LoRo` the level difference of the surrounds fell
 from up to 2.64 dB to 0.007 dB, and the residual of Ls and Rs from between
 −15 and −19 dB to between −63 and −68 dB.
 
-The exam on synthetic material **did not pass as a whole**, because its
-control rows failed. Two causes were in the render and not of this fold:
+The exam on synthetic material **did not pass as a whole**: rows failed on
+the control layouts, and on these four for objects below ear level and for
+the LFE of the 2.0. Two causes were in the render and not of this fold:
 the trim of objects below ear level, corrected since ([Trims](#trims)), and
 streams' own trims of −36 dB, 0.010 to 0.014 dB off. The third was the
 scoring of an LFE channel that is silent in both 2.0 renders.
@@ -1005,7 +1008,8 @@ streams afterwards, the shares came out within 0.0001 of the ones above.
 The beds, a plain 5.1 without distribution, met every limit.
 
 Not measured: a bed with a single back channel, distribution of a plain 5.1
-bed under these two modes, and the behaviour in time (a position ramp, or a
+or 5.1.2 bed under these two modes (the measured split of the 7.1 layouts is
+folded there too), and the behaviour in time (a position ramp, or a
 change of warp mode within a stream). The bed readings that are not the
 default use the same shares on 2.0 and 5.1, also not measured, and are not
 folded on 5.1.2 and 5.1.4.

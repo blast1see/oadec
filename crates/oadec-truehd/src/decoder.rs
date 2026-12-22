@@ -107,36 +107,52 @@ pub struct DecodeStats {
 impl core::fmt::Debug for DecodeStats {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // Tests compare two ways of decoding by this text, so every field
-        // belongs here; the last only where it says something.
+        // belongs here (a new one does not compile until it is named); the
+        // last only where it says something.
+        let Self {
+            units,
+            samples,
+            lossless_checks,
+            lossless_mismatches,
+            max_bits_violations,
+            segment_problems,
+            extra_header_parity,
+            extra_truncated,
+            extra_evolution_parity,
+            extra_padding_nonzero,
+            evolution_container_errors,
+            input_jumps,
+            valid_branches,
+            invalid_branches,
+            lossless_checks_skipped,
+            duplicates,
+            concealed_units,
+            concealed_samples,
+            first_problem,
+            matrix_bypass_differences,
+        } = self;
         let mut s = f.debug_struct("DecodeStats");
-        s.field("units", &self.units)
-            .field("samples", &self.samples)
-            .field("lossless_checks", &self.lossless_checks)
-            .field("lossless_mismatches", &self.lossless_mismatches)
-            .field("max_bits_violations", &self.max_bits_violations)
-            .field("segment_problems", &self.segment_problems)
-            .field("extra_header_parity", &self.extra_header_parity)
-            .field("extra_truncated", &self.extra_truncated)
-            .field("extra_evolution_parity", &self.extra_evolution_parity)
-            .field("extra_padding_nonzero", &self.extra_padding_nonzero)
-            .field(
-                "evolution_container_errors",
-                &self.evolution_container_errors,
-            )
-            .field("input_jumps", &self.input_jumps)
-            .field("valid_branches", &self.valid_branches)
-            .field("invalid_branches", &self.invalid_branches)
-            .field("lossless_checks_skipped", &self.lossless_checks_skipped)
-            .field("duplicates", &self.duplicates)
-            .field("concealed_units", &self.concealed_units)
-            .field("concealed_samples", &self.concealed_samples)
-            .field("first_problem", &self.first_problem);
-        if self
-            .matrix_bypass_differences
-            .iter()
-            .any(|d| d.outputs != 0)
-        {
-            s.field("matrix_bypass_differences", &self.matrix_bypass_differences);
+        s.field("units", units)
+            .field("samples", samples)
+            .field("lossless_checks", lossless_checks)
+            .field("lossless_mismatches", lossless_mismatches)
+            .field("max_bits_violations", max_bits_violations)
+            .field("segment_problems", segment_problems)
+            .field("extra_header_parity", extra_header_parity)
+            .field("extra_truncated", extra_truncated)
+            .field("extra_evolution_parity", extra_evolution_parity)
+            .field("extra_padding_nonzero", extra_padding_nonzero)
+            .field("evolution_container_errors", evolution_container_errors)
+            .field("input_jumps", input_jumps)
+            .field("valid_branches", valid_branches)
+            .field("invalid_branches", invalid_branches)
+            .field("lossless_checks_skipped", lossless_checks_skipped)
+            .field("duplicates", duplicates)
+            .field("concealed_units", concealed_units)
+            .field("concealed_samples", concealed_samples)
+            .field("first_problem", first_problem);
+        if matrix_bypass_differences.iter().any(|d| d.outputs != 0) {
+            s.field("matrix_bypass_differences", matrix_bypass_differences);
         }
         s.finish()
     }

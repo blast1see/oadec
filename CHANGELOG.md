@@ -6,6 +6,15 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_truehd::decoder::DecodeStats` and
+  `oadec_engine::verify::PresentationChecks` have the new field
+  `matrix_bypass_differences`.** Code outside the workspace that builds one
+  with every field named must name it.
+
 ### Added
 
 - `verify --decode` says when masking a bypassed `0x31EC` matrix sum of a
@@ -18,7 +27,9 @@ Semantic Versioning.
 
 - `--render 5.1.2` and `5.1.4` of a stream whose warp mode is Lo/Ro fold the
   surrounds from the 7.1.2 or 7.1.4 render, as Dolby's renderer was measured
-  to. In films the surrounds were up to 2.6 dB off before.
+  to. In films the surrounds were up to 2.6 dB off before. A bed with its
+  distribution flag set is folded in the same way on `2.0`, `5.1`, `5.1.2`
+  and `5.1.4`, where the flag had no effect.
 - `--render 2.0`, `5.1`, `5.1.2` and `5.1.4` of a stream whose warp mode is
   Pro Logic IIx fold objects, bed channels and distributed beds from the 7.1
   layouts with the measured shares, √3/2 and 1/2. The 5.1 and 2.0 used -1.2
@@ -27,8 +38,10 @@ Semantic Versioning.
   `BedMode::MappingRules` take the same shares on 5.1 and 2.0.
 - `--render` trims an object below ear level as at ear level, as Dolby's
   renderer was measured to. It took the height below as a height above.
-  The two sealed exams behind these three changes missed their limits in a
-  few checks: see [docs/render.md](docs/render.md#trims).
+
+Neither of the two sealed exams behind these three changes passed as a whole.
+[docs/render.md](docs/render.md#the-surround-fold-of-loro-and-pro-logic-iix-round-16)
+says which checks failed and why, and what the measurements do show.
 
 ## [0.18.0] - 2026-12-22
 

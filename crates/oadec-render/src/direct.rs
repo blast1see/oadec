@@ -510,12 +510,12 @@ pub fn speaker_anchored_gains(
 /// `layout` itself, before any trim and any downmix; else
 /// [`BedMode::SpeakerAnchored`].
 ///
-/// On 5.1 and 2.0 these [`BedMode::Object`] gains are not what
-/// [`crate::Renderer`] plays: it places the channel through the downmix
-/// (the 5.1 of room balance, its 2.0 the Lo/Ro of that 5.1; table 6 under
-/// the Pro Logic IIx downmix) and trims it, and this function knows
-/// neither the downmix nor the trims. On the other layouts of table A.1
-/// they are the renderer's gains before the trim.
+/// On 2.0, 5.1, 5.1.2 and 5.1.4 these [`BedMode::Object`] gains can differ
+/// from what [`crate::Renderer`] plays: it places the channel through the
+/// downmix (room balance on 5.1, the surround fold of Lo/Ro and Pro Logic
+/// IIx, and for 2.0 the Lo/Ro of the 5.1) and trims it, and this function
+/// knows neither the downmix nor the trims. On 7.1, 7.1.2 and 7.1.4 they are
+/// the renderer's gains before the trim.
 #[must_use]
 pub fn bed_gains_with(
     layout: &Layout,

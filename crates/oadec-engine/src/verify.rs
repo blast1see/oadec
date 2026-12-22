@@ -39,8 +39,10 @@ pub struct PresentationChecks {
     /// Samples beyond 24 bits, which every writer can only clamp and `decode`
     /// counts against its verdict.
     pub clipped: u64,
+    /// Differences of the `0x31EC` matrix readings, by substream; the JSON
+    /// report gives them once for the stream instead.
     #[serde(skip)]
-    matrix_bypass_differences: [MatrixBypassDifference; MAX_PRESENTATIONS],
+    pub matrix_bypass_differences: [MatrixBypassDifference; MAX_PRESENTATIONS],
 }
 
 #[derive(Serialize)]
