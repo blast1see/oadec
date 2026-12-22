@@ -232,7 +232,7 @@ that the decoder relies on. Clause numbers refer to that document.
   the two readings, kept for measurement.
   Configuration 4 behaves like 3, and that is now measured rather than assumed:
   five library tracks carry it, and the objects of one of them come out at
-  50,13 dB worst against Dolby's. Configurations 1 and 2 occur in no track of any file --
+  50,13 dB worst against Dolby's. Configurations 1 and 2 occur in no track of the library --
   0 of the 118 that carry JOC, across 111 films and 226 Dolby tracks.
 
 
