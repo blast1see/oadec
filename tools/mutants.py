@@ -8380,6 +8380,12 @@ RETIRED = [
 # survived, is held by the tests of the lag since the operator on the lowest
 # subband accounted for it.
 EXPECTED_SURVIVORS: dict[str, str] = {
+    'r15-p7b-trim-lfe-in-916':
+        'the LFE channels have their nominal position at the front wall below '
+        'ear level, and since round 16 a height below ear level is trimmed as '
+        'ear level: at the front of ear level every trim is 0 dB, so an LFE '
+        'taken to the trim comes back as it went. The condition stays: it says '
+        'what is meant, and does not lean on that position',
     'r11-p7-a-set-whose-writer-failed-keeps-the-sets-before':
         'the writer of a set fails only at a write the system refuses, and the '
         'tests make one by the name of the output (feature fails-to-write), '
