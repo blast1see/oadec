@@ -48,8 +48,17 @@ const REMATRIX_COLUMNS: usize = MAX_CHANNELS + 2;
 /// Fractional bits of the scaled matrix coefficients.
 const MATRIX_FRAC: u32 = 18;
 
+/// Matrix output samples for which masking a bypassed `0x31EC` sum would
+/// give a different value.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MatrixBypassDifference {
+    pub samples: u64,
+    /// Zero-based access unit of the first difference, if `samples` is nonzero.
+    pub first_au: u64,
+}
+
 /// Counters kept while decoding.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct DecodeStats {
     /// Access units decoded.
     pub units: u64,
@@ -88,8 +97,41 @@ pub struct DecodeStats {
     pub concealed_units: u64,
     /// Samples of that silence.
     pub concealed_samples: u64,
+    /// Differences between the two readings, indexed by substream.
+    pub matrix_bypass_differences: [MatrixBypassDifference; MAX_PRESENTATIONS],
     /// Description of the first problem seen.
     pub first_problem: Option<String>,
+}
+
+impl core::fmt::Debug for DecodeStats {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Preserve the decoder counters' debug representation. The matrix
+        // observation is reported separately by verify.
+        f.debug_struct("DecodeStats")
+            .field("units", &self.units)
+            .field("samples", &self.samples)
+            .field("lossless_checks", &self.lossless_checks)
+            .field("lossless_mismatches", &self.lossless_mismatches)
+            .field("max_bits_violations", &self.max_bits_violations)
+            .field("segment_problems", &self.segment_problems)
+            .field("extra_header_parity", &self.extra_header_parity)
+            .field("extra_truncated", &self.extra_truncated)
+            .field("extra_evolution_parity", &self.extra_evolution_parity)
+            .field("extra_padding_nonzero", &self.extra_padding_nonzero)
+            .field(
+                "evolution_container_errors",
+                &self.evolution_container_errors,
+            )
+            .field("input_jumps", &self.input_jumps)
+            .field("valid_branches", &self.valid_branches)
+            .field("invalid_branches", &self.invalid_branches)
+            .field("lossless_checks_skipped", &self.lossless_checks_skipped)
+            .field("duplicates", &self.duplicates)
+            .field("concealed_units", &self.concealed_units)
+            .field("concealed_samples", &self.concealed_samples)
+            .field("first_problem", &self.first_problem)
+            .finish()
+    }
 }
 
 impl DecodeStats {
@@ -651,6 +693,28 @@ fn matrix_output(acc: i64, qss: u32, bypassed_lsb: i32, uncut: bool) -> i32 {
     sum.wrapping_add(bypassed_lsb)
 }
 
+/// The `0x31EC` output, also counting where masking before the bypassed
+/// value is added would change the result.
+#[inline]
+fn object_matrix_output(
+    acc: i64,
+    qss: u32,
+    bypassed_lsb: i32,
+    uncut: bool,
+    differences: &mut u64,
+) -> i32 {
+    let sum = (acc >> MATRIX_FRAC) as i32;
+    let low_bits = (1i32 << qss) - 1;
+    let output = if uncut {
+        // Both readings add the same value, including when it is zero.
+        *differences += u64::from(sum & low_bits != 0);
+        sum
+    } else {
+        sum & !low_bits
+    };
+    output.wrapping_add(bypassed_lsb)
+}
+
 /// What one presentation came to in the access unit being decoded.
 #[derive(Debug, Clone, Copy)]
 enum Outcome {
@@ -738,6 +802,7 @@ struct Lane {
     /// Output rows.
     output: Box<[[i32; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]>,
     stats: DecodeStats,
+    matrix_bypass_samples: u64,
     unit_index: u64,
     /// The restart header of `top` repeats the output timing of the one
     /// before, and the unit's samples repeat the unit before: duplicate
@@ -805,6 +870,7 @@ impl Lane {
             rematrix: Box::new([[0; REMATRIX_COLUMNS]; MAX_SAMPLES_PER_AU]),
             output: Box::new([[0; MAX_CHANNELS]; MAX_SAMPLES_PER_AU]),
             stats: DecodeStats::default(),
+            matrix_bypass_samples: 0,
             unit_index: 0,
             duplicate_timing: false,
             duplicate_samples: false,
@@ -1005,6 +1071,7 @@ impl Lane {
         let mut lossless_au = self.lossless_au;
         let mut lossless_accum = self.lossless_accum;
         let mut output_bits = self.output_bits;
+        let mut matrix_bypass_samples = 0;
         let pairs = pairs && sd.sync_word != SYNC_A && sd.sync_word != SYNC_B;
         let w = mmc + 1;
         let mut n = n0;
@@ -1042,8 +1109,10 @@ impl Lane {
                 acc_b += (delta_b >> MATRIX_FRAC) * (n + 1) as i64 * (recip << 2);
                 let qss = ss.quant_step_size[out_ch];
                 let uncut = ss.lsb_bypass_bit_count[pmi] != 0;
-                row_a[out_ch] = matrix_output(acc_a, qss, lsb_a[pmi], uncut);
-                row_b[out_ch] = matrix_output(acc_b, qss, lsb_b[pmi], uncut);
+                row_a[out_ch] =
+                    object_matrix_output(acc_a, qss, lsb_a[pmi], uncut, &mut matrix_bypass_samples);
+                row_b[out_ch] =
+                    object_matrix_output(acc_b, qss, lsb_b[pmi], uncut, &mut matrix_bypass_samples);
             }
             for (k, row) in [(n, &*row_a), (n + 1, &*row_b)] {
                 let (check, bits) = remap(row, &mut output[k], w, &ss.output_shift, &sd.ch_assign);
@@ -1117,11 +1186,12 @@ impl Lane {
                             acc += i64::from(dither_table[index & table_mask]) << (11 + scale);
                         }
                         acc += (acc_delta >> MATRIX_FRAC) * n as i64 * (recip << 2);
-                        row[out_ch] = matrix_output(
+                        row[out_ch] = object_matrix_output(
                             acc,
                             ss.quant_step_size[out_ch],
                             lsb[pmi],
                             ss.lsb_bypass_bit_count[pmi] != 0,
+                            &mut matrix_bypass_samples,
                         );
                     }
                 }
@@ -1135,6 +1205,7 @@ impl Lane {
         self.lossless_au = lossless_au;
         self.lossless_accum = lossless_accum;
         self.output_bits = output_bits;
+        self.matrix_bypass_samples += matrix_bypass_samples;
     }
 
     /// Marks substream `from` and every substream of the presentation after
@@ -1642,6 +1713,7 @@ impl Engine {
             }
             lane.duplicate_timing = false;
             lane.duplicate_samples = false;
+            lane.matrix_bypass_samples = 0;
             if lane
                 .timing
                 .begin_unit(au.header.input_timing, u32::from(au.header.length_words))
@@ -1868,6 +1940,13 @@ impl Engine {
             let len = spa.saturating_sub(self.sub[lane.top].zero_samples);
             let duplicate =
                 lane.duplicate_timing && lane.duplicate_samples && repeats && !lane.keep_duplicates;
+            if lane.matrix_bypass_samples != 0 {
+                let differences = &mut lane.stats.matrix_bypass_differences[lane.top];
+                if differences.samples == 0 {
+                    differences.first_au = index;
+                }
+                differences.samples += lane.matrix_bypass_samples;
+            }
             lane.stats.units += 1;
             if duplicate {
                 lane.stats.duplicates += 1;
