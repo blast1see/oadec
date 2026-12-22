@@ -49,8 +49,8 @@ const REMATRIX_COLUMNS: usize = MAX_CHANNELS + 2;
 const MATRIX_FRAC: u32 = 18;
 
 /// Matrix outputs (one per matrix and sample) for which masking a bypassed
-/// `0x31EC` sum would give a different value. Later matrices, and samples a
-/// stream repeats or cuts, are not looked at.
+/// `0x31EC` sum would give a different value. Counted before later matrices,
+/// and with the samples a stream repeats or cuts.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MatrixBypassDifference {
     pub outputs: u64,

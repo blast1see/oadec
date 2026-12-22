@@ -274,42 +274,51 @@ the OAMD position code it fell on, and then confirmed on new material.
 ### Trims
 
 A layout with fewer loudspeakers than the programme was mixed for plays the
-objects behind the front and away from ear level quieter: the trim of ETSI
+objects behind the front and above ear level quieter: the trim of ETSI
 TS 103 448 V1.1.1 clause 5.3. In its coordinates (X 0 at the left wall to 1
-at the right, Y 0 at the front wall to 1 at the back, Z 0 at ear level, 1 at
-the ceiling and −1 at the floor; the object's position clipped to the room,
-Z from the floor, though the panner takes nothing below ear level):
+at the right, Y 0 at the front wall to 1 at the back, Z 0 at ear level and
+1 at the ceiling; the object's position clipped to the room, and an object
+below ear level taken as at ear level, by the panner and by the trim):
 
 - **Automatic trim** (pseudocode 16), what a stream asks for unless it says
   otherwise: `max_trim · min(1, gY + gZ)` dB, with gY = min(1, Y/0.6) and
-  gZ = clamp((|Z| − 0.2)/0.8), so the whole of it from Y = 0.6 back or at the
-  ceiling (or the floor); X plays no part. `max_trim = min(0, −4.5 + 3·min(1, mid/4) + 1.5·min(1, top/4))`
+  gZ = clamp((Z − 0.2)/0.8), so the whole of it from Y = 0.6 back or at the
+  ceiling; X plays no part. `max_trim = min(0, −4.5 + 3·min(1, mid/4) + 1.5·min(1, top/4))`
   from the layout's middle (ear-level, behind the front wall) and top
   loudspeakers, as table A.1 counts them.
 - **The stream's own trims** (pseudocode 17), when its trim element says so
   (`global_trim_mode` 2 of ETSI TS 103 420 clause 5.5.12): for the layout's
   trim configuration, its surround trim tY, in full from Y = 0.5 back and
   linearly in front of it, and its height trim h, as
-  `tY·(1 − |Z|) + h·|Z|` dB, and on a 2.0 of its own (configuration 0) its
+  `tY·(1 − Z) + h·Z` dB, and on a 2.0 of its own (configuration 0) its
   centre trim near the front centre. A configuration marked default takes
   the automatic trim, one marked disabled none, and a value it does not give
   is 0 dB. `global_trim_mode` 1 turns every trim off.
-- **Away from ear level, measured Dolby behaviour; the text says
+- **Above ear level, measured Dolby behaviour; the text says
   otherwise.** Pseudocode 17 adds the two, `tY + h·|Z|`, so that an object
   at the ceiling at the back takes both in full. Dolby's render lets the
-  surround trim give way to the height trim linearly in |Z|, and at the
+  surround trim give way to the height trim linearly in Z, and at the
   ceiling applies the height trim alone. It was measured to: two sets of
   trims (surround −4.5 dB and height −7.5 dB; surround −7.5 dB and height
   −1.5 dB) at 38 points of the room each, on 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4
-  and 7.1.4, every point within 0.006 dB of `tY·(1 − |Z|) + h·|Z|` on every
+  and 7.1.4, every point within 0.006 dB of `tY·(1 − Z) + h·Z` on every
   layout, where the text's sum was up to 7.5 dB away; the rule was written
   down and sealed before that measurement, after an earlier one had found
-  it (below). Below ear level (Z < 0), which neither measurement reached,
-  |Z| is taken as it is above. **That is known to differ from Dolby's
-  render**: in round 16 an object below ear level was trimmed there as if it
-  were at ear level (Z = 0), within 0.006 dB, on every layout from
-  2.0 to 9.1.6. The streams were of `LoRo` and `ProLogicIIx`; the other two modes
-  were not measured.
+  it (below).
+- **Below ear level, measured Dolby behaviour; the text says otherwise.**
+  The text takes |Z|, so that an object at the floor has the whole height
+  trim. Dolby's render trims it as if it were at ear level. Found in one
+  exam of round 16 and put to a second, sealed one: four TrueHD streams, one
+  of each warp mode, with 160 positions below ear level on eight layouts
+  from 2.0 to 9.1.6. **That exam did not pass**: 113 of its 39,168 checks
+  missed the limit, 112 of them levels, which may be 0.01 dB off and were at
+  most 0.0148 dB off. The misses are all in small shares of an object, more
+  than 10 dB below its loudest loudspeaker, and are as frequent for objects
+  above ear level. Worked out afterwards from the same renders, Dolby's trim
+  below ear level is within 0.002 dB of the trim at ear level; |Z| would be
+  up to 14.7 dB away. The centre trim of a 2.0 of its own follows by the same
+  reading and was not measured, nor were E-AC-3 JOC and a position that
+  crosses ear level within a ramp.
 - **When.** A trim element holds until the next one. Its trims reach every
   object and each bed channel with a trim position at the first sample of
   the payload. An element without an event there moves to its new level
@@ -355,8 +364,7 @@ Z from the floor, though the panner takes nothing below ear level):
   Bed measurements cover 2.0 and 5.1 (configuration 1), and in round 15
   also 7.1, 7.1.2, 5.1.4, 7.1.4 and 9.1.6. For 5.1.2 and binaural the
   rule for the stream's own trims follows from the object measurements.
-  The centre trim and the timing of a change follow from the text, and so
-  does the trim of an object below ear level, where Dolby's differs (above).
+  The centre trim and the timing of a change follow from the text.
 - **Dolby's encoder carried positions at the base resolution of the OAMD
   position code** (x and y in 62nds of the room, z in 15ths), without its
   extension bits (0.25 became 0.2667,
@@ -592,9 +600,9 @@ is not met. **Not measured**: no stream that would show it was measured.
 | Warp mode `warping` | (not used) | as the points above, which are rendered with it |
 | Warp mode `normal` | (not used) | not measured since the trim was added; before it, the geometry agreed |
 | Warp mode `lo-ro` | (not used) | meets: the 5.1 is the 7.1 render folded and trimmed by the 5.1's configuration (−3.0 dB at the back and at the ceiling), and the 2.0 that 5.1's Lo/Ro, to 0.015 dB on two streams that declare it (below) |
-| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects and, since round 16, for every bed channel, with and without distribution ([round 16](#the-surround-fold-of-loro-and-pro-logic-iix-round-16)) |
+| Warp mode `pro-logic-iix` | (not used) | meets, as `lo-ro`, on two streams that declare it (below), for objects and, since round 16, for the bed channels, on the beds that were measured ([round 16](#the-surround-fold-of-loro-and-pro-logic-iix-round-16)) |
 | Automatic trim | (none to apply) | see below |
-| The stream's own trims | meets: configurations 1, 2, 4, 5, 7 and 8 on their layouts, with the surround trim giving way to the height trim away from ear level ([Trims](#trims)) | meets: configuration 1 on 5.1, and on 2.0 through its Lo/Ro (bed channels) |
+| The stream's own trims | meets: configurations 1, 2, 4, 5, 7 and 8 on their layouts, with the surround trim giving way to the height trim above ear level ([Trims](#trims)) | meets: configuration 1 on 5.1, and on 2.0 through its Lo/Ro (bed channels) |
 | Bed channels as beds | meets: E-AC-3 JOC bed channels are panned and trimmed at their positions. Round 15 measured TrueHD bed trims and distribution ([Bed channels](#bed-channels)) | meets for E-AC-3 JOC with room balance |
 | Size, zones, snap, divergence, screen | not rendered | not rendered |
 
@@ -646,8 +654,8 @@ of each position, relative to the first:
 Two later measurements (round 11) filled that in. The first moved an object
 over a grid of the left wall and ten points inside the room with two sets of
 trims in six configurations, and found the surround trim giving way to the
-height trim linearly in |Z| on every layout, where the text's sum was up to
-9 dB away. The rule, `tY·(1 − |Z|) + h·|Z|`, was then written down and sealed
+height trim linearly in Z on every layout, where the text's sum was up to
+9 dB away. The rule, `tY·(1 − Z) + h·Z`, was then written down and sealed
 before a second measurement on a new master, with other trims and positions
 on the encoder's grid: 76 points a layout, every one within 0.006 dB, on 5.1,
 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4. This renderer now applies it
@@ -983,10 +991,18 @@ from up to 2.64 dB to 0.007 dB, and the residual of Ls and Rs from between
 −15 and −19 dB to between −63 and −68 dB.
 
 The exam on synthetic material **did not pass as a whole**, because its
-control rows failed. Two causes are in the render and are not of this fold:
-the trim of objects below ear level ([Trims](#trims)), which the layouts
-without a fold show as well, and streams' own trims of −36 dB, 0.010 to 0.014 dB off. The third was the
+control rows failed. Two causes were in the render and not of this fold:
+the trim of objects below ear level, corrected since ([Trims](#trims)), and
+streams' own trims of −36 dB, 0.010 to 0.014 dB off. The third was the
 scoring of an LFE channel that is silent in both 2.0 renders.
+
+The second sealed exam of the round, with that trim corrected, **did not
+pass either**: under these two modes 36 levels of objects at or above ear
+level missed the 0.01 dB limit, by less than 0.005 dB. The layouts without a
+fold and the other two warp modes miss it in the same way, so the fold is not
+the cause. Fitted freely to Dolby's 7.1, 7.1.2 and 7.1.4 renders of these
+streams afterwards, the shares came out within 0.0001 of the ones above.
+The beds, a plain 5.1 without distribution, met every limit.
 
 Not measured: a bed with a single back channel, distribution of a plain 5.1
 bed under these two modes, and the behaviour in time (a position ramp, or a

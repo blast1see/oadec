@@ -2258,6 +2258,26 @@ mod tests {
         assert_eq!(direct.layout_trim().max_db, -4.5);
     }
 
+    /// A ramp of the position starts at ear level too, not below it.
+    #[test]
+    fn a_position_ramp_from_below_ear_level_starts_at_ear_level() {
+        let go = |z: f32| {
+            let mut r = Renderer::with_options(
+                layout("7.1.4").unwrap(),
+                &[spec(Element::Object)],
+                RenderOptions {
+                    ramp: RampMode::Position,
+                    ..RenderOptions::default()
+                },
+            )
+            .unwrap();
+            r.push(0, 0, &object([-1.0, 1.0, z], 0)).unwrap();
+            r.push(0, 1, &object([-1.0, 1.0, 1.0], 4)).unwrap();
+            run(&mut r, &[1.0; 6])
+        };
+        assert_eq!(go(-1.0), go(0.0));
+    }
+
     /// The panner and the trim both put an object below ear level at ear
     /// level: at the front no trim, at the back the surround share alone.
     #[test]
