@@ -805,8 +805,8 @@ pub fn decode_objects(
 }
 
 /// [`decode_objects`], the JOC objects of an E-AC-3 stream following
-/// `compat` (`--joc-compat`). [`JocCompat::Standard`] is [`decode_objects`]
-/// to the byte. A TrueHD stream has no JOC: [`JocCompat::Dolby`] is not
+/// `compat` (`--joc-compat`). [`JocCompat::Dolby`], the default, gives the
+/// files of [`decode_objects`]. A TrueHD stream has no JOC: it is not
 /// refused there, says so in one line of `remarks` once the decode has
 /// begun (none where it is refused) and changes nothing, as on the command
 /// line.

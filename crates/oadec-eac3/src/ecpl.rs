@@ -59,9 +59,9 @@ pub struct RandomValues {
 /// Dolby's decode on the amplitude-only one; `docs/eac3.md`). Round 5
 /// measured it as the decorrelation Dolby's decoder gives every coupled
 /// channel: a stream and its standard coupling twin of the same, band-uniform
-/// amplitudes decode to the same bytes there (band by band amplitudes were
-/// not measured). No model of it has passed the promotion criterion of
-/// `tools/ecpl_promotion.py`
+/// amplitudes decode to the same bytes there; round 7 found the same for
+/// amplitudes that change band by band. No model of it has passed the
+/// promotion criterion of `tools/ecpl_promotion.py`
 /// (`docs/audit/evidence/round-5-2026-11/p2-ecpl.json`), so [`Model::Off`]
 /// is the only one, and the decode is the same with it as without it. A model applies to
 /// the amplitude-only reading alone: the full reading of
