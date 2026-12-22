@@ -220,7 +220,7 @@ pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
 fn warp_said(layout: &Layout, mode: WarpMode) -> String {
     let name = mode.damf_name();
     if moves_surrounds(layout) {
-        if mode == WarpMode::LoRo {
+        if matches!(mode, WarpMode::LoRo | WarpMode::ProLogicIIx) {
             let height = &layout.name[4..];
             return format!(
                 "render: warp mode {name}, 7.1.{height} folded to {} (docs/render.md)",
@@ -1737,24 +1737,23 @@ second line"
                 )
             };
             assert_eq!(said, [line("normal", "back")]);
-            for (warp, mode) in [
-                (None, "warping"),
-                (Some(WarpMode::Warping), "warping"),
-                (Some(WarpMode::ProLogicIIx), "ProLogicIIx"),
-            ] {
+            for (warp, mode) in [(None, "warping"), (Some(WarpMode::Warping), "warping")] {
                 let (side, said) = run(name, warp);
                 assert!(side[0] == 0.0 && side[4] > 0.3, "{name} {mode}: {side:?}");
                 assert_eq!(said, [line(mode, "side")]);
             }
-            let (folded, said) = run(name, Some(WarpMode::LoRo));
-            assert_eq!(folded, run(name, Some(WarpMode::Warping)).0);
             let inner = if name == "5.1.2" { "7.1.2" } else { "7.1.4" };
-            assert_eq!(
-                said,
-                [format!(
-                    "render: warp mode LoRo, {inner} folded to {name} (docs/render.md)"
-                )]
-            );
+            for mode in [WarpMode::LoRo, WarpMode::ProLogicIIx] {
+                let (folded, said) = run(name, Some(mode));
+                assert_eq!(folded, run(name, Some(WarpMode::Warping)).0);
+                assert_eq!(
+                    said,
+                    [format!(
+                        "render: warp mode {}, {inner} folded to {name} (docs/render.md)",
+                        mode.damf_name()
+                    )]
+                );
+            }
         }
         let (normal, said) = run("7.1.4", Some(WarpMode::Normal));
         assert!(said.is_empty(), "{said:?}");

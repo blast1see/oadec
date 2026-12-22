@@ -157,15 +157,15 @@ Wave64 and mono files carry them too.
 
 | Part | Source |
 |---|---|
-| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 a quarter of the room in from the walls, the top middle pair of 5.1.2 and 7.1.2 a quarter in from the side walls, the surrounds of 5.1.2 and 5.1.4 at the sides, but for objects under the warp mode `normal`, which has them at the back ([below](#the-surrounds-of-512-and-514-round-12)). The quarter is measured Dolby behaviour; the text says otherwise: 15/62 and 47/62 of the room (x = ∓16/31, y = ±16/31), the points of the OAMD position code, where the tables print 0.25 and 0.75 ([below](#the-top-targets-round-12)). The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do; the bed channels rendered as objects take that path whatever the warp mode but Pro Logic IIx (below) |
+| Loudspeaker positions of 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 (2.0 is folded from the 5.1) | the panner targets of ETSI TS 103 448 V1.1.1 annex A (tables A.3 to A.8), which are for the panner and are not where the loudspeakers stand: the top loudspeakers of 5.1.4 and 7.1.4 a quarter of the room in from the walls, the top middle pair of 5.1.2 and 7.1.2 a quarter in from the side walls, the surrounds of 5.1.2 and 5.1.4 at the sides, but for objects under the warp mode `normal`, which has them at the back ([below](#the-surrounds-of-512-and-514-round-12)). The quarter is measured Dolby behaviour; the text says otherwise: 15/62 and 47/62 of the room (x = ∓16/31, y = ±16/31), the points of the OAMD position code, where the tables print 0.25 and 0.75 ([below](#the-top-targets-round-12)). The 5.1 keeps ITU-R BS.2127-1's surrounds at the back and reaches annex A's for objects by the warp of its downmix (below), which puts the room's front half between the front row and the surrounds as annex A's targets do. Lo/Ro and Pro Logic IIx fold 7.1 instead (below) |
 | 9.1.6, which neither BS.2051 nor annex A defines | the ear-level positions of ITU-R BS.2127-1 clause 11.2, with the wide pair where ETSI TS 103 420 table B.10 puts its bed channels. The top front and back targets match those of 7.1.4, and the top middle targets match those of 7.1.2, as measured on Dolby's renderer ([round 14](#the-916-targets-round-14)) |
 | Objects | the Cartesian point source panner of ITU-R BS.2127-1 clause 7.3.10, which is the point source panner of TS 103 448 clause 5.2.2 (the same steps and tolerance), the object's gain and its trim applied |
 | Trims | TS 103 448 clause 5.3, at the object position or the nominal position of a measured bed channel: the automatic trim of pseudocode 16 or the stream's own of pseudocode 17, with the surround trim giving way to the height trim away from ear level as measured ([Trims](#trims)) |
-| Bed channels | The default renderer uses the nominal object positions of TS 103 420 table B.10 for routing and trim through 7.1.4, including virtual 7.1.4. The warp mode selects the routing for wide and top middle channels in the 5.1 layouts. The Pro Logic IIx downmix uses untrimmed table 6 routes in 5.1 and 2.0. Ordinary 9.1.6 routing uses BS.2127-1 clause 8 (DirectSpeakers), with configuration 8 trim at the nominal input positions. When requested by OAMD, measured beds use [bed distribution splits](#bed-channel-distribution). LFE channels go to the LFE without trim. [Bed channels](#bed-channels) gives the measured layouts and exceptions |
+| Bed channels | The default renderer uses the nominal object positions of TS 103 420 table B.10 for routing and trim through 7.1.4, including virtual 7.1.4. Lo/Ro and Pro Logic IIx apply the object fold to these beds. Ordinary 9.1.6 routing uses BS.2127-1 clause 8 (DirectSpeakers), with configuration 8 trim at the nominal input positions. When requested by OAMD, measured beds use [bed distribution splits](#bed-channel-distribution). LFE channels go to the LFE without trim. [Bed channels](#bed-channels) gives the measured layouts and exceptions |
 | Timing | BS.2127-1 clauses 6.4.1 and 7.2: an element is silent until its first event, which takes effect at once; a later event moves the gains linearly over its ramp (`ramp_duration`, TS 103 420 clause 5.3.2) |
-| 5.1 | the option of the Dolby Atmos Renderer user's guide (v5.5, clause 11.2) the programme's `warp_mode` names: "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it, the back half of the room to the surrounds), "Lo/Ro" and "Dolby Pro Logic IIx" (rendered to 7.1 and folded as the guide gives) |
+| 5.1 | The `warp_mode` selects "Direct render" (`normal`), "Direct render with room balance" (`warping`: the object's position scaled as TS 103 420 table 32 gives it), or a surround fold from 7.1 ("Lo/Ro" or "Dolby Pro Logic IIx"). |
 | 2.0 | the guide's Lo/Ro of that 5.1 (clause 11.2): Lo = L + C·(−3 dB) + Ls·(−3 dB), the same on the right, the LFE dropped |
-| Ear level of 5.1.2 and 5.1.4 | under the stream's warp mode `normal`, measured Dolby behaviour (on E-AC-3 JOC) that the text does not have: objects panned with the surrounds at the back, as in the 5.1 of `normal`. Under any other mode the surrounds are at the sides (annex A), measured for `warping`; for Lo/Ro and Pro Logic IIx no rule has been confirmed; they are rendered as before, and Dolby's Lo/Ro was seen, in one unsealed look, to differ by up to 2.9 dB in the rear half of the room ([below](#the-surrounds-of-512-and-514-round-12)) |
+| Ear level of 5.1.2 and 5.1.4 | `normal` pans objects with the surrounds at the back. `warping` places the surrounds at the sides. Lo/Ro and Pro Logic IIx fold the surrounds from 7.1.2 or 7.1.4, passing the front and height channels through ([below](#the-surrounds-of-512-and-514-round-12)). |
 
 ### Render timing
 
@@ -365,7 +365,7 @@ Lb, Rb, Tfl, Tfr, Tbl and Tbr are each rendered as an object at the nominal
 position TS 103 420 table B.10 gives the channel, by the same panner, and
 trimmed as an object there. On 5.1 and 2.0 that object goes through the 5.1
 of room balance (`warping`) under the direct render modes. The stereo
-output is folded from 5.1. Under Lo/Ro, bed objects share the same
+output is folded from 5.1. Under Lo/Ro and Pro Logic IIx, bed objects share the same
 surround fold and output trim as other objects. This routing
 is **measured Dolby behaviour; the text says
 otherwise**: TS 103 448 clause 5.2.5 routes a bed channel by its table 6,
@@ -390,19 +390,18 @@ its encoder carried as beds:
 Lw, Rw, Tsl and Tsr also use their nominal object positions and trims.
 On 5.1, 5.1.2 and 5.1.4 the effective warp mode selects the panner for
 these four channels. Normal mode uses the surround pair at the back.
-Warping and Pro Logic IIx use room balance, which has the surround
-pair at the side. On 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural),
+Warping uses room balance, which has the surround pair at the side. Lo/Ro
+and Pro Logic IIx fold the 7.1, 7.1.2 or 7.1.4 render of these channels,
+using the output layout's trim. On 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural),
 their position and trim follow the same rule in each of those modes.
 The 2.0 downmix uses the Lo/Ro of its 5.1. The routing and trims of these
 four channels passed an exam sealed before Dolby's render was seen, on 2.0
-to 7.1.4 and 9.1.6: 19 TrueHD streams of the four warp modes, with
+to 7.1.4 and 9.1.6 under the routing rules used in that exam: 19 TrueHD streams of the four warp modes, with
 automatic trims, none and the stream's own, every share within 0.006 dB.
 The ordinary 9.1.6 bed routing uses BS.2127-1 clause 8 at the positions of
 TS 103 420 annex B. In the default mode, each non-LFE bed channel uses the
 stream's configuration 8 trim at its nominal position. LFE channels go to
-the LFE at unity. The
-Pro Logic IIx downmix uses table 6 for every other bed channel in 5.1 and
-its 2.0 Lo/Ro, untrimmed, as in oadec 0.13.0.
+the LFE at unity.
 The renderer uses the stream's warp mode unless `--warp-mode` overrides it.
 
 #### Bed channel distribution
@@ -952,11 +951,13 @@ the codec, and whether Dolby's does the same with TrueHD was not measured.
 Bed channels are not moved: rendered as objects, they were measured in round
 11 on a stream that declares `normal`, with the pair at the sides.
 
-Under `LoRo`, 5.1.2 and 5.1.4 fold the matching 7.1.2 and 7.1.4 render.
-Each surround adds the side and rear channels on its side, and the fronts
-and heights pass through. The output layout supplies the trim, evaluated
-at the source position. Pro Logic IIx still uses the side positions on
-these layouts.
+Under `LoRo` and `ProLogicIIx`, 5.1.2 and 5.1.4 fold the matching 7.1.2
+and 7.1.4 render, with the fronts and heights passed through. The left
+surround is Lss + n·Lrs + f·Rrs, and the right surround uses the mirror
+of that row. Lo/Ro uses n = 1 and f = 0. Pro Logic IIx uses the measured
+n = √3/2 and f = 1/2. The output layout supplies the trim, evaluated at
+the original source position. The same rows fold ordinary objects and
+bed channels rendered as objects.
 
 The figures of this section and of the one above it are of Dolby's output set
 against the input that was encoded; the targets they are compared with are

@@ -8,19 +8,19 @@
 //! 2.0, 5.1, 7.1, 5.1.2, 7.1.2, 5.1.4 and 7.1.4, every share within 0.006
 //! dB). ETSI TS 103 448 V1.1.1 says otherwise: its clause 5.2.5 routes a bed
 //! channel by table 6 and its clause 5.3.2 does not trim it. On the 5.1 and
-//! 2.0 of a downmix the object is placed by the 5.1 of room balance
-//! (warping), whatever the programme's warp mode: Dolby's render put the
-//! side bed channel whole on the surround of a programme whose mode was
-//! normal. This rule covers L, R, C, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl and Tbr
-//! on the layouts of table A.1 of TS 103 448 ([`measured_as_object`]).
+//! 2.0 of the direct render modes the object is placed by the 5.1 of room
+//! balance (warping): Dolby's render put the side bed channel whole on the
+//! surround of a programme whose mode was normal. With Lo/Ro or Pro Logic
+//! IIx, round 16 measured the object fold from the matching 7.1 layout on
+//! 2.0, 5.1, 5.1.2 and 5.1.4. These routes cover L, R, C, Ls, Rs, Lb, Rb,
+//! Tfl, Tfr, Tbl and Tbr on the layouts of table A.1 of TS 103 448.
 //! Wide and top middle beds also pan at their nominal positions and take
 //! their trims there. In normal mode they use the object panner's surround
 //! positions. Beds on 9.1.6 use speaker-anchored routing. Round 14 JOC
 //! measurements there showed different side and top routing in Dolby's
 //! render. Round 15 measured configuration 8 trim at the nominal bed
-//! position with this routing. Speaker-anchored routing also applies to the
-//! 5.1 and 2.0 Pro Logic IIx downmix, which was not measured with a bed.
-//! The renderer selects the downmix from the effective warp mode.
+//! position with this routing. The renderer selects the downmix from the
+//! effective warp mode.
 //! LFE channels go to the LFE.
 //!
 //! [`BedMode::SpeakerAnchored`], the reading of the text: a bed channel is a
