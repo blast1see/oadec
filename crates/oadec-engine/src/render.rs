@@ -58,7 +58,7 @@ pub struct RenderTo {
 
 impl RenderTo {
     /// Whether the render follows a warp mode: a downmix to 5.1 or 2.0, and
-    /// 5.1.2 and 5.1.4, whose surrounds the mode `normal` moves. The other
+    /// 5.1.2 and 5.1.4, whose surrounds the mode places or folds. The other
     /// layouts, the virtual 7.1.4 of a binaural render among them, have no
     /// use for one.
     #[must_use]
@@ -184,8 +184,8 @@ pub const NO_OBJECTS: &str = "--render renders an object programme (TrueHD prese
 /// Whether a render to `layout` follows the warp mode
 /// (`SmallLayout::for_warp_mode`), and not whether it is a downmix, as the
 /// name has it from when the two were one: true of 5.1 and 2.0, the
-/// downmixes the mode names, and of 5.1.2 and 5.1.4, which are no downmix
-/// but whose surrounds the mode places; false of every other layout. It is
+/// downmixes the mode names, and of 5.1.2 and 5.1.4, whose surrounds the mode
+/// places or folds; false of every other layout. It is
 /// the rule [`RenderTo::follows_warp`] gives, for a caller that has the
 /// layout and no render yet, as a command line that refuses `--warp-mode`
 /// with the other layouts before it makes one.
@@ -196,14 +196,14 @@ pub fn downmixes(layout: &Layout) -> bool {
 
 /// Whether the surround pair of a render to `layout` is where the warp mode
 /// puts it: at the back of the room under `normal`, as Dolby's render was
-/// measured to have it, and at the side under any other.
+/// measured to have it, at the side under `warping`, or folded from 7.1.x.
 fn moves_surrounds(layout: &Layout) -> bool {
     matches!(layout.name, "5.1.2" | "5.1.4")
 }
 
 /// Forgets the losses of a stream that a render to `to` does not have. The
-/// warp mode is of the 5.1 and 2.0 downmixes and of the surrounds of 5.1.2
-/// and 5.1.4; any other layout, the virtual 7.1.4 of a binaural render among
+/// warp mode selects routing for 2.0, 5.1, 5.1.2 and 5.1.4. Any other
+/// layout, the virtual 7.1.4 of a binaural render among
 /// them, does not use it, so what the stream says of it, or a change of it,
 /// is not lost to it. The trims a stream carries are applied by every layout
 /// that is trimmed and are of no use to one that is not (7.1.4, 9.1.6): they
@@ -220,6 +220,13 @@ pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
 fn warp_said(layout: &Layout, mode: WarpMode) -> String {
     let name = mode.damf_name();
     if moves_surrounds(layout) {
+        if matches!(mode, WarpMode::LoRo | WarpMode::ProLogicIIx) {
+            let height = &layout.name[4..];
+            return format!(
+                "render: warp mode {name}, 7.1.{height} folded to {} (docs/render.md)",
+                layout.name
+            );
+        }
         let at = if mode == WarpMode::Normal {
             "back"
         } else {
@@ -1693,9 +1700,8 @@ second line"
 
     /// 5.1.2 and 5.1.4 follow the stream's warp mode: under `normal` an
     /// object halfway along the side plays from the front and the surround
-    /// alike, under any other mode, and under none, from the surround alone;
-    /// and the render says where it put the pair. 7.1.4 follows none and says
-    /// nothing.
+    /// alike, and under room balance and Lo/Ro from the surround alone.
+    /// The render reports the positions or the fold. 7.1.4 follows none.
     #[test]
     fn the_surrounds_of_5_1_2_and_5_1_4_follow_the_warp_mode() {
         let program = Program {
@@ -1731,15 +1737,22 @@ second line"
                 )
             };
             assert_eq!(said, [line("normal", "back")]);
-            for (warp, mode) in [
-                (None, "warping"),
-                (Some(WarpMode::Warping), "warping"),
-                (Some(WarpMode::LoRo), "LoRo"),
-                (Some(WarpMode::ProLogicIIx), "ProLogicIIx"),
-            ] {
+            for (warp, mode) in [(None, "warping"), (Some(WarpMode::Warping), "warping")] {
                 let (side, said) = run(name, warp);
                 assert!(side[0] == 0.0 && side[4] > 0.3, "{name} {mode}: {side:?}");
                 assert_eq!(said, [line(mode, "side")]);
+            }
+            let inner = if name == "5.1.2" { "7.1.2" } else { "7.1.4" };
+            for mode in [WarpMode::LoRo, WarpMode::ProLogicIIx] {
+                let (folded, said) = run(name, Some(mode));
+                assert_eq!(folded, run(name, Some(WarpMode::Warping)).0);
+                assert_eq!(
+                    said,
+                    [format!(
+                        "render: warp mode {}, {inner} folded to {name} (docs/render.md)",
+                        mode.damf_name()
+                    )]
+                );
             }
         }
         let (normal, said) = run("7.1.4", Some(WarpMode::Normal));
