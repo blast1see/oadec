@@ -128,7 +128,8 @@ pub enum SmallLayout {
     /// - [`WarpMode::LoRo`], "Lo/Ro": rendered to 7.1, then Ls = Lss + Lrs,
     ///   Rs = Rss + Rrs;
     /// - [`WarpMode::ProLogicIIx`], "Dolby Pro Logic IIx": rendered to 7.1,
-    ///   then Ls = Lss + Lrs·(−1.2 dB) + Rrs·(−6.2 dB) and its mirror.
+    ///   then Ls = Lss + Lrs·(√3/2) + Rrs·(1/2) and its mirror, using
+    ///   the shares measured from the consumer renderer.
     ///
     /// Bed channels rendered as objects ([`BedMode::Object`]) take the 5.1
     /// of [`WarpMode::Warping`] whatever the option, as Dolby's render was
@@ -196,7 +197,7 @@ struct Fold {
     warp: bool,
 }
 
-fn fold_for(layout: &Layout, small: SmallLayout) -> Option<Fold> {
+fn fold_for(layout: &Layout, small: SmallLayout, bed: BedMode) -> Option<Fold> {
     let SmallLayout::Downmix(mode) = small else {
         return None;
     };
@@ -211,6 +212,8 @@ fn fold_for(layout: &Layout, small: SmallLayout) -> Option<Fold> {
     let to_51: Vec<Vec<f64>> = if seven {
         let (same, near, far) = match mode {
             WarpMode::LoRo => (1.0, 1.0, 0.0),
+            _ if bed == BedMode::Object => (1.0, 3.0_f64.sqrt() / 2.0, 0.5),
+            // Preserve the fold used by the explicit bed routing modes.
             _ => (1.0, db(-1.2), db(-6.2)),
         };
         let mut ls = vec![0.0; n];
@@ -425,9 +428,9 @@ fn bed_row(
     if mode == BedMode::Object && measured_as_object(layout, channel) && measured_downmix {
         let at = bed_position(channel);
         let normal = wide_or_top_middle && small == SmallLayout::Downmix(WarpMode::Normal);
-        let balance = fold
-            .filter(|_| !normal)
-            .map(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping)).expect("a downmix"));
+        let balance = fold.filter(|_| !normal).map(|_| {
+            fold_for(layout, SmallLayout::Downmix(WarpMode::Warping), mode).expect("a downmix")
+        });
         let bed_fold = if normal { fold } else { balance.as_ref() };
         let inner = bed_fold.map_or(layout, |f| f.inner);
         let placed = if balance.as_ref().is_some_and(|f| f.warp) {
@@ -577,7 +580,14 @@ impl Renderer {
         options: RenderOptions,
     ) -> Result<Self, RenderError> {
         let outputs = layout.channels();
-        let fold = fold_for(layout, options.small);
+        let fold = fold_for(layout, options.small, BedMode::Object);
+        let bed_fold = if options.bed != BedMode::Object
+            && options.small == SmallLayout::Downmix(WarpMode::ProLogicIIx)
+        {
+            fold_for(layout, options.small, options.bed)
+        } else {
+            None
+        };
         let inner: &Layout = fold.as_ref().map_or(layout, |f| f.inner);
         // of the objects alone: the beds have their gains from the layout
         let at_the_back = surrounds_at_the_back(layout, options.small);
@@ -597,7 +607,7 @@ impl Renderer {
                 let (bed, bed_trim) = match e.kind {
                     Element::Bed(ch) => bed_row(
                         layout,
-                        fold.as_ref(),
+                        bed_fold.as_ref().or(fold.as_ref()),
                         options.small,
                         ch,
                         options.bed,
@@ -1796,7 +1806,7 @@ mod tests {
             &g(LoRo, [-1.0, -0.5, 0.0]),
             &[0.0, 0.0, 0.0, 0.0, 2.0 * H, 0.0]
         ));
-        let (near_, far) = (10f64.powf(-1.2 / 20.0), 10f64.powf(-6.2 / 20.0));
+        let (near_, far) = (0.866_025_403_784_438_6, 0.5);
         assert!(near(
             &g(ProLogicIIx, [-1.0, -1.0, 0.0]),
             &[0.0, 0.0, 0.0, 0.0, near_, far]
@@ -2556,7 +2566,7 @@ mod tests {
         for name in ["2.0", "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2", "7.1.4"] {
             let target = layout(name).unwrap();
             let small = SmallLayout::Direct;
-            let fold = fold_for(target, small);
+            let fold = fold_for(target, small, BedMode::Object);
             for channel in [
                 BedChannel::Lw,
                 BedChannel::Rw,

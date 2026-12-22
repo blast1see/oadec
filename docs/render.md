@@ -654,10 +654,10 @@ same stream folded as the guide gives and trimmed by the 5.1's configuration
 −1.5 dB), within 0.015 dB at every position; Dolby's 2.0 of those streams is
 the Lo/Ro of that 5.1, within 0.001 dB. These figures are of the level over
 all loudspeakers together, in which this renderer was within 0.014 dB of
-Dolby on all four. By loudspeaker the Pro Logic IIx fold differs a little
-more: a back source is up to 0.06 dB high in the surround on its side and
-0.18 dB low in the opposite one, as Dolby's shares were measured at
-−1.25 and −6.02 dB and the guide's −1.2 and −6.2 dB are used here.
+Dolby on all four with the fold gains used at the time. A subsequent
+input/output measurement isolated the Pro Logic IIx surround shares. The
+renderer uses √3/2 (about −1.25 dB) on the same side and 1/2 (about −6.02 dB)
+on the opposite side, replacing the guide's approximate −1.2 and −6.2 dB.
 
 **Films, held out.** Twelve titles (eight TrueHD, four E-AC-3 JOC, two 30 s
 windows each), rendered to 2.0, 5.1 and 7.1.4 and compared with Dolby's
