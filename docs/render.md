@@ -416,7 +416,9 @@ with the middle speaker on their side. The lone middle pair and the
 middle pairs of the `.2` beds share with both heights on their side.
 In 7.1, 7.1.2 and 7.1.4 (including the virtual 7.1.4 of binaural), only the
 side surrounds of the measured beds without a back pair split, between
-the side and rear surrounds. The flag has no effect in 2.0 or the 5.1 layouts.
+the side and rear surrounds. Lo/Ro and Pro Logic IIx fold these measured
+rows for 2.0, 5.1, 5.1.2 and 5.1.4. With `normal` and `warping`, the flag
+has no effect on those four layouts.
 
 The gains are rounded steady-state input/output measurements from synthetic
 PCM probes, E-AC-3 JOC and synthetic TrueHD. Each split uses the automatic,

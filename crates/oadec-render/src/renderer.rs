@@ -683,8 +683,17 @@ impl Renderer {
             return 0;
         }
         self.bed_distribution = enabled;
+        let fold_distribution = matches!(
+            self.options.small,
+            SmallLayout::Downmix(WarpMode::LoRo | WarpMode::ProLogicIIx)
+        );
+        let layout = self
+            .fold
+            .as_ref()
+            .filter(|_| fold_distribution)
+            .map_or(self.layout, |f| f.inner);
         if self.options.bed != BedMode::Object
-            || !matches!(self.layout.name, "9.1.6" | "7.1.4" | "7.1" | "7.1.2")
+            || !matches!(layout.name, "9.1.6" | "7.1.4" | "7.1" | "7.1.2")
         {
             return 0;
         }
@@ -692,7 +701,7 @@ impl Renderer {
         let mut unmeasured = 0;
         for bed in beds {
             let shape = Distribution::of(&bed.channels);
-            let shape = shape.filter(|shape| shape.measured_on(self.layout));
+            let shape = shape.filter(|shape| shape.measured_on(layout));
             if enabled && shape.is_none() && bed.channels.iter().any(|&ch| !is_lfe(ch)) {
                 unmeasured += 1;
             }
@@ -704,7 +713,12 @@ impl Renderer {
                     continue;
                 }
                 let row = if enabled {
-                    shape.and_then(|shape| shape.gains(self.layout, channel))
+                    shape
+                        .and_then(|shape| shape.gains(layout, channel))
+                        .map(|gains| match &self.fold {
+                            Some(fold) if fold_distribution => fold_gains(Some(fold), &gains),
+                            _ => gains,
+                        })
                 } else {
                     None
                 };
@@ -2648,6 +2662,66 @@ mod tests {
                     let actual = f64::from(distributed[target.index(speaker).unwrap()]);
                     assert!((20.0 * (actual / gain).log10()).abs() <= 0.01);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn measured_bed_distribution_uses_the_inner_surround_row() {
+        use BedChannel::Ls;
+        use WarpMode::{LoRo, Normal, ProLogicIIx, Warping};
+        let input = distribution_bed(15);
+        let unmeasured = distribution_bed(27);
+        let channels = [spec(Element::Bed(Ls))];
+        for name in ["5.1", "2.0", "5.1.2", "5.1.4"] {
+            let target = layout(name).unwrap();
+            for mode in [Normal, Warping, LoRo, ProLogicIIx] {
+                let render = |input: Option<&Bed>| {
+                    let options = RenderOptions {
+                        small: SmallLayout::Downmix(mode),
+                        ..RenderOptions::default()
+                    };
+                    let mut r = Renderer::with_options(target, &channels, options).unwrap();
+                    r.set_trims(Trims::Off, 0);
+                    let notes = input.map_or(0, |bed| {
+                        r.set_bed_distribution(true, std::slice::from_ref(bed), 0)
+                    });
+                    r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+                    (run(&mut r, &[1.0]), notes)
+                };
+                let dry = render(None).0;
+                let (distributed, notes) = render(Some(&input));
+                assert_eq!(notes, 0, "{name} {mode:?}");
+                let folded = matches!(mode, LoRo | ProLogicIIx);
+                assert_eq!(
+                    render(Some(&unmeasured)),
+                    (dry.clone(), usize::from(folded)),
+                    "{name} {mode:?}"
+                );
+                if !folded {
+                    assert_eq!(distributed, dry, "{name} {mode:?}");
+                    continue;
+                }
+                let (near_gain, far_gain) = if mode == LoRo {
+                    (1.0, 0.0)
+                } else {
+                    (0.866_025_403_784_438_6, 0.5)
+                };
+                let rear = 0.473_123_044;
+                let left = 0.880_996_406 + near_gain * rear;
+                let right = far_gain * rear;
+                let mut expected = vec![0.0; target.channels()];
+                if name == "2.0" {
+                    expected[0] = db(-3.0) * left;
+                    expected[1] = db(-3.0) * right;
+                } else {
+                    expected[4] = left;
+                    expected[5] = right;
+                }
+                assert!(
+                    near(&distributed, &expected),
+                    "{name} {mode:?}: {distributed:?}"
+                );
             }
         }
     }

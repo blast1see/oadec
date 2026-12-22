@@ -6727,6 +6727,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-render/src/renderer.rs',
      'LayoutTrim::of(if layout.name == "2.0" && fold.is_some() {',
      'LayoutTrim::of(if fold.is_some() {'),
+    ('r16-p1-distribution-row-unfolded',
+     'crates/oadec-render/src/renderer.rs',
+     'Some(fold) if fold_distribution => fold_gains(Some(fold), &gains),',
+     'Some(_) if fold_distribution => gains,'),
     # round 11, P5 (K79): headerless samples state no channel, so an AC-3 or
     # E-AC-3 decode to them warns of no mask, as a TrueHD decode never did
     ('r11-p5-headerless-warned-of-its-mask',
