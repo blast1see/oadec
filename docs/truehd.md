@@ -693,6 +693,14 @@ a positive count, the Dolby Reference Player adds the bypassed value to the
 unmasked sum, including on samples where the bypassed value is zero. The
 decoder follows the player. The investigation followed truehdd commit `c96106c`.
 
+`verify --decode` gives a note when masking a bypassed `0x31EC` matrix sum
+would change the result. Its JSON report adds `matrix_bypass_differences`
+with `substream`, `samples` and `first_au` for each affected substream.
+The count is of matrix output samples before later matrices and output
+shifts. The substream and first access unit are zero-based. The note has no
+effect on the verdict and appears only when a difference is observed during
+decoding.
+
 ### The step a substream states for a channel it does not code
 
 A block of a substream states `quant_step_size` for every channel from 0 to
