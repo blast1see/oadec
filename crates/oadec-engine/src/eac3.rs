@@ -573,14 +573,12 @@ pub(crate) fn pcm_silence<E>(
     channels: usize,
     mut write: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), E> {
-    if samples > 0 {
-        let row = channels * size_of::<f32>();
-        let bytes = [0; 4096];
-        while samples > 0 {
-            let count = samples.min((bytes.len() / row) as u64);
-            write(&bytes[..count as usize * row])?;
-            samples -= count;
-        }
+    let row = channels * size_of::<f32>();
+    let bytes = [0; 4096];
+    while samples > 0 {
+        let count = samples.min((bytes.len() / row) as u64);
+        write(&bytes[..count as usize * row])?;
+        samples -= count;
     }
     Ok(())
 }

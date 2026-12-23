@@ -751,6 +751,86 @@ fn object_deliveries_keep_timing_without_using_damaged_metadata() {
 }
 
 #[test]
+fn damage_after_the_first_unit_keeps_the_object_audio_and_events_aligned() {
+    let dir = temp("first-unit-object-timing");
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let scene = frames(&source);
+    let mut clean = Vec::new();
+    let mut damaged = Vec::new();
+    for (i, (_, frame)) in scene.iter().cycle().take(94).enumerate() {
+        clean.extend_from_slice(frame);
+        let mut copy = frame.to_vec();
+        if (1..64).contains(&i) {
+            damage(&mut copy, false);
+        }
+        damaged.extend(copy);
+    }
+    let write = |bytes, code| {
+        let base = dir.join("objects");
+        status(
+            &run(
+                &["decode", "-", "--format", "damf", "-o", path(&base)],
+                Some(bytes),
+            ),
+            code,
+        );
+        (
+            std::fs::read(base.with_extension("atmos.audio")).unwrap(),
+            std::fs::read_to_string(base.with_extension("atmos.metadata")).unwrap(),
+        )
+    };
+    let (audio, metadata) = write(&damaged, 7);
+    let (clean_audio, clean_metadata) = write(&clean, 0);
+    let row = u32::from_be_bytes(audio[36..40].try_into().unwrap()) as usize;
+    let samples = &audio[68..];
+    let at = 64 * 1536;
+    assert_eq!(audio.len(), clean_audio.len());
+    assert_eq!(samples.len(), (94 * 1536 - 256) * row);
+    // The first recovered block can overlap the decoder's last delayed block.
+    assert!(
+        samples[4 * 1536 * row..(at - 1536) * row]
+            .iter()
+            .all(|&b| b == 0)
+    );
+    assert!(
+        samples[at * row..(at + 2 * 1536) * row]
+            .iter()
+            .any(|&b| b != 0)
+    );
+    let tail = 68 + (at + 2 * 1536) * row;
+    assert!(audio[tail..].iter().any(|&b| b != 0));
+    assert!(audio[tail..] == clean_audio[tail..]);
+    let event_positions = |text: &str| {
+        text.lines()
+            .filter_map(|line| line.split_once("samplePos: "))
+            .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+            .filter(|&position| position >= at)
+            .collect::<Vec<_>>()
+    };
+    let positions = event_positions(&metadata);
+    assert!(!positions.is_empty());
+    assert_eq!(positions, event_positions(&clean_metadata));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_damaged_tail_after_the_first_unit_keeps_the_full_pcm_length() {
+    let dir = temp("first-unit-pcm-timing");
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let scene = frames(&source);
+    let mut damaged = Vec::new();
+    for (i, (_, frame)) in scene.iter().cycle().take(71).enumerate() {
+        let mut copy = frame.to_vec();
+        if i != 0 {
+            damage(&mut copy, false);
+        }
+        damaged.extend(copy);
+    }
+    assert_eq!(pcm(&dir, &damaged, &[], 7).len(), 71 * 1536 * 6 * 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn decode_mode_keeps_legacy_audio_and_truehd_refuses_the_option() {
     let dir = temp("decode-mode");
     for (name, default_code) in [

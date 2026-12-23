@@ -548,6 +548,16 @@ impl ProgramFrame {
             .find(|p| p.key.0 == StreamType::Dependent as u8)
             .unwrap_or(&self.parts[0])
     }
+
+    /// Skip fields of a known metadata carrier.
+    #[must_use]
+    pub fn metadata_skip_fields(&self) -> &[Vec<u8>] {
+        if self.unresolved_crc {
+            &[]
+        } else {
+            &self.metadata_part().decoded.skip_fields
+        }
+    }
 }
 
 /// What a pass over the substreams of a programme found, beyond what the caller
@@ -722,6 +732,20 @@ struct TrustedHeader {
     programme: Option<u8>,
 }
 
+impl TrustedHeader {
+    fn for_input(&self, input: &FrameInput<'_>) -> Self {
+        let mut trusted = self.clone();
+        trusted.header.frame_bytes = input.header.frame_bytes;
+        trusted
+    }
+
+    fn bind<'a>(&'a self, input: &'a FrameInput<'_>) -> FrameInput<'a> {
+        let mut effective = input.with_header(&self.header);
+        effective.chanmap = self.chanmap;
+        effective
+    }
+}
+
 fn same_format(a: &FrameHeader, b: &FrameHeader) -> bool {
     (a.fscod, a.fscod2, a.blocks, a.acmod, a.lfeon)
         == (b.fscod, b.fscod2, b.blocks, b.acmod, b.lfeon)
@@ -792,7 +816,13 @@ impl AccessUnit {
             }
             self.independent = Some(h.substream_id);
         }
-        self.damaged |= damaged;
+        self.damaged |= damaged
+            || h.stream_type == StreamType::Dependent
+                && self.current.iter().any(|t| {
+                    t.programme == self.independent
+                        && (t.header.stream_type, t.header.substream_id)
+                            == (h.stream_type, h.substream_id)
+                });
         // At most eight programmes, each with an independent substream and
         // eight possible dependent IDs. Oversized units cannot be templates.
         if self.current.len() >= 72 {
@@ -815,6 +845,19 @@ impl AccessUnit {
             chanmap,
             programme: self.independent,
         });
+    }
+
+    /// A damaged core with the first unit's identity can mark its end.
+    fn finish_first(&mut self, next: &FrameHeader) {
+        if self.previous.is_empty()
+            && next.stream_type != StreamType::Dependent
+            && self.current.first().is_some_and(|t| {
+                t.header.stream_type != StreamType::Dependent
+                    && next.substream_id == t.header.substream_id
+            })
+        {
+            self.finish();
+        }
     }
 
     fn for_damaged(&self, input: &FrameInput<'_>) -> Option<&TrustedHeader> {
@@ -1240,6 +1283,9 @@ impl ProgramDecoder {
             return self.push_group(input);
         }
         let damaged = self.conceals_crc(input);
+        if damaged && self.prefix.is_none() {
+            self.unit.finish_first(input.header);
+        }
         // Exhaust the duration allowance at a group boundary, so a healthy
         // core cannot be delivered before its dependent layout is known.
         if input.header.stream_type != StreamType::Dependent
@@ -1305,13 +1351,12 @@ impl ProgramDecoder {
 
     fn push_position(&mut self, input: &FrameInput<'_>, damaged: bool) -> Result<()> {
         if damaged {
+            self.unit.finish_first(input.header);
             let Some(trusted) = self.unit.for_damaged(input) else {
                 return self.unbound_crc(input);
             };
-            let mut header = trusted.header.clone();
-            header.frame_bytes = input.header.frame_bytes;
-            let mut effective = input.with_header(&header);
-            effective.chanmap = trusted.chanmap;
+            let trusted = trusted.for_input(input);
+            let effective = trusted.bind(input);
             self.push_group(&effective)?;
             self.unit.record(&effective, true);
         } else {
@@ -1417,10 +1462,8 @@ impl ProgramDecoder {
             let Some(trusted) = self.unit.for_damaged(input) else {
                 return Ok(());
             };
-            let mut header = trusted.header.clone();
-            header.frame_bytes = input.header.frame_bytes;
-            let mut effective = input.with_header(&header);
-            effective.chanmap = trusted.chanmap;
+            let trusted = trusted.for_input(input);
+            let effective = trusted.bind(input);
             return self.settle_group(Some(&effective));
         }
         self.settle_group(next)

@@ -1522,13 +1522,8 @@ fn joc_pcm_with(
         core_samples += frame.leading_silence as usize;
         rate = frame.core().header.sample_rate;
         let carrier = &frame.metadata_part().decoded;
-        let skip = if frame.unresolved_crc {
-            &[]
-        } else {
-            carrier.skip_fields.as_slice()
-        };
         let payloads = frame_payloads(
-            skip,
+            frame.metadata_skip_fields(),
             if opts.sparse_as_printed {
                 SparseReading::AsPrinted
             } else {
@@ -1980,11 +1975,6 @@ pub fn write_as(
             }
         }
         let carrier = &frame.metadata_part().decoded;
-        let skip = if frame.unresolved_crc {
-            &[]
-        } else {
-            carrier.skip_fields.as_slice()
-        };
         let FramePayloads {
             oamd: oamds,
             joc,
@@ -1993,7 +1983,7 @@ pub fn write_as(
             joc_reserved,
             container_failed,
         } = frame_payloads(
-            skip,
+            frame.metadata_skip_fields(),
             if opts.sparse_as_printed {
                 SparseReading::AsPrinted
             } else {
