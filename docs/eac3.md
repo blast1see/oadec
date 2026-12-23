@@ -1063,7 +1063,11 @@ or end of stream arrives first without a usable layout, the decoder keeps
 the healthy frames and omits the unresolved syncframes. Their CRC failures
 are counted in the default decode. A later unit can establish the layout
 if delivery has yet to open, or update it for outputs that follow layout
-changes. An entirely damaged stream may therefore produce no audio.
+changes. An entirely damaged stream can produce no audio. When a particular
+programme or every programme is requested, a stream whose CRC failures
+leave none to identify is reported with the CRC count and exits 2.
+An all-programmes report includes the input's unresolved CRC failures
+separately from the verdicts of the programmes it could identify.
 
 JOC matrices, clip gain and object metadata already read from valid frames
 hold through a concealed carrier. It supplies no metadata events. An initial

@@ -347,7 +347,13 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         });
         crate::samples::write_report(&input, path, format!("{stats:#}\n").as_bytes())?;
     }
-    let combined = combined_exit_code(members.iter().map(|(_, m)| m.exit_code()));
+    let unassigned_crc = end.unassigned_crc_syncframes;
+    let combined = combined_exit_code(
+        members
+            .iter()
+            .map(|(_, m)| m.exit_code())
+            .chain((unassigned_crc > 0).then_some(7)),
+    );
     if crate::events::active() {
         for (id, member) in &members {
             if let MemberEnd::Failed { error, .. } = member {
@@ -370,7 +376,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             crate::events::clipping(count, packed, Some(event_member(asked.every, *id)));
         }
     }
-    let report = report(
+    let mut report = report(
         &name,
         asked,
         end.format.name(),
@@ -379,6 +385,13 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         &written,
         combined,
     );
+    if unassigned_crc > 0 {
+        report["unassigned_crc_syncframes"] = json!(unassigned_crc);
+        writeln!(
+            err,
+            "integrity: {unassigned_crc} E-AC-3 syncframes concealed without a programme report"
+        )?;
+    }
     if let Some(path) = &asked.report {
         let text = format!("{report:#}\n");
         if path.as_os_str() == crate::pipe::STDOUT {

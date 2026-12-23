@@ -1608,6 +1608,7 @@ pub(crate) struct Pass {
     concealed: u64,
     crc_concealed: u64,
     crc_concealed_delivered: u64,
+    input_crc_failures: u64,
     syntax_concealed: u64,
     first_syntax_concealed: Option<u64>,
     /// The programme whose decode the experimental decorrelation was on
@@ -2607,6 +2608,11 @@ impl Walk {
         }
     }
 
+    /// Whether the concealment policy withholds this syncframe's body.
+    pub(crate) fn conceals_crc(&self, input: &oadec_eac3::FrameInput<'_>) -> bool {
+        self.dec.conceals_crc(input)
+    }
+
     /// The findings so far.
     pub(crate) fn diag(&self) -> &Diag {
         &self.diag
@@ -2674,6 +2680,9 @@ impl Walk {
         // the independent frame before this one, if it waited for this one
         self.settle(Some(input), on_pcm)?;
         let damaged = self.dec.conceals_crc(input);
+        if damaged {
+            self.p.input_crc_failures += 1;
+        }
         if let Some(h) = self.dec.header_for(input) {
             let mut header = h.clone();
             header.frame_bytes = input.header().frame_bytes;
@@ -2738,7 +2747,16 @@ impl Walk {
             mut seen,
             ..
         } = self;
-        dec.finish().map_err(programme_missing)?;
+        if let Err(error) = dec.finish() {
+            if let Eac3Error::ProgrammeNotFound { wanted, .. } = &error
+                && p.input_crc_failures > 0
+            {
+                let error =
+                    crate::calls::no_stream(format!("could not identify programme {wanted}"));
+                return Err(unidentified_crc(error, p.input_crc_failures));
+            }
+            return Err(programme_missing(error));
+        }
         while let Some(frame) = dec.pop() {
             account(&mut p, &frame, &mut on_pcm, &mut diag)?;
         }
@@ -3617,8 +3635,14 @@ fn decorrelation_said(done: &[(oadec_eac3::DecorrelationStatus, u64)]) -> String
         .join("; ")
 }
 
+/// Reports failed checksums when programme discovery cannot deliver audio.
+pub(crate) fn unidentified_crc(error: anyhow::Error, count: u64) -> anyhow::Error {
+    error.context(format!("{count} E-AC-3 syncframes failed CRC in the input"))
+}
+
 /// What is said of a stream that has frames none of which decodes: there is
 /// nothing to report of it but that.
+/// What is said of a stream that has frames none of which decodes.
 pub(crate) fn no_frames(name: &str) -> String {
     format!("{name}: no decodable frames")
 }

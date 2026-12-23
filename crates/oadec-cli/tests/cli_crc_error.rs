@@ -435,6 +435,24 @@ fn an_entirely_damaged_stream_reports_crc_without_opening_pcm() {
     assert!(said.contains("no audio was written"), "{said}");
     assert!(!said.contains("no decodable frames"), "{said}");
     assert!(!output.exists());
+    for programme in ["0", "all"] {
+        let result = run(
+            &[
+                "decode",
+                "-",
+                "--format",
+                "pcm",
+                "-o",
+                path(&output),
+                "--programme",
+                programme,
+            ],
+            Some(&broken),
+        );
+        let said = status(&result, 2);
+        assert!(said.contains("4 E-AC-3 syncframes failed CRC"), "{said}");
+        assert!(!output.exists());
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

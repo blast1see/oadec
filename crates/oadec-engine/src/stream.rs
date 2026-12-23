@@ -696,7 +696,7 @@ impl StreamDecoder {
     /// a start past its end, deliver nothing, and the error says so by its
     /// kind: [`crate::Error::NoStream`].
     pub fn finish(self, sink: &mut dyn StreamSink) -> Result<StreamEnd> {
-        let (_, mut members) = self.finish_members(&mut One(sink))?;
+        let mut members = self.finish_members(&mut One(sink))?.members;
         // a decode of one has one member, and fails where it does
         match members.pop() {
             Some((_, MemberEnd::Ended(end))) => Ok(*end),
@@ -707,10 +707,7 @@ impl StreamDecoder {
 
     /// [`Self::finish`], every member: the syntax of the stream, and what
     /// each member came to, by its id in ascending order.
-    fn finish_members(
-        mut self,
-        sink: &mut dyn EverySink,
-    ) -> Result<(Format, Vec<(u8, MemberEnd)>)> {
+    fn finish_members(mut self, sink: &mut dyn EverySink) -> Result<FinishedMembers> {
         self.going()?;
         let codec = match self.codec.take() {
             Some(codec) => codec,
@@ -722,13 +719,20 @@ impl StreamDecoder {
             }
         };
         let elapsed = || self.started.elapsed().as_secs_f64();
-        let (format, mut members) = match codec {
-            Codec::TrueHd(t) => t.finish(&self.options, self.pushed, sink, elapsed)?,
+        let mut finished = match codec {
+            Codec::TrueHd(t) => {
+                let (format, members) = t.finish(&self.options, self.pushed, sink, elapsed)?;
+                FinishedMembers {
+                    format,
+                    members,
+                    unassigned_crc_syncframes: 0,
+                }
+            }
             Codec::Ac3(a) => a.finish(&self.options, self.pushed, sink, elapsed)?,
         };
-        members.sort_by_key(|(id, _)| *id);
+        finished.members.sort_by_key(|(id, _)| *id);
         self.walking.finish(self.pushed);
-        Ok((format, members))
+        Ok(finished)
     }
 
     /// Tells `sink` everything decoded so far: what waits for the checks of
@@ -1715,6 +1719,7 @@ struct Ac3 {
     lanes: Vec<Ac3Lane>,
     /// Every programme is a member, and not the one the options name.
     every: bool,
+    input_crc_failures: u64,
 }
 
 /// One programme of an AC-3 family stream as it arrives.
@@ -1958,6 +1963,7 @@ impl Ac3 {
             splitter: Splitter::new(eac3::READ_BYTES),
             lanes,
             every,
+            input_crc_failures: 0,
         }
     }
 
@@ -2007,6 +2013,9 @@ impl Ac3 {
                 } => {
                     walking.at(offset);
                     let input = FrameInput::new(bytes, &header).at(offset);
+                    if self.every && self.lanes[0].walk.conceals_crc(&input) {
+                        self.input_crc_failures += 1;
+                    }
                     for lane in &mut self.lanes {
                         if lane.failed.is_some() {
                             continue;
@@ -2026,7 +2035,7 @@ impl Ac3 {
         pushed: u64,
         sink: &mut dyn EverySink,
         elapsed: impl Fn() -> f64,
-    ) -> Result<(Format, Vec<(u8, MemberEnd)>)> {
+    ) -> Result<FinishedMembers> {
         self.splitter.finish();
         let mut nobody = Walking::of(None, "reading", 0);
         self.split(&mut nobody, sink)?;
@@ -2034,6 +2043,7 @@ impl Ac3 {
             splitter,
             lanes,
             every,
+            input_crc_failures: input_crc,
         } = self;
         let elapsed = elapsed();
         let mut members = Vec::new();
@@ -2055,7 +2065,13 @@ impl Ac3 {
             }
         }
         if members.is_empty() {
-            // no frame of any programme came: the stream held nothing
+            if input_crc > 0 {
+                let error = crate::calls::no_stream(format!(
+                    "could not identify any programme in {}",
+                    options.name
+                ));
+                return Err(eac3::unidentified_crc(error, input_crc));
+            }
             return Err(crate::info::no_stream_named(&options.name));
         }
         let format = members
@@ -2065,7 +2081,18 @@ impl Ac3 {
                 MemberEnd::Failed { .. } => None,
             })
             .unwrap_or(Format::Eac3);
-        Ok((format, members))
+        let reported_crc: u64 = members
+            .iter()
+            .filter_map(|(_, member)| match member {
+                MemberEnd::Ended(end) => Some(end.crc_concealed_syncframes()),
+                MemberEnd::Failed { .. } => None,
+            })
+            .sum();
+        Ok(FinishedMembers {
+            format,
+            members,
+            unassigned_crc_syncframes: input_crc.saturating_sub(reported_crc),
+        })
     }
 }
 
@@ -2352,10 +2379,18 @@ pub struct EveryEnd {
     pub format: Format,
     /// Each member, by its id in ascending order.
     pub members: Vec<(u8, MemberEnd)>,
+    /// E-AC-3 CRC failures absent from the individual programme reports.
+    pub unassigned_crc_syncframes: u64,
     /// Bytes of the stream read, once each.
     pub bytes: u64,
     /// How the queue between the reader and the decode was used.
     pub queue: QueueStats,
+}
+
+struct FinishedMembers {
+    format: Format,
+    members: Vec<(u8, MemberEnd)>,
+    unassigned_crc_syncframes: u64,
 }
 
 /// Reads `from` once, to its end, on a thread of its own, as
@@ -2386,7 +2421,11 @@ pub fn decode_reader_every(
 ) -> Result<EveryEnd> {
     let (decoder, high_water, read) =
         read_through(from, StreamDecoder::of_every(options, every), sink)?;
-    let (format, mut members) = decoder.finish_members(sink)?;
+    let FinishedMembers {
+        format,
+        mut members,
+        unassigned_crc_syncframes,
+    } = decoder.finish_members(sink)?;
     sink.flush()?;
     let mut queue = QueueStats {
         bound: QUEUE_PIECES,
@@ -2405,6 +2444,7 @@ pub fn decode_reader_every(
     Ok(EveryEnd {
         format,
         members,
+        unassigned_crc_syncframes,
         bytes: read,
         queue,
     })
