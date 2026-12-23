@@ -568,6 +568,23 @@ pub(crate) fn interleave(bytes: &mut Vec<u8>, pcm: &[&[f32]], order: &[usize], s
     }
 }
 
+pub(crate) fn pcm_silence<E>(
+    mut samples: u64,
+    channels: usize,
+    mut write: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    if samples > 0 {
+        let row = channels * size_of::<f32>();
+        let bytes = [0; 4096];
+        while samples > 0 {
+            let count = samples.min((bytes.len() / row) as u64);
+            write(&bytes[..count as usize * row])?;
+            samples -= count;
+        }
+    }
+    Ok(())
+}
+
 /// WAVE channel mask bits in WAVE order.
 ///
 /// Zero when the programme holds a location WAVE cannot name (the
@@ -3049,6 +3066,7 @@ fn account(
     let index = frame.index;
     let d = frame.core();
     p.frames += 1;
+    p.samples += frame.leading_silence;
     p.crc_concealed_delivered += frame
         .parts
         .iter()
@@ -3130,7 +3148,7 @@ fn account(
     // substream declares one.
     let carrier = &frame.metadata_part().decoded;
     let extension = carrier.bsi.joc_extension();
-    if !carrier.crc_concealed {
+    if !carrier.crc_concealed && !frame.unresolved_crc {
         p.emdf.scan_frame(
             index,
             &carrier.skip_fields,
@@ -3642,7 +3660,6 @@ pub(crate) fn unidentified_crc(error: anyhow::Error, count: u64) -> anyhow::Erro
 
 /// What is said of a stream that has frames none of which decodes: there is
 /// nothing to report of it but that.
-/// What is said of a stream that has frames none of which decodes.
 pub(crate) fn no_frames(name: &str) -> String {
     format!("{name}: no decodable frames")
 }
@@ -4829,6 +4846,9 @@ pub fn decode_into(
             }
             let pcm = fit_channels(&opened, &chans, pcm, &silence);
             interleave(&mut bytes, &pcm, &order, frame.samples());
+            pcm_silence(frame.leading_silence, opened.len(), |chunk| {
+                sink.write(chunk)
+            })?;
             sink.write(&bytes)?;
             Ok(())
         },

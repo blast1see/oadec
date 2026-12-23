@@ -260,10 +260,11 @@ decode of the file; a test holds it on every object fixture, with and without
 
 An E-AC-3 stream is decoded to objects in one pass. The CRC policy is the same
 as from a file. With the default policy, a damaged carrier contributes the
-duration of its position in the trustworthy access unit without updating
-object metadata. The decoder can wait for a usable channel layout before
-opening the output. Once usable JOC and Object Audio Metadata arrive, it
-writes silence for the recovered prefix, then fades in over one block.
+duration of its resolved slot without updating object metadata. The decoder
+keeps a sample count for unresolved initial cores and can wait for a usable
+channel layout before opening the output. Once usable JOC and Object Audio
+Metadata arrive, it writes silence for the recovered prefix, then fades in
+over one block.
 See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc) for the wait bound.
 A TrueHD stream takes its programme (the bed and the number of objects) from
 the major sync, as from a file. The checks of `verify`, which a decode of a

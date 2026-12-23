@@ -1519,10 +1519,16 @@ fn joc_pcm_with(
     let mut leading_frames = 0;
 
     let mut handle = |frame: &ProgramFrame| -> Result<()> {
+        core_samples += frame.leading_silence as usize;
         rate = frame.core().header.sample_rate;
         let carrier = &frame.metadata_part().decoded;
+        let skip = if frame.unresolved_crc {
+            &[]
+        } else {
+            carrier.skip_fields.as_slice()
+        };
         let payloads = frame_payloads(
-            &carrier.skip_fields,
+            skip,
             if opts.sparse_as_printed {
                 SparseReading::AsPrinted
             } else {
@@ -1537,7 +1543,7 @@ fn joc_pcm_with(
                 .map(Joc::header)
                 .or(payloads.joc_reserved)
             else {
-                if carrier.crc_concealed || frame.unresolved_crc || leading_frames > 0 {
+                if carrier.crc_concealed || frame.unresolved_crc || core_samples > 0 {
                     leading_frames += 1;
                     core_samples += frame.samples();
                     return Ok(());
@@ -1945,6 +1951,7 @@ pub fn write_as(
     let mut rows: Vec<i32> = Vec::new();
 
     let mut handle = |frame: &ProgramFrame| -> Result<()> {
+        core_samples += frame.leading_silence;
         let frame_index = frame.index;
         let d = frame.core();
         if tally.rate_stop.is_some() {
@@ -1973,6 +1980,11 @@ pub fn write_as(
             }
         }
         let carrier = &frame.metadata_part().decoded;
+        let skip = if frame.unresolved_crc {
+            &[]
+        } else {
+            carrier.skip_fields.as_slice()
+        };
         let FramePayloads {
             oamd: oamds,
             joc,
@@ -1981,7 +1993,7 @@ pub fn write_as(
             joc_reserved,
             container_failed,
         } = frame_payloads(
-            &carrier.skip_fields,
+            skip,
             if opts.sparse_as_printed {
                 SparseReading::AsPrinted
             } else {
@@ -1990,7 +2002,9 @@ pub fn write_as(
             // silence in the place of a frame that would not decode has no
             // container to lose: the frame is counted as what it is, once,
             // and the matrices of the frame before hold over it
-            !carrier.concealed && matches!(carrier.bsi.joc_extension(), Some((true, _))),
+            !frame.unresolved_crc
+                && !carrier.concealed
+                && matches!(carrier.bsi.joc_extension(), Some((true, _))),
         );
         tally.payload_errors += errors;
         tally.joc_size_mismatches += joc_size_mismatches;
@@ -2022,7 +2036,7 @@ pub fn write_as(
         let frame_start = core_samples;
         if program.is_none() {
             if carrier.crc_concealed
-                || ((frame.unresolved_crc || leading_frames > 0)
+                || ((frame.unresolved_crc || core_samples > 0)
                     && (oamds.is_empty() || (joc.is_none() && joc_reserved.is_none())))
             {
                 leading_frames += 1;

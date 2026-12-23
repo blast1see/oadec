@@ -1591,7 +1591,27 @@ struct Groups {
 #[derive(Debug)]
 enum Out {
     Event(StreamEvent),
-    Pcm(u64, Vec<u8>),
+    Pcm(u64, Vec<u8>, u64, usize),
+}
+
+impl Out {
+    fn tell(self, id: u8, sink: &mut dyn EverySink) -> Result<()> {
+        match self {
+            Self::Event(event) => sink.event(id, &event),
+            Self::Pcm(unit, bytes, leading, channels) => {
+                eac3::pcm_silence(leading, channels, |bytes| {
+                    sink.pcm(id, PcmFrame { unit, bytes })
+                })?;
+                sink.pcm(
+                    id,
+                    PcmFrame {
+                        unit,
+                        bytes: &bytes,
+                    },
+                )
+            }
+        }
+    }
 }
 
 impl Groups {
@@ -1696,8 +1716,13 @@ impl Groups {
         let pcm = eac3::fit_channels(&self.channels, &chans, pcm, &self.silence);
         let mut bytes = Vec::new();
         eac3::interleave(&mut bytes, &pcm, &self.order, frame.samples());
-        self.samples += frame.samples() as u64;
-        self.told.push(Out::Pcm(frame.index, bytes));
+        self.samples += frame.leading_silence + frame.samples() as u64;
+        self.told.push(Out::Pcm(
+            frame.index,
+            bytes,
+            frame.leading_silence,
+            self.channels.len(),
+        ));
         Ok(())
     }
 }
@@ -1853,16 +1878,7 @@ impl Ac3Lane {
             sink.event(id, &StreamEvent::Finding(f))?;
         }
         for out in self.groups.told.drain(..) {
-            match out {
-                Out::Pcm(unit, bytes) => sink.pcm(
-                    id,
-                    PcmFrame {
-                        unit,
-                        bytes: &bytes,
-                    },
-                )?,
-                Out::Event(event) => sink.event(id, &event)?,
-            }
+            out.tell(id, sink)?;
         }
         Ok(())
     }
@@ -1907,16 +1923,7 @@ impl Ac3Lane {
             sink.event(id, &StreamEvent::Finding(f))?;
         }
         for out in groups.told.drain(..) {
-            match out {
-                Out::Pcm(unit, bytes) => sink.pcm(
-                    id,
-                    PcmFrame {
-                        unit,
-                        bytes: &bytes,
-                    },
-                )?,
-                Out::Event(event) => sink.event(id, &event)?,
-            }
+            out.tell(id, sink)?;
         }
         let Some(report) = eac3::Report::delivered(&options.name, pass, elapsed) else {
             return Err(crate::info::no_stream_named(&options.name));
