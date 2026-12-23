@@ -8265,6 +8265,16 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/decode.rs',
      'let count = check.unannounced_branches;',
      'let count = check.unannounced_branches.saturating_sub(1);'),
+
+    # --- round 17 P2: a segment trailer that spells a termination word -------
+    ('r17-p2-leave-the-trailer-after-a-new-terminator',
+     'crates/oadec-truehd/src/repair.rs',
+     'changed |= put_segment_trailer(segment, at + 4);',
+     'changed |= false;'),
+    ('r17-p2-count-the-terminator-as-one-word',
+     'crates/oadec-truehd/src/repair.rs',
+     'changed |= put_segment_trailer(segment, at + 4);',
+     'changed |= put_segment_trailer(segment, at + 2);'),
 ]
 
 
