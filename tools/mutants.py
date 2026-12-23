@@ -8231,6 +8231,15 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/output.rs',
      "wide.iter().position(|&ch| ch == u16::from(b':'))",
      "wide.iter().position(|&ch| ch == u16::from(b':') && false)"),
+    # --- round 17 P2: a segment trailer that spells a termination word -------
+    ('r17-p2-leave-the-trailer-after-a-new-terminator',
+     'crates/oadec-truehd/src/repair.rs',
+     'changed |= put_segment_trailer(segment, at + 4);',
+     'changed |= false;'),
+    ('r17-p2-count-the-terminator-as-one-word',
+     'crates/oadec-truehd/src/repair.rs',
+     'changed |= put_segment_trailer(segment, at + 4);',
+     'changed |= put_segment_trailer(segment, at + 2);'),
 ]
 
 
