@@ -8460,6 +8460,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/object_stream.rs',
      '                out.missed_output(pending)?;\n                return out.stop(index, unit.offset, what);',
      '                return out.stop(index, unit.offset, what);'),
+    ('r17-p5-count-unchanged-adm-tail-ramps',
+     'crates/oadec-spatial/src/adm.rs',
+     'if !real && previous_ramp != Some(s.ramp) && s.ramp != INTERPOLATION_SAMPLES {',
+     'if !real && previous_ramp == Some(s.ramp) && s.ramp != INTERPOLATION_SAMPLES {'),
 ]
 
 
