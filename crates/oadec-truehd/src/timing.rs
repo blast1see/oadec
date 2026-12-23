@@ -104,20 +104,27 @@ pub struct Branch {
     pub advance: u32,
     /// The conditions.
     pub conditions: BranchConditions,
-    /// A non-restart unit exhausted the advance before this same-rate jump.
-    pub advance_underflow: bool,
+    /// Delivery evidence that makes this same-rate jump invalid.
+    pub delivery_shortfall: Option<TimingShortfall>,
+}
+
+/// The first suspect access unit of a restart interval and its sample shortfall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingShortfall {
+    pub unit: u64,
+    pub samples: u32,
 }
 
 impl Branch {
     /// Whether the jump is a valid seamless branch.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.conditions.is_valid() && !self.advance_underflow
+        self.conditions.is_valid() && self.delivery_shortfall.is_none()
     }
 
     /// A valid branch with an output jump and no peak data rate change.
     #[must_use]
-    pub fn is_unannounced(&self) -> bool {
+    pub fn is_same_rate_jump(&self) -> bool {
         self.output_jump && !self.rate_change && self.is_valid()
     }
 }
@@ -137,6 +144,8 @@ pub struct RestartTiming {
     pub duplicate_timing: bool,
     /// The access unit was judged as a branch (valid or not) at this header.
     pub branch: Option<Branch>,
+    /// The first late unit in the interval just closed without an error.
+    pub missed_output: Option<TimingShortfall>,
 }
 
 /// The model.
@@ -153,7 +162,8 @@ pub struct TimingModel {
     prev_fifo: u32,
     advance: Option<u32>,
     prev_advance: Option<u32>,
-    advance_underflow: bool,
+    first_late: Option<TimingShortfall>,
+    first_short_wait: Option<u64>,
     input_jump: bool,
     /// Implied output timing of the current access unit per substream.
     implied: [Option<u16>; MAX_PRESENTATIONS],
@@ -219,7 +229,8 @@ impl TimingModel {
             prev_fifo: 0,
             advance: None,
             prev_advance: None,
-            advance_underflow: false,
+            first_late: None,
+            first_short_wait: None,
             input_jump: false,
             implied: [None; MAX_PRESENTATIONS],
             last_output_timing: [None; MAX_PRESENTATIONS],
@@ -374,6 +385,28 @@ impl TimingModel {
                     .wrapping_sub(self.input_timing),
             );
             self.advance = Some(advance);
+            let late = self.first_late.take();
+            let short_wait = self.first_short_wait.take();
+            let mut delivery_shortfall = None;
+            if !self.rate_changed_this_unit {
+                if r.output_delta.is_some_and(|delta| {
+                    delta > 0 && delta < 0x8000 && u32::from(delta).is_multiple_of(spa)
+                }) {
+                    delivery_shortfall = late.or_else(|| {
+                        let unit = short_wait?;
+                        let wait = |a| ((a + spa) & 0xFFFF) as i32;
+                        let interval = wait(self.prev_advance?) + spa as i32 - wait(advance);
+                        let shortfall = self.prev_fifo as i32 - interval;
+                        (shortfall > 0).then_some(TimingShortfall {
+                            unit,
+                            samples: shortfall as u32,
+                        })
+                    });
+                }
+                if delivery_shortfall.is_none() {
+                    r.missed_output = late;
+                }
+            }
             if (r.output_jump || self.input_jump || self.rate_changed_this_unit)
                 && !self.judged_this_unit
                 && self.has_prev
@@ -410,11 +443,7 @@ impl TimingModel {
                     prev_advance,
                     advance,
                     conditions,
-                    advance_underflow: self.advance_underflow
-                        && !self.rate_changed_this_unit
-                        && r.output_delta.is_some_and(|delta| {
-                            delta > 0 && delta < 0x8000 && u32::from(delta).is_multiple_of(spa)
-                        }),
+                    delivery_shortfall,
                 };
                 self.valid_branch_this_unit = branch.is_valid();
                 if branch.is_valid() {
@@ -435,7 +464,6 @@ impl TimingModel {
                     self.gap_at(r.output_delta)
                 };
             }
-            self.advance_underflow = false;
             self.judged_this_unit = true;
         }
         // The branch is a property of the access unit. Every substream restarts
@@ -476,27 +504,47 @@ impl TimingModel {
 
     /// Ends the current access unit.
     pub fn end_unit(&mut self) {
-        // A restart can account for its own jump. Only an earlier unit with
-        // no restart can leave evidence of advance wrapping below zero.
-        let spa = self.config.samples_per_au;
-        if !self.judged_this_unit
-            && self.interval > spa
-            && self.interval < 0x8000
-            && let Some(a) = self.prev_advance
-            && a + spa < self.interval
-            && a + spa <= self.config.samples_per_75ms()
-        {
-            self.advance_underflow = true;
-        }
         self.prev_input_timing = self.input_timing;
         self.prev_length_words = self.length_words;
         self.prev_fifo = self.fifo;
         self.prev_peak_data_rate = self.config.peak_data_rate;
-        if let Some(a) = self.advance {
-            self.prev_advance = Some(a);
+        if let Some(current) = self.advance {
+            // A wait shorter than one unit makes advance negative. With an
+            // input interval below half a turn, it wraps into the upper half.
+            if current >= 0x8000 && !self.judged_this_unit {
+                self.remember_short_wait();
+            }
+            self.prev_advance = Some(current);
         }
         self.has_prev = true;
         self.units += 1;
+    }
+
+    fn remember_short_wait(&mut self) {
+        if self.interval < 0x8000
+            && let Some(a) = self.prev_advance
+            && self.first_late.is_none()
+        {
+            let spa = self.config.samples_per_au;
+            let prior_wait = (a + spa) & 0xFFFF;
+            if self.interval > prior_wait && prior_wait <= self.config.samples_per_75ms() {
+                let wait = (prior_wait + spa) as i32 - self.interval as i32;
+                if wait < 0 {
+                    self.first_late = Some(TimingShortfall {
+                        unit: self.units,
+                        samples: wait.unsigned_abs(),
+                    });
+                } else if self.first_short_wait.is_none() {
+                    self.first_short_wait = Some(self.units);
+                }
+            }
+        }
+    }
+
+    /// The first late unit in the open restart interval, if the stream ends here.
+    #[must_use]
+    pub fn pending_missed_output(&self) -> Option<TimingShortfall> {
+        self.first_late
     }
 
     /// Access units seen.
@@ -588,7 +636,7 @@ mod tests {
     fn a_continuous_clock_wrap_does_not_exhaust_the_advance() {
         let mut m = TimingModel::new(cfg());
         run_continuous(&mut m, 65496, 0, 17);
-        assert!(!m.advance_underflow);
+        assert!(m.pending_missed_output().is_none());
         assert_eq!((m.input_jumps, m.output_jumps), (0, 0));
         assert!(m.branches.is_empty());
     }
@@ -619,21 +667,19 @@ mod tests {
             };
             let limit = c.samples_per_75ms() as u16 - spa;
             for (advance, interval, underflow) in [
-                (2 * spa, 2 * spa, false), // one unit less than the advance
-                (2 * spa, 3 * spa, false), // exact exhaustion
-                (2 * spa, 4 * spa, true),  // one unit more than the advance
-                (limit - 1, limit + spa + 1, true),
-                (limit, limit + spa + 1, true),
-                (limit + 1, limit + spa + 2, false),
+                (2 * spa, 3 * spa, false), // one unit less than the wait
+                (2 * spa, 4 * spa, false), // exact exhaustion
+                (2 * spa, 5 * spa, true),  // one unit more than the wait
+                (limit - 1, limit + 2 * spa + 1, true),
+                (limit, limit + 2 * spa + 1, true),
+                (limit + 1, limit + 2 * spa + 2, false),
                 (0, 32767, true),
                 (0, 32768, false),
             ] {
-                let mut m = before_restart(c, advance, interval);
-                let output = 1000 + advance + 5 * spa;
-                m.begin_unit(output - spa, 1);
-                let branch = m.restart_header(0, output).branch.expect("output jump");
+                let m = before_restart(c, advance, interval);
                 assert_eq!(
-                    branch.advance_underflow, underflow,
+                    m.pending_missed_output().is_some(),
+                    underflow,
                     "{fs}, {advance}, {interval}"
                 );
             }
@@ -663,9 +709,9 @@ mod tests {
             m.begin_unit(output - 40, 1);
             let b = m.restart_header(0, output).branch.expect("output jump");
             assert!(b.conditions.is_valid(), "{b:?}");
-            assert_eq!(b.advance_underflow, invalid, "{b:?}");
+            assert_eq!(b.delivery_shortfall.is_some(), invalid, "{b:?}");
             assert_eq!(b.is_valid(), !invalid, "{b:?}");
-            assert_eq!(b.is_unannounced(), warning, "{b:?}");
+            assert_eq!(b.is_same_rate_jump(), warning, "{b:?}");
         }
     }
 
@@ -687,14 +733,17 @@ mod tests {
                 }
                 assert_eq!(rt.branch, branch);
             }
-            assert_eq!(branch.is_some_and(|b| b.advance_underflow), jumps[0]);
+            assert_eq!(
+                branch.is_some_and(|b| b.delivery_shortfall.is_some()),
+                jumps[0]
+            );
             assert_eq!(m.invalid_branches(), usize::from(jumps[0]));
             m.end_unit();
-            assert!(!m.advance_underflow);
+            assert!(m.pending_missed_output().is_none());
         }
         let mut m = before_restart(cfg(), 0, 120);
         m.begin_again(cfg());
-        assert!(!m.advance_underflow);
+        assert!(m.pending_missed_output().is_none());
     }
 
     #[test]
@@ -707,7 +756,7 @@ mod tests {
         assert_eq!(m.prev_advance, Some(0));
         m.begin_unit(1240, 1);
         let b = m.restart_header(0, 1280).branch.expect("output jump");
-        assert!(b.advance_underflow);
+        assert!(b.delivery_shortfall.is_some());
         assert!(!b.is_valid());
     }
 

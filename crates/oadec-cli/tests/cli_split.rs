@@ -170,8 +170,7 @@ fn a_truehd_stream_is_split_where_its_configuration_changes() {
 /// A presentation a change takes away ends its part, nothing is written
 /// while it is gone, and the change that brings it back opens the next part:
 /// the object presentation of a scene, a stereo stream that has none, and
-/// the scene again. The verdict is that of the stream: the second join is an
-/// invalid seamless branch, which `verify` counts.
+/// the scene again. Each sample-rate change starts its timing model again.
 #[test]
 fn a_presentation_gone_and_back_is_two_parts_and_no_silence() {
     let dir = temp("gone");
@@ -197,8 +196,7 @@ fn a_presentation_gone_and_back_is_two_parts_and_no_silence() {
         ],
         &out,
     );
-    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
-    assert!(text(&ran.stderr).contains("not a valid seamless branch"));
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
     assert!(std::fs::read(&out).unwrap() == objects, "the first part");
     assert!(
         std::fs::read(dir.join("objects.002")).unwrap() == objects,
@@ -536,8 +534,7 @@ fn damf_set(base: &Path) -> (Vec<u8>, Vec<u8>) {
 /// gap and one after it under split, each as the object part alone writes
 /// it, from a file and from standard input alike; the loss report is one
 /// a set. Without split the output ends where the presentation goes away.
-/// The followed change is no fault; the timing of the units laid end to
-/// end is (exit 7), the first problem either way.
+/// The two sample rates have separate clocks. A split follows both changes.
 #[test]
 fn a_truehd_object_output_is_split_into_sets() {
     let dir = temp("damf");
@@ -553,12 +550,7 @@ fn a_truehd_object_output_is_split_into_sets() {
     args.extend_from_slice(&["--loss-report", losses.to_str().unwrap()]);
     let ran = decode(&dir, "both", &both, &args, &file);
     let said = text(&ran.stderr);
-    let joined = "first problem: access unit 2511: timing jump";
-    assert_eq!(ran.status.code(), Some(7), "{said}");
-    assert!(
-        said.contains(joined) && !said.contains("config.changed"),
-        "{said}"
-    );
+    assert_eq!(ran.status.code(), Some(0), "{said}");
     assert!(
         said.contains("split at access unit 2400 (byte 546456): the presentation is not in"),
         "{said}"
@@ -575,8 +567,7 @@ fn a_truehd_object_output_is_split_into_sets() {
     let mut args = split.to_vec();
     args.extend_from_slice(&["-o", piped.to_str().unwrap()]);
     let ran = decode_stdin(&both, &args);
-    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
-    assert!(text(&ran.stderr).contains(joined));
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
     assert_eq!(
         damf_set(&piped),
         damf_set(&alone),
@@ -592,7 +583,7 @@ fn a_truehd_object_output_is_split_into_sets() {
         &["--format", "adm", "--on-layout-change", "split"],
         &adm,
     );
-    assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
     assert!(dir.join("adm.wav").exists() && dir.join("adm.002.wav").exists());
     // without split: one set, the first part's
     let stop = dir.join("stop");

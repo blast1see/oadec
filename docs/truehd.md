@@ -897,25 +897,42 @@ A synthetic timing test checks that the previous access unit can fill the
 branch delivery interval exactly and that one more word fails both the FIFO
 duration and data-rate conditions.
 
-A unit without a restart header can arrive after the advance runs out and
-make the 16-bit advance wrap below zero. The model remembers this when the
-previous advance plus one unit fits in 75 ms and the input interval exceeds
-that sum but is less than half the clock range. At the next restart, an
-unchanged peak data rate and a forward output jump of whole access units
-below half the clock range make the branch invalid. `verify` reports
-`advance underflow before restart` separately from the four conditions.
+Within a restart interval, take the previous wait from input to output, add
+one access unit, and subtract the input timing interval. The check uses a
+previous wait of at most 75 ms and an input interval below half the clock
+range. A negative result means a non-restart unit arrived after its expected
+output time. A nonnegative result shorter than one access unit can still
+deliver the unit in time. For this second case the model checks the signed
+delivery interval at the next restart against the previous unit's minimum
+delivery duration. A shortfall in either case makes a same-rate jump invalid
+when its output clock moves forward by whole units below half the clock range.
+`verify` reports the first suspect unit and the shortfall in samples separately
+from the four conditions.
 
-A branch that passes these checks remains valid. If its output clock jumps
-without a peak data rate change, `timing.unannounced_branch` warns that access
-units may be missing or two segments may have been joined at the same peak data
-rate. The elementary stream does not distinguish those cases. The magnitude
-reads the 16-bit output jump forward in samples. All 441 timing jumps observed
-in 21 streams from one library changed the peak data rate. This is a measurement,
-and no known specification forbids a join at the same peak data rate.
-`verify --fail-on warning` fails on the warning. The file-to-file PCM decode
-prints a warning count and keeps its verdict. Decode reports in JSON carry
-the finding. Decoding still writes the samples at either side of the jump,
-and `verify --decode` counts the branch lossless checks it skipped.
+If the first late unit did not make the branch invalid, `timing.missed_output`
+warns once about that unit when the next restart arrives or the stream ends.
+A changed peak data rate at the restart suppresses that warning.
+
+`timing.same_rate_jump` warns when the output clock jumps at a valid branch
+without a change in peak data rate. Its magnitude is the forward reading of
+the jump modulo 65536, in samples. Large jumps also show the backward reading.
+A splice, repetition or missing units could account for the jump. The clocks
+do not determine the cause. All 177 valid output timing jumps measured in 15
+streams from one library changed the peak data rate. No known specification
+forbids a join at the same peak data rate.
+
+`verify --fail-on warning` fails on either warning. PCM decode, DAMF, ADM and
+render deliveries report these warnings on stderr and JSON decode reports
+carry them. The warnings alone leave their exit code unchanged. Metadata-only
+object extraction uses its separate metadata checks. The lossless check at a
+branch is skipped because the new restart's check word may cover samples from
+the source segment's own history.
+
+The timing checks can miss these losses:
+
+- A loss of a whole number of turns of both clocks.
+- A loss in the interval before a splice that changes the peak data rate.
+- A loss shorter than the available wait in the final restart interval.
 
 A jump that is not a valid branch, at which both clocks move on, the input
 one by more than 75 ms (the longest interval the model lets two units of one

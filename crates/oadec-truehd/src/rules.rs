@@ -258,11 +258,19 @@ oadec_diag::catalog! {
         provenance: [spec(DOLBY_HL, "2.7"), measured(BRANCHES)],
     },
     /// A valid seamless branch whose peak data rate did not change.
-    TimingUnannouncedBranch {
-        id: "timing.unannounced_branch",
+    TimingSameRateJump {
+        id: "timing.same_rate_jump",
         severity: Warning,
         legacy: None,
-        summary: "an output timing jump at a valid branch with no peak data rate change; access units may be missing or two segments may have been joined at the same peak data rate, which the stream does not distinguish (magnitude: the forward reading in samples)",
+        summary: "an output timing jump with the same peak data rate (magnitude: the forward reading in samples modulo 65536). A splice, repetition or missing units could account for it",
+        provenance: [measured("docs/truehd.md")],
+    },
+    /// An access unit arrived after its expected output time.
+    TimingMissedOutput {
+        id: "timing.missed_output",
+        severity: Warning,
+        legacy: None,
+        summary: "the first access unit in a restart interval that arrived after its expected output time (magnitude: samples late). A following restart with a changed peak data rate suppresses the warning",
         provenance: [measured("docs/truehd.md")],
     },
     /// A timing jump that leaves a gap in the timeline the stream codes.

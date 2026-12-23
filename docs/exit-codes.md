@@ -225,10 +225,11 @@ told what a decode followed, and calls such a stream non-conformant as it
 always did. An object output of a TrueHD stream that splits (round 11; a set
 for each configuration) is judged the same way.
 
-A valid TrueHD branch with an output timing jump and the same peak data rate
-on both sides raises `timing.unannounced_branch`. This warning alone gives
-exit 7 under `verify --fail-on warning`. Default `verify` and file-to-file
-PCM decode report the warning and keep their verdict.
+A valid TrueHD branch with an output timing jump at the same peak data rate
+raises `timing.same_rate_jump`. `timing.missed_output` reports a late unit
+whose restart interval did not fail the timing check. These warnings give
+exit 7 under `verify --fail-on warning`. Default `verify` and decode report
+the warnings and keep their verdict.
 
 `decode -p all` writes every presentation to a file of its own, and
 `decode --programme all` every programme; each run exits with the code of

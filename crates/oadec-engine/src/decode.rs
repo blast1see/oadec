@@ -817,16 +817,34 @@ pub fn truehd_findings(
     f
 }
 
-fn print_timing_warnings(
-    check: &crate::verify::DeliveryCheck,
+fn timing_warning_lines(warnings: crate::verify::TimingWarnings) -> impl Iterator<Item = String> {
+    warnings.entries().map(|(rule, count)| {
+        let noun = if count == 1 { "finding" } else { "findings" };
+        format!("warning: {count} {rule} {noun}")
+    })
+}
+
+pub(crate) fn print_timing_warnings(
+    warnings: crate::verify::TimingWarnings,
     err: &mut dyn Write,
 ) -> io::Result<()> {
-    let count = check.unannounced_branches;
-    if count > 0 {
-        writeln!(
-            err,
-            "warning: {count} timing.unannounced_branch findings; access units may be missing or segments may have been joined at the same peak data rate"
-        )?;
+    for line in timing_warning_lines(warnings) {
+        writeln!(err, "{line}")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn stream_timing(
+    scan: &crate::scan::Scan,
+    sink: &mut dyn crate::stream::EverySink,
+    member: Option<u8>,
+) -> Result<()> {
+    if let Some(id) = member {
+        for line in
+            timing_warning_lines(crate::verify::TimingWarnings::from_tally(&scan.diag.tally))
+        {
+            sink.event(id, &crate::stream::StreamEvent::Remark(line))?;
+        }
     }
     Ok(())
 }
@@ -1459,7 +1477,7 @@ impl Decoded {
         let check = crate::verify::join_delivery_check(self.check)?;
         if let Some((source, err)) = delivery {
             check.say(source, None);
-            print_timing_warnings(&check, err)?;
+            print_timing_warnings(check.timing_warnings, err)?;
         }
         let stream = check.verdict;
         let mut f = truehd_findings(&self.pass, self.summary.stats.as_ref(), &stream);
@@ -1997,7 +2015,7 @@ pub fn run_every(
         return Err(crate::info::no_stream(source));
     };
     let checked = crate::verify::join_delivery_check(check)?;
-    print_timing_warnings(&checked, err)?;
+    print_timing_warnings(checked.timing_warnings, err)?;
     let stream = checked.verdict.clone();
     let elapsed = started.elapsed().as_secs_f64();
     let mut worst = Verdict::Clean;

@@ -161,30 +161,27 @@ fn a_truehd_cut_warns_at_a_restart_and_fails_after_advance_underflow() {
             let issue = find(if invalid {
                 "timing.invalid_branch"
             } else {
-                "timing.unannounced_branch"
+                "timing.same_rate_jump"
             })
             .unwrap();
             assert_eq!(issue["count"], 1, "{issue}");
-            assert_eq!(find("timing.unannounced_branch").is_some(), !invalid);
+            assert_eq!(find("timing.same_rate_jump").is_some(), !invalid);
             let text = oadec(&["verify", "--decode", &path]);
             let text = String::from_utf8_lossy(&text.stdout);
             assert!(text.contains("1 skipped at branches"), "{text}");
             if invalid {
                 let branch = &json["timing_stats"]["branches"][0];
-                for key in [
-                    "advance_step",
-                    "fifo_duration",
-                    "within_75ms",
-                    "data_rate",
-                    "advance_underflow",
-                ] {
+                for key in ["advance_step", "fifo_duration", "within_75ms", "data_rate"] {
                     assert_eq!(branch[key], true, "{branch}");
                 }
-                assert!(text.contains("advance underflow before restart"), "{text}");
+                assert_eq!(branch["first_suspect_unit"], from);
+                assert_eq!(branch["missing_samples"], spa);
+                assert!(text.contains("First delivery shortfall"), "{text}");
+                assert!(!text.contains("failed: none"), "{text}");
             } else {
                 assert_eq!(issue["severity"], "warning", "{issue}");
                 assert_eq!(issue["magnitude"], spa * (to - from), "{issue}");
-                assert!(text.contains("access units may be missing"), "{text}");
+                assert!(text.contains("missing units could explain"), "{text}");
             }
 
             let output = dir.join("cut.pcm");
@@ -205,7 +202,7 @@ fn a_truehd_cut_warns_at_a_restart_and_fails_after_advance_underflow() {
             assert_eq!(
                 warnings
                     .lines()
-                    .filter(|l| l.contains("warning: 1 timing.unannounced_branch"))
+                    .filter(|l| l.contains("warning: 1 timing.same_rate_jump finding"))
                     .count(),
                 usize::from(!invalid),
                 "{warnings}"
