@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-23
+
 ### Breaking
 
 Changes to the library's public items. The command line is not among them.
