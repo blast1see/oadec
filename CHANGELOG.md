@@ -79,9 +79,10 @@ Changes to the library's public items. The command line is not among them.
 - A TrueHD timing check starts again at a new sampling rate, so
   `decode --on-layout-change split` no longer exits 7 only because the two
   parts' clocks do not meet there.
-- `oamd` of an E-AC-3 stream is about a third faster, and `info`, `emdf` and
-  `verify` go the same way: a report that needs no sound no longer works out
-  the coefficients. What they say is the same, byte for byte.
+- `oamd` of an E-AC-3 stream takes 13 to 37 % less time on the eight streams
+  measured, and `info`, `emdf` and `verify` 14 to 21 % less on two of them: a
+  report that needs no sound no longer works out the coefficients. What they
+  say is the same, byte for byte.
 - The ADM loss report counts the ramps of an object's last events when the
   file leaves those events out because nothing else in them changes, so
   `ramp-replaced` can be higher than before. The file and the exit code are the
