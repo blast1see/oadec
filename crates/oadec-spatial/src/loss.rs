@@ -141,10 +141,18 @@ pub enum LossKind {
     OutOfOrderWrittenAsIs,
     /// ADM: a programme that is not at 48 kHz, written at the user's request.
     NonProfileSampleRate,
+    /// Render: a point source with a non-zero extent.
+    RenderObjectSize,
+    /// Render: a valid restriction on an object's horizontal zones.
+    RenderObjectZones,
+    /// Render: an elevated object whose elevation is disabled.
+    RenderObjectElevation,
+    /// Render: an object that requests loudspeaker lock.
+    RenderObjectSnap,
 }
 
 impl LossKind {
-    /// Every kind, in reporting order. The loss report's schema
+    /// Every DAMF and ADM kind, in reporting order. The loss report's schema
     /// (`docs/schemas/loss-report.schema.json`) lists the same names, and a
     /// test holds the two together.
     pub const ALL: [Self; 23] = [
@@ -196,7 +204,11 @@ impl LossKind {
             | Self::LateFirstEventHeld
             | Self::SamePositionSuperseded
             | Self::EventBeyondEndDropped
-            | Self::ReservedZoneReadAsAll => LossClass::Approximation,
+            | Self::ReservedZoneReadAsAll
+            | Self::RenderObjectSize
+            | Self::RenderObjectZones
+            | Self::RenderObjectElevation
+            | Self::RenderObjectSnap => LossClass::Approximation,
             Self::IsfDropped | Self::OutOfOrderWrittenAsIs | Self::NonProfileSampleRate => {
                 LossClass::DeclaredLoss
             }
@@ -230,6 +242,10 @@ impl LossKind {
             Self::IsfDropped => "isf-dropped",
             Self::OutOfOrderWrittenAsIs => "out-of-order-written-as-is",
             Self::NonProfileSampleRate => "non-profile-sample-rate",
+            Self::RenderObjectSize => "render-object-size",
+            Self::RenderObjectZones => "render-object-zones",
+            Self::RenderObjectElevation => "render-object-elevation",
+            Self::RenderObjectSnap => "render-object-snap",
         }
     }
 
@@ -316,6 +332,12 @@ impl LossKind {
                 "programme not at 48 kHz written outside the profile",
                 "programmes not at 48 kHz written outside the profile",
             ),
+            Self::RenderObjectSize => ("non-zero object size", "non-zero object sizes"),
+            Self::RenderObjectZones => ("object zone constraint", "object zone constraints"),
+            Self::RenderObjectElevation => {
+                ("object elevation disable", "object elevation disables")
+            }
+            Self::RenderObjectSnap => ("object snap", "object snaps"),
         }
     }
 
@@ -534,9 +556,7 @@ mod tests {
         assert_eq!(a.count(LossKind::BedEventDropped), 1);
     }
 
-    /// `ALL` names every kind once, in the order the variants are declared,
-    /// which is the order the ledger reports them in: a kind added to the
-    /// enum and not to the list fails the match below.
+    /// The file formats' schema lists their kinds in ledger order.
     #[test]
     fn all_lists_every_kind_once_in_reporting_order() {
         let index = |kind: LossKind| match kind {
@@ -563,6 +583,7 @@ mod tests {
             LossKind::IsfDropped => 20,
             LossKind::OutOfOrderWrittenAsIs => 21,
             LossKind::NonProfileSampleRate => 22,
+            kind => panic!("render-only kind in the file format schema: {kind:?}"),
         };
         for (i, kind) in LossKind::ALL.iter().enumerate() {
             assert_eq!(index(*kind), i, "{kind:?}");

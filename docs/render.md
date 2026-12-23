@@ -255,14 +255,14 @@ mode and take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 pub
 for the warp mode, the same for every object; there is no screen-related
 warping and no adaptive warping.
 
-What is not rendered: an object's size (every object is a point), zone
-constraints, the elevation flag (`b_enable_elevation` of TS 103 420: an
-object whose flag is off is panned as any other), divergence, the screen
-reference and an object's own trim bypass. Snap (TS 103 448 clause 5.1.4) is
-not applied either: an object that asks to snap to a loudspeaker is panned at
-its position. Intermediate-spatial-format objects are silent: no public
-source gives their positions (the run counts them). An Atmos renderer of
-Dolby's does more than this one.
+| Metadata | Render behavior |
+| --- | --- |
+| Position, gain, warp and layout trims | Applied as described above and in [Trims](#trims). |
+| Bed channel distribution | Measured rows apply where the layout, warp and bed support them. An unmeasured bed on a supported layout uses ordinary routing and is reported. |
+| Object size, zone constraints, snap and screen factor | Each effective field is reported once. Objects use point panning at their room positions. |
+| Disabled object elevation | Reported once for a position above ear level on a layout with height channels. The object's coded height is used. |
+| Per-object trim bypass | Reported once when an object requests bypass and its position takes a non-unity trim. |
+| Divergence and intermediate spatial format | Divergence is reported in the loss ledger. ISF objects are silent and counted. |
 
 Where the documents leave a choice, a measurement chose between documented
 readings. Where Dolby's render was measured to differ from the text, the
@@ -358,7 +358,7 @@ below ear level taken as at ear level, by the panner and by the trim):
   Dolby's encoders were not seen to carry. The run says how many changes of
   the stream's trims carried a balance of the layout's configuration, and,
   on the 2.0 of a downmix, a stereo configuration not left to the automatic
-  trim; it says nothing of an object's own `b_disable_trim`.
+  trim. It also reports a per-object bypass where the object takes a trim.
 - **Measured** against Dolby: automatic trim on 2.0, 5.1, 7.1, 5.1.2,
   7.1.2, 5.1.4 and 7.1.4, for objects and bed channels. The stream's own
   trims were measured on objects in configurations 1, 2, 4, 5, 7 and 8.

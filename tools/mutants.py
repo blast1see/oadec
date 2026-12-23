@@ -8240,6 +8240,24 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-truehd/src/repair.rs',
      'changed |= put_segment_trailer(segment, at + 4);',
      'changed |= put_segment_trailer(segment, at + 2);'),
+    # --- round 17 P6: render notices for unapplied object metadata ------------
+    ('r17-p6-report-muted-objects',
+     'crates/oadec-engine/src/render.rs',
+     'if !state.active || state.gain == Gain::MinusInfinity {',
+     'if !state.active {'),
+    ('r17-p6-report-floor-elevation',
+     'crates/oadec-engine/src/render.rs',
+     '&& state.pos[2] > 0.0',
+     '&& state.pos[2] >= 0.0'),
+    ('r17-p6-skip-an-effective-trim-bypass',
+     'crates/oadec-engine/src/render.rs',
+     'if layout_trim.db(trims, pos) != 0.0 {',
+     'if layout_trim.db(trims, pos) == 0.0 {'),
+    ('r17-p6-repeat-a-warning',
+     'crates/oadec-engine/src/render.rs',
+     'said.push(format!("render: {field} is not applied (docs/render.md)"));',
+     'said.push(format!("render: {field} is not applied (docs/render.md)"));\n'
+     '            said.push(format!("render: {field} is not applied (docs/render.md)"));'),
 ]
 
 

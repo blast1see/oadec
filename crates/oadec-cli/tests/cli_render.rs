@@ -11,6 +11,12 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(dead_code)]
+#[path = "../../oadec-engine/tests/support/bits.rs"]
+mod bits;
+#[allow(dead_code)]
+#[path = "../../oadec-engine/tests/support/carrier.rs"]
+mod carrier;
 #[path = "support/hrir.rs"]
 mod hrir;
 
@@ -132,6 +138,107 @@ fn render(input: &str, layout: &str, out: &Path, extra: &[&str]) -> Output {
     ];
     args.extend(extra);
     oadec(&args)
+}
+
+#[test]
+fn render_reports_effective_joc_object_fields_once() {
+    use oadec_synth::oamd::{
+        BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
+        Position, Program, Ramp, RenderInfo, SampleOffset, Screen, Size, Timing, TrimElement, Zone,
+    };
+
+    let dir = temp("object-fields");
+    let source = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let joc = carrier::joc_payloads(&source);
+    let fields = [
+        "non-zero object size",
+        "object zone constraint",
+        "object elevation disable",
+        "object snap",
+        "object screen factor",
+        "per-object trim bypass",
+    ];
+    let run = |name: &str, flags: bool, z, global_trim_mode| {
+        let info = RenderInfo {
+            position: Some(Position {
+                coords: Coords::Absolute {
+                    x: 31,
+                    y: 50,
+                    z_positive: true,
+                    z,
+                },
+                distance: None,
+            }),
+            zone: Some(Zone {
+                idx: u8::from(flags),
+                elevation: !flags,
+            }),
+            size: Some(if flags { Size::Uniform(1) } else { Size::Zero }),
+            screen: Some(if flags {
+                Screen::Screen {
+                    factor: 0,
+                    depth: 0,
+                }
+            } else {
+                Screen::Room
+            }),
+            snap: flags,
+        };
+        let mut payload = Payload::dynamic(16);
+        payload.program = Program::DynamicOnly { lfe_present: true };
+        let mut objects = vec![vec![InfoBlock::full(BasicInfo::UNITY, info)]; 16];
+        objects[0][0] = InfoBlock::bed(BasicInfo::UNITY);
+        payload
+            .elements
+            .push(ElementMd::new(ElementBody::Object(ObjectElement {
+                timing: Timing {
+                    sample_offset: SampleOffset::Zero,
+                    blocks: vec![BlockTiming {
+                        offset_factor: 0,
+                        ramp: Ramp::Bits(0),
+                    }],
+                },
+                reserved: None,
+                objects,
+            })));
+        payload
+            .elements
+            .push(ElementMd::new(ElementBody::Trim(TrimElement {
+                warp_mode: 1,
+                reserved: 0,
+                global_trim_mode,
+                configs: vec![],
+                disable_per_object: flags.then(|| vec![true; 16]),
+            })));
+        let payload = payload.write().unwrap();
+        let stream = carrier::with_containers(&source, |g| {
+            (g < 2).then(|| {
+                carrier::emdf_container(&[
+                    (oadec_emdf::PAYLOAD_ID_OAMD, &payload),
+                    (oadec_emdf::PAYLOAD_ID_JOC, joc[g].as_deref().unwrap()),
+                ])
+            })
+        })
+        .unwrap();
+        let input = dir.join(format!("{name}.ec3"));
+        std::fs::write(&input, stream).unwrap();
+        let output = dir.join(format!("{name}.wav"));
+        let result = render(input.to_str().unwrap(), "5.1.4", &output, &["--json"]);
+        let said = stderr(&result);
+        assert_eq!(result.status.code(), Some(0), "{name}: {said}");
+        let counts = fields.map(|field| {
+            let warning = format!("render: {field} is not applied (docs/render.md)");
+            said.lines().filter(|line| *line == warning).count()
+        });
+        (counts, Wave::read(&output).data)
+    };
+    let (present, sound) = run("present", true, 8, 0);
+    let (absent, control) = run("absent", false, 8, 0);
+    assert_eq!(present, [1; 6]);
+    assert_eq!(absent, [0; 6]);
+    assert!(sound == control, "metadata notices changed the render");
+    assert_eq!(run("ineffective", true, 0, 1).0, [1, 1, 0, 1, 1, 0]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

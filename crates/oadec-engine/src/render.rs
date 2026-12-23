@@ -16,11 +16,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oadec_emdf::oamd::Oamd;
+use oadec_emdf::oamd::{Gain, Oamd, TrimElement};
 pub use oadec_render::Layout;
 use oadec_render::binaural::{Binaural, BinauralOptions};
 pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
 use oadec_render::{RenderError, RenderOptions, Renderer, SmallLayout, Trims, program_elements};
+use oadec_spatial::program::{BLOCK_OFFSET_STEP, FIRST_OBJECT_ID, damf_position};
 use oadec_spatial::{ElementState, Event, LossKind, LossLedger, Program, WarpMode};
 
 use crate::decode::{PcmSink, WavSample, WavSpec};
@@ -336,6 +337,7 @@ pub(crate) struct RenderWriter {
     trims_unapplied: u64,
     unapplied: std::collections::BTreeSet<&'static str>,
     unmeasured_bed_distributions: usize,
+    object_losses: LossLedger,
 }
 
 impl RenderWriter {
@@ -445,6 +447,7 @@ impl RenderWriter {
             trims_unapplied: 0,
             unapplied: std::collections::BTreeSet::new(),
             unmeasured_bed_distributions: 0,
+            object_losses: LossLedger::default(),
         })
     }
 
@@ -484,6 +487,7 @@ impl RenderWriter {
             return;
         };
         let trims = Trims::from_element(element);
+        self.note_trim_bypasses(oamd, element, &trims, at);
         if &trims == self.renderer.trims() {
             return;
         }
@@ -496,6 +500,99 @@ impl RenderWriter {
         self.renderer.set_trims(trims, at);
     }
 
+    /// Keeps the earliest occurrence so a flag entirely beyond the written
+    /// frames stays quiet, even when targets arrive out of sample order.
+    fn note_object_loss(&mut self, kind: LossKind, id: u32, at: u64) {
+        if let Some(&(_, first)) = self.object_losses.examples(kind).first() {
+            if first <= at {
+                return;
+            }
+            self.object_losses.forget(kind);
+        }
+        self.object_losses.note(kind, id, at);
+    }
+
+    fn note_object_losses(&mut self, event: &Event, at: u64) {
+        let ElementState::Object(state) = &event.state else {
+            return;
+        };
+        if !state.active || state.gain == Gain::MinusInfinity {
+            return;
+        }
+        if state.size != [0.0; 3] {
+            self.note_object_loss(LossKind::RenderObjectSize, event.id, at);
+        }
+        if (1..=5).contains(&state.zones) {
+            self.note_object_loss(LossKind::RenderObjectZones, event.id, at);
+        }
+        if !state.elevation
+            && state.pos[2] > 0.0
+            && self
+                .renderer
+                .layout()
+                .speakers
+                .iter()
+                .any(|s| s.position[2] > 0.0)
+        {
+            self.note_object_loss(LossKind::RenderObjectElevation, event.id, at);
+        }
+        if state.snap {
+            self.note_object_loss(LossKind::RenderObjectSnap, event.id, at);
+        }
+        if state.screen_factor != 0.0 {
+            self.note_object_loss(LossKind::ScreenReferenceDropped, event.id, at);
+        }
+    }
+
+    /// The object flag only bypasses a non-unity trim. Read it beside the
+    /// payload's trim configuration, which can change without an event.
+    fn note_trim_bypasses(&mut self, oamd: &Oamd, element: &TrimElement, trims: &Trims, at: u64) {
+        let Some(disable) = element.disable_per_object.as_ref() else {
+            return;
+        };
+        if *trims == Trims::Off {
+            return;
+        }
+        let Some(objects) = oamd.object_element() else {
+            return;
+        };
+        let layout_trim = self.renderer.layout_trim();
+        let ext = oamd
+            .extended_object_element()
+            .and_then(|x| x.ext_precision.as_ref());
+        let first_object = oamd.program.bed_or_isf_objects();
+        let step = BLOCK_OFFSET_STEP * self.motion_scale.max(1);
+        for (index, (updates, &bypass)) in objects
+            .objects
+            .iter()
+            .zip(disable)
+            .enumerate()
+            .take(self.renderer.elements())
+            .skip(first_object)
+        {
+            if !bypass {
+                continue;
+            }
+            for (block, (update, timing)) in updates.iter().zip(&objects.timing.blocks).enumerate()
+            {
+                if update.not_active || update.basic.gain == Gain::MinusInfinity {
+                    continue;
+                }
+                let steps = ext
+                    .and_then(|v| v.get(index))
+                    .and_then(|v| v.get(block))
+                    .copied()
+                    .unwrap_or_default();
+                let pos = damf_position(update.render.position(steps)).map(f64::from);
+                if layout_trim.db(trims, pos) != 0.0 {
+                    let sample = at + u64::from(timing.block_offset_factor) * step;
+                    let id = FIRST_OBJECT_ID + (index - first_object) as u32;
+                    self.note_object_loss(LossKind::TrimBypassDropped, id, sample);
+                }
+            }
+        }
+    }
+
     /// Queues an event, counted as one that reaches an element, as DAMF and
     /// ADM count the events they write. One of an element the output has no
     /// audio of (an id the programme does not have) is counted apart and
@@ -506,6 +603,7 @@ impl RenderWriter {
         truehd: Option<TrueHdEventTime>,
     ) -> io::Result<()> {
         let counted = truehd.is_none_or(|time| time.counted);
+        let mut sample = event.sample_pos;
         let queued = if let Some(TrueHdEventTime {
             au_start,
             first_block,
@@ -533,6 +631,7 @@ impl RenderWriter {
                 event.sample_pos += extra;
                 0
             };
+            sample = event.sample_pos;
             self.renderer
                 .push_event_replacing_future(&event, restart_after, !counted)
         } else {
@@ -548,6 +647,7 @@ impl RenderWriter {
             }
             other => {
                 other.map_err(io::Error::other)?;
+                self.note_object_losses(event, sample.max(self.renderer.position()));
                 self.events += u64::from(counted);
                 Ok(())
             }
@@ -708,6 +808,17 @@ impl RenderWriter {
                 layout.name
             ));
         }
+        for (kind, _) in self.object_losses.iter() {
+            if self.object_losses.examples(kind)[0].1 >= self.frames {
+                continue;
+            }
+            let field = match kind {
+                LossKind::ScreenReferenceDropped => "object screen factor",
+                LossKind::TrimBypassDropped => "per-object trim bypass",
+                _ => kind.wording().0,
+            };
+            said.push(format!("render: {field} is not applied (docs/render.md)"));
+        }
         if self.isf_objects > 0 {
             said.push(format!(
                 "render: {} intermediate-spatial-format objects are not rendered: no public source gives their positions",
@@ -858,6 +969,114 @@ mod tests {
             first_block: true,
             counted: true,
         })
+    }
+
+    #[test]
+    fn truehd_object_notices_require_a_rendered_position_and_audible_state() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        for (name, layout, z, active, gain, sample, expected) in [
+            ("flags", "7.1.4", 0.5, true, Gain::Db(0), 0, 5),
+            ("floor", "7.1.4", 0.0, true, Gain::Db(0), 0, 4),
+            ("below", "7.1.4", -0.5, true, Gain::Db(0), 0, 4),
+            ("flat", "7.1", 0.5, true, Gain::Db(0), 0, 4),
+            ("outside", "7.1.4", 0.5, true, Gain::Db(0), 128, 0),
+            ("inactive", "7.1.4", 0.5, false, Gain::Db(0), 0, 0),
+            ("muted", "7.1.4", 0.5, true, Gain::MinusInfinity, 0, 0),
+        ] {
+            let to = RenderTo::speakers(layout_named(layout).unwrap(), PcmForm::of(Container::Pcm));
+            let path = std::env::temp_dir().join(format!(
+                "oadec-render-notices-{name}-{}.pcm",
+                std::process::id()
+            ));
+            let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+            let mut event = object_event(sample, [0.0, -0.5, z], 0);
+            let ElementState::Object(state) = &mut event.state else {
+                unreachable!()
+            };
+            state.active = active;
+            state.gain = gain;
+            state.size = [0.0, 0.5, 0.0];
+            state.zones = 1;
+            state.elevation = false;
+            state.snap = true;
+            state.screen_factor = 0.125;
+            writer.push_event(&event, truehd_first(sample)).unwrap();
+            writer
+                .write_frames(std::iter::repeat_n(&[1_000][..], 64), 1)
+                .unwrap();
+            let finished = writer.finish().unwrap();
+            std::fs::remove_file(path).unwrap();
+            let count = finished
+                .said
+                .iter()
+                .filter(|line| line.contains("is not applied"))
+                .count();
+            assert_eq!(count, expected, "{name}: {:?}", finished.said);
+        }
+    }
+
+    #[test]
+    fn truehd_trim_bypass_reports_only_an_effective_request() {
+        use oadec_emdf::oamd::Element;
+
+        let original = Oamd::parse(&crate::oamd::vectors::trim_surround(6)).unwrap();
+        let to = RenderTo::speakers(layout_named("5.1.4").unwrap(), PcmForm::of(Container::Pcm));
+        let program = Program::from_oamd(&original);
+        let warning = "render: per-object trim bypass is not applied (docs/render.md)";
+        for (name, mode, bypass, y, sample, expected) in [
+            ("flags", 0, Some(&[true][..]), 50, 0, true),
+            ("absent", 0, None, 50, 0, false),
+            ("global-off", 1, Some(&[true][..]), 50, 0, false),
+            ("unity", 0, Some(&[true][..]), 0, 0, false),
+            ("outside", 0, Some(&[true][..]), 50, 128, false),
+            ("no-column", 0, Some(&[false, true][..]), 50, 0, false),
+        ] {
+            let mut payload = original.clone();
+            let count = bypass.map_or(1, <[bool]>::len);
+            payload.object_count = count;
+            payload.program.dynamic_objects = count;
+            for element in &mut payload.elements {
+                match &mut element.element {
+                    Element::Object(objects) => {
+                        objects.objects[0][0].render.position_code[1] = y;
+                        objects.objects.resize(count, objects.objects[0].clone());
+                    }
+                    Element::Trim(trim) => {
+                        trim.global_trim_mode = mode;
+                        trim.disable_per_object = bypass.map(<[bool]>::to_vec);
+                    }
+                    _ => {}
+                }
+            }
+            let path = std::env::temp_dir().join(format!(
+                "oadec-render-bypass-{name}-{}.pcm",
+                std::process::id()
+            ));
+            let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+            writer.note_payload(
+                &payload,
+                PayloadTime {
+                    sample,
+                    au_start: Some(sample),
+                },
+            );
+            writer
+                .write_frames(std::iter::repeat_n(&[1_000][..], 64), 1)
+                .unwrap();
+            let rendered = writer.finish().unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(
+                rendered.said.iter().any(|line| line == warning),
+                expected,
+                "{name}: {:?}",
+                rendered.said
+            );
+        }
     }
 
     #[test]
