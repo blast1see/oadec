@@ -29,7 +29,7 @@ def dbmd_piece(tag, data):
 
 
 def adm_block(index, track, first, length, x, gain, ramp, jump=1):
-    return (f'<audioBlockFormat audioBlockFormatID="AB_{track}_{index}" '
+    return (f'<audioBlockFormat audioBlockFormatID="AB_{0x31000 + track:08x}_{index:08x}" '
             f'rtime="00:00:00.{first:05d}" duration="00:00:00.{length:05d}">'
             f'<cartesian>1</cartesian><position coordinate="X">{x}</position>'
             f'<position coordinate="Y">0.0000000000</position>{gain}'
@@ -78,9 +78,10 @@ class AuditTests(unittest.TestCase):
     def make_damf(self):
         self.atmos.write_text(
             dedent("""\
-                version: 1
+                version: 0.5.1
                 presentations:
                   - type: home
+                    simplified: false
                     metadata: x.atmos.metadata
                     audio: x.atmos.audio
                     offset: 0.0
@@ -93,7 +94,9 @@ class AuditTests(unittest.TestCase):
                 """), encoding="utf-8")
         common = ("    active: true\n    snap: false\n    elevation: true\n    zones: all\n"
                   "    size: 0.0\n    importance: 1.0\n    gain: 0\n    rampLength: 3\n"
-                  "    trimBypass: false\n    screenFactor: 0.0\n    depthFactor: 0.25\n")
+                  "    trimBypass: false\n    screenFactor: 0.0\n    depthFactor: 0.25\n"
+                  "    dialog: -1\n    music: -1\n"
+                  "    headTrackMode: undefined\n    binauralRenderMode: undefined\n")
         self.meta.write_text(
             dedent("""\
                 sampleRate: 48000
@@ -113,14 +116,14 @@ class AuditTests(unittest.TestCase):
         self.caf.write_bytes(b"caff\0\1\0\0" + struct.pack(">4sq", b"desc", 32) + desc
                              + struct.pack(">4sqI", b"data", len(audio) + 4, 0) + audio)
 
-    def make_adm(self, swap=False, container=b"RF64", jump=1):
+    def make_adm(self, swap=False, container=b"RF64", jump=1, transform=lambda xml: xml):
         audio = packed(ROWS, "little")
         fmt = struct.pack("<HHIIHH", 1, 2, RATE, RATE * 6, 6, 24)
         adm = ['<audioFormatExtended><audioProgramme audioProgrammeID="APR_1001" '
                'start="00:00:00.00000" end="00:00:00.00025"><audioContentIDRef>ACO_1001'
                '</audioContentIDRef></audioProgramme><audioContent audioContentID="ACO_1001">'
                '<audioObjectIDRef>AO_100b</audioObjectIDRef><audioObjectIDRef>AO_100c'
-               '</audioObjectIDRef></audioContent>']
+               '</audioObjectIDRef><dialogue mixedContentKind="0">2</dialogue></audioContent>']
         normal = ""
         reduced = "<gain>0.5011872053</gain>"
         entries = struct.pack("<HH", 2, 2)
@@ -136,16 +139,19 @@ class AuditTests(unittest.TestCase):
             stream = f"AS_{0x31000 + i:08x}"
             track = f"AT_{0x31000 + i:08x}_01"
             adm.append(
-                f'<audioObject audioObjectID="{obj}" start="00:00:00.00000" duration="00:00:00.00025">'
+                f'<audioObject audioObjectID="{obj}" audioObjectName="Atmos_Obj_{i}" '
+                f'start="00:00:00.00000" duration="00:00:00.00025">'
                 f'<audioPackFormatIDRef>{pack}</audioPackFormatIDRef><audioTrackUIDRef>{uid}'
                 f'</audioTrackUIDRef></audioObject><audioPackFormat audioPackFormatID="{pack}" '
-                f'typeDefinition="Objects"><audioChannelFormatIDRef>{chan}</audioChannelFormatIDRef>'
+                f'typeDefinition="Objects" typeLabel="0003"><audioChannelFormatIDRef>{chan}</audioChannelFormatIDRef>'
                 f'</audioPackFormat><audioChannelFormat audioChannelFormatID="{chan}" '
-                f'typeDefinition="Objects">{blocks}</audioChannelFormat>'
-                f'<audioStreamFormat audioStreamFormatID="{stream}"><audioChannelFormatIDRef>{chan}'
+                f'typeDefinition="Objects" typeLabel="0003">{blocks}</audioChannelFormat>'
+                f'<audioStreamFormat audioStreamFormatID="{stream}" formatDefinition="PCM" formatLabel="0001">'
+                f'<audioChannelFormatIDRef>{chan}'
                 f'</audioChannelFormatIDRef><audioTrackFormatIDRef>{track}</audioTrackFormatIDRef>'
                 f'<audioPackFormatIDRef>{pack}</audioPackFormatIDRef></audioStreamFormat>'
-                f'<audioTrackFormat audioTrackFormatID="{track}"><audioStreamFormatIDRef>{stream}'
+                f'<audioTrackFormat audioTrackFormatID="{track}" formatDefinition="PCM" formatLabel="0001">'
+                f'<audioStreamFormatIDRef>{stream}'
                 f'</audioStreamFormatIDRef></audioTrackFormat><audioTrackUID UID="{uid}" bitDepth="24" '
                 f'sampleRate="48000"><audioTrackFormatIDRef>{track}</audioTrackFormatIDRef>'
                 f'<audioPackFormatIDRef>{pack}</audioPackFormatIDRef></audioTrackUID>')
@@ -160,11 +166,12 @@ class AuditTests(unittest.TestCase):
         dbmd = b"\6\0\0\1" + dbmd_piece(7, b"") + dbmd_piece(9, seg9) + dbmd_piece(10, seg10) + b"\0"
         rest = (chunk(b"fmt ", fmt) + b"data\xff\xff\xff\xff" + audio
                 + chunk(b"chna", entries) + chunk(b"dbmd", dbmd)
-                + chunk(b"axml", "".join(adm).encode()))
+                + chunk(b"axml", transform("".join(adm)).encode()))
         ds64 = chunk(b"ds64", struct.pack("<QQQI", 4 + 36 + len(rest), len(audio), len(ROWS), 0))
         self.wav.write_bytes(container + b"\xff\xff\xff\xffWAVE" + ds64 + rest)
         self.ledger.write_text(json.dumps(dict(schema=2, target="adm", ramp_sources={"3": 1},
-            losses=[{"kind": "ramp-replaced", "count": 1}])), encoding="utf-8")
+            declared_loss=False, losses=[{"kind": "ramp-replaced", "count": 1,
+            "class": "profile-reduction", "examples": [{"element": 10, "sample": 4}]}])), encoding="utf-8")
 
     def audit(self, target, status=0, kind=None):
         out = io.StringIO()
@@ -216,6 +223,40 @@ class AuditTests(unittest.TestCase):
     def test_position_final_digit(self):
         self.damf_edit("pos: [0, 0, 0]", "pos: [0.0000000001, 0, 0]", "position")
 
+    def test_damf_coarse_number(self):
+        self.damf_edit("depthFactor: 0.25", "depthFactor: 0.2", "depth")
+
+    def test_unknown_damf_event_field(self):
+        self.damf_edit("    active: true", "    active: true\n    unknown: 1", "unknown-field")
+
+    def test_fixed_damf_event_field(self):
+        self.damf_edit("dialog: -1", "dialog: 5", "dialog")
+
+    def test_missing_damf_header_lines(self):
+        for header in ("", "sampleRate: 48000\n"):
+            with self.subTest(header=header):
+                self.meta.write_text(header, encoding="utf-8")
+                self.audit(self.atmos, 2)
+
+    def test_nonobject_dump_record(self):
+        rows = self.dump.read_text(encoding="utf-8").splitlines()
+        for i in (0, 1):
+            with self.subTest(i=i):
+                altered = rows.copy()
+                altered[i] = "[]"
+                self.dump.write_text("\n".join(altered), encoding="utf-8")
+                self.audit(self.atmos, 2)
+
+    def test_source_errors_and_stop(self):
+        text = self.dump.read_text(encoding="utf-8").replace('"errors": 0', '"errors": 3')
+        self.dump.write_text(text, encoding="utf-8")
+        self.assertEqual(self.audit(self.atmos)["source_errors"], 3)
+        self.dump.write_text(text.replace('"stop": null', '"stop": "input mapping changed"'),
+                             encoding="utf-8")
+        result = self.audit(self.atmos, 2)
+        self.assertIn("object stream stopped before completion: input mapping changed", result["error"])
+        self.assertEqual(result["source_errors"], 3)
+
     def test_gain_sign(self):
         self.damf_edit("gain: -6", "gain: 6", "gain")
 
@@ -243,6 +284,15 @@ class AuditTests(unittest.TestCase):
         self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
         self.audit(self.wav, 1, "unnamed-loss")
 
+    def test_excess_and_inconsistent_loss_report(self):
+        ledger = json.loads(self.ledger.read_text(encoding="utf-8"))
+        ledger["losses"][0].update(count=2, examples=[{"element": 99, "sample": 1}])
+        ledger["declared_loss"] = True
+        ledger["ramp_sources"]["3"] = 2
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+        result = self.audit(self.wav, 1, "excess-loss")
+        self.assertTrue({"loss-example", "loss-declared-flag", "ramp-loss-source"} <= result["counts"].keys())
+
     def test_unreported_trailing_ramps(self):
         records = [json.loads(line) for line in self.dump.read_text(encoding="utf-8").splitlines()]
         extra = json.loads(json.dumps(records[3]))
@@ -257,6 +307,18 @@ class AuditTests(unittest.TestCase):
     def test_jump_position(self):
         self.make_adm(jump=0)
         self.audit(self.wav, 1, "jumpPosition")
+
+    def test_adm_fields(self):
+        for old, new, kind in (
+            ("</gain>", "</gain><gain>1</gain>", "duplicate-field"),
+            ("</jumpPosition>", "</jumpPosition><jumpPosition>0</jumpPosition>", "duplicate-field"),
+            ("</audioObject>", "<mute>1</mute></audioObject>", "unknown-field"),
+            ("<cartesian>", '<cartesian unknown="1">', "unknown-field"),
+            ("AB_00031001_00000002", "AB_00031001_00000001", "block-id"),
+        ):
+            with self.subTest(new=new):
+                self.make_adm(transform=lambda xml: xml.replace(old, new, 1))
+                self.audit(self.wav, 1, kind)
 
     def test_trim_codes_and_balance(self):
         records = [json.loads(line) for line in self.dump.read_text(encoding="utf-8").splitlines()]
@@ -283,6 +345,19 @@ class AuditTests(unittest.TestCase):
         self.atmos.write_text(atmos.replace("centerTrim: -15", "centerTrim: -16"), encoding="utf-8")
         self.audit(self.atmos, 1, "trim")
 
+    def test_trim_counts_depend_on_the_header_setting(self):
+        mode_one = dict(mode=1, warp=1, configs=[])
+        default = dict(mode=0, warp=1, configs=[])
+        updates = [(0, mode_one), (12, default)]
+        audit = object_audit.Audit()
+        object_audit.check_trim(audit, updates, {}, 1)
+        self.assertFalse(audit.losses)
+        audit = object_audit.Audit()
+        header = object_audit.trim_fields(mode_one)
+        object_audit.check_trim(audit, updates, header, 1, stream_trim=True)
+        self.assertEqual(audit.losses, {"trim-config-dropped": 1})
+        self.assertEqual(audit.loss_sites["trim-config-dropped"], {(0, 12)})
+
     def test_damf_origin(self):
         text = self.atmos.read_text(encoding="utf-8").replace(
             "    offset: 0.0\n", "    offset: 1.0\n    ffoa: 00:00:00:01\n")
@@ -305,6 +380,20 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(events[0][1], 68)
         self.assertEqual(events[0][2]["ramp"], 6)
         self.assertAlmostEqual(events[0][2]["pos"][0], -1 + 2 / 310, places=7)
+
+    def test_restatement_updates_the_ramp_without_an_event(self):
+        rows = self.dump.read_text(encoding="utf-8").splitlines()
+        restated = json.loads(rows[1])
+        restated.update(base=2, first=2)
+        restated["payload"]["elements"][0]["body"]["timing"] = [[0, 0]]
+        timed = json.loads(json.dumps(restated))
+        timed.update(base=4, first=4)
+        timed["payload"]["elements"][0]["body"]["timing"] = [[1, 0]]
+        rows[3:4] = [json.dumps(restated), json.dumps(timed)]
+        rows[-1] = rows[-1].replace('"payloads": 2', '"payloads": 3')
+        self.dump.write_text("\n".join(rows), encoding="utf-8")
+        _, events, _, _ = object_audit.read_dump(self.dump, object_audit.Audit())
+        self.assertEqual([sample for _, sample, _ in events], [0, 0])
 
 
 if __name__ == "__main__":

@@ -735,10 +735,15 @@ little-endian i32 words. Use fresh output paths. Either dump output can be
 pass the `.atmos` header with its two sidecars alongside it. The auditor
 requires NumPy and reads the PCM in bounded batches. Use `--json` for
 counts and the first 20 differences. Exit codes are 0 for a match with
-all observed losses named in the ledger, 1 for differences, and 2 for
-unreadable input or usage errors. Use `--adm-interpolation real` when the
+exactly matching loss counts and ramp histograms, 1 for differences, and
+2 for unreadable input, usage errors or an object reader that stopped at a
+configuration change. The summary includes the object reader's source
+error count. Use `--adm-interpolation real` when the
 ADM writer used real ramps and `--fps` when the DAMF writer used a rate
-other than 24 fps. The object stream starts at sample zero. The auditor
+other than 24 fps. Pass `--trim-mode none` when the DAMF writer used that
+setting. It reports only mode-2 configuration losses in that mode. A
+DAMF header with stream trims also reports later declarations it cannot
+carry. The object stream starts at sample zero. The auditor
 checks that origin against the output timestamps and against FFOA or the
 BWF time reference when present.
 
@@ -746,10 +751,24 @@ The dump shares OAMD parsing and PCM decoding with OADEC. The Python
 auditor independently reconstructs event values, parses the exported
 containers and checks the writer and column mapping. A source code
 resolved by the parser, such as reused gain, is dumped in its canonical
-quantized form. The audit covers the documented `dbmd` fields used for
-channel assignment and warp mode. Other vendor data are opaque. ADM
-block times are checked at the format's five fractional digits. At high
-sample rates, distinct source samples can have the same printed time.
+quantized form. A restatement with zero offsets and zero ramp can update
+the current ramp without emitting an event when all other values agree.
+The first ADM block initializes the object at its target with zero
+interpolation. Its source ramp is excluded from the loss count.
+
+The inspector holds the reconstructed metadata events and the ADM XML
+tree in memory. DAMF numbers are compared as float32 values, so distinct
+strings that round to the same float32 are equivalent. Omitted warp and
+explicit `warping` carry the same mode. ADM block times are checked at
+five fractional digits, where distinct source samples can have the same
+printed time at high rates.
+
+The audit checks the documented `dbmd` fields used for channel assignment
+and warp mode. The tool names and opaque vendor bytes are outside its
+scope, as are unknown container chunks, XML comments, and descriptive
+tool, programme, content, pack, channel and track names. Report examples
+are checked against observed loss sites. Their relative order and the
+choice of example sites are outside the comparison.
 
 ## Machine-readable progress and delivery reports
 

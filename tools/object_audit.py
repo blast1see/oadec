@@ -35,6 +35,28 @@ BED_IDS = dict(zip(
 ))
 ZONE_NAMES = ["all", "no back", "no sides", "center back", "screen only", "surround only"]
 WARP = ["normal", "warping", "ProLogicIIx", "LoRo"]
+# docs/schemas/loss-report.schema.json, x-oadec-kind-class.
+LOSS_CLASSES = {
+    **dict.fromkeys(("ramp-replaced", "importance-omitted", "bed-event-dropped",
+                     "bed-gain-dropped", "screen-reference-dropped", "trim-bypass-dropped"),
+                    "profile-reduction"),
+    **dict.fromkeys(("distance-dropped", "divergence-dropped", "trim-config-dropped",
+                     "additional-table-data-dropped", "alternate-object-data-dropped",
+                     "unknown-element-dropped", "bed-distribute-dropped", "reserved-data-dropped"),
+                    "unrepresentable"),
+    **dict.fromkeys(("warp-mode-dropped", "size-axes-collapsed", "late-first-event-held",
+                     "same-position-superseded", "event-beyond-end-dropped", "reserved-zone-read-as-all"),
+                    "approximation"),
+    **dict.fromkeys(("isf-dropped", "out-of-order-written-as-is", "non-profile-sample-rate"),
+                    "declared-loss"),
+}
+
+
+def element_id(track):
+    kind, key = track
+    if kind == "bed":
+        return BED_IDS[key]
+    return 10 + key if kind == "object" else key
 
 
 def require(condition, message):
@@ -47,8 +69,10 @@ class Audit:
         self.counts = Counter()
         self.losses = Counter()
         self.loss_examples = {}
+        self.loss_sites = defaultdict(set)
         self.ramp_sources = Counter()
         self.differences = []
+        self.source_errors = None
         self.frames = 0
         self.events = 0
 
@@ -64,16 +88,28 @@ class Audit:
     def lose(self, kind, at, count=1):
         self.losses[kind] += count
         self.loss_examples.setdefault(kind, at)
+        if isinstance(at, int):
+            site = (0, at)
+        elif isinstance(at[0], tuple):
+            site = (element_id(at[0]), at[1])
+        else:
+            site = (element_id(at), 0)
+        self.loss_sites[kind].add(site)
 
     def report(self, ledger):
-        for kind, count in sorted(self.losses.items()):
+        for kind in sorted(self.losses.keys() | ledger.keys()):
+            count = self.losses[kind]
             found = ledger.get(kind, 0)
             if found < count:
                 self.diff("unnamed-loss", self.loss_examples[kind],
                           {kind: count}, {kind: found}, count - found)
+            elif found > count:
+                self.diff("excess-loss", self.loss_examples.get(kind),
+                          {kind: count}, {kind: found}, found - count)
         return dict(total=sum(self.counts.values()), counts=dict(self.counts),
                     differences=self.differences, frames=self.frames, events=self.events,
-                    observed_losses=dict(self.losses), declared_losses=ledger)
+                    source_errors=self.source_errors, observed_losses=dict(self.losses),
+                    declared_losses=ledger)
 
 
 def unpack(file, fmt):
@@ -225,7 +261,8 @@ def json_lines(path):
 def read_dump(path, audit, keep_all=False):
     records = json_lines(path)
     config = next(records, {})
-    require(config.get("event") == "opened" and config.get("schema") == 1, "invalid dump header")
+    require(isinstance(config, dict) and config.get("event") == "opened"
+            and config.get("schema") == 1, "invalid dump header")
     require(config["first"] == config["section"] == 0 and config["rate"] > 0, "unsupported dump clock")
     instances = {column[1] for column in config["columns"] if column[0] == "bed"}
     if len(instances) > 1:
@@ -246,6 +283,7 @@ def read_dump(path, audit, keep_all=False):
     last_payload_fields = {}
     for record in records:
         require(end is None, "extra data after dump end")
+        require(isinstance(record, dict), "dump record must be an object")
         kind = record["event"]
         if kind == "pcm":
             require(record["first"] == frames and record["frames"] > 0, "discontinuous dump PCM")
@@ -352,17 +390,20 @@ def read_dump(path, audit, keep_all=False):
                     extras[track] = hidden
                     if changed:
                         events.append((track, sample, state))
-                        current[track] = state
                         if zone >= 6 and track[0] == "object":
                             audit.lose("reserved-zone-read-as-all", at)
                         if track[0] == "object" and len(set(size)) > 1:
                             audit.lose("size-axes-collapsed", at)
+                    current[track] = state
         elif kind == "end":
             end = record
         else:
             require(kind == "finding", f"unknown dump record {kind!r}")
     require(end is not None and end["frames"] == frames and end["payloads"] == payloads,
             "missing or inconsistent dump end")
+    require(type(end["errors"]) is int and end["errors"] >= 0, "invalid dump source error count")
+    audit.source_errors = end["errors"]
+    require(not end["stop"], f"object stream stopped before completion: {end['stop']}")
     config["frames"] = frames
     return config, events, trims, (first_whole if config["codec"] == "TrueHd" else first_payload)
 
@@ -385,15 +426,17 @@ def decimal(value):
 
 
 def printed(audit, kind, at, expected, raw, places=None):
-    """Compare within half a unit of the documented or written decimal place."""
+    """Compare a DAMF round-trip float or an ADM fixed-place decimal."""
     actual = decimal(raw)
     if places is None:
-        # Integer coordinates in DAMF are exact. Other values are shortest
-        # round-trip float32 decimals, so their final written place varies.
-        step = Decimal(0) if re.fullmatch(r"[-+]?\d+", raw) else Decimal(1).scaleb(actual.as_tuple().exponent)
-    else:
-        step = Decimal(1).scaleb(-places)
-        require(actual == actual.quantize(step), f"unexpected precision in {raw!r}")
+        # OADEC writes the shortest float32 round-trip value in DAMF.
+        if abs(actual) > Decimal.from_float(float(np.finfo(np.float32).max)):
+            audit.diff(kind, at, expected, raw)
+        elif np.float32(raw) != np.float32(expected):
+            audit.diff(kind, at, expected, raw)
+        return
+    step = Decimal(1).scaleb(-places)
+    require(actual == actual.quantize(step), f"unexpected precision in {raw!r}")
     if abs(Decimal.from_float(float(expected)) - actual) > step / 2:
         audit.diff(kind, at, expected, raw)
 
@@ -423,41 +466,75 @@ def key_values(path):
             yield len(spaces), bool(item), key, value
 
 
-def damf_header(path):
+DAMF_PRESENTATION = {
+    "simplified", "metadata", "audio", "offset", "fps", "ffoa", "scBedConfiguration",
+    "creationTool", "creationToolVersion", "warpMode", "trimMode", "bedInstances", "objects",
+}
+DAMF_TRIM_FIELDS = {
+    "autoTrim", "centerTrim", "surroundTrim", "heightTrim",
+    "frontBackBalanceOverheadFloor", "frontBackBalanceListener",
+}
+BED_EVENT = {"active", "gain", "importance", "rampLength", "trimBypass"}
+OBJECT_EVENT = BED_EVENT | {"pos", "zones", "snap", "elevation", "size", "screenFactor", "depthFactor"}
+
+
+def field_names(audit, at, allowed, fields):
+    for field in sorted(set(fields) - allowed):
+        audit.diff("unknown-field", at, sorted(allowed), field)
+
+
+def damf_header(audit, path):
     # DAMF is a line-oriented YAML subset. Parse the presentation, bed and
     # object lists by indentation, and verify the standard element identities.
     fields, tracks, ids, trims = {}, [], {}, {}
     section = speaker = trim_name = None
+    top = {}
     for indent, item, key, value in key_values(path):
-        if indent == 4:
+        if indent == 0 and not item and key in {"version", "presentations"}:
+            require(key not in top, f"duplicate DAMF header field {key}")
+            top[key] = value
+        elif (indent, item, key) == (2, True, "type"):
+            require("type" not in fields, "duplicate DAMF presentation")
+            fields[key] = value
+        elif indent == 4 and not item and key in DAMF_PRESENTATION:
             require(key not in fields, f"duplicate DAMF presentation field {key}")
             fields[key] = value
             section = key
-        elif section == "bedInstances" and key == "channel" and item:
+        elif section == "bedInstances" and (indent, item, key) == (6, True, "channels") and not value:
+            continue
+        elif section == "bedInstances" and (indent, item, key) == (10, True, "channel"):
             require(speaker is None, "missing DAMF bed ID")
             speaker = BED[value]
-        elif section in ("bedInstances", "objects") and key == "ID":
+        elif (section, indent, item, key) in (("bedInstances", 12, False, "ID"), ("objects", 6, True, "ID")):
             track = ("object", int(value) - 10) if section == "objects" else ("bed", speaker)
             require(track[1] is not None and int(value) not in ids, "invalid DAMF element identity")
             ids[int(value)] = track
             tracks.append(track)
             speaker = None
-        elif section == "trimMode" and indent == 6:
+        elif section == "trimMode" and indent == 6 and not item and not value and re.fullmatch(
+                r"(No|Some|Many)Surrounds(No|Some|Many)Heights", key):
             require(key not in trims, f"duplicate DAMF trim configuration {key}")
             trim_name = key
             trims[key] = {}
-        elif section == "trimMode" and indent == 8:
+        elif section == "trimMode" and indent == 8 and not item and key in DAMF_TRIM_FIELDS:
             require(trim_name is not None and key not in trims[trim_name], "invalid DAMF trim key")
             trims[trim_name][key] = value
+        else:
+            audit.diff("unknown-field", ["DAMF header", section], None, key)
     require(speaker is None, "incomplete DAMF bed")
+    audit.check("header-version", None, "0.5.1", top.get("version"))
+    audit.check("header-presentations", None, "", top.get("presentations"))
+    for key, value in {"type": "home", "simplified": "false", "bedInstances": "", "objects": ""}.items():
+        audit.check(f"header-{key}", None, value, fields.get(key))
     return fields, tracks, ids, trims
 
 
 def damf_events(path):
     rows = key_values(path)
-    _, _, key, rate = next(rows)
-    require(key == "sampleRate" and next(rows) == (0, False, "events", ""), "invalid DAMF metadata header")
-    yield int(rate)
+    first = next(rows, None)
+    require(first is not None and first[:3] == (0, False, "sampleRate")
+            and next(rows, None) == (0, False, "events", ""), "invalid DAMF metadata header")
+    yield int(first[3])
     event = None
     for indent, item, key, value in rows:
         if item:
@@ -513,20 +590,32 @@ def trim_fields(trim):
     return result
 
 
-def check_trim(audit, trims, header_trim, warp, target):
+def check_trim(audit, trims, header_trim, warp, stream_trim=False):
     old_warp = old_trim = None
     for sample, trim in trims:
         if trim["warp"] != old_warp and trim["warp"] != warp:
             audit.lose("warp-mode-dropped", sample)
         old_warp = trim["warp"]
-        fields = trim_fields(trim)
-        signature = (trim["mode"], trim["configs"])
-        if signature != old_trim:
-            if target == "damf" and (fields != header_trim or
-                    any(any(x is not None for x in c["reserved"]) for c in trim["configs"])):
-                audit.lose("trim-config-dropped", sample)
-            if target == "adm" and trim["mode"] == 2:
-                audit.lose("trim-config-dropped", sample)
+        mode = trim["mode"]
+        if not stream_trim and mode != 2:
+            # ADM and DAMF --trim-mode none only count mode-2 declarations.
+            continue
+        signature = (mode if mode in (1, 2) else 0, trim["configs"])
+        if stream_trim:
+            fields = trim_fields(trim)
+            # A DAMF header describes one installed set. Report changes it
+            # cannot carry, including a return to automatic trim.
+            unrepresented = any(any(x is not None for x in c["reserved"]) or
+                                (not c["default"] and not c["disabled"]
+                                 and not any(c.get(k) is not None for k in (
+                                     "centre_code", "surround_code", "height_code",
+                                     "overhead_balance", "listener_balance")))
+                                for c in trim["configs"])
+            lost = fields != header_trim or unrepresented
+        else:
+            lost = True
+        if signature != old_trim and lost:
+            audit.lose("trim-config-dropped", sample)
         old_trim = signature
 
 
@@ -562,8 +651,8 @@ def damf_state(audit, at, expected, state):
         audit.check("zone", at, ZONE_NAMES[zone if zone < 6 else 0], state.get("zones"))
 
 
-def compare_damf(audit, path, config, events, trims, header, fps):
-    fields, tracks, ids, written_trim = damf_header(path)
+def compare_damf(audit, path, config, events, trims, header, fps, stream_trim):
+    fields, tracks, ids, written_trim = damf_header(audit, path)
     meta = path.with_suffix(".atmos.metadata")
     pcm = path.with_suffix(".atmos.audio")
     audit.check("metadata-link", None, meta.name, fields.get("metadata"))
@@ -581,13 +670,11 @@ def compare_damf(audit, path, config, events, trims, header, fps):
     trim = header[0] if header else None
     actual_trim = {name: {k: v if k == "autoTrim" else decimal(v) for k, v in values.items()}
                    for name, values in written_trim.items()}
-    want = trim_fields(trim)
-    if actual_trim and actual_trim != want:
-        audit.diff("trim", None, want, actual_trim)
+    audit.check("trim", None, trim_fields(trim) if stream_trim else {}, actual_trim)
     warp = WARP.index(fields.get("warpMode", "warping"))
     if trim is None and "warpMode" in fields:
         audit.diff("warp-mode", None, None, fields["warpMode"])
-    check_trim(audit, trims, actual_trim, warp, "damf")
+    check_trim(audit, trims, actual_trim, warp, stream_trim)
     rows = damf_events(meta)
     audit.check("metadata-rate", None, config["rate"], next(rows))
     current = defaultdict(dict)
@@ -599,6 +686,17 @@ def compare_damf(audit, path, config, events, trims, header, fps):
             continue
         track = ids.get(int(row.pop("ID")))
         sample = int(row.pop("samplePos"))
+        if track is not None:
+            bed = track[0] == "bed"
+            options = {"headTrackMode": "undefined", "binauralRenderMode": "off" if bed else "undefined"}
+            if not bed:
+                options.update(dialog="-1", music="-1")
+            at = [i, track, sample]
+            field_names(audit, at, (BED_EVENT if bed else OBJECT_EVENT) | options.keys(), row)
+            for key, value in options.items():
+                if track not in current or key in row:
+                    audit.check(key, at, value, row.get(key))
+            current[track].update(row)
         if expected is None:
             audit.diff("extra-event", i, None, [track, sample])
             continue
@@ -606,11 +704,10 @@ def compare_damf(audit, path, config, events, trims, header, fps):
         at = [i, et, es]
         audit.check("event-order", at, et, track)
         audit.check("event-time", at, es, sample)
-        current[track].update(row)
         if et == track:
             damf_state(audit, at, state, current[track])
         if es < last.get(et, 0):
-            audit.lose("out-of-order-written-as-is", at)
+            audit.lose("out-of-order-written-as-is", [et, es])
         last[et] = es
     return caf(pcm), tracks
 
@@ -619,6 +716,7 @@ def dbmd(audit, payload, tracks):
     # The measured dbmd fields are documented in docs/oamd.md and
     # docs/dolby-tools.md, The warp mode. The other payload bytes are opaque.
     require(len(payload) > 4, "short dbmd header")
+    audit.check("dbmd-version", None, "06000001", payload[:4].hex())
     at = 4
     segments = {}
     while at < len(payload) and payload[at] != 0:
@@ -649,14 +747,62 @@ def reference(node, tag):
     return refs[0].text
 
 
+def xml_fields(audit, at, node, attributes, children):
+    field_names(audit, [at, node.tag, "attributes"], attributes, node.attrib)
+    field_names(audit, [at, node.tag, "children"], children.keys(), (c.tag for c in node))
+    for key, count in Counter(c.tag for c in node).items():
+        if key in children and children[key] == 1 and count > 1:
+            audit.diff("duplicate-field", [at, node.tag, key], 1, count)
+
+
+def object_fields(audit, oid, obj):
+    xml_fields(audit, oid, obj, {"audioObjectID", "audioObjectName", "start", "duration"},
+               {"audioPackFormatIDRef": 1, "audioTrackUIDRef": None})
+    for child in obj:
+        xml_fields(audit, oid, child, set(), {})
+    name = "Atmos_Bed_1" if oid == "AO_1001" else f"Atmos_Obj_{int(oid[3:], 16) - 0x100a}"
+    audit.check("object-name", oid, name, obj.get("audioObjectName"))
+
+
+BLOCK_LEAVES = {
+    "speakerLabel": set(), "cartesian": set(), "position": {"coordinate"},
+    "gain": {"gainUnit"}, "importance": set(), "width": set(), "depth": set(),
+    "height": set(), "channelLock": set(), "jumpPosition": {"interpolationLength"},
+}
+ZONE_BOUNDS = {"minX", "maxX", "minY", "maxY", "minZ", "maxZ"}
+
+
+def block_fields(audit, channel_id, blocks, bed):
+    for i, block in enumerate(blocks, 1):
+        at = [channel_id, i]
+        audit.check("block-id", at, f"AB_{channel_id.removeprefix('AC_')}_{i:08x}",
+                    block.get("audioBlockFormatID"))
+        tags = {"speakerLabel", "cartesian", "position"} if bed else (
+            BLOCK_LEAVES.keys() - {"speakerLabel"}) | {"zoneExclusion"}
+        attributes = {"audioBlockFormatID"} if bed else {"audioBlockFormatID", "rtime", "duration"}
+        xml_fields(audit, at, block, attributes, {tag: None if tag == "position" else 1 for tag in tags})
+        for child in block:
+            if child.tag == "zoneExclusion":
+                xml_fields(audit, at, child, set(), {"zone": None})
+                for zone in child:
+                    xml_fields(audit, at, zone, ZONE_BOUNDS, {})
+            elif child.tag in BLOCK_LEAVES:
+                xml_fields(audit, at, child, BLOCK_LEAVES[child.tag], {})
+                if child.tag == "position":
+                    decimals = re.fullmatch(r"-?\d+\.\d{10}", child.text or "") is not None
+                    audit.check("position-precision", at, True, decimals)
+
+
 def adm_graph(audit, audio, chunks):
     # BS.2076 and EBU Tech 3285 §7: resolve each physical chna track through
     # the UID, track format, stream format, channel format, pack and owner.
     xml = ET.fromstring(read_chunk(audio, chunks, b"axml"))
     for node in xml.iter():
         node.tag = node.tag.rsplit("}", 1)[-1]
-    afe = xml if xml.tag == "audioFormatExtended" else xml.find(".//audioFormatExtended")
-    require(afe is not None, "missing ADM audioFormatExtended")
+    extensions = list(xml.iter("audioFormatExtended"))
+    require(extensions, "missing ADM audioFormatExtended")
+    audit.check("adm-extension-count", None, 1, len(extensions))
+    afe = extensions[0]
     graph = {}
     for tag in ("audioProgramme", "audioContent", "audioObject", "audioPackFormat",
                 "audioTrackUID", "audioTrackFormat", "audioStreamFormat", "audioChannelFormat"):
@@ -666,12 +812,16 @@ def adm_graph(audit, audio, chunks):
         require(len(graph[tag]) == len(nodes), f"duplicate {tag} ID")
     programme, = graph["audioProgramme"].values()
     content = graph["audioContent"][reference(programme, "audioContentIDRef")]
+    dialogue = content.findall("dialogue")
+    audit.check("content-dialogue", None, [("2", {"mixedContentKind": "0"})],
+                [(node.text, node.attrib) for node in dialogue])
     owners = {}
     reachable = [p.text for p in content.findall("audioObjectIDRef")]
     require(len(set(reachable)) == len(reachable) and set(reachable) == graph["audioObject"].keys(),
             "ADM programme object references are incomplete or duplicated")
     for oid in reachable:
         obj = graph["audioObject"][oid]
+        object_fields(audit, oid, obj)
         time_check(audit, "object-start", oid, 0, timecode(obj.attrib["start"]), audio.rate, 5)
         time_check(audit, "object-duration", oid, audio.frames, timecode(obj.attrib["duration"]), audio.rate, 5)
         for uid_ref in obj.findall("audioTrackUIDRef"):
@@ -687,9 +837,10 @@ def adm_graph(audit, audio, chunks):
     channels = {}
     seen = set()
     used = defaultdict(set)
-    for number, uid, tf, pack in struct.iter_unpack("<H12s14s11sx", chna[4:]):
+    for number, uid, tf, pack, padding in struct.iter_unpack("<H12s14s11sB", chna[4:]):
         uid, tf, pack = (v.rstrip(b"\0").decode("ascii") for v in (uid, tf, pack))
         require(number not in channels and uid not in seen, "duplicate chna track or UID")
+        audit.check("chna-padding", number, 0, padding)
         seen.add(uid)
         u = graph["audioTrackUID"][uid]
         audit.check("chna-track-ref", number, reference(u, "audioTrackFormatIDRef"), tf)
@@ -698,8 +849,12 @@ def adm_graph(audit, audio, chunks):
         audit.check("uid-bit-depth", number, 24, int(u.attrib["bitDepth"]))
         oid, owner = owners[uid]
         audit.check("owner-pack", number, reference(owner, "audioPackFormatIDRef"), pack)
-        stream_id = reference(graph["audioTrackFormat"][tf], "audioStreamFormatIDRef")
+        track_format = graph["audioTrackFormat"][tf]
+        stream_id = reference(track_format, "audioStreamFormatIDRef")
         stream = graph["audioStreamFormat"][stream_id]
+        for node in (track_format, stream):
+            audit.check("format-definition", [number, node.tag], "PCM", node.get("formatDefinition"))
+            audit.check("format-label", [number, node.tag], "0001", node.get("formatLabel"))
         audit.check("stream-track-ref", number, tf, reference(stream, "audioTrackFormatIDRef"))
         audit.check("stream-pack-ref", number, pack, reference(stream, "audioPackFormatIDRef"))
         channel_id = reference(stream, "audioChannelFormatIDRef")
@@ -711,7 +866,11 @@ def adm_graph(audit, audio, chunks):
                              ("audioStreamFormat", stream_id), ("audioChannelFormat", channel_id)):
             used[tag].add(node_id)
         blocks = channel.findall("audioBlockFormat")
-        if pack_node.attrib["typeDefinition"] == "DirectSpeakers":
+        bed = pack_node.attrib["typeDefinition"] == "DirectSpeakers"
+        block_fields(audit, channel_id, blocks, bed)
+        for node in (pack_node, channel):
+            audit.check("type-label", [number, node.tag], "0001" if bed else "0003", node.get("typeLabel"))
+        if bed:
             block, = blocks
             label = reference(block, "speakerLabel").removeprefix("RC_")
             track = ("bed", BED[label])
@@ -857,7 +1016,7 @@ def compare_adm(audit, path, config, events, trims, header, real):
     warp = dbmd(audit, read_chunk(audio, chunks, b"dbmd"), tracks)
     if (header is None or header[0] is None) and warp != 1:
         audit.diff("warp-mode", None, 1, warp)
-    check_trim(audit, trims, {}, warp, "adm")
+    check_trim(audit, trims, {}, warp)
     if audio.rate != 48000:
         audit.lose("non-profile-sample-rate", 0)
     by_track = defaultdict(list)
@@ -899,18 +1058,33 @@ def compare_adm(audit, path, config, events, trims, header, real):
     return audio, tracks
 
 
-def load_ledger(path, target):
+def load_ledger(audit, path, target):
     if path is None:
         return {}, {}
     with path.open(encoding="utf-8") as f:
         ledger = json.load(f)
-    require(ledger["schema"] == 2 and ledger["target"] == target, "wrong loss report schema or target")
+    require(isinstance(ledger, dict) and ledger.get("schema") == 2
+            and ledger.get("target") == target, "wrong loss report schema or target")
     counts = {}
     for loss in ledger["losses"]:
         kind, count = loss["kind"], loss["count"]
         require(kind not in counts and type(count) is int and count > 0, "invalid loss report entry")
         counts[kind] = count
-    return counts, ledger["ramp_sources"]
+        audit.check("loss-class", kind, LOSS_CLASSES.get(kind), loss.get("class"))
+        examples = loss.get("examples")
+        if not isinstance(examples, list) or len(examples) > min(3, count):
+            audit.diff("loss-examples", kind, "up to three observed sites", examples)
+            continue
+        for example in examples:
+            site = (example["element"], example["sample"])
+            if site not in audit.loss_sites.get(kind, ()):
+                audit.diff("loss-example", kind, "an observed element and sample", example)
+    declared = any(LOSS_CLASSES.get(kind) == "declared-loss" for kind in counts)
+    audit.check("loss-declared-flag", None, declared, ledger.get("declared_loss"))
+    ramps = ledger["ramp_sources"]
+    require(isinstance(ramps, dict) and all(k.isdigit() and type(v) is int and v > 0
+            for k, v in ramps.items()), "invalid loss report ramp histogram")
+    return counts, ramps
 
 
 def main(argv=None):
@@ -923,22 +1097,25 @@ def main(argv=None):
     parser.add_argument("--all-events", action="store_true", help="writer used --all-events")
     parser.add_argument("--fps", choices=["23.976", "24", "25", "29.97", "30"], default="24",
                         help="expected DAMF presentation frame rate")
+    parser.add_argument("--trim-mode", choices=["stream", "none"], default="stream",
+                        help="DAMF writer's trim configuration setting")
     parser.add_argument("--adm-interpolation", choices=["profile", "real"], default="profile")
     args = parser.parse_args(argv)
     audit = Audit()
     target = "damf" if args.output.suffix.lower() == ".atmos" else "adm"
     try:
         config, events, trims, header = read_dump(args.dump, audit, args.all_events)
-        ledger, ramps = load_ledger(args.loss_report, target)
         if target == "damf":
-            audio, tracks = compare_damf(audit, args.output, config, events, trims, header, args.fps)
+            audio, tracks = compare_damf(audit, args.output, config, events, trims, header, args.fps,
+                                         args.trim_mode == "stream")
         else:
             audio, tracks = compare_adm(audit, args.output, config, events, trims, header,
                                         args.adm_interpolation == "real")
         audit.check("pcm-rate", None, config["rate"], audio.rate)
-        for ramp, n in audit.ramp_sources.items():
-            if args.loss_report is not None and ledger.get("ramp-replaced", 0) and ramps.get(ramp, 0) < n:
-                audit.diff("ramp-loss-source", None, {ramp: n}, {ramp: ramps.get(ramp, 0)})
+        ledger, ramps = load_ledger(audit, args.loss_report, target)
+        if args.loss_report is not None:
+            for ramp in sorted(audit.ramp_sources.keys() | ramps.keys(), key=int):
+                audit.check("ramp-loss-source", None, {ramp: audit.ramp_sources[ramp]}, {ramp: ramps.get(ramp, 0)})
         expected_bytes = config["frames"] * len(config["columns"]) * 4
         pcm = Path(args.pcm)
         if args.pcm != "-":
@@ -956,7 +1133,7 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, struct.error,
             ET.ParseError, StopIteration, ArithmeticError) as error:
         if args.json:
-            print(json.dumps({"error": str(error), "total": None}))
+            print(json.dumps({"error": str(error), "total": None, "source_errors": audit.source_errors}))
         else:
             print(f"Unreadable input: {error}", file=sys.stderr)
         return 2
@@ -964,6 +1141,7 @@ def main(argv=None):
         print(json.dumps(summary, default=str))
     else:
         print(f"{summary['total']} differences across {audit.frames} PCM frames and {audit.events} events")
+        print(f"Object reader reported {audit.source_errors} source errors")
         for diff in audit.differences:
             print("{kind} at {at}: expected {expected}, found {found}".format(**diff))
         for kind, count in sorted(ledger.items()):
