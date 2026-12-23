@@ -907,11 +907,13 @@ delivery interval at the next restart against the previous unit's minimum
 delivery duration. A shortfall in either case makes a same-rate jump invalid
 when its output clock moves forward by whole units below half the clock range.
 `verify` reports the first suspect unit and the shortfall in samples separately
-from the four conditions.
+from the four conditions. A join whose sound is intact can also fail this
+way: the rule judges when the units arrive, not the samples they hold.
 
 If the first late unit did not make the branch invalid, `timing.missed_output`
 warns once about that unit when the next restart arrives or the stream ends.
-A changed peak data rate at the restart suppresses that warning.
+A changed peak data rate at the restart suppresses that warning. A new sampling
+rate starts the timing again and counts as an end here.
 
 `timing.same_rate_jump` warns when the output clock jumps at a valid branch
 without a change in peak data rate. Its magnitude is the forward reading of
@@ -924,7 +926,8 @@ forbids a join at the same peak data rate.
 `verify --fail-on warning` fails on either warning. PCM decode, DAMF, ADM and
 render deliveries report these warnings on stderr and JSON decode reports
 carry them. The warnings alone leave their exit code unchanged. Metadata-only
-object extraction uses its separate metadata checks. The lossless check at a
+object extraction reports neither these warnings nor an invalid branch; use
+`oadec verify`. The lossless check at a
 branch is skipped because the new restart's check word may cover samples from
 the source segment's own history.
 

@@ -165,6 +165,8 @@ enum Edit {
     Splice(bool),
     ShortWaitSplice,
     LateCancelled,
+    /// Two units cut out, and a new peak data rate at the next restart.
+    PeakCut,
     Cut {
         keep: usize,
         resume: usize,
@@ -181,7 +183,7 @@ impl Edit {
     fn retained(self, units: usize) -> Vec<usize> {
         match self {
             Self::Cut { keep, resume, .. } => (0..keep).chain(resume..units).collect(),
-            Self::LateCancelled => (0..10).chain(12..units).collect(),
+            Self::LateCancelled | Self::PeakCut => (0..10).chain(12..units).collect(),
             Self::Repeat => (0..32).chain(8..units).collect(),
             Self::Part => (16..units).collect(),
             Self::ToolJoin => (0..11).chain(16..units).collect(),
@@ -228,7 +230,9 @@ impl Edit {
                 // including the bytes added by the OAMD carrier.
                 let peak = if spa == 40 { 0x9000u16 } else { 0x9200 };
                 let peak = peak
-                    + if matches!(self, Self::Splice(true)) && k >= RESTART {
+                    + if matches!(self, Self::Splice(true)) && k >= RESTART
+                        || matches!(self, Self::PeakCut) && k >= 2 * RESTART
+                    {
                         0x100
                     } else {
                         0
@@ -456,7 +460,9 @@ fn verify_edit(edit: Edit, input: &Input<'_>, scene: &Scene) {
         Edit::Repeat => (Some(32), Some(true), 0),
         Edit::ToolJoin => (Some(11), Some(true), 0),
         Edit::Wrap | Edit::Part | Edit::ByteJoin => (None, None, 0),
-        Edit::ShortWaitSplice | Edit::LateCancelled => unreachable!("tested separately"),
+        Edit::ShortWaitSplice | Edit::LateCancelled | Edit::PeakCut => {
+            unreachable!("tested separately")
+        }
     };
     assert_eq!(
         branches.len(),
@@ -1011,11 +1017,88 @@ fn same_rate_jump_reaches_pcm_object_and_render_deliveries() {
             "{args:?}: {err}"
         );
         if json {
-            assert!(
-                String::from_utf8_lossy(&result.stdout).contains("timing.same_rate_jump"),
-                "{args:?}"
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(report.contains("timing.same_rate_jump"), "{args:?}");
+            // An object or render report has a field for it, a PCM report
+            // lists it with the events.
+            assert_eq!(
+                report.contains("\"timing_warnings\""),
+                !args.contains(&"pcm"),
+                "{args:?}: {report}"
             );
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_late_unit_is_told_at_a_new_sampling_rate_and_not_at_a_new_peak_rate() {
+    let dir = temp("p1-late-end");
+    let mut first = Scene::new(48_000, 2 * RESTART);
+    let mut second = Scene::new(96_000, SHORT);
+    first.advance = 0;
+    second.advance = 0;
+    let cut = Edit::Cut {
+        keep: 10,
+        resume: 12,
+        input_units: 0,
+    };
+    let none = Edit::ByteJoin;
+    for (label, bytes, late) in [
+        (
+            "sound, then a new sampling rate",
+            [none.bytes(&first), none.bytes(&second)].concat(),
+            vec![],
+        ),
+        (
+            "cut, then a new sampling rate",
+            [cut.bytes(&first), none.bytes(&second)].concat(),
+            vec![10],
+        ),
+        (
+            "cut, then a new peak rate",
+            Edit::PeakCut.bytes(&Scene {
+                advance: 0,
+                ..Scene::new(48_000, SHORT)
+            }),
+            vec![],
+        ),
+    ] {
+        let input = Input {
+            path: dir.join("input.thd"),
+            bytes: &bytes,
+            label: label.into(),
+        };
+        std::fs::write(&input.path, &bytes).unwrap();
+        let (_, report) = input.verify();
+        let units: Vec<u64> = findings(&report, "timing.missed_output")
+            .into_iter()
+            .map(|(unit, _)| unit)
+            .collect();
+        assert_eq!(units, late, "{label}: {report}");
+        for rule in ["timing.invalid_branch", "timing.same_rate_jump"] {
+            assert!(findings(&report, rule).is_empty(), "{label}: {report}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_jump_back_is_read_both_ways() {
+    let dir = temp("p1-backwards");
+    let bytes = Edit::Repeat.bytes(&Scene::new(48_000, SHORT));
+    let input = Input {
+        path: dir.join("input.thd"),
+        bytes: &bytes,
+        label: "repeat".into(),
+    };
+    std::fs::write(&input.path, &bytes).unwrap();
+    let (_, report) = input.verify();
+    let report = report.to_string();
+    // 24 units of 40 samples come again.
+    assert!(
+        report.contains("64576 samples forward or 960 samples back"),
+        "{report}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

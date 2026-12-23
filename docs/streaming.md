@@ -179,6 +179,12 @@ A `finding` is one of the findings the checks of `verify` list in full: the
 first twenty of each rule, every one of them counted in `findings` all the
 same.
 
+The timing warnings of a TrueHD stream (`timing.same_rate_jump`,
+`timing.missed_output`) are `finding` events here. The JSON report of an
+object or render output has no such list and counts them in `timing_warnings`,
+which is there only when there are any. The `--events` log of those outputs
+does not carry them; standard error does.
+
 ## Samples to standard output
 
 `--format pcm` writes the samples as a headerless file of the same decode

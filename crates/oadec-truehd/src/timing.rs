@@ -394,7 +394,8 @@ impl TimingModel {
                 }) {
                     delivery_shortfall = late.or_else(|| {
                         let unit = short_wait?;
-                        let wait = |a| ((a + spa) & 0xFFFF) as i32;
+                        // Signed: the first unit after the jump can be late.
+                        let wait = |a| i32::from((a + spa) as u16 as i16);
                         let interval = wait(self.prev_advance?) + spa as i32 - wait(advance);
                         let shortfall = self.prev_fifo as i32 - interval;
                         (shortfall > 0).then_some(TimingShortfall {
@@ -754,10 +755,33 @@ mod tests {
         m.begin_unit(1000 + 120, 1);
         m.end_unit();
         assert_eq!(m.prev_advance, Some(0));
+        let mut again = m.clone();
         m.begin_unit(1240, 1);
         let b = m.restart_header(0, 1280).branch.expect("output jump");
         assert!(b.delivery_shortfall.is_some());
         assert!(!b.is_valid());
+
+        // A second late unit does not replace the first.
+        again.begin_unit(1000 + 240, 1);
+        again.end_unit();
+        assert_eq!(again.pending_missed_output().map(|late| late.unit), Some(1));
+    }
+
+    #[test]
+    fn a_late_first_unit_after_a_jump_has_no_wrapped_shortfall() {
+        // The unit before the restart waits 20 samples, the restart -10.
+        let mut m = TimingModel::new(cfg());
+        m.begin_unit(1000, 1);
+        m.restart_header(0, 1040);
+        m.end_unit();
+        m.begin_unit(1060, 1);
+        m.end_unit();
+        m.begin_unit(1170, 1);
+        let b = m.restart_header(0, 1160).branch.expect("output jump");
+        assert_eq!(b.output_delta, 40);
+        assert!(!b.is_valid(), "{b:?}");
+        assert!(!b.conditions.within_75ms, "{b:?}");
+        assert_eq!(b.delivery_shortfall, None);
     }
 
     #[test]

@@ -175,7 +175,7 @@ fn a_truehd_cut_warns_at_a_restart_and_fails_after_advance_underflow() {
                     assert_eq!(branch[key], true, "{branch}");
                 }
                 assert_eq!(branch["first_suspect_unit"], from);
-                assert_eq!(branch["missing_samples"], spa);
+                assert_eq!(branch["shortfall_samples"], spa);
                 assert!(text.contains("First delivery shortfall"), "{text}");
                 assert!(!text.contains("failed: none"), "{text}");
             } else {
