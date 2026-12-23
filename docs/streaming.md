@@ -774,8 +774,9 @@ The first ADM block initializes the object at its target with zero
 interpolation. Its source ramp is excluded from the loss count.
 
 The inspector holds the reconstructed metadata events and the ADM XML
-tree in memory. DAMF numbers are compared as float32 values, so distinct
-strings that round to the same float32 are equivalent. Omitted warp and
+tree in memory. A DAMF number has to be the shortest decimal of its
+float32, which is what the writer prints; another decimal that rounds to
+the same float32 is a difference. Omitted warp and
 explicit `warping` carry the same mode. ADM block times are checked at
 five fractional digits, where distinct source samples can have the same
 printed time at high rates.

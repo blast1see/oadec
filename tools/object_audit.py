@@ -429,11 +429,11 @@ def printed(audit, kind, at, expected, raw, places=None):
     """Compare a DAMF round-trip float or an ADM fixed-place decimal."""
     actual = decimal(raw)
     if places is None:
-        # OADEC writes the shortest float32 round-trip value in DAMF.
-        if abs(actual) > Decimal.from_float(float(np.finfo(np.float32).max)):
-            audit.diff(kind, at, expected, raw)
-        elif np.float32(raw) != np.float32(expected):
-            audit.diff(kind, at, expected, raw)
+        # OADEC writes the shortest float32 round-trip value in DAMF. Another
+        # decimal that rounds to the same float32 is not what it writes.
+        text = np.format_float_positional(np.float32(expected), unique=True, trim="-")
+        if actual != decimal(text):
+            audit.diff(kind, at, text, raw)
         return
     step = Decimal(1).scaleb(-places)
     require(actual == actual.quantize(step), f"unexpected precision in {raw!r}")

@@ -223,6 +223,12 @@ class AuditTests(unittest.TestCase):
     def test_position_final_digit(self):
         self.damf_edit("pos: [0, 0, 0]", "pos: [0.0000000001, 0, 0]", "position")
 
+    def test_damf_final_digit_of_the_same_float32(self):
+        for raw, count in (("0.73333335", 0), ("0.73333336", 1), ("0.73333334", 1)):
+            audit = object_audit.Audit()
+            object_audit.printed(audit, "position", 0, 11 / 15, raw)
+            self.assertEqual(len(audit.differences), count, raw)
+
     def test_damf_coarse_number(self):
         self.damf_edit("depthFactor: 0.25", "depthFactor: 0.2", "depth")
 
