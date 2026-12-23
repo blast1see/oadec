@@ -15,8 +15,10 @@ use oadec_synth::{Above, Coding, Family, Layout, Sixteen, Stream, UnitPlan};
 use oadec_truehd::{AccessUnit, Repairer};
 use serde_json::Value;
 
-const SHORT: usize = 40;
-const LONG: usize = 112;
+// The decoder hands work to its threads after 5120 samples, 128 units at
+// 48 kHz: what an edit leaves of either length has to be longer than that.
+const SHORT: usize = 152;
+const LONG: usize = 240;
 const RESTART: usize = 8;
 const OBJECTS: usize = 9;
 
@@ -310,6 +312,14 @@ const CASES: &[(&str, Edit)] = &[
         },
     ),
     (
+        "advance-equal",
+        Edit::Cut {
+            keep: 10,
+            resume: 13,
+            input_units: 0,
+        },
+    ),
+    (
         "advance-long",
         Edit::Cut {
             keep: 10,
@@ -504,17 +514,18 @@ fn check_pcm(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
         let p = p.to_string();
         let target = dir.join("one.pcm");
         let mut codes = Vec::new();
-        for (pipe, threads) in [(false, "1"), (true, "4")] {
+        for (pipe, threads) in [(false, "1"), (false, "4"), (true, "4")] {
             let mut args = vec!["-p", &p, "--threads", threads];
             args.extend(format);
             codes.push(input.decode(&target, pipe, &args));
             let pcm = std::fs::read(&target).unwrap();
             assert!(pcm == expected, "{} p{p} threads={threads}", input.label);
         }
-        assert_eq!(codes[0], codes[1], "{} p{p}", input.label);
+        assert_eq!(codes, [codes[0]; 3], "{} p{p}", input.label);
         worst = worst.max(codes[0]);
     }
     assert_eq!(file_code, worst, "{}", input.label);
+    assert_eq!(file_code, input.verify().0, "{}", input.label);
 }
 
 fn chunk(data: &[u8], wanted: &[u8; 4], caf: bool) -> Vec<u8> {
