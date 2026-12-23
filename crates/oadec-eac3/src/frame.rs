@@ -896,7 +896,7 @@ impl<'a> Parser<'a> {
     // ------------------------------------------------------------------
     // audio frame header (E-AC-3, clause E.1.2.3)
 
-    fn parse_audfrm(&mut self) -> Result<()> {
+    fn parse_audfrm<const COEFFICIENTS: bool>(&mut self) -> Result<()> {
         let h = self.h;
         let start = self.r.position();
         if self.blocks == 6 {
@@ -1004,8 +1004,10 @@ impl<'a> Parser<'a> {
                 };
             }
             if self.ahtinu.contains(&1) {
-                self.pre_mant = vec![vec![[0; N]; MAX_BLOCKS]; NCH];
-                self.aht_bare = vec![Vec::new(); NCH];
+                if COEFFICIENTS {
+                    self.pre_mant = vec![vec![[0; N]; MAX_BLOCKS]; NCH];
+                    self.aht_bare = vec![Vec::new(); NCH];
+                }
             } else {
                 // clause E.1.3.2.2: no channel is coded with the transform
                 self.breach(BreachKind::UnusedFrameFlag, None, "ahte", None, start + 1);
@@ -1062,7 +1064,11 @@ impl<'a> Parser<'a> {
         clippy::needless_range_loop,
         reason = "channel indices address several parallel arrays"
     )]
-    fn parse_audblk(&mut self, blk: usize, noise: &mut Noise) -> Result<()> {
+    fn parse_audblk<const COEFFICIENTS: bool>(
+        &mut self,
+        blk: usize,
+        noise: &mut Noise,
+    ) -> Result<()> {
         self.ecplinu_bit = None;
         self.skip_flag_bit = None;
         self.cpl_strategy_span = None;
@@ -1833,7 +1839,7 @@ impl<'a> Parser<'a> {
         for ch in 0..nf {
             let dith = self.dithflag[ch] && self.opts.dither;
             if self.ahtinu[ch] == 0 {
-                self.read_channel_mantissas(
+                self.read_channel_mantissas::<COEFFICIENTS>(
                     ch,
                     blk,
                     0,
@@ -1845,32 +1851,38 @@ impl<'a> Parser<'a> {
                 )?;
             } else {
                 if self.ahtinu[ch] == 1 {
-                    self.read_aht_mantissas(ch, 0, self.endmant[ch])?;
+                    self.read_aht_mantissas::<COEFFICIENTS>(ch, 0, self.endmant[ch])?;
                     self.ahtinu[ch] = -1;
                 }
-                self.aht_block(ch, blk, &mut coef[ch]);
-                self.aht_dither(ch, blk, dith, noise, &mut coef[ch]);
+                if COEFFICIENTS {
+                    self.aht_block(ch, blk, &mut coef[ch]);
+                    self.aht_dither(ch, blk, dith, noise, &mut coef[ch]);
+                }
             }
             if cplinu && self.chincpl[ch] && !cpl_read {
                 cpl_read = true;
                 match self.ahtinu[CPL] {
                     0 => {
-                        cpl_vals = self.read_coupling_mantissas(&mut mant)?;
+                        cpl_vals = self.read_coupling_mantissas::<COEFFICIENTS>(&mut mant)?;
                     }
                     1 => {
-                        self.read_aht_mantissas(CPL, self.cplstrt, self.cplend)?;
+                        self.read_aht_mantissas::<COEFFICIENTS>(CPL, self.cplstrt, self.cplend)?;
                         self.ahtinu[CPL] = -1;
-                        cpl_vals = self.aht_coupling_block(blk);
+                        if COEFFICIENTS {
+                            cpl_vals = self.aht_coupling_block(blk);
+                        }
                     }
                     _ => {
-                        cpl_vals = self.aht_coupling_block(blk);
+                        if COEFFICIENTS {
+                            cpl_vals = self.aht_coupling_block(blk);
+                        }
                     }
                 }
             }
         }
         if self.lfe {
             match self.ahtinu[LFE] {
-                0 => self.read_channel_mantissas(
+                0 => self.read_channel_mantissas::<COEFFICIENTS>(
                     LFE,
                     blk,
                     0,
@@ -1881,19 +1893,25 @@ impl<'a> Parser<'a> {
                     &mut coef[lfe_at],
                 )?,
                 1 => {
-                    self.read_aht_mantissas(LFE, 0, 7)?;
+                    self.read_aht_mantissas::<COEFFICIENTS>(LFE, 0, 7)?;
                     self.ahtinu[LFE] = -1;
-                    self.aht_block(LFE, blk, &mut coef[lfe_at]);
+                    if COEFFICIENTS {
+                        self.aht_block(LFE, blk, &mut coef[lfe_at]);
+                    }
                 }
-                _ => self.aht_block(LFE, blk, &mut coef[lfe_at]),
+                _ => {
+                    if COEFFICIENTS {
+                        self.aht_block(LFE, blk, &mut coef[lfe_at]);
+                    }
+                }
             }
         }
 
         // ---- decoupling ----
         let mut ecpl_block = None;
-        if cplinu && self.ecplinu && !self.opts.ecpl_full {
+        if COEFFICIENTS && cplinu && self.ecplinu && !self.opts.ecpl_full {
             self.decouple_by_amplitude(blk, &cpl_vals, noise, &mut coef);
-        } else if cplinu && self.ecplinu {
+        } else if COEFFICIENTS && cplinu && self.ecplinu {
             // Enhanced coupling cannot finish here: the carrier needs the
             // following block too (clause E.3.5.5.1). The coupled channels
             // stay zero over the region and `crate::ecpl` fills them.
@@ -1915,12 +1933,14 @@ impl<'a> Parser<'a> {
                 chans: (0..nf).map(|ch| self.ecpl_channel(ch)).collect(),
                 coeffs,
             }));
-        } else if cplinu {
+        } else if COEFFICIENTS && cplinu {
             self.decouple(blk, &cpl_vals, noise, &mut coef);
         }
 
         // ---- rematrixing, then spectral extension ----
-        self.rematrix_and_extend(blk, cplinu, &mut coef, noise);
+        if COEFFICIENTS {
+            self.rematrix_and_extend(blk, cplinu, &mut coef, noise);
+        }
 
         // ---- collect ----
         if !eac3 && blk == 1 {
@@ -2257,43 +2277,75 @@ impl<'a> Parser<'a> {
 
     /// Reads one mantissa with the given bap, using the shared groups; `None`
     /// for one that has no bits.
-    fn read_mantissa(&mut self, bap: u8, m: &mut Mantissas) -> Result<Option<f64>> {
+    fn read_mantissa<const COEFFICIENTS: bool>(
+        &mut self,
+        bap: u8,
+        m: &mut Mantissas,
+    ) -> Result<Option<f64>> {
         Ok(Some(match bap {
             0 => return Ok(None),
             1 => {
                 if m.b1.left == 0 {
                     let g = self.mantissa_code(5, 26)?;
-                    m.b1.vals = [QUANT3[g / 9], QUANT3[(g % 9) / 3], QUANT3[g % 3]];
+                    if COEFFICIENTS {
+                        m.b1.vals = [QUANT3[g / 9], QUANT3[(g % 9) / 3], QUANT3[g % 3]];
+                    }
                     m.b1.left = 3;
                 }
-                let v = m.b1.vals[3 - m.b1.left];
+                let v = if COEFFICIENTS {
+                    m.b1.vals[3 - m.b1.left]
+                } else {
+                    0.0
+                };
                 m.b1.left -= 1;
                 v
             }
             2 => {
                 if m.b2.left == 0 {
                     let g = self.mantissa_code(7, 124)?;
-                    m.b2.vals = [QUANT5[g / 25], QUANT5[(g % 25) / 5], QUANT5[g % 5]];
+                    if COEFFICIENTS {
+                        m.b2.vals = [QUANT5[g / 25], QUANT5[(g % 25) / 5], QUANT5[g % 5]];
+                    }
                     m.b2.left = 3;
                 }
-                let v = m.b2.vals[3 - m.b2.left];
+                let v = if COEFFICIENTS {
+                    m.b2.vals[3 - m.b2.left]
+                } else {
+                    0.0
+                };
                 m.b2.left -= 1;
                 v
             }
-            3 => QUANT7[self.mantissa_code(3, 6)?],
+            3 => {
+                let code = self.mantissa_code(3, 6)?;
+                if COEFFICIENTS { QUANT7[code] } else { 0.0 }
+            }
             4 => {
                 if m.b4.left == 0 {
                     let g = self.mantissa_code(7, 120)?;
-                    m.b4.vals = [QUANT11[g / 11], QUANT11[g % 11], 0.0];
+                    if COEFFICIENTS {
+                        m.b4.vals = [QUANT11[g / 11], QUANT11[g % 11], 0.0];
+                    }
                     m.b4.left = 2;
                 }
-                let v = m.b4.vals[2 - m.b4.left];
+                let v = if COEFFICIENTS {
+                    m.b4.vals[2 - m.b4.left]
+                } else {
+                    0.0
+                };
                 m.b4.left -= 1;
                 v
             }
-            5 => QUANT15[self.mantissa_code(4, 14)?],
+            5 => {
+                let code = self.mantissa_code(4, 14)?;
+                if COEFFICIENTS { QUANT15[code] } else { 0.0 }
+            }
             _ => {
                 let bits = u32::from(QUANT_BITS[usize::from(bap)]);
+                if !COEFFICIENTS {
+                    self.r.skip(bits as usize)?;
+                    return Ok(None);
+                }
                 let code = self.r.read_signed(bits)?;
                 f64::from(code) * fixed::pow2(1 - bits as i32)
             }
@@ -2304,7 +2356,7 @@ impl<'a> Parser<'a> {
         clippy::too_many_arguments,
         reason = "one call site, every argument is a distinct input"
     )]
-    fn read_channel_mantissas(
+    fn read_channel_mantissas<const COEFFICIENTS: bool>(
         &mut self,
         slot: usize,
         blk: usize,
@@ -2317,7 +2369,11 @@ impl<'a> Parser<'a> {
     ) -> Result<()> {
         for bin in start..end {
             let bap = self.bap[slot][bin];
-            let v = match self.read_mantissa(bap, m)? {
+            let mantissa = self.read_mantissa::<COEFFICIENTS>(bap, m)?;
+            if !COEFFICIENTS {
+                continue;
+            }
+            let v = match mantissa {
                 Some(v) => v,
                 None if dith => noise.dither.own(blk, slot),
                 None => 0.0,
@@ -2446,12 +2502,21 @@ impl<'a> Parser<'a> {
 
     /// Coupling channel mantissas as coefficients; `None` marks a zero-bit bin
     /// whose dither belongs to each coupled channel.
-    fn read_coupling_mantissas(&mut self, m: &mut Mantissas) -> Result<Vec<Option<f64>>> {
-        let mut out = Vec::with_capacity(self.cplend - self.cplstrt);
+    fn read_coupling_mantissas<const COEFFICIENTS: bool>(
+        &mut self,
+        m: &mut Mantissas,
+    ) -> Result<Vec<Option<f64>>> {
+        let mut out = if COEFFICIENTS {
+            Vec::with_capacity(self.cplend - self.cplstrt)
+        } else {
+            Vec::new()
+        };
         for bin in self.cplstrt..self.cplend {
             let bap = self.bap[CPL][bin];
-            let v = self.read_mantissa(bap, m)?;
-            out.push(v.map(|v| v * EXP_SCALE[usize::from(self.exps[CPL][bin])]));
+            let v = self.read_mantissa::<COEFFICIENTS>(bap, m)?;
+            if COEFFICIENTS {
+                out.push(v.map(|v| v * EXP_SCALE[usize::from(self.exps[CPL][bin])]));
+            }
         }
         Ok(out)
     }
@@ -2463,7 +2528,12 @@ impl<'a> Parser<'a> {
         clippy::needless_range_loop,
         reason = "bin indices address several parallel arrays"
     )]
-    fn read_aht_mantissas(&mut self, slot: usize, start: usize, end: usize) -> Result<()> {
+    fn read_aht_mantissas<const COEFFICIENTS: bool>(
+        &mut self,
+        slot: usize,
+        start: usize,
+        end: usize,
+    ) -> Result<()> {
         let gaqmod = self.bits(2)? as u8;
         let endbap: u8 = if gaqmod < 2 { 12 } else { 17 };
         // which bins carry a gain word
@@ -2510,18 +2580,26 @@ impl<'a> Parser<'a> {
             }
         }
         let mut gain_index = 0usize;
-        self.aht_span[slot] = (start, end);
-        self.aht_bare[slot].clear();
+        if COEFFICIENTS {
+            self.aht_span[slot] = (start, end);
+            self.aht_bare[slot].clear();
+        }
         for bin in start..end {
             let hb = self.bap[slot][bin];
             if hb == 0 {
                 // nothing goes through the transform across the blocks: a
                 // channel takes its dither block by block (`aht_dither`)
-                self.aht_bare[slot].push(bin);
-                for n in 0..MAX_BLOCKS {
-                    self.pre_mant[slot][n][bin] = 0;
+                if COEFFICIENTS {
+                    self.aht_bare[slot].push(bin);
+                    for n in 0..MAX_BLOCKS {
+                        self.pre_mant[slot][n][bin] = 0;
+                    }
                 }
             } else if hb <= 7 {
+                if !COEFFICIENTS {
+                    self.r.skip(usize::from(HEBAP_BITS[usize::from(hb)]))?;
+                    continue;
+                }
                 let idx = self.bits(u32::from(HEBAP_BITS[usize::from(hb)]))? as usize;
                 let vector = vq::table(hb)[idx];
                 for n in 0..MAX_BLOCKS {
@@ -2542,7 +2620,10 @@ impl<'a> Parser<'a> {
                     1
                 };
                 for n in 0..MAX_BLOCKS {
-                    self.pre_mant[slot][n][bin] = self.read_gaq_mantissa(hb, m, gain)?;
+                    let value = self.read_gaq_mantissa::<COEFFICIENTS>(hb, m, gain)?;
+                    if COEFFICIENTS {
+                        self.pre_mant[slot][n][bin] = value;
+                    }
                 }
             }
         }
@@ -2553,10 +2634,19 @@ impl<'a> Parser<'a> {
     /// and E.2.6) in units of `2^-15`, as Dolby's decoder was measured to work
     /// it out (`docs/eac3.md`). The lowest code of gain 1 gives a value past
     /// 16 bits, which no encoder has a use for; it is kept as it is.
-    fn read_gaq_mantissa(&mut self, hebap: u8, m: u32, gain: u8) -> Result<i32> {
+    fn read_gaq_mantissa<const COEFFICIENTS: bool>(
+        &mut self,
+        hebap: u8,
+        m: u32,
+        gain: u8,
+    ) -> Result<i32> {
         let row = usize::from(hebap) - 8;
         match gain {
             1 => {
+                if !COEFFICIENTS {
+                    self.r.skip(m as usize)?;
+                    return Ok(0);
+                }
                 let code = self.r.read_signed(m)?;
                 let v = code * (32768 + i32::from(GAQ_REMAP_A_G1[row]));
                 // cut towards nought
@@ -2568,13 +2658,17 @@ impl<'a> Parser<'a> {
                 let tag = -(1i32 << (small_bits - 1));
                 if code != tag {
                     // the code over the range of its bits and over the gain
-                    return Ok(code << (16 - m));
+                    return Ok(if COEFFICIENTS { code << (16 - m) } else { 0 });
                 }
                 let (large_bits, (a, b, _)) = if gain == 2 {
                     (m - 1, GAQ_REMAP_G2[row])
                 } else {
                     (m, GAQ_REMAP_G4[row])
                 };
+                if !COEFFICIENTS {
+                    self.r.skip(large_bits as usize)?;
+                    return Ok(0);
+                }
                 let code = self.r.read_signed(large_bits)?;
                 // The negative codes mirror the others: -1 is 0 turned over, -2
                 // is 1. The table has a constant of its own for them, which is
@@ -2752,6 +2846,25 @@ impl Frame {
         Self::parse_partial(bytes, noise, opts).map_err(|p| p.error)
     }
 
+    /// Parses a syncframe for its metadata and diagnostics. E-AC-3 blocks
+    /// carry zero-filled coefficient buffers with their usual channel counts.
+    pub fn inspect(bytes: &[u8], noise: &mut Noise) -> Result<Self> {
+        let opts = Options {
+            dither: false,
+            samples: false,
+            ..Options::default()
+        };
+        Self::parse_body(
+            bytes,
+            FrameHeader::parse(bytes),
+            noise,
+            opts,
+            AhtCouplingFill::default(),
+            None,
+        )
+        .map_err(|p| p.error)
+    }
+
     /// Like [`Frame::parse`], with `fill` for the coefficients without bits
     /// of a coupling channel coded with the hybrid transform
     /// ([`AhtCouplingFill`]); [`Frame::parse`] is this with the default.
@@ -2781,10 +2894,29 @@ impl Frame {
         opts: Options,
         fill: AhtCouplingFill,
     ) -> std::result::Result<Self, Box<Partial>> {
-        Self::parse_body(bytes, FrameHeader::parse(bytes), noise, opts, fill, None)
+        Self::parse_body_with::<true>(bytes, FrameHeader::parse(bytes), noise, opts, fill, None)
     }
 
     pub(crate) fn parse_body(
+        bytes: &[u8],
+        header: Result<FrameHeader>,
+        noise: &mut Noise,
+        opts: Options,
+        fill: AhtCouplingFill,
+        checked_crc: Option<bool>,
+    ) -> std::result::Result<Self, Box<Partial>> {
+        if !opts.samples
+            && !opts.block_info
+            && !opts.ecpl_full
+            && header.as_ref().is_ok_and(|h| h.syntax == Syntax::Eac3)
+        {
+            Self::parse_body_with::<false>(bytes, header, noise, opts, fill, checked_crc)
+        } else {
+            Self::parse_body_with::<true>(bytes, header, noise, opts, fill, checked_crc)
+        }
+    }
+
+    fn parse_body_with<const COEFFICIENTS: bool>(
         bytes: &[u8],
         header: Result<FrameHeader>,
         noise: &mut Noise,
@@ -2823,7 +2955,8 @@ impl Frame {
             Ok(b) => b,
             Err(e) => return Err(fail(e, Some(header), None, Vec::new(), 0)),
         };
-        if seeds_its_dither(&header)
+        if COEFFICIENTS
+            && seeds_its_dither(&header)
             && let Some(word) = tail_word(frame)
         {
             noise.dither.seed_from_frame(word);
@@ -2842,7 +2975,7 @@ impl Frame {
             return Err(fail(e.into(), Some(header), Some(bsi), Vec::new(), 0));
         }
         if p.eac3
-            && let Err(e) = p.parse_audfrm()
+            && let Err(e) = p.parse_audfrm::<COEFFICIENTS>()
         {
             let bit = p.r.position();
             let breaches = std::mem::take(&mut p.breaches);
@@ -2851,7 +2984,7 @@ impl Frame {
             return Err(partial);
         }
         for blk in 0..p.blocks {
-            if let Err(e) = p.parse_audblk(blk, noise) {
+            if let Err(e) = p.parse_audblk::<COEFFICIENTS>(blk, noise) {
                 let bit = p.r.position();
                 let state = p.block_info(blk);
                 let blocks = std::mem::take(&mut p.out_blocks);
@@ -3194,7 +3327,7 @@ mod tests {
                 let mut m = Mantissas::default();
                 for n in 0..count {
                     assert_eq!(
-                        p.read_mantissa(bap, &mut m)
+                        p.read_mantissa::<true>(bap, &mut m)
                             .expect("a code is read, whatever it is"),
                         Some(f64::from(top) / 32768.0),
                         "bap {bap}, code {code}, mantissa {n}"
@@ -3209,6 +3342,13 @@ mod tests {
                     p.coverage.mantissa_code_above_range,
                     "bap {bap}, code {code}: the frame does not say it had one"
                 );
+                let mut unread = Parser::new(&frame, &h, Options::default());
+                let mut group = Mantissas::default();
+                for _ in 0..count {
+                    unread.read_mantissa::<false>(bap, &mut group).unwrap();
+                }
+                assert_eq!(unread.r.position(), p.r.position());
+                assert_eq!(unread.coverage, p.coverage);
                 codes += 1;
             }
         }
@@ -3240,7 +3380,8 @@ mod tests {
             let mut m = Mantissas::default();
             for (n, &v) in want.iter().enumerate() {
                 assert_eq!(
-                    p.read_mantissa(bap, &mut m).expect("a code of the range"),
+                    p.read_mantissa::<true>(bap, &mut m)
+                        .expect("a code of the range"),
                     Some(f64::from(v) / 32768.0),
                     "bap {bap}, code {code}, mantissa {n}"
                 );
@@ -3250,6 +3391,64 @@ mod tests {
                 "bap {bap}, code {code} is within its range"
             );
         }
+    }
+
+    #[test]
+    fn inspection_keeps_the_block_shape_without_calculating_eac3_coefficients() {
+        let mut heard_nonzero = false;
+        for bytes in fixture_frames("../oadec-cli/tests/fixtures/authored-scene.ec3") {
+            let opts = Options {
+                dither: false,
+                samples: false,
+                ..Options::default()
+            };
+            let decoded = Frame::parse(&bytes, &mut Noise::default(), opts).unwrap();
+            let inspected = Frame::inspect(&bytes, &mut Noise::default()).unwrap();
+            assert_eq!(inspected.end_bit, decoded.end_bit);
+            assert_eq!(inspected.blocks.len(), decoded.blocks.len());
+            for (inspect, full) in inspected.blocks.iter().zip(&decoded.blocks) {
+                assert_eq!(inspect.coeffs.len(), full.coeffs.len());
+                assert!(inspect.coeffs.iter().flatten().all(|&v| v == 0.0));
+                heard_nonzero |= full.coeffs.iter().flatten().any(|&v| v != 0.0);
+            }
+        }
+        assert!(heard_nonzero);
+    }
+
+    #[test]
+    fn inspection_shares_groups_across_slots_and_checks_the_short_word() {
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        let mut p = Parser::new(&[0xf8], &h, Options::default());
+        p.bap[0][0] = 1;
+        p.bap[CPL][0] = 1;
+        p.bap[LFE][0] = 1;
+        p.bap[LFE][1] = 15;
+        p.cplend = 1;
+        let mut groups = Mantissas::default();
+        let mut noise = Noise::default();
+        let mut out = [0.0; N];
+        p.read_channel_mantissas::<false>(0, 0, 0, 1, &mut groups, false, &mut noise, &mut out)
+            .unwrap();
+        p.read_coupling_mantissas::<false>(&mut groups).unwrap();
+        let error = p.read_channel_mantissas::<false>(
+            LFE,
+            0,
+            0,
+            2,
+            &mut groups,
+            false,
+            &mut noise,
+            &mut out,
+        );
+        assert_eq!(
+            error,
+            Err(Eac3Error::Bits(oadec_bits::BitError {
+                position: 5,
+                requested: usize::from(QUANT_BITS[15]),
+                available: 3,
+            }))
+        );
+        assert!(p.coverage.mantissa_code_above_range);
     }
 
     /// Measured on Dolby's decoder: a frame of an independent E-AC-3
@@ -3376,11 +3575,19 @@ mod tests {
             let frame = frame_that_begins_with(word, width);
             let mut p = Parser::new(&frame, &h, Options::default());
             assert_eq!(
-                p.read_gaq_mantissa(hebap, m, gain).unwrap(),
+                p.read_gaq_mantissa::<true>(hebap, m, gain).unwrap(),
                 want,
                 "hebap {hebap}, gain {gain}, code {code}"
             );
             assert_eq!(p.r.position(), width as usize);
+            for len in 0..=frame.len() {
+                let mut decoded = Parser::new(&frame[..len], &h, Options::default());
+                let mut skipped = Parser::new(&frame[..len], &h, Options::default());
+                let value = decoded.read_gaq_mantissa::<true>(hebap, m, gain);
+                let dummy = skipped.read_gaq_mantissa::<false>(hebap, m, gain);
+                assert_eq!(value.map(|_| ()), dummy.map(|_| ()));
+                assert_eq!(decoded.r.position(), skipped.r.position());
+            }
         }
     }
 
@@ -3521,7 +3728,7 @@ mod tests {
         p.pre_mant = vec![vec![[5; N]; MAX_BLOCKS]; NCH];
         p.aht_bare = vec![Vec::new(); NCH];
         p.aht_bare[2] = vec![1, 2, 3];
-        p.read_aht_mantissas(2, 70, 76).unwrap();
+        p.read_aht_mantissas::<true>(2, 70, 76).unwrap();
         assert_eq!(p.aht_bare[2], [70, 71, 72, 73, 74, 75]);
         assert!(p.aht_bare[1].is_empty());
         for n in 0..MAX_BLOCKS {
@@ -3580,7 +3787,8 @@ mod tests {
                 p.exps[CPL][bin] = 6 + (bin % 5) as u8;
                 p.bap[CPL][bin] = u8::from(bin % 3 == 0);
             }
-            p.read_aht_mantissas(CPL, p.cplstrt, p.cplend).unwrap();
+            p.read_aht_mantissas::<true>(CPL, p.cplstrt, p.cplend)
+                .unwrap();
             p.ahtinu[CPL] = -1;
             let bare = p.aht_bare[CPL].clone();
             assert_eq!(bare.len(), 2 * (p.cplend - p.cplstrt) / 3);
@@ -3684,7 +3892,8 @@ mod tests {
             p.exps[CPL][b] = exp;
             p.bap[CPL][b] = u8::from(with_bits(b));
         }
-        p.read_aht_mantissas(CPL, p.cplstrt, p.cplend).unwrap();
+        p.read_aht_mantissas::<true>(CPL, p.cplstrt, p.cplend)
+            .unwrap();
         p.ahtinu[CPL] = -1;
         p
     }
