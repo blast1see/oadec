@@ -1,4 +1,4 @@
-//! What a DAMF or ADM output could not carry of the programme it was given.
+//! What an object output or render could not carry of its programme.
 //!
 //! The writers approximate or drop several things. The Dolby Atmos master ADM
 //! profile fixes the interpolation length and forbids gain and importance on
@@ -141,10 +141,22 @@ pub enum LossKind {
     OutOfOrderWrittenAsIs,
     /// ADM: a programme that is not at 48 kHz, written at the user's request.
     NonProfileSampleRate,
+    /// Render: a point source with a non-zero extent.
+    RenderObjectSize,
+    /// Render: a valid restriction on an object's horizontal zones.
+    RenderObjectZones,
+    /// Render: an elevated object whose elevation is disabled.
+    RenderObjectElevation,
+    /// Render: an object that requests loudspeaker lock.
+    RenderObjectSnap,
+    /// Render: the layout and warp mode do not apply bed channel distribution.
+    RenderBedDistributionLayout,
+    /// Render: a bed instance has no measured distribution on the effective layout.
+    RenderBedDistributionUnmeasured,
 }
 
 impl LossKind {
-    /// Every kind, in reporting order. The loss report's schema
+    /// Every DAMF and ADM kind, in reporting order. The loss report's schema
     /// (`docs/schemas/loss-report.schema.json`) lists the same names, and a
     /// test holds the two together.
     pub const ALL: [Self; 23] = [
@@ -196,7 +208,13 @@ impl LossKind {
             | Self::LateFirstEventHeld
             | Self::SamePositionSuperseded
             | Self::EventBeyondEndDropped
-            | Self::ReservedZoneReadAsAll => LossClass::Approximation,
+            | Self::ReservedZoneReadAsAll
+            | Self::RenderObjectSize
+            | Self::RenderObjectZones
+            | Self::RenderObjectElevation
+            | Self::RenderObjectSnap
+            | Self::RenderBedDistributionLayout
+            | Self::RenderBedDistributionUnmeasured => LossClass::Approximation,
             Self::IsfDropped | Self::OutOfOrderWrittenAsIs | Self::NonProfileSampleRate => {
                 LossClass::DeclaredLoss
             }
@@ -230,6 +248,12 @@ impl LossKind {
             Self::IsfDropped => "isf-dropped",
             Self::OutOfOrderWrittenAsIs => "out-of-order-written-as-is",
             Self::NonProfileSampleRate => "non-profile-sample-rate",
+            Self::RenderObjectSize => "render-object-size",
+            Self::RenderObjectZones => "render-object-zones",
+            Self::RenderObjectElevation => "render-object-elevation",
+            Self::RenderObjectSnap => "render-object-snap",
+            Self::RenderBedDistributionLayout => "render-bed-distribution-layout",
+            Self::RenderBedDistributionUnmeasured => "render-bed-distribution-unmeasured",
         }
     }
 
@@ -316,7 +340,57 @@ impl LossKind {
                 "programme not at 48 kHz written outside the profile",
                 "programmes not at 48 kHz written outside the profile",
             ),
+            Self::RenderObjectSize => ("non-zero object size", "non-zero object sizes"),
+            Self::RenderObjectZones => ("object zone constraint", "object zone constraints"),
+            Self::RenderObjectElevation => {
+                ("object elevation disable", "object elevation disables")
+            }
+            Self::RenderObjectSnap => ("object snap", "object snaps"),
+            Self::RenderBedDistributionLayout => (
+                "bed distribution request outside the layout and warp mode's support",
+                "bed distribution requests outside the layout and warp mode's support",
+            ),
+            Self::RenderBedDistributionUnmeasured => (
+                "unmeasured bed instance with distribution requested",
+                "unmeasured bed instances with distribution requested",
+            ),
         }
+    }
+
+    /// Wording for an object field ignored by the render.
+    #[must_use]
+    pub const fn render_object_field(self) -> Option<&'static str> {
+        match self {
+            Self::RenderObjectSize
+            | Self::RenderObjectZones
+            | Self::RenderObjectElevation
+            | Self::RenderObjectSnap => Some(self.wording().0),
+            Self::ScreenReferenceDropped => Some("object screen factor"),
+            Self::TrimBypassDropped => Some("per-element trim bypass"),
+            _ => None,
+        }
+    }
+
+    fn render_line(self, count: u64) -> Option<String> {
+        if let Some(field) = self.render_object_field() {
+            return Some(format!("render: {field} is not applied (docs/render.md)"));
+        }
+        let (one, many) = self.wording();
+        let request = if count == 1 { one } else { many };
+        match self {
+            Self::RenderBedDistributionLayout | Self::RenderBedDistributionUnmeasured => Some(
+                format!("render: used ordinary routing for {count} {request} (docs/render.md)"),
+            ),
+            _ => None,
+        }
+    }
+
+    const fn has_render_line(self) -> bool {
+        self.render_object_field().is_some()
+            || matches!(
+                self,
+                Self::RenderBedDistributionLayout | Self::RenderBedDistributionUnmeasured
+            )
     }
 
     /// Whether the report names the elements and samples; payload-level kinds
@@ -434,15 +508,19 @@ impl LossLedger {
             .map(|(&kind, &n)| (kind, n))
     }
 
-    /// One line per class that has losses, prefixed with `target`
-    /// (`adm` or `damf`), kinds joined with semicolons.
+    /// One line per class that has losses, prefixed with `target`.
+    /// Render notices for individual metadata fields each get their own line.
     #[must_use]
     pub fn lines(&self, target: &str) -> Vec<String> {
         let mut out = Vec::new();
+        let render = target == "render";
+        if render {
+            out.extend(self.iter().filter_map(|(kind, n)| kind.render_line(n)));
+        }
         for class in LossClass::ALL {
             let parts: Vec<String> = self
                 .iter()
-                .filter(|(kind, _)| kind.class() == class)
+                .filter(|(kind, _)| kind.class() == class && !(render && kind.has_render_line()))
                 .map(|(kind, n)| self.phrase(kind, n))
                 .collect();
             if !parts.is_empty() {
@@ -534,9 +612,7 @@ mod tests {
         assert_eq!(a.count(LossKind::BedEventDropped), 1);
     }
 
-    /// `ALL` names every kind once, in the order the variants are declared,
-    /// which is the order the ledger reports them in: a kind added to the
-    /// enum and not to the list fails the match below.
+    /// The file formats' schema lists their kinds in ledger order.
     #[test]
     fn all_lists_every_kind_once_in_reporting_order() {
         let index = |kind: LossKind| match kind {
@@ -563,6 +639,14 @@ mod tests {
             LossKind::IsfDropped => 20,
             LossKind::OutOfOrderWrittenAsIs => 21,
             LossKind::NonProfileSampleRate => 22,
+            LossKind::RenderObjectSize
+            | LossKind::RenderObjectZones
+            | LossKind::RenderObjectElevation
+            | LossKind::RenderObjectSnap
+            | LossKind::RenderBedDistributionLayout
+            | LossKind::RenderBedDistributionUnmeasured => {
+                panic!("render-only kind in the file format schema: {kind:?}")
+            }
         };
         for (i, kind) in LossKind::ALL.iter().enumerate() {
             assert_eq!(index(*kind), i, "{kind:?}");
@@ -599,5 +683,23 @@ mod tests {
         );
         assert_eq!(lines[3], "adm: written with loss: 1 ISF element dropped");
         assert!(LossLedger::default().lines("damf").is_empty());
+    }
+
+    #[test]
+    fn render_losses_use_exactly_one_line_per_kind() {
+        let mut ledger = LossLedger::default();
+        ledger.note(LossKind::RenderObjectSnap, 10, 0);
+        ledger.note(LossKind::ScreenReferenceDropped, 10, 10);
+        ledger.note(LossKind::RenderBedDistributionUnmeasured, 0, 0);
+        ledger.note(LossKind::WarpModeDropped, 0, 20);
+        assert_eq!(
+            ledger.lines("render"),
+            [
+                "render: object screen factor is not applied (docs/render.md)",
+                "render: object snap is not applied (docs/render.md)",
+                "render: used ordinary routing for 1 unmeasured bed instance with distribution requested (docs/render.md)",
+                "render: approximations: 1 warp mode setting",
+            ]
+        );
     }
 }

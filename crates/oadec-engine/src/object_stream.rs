@@ -3,27 +3,27 @@
 
 use std::io::{self, Read};
 
-use oadec_emdf::{
-    container::PAYLOAD_ID_OAMD,
-    oamd::{BedChannel, Oamd},
-};
+use oadec_emdf::container::PAYLOAD_ID_OAMD;
 use oadec_spatial::program::{Program, Timeline};
 use oadec_truehd::{
-    AccessUnit, Decoder, Error as TrueHdError,
-    timing::{Branch, TimingShortfall},
+    AccessUnit, Decoder, Error as TrueHdError, decoder::ConfigChange, state::MAX_CHANNELS,
 };
 
 use crate::{
     damf, decode,
-    eac3_objects::{JocCompat, JocStream},
+    eac3_objects::JocStream,
     pipeline::{Ac3Gap, Codec, Framed, Head, Once, Pass, PassEnd, Stage, UnitRef},
 };
 
 pub use crate::stream::SinkResult;
 pub use oadec_eac3::OnCrcError;
+pub use oadec_emdf::oamd::{BedChannel, Oamd};
+pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
+pub use oadec_truehd::timing::{Branch, BranchConditions, TimingShortfall};
 
 /// Options for a single programme (TrueHD presentation 3 or E-AC-3 programme 0).
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct ObjectStreamOptions {
     /// JOC reconstruction rules, shared with the file decoder.
     pub joc_compat: JocCompat,
@@ -33,6 +33,7 @@ pub struct ObjectStreamOptions {
 
 /// The coding of the object programme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectCodec {
     TrueHd,
     Eac3Joc,
@@ -40,6 +41,7 @@ pub enum ObjectCodec {
 
 /// Identity of a PCM column in programme order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectColumn {
     Bed {
         instance: usize,
@@ -56,6 +58,7 @@ pub enum ObjectColumn {
 
 /// Configuration delivered before the first payload or PCM block.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ObjectConfig {
     pub codec: ObjectCodec,
     pub sample_rate: u32,
@@ -63,6 +66,9 @@ pub struct ObjectConfig {
     pub section: u64,
     /// Absolute first delivered sample of this section.
     pub first_sample: u64,
+    /// Multiply decoded OAMD block offsets and ramp lengths by this factor
+    /// to express them in PCM samples.
+    pub block_offset_factor: u32,
     /// A row contains one sample for each of these identities, in this order.
     pub columns: Vec<ObjectColumn>,
 }
@@ -92,6 +98,13 @@ impl ObjectConfig {
             sample_rate,
             section: 0,
             first_sample: 0,
+            block_offset_factor: if codec == ObjectCodec::TrueHd
+                && matches!(sample_rate, 88_200 | 96_000)
+            {
+                2
+            } else {
+                1
+            },
             columns: Self::columns_for(programme).collect(),
         }
     }
@@ -99,6 +112,7 @@ impl ObjectConfig {
 
 /// CRC status of the E-AC-3 syncframe selected to carry object metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CarrierCrc {
     Valid,
     Failed,
@@ -107,6 +121,7 @@ pub enum CarrierCrc {
 
 /// One successfully parsed payload. Repeated and unmatched updates are included.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct OamdRef<'a> {
     /// Zero-based access unit or frame group, as appropriate to the codec.
     pub unit: u64,
@@ -124,12 +139,11 @@ pub struct OamdRef<'a> {
     pub size_ok: bool,
     /// Number of leading programme columns shared with the PCM.
     pub matched_columns: usize,
-    /// The payload arrived after its effective first sample had been delivered.
-    pub late: bool,
 }
 
 /// PCM rows in stream column order, with signed 24-bit values stored in i32.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct ObjectBlock<'a> {
     /// Access unit or JOC group that released this block. The JOC synthesis
     /// delay can cause a group to release rows belonging to earlier groups.
@@ -143,14 +157,27 @@ pub struct ObjectBlock<'a> {
 
 /// A configuration change that ended the delivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ObjectStop {
     pub unit: u64,
     pub offset: u64,
-    pub reason: &'static str,
+    pub reason: ObjectStopReason,
+}
+
+/// Which part of a programme would have to be reconfigured to continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ObjectStopReason {
+    SampleRate,
+    Columns,
+    JocMapping,
+    TrueHdConfiguration,
+    TrueHdPresentationGone,
 }
 
 /// Timing, integrity and configuration reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectFinding<'a> {
     Branch {
         unit: u64,
@@ -161,7 +188,7 @@ pub enum ObjectFinding<'a> {
         unit: u64,
         first_sample: u64,
     },
-    /// A late access unit in the interval closed by a stop or by EOF.
+    /// A late access unit in the interval closed by a restart, stop or EOF.
     MissedOutput {
         first_sample: u64,
         shortfall: TimingShortfall,
@@ -184,16 +211,12 @@ pub enum ObjectFinding<'a> {
         count: u64,
         reason: &'static str,
     },
-    Late {
-        unit: u64,
-        ordinal: usize,
-        first_sample: u64,
-    },
     ConfigChange(&'a ObjectStop),
 }
 
 /// An event borrowed for the duration of the callback.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum ObjectEvent<'a> {
     Opened(&'a ObjectConfig),
     Finding(ObjectFinding<'a>),
@@ -208,6 +231,7 @@ pub trait ObjectSink {
 
 /// Totals for the portion of the programme delivered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ObjectStats {
     /// Delivered samples per column.
     pub samples: u64,
@@ -215,9 +239,20 @@ pub struct ObjectStats {
     pub payloads: u64,
     /// Damaged units and payloads, gaps, and failed carrier checks.
     pub errors: u64,
+    /// TrueHD restart checks whose lossless check word did not match.
+    pub truehd_lossless_mismatches: u64,
+    /// TrueHD units with sample magnitudes above the declared bit width.
+    pub truehd_max_bits_violations: u64,
+    /// E-AC-3 dependent syncframes arriving without an independent frame.
+    pub eac3_orphan_dependents: u64,
+    /// Extra syncframes for an E-AC-3 substream already in its group.
+    pub eac3_duplicate_substream_frames: u64,
+    /// Unexpected nonzero JOC sequence counters.
+    pub joc_sequence_gaps: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectEnd {
     Complete(ObjectStats),
     Stopped {
@@ -227,10 +262,11 @@ pub enum ObjectEnd {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ObjectError {
     #[error("the input has no decodable object programme")]
     NoObjects,
-    #[error("the object metadata and PCM column assignments differ")]
+    #[error("the object PCM width or metadata column assignments disagree with the programme")]
     ColumnMismatch,
     #[error("object stream I/O: {0}")]
     Io(#[source] io::Error),
@@ -281,7 +317,6 @@ pub fn decode_object_reader<R: Read>(
             stats: ObjectStats::default(),
             change: None,
         },
-        ac3_gap: None,
     };
     match Pass::run(input, "object stream", None, &mut [&mut stage]) {
         Ok(_) => Ok(ObjectEnd::Complete(stage.delivery.stats)),
@@ -396,7 +431,7 @@ impl Delivery<'_> {
         &mut self,
         unit: u64,
         offset: u64,
-        reason: &'static str,
+        reason: ObjectStopReason,
     ) -> anyhow::Result<()> {
         let change = ObjectStop {
             unit,
@@ -416,6 +451,12 @@ impl Delivery<'_> {
             })?;
         }
         Ok(())
+    }
+
+    pub(crate) fn joc_counters(&mut self, orphan: u64, duplicate: u64, seq_gaps: u64) {
+        self.stats.eac3_orphan_dependents = orphan;
+        self.stats.eac3_duplicate_substream_frames = duplicate;
+        self.stats.joc_sequence_gaps = seq_gaps;
     }
 
     pub(crate) fn metadata(
@@ -441,22 +482,15 @@ impl Delivery<'_> {
                 .timeline
                 .payload_start(base, u64::from(p.offset), &p.oamd);
             let size_ok = damf::is_whole(&p.oamd);
-            if !size_ok || p.oamd.object_element().is_none() {
+            if p.oamd.object_element().is_none() {
                 self.damaged(unit, 1, "incomplete OAMD payload")?;
-            } else if self
-                .timeline
-                .push(&p.oamd, base, u64::from(p.offset), |_| {})
-                .is_err()
+            } else if size_ok
+                && self
+                    .timeline
+                    .push(&p.oamd, base, u64::from(p.offset), |_| {})
+                    .is_err()
             {
                 self.damaged(unit, 1, "OAMD does not match the active metadata programme")?;
-            }
-            let late = first_sample < self.samples();
-            if late {
-                self.finding(ObjectFinding::Late {
-                    unit,
-                    ordinal: p.ordinal,
-                    first_sample,
-                })?;
             }
             refs.push(OamdRef {
                 unit,
@@ -468,7 +502,6 @@ impl Delivery<'_> {
                 carrier_crc: crc,
                 size_ok,
                 matched_columns,
-                late,
             });
         }
         for payload in refs {
@@ -509,21 +542,10 @@ enum ObjectDecoder {
 struct ObjectStage<'a> {
     decoder: ObjectDecoder,
     delivery: Delivery<'a>,
-    ac3_gap: Option<Ac3Gap>,
-}
-
-impl ObjectStage<'_> {
-    fn tell_gap(&mut self, unit: u64) -> anyhow::Result<()> {
-        if let Some(gap) = self.ac3_gap.take() {
-            self.delivery.gap(unit, gap.offset, gap.bytes, None)?;
-        }
-        Ok(())
-    }
 }
 
 impl Stage for ObjectStage<'_> {
     fn unit(&mut self, unit: &UnitRef<'_>) -> anyhow::Result<()> {
-        self.tell_gap(unit.index)?;
         match (&mut self.decoder, unit.head) {
             (ObjectDecoder::TrueHd(stream), Head::TrueHd(au)) => {
                 stream.take(unit.index, au, &mut self.delivery)
@@ -536,15 +558,12 @@ impl Stage for ObjectStage<'_> {
     }
 
     fn gap(&mut self, gap: &Ac3Gap) {
-        if let Some(pending) = self.ac3_gap.as_mut() {
-            pending.bytes += gap.bytes;
-        } else {
-            self.ac3_gap = Some(*gap);
+        if let ObjectDecoder::Joc(stream) = &mut self.decoder {
+            stream.gap(*gap);
         }
     }
 
     fn finish(&mut self, end: &PassEnd) -> anyhow::Result<()> {
-        self.tell_gap(end.units)?;
         match &mut self.decoder {
             ObjectDecoder::Joc(stream) => stream.finish(&mut self.delivery)?,
             ObjectDecoder::TrueHd(stream) => {
@@ -601,11 +620,7 @@ impl TrueHdStream {
                 .is_some_and(|program| program.as_ref().ok() != Some(current))
         {
             out.missed_output(pending)?;
-            return out.stop(
-                index,
-                unit.offset,
-                "TrueHD object column assignment changed",
-            );
+            return out.stop(index, unit.offset, ObjectStopReason::Columns);
         }
         if self.decoder.is_none() {
             let sync = parsed
@@ -624,12 +639,25 @@ impl TrueHdStream {
         let following = match decoder.decode_following(&unit.bytes) {
             Ok(following) => following,
             Err(TrueHdError::ConfigChanged { what, .. }) if out.config.is_some() => {
+                let reason = if parsed
+                    .as_ref()
+                    .is_ok_and(|(_, config)| config.sampling_frequency != rate)
+                {
+                    ObjectStopReason::SampleRate
+                } else if matches!(
+                    what,
+                    ConfigChange::CHANNEL_COUNT | ConfigChange::CHANNEL_ASSIGNMENT
+                ) {
+                    ObjectStopReason::Columns
+                } else {
+                    ObjectStopReason::TrueHdConfiguration
+                };
                 out.missed_output(pending)?;
-                return out.stop(index, unit.offset, what);
+                return out.stop(index, unit.offset, reason);
             }
             Err(TrueHdError::PresentationGone { .. }) if out.config.is_some() => {
                 out.missed_output(pending)?;
-                return out.stop(index, unit.offset, "TrueHD object presentation disappeared");
+                return out.stop(index, unit.offset, ObjectStopReason::TrueHdPresentationGone);
             }
             Err(e) => return Err(e.into()),
         };
@@ -637,20 +665,35 @@ impl TrueHdStream {
         let damaged = decoded.concealed || following.fault.is_some() || parsed.is_err();
         let duplicate = decoded.duplicate;
         let delta = decoded.output_delta;
-        let columns = decoded.channels;
-        self.rows.clear();
-        if !duplicate {
-            self.rows.extend(
-                damf::pcm_rows(decoded.pcm, columns)
-                    .flatten()
-                    .map(|&sample| oadec_spatial::clamp_i24(sample).0),
-            );
+        let programme = sync_program.and_then(Result::ok);
+        let active = out
+            .programme
+            .as_ref()
+            .or(programme.as_ref())
+            .expect("major sync read above");
+        // A concealed unit before the first usable restart has no width of
+        // its own. The decoder's rows are already silent. A wider declaration
+        // still fails the width check below.
+        let columns = if decoded.concealed {
+            active.elements().min(MAX_CHANNELS)
+        } else {
+            decoded.channels
+        };
+        if active.elements() != columns {
+            return if out.config.is_some() {
+                out.missed_output(pending)?;
+                out.stop(index, unit.offset, ObjectStopReason::Columns)
+            } else {
+                Err(ObjectError::ColumnMismatch.into())
+            };
         }
+        prepare_truehd_rows(&mut self.rows, decoded.pcm, columns, duplicate);
         let mut payloads = Vec::new();
         let mut errors = 0;
-        if let Ok((au, _)) = parsed.as_ref() {
+        let mut extra_errors = 0;
+        if !duplicate && let Ok((au, _)) = parsed.as_ref() {
             if let Some(extra) = &au.extra {
-                errors += u64::from(!extra.header_parity_ok)
+                extra_errors = u64::from(!extra.header_parity_ok)
                     + u64::from(!extra.padding_zero)
                     + u64::from(extra.parity_ok == Some(false))
                     + u64::from(matches!(extra.kind, oadec_truehd::ExtraKind::Truncated));
@@ -672,29 +715,16 @@ impl TrueHdStream {
                 Err(_) => errors += 1,
             }
         }
-        let programme = sync_program.and_then(Result::ok);
-        let active = out
-            .programme
-            .as_ref()
-            .or(programme.as_ref())
-            .expect("major sync read above");
-        if active.elements() != columns {
-            return if out.config.is_some() {
-                out.missed_output(pending)?;
-                out.stop(index, unit.offset, "TrueHD PCM column count changed")
-            } else {
-                Err(ObjectError::ColumnMismatch.into())
-            };
-        }
-        for p in payloads
-            .iter()
-            .filter(|p| damf::is_whole(&p.oamd) && p.oamd.object_element().is_some())
-        {
+        // A parsed payload from a damaged extension can still be useful to
+        // the receiver, but cannot establish a new column assignment.
+        for p in payloads.iter().filter(|p| {
+            extra_errors == 0 && damf::is_whole(&p.oamd) && p.oamd.object_element().is_some()
+        }) {
             let current = Program::from_oamd(&p.oamd);
             if damf::same_columns(active, &current, false).is_err() {
                 return if self.saw_metadata && out.config.is_some() {
                     out.missed_output(pending)?;
-                    out.stop(index, unit.offset, "TrueHD OAMD column assignment changed")
+                    out.stop(index, unit.offset, ObjectStopReason::Columns)
                 } else {
                     Err(ObjectError::ColumnMismatch.into())
                 };
@@ -709,7 +739,11 @@ impl TrueHdStream {
             )?;
         }
         let timing = decoder.timing();
+        let stats = decoder.stats();
+        out.stats.truehd_lossless_mismatches = stats.lossless_mismatches;
+        out.stats.truehd_max_bits_violations = stats.max_bits_violations;
         let first_sample = out.samples();
+        out.missed_output(timing.unit_missed_output().filter(|_| parsed.is_ok()))?;
         if let Some(branch) = timing.unit_branch().filter(|_| parsed.is_ok()) {
             out.finding(ObjectFinding::Branch {
                 unit: index,
@@ -740,8 +774,37 @@ impl TrueHdStream {
             self.good_bytes += unit.bytes.len() as u64;
         }
         out.damaged(index, u64::from(damaged), "TrueHD access unit concealed")?;
-        out.damaged(index, errors, "invalid TrueHD OAMD or Evolution container")?;
+        out.damaged(
+            index,
+            errors + extra_errors,
+            "invalid TrueHD OAMD or Evolution container",
+        )?;
         out.metadata(index, first_sample, &payloads, None)?;
         out.pcm(index, &self.rows)
+    }
+}
+
+fn prepare_truehd_rows(rows: &mut Vec<i32>, pcm: &[[i32; 16]], columns: usize, duplicate: bool) {
+    rows.clear();
+    if !duplicate {
+        rows.extend(
+            damf::pcm_rows(pcm, columns)
+                .flatten()
+                .map(|&sample| oadec_spatial::clamp_i24(sample).0),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truehd_saturates_pcm_to_i24() {
+        let mut pcm = [[0; 16]; 1];
+        pcm[0][..3].copy_from_slice(&[0x80_0000, -0x80_0001, 9]);
+        let mut rows = Vec::new();
+        prepare_truehd_rows(&mut rows, &pcm, 3, false);
+        assert_eq!(rows, [0x7f_ffff, -0x80_0000, 9]);
     }
 }

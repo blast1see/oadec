@@ -266,10 +266,11 @@ decode of the file; a test holds it on every object fixture, with and without
 
 An E-AC-3 stream is decoded to objects in one pass. The CRC policy is the same
 as from a file. With the default policy, a damaged carrier contributes the
-duration of its position in the trustworthy access unit without updating
-object metadata. The decoder can wait for a usable channel layout before
-opening the output. Once usable JOC and Object Audio Metadata arrive, it
-writes silence for the recovered prefix, then fades in over one block.
+duration of its resolved slot without updating object metadata. The decoder
+keeps a sample count for unresolved initial cores and can wait for a usable
+channel layout before opening the output. Once usable JOC and Object Audio
+Metadata arrive, it writes silence for the recovered prefix, then fades in
+over one block.
 See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc) for the wait bound.
 A TrueHD stream takes its programme (the bed and the number of objects) from
 the major sync, as from a file. The checks of `verify`, which a decode of a
@@ -666,24 +667,40 @@ PCM for the duration of the call, and the next read waits until the callback
 returns.
 
 `Opened` gives the rate and the bed, ISF and dynamic columns in stream order.
+For a unit or group, its `Finding` events precede its `Metadata`, which
+precedes any PCM the unit releases. Findings can also arrive before
+`Opened`, including from input that ultimately has no object programme.
+
 `Metadata` carries each typed OAMD payload in source order with its container
-offset and effective sample. For TrueHD at 88.2 or 96 kHz the effective sample
-uses an even container offset and twice the OAMD sample offset. The same
-`Timeline` rules apply to block offsets and ramps. Each E-AC-3 group reports
-its metadata carrier's CRC status. Concealment of the carrier leaves that
-group without metadata.
+offset and effective sample. A discarded TrueHD access unit duplicate
+contributes no payloads. TrueHD column changes require metadata from an
+intact Evolution extension. For TrueHD at 88.2 or 96 kHz the effective sample
+uses an even container offset and twice the OAMD sample offset. Use
+`ObjectConfig::block_offset_factor` to convert decoded block offsets and
+ramp lengths to PCM samples. Each E-AC-3 group reports its metadata
+carrier's CRC status. Concealment of the carrier leaves that group without
+metadata. An element size discrepancy is reported by `size_ok`.
 
 PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
-The section number is always zero in this version. TrueHD timing events report branches,
-duplicates and gaps on this axis, and gaps add no samples. JOC rows can arrive
-after the group that describes them. A configuration change completes pending
-audio for the old configuration and returns `ObjectEnd::Stopped`. An input or
+The section number is always zero in this version. TrueHD timing events
+report branches, duplicates and gaps on this axis, and gaps add no samples.
+E-AC-3 byte gaps are delivered with the first frame group starting after them,
+or after the final PCM if no group follows. JOC rows can arrive after the
+group that describes them. A configuration change completes pending audio
+for the old configuration and returns `ObjectEnd::Stopped` with a typed
+reason. The last 1,217 JOC samples before a stop or EOF are synthesised with
+silence after them and match a file decode cut at that point. An input or
 sink error stops delivery at the point of failure.
 
-If TrueHD reaches the end of a configuration with a late unit still pending
-in the timing model, it reports `MissedOutput` before `ConfigChange` or the
-final result.
+TrueHD reports `MissedOutput` when a restart closes an interval with a late
+unit. If a late unit is still pending, it is reported before `ConfigChange`
+or the final result. Its `first_sample` marks delivery when the report was
+made, and the shortfall identifies the late unit.
+
+`Complete` with `errors: 0` is not a conformance verdict. Use `oadec verify`
+for conformance checks. Decoder counters are reported separately in
+`ObjectStats`.
 
 The reader sniffs up to 64 KiB before choosing the codec and bounds each
 subsequent read to 64 KiB. It can deliver data before EOF once the framer and
@@ -745,6 +762,8 @@ and errors carry `member.kind` (`presentation` or `programme`) and
 
 Diagnostics use the IDs in the [conformance rules](conformance-rules.md)
 and the names in the [loss report schema](schemas/loss-report.schema.json).
+Render's `object_output.losses` can also contain `render-*` keys for
+[unapplied render metadata](render.md#what-the-renderer-does-and-from-which-document).
 The other warning kinds are `clipping`, `layout_change`, `declared_loss`,
 `integrity` and `warnings_omitted`. Error kinds are `io`, `no_stream`,
 `refused`, `error`, `member_failed` and `receiver_closed`. Error records

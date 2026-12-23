@@ -1504,7 +1504,7 @@ impl Sink {
                             .map_or_else(String::new, |n| format!(" ({n} mono files)")),
                         if s.rf64 { ", RF64" } else { "" }
                     ),
-                    losses: LossLedger::default(),
+                    losses: s.losses,
                     profile: Vec::new(),
                     said: s.said,
                 })

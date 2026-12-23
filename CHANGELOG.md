@@ -6,6 +6,62 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **`oadec_truehd::timing::Branch` has the new fields `output_delta` and
+  `delivery_shortfall`, `RestartTiming` has `missed_output`, and
+  `oadec_engine::scan::BranchReport` has `first_suspect_unit` and
+  `shortfall_samples`.** Code outside the workspace that builds one with every
+  field named must name them.
+- **`oadec_spatial::LossKind` has six new kinds** for what a render does not
+  apply, and `oadec_render::Renderer::set_bed_distribution` returns a
+  `BedDistributionLoss` instead of a count.
+
+- **The decode options of E-AC-3 have `on_crc_error`**, and `ProgramFrame`,
+  `Decoded` and the stream reports say which frames were concealed. Code
+  outside the workspace that builds one with every field named must name them.
+
+### Added
+
+- `verify` and `decode` of TrueHD warn with `timing.same_rate_jump` where the
+  output clock jumps at a valid branch and the peak data rate stays the same,
+  and with `timing.missed_output` where an access unit arrives after its
+  output time and nothing else has failed. Neither changes the exit code by
+  itself; `verify --fail-on warning` fails on them. JSON reports of object and
+  render outputs count them in `timing_warnings`.
+- `decode --on-crc-error conceal|decode` chooses what an E-AC-3 syncframe
+  whose checksum fails becomes. `decode` is what every version before did.
+- `decode --render` says when it does not apply an object's size, zone
+  constraint, elevation disable, snap or screen factor, or the trim bypass of
+  an object or bed channel, on standard error and in the reports. The sound is
+  the same as before.
+
+### Changed
+
+- **An E-AC-3 syncframe whose checksum fails is concealed**: its place is
+  silent, joined to the frames beside it without a step, as TS 102 366 asks.
+  It used to be decoded as it was, which is closer to the undamaged sound
+  where only a bit is wrong and can be a burst of 17 times full scale where
+  more is. The length stays, metadata from the damaged frame is not used, and
+  the exit code is 7 as before. A stream whose every checksum is wrong gives no
+  sound; `--on-crc-error decode` decodes it. AC-3 is as it was. See
+  [docs/eac3.md](docs/eac3.md).
+- A TrueHD stream cut or joined at the same peak data rate, so that access
+  units arrive too late for their output time, is `timing.invalid_branch`,
+  exit 7. Such a cut could pass as a valid seamless branch, with wrong samples
+  after it and exit 0. See [docs/truehd.md](docs/truehd.md).
+- A TrueHD timing check starts again at a new sampling rate, so
+  `decode --on-layout-change split` no longer exits 7 only because the two
+  parts' clocks do not meet there.
+
+### Fixed
+
+- `repair` makes the segment trailer of a TrueHD unit whole in one pass. A
+  checksum it wrote could spell the word that marks a trailer, which only a
+  second run then saw.
+
 ## [0.19.0] - 2026-12-23
 
 ### Breaking

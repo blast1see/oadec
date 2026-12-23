@@ -30,6 +30,7 @@ pub struct FrameInput<'a> {
     pub(crate) bytes: &'a [u8],
     pub(crate) header: &'a FrameHeader,
     pub(crate) crc: OnceCell<bool>,
+    pub(crate) syntax: Syntax,
     pub(crate) chanmap: Option<u16>,
     pub(crate) offset: u64,
 }
@@ -41,6 +42,7 @@ impl<'a> FrameInput<'a> {
             bytes,
             header,
             crc: OnceCell::new(),
+            syntax: header.syntax,
             chanmap: None,
             offset: 0,
         }
@@ -57,6 +59,7 @@ impl<'a> FrameInput<'a> {
             header,
             bytes: self.bytes,
             crc: self.crc.clone(),
+            syntax: self.syntax,
             chanmap: self.chanmap,
             offset: self.offset,
         }
@@ -74,7 +77,7 @@ impl<'a> FrameInput<'a> {
 
     pub(crate) fn crc_concealed(&self, on_crc_error: OnCrcError) -> bool {
         on_crc_error == OnCrcError::Conceal
-            && self.header.syntax == Syntax::Eac3
+            && self.syntax == Syntax::Eac3
             && self.bytes.len() >= self.header.frame_bytes
             && !*self.crc.get_or_init(|| crc_ok(self.bytes, self.header))
     }

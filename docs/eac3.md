@@ -1044,9 +1044,17 @@ rule says something of an encoder
 ## A frame with a failed CRC
 
 By default, `decode` checks a complete E-AC-3 syncframe's CRC before reading
-its body, as required by ETSI TS 102 366 V1.4.1, E.2.2. After a failed check,
-the decoder uses that position in the last trustworthy access unit for the
-substream identity, rate, block count, channel mode, LFE and channel map.
+its body, as required by ETSI TS 102 366 V1.4.1, E.2.2. The framed syntax
+determines whether to conceal, even when the slot last carried AC-3. After
+a failed check, a header whose identity, format and channel map match a
+known slot can identify that slot even if a frame has gone missing. The
+decoder otherwise uses the position in the last trustworthy access unit
+where the position remains credible. A missing core does not turn its
+dependent frame into a new programme group.
+At a real block-count change, if the first frame of the new format is
+damaged, its duration can still come from the previous trustworthy header.
+When the first frames after a channel layout change are damaged, the
+previous layout can persist for a few access units.
 If a valid frame has already updated that substream's channels, concealment
 keeps that newer layout and its decoder history.
 Zero transform coefficients give 256 samples per block and let the previous
@@ -1060,14 +1068,21 @@ At the start of a stream the decoder awaits a trustworthy access unit for
 at least two seconds of coded duration, within a 16 MiB input limit. A unit
 that arrives in time establishes the prefix's channel layout. If the bound
 or end of stream arrives first without a usable layout, the decoder keeps
-the healthy frames and omits the unresolved syncframes. Their CRC failures
-are counted in the default decode. A later unit can establish the layout
-if delivery has yet to open, or update it for outputs that follow layout
-changes. An entirely damaged stream can produce no audio. When a particular
-programme or every programme is requested, a stream whose CRC failures
-leave none to identify is reported with the CRC count and exits 2.
+the healthy frames and releases the unresolved syncframes. Their CRC failures
+are counted in the default decode. The decoder then counts the samples of
+unresolved starting cores without keeping their bytes. It writes that duration
+as silence when a trustworthy layout becomes available. A later unit can
+establish the layout if delivery has yet to open, or update it for outputs
+that follow layout changes. An entirely damaged stream can produce no audio.
+If a 7.1 stream starts with healthy cores and more than two seconds of
+damaged dependents, a fixed-layout WAVE delivery stays at 5.1, while split
+delivery writes a second file when the 7.1 layout returns.
+When a particular programme or every programme is requested, a stream whose CRC
+failures leave none to identify is reported with the CRC count and exits 2.
 An all-programmes report includes the input's unresolved CRC failures
 separately from the verdicts of the programmes it could identify.
+In a two-programme stream, frequent damage after a missing second-programme
+core can still shorten that programme if its slot can no longer be identified.
 
 JOC matrices, clip gain and object metadata already read from valid frames
 hold through a concealed carrier. It supplies no metadata events. An initial
