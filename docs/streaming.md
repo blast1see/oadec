@@ -670,6 +670,8 @@ and errors carry `member.kind` (`presentation` or `programme`) and
 
 Diagnostics use the IDs in the [conformance rules](conformance-rules.md)
 and the names in the [loss report schema](schemas/loss-report.schema.json).
+Render's `object_output.losses` can also contain `render-*` keys for
+[unapplied render metadata](render.md#what-the-renderer-does-and-from-which-document).
 The other warning kinds are `clipping`, `layout_change`, `declared_loss`,
 `integrity` and `warnings_omitted`. Error kinds are `io`, `no_stream`,
 `refused`, `error`, `member_failed` and `receiver_closed`. Error records

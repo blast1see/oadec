@@ -72,8 +72,9 @@ measured](#what-was-measured), including where it is only approximate.
 - **What it says**: the summary of the object decode, with the line of what
   was written beginning `render LAYOUT:`, and lines beginning `render:` for
   the warp mode a 5.1, 2.0, 5.1.2 or 5.1.4 followed, a WAVE mask that could not be written,
-  the trims of the stream a layout does not apply ([Trims](#trims)), an
-  unmeasured bed set for which distribution was requested,
+  the trims of the stream a layout does not apply ([Trims](#trims)),
+  unapplied object fields and trim bypass requests, and bed
+  distribution requests with unsupported routing or unmeasured bed sets,
   intermediate-spatial-format objects that were not rendered, events of
   elements the audio has no column of ([below](#where-a-render-stops)),
   events that arrived late and samples above full scale. What the stream said
@@ -255,14 +256,20 @@ mode and take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 pub
 for the warp mode, the same for every object; there is no screen-related
 warping and no adaptive warping.
 
-What is not rendered: an object's size (every object is a point), zone
-constraints, the elevation flag (`b_enable_elevation` of TS 103 420: an
-object whose flag is off is panned as any other), divergence, the screen
-reference and an object's own trim bypass. Snap (TS 103 448 clause 5.1.4) is
-not applied either: an object that asks to snap to a loudspeaker is panned at
-its position. Intermediate-spatial-format objects are silent: no public
-source gives their positions (the run counts them). An Atmos renderer of
-Dolby's does more than this one.
+| Metadata | Render behavior |
+| --- | --- |
+| Position, gain, warp and layout trims | Applied as described above and in [Trims](#trims). |
+| Bed channel distribution | Measured rows apply where the layout, warp and bed support them. Ordinary routing is reported separately for unsupported layout and warp combinations and for unmeasured bed instances. Requests at or beyond the end of the audio, and combinations measured to produce ordinary routing, are quiet. |
+| Object size, zone constraints, snap and screen factor | Each effective field is reported once. Objects use point panning at their room positions. |
+| Disabled object elevation | Reported once for a position above ear level on a layout with height channels. The object's coded height is used. |
+| Per-element trim bypass | Reported once when an object or a bed channel requests bypass and its position takes a non-unity trim. |
+| Divergence and intermediate spatial format | Divergence is reported in the loss ledger. ISF objects are silent and counted. |
+
+The object notices follow active, unmuted targets before the end of the
+render, including targets subsequently replaced at the same sample.
+The same loss kinds appear in stderr and in `object_output.losses` with
+`--json` or `--report`. When present, `trim-bypass-dropped` and
+`screen-reference-dropped` have a count of 1 in a render report.
 
 Where the documents leave a choice, a measurement chose between documented
 readings. Where Dolby's render was measured to differ from the text, the
@@ -354,11 +361,11 @@ below ear level taken as at ear level, by the panner and by the trim):
   automatic trim has unity gain in 9.1.6. LFE routes and bed routes that
   use table 6 stay at their untrimmed levels.
 - **What is not applied**: the balance fields of a trim configuration (TS
-  103 448 has no rule for them), and an object's own `b_disable_trim`, which
-  Dolby's encoders were not seen to carry. The run says how many changes of
+  103 448 has no rule for them), and an object or bed channel's own
+  `b_disable_trim`. The run says how many changes of
   the stream's trims carried a balance of the layout's configuration, and,
   on the 2.0 of a downmix, a stereo configuration not left to the automatic
-  trim; it says nothing of an object's own `b_disable_trim`.
+  trim. It also reports a bypass where the element takes a trim.
 - **Measured** against Dolby: automatic trim on 2.0, 5.1, 7.1, 5.1.2,
   7.1.2, 5.1.4 and 7.1.4, for objects and bed channels. The stream's own
   trims were measured on objects in configurations 1, 2, 4, 5, 7 and 8.
