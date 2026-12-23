@@ -588,6 +588,14 @@ With synthetic responses made by the tests (no set is part of oadec):
   of full scale, with inputs at full scale, responses of one and of many
   partitions, and input that ends inside a block.
 
+With measured responses (round 17), a separate program convolved the 7.1.4
+float render with the responses of SADIE II H3 and of Aizu EleWOF
+(CC BY 4.0), read from the SOFA files, in double precision. Over six TrueHD
+and E-AC-3 JOC streams at 48 and 96 kHz, 14 pairs of a stream and a set, the largest
+difference was 7.4 × 10⁻⁹ of full scale and −138 dB of the ear's own peak;
+lengths and directions were the same. It says the fold is computed as
+described, not how it sounds: the binaural render stays experimental.
+
 ## What was measured
 
 Against Dolby's own object renderer, on synthetic scenes encoded by Dolby's
