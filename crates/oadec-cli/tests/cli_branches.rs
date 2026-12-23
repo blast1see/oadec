@@ -814,3 +814,45 @@ fn a_rate_change_leaves_the_prefix_on_its_own_sample_clock() {
     assert!(std::fs::read(dir.join("split.002.pcm")).unwrap() == after.expected_pcm(&order, 3));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "needs the P1 verdict"]
+fn missed_units_and_unannounced_splices_get_the_p1_verdict() {
+    let dir = temp("p1");
+    for rate in [48_000, 96_000] {
+        let short = Scene::new(rate, SHORT);
+        let long = Scene::new(rate, LONG);
+        for &(name, edit) in CASES {
+            let (scene, code, rule, severity) = match name {
+                "advance-long" => (&short, 7, "timing.invalid_branch", "error"),
+                "long-restart" => (&long, 0, "timing.unannounced_branch", "warning"),
+                "unannounced" | "repeat-24" | "tool-join" => {
+                    (&short, 0, "timing.unannounced_branch", "warning")
+                }
+                _ => continue,
+            };
+            let bytes = edit.bytes(scene);
+            let input = Input {
+                path: dir.join("input.thd"),
+                bytes: &bytes,
+                label: format!("{rate} {name}"),
+            };
+            std::fs::write(&input.path, &bytes).unwrap();
+            let (actual, report) = input.verify();
+            assert_eq!(actual, code, "{}: {report}", input.label);
+            let findings: Vec<_> = report["diagnostics"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|finding| finding["id"] == rule)
+                .collect();
+            assert_eq!(findings.len(), 1, "{}: {report}", input.label);
+            assert_eq!(findings[0]["severity"], severity, "{}", input.label);
+            if severity == "warning" {
+                let strict = run("verify", &input.path, None, &["--fail-on", "warning"]);
+                assert_eq!(strict.status.code(), Some(7), "{}", input.label);
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
