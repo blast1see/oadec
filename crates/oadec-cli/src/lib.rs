@@ -280,7 +280,7 @@ enum Command {
         /// loudspeakers are the panner targets of ETSI TS 103 448 annex A
         /// (for objects, the 9.1.6 tops take the measured front and rear
         /// targets of 7.1.4 and middle targets of 7.1.2),
-        /// and objects behind the front and away from ear level are trimmed
+        /// and objects behind the front and above ear level are trimmed
         /// as its clause 5.3 says, by the stream's trims (2.0 by those of the
         /// 5.1 it folds; 7.1.4 and 9.1.6 only by trims the stream gives; a
         /// stream's own trims as Dolby's renderer was measured to apply

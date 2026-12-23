@@ -479,6 +479,11 @@ lists the coded ids. Measured in round 10 on one set written both ways:
 from both, and Dolby Encoding Engine 6.5.4 encoded both to streams that
 decode to the same audio and metadata.
 
+oadec writes bed channels past 7.1.2 (Lw and Rw among them) into the set, but
+Dolby's encoder drops the audio of those channels without refusing the set
+(`docs/dolby-tools.md`, *What the tools read of a bed past 7.1.2*). Do not
+encode such a set and expect the wide channels in the stream.
+
 ### Trim configurations on request
 
 *Round 8, WP4; the M9 rows cited here are in
@@ -507,7 +512,7 @@ The entries are written in index order.
 |---|---|---|
 | `b_default_trim` 1 | nothing | the masters wrote none for a default configuration |
 | `b_disable_trim` 1 | `autoTrim: false`, and nothing else | the form Dolby's encoders read for a disabled configuration, nine of them for mode 1 (round 8, M9.21 B); trims a disabled configuration also gives are not written |
-| `trim_centre`, `trim_surround`, `trim_height` | `centerTrim`, `surroundTrim`, `heightTrim`, in dB (tables 35, 36 and 37) | The TrueHD encoder wrote code 14 from a master with -16 dB centre trim (M8.3). The published text gives -16 dB for that code. The reference player applies -15 dB to measured surround and height trims, so oadec decodes code 14 as -15 dB for all three fields. The measured centre bed level stayed the same for every code. Code 15 uses the published -36 dB value (not measured). The other codes use the published tables. Both encoders were measured to carry -3 and -4.5 dB surround and -6 dB height trims (M8.3 and M9.21 B). The TrueHD encoder also carried centre trims from -0.75 to -12 dB. The E-AC-3 JOC encoder dropped the centre trim in M8.3 and M9.21 B. |
+| `trim_centre`, `trim_surround`, `trim_height` | `centerTrim`, `surroundTrim`, `heightTrim`, in dB (tables 35, 36 and 37) | The TrueHD encoder wrote code 14 from a master with -16 dB centre trim (M8.3). The published text gives -16 dB for that code. The reference player applies -15 dB to measured surround and height trims, so oadec decodes code 14 as -15 dB for all three fields. The measured centre bed level stayed the same for every code tried. Code 15 is -36 dB as published: as a surround and as a height trim the player applied that value, to 0.0062 dB on objects (up to 0.014 dB in a later exam of round 16) and 0.0012 dB on bed channels (5.1, 5.1.4, 7.1.4 and 9.1.6; `docs/audit/evidence/round-16-2026-12/documentation-measurements.json`). As a centre trim it is not measured. The other codes use the published tables. Both encoders were measured to carry -3 and -4.5 dB surround and -6 dB height trims (M8.3 and M9.21 B). The TrueHD encoder also carried centre trims from -0.75 to -12 dB. The E-AC-3 JOC encoder dropped the centre trim in M8.3 and M9.21 B. |
 
 The DAMF writer records explicit trim values in dB, including either -15
 or -16 when supplied directly. The `atmos-author` scene accepts object

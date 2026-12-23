@@ -49,6 +49,7 @@ pub(super) struct Read {
     output_bits: u32,
     max_bits: u8,
     zero_samples: usize,
+    matrix_bypass_outputs: u64,
 }
 
 /// A run of access units of a stream, decoded for one presentation from the
@@ -217,6 +218,7 @@ impl Engine {
         let channels = self.sub[top].max_matrix_chan;
         let spa = self.samples_per_au;
         let mut restarts = Vec::new();
+        self.lanes[0].matrix_bypass_outputs = 0;
         for (i, wrote) in wrote.iter_mut().enumerate().take(top + 1) {
             if !self.lanes[0].reads(i) {
                 continue;
@@ -280,6 +282,7 @@ impl Engine {
             output_bits: lane.output_bits,
             max_bits: sd.max_bits,
             zero_samples: sd.zero_samples,
+            matrix_bypass_outputs: lane.matrix_bypass_outputs,
             parsed: Some((au, config)),
         })
     }
@@ -377,6 +380,7 @@ impl Engine {
         lane.lossless_au = read.lossless;
         lane.lossless_accum ^= read.lossless;
         lane.output_bits = read.output_bits;
+        lane.matrix_bypass_outputs = read.matrix_bypass_outputs;
         lane.end_of_top(top, read.max_bits);
         for i in (0..=top).filter(|&i| lane.reads(i)) {
             self.substream_decodes[i] += 1;

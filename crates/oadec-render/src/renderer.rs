@@ -128,29 +128,22 @@ pub enum SmallLayout {
     /// - [`WarpMode::LoRo`], "Lo/Ro": rendered to 7.1, then Ls = Lss + Lrs,
     ///   Rs = Rss + Rrs;
     /// - [`WarpMode::ProLogicIIx`], "Dolby Pro Logic IIx": rendered to 7.1,
-    ///   then Ls = Lss + Lrs·(−1.2 dB) + Rrs·(−6.2 dB) and its mirror.
+    ///   then Ls = Lss + Lrs·(√3/2) + Rrs·(1/2) and its mirror, using
+    ///   the shares measured from the consumer renderer.
     ///
     /// Bed channels rendered as objects ([`BedMode::Object`]) take the 5.1
-    /// of [`WarpMode::Warping`] whatever the option, as Dolby's render was
-    /// measured to, and the 2.0 its Lo/Ro, but under
-    /// [`WarpMode::ProLogicIIx`], where only the side surround, the wide and
-    /// the top middle channels were measured: there the channels other than
-    /// wide and top middle go as [`BedMode::SpeakerAnchored`] has them. Those routes go to
-    /// the 5.1 by TS 103 448 table 6, whatever the option, and
-    /// to the 2.0 by its Lo/Ro; under another [`BedMode`] they take the
-    /// path of the objects.
-    /// The trim is the 5.1's, of the element's position before the warp
-    /// ([`crate::trim`]).
+    /// of [`WarpMode::Warping`] in the direct render modes, except for the
+    /// wide and top middle pairs under [`WarpMode::Normal`]. They share the
+    /// object fold under [`WarpMode::LoRo`] and [`WarpMode::ProLogicIIx`].
+    /// The trim uses the output layout (5.1 for the stereo downmix) and
+    /// the element's position before the warp ([`crate::trim`]).
     ///
-    /// 5.1.2 and 5.1.4 are no downmix, but under [`WarpMode::Normal`] their
-    /// objects are panned with the surround pair at the back of the room, as
-    /// the 5.1 of that option has it, and not at the side, where TS 103 448
-    /// annex A has it. This is measured Dolby behaviour (round 12); the top
-    /// loudspeakers, the trims and the bed channels are the same in both.
-    /// Under the other options the pair is at the side: for
-    /// [`WarpMode::Warping`] as measured; for the other two no rule has been
-    /// confirmed, and they are rendered as it is. The remaining layouts are
-    /// rendered as [`Self::Direct`].
+    /// In 5.1.2 and 5.1.4, [`WarpMode::Normal`] pans objects with the
+    /// surround pair at the back, as measured in round 12. Under
+    /// [`WarpMode::Warping`] the pair is at the side. [`WarpMode::LoRo`]
+    /// and [`WarpMode::ProLogicIIx`] fold 7.1.2 and 7.1.4, keeping the front
+    /// and height rows and using the output layout's trim. The
+    /// remaining layouts are rendered as [`Self::Direct`].
     Downmix(WarpMode),
 }
 
@@ -188,7 +181,7 @@ fn db(v: f64) -> f64 {
 
 /// The layout the panner works in, the rows that take its channels to the
 /// output layout, and whether object positions are warped, for
-/// [`SmallLayout::Downmix`] on 5.1 and 2.0.
+/// [`SmallLayout::Downmix`] on the small layouts.
 #[derive(Debug, Clone)]
 struct Fold {
     inner: &'static Layout,
@@ -200,34 +193,41 @@ fn fold_for(layout: &Layout, small: SmallLayout) -> Option<Fold> {
     let SmallLayout::Downmix(mode) = small else {
         return None;
     };
-    if !matches!(layout.name, "2.0" | "5.1") {
-        return None;
-    }
     let seven = matches!(mode, WarpMode::LoRo | WarpMode::ProLogicIIx);
-    let inner = crate::layout::layout(if seven { "7.1" } else { "5.1" }).expect("a layout");
+    let inner = match layout.name {
+        "2.0" | "5.1" if seven => "7.1",
+        "2.0" | "5.1" => "5.1",
+        "5.1.2" if seven => "7.1.2",
+        "5.1.4" if seven => "7.1.4",
+        _ => return None,
+    };
+    let inner = crate::layout::layout(inner).expect("a layout");
     let n = inner.channels();
     let unit = |k: usize| -> Vec<f64> { (0..n).map(|j| if j == k { 1.0 } else { 0.0 }).collect() };
-    // 5.1 (L R C LFE Ls Rs) from the inner layout (7.1: L R C LFE Lrs Rrs Lss Rss)
-    let to_51: Vec<Vec<f64>> = if seven {
+    // Fold the ear level and pass the height channels through in order.
+    let to_five: Vec<Vec<f64>> = if seven {
         let (same, near, far) = match mode {
             WarpMode::LoRo => (1.0, 1.0, 0.0),
-            _ => (1.0, db(-1.2), db(-6.2)),
+            _ => (1.0, 3.0_f64.sqrt() / 2.0, 0.5),
         };
         let mut ls = vec![0.0; n];
         let mut rs = vec![0.0; n];
         (ls[6], ls[4], ls[5]) = (same, near, far);
         (rs[7], rs[5], rs[4]) = (same, near, far);
-        vec![unit(0), unit(1), unit(2), unit(3), ls, rs]
+        [unit(0), unit(1), unit(2), unit(3), ls, rs]
+            .into_iter()
+            .chain((8..n).map(unit))
+            .collect()
     } else {
         (0..n).map(unit).collect()
     };
-    let rows = if layout.name == "5.1" {
-        to_51
+    let rows = if layout.name != "2.0" {
+        to_five
     } else {
         let a = db(-3.0);
         let row = |front: usize, surround: usize| {
             (0..n)
-                .map(|k| to_51[front][k] + a * to_51[2][k] + a * to_51[surround][k])
+                .map(|k| to_five[front][k] + a * to_five[2][k] + a * to_five[surround][k])
                 .collect()
         };
         vec![row(0, 4), row(1, 5)]
@@ -398,11 +398,11 @@ const fn ramp_of(state: &ElementState) -> u32 {
 /// both back channels (`back_pair`) or not, before any trim, and where the
 /// channel is trimmed, if it is. Under [`BedMode::Object`], where
 /// [`measured_as_object`] says so, the panner at the channel's nominal
-/// position, on the 5.1 and 2.0 of a downmix (`fold`, of the downmix
-/// `small`) through the 5.1 of room balance, trimmed there. In normal mode,
+/// position, on the small layouts of a downmix (`fold`, of the downmix
+/// `small`) through room balance or the surround fold. In normal mode,
 /// the wide and top middle pairs use the object panner's surround positions.
 /// Under [`BedMode::SpeakerAnchored`] and in the table-driven cases of
-/// [`BedMode::Object`], including the Pro Logic IIx downmix, the bed row uses
+/// [`BedMode::Object`], the bed row uses
 /// TS 103 448 table 6 of the output layout, or of the 5.1 of a downmix with
 /// the 2.0 its Lo/Ro; otherwise, and for the LFE, the layout the panner
 /// works in, folded. On 9.1.6, non-LFE channels in [`BedMode::Object`]
@@ -416,21 +416,16 @@ fn bed_row(
     back_pair: bool,
 ) -> (Vec<f64>, Option<[f32; 3]>) {
     let wide_or_top_middle = is_wide_or_top_middle(channel);
-    let measured_downmix = fold.is_none() || small != SmallLayout::Downmix(WarpMode::ProLogicIIx);
-    let measured_downmix = if wide_or_top_middle {
-        matches!(small, SmallLayout::Downmix(_))
-    } else {
-        measured_downmix
-    };
-    if mode == BedMode::Object && measured_as_object(layout, channel) && measured_downmix {
+    let object_route = !wide_or_top_middle || matches!(small, SmallLayout::Downmix(_));
+    if mode == BedMode::Object && measured_as_object(layout, channel) && object_route {
         let at = bed_position(channel);
         let normal = wide_or_top_middle && small == SmallLayout::Downmix(WarpMode::Normal);
         let balance = fold
-            .filter(|_| !normal)
-            .map(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping)).expect("a downmix"));
-        let bed_fold = if normal { fold } else { balance.as_ref() };
+            .filter(|_| !normal && small == SmallLayout::Downmix(WarpMode::Normal))
+            .and_then(|_| fold_for(layout, SmallLayout::Downmix(WarpMode::Warping)));
+        let bed_fold = balance.as_ref().or(fold);
         let inner = bed_fold.map_or(layout, |f| f.inner);
-        let placed = if balance.as_ref().is_some_and(|f| f.warp) {
+        let placed = if bed_fold.is_some_and(|f| f.warp) {
             warped(at)
         } else {
             at
@@ -447,6 +442,8 @@ fn bed_row(
     } else {
         mode
     };
+    // these routes have rows for 5.1.2 and 5.1.4 themselves
+    let fold = fold.filter(|_| matches!(layout.name, "2.0" | "5.1"));
     (
         bed_row_untrimmed(layout, fold, channel, mode, back_pair),
         trim,
@@ -508,16 +505,6 @@ fn room_position(pos: [f32; 3]) -> [f64; 3] {
         clip(f64::from(pos[0]), -1.0, 1.0),
         clip(f64::from(pos[1]), -1.0, 1.0),
         clip(f64::from(pos[2]), 0.0, 1.0),
-    ]
-}
-
-/// A programme-model position clipped to the room for the trim: z from the
-/// floor, −1, as TS 103 448 pseudocode 16 and 17 take |Z|.
-fn trim_position(pos: [f32; 3]) -> [f64; 3] {
-    [
-        clip(f64::from(pos[0]), -1.0, 1.0),
-        clip(f64::from(pos[1]), -1.0, 1.0),
-        clip(f64::from(pos[2]), -1.0, 1.0),
     ]
 }
 
@@ -635,7 +622,7 @@ impl Renderer {
         }
         let scratch = vec![0.0; positions.len()];
         // the 2.0 of a downmix is trimmed as its 5.1
-        let trim = LayoutTrim::of(if fold.is_some() {
+        let trim = LayoutTrim::of(if layout.name == "2.0" && fold.is_some() {
             crate::layout::layout("5.1").expect("a layout")
         } else {
             layout
@@ -678,8 +665,17 @@ impl Renderer {
             return 0;
         }
         self.bed_distribution = enabled;
+        let fold_distribution = matches!(
+            self.options.small,
+            SmallLayout::Downmix(WarpMode::LoRo | WarpMode::ProLogicIIx)
+        );
+        let layout = self
+            .fold
+            .as_ref()
+            .filter(|_| fold_distribution)
+            .map_or(self.layout, |f| f.inner);
         if self.options.bed != BedMode::Object
-            || !matches!(self.layout.name, "9.1.6" | "7.1.4" | "7.1" | "7.1.2")
+            || !matches!(layout.name, "9.1.6" | "7.1.4" | "7.1" | "7.1.2")
         {
             return 0;
         }
@@ -687,7 +683,7 @@ impl Renderer {
         let mut unmeasured = 0;
         for bed in beds {
             let shape = Distribution::of(&bed.channels);
-            let shape = shape.filter(|shape| shape.measured_on(self.layout));
+            let shape = shape.filter(|shape| shape.measured_on(layout));
             if enabled && shape.is_none() && bed.channels.iter().any(|&ch| !is_lfe(ch)) {
                 unmeasured += 1;
             }
@@ -699,7 +695,12 @@ impl Renderer {
                     continue;
                 }
                 let row = if enabled {
-                    shape.and_then(|shape| shape.gains(self.layout, channel))
+                    shape
+                        .and_then(|shape| shape.gains(layout, channel))
+                        .map(|gains| match &self.fold {
+                            Some(fold) if fold_distribution => fold_gains(Some(fold), &gains),
+                            _ => gains,
+                        })
                 } else {
                     None
                 };
@@ -738,7 +739,7 @@ impl Renderer {
             if self.layout.name == "9.1.6"
                 && slot.distributed.is_none()
                 && slot.bed_trim.is_some_and(|at| {
-                    let pos = trim_position(at);
+                    let pos = room_position(at);
                     self.trim.db(&previous, pos) == self.trim.db(&self.trims, pos)
                 })
             {
@@ -815,7 +816,7 @@ impl Renderer {
 
     /// The trim factor of an object at `pos`.
     fn trim_at(&self, pos: [f32; 3]) -> f64 {
-        db(self.trim.db(&self.trims, trim_position(pos)))
+        db(self.trim.db(&self.trims, room_position(pos)))
     }
 
     /// A renderer of the elements of `program` (see [`program_elements`]).
@@ -1796,7 +1797,7 @@ mod tests {
             &g(LoRo, [-1.0, -0.5, 0.0]),
             &[0.0, 0.0, 0.0, 0.0, 2.0 * H, 0.0]
         ));
-        let (near_, far) = (10f64.powf(-1.2 / 20.0), 10f64.powf(-6.2 / 20.0));
+        let (near_, far) = (0.866_025_403_784_438_6, 0.5);
         assert!(near(
             &g(ProLogicIIx, [-1.0, -1.0, 0.0]),
             &[0.0, 0.0, 0.0, 0.0, near_, far]
@@ -1822,13 +1823,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lo_ro_folds_height_layouts_during_a_position_ramp() {
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let options = RenderOptions {
+            ramp: RampMode::Position,
+            small: SmallLayout::Downmix(WarpMode::LoRo),
+            ..RenderOptions::default()
+        };
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[1].surround_db = Some(-3.0);
+        configs[4].surround_db = Some(-6.0);
+        configs[7].surround_db = Some(-9.0);
+        for (name, trim) in [("5.1.2", -6.0), ("5.1.4", -9.0)] {
+            let target = layout(name).unwrap();
+            let mut r = Renderer::with_options(target, &[spec(Element::Object)], options).unwrap();
+            r.set_trims(Trims::PerConfiguration(Box::new(configs)), 0);
+            r.push(0, 0, &object([-1.0, 0.0, 0.0], 0)).unwrap();
+            r.push(0, 1, &object([-1.0, -1.0, 0.0], 2)).unwrap();
+            let out = run(&mut r, &[1.0; 4]);
+            let side = target.index("Ls").unwrap();
+            let gains: Vec<f32> = out
+                .chunks_exact(target.channels())
+                .map(|f| f[side])
+                .collect();
+            let k = db(trim);
+            assert!(near(&gains, &[k, k, 2.0 * H * k, k]), "{name}: {gains:?}");
+            let top = if name == "5.1.2" { "Ltm" } else { "Ltf" };
+            let at = target.speakers[target.index(top).unwrap()]
+                .position
+                .map(|v| v as f32);
+            let gains = object_gains(name, options.small, at);
+            let mut want = vec![0.0; target.channels()];
+            want[target.index(top).unwrap()] = 1.0;
+            assert!(near(&gains, &want), "{name}: {gains:?}");
+        }
+    }
+
     /// 5.1.2 and 5.1.4 of `normal` pan the ear level as the 5.1 of `normal`
     /// does, the surrounds at the back, at every height; the top
     /// loudspeakers are those of the other modes, which keep the surrounds at
     /// the side, and so does a render that follows no mode.
     #[test]
     fn the_surrounds_of_5_1_2_and_5_1_4_under_normal() {
-        use WarpMode::{LoRo, Normal, ProLogicIIx, Warping};
+        use WarpMode::{Normal, Warping};
         for name in ["5.1.2", "5.1.4"] {
             let g = |mode, p| object_gains(name, SmallLayout::Downmix(mode), p);
             let tops = layout(name).unwrap().channels() - 6;
@@ -1856,9 +1894,6 @@ mod tests {
                 let five = object_gains("5.1", SmallLayout::Downmix(Normal), [p[0], p[1], 0.0]);
                 let want: Vec<f64> = five.iter().map(|v| share * f64::from(*v)).collect();
                 assert!(near(&n[..6], &want), "{name} {p:?}: {n:?} {want:?}");
-                for mode in [LoRo, ProLogicIIx] {
-                    assert_eq!(g(mode, p), w, "{name} {p:?} {mode:?}");
-                }
                 assert_eq!(
                     object_gains(name, SmallLayout::Direct, p),
                     w,
@@ -2223,16 +2258,39 @@ mod tests {
         assert_eq!(direct.layout_trim().max_db, -4.5);
     }
 
-    /// The trim takes |Z| below ear level, where the panner puts the object
-    /// at ear level: at the floor the whole automatic trim of the 5.1.
+    /// A ramp of the position starts at ear level too, not below it.
     #[test]
-    fn an_object_below_ear_level_is_trimmed_by_its_height() {
-        let mut r = one_object("5.1");
-        r.push(0, 0, &object([-1.0, 1.0, -1.0], 0)).unwrap();
-        assert!(near(
-            &run(&mut r, &[1.0]),
-            &[db(-3.0), 0.0, 0.0, 0.0, 0.0, 0.0]
-        ));
+    fn a_position_ramp_from_below_ear_level_starts_at_ear_level() {
+        let go = |z: f32| {
+            let mut r = Renderer::with_options(
+                layout("7.1.4").unwrap(),
+                &[spec(Element::Object)],
+                RenderOptions {
+                    ramp: RampMode::Position,
+                    ..RenderOptions::default()
+                },
+            )
+            .unwrap();
+            r.push(0, 0, &object([-1.0, 1.0, z], 0)).unwrap();
+            r.push(0, 1, &object([-1.0, 1.0, 1.0], 4)).unwrap();
+            run(&mut r, &[1.0; 6])
+        };
+        assert_eq!(go(-1.0), go(0.0));
+    }
+
+    /// The panner and the trim both put an object below ear level at ear
+    /// level: at the front no trim, at the back the surround share alone.
+    #[test]
+    fn an_object_below_ear_level_is_rendered_at_ear_level() {
+        for (x, y) in [(-1.0, 1.0), (0.3, 0.2), (1.0, -1.0)] {
+            let at = |z: f32| {
+                let mut r = one_object("5.1");
+                r.push(0, 0, &object([x, y, z], 0)).unwrap();
+                run(&mut r, &[1.0])
+            };
+            assert_eq!(at(-1.0), at(0.0), "{x} {y}");
+            assert_eq!(at(-0.3), at(0.0), "{x} {y}");
+        }
     }
 
     /// Bed channels follow table 6 where a point at their position would
@@ -2613,6 +2671,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn measured_bed_distribution_uses_the_inner_surround_row() {
+        use BedChannel::Ls;
+        use WarpMode::{LoRo, Normal, ProLogicIIx, Warping};
+        let input = distribution_bed(15);
+        let unmeasured = distribution_bed(27);
+        let channels = [spec(Element::Bed(Ls))];
+        for name in ["5.1", "2.0", "5.1.2", "5.1.4"] {
+            let target = layout(name).unwrap();
+            for mode in [Normal, Warping, LoRo, ProLogicIIx] {
+                let render = |input: Option<&Bed>| {
+                    let options = RenderOptions {
+                        small: SmallLayout::Downmix(mode),
+                        ..RenderOptions::default()
+                    };
+                    let mut r = Renderer::with_options(target, &channels, options).unwrap();
+                    r.set_trims(Trims::Off, 0);
+                    let notes = input.map_or(0, |bed| {
+                        r.set_bed_distribution(true, std::slice::from_ref(bed), 0)
+                    });
+                    r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+                    (run(&mut r, &[1.0]), notes)
+                };
+                let dry = render(None).0;
+                let (distributed, notes) = render(Some(&input));
+                assert_eq!(notes, 0, "{name} {mode:?}");
+                let folded = matches!(mode, LoRo | ProLogicIIx);
+                assert_eq!(
+                    render(Some(&unmeasured)),
+                    (dry.clone(), usize::from(folded)),
+                    "{name} {mode:?}"
+                );
+                if !folded {
+                    assert_eq!(distributed, dry, "{name} {mode:?}");
+                    continue;
+                }
+                let (near_gain, far_gain) = if mode == LoRo {
+                    (1.0, 0.0)
+                } else {
+                    (0.866_025_403_784_438_6, 0.5)
+                };
+                let rear = 0.473_123_044;
+                let left = 0.880_996_406 + near_gain * rear;
+                let right = far_gain * rear;
+                let mut expected = vec![0.0; target.channels()];
+                if name == "2.0" {
+                    expected[0] = db(-3.0) * left;
+                    expected[1] = db(-3.0) * right;
+                } else {
+                    expected[4] = left;
+                    expected[5] = right;
+                }
+                assert!(
+                    near(&distributed, &expected),
+                    "{name} {mode:?}: {distributed:?}"
+                );
+            }
+        }
+    }
+
     /// Beds on 9.1.6 keep the untrimmed BS.2127-1 clause 8 path, and the LFE goes to the LFE.
     /// Under the Lo/Ro downmix the channels covered by the object rule
     /// still take the 5.1 of room balance.
@@ -2725,11 +2843,10 @@ mod tests {
         );
     }
 
-    /// Beds were not measured under the Pro Logic IIx downmix: on its 5.1
-    /// and 2.0 every bed channel goes as in oadec 0.13.0, by table 6 and
-    /// untrimmed, to the sample, whatever the trims.
+    /// The explicit speaker-anchored mode uses table 6, untrimmed, under the
+    /// Pro Logic IIx downmix as well.
     #[test]
-    fn beds_of_a_pro_logic_iix_programme_keep_table_6() {
+    fn speaker_anchored_pro_logic_iix_beds_keep_table_6() {
         use BedChannel::{C, L, LFE, Lb, Ls, R, Rb, Rs, Tbl, Tbr, Tfl, Tfr};
         let channels = [L, R, C, LFE, Ls, Rs, Lb, Rb, Tfl, Tfr, Tbl, Tbr];
         let elements: Vec<ElementSpec> =
@@ -2762,21 +2879,117 @@ mod tests {
                 .collect();
             run(&mut r, &input)
         };
-        for trims in [Trims::Automatic, own] {
-            for name in ["5.1", "2.0"] {
-                let table = render(name, BedMode::SpeakerAnchored, &trims);
-                assert_eq!(render(name, BedMode::Object, &trims), table, "{name}");
-                // the side channel shares the surround with the back pair at
-                // √½, by table 6, untrimmed
-                if name == "5.1" {
-                    assert!((f64::from(table[4 * 6 + 4]) - H).abs() < 1e-7, "{table:?}");
+        for name in ["5.1", "2.0", "5.1.2", "5.1.4"] {
+            let table = render(name, BedMode::SpeakerAnchored, &Trims::Off);
+            assert_eq!(
+                render(name, BedMode::SpeakerAnchored, &own),
+                table,
+                "{name}"
+            );
+            assert_ne!(render(name, BedMode::Object, &own), table, "{name}");
+            if name == "5.1" {
+                assert!((f64::from(table[4 * 6 + 4]) - H).abs() < 1e-7, "{table:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pro_logic_iix_folds_bed_objects_and_trims_at_the_source() {
+        use BedChannel::{Lb, Ls, Lw, Rb, Rs, Rw, Tbl, Tbr, Tfl, Tfr, Tsl, Tsr};
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let mode = WarpMode::ProLogicIIx;
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        for (i, cfg) in [1, 4, 7].into_iter().enumerate() {
+            configs[cfg].surround_db = Some(-3.0 * (i + 1) as f32);
+            configs[cfg].height_db = Some(-4.5 * (i + 1) as f32);
+        }
+        let own = Trims::PerConfiguration(Box::new(configs));
+        for (name, source) in [
+            ("5.1", "7.1"),
+            ("2.0", "7.1"),
+            ("5.1.2", "7.1.2"),
+            ("5.1.4", "7.1.4"),
+        ] {
+            let trim_layout = layout(if name == "2.0" { "5.1" } else { name }).unwrap();
+            for trim in [&Trims::Off, &Trims::Automatic, &own] {
+                for ch in [Lb, Rb, Ls, Rs, Lw, Rw, Tfl, Tfr, Tbl, Tbr, Tsl, Tsr] {
+                    let input: Vec<_> = bed_levels(source, ch, &Trims::Off, mode)
+                        .into_iter()
+                        .map(db)
+                        .collect();
+                    let near_gain = 0.866_025_403_784_438_6;
+                    let left = input[6] + near_gain * input[4] + 0.5 * input[5];
+                    let right = input[7] + near_gain * input[5] + 0.5 * input[4];
+                    let mut expected = input[..4].to_vec();
+                    expected.extend([left, right]);
+                    expected.extend_from_slice(&input[8..]);
+                    if name == "2.0" {
+                        let share = db(-3.0);
+                        expected = vec![
+                            input[0] + share * (input[2] + left),
+                            input[1] + share * (input[2] + right),
+                        ];
+                    }
+                    let gain = db(LayoutTrim::of(trim_layout).db(trim, bed_position(ch)));
+                    let actual = bed_levels(name, ch, trim, mode);
+                    for (actual, expected) in actual.into_iter().zip(expected) {
+                        assert!(
+                            (db(actual) - gain * expected).abs() <= 2e-6,
+                            "{name} {ch:?} {trim:?}"
+                        );
+                    }
                 }
             }
-            // the 5.1.2 of the same programme renders its beds as objects
-            assert_ne!(
-                render("5.1.2", BedMode::Object, &trims),
-                render("5.1.2", BedMode::SpeakerAnchored, &trims)
-            );
+        }
+    }
+
+    #[test]
+    fn explicit_panned_bed_modes_share_the_surround_fold() {
+        for bed_mode in [BedMode::Cartesian, BedMode::MappingRules] {
+            let options = RenderOptions {
+                bed: bed_mode,
+                small: SmallLayout::Downmix(WarpMode::ProLogicIIx),
+                ..RenderOptions::default()
+            };
+            let mut r = Renderer::with_options(
+                layout("5.1").unwrap(),
+                &[spec(Element::Bed(BedChannel::Lb))],
+                options,
+            )
+            .unwrap();
+            r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+            assert!(near(
+                &run(&mut r, &[1.0]),
+                &[0.0, 0.0, 0.0, 0.0, 3.0_f64.sqrt() / 2.0, 0.5]
+            ));
+        }
+    }
+
+    /// The bed modes that are not the default route to 5.1.2 and 5.1.4
+    /// directly: the fold of the objects does not reach them.
+    #[test]
+    fn explicit_bed_modes_are_not_folded_on_height_layouts() {
+        use BedChannel::{C, L, LFE, Lb, Ls, Lw, Tbl, Tfl, Tsl};
+        for name in ["5.1.2", "5.1.4"] {
+            let target = layout(name).unwrap();
+            for warp in [WarpMode::LoRo, WarpMode::ProLogicIIx] {
+                let small = SmallLayout::Downmix(warp);
+                let fold = fold_for(target, small);
+                assert!(fold.is_some());
+                for mode in [
+                    BedMode::SpeakerAnchored,
+                    BedMode::Cartesian,
+                    BedMode::MappingRules,
+                ] {
+                    for ch in [L, C, LFE, Ls, Lb, Lw, Tfl, Tbl, Tsl] {
+                        assert_eq!(
+                            bed_row(target, fold.as_ref(), small, ch, mode, true),
+                            bed_row(target, None, small, ch, mode, true),
+                            "{name} {warp:?} {mode:?} {ch:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

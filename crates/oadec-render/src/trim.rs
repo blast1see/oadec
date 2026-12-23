@@ -4,9 +4,9 @@
 //! The rule is ETSI TS 103 448 V1.1.1 clause 5.3: the automatic trim of
 //! pseudocode 16 and the trims a programme carries, per trim configuration,
 //! of pseudocode 17, with one change measured against Dolby's consumer
-//! renderer: away from ear level a programme's surround trim gives way to
-//! its height trim, `surround·min(1, 2Y)·(1 − |Z|) + height·|Z|`, where
-//! pseudocode 17 adds the two (`surround·min(1, 2Y) + height·|Z|`). Dolby's
+//! renderer: above ear level a programme's surround trim gives way to
+//! its height trim, `surround·min(1, 2Y)·(1 − Z) + height·Z`, where
+//! pseudocode 17 adds the two (`surround·min(1, 2Y) + height·Z`). Dolby's
 //! render followed that form to within 0.006 dB on 5.1, 7.1, 5.1.2, 7.1.2,
 //! 5.1.4 and 7.1.4, at 38 points of the room under each of two sets of
 //! trims, and the text's sum by up to 7.5 dB. A layout's trim configuration (`trim_cfg`) is the row
@@ -19,11 +19,13 @@
 //! configuration.
 //!
 //! The trim is computed in the coordinates of TS 103 448: X 0 at the left
-//! wall to 1 at the right, Y 0 at the front wall to 1 at the back, Z −1 at
-//! the floor to 1 at the ceiling; the renderer's x and y (−1 .. 1, y 1 at
+//! wall to 1 at the right, Y 0 at the front wall to 1 at the back, Z 0 at
+//! ear level to 1 at the ceiling; the renderer's x and y (−1 .. 1, y 1 at
 //! the front) are X = (x + 1)/2 and Y = (1 − y)/2, and its z is Z. The
-//! position is the object's, clipped to the room with Z from −1 (the
-//! panner takes nothing below ear level, the trim does).
+//! position is the object's, clipped to the room. An object below ear level
+//! is trimmed as at ear level, where the panner puts it: measured on
+//! Dolby's render, where the text takes |Z|. The centre trim follows by the
+//! same reading and was not measured.
 //!
 //! Clause 5.3.2 gives a position by channel a trim of 1; the renderer trims
 //! the bed channels it renders as objects as objects at their nominal
@@ -132,12 +134,13 @@ impl LayoutTrim {
     }
 
     /// The trim in dB of an object at the renderer position `pos` (before
-    /// any warp, z from −1), under `trims`.
+    /// any warp, finite; z below ear level counts as ear level), under
+    /// `trims`.
     #[must_use]
     pub fn db(&self, trims: &Trims, pos: [f64; 3]) -> f64 {
         let x = ((pos[0] + 1.0) / 2.0).clamp(0.0, 1.0);
         let y = ((1.0 - pos[1]) / 2.0).clamp(0.0, 1.0);
-        let z = pos[2].abs().min(1.0);
+        let z = pos[2].clamp(0.0, 1.0);
         match trims {
             Trims::Off => 0.0,
             Trims::Automatic => self.automatic(y, z),
@@ -163,8 +166,8 @@ impl LayoutTrim {
                     } else {
                         0.0
                     };
-                    // away from ear level the surround trim gives way to the
-                    // height trim, linearly in |Z|: Dolby's render, measured,
+                    // above ear level the surround trim gives way to the
+                    // height trim, linearly in Z: Dolby's render, measured,
                     // where pseudocode 17 adds the two
                     trim_c + trim_y * (1.0 - z) + value(c.height_db) * z
                 }
@@ -172,7 +175,7 @@ impl LayoutTrim {
         }
     }
 
-    /// Pseudocode 16: full from Y = 0.6 back and towards |Z| = 1 from 0.2,
+    /// Pseudocode 16: full from Y = 0.6 back and towards Z = 1 from 0.2,
     /// the two shares added and at most the whole.
     fn automatic(&self, y: f64, z: f64) -> f64 {
         let g_y = (y / 0.6).clamp(0.0, 1.0);
@@ -279,7 +282,7 @@ mod tests {
 
     /// Pseudocode 17 as Dolby's render applies it: the surround trim whole
     /// from Y = 0.5 back and linear in front of it, giving way to the height
-    /// trim linearly in |Z|; a configuration of the automatic trim, or of
+    /// trim linearly in Z; a configuration of the automatic trim, or of
     /// none, and the other modes.
     #[test]
     fn the_trims_of_a_programme_follow_pseudocode_17_as_measured() {
@@ -402,18 +405,37 @@ mod tests {
         }
     }
 
-    /// |Z| from the floor: an object below ear level is trimmed as high as
-    /// it is low.
+    /// The height share does not count below ear level: the trim is that of
+    /// ear level, the surround share whole.
     #[test]
-    fn the_height_share_counts_below_ear_level() {
+    fn below_ear_level_the_trim_is_that_of_ear_level() {
         let t = layout_trim("5.1").unwrap();
-        let low = [0.0, 1.0, -1.0];
-        assert!((t.db(&Trims::Automatic, low) + 3.0).abs() < 1e-12);
         let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
-        configs[1] = config(None, Some(-6.0));
-        let trims = Trims::PerConfiguration(Box::new(configs));
-        assert!((t.db(&trims, low) + 6.0).abs() < 1e-12);
-        assert!((t.db(&trims, [0.0, 1.0, -0.5]) + 3.0).abs() < 1e-12);
+        configs[1] = config(Some(-4.0), Some(-6.0));
+        let own = Trims::PerConfiguration(Box::new(configs));
+        for z in [-1.0, -0.5, -0.1, 0.0] {
+            assert_eq!(t.db(&Trims::Automatic, [0.0, 1.0, z]), 0.0, "{z}");
+            assert!((t.db(&Trims::Automatic, [0.0, -1.0, z]) + 3.0).abs() < 1e-12);
+            assert_eq!(t.db(&own, [0.0, 1.0, z]), 0.0, "{z}");
+            assert!((t.db(&own, [0.0, -1.0, z]) + 4.0).abs() < 1e-12, "{z}");
+        }
+    }
+
+    /// The same where a configuration is marked default, for the centre trim,
+    /// and at most the ceiling above.
+    #[test]
+    fn every_trim_takes_its_height_from_ear_level_to_the_ceiling() {
+        let mut configs = [TrimConfig::default(); TRIM_CONFIGS];
+        configs[0].centre_db = Some(-6.0);
+        configs[1].default_trim = true;
+        configs[4] = config(Some(-4.0), Some(-6.0));
+        let own = Trims::PerConfiguration(Box::new(configs));
+        let at = |name: &str, p: [f64; 3]| layout_trim(name).unwrap().db(&own, p);
+        for z in [-1.0, -0.5] {
+            assert_eq!(at("5.1", [0.0, 1.0, z]), 0.0);
+            assert_eq!(at("2.0", [0.0, 1.0, z]), at("2.0", [0.0, 1.0, 0.0]));
+        }
+        assert_eq!(at("5.1.2", [0.0, -1.0, 1.5]), at("5.1.2", [0.0, -1.0, 1.0]));
     }
 
     /// Pseudocode 17's centre trim, of the stereo configuration alone: whole

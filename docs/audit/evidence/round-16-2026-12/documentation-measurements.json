@@ -1,0 +1,102 @@
+{
+ "question": "What was measured for four statements of the documentation in round 16.",
+ "method": "Development measurements, not sealed exams. Player outputs of earlier rounds were scored again; no new Dolby run. The streams are not in the repository; ids are neutral.",
+ "trim_code_15": {
+  "value_db": -36,
+  "fields": [
+   "surround",
+   "height"
+  ],
+  "not_measured": [
+   "centre"
+  ],
+  "layouts": [
+   "5.1",
+   "5.1.4",
+   "7.1.4",
+   "9.1.6"
+  ],
+  "largest_difference_db": {
+   "objects": 0.0062,
+   "bed_channels": 0.0012
+  }
+ },
+ "coupling_fill_on_channel_based_7_1": {
+  "stream": "8b86743f",
+  "seconds": 60,
+  "kbit_s": {
+   "core": 384,
+   "dependent": 256
+  },
+  "dependent_blocks_coupled": [
+   9720,
+   11250
+  ],
+  "coupled_band_snr_db_none_then_dolby": {
+   "centre, decorrelation off": [
+    43.08,
+    121.04
+   ],
+   "Ls, off": [
+    1.823,
+    1.825
+   ],
+   "Rs, off": [
+    2.125,
+    2.128
+   ],
+   "Lrs, off": [
+    2.035,
+    2.036
+   ],
+   "Rrs, off": [
+    2.189,
+    2.191
+   ],
+   "Ls, on": [
+    31.37,
+    50.27
+   ],
+   "Rs, on": [
+    30.52,
+    49.39
+   ],
+   "Lrs, on": [
+    33.97,
+    47.32
+   ],
+   "Rrs, on": [
+    32.52,
+    49.28
+   ]
+  },
+  "fixture_eac3_71_coupled_frames_changed_by_the_fill": [
+   0,
+   40
+  ],
+  "samples_changed_by_decorrelate_on_7_1_with_an_ac3_core_per_stream": [
+   0,
+   737280
+  ],
+  "streams_with_an_ac3_core": 2
+ },
+ "joc_configurations": {
+  "1": "two demonstration streams, 1813 and 23033 frames, dependent substream map 0x1a00",
+  "2": "no stream"
+ },
+ "lo_ro_against_warping_own_5_1_renders": {
+  "cuts": 5,
+  "seconds_each": 60,
+  "largest_half_second_level_difference_db": [
+   0,
+   0,
+   0,
+   0.87,
+   2.73
+  ],
+  "loudspeakers": [
+   "Ls",
+   "Rs"
+  ]
+ }
+}

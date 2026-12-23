@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use oadec_truehd::damage::{Region, RegionKind};
+use oadec_truehd::decoder::MatrixBypassDifference;
 use oadec_truehd::disc::{self, Disc, Row};
 use oadec_truehd::{
     Location, MAX_PRESENTATIONS, MajorSync, Provenance, RuleId, Severity, StreamConfig, Tally, Unit,
@@ -38,6 +39,17 @@ pub struct PresentationChecks {
     /// Samples beyond 24 bits, which every writer can only clamp and `decode`
     /// counts against its verdict.
     pub clipped: u64,
+    /// Differences of the `0x31EC` matrix readings, by substream; the JSON
+    /// report gives them once for the stream instead.
+    #[serde(skip)]
+    pub matrix_bypass_differences: [MatrixBypassDifference; MAX_PRESENTATIONS],
+}
+
+#[derive(Serialize)]
+struct SubstreamMatrixBypassDifference {
+    substream: usize,
+    outputs: u64,
+    first_au: u64,
 }
 
 /// What `verify --decode` adds to the integrity pass.
@@ -50,6 +62,22 @@ pub struct LosslessChecks {
 }
 
 impl LosslessChecks {
+    fn matrix_bypass_differences(
+        &self,
+    ) -> impl Iterator<Item = SubstreamMatrixBypassDifference> + '_ {
+        self.per_presentation.iter().flat_map(|p| {
+            p.matrix_bypass_differences
+                .iter()
+                .enumerate()
+                .filter(|(_, difference)| difference.outputs != 0)
+                .map(|(substream, difference)| SubstreamMatrixBypassDifference {
+                    substream,
+                    outputs: difference.outputs,
+                    first_au: difference.first_au,
+                })
+        })
+    }
+
     /// Whether every check held and every presentation decoded to the end.
     #[must_use]
     pub fn is_clean(&self) -> bool {
@@ -380,6 +408,7 @@ fn presentation_checks(
             error,
             max_bits_violations: s.max_bits_violations,
             clipped,
+            matrix_bypass_differences: s.matrix_bypass_differences,
         },
         None => PresentationChecks {
             presentation,
@@ -390,6 +419,7 @@ fn presentation_checks(
             error,
             max_bits_violations: 0,
             clipped,
+            matrix_bypass_differences: Default::default(),
         },
     }
 }
@@ -1569,6 +1599,12 @@ impl Report {
         let scan: &scan::Scan = &self.scan;
         let mut value = serde_json::to_value(scan)?;
         value["lossless_checks"] = serde_json::to_value(&self.checks)?;
+        if let Some(checks) = &self.checks {
+            let differences: Vec<_> = checks.matrix_bypass_differences().collect();
+            if !differences.is_empty() {
+                value["matrix_bypass_differences"] = json!(differences);
+            }
+        }
         value["diagnostics"] = diagnostics_json(scan, self.fail_on);
         value["buffer"] = buffer_json(scan);
         value["disc"] = disc_json(self.discs.as_ref(), &self.require_disc);
@@ -1723,6 +1759,14 @@ impl Report {
                         p.presentation, p.failed
                     )?;
                 }
+            }
+            for d in c.matrix_bypass_differences() {
+                writeln!(
+                    out,
+                    "                   substream {}: 0x31EC bypass changes {} matrix outputs, \
+                     the first in access unit {}",
+                    d.substream, d.outputs, d.first_au
+                )?;
             }
         }
         let t = &scan.timing_stats;
@@ -2017,6 +2061,7 @@ mod tests {
                         error: track.error,
                         max_bits_violations: s.max_bits_violations,
                         clipped: track.clipped,
+                        matrix_bypass_differences: s.matrix_bypass_differences,
                     },
                     None => PresentationChecks {
                         presentation: track.presentation,
@@ -2027,6 +2072,7 @@ mod tests {
                         error: track.error,
                         max_bits_violations: 0,
                         clipped: track.clipped,
+                        matrix_bypass_differences: Default::default(),
                     },
                 }
             })

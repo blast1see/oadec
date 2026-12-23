@@ -196,6 +196,126 @@ fn verify_has_nothing_to_say_of_any_recipe() {
 }
 
 #[test]
+fn verify_notes_only_observed_object_matrix_bypass_differences() {
+    use oadec_synth::{Above, Coding, Family, Layout, Matrix, Sixteen, UnitPlan, write};
+    use serde_json::json;
+
+    let dir = temp("object-matrix-bypass");
+    let mut layout = Layout::new(Family::TrueHd, 48_000, 2);
+    layout.above = vec![Above::new(4), Above::new(2), Above::objects(2)];
+    layout.sixteen = Some(Sixteen {
+        channel_count: None,
+        content_description: 4,
+        lfe_only: false,
+        assignment: 0,
+        isf: 0,
+        dynamic_object_count: 9,
+    });
+    let mut weights = [0; 10];
+    weights[2] = 1;
+    let mut bypassed = Matrix::new(8, 0, &weights);
+    bypassed.bypass = true;
+    let masked = Matrix::new(9, 0, &weights);
+    let units = 65;
+    let samples = units * 40;
+    let path = dir.join("matrix.thd");
+    let input = path.to_str().unwrap();
+    let key = "matrix_bypass_differences";
+    let note = "0x31EC bypass changes";
+
+    for (step, unaligned) in [(2, true), (2, false), (0, true)] {
+        let plain = vec![Coding::default(); 2];
+        let plan = UnitPlan::uniform(&[40], &plain)
+            .over(UnitPlan::uniform(&[40], &vec![Coding::default(); 4]))
+            .over(UnitPlan::uniform(&[40], &plain))
+            .over(
+                UnitPlan::uniform(
+                    &[15, 25],
+                    &[
+                        Coding {
+                            step,
+                            ..Coding::default()
+                        },
+                        Coding {
+                            step: 2,
+                            ..Coding::default()
+                        },
+                    ],
+                )
+                .matrixed(&[bypassed.clone(), masked.clone()]),
+            );
+        let mut pcm = vec![vec![0; samples]; 10];
+        // Both bypass values, in paired samples and single tails of two
+        // AUs on opposite sides of a restart.
+        pcm[2].fill(4);
+        if unaligned {
+            pcm[2][31 * 40..33 * 40].fill(3);
+        }
+        pcm[8] = pcm[2]
+            .iter()
+            .enumerate()
+            .map(|(n, &contribution)| 20 + contribution + (n % 2) as i32)
+            .collect();
+        pcm[9] = pcm[2]
+            .iter()
+            .map(|&contribution| (20 + contribution) & !3)
+            .collect();
+        let stream = write(&layout, &vec![plan; units], &pcm).unwrap();
+        std::fs::write(&path, &stream.bytes).unwrap();
+
+        let scan = oadec(&["verify", "--json", input]);
+        assert!(scan.status.success(), "{}", text(&scan.stderr));
+        assert!(json(&scan).get(key).is_none());
+        let decoded = oadec(&["verify", "--decode", "--json", "--fail-on", "info", input]);
+        assert!(decoded.status.success(), "{}", text(&decoded.stdout));
+        let report = json(&decoded);
+        assert_eq!(report["clean"], true);
+        let out = oadec(&["verify", "--decode", input]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let lines = text(&out.stdout);
+        let notes: Vec<_> = lines.lines().filter(|line| line.contains(note)).collect();
+        if step > 0 && unaligned {
+            assert_eq!(
+                report[key],
+                json!([{"substream": 3, "outputs": 80, "first_au": 31}])
+            );
+            assert_eq!(
+                notes,
+                [format!(
+                    "{:19}substream 3: {note} 80 matrix outputs, the first in access unit 31",
+                    ""
+                )]
+            );
+            let mut extractor = oadec_truehd::Extractor::new();
+            extractor.push(&stream.bytes);
+            let mut framed = Vec::new();
+            while let Some(unit) = extractor.next_unit().unwrap() {
+                framed.push(unit);
+            }
+            let (rest, trailing) = extractor.finish().unwrap();
+            framed.extend(rest);
+            assert_eq!(trailing, 0);
+            let (first, _) = oadec_truehd::AccessUnit::parse(&framed[0].bytes, None).unwrap();
+            let mut decoder = oadec_truehd::Decoder::new(&first.major_sync.unwrap(), 3).unwrap();
+            decoder.give(
+                oadec_truehd::decoder::Section::decode(framed.as_slice().into(), 3, None).unwrap(),
+            );
+            for unit in framed {
+                decoder.decode(&unit.bytes).unwrap();
+            }
+            let stats = decoder.stats();
+            let difference = stats.matrix_bypass_differences[3];
+            assert_eq!((difference.outputs, difference.first_au), (80, 31));
+            assert!(format!("{stats:?}").contains("outputs: 80, first_au: 31"));
+        } else {
+            assert!(report.get(key).is_none());
+            assert!(notes.is_empty());
+        }
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn decode_writes_the_samples_of_every_presentation_of_every_recipe() {
     let dir = temp("decode");
     for recipe in RECIPES {

@@ -1110,8 +1110,10 @@ It matters unevenly. Rendered by the player's own renderer, on the same objects
 - normal against warping changes the render: on two film heads at 5.1, the surround
   pair 1 to 3 dB down and the front pair up to 1 dB up, with the difference 10 to
   16 dB below the signal in the front pair; at 2.0 about the same.
-- Lo/Ro against warping is below any level that matters: −58 dB and lower, on every
-  channel of two heads. The two readings part only for an object in the back half
+- Lo/Ro against warping left a difference at −58 dB and lower on every channel of two
+  heads. That holds for those two heads only. On one minute of another title the 5.1
+  renders of `oadec` under the two readings differ by up to 2.7 dB in the half-second
+  level of Ls and Rs. The two readings part only for an object in the back half
   of the room, where the guide's Lo/Ro folds the 7.1 surrounds and warping plays
   the surround alone; on a synthetic E-AC-3 stream that declares Lo/Ro, with
   objects there, the player follows the 7.1 fold (`docs/render.md`).
@@ -1250,7 +1252,8 @@ On the controlled scene every one of eight objects is recognised and all seven
 static positions come back exact, the same as the online mode at configuration 3,
 and against the Dolby object decoder the worst object is 52.34 dB and the median
 94.08 dB, against 51.80 and 95.47 (`07-config-4-authored.json`). It gave no two
-data points and no EMDF in the auxiliary data. Configurations 1 and 2 remain unseen.
+data points and no EMDF in the auxiliary data. Configurations 1 and 2 remain unseen
+from the encoders.
 
 ## What the encoders do with what a master says of an object
 
@@ -1295,7 +1298,8 @@ TrueHD stream. The ids oadec gives those channels (130 and up) are not the
 cause: the same set with the six renumbered 10 to 15, in the header,
 `scBedConfiguration` and the events, came out silent too. The same six
 signals as six static objects at those loudspeakers' places beside a 7.1.2
-bed came through both: the TrueHD stream carries them in four elements with
+bed came through both, so such signals reach a stream only when a master writes
+them as objects: the TrueHD stream carries them in four elements with
 the power of the six to 0.1 dB, the E-AC-3 JOC one 1.0 dB under it. Dolby's
 Renderer guide lists bed widths up to 7.1.2 ("Bed audio is multichannel
 audio (stereo to 7.1.2)"), which agrees. No stream of the library has a bed
@@ -1366,7 +1370,7 @@ A channel of a bed comes back as an object at its speaker's place, 128 of 128 wh
 the elements sound in turn, and the LFE as the LFE, 16 of 16. Every stream has
 one interpolation branch, smooth with one data point, and a clip gain of 1; none
 has two data points or a steep object, and 18 have sparse ones, all of them rows
-whose elements sound together. Configurations 1 and 2 stay unseen. As TrueHD the
+whose elements sound together. Configurations 1 and 2 stay unseen there. As TrueHD the
 stream has an LFE and 11, 13 or 15 objects for 12, 14 or 16 elements asked.
 
 **What a stream says of the programme.** Every E-AC-3 stream has a trim element
