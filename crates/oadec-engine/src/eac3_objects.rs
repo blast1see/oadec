@@ -31,6 +31,11 @@ use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for
 use crate::decode::format_duration;
 use crate::eac3::for_each_frame;
 use crate::integrity::{Findings, Verdict};
+use crate::object_stream::{
+    CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
+    ObjectStreamOptions, Payload,
+};
+use crate::pipeline::{Ac3Gap, UnitRef};
 
 mod tap;
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
@@ -374,6 +379,7 @@ impl Drop for Beside {
 }
 
 struct Pipeline {
+    share_synthesis: bool,
     joc: JocDecoder,
     analysis: Vec<Analysis>,
     synthesis: Vec<Box<Synthesis>>,
@@ -865,6 +871,7 @@ impl Pipeline {
         joc_decoder.set_lag(lag);
         joc_decoder.set_steep_reading(steep);
         Ok(Self {
+            share_synthesis: true,
             joc: joc_decoder,
             analysis: (0..joc.num_channels).map(|_| Analysis::new()).collect(),
             synthesis: (0..joc.num_objects)
@@ -999,7 +1006,7 @@ impl Pipeline {
         // See `docs/joc.md`.
         let of_the_frame = self.clip_gain;
         let gain = |at: usize| clip_gain_at(before, of_the_frame, at);
-        if tap.is_none() && self.synthesis.len() >= OBJECTS_TO_SHARE {
+        if self.share_synthesis && tap.is_none() && self.synthesis.len() >= OBJECTS_TO_SHARE {
             self.objects_shared(pcm, num_ts, &gain);
         } else {
             self.objects(pcm, num_ts, &gain, joc, tap, reset, before, of_the_frame);
@@ -1231,13 +1238,35 @@ impl Pipeline {
         rows_off(&mut self.queues, n, rows);
         self.queues.len()
     }
+
+    fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>, crc_concealed: bool) {
+        let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
+        if crc_concealed {
+            self.advance_concealed_sequence();
+        }
+        self.frame(&channels, joc);
+    }
+
+    fn flush_rows(&mut self, core_samples: u64, rows_written: u64) -> usize {
+        self.flush();
+        let remaining = core_samples
+            .saturating_sub(DECODER_DELAY as u64)
+            .saturating_sub(rows_written) as usize;
+        // A direct core channel can end before the synthesis tail.
+        for q in &mut self.queues {
+            while q.len() < remaining {
+                q.push_back(0.0);
+            }
+        }
+        remaining
+    }
 }
 
 /// What the skip fields of one substream carried for the object path.
 #[derive(Debug, Default)]
 struct FramePayloads {
     /// Every Object Audio Metadata payload that parsed, with its sample offset.
-    oamd: Vec<(Oamd, u32)>,
+    oamd: Vec<Payload>,
     /// The JOC payload, when one parsed.
     joc: Option<Joc>,
     /// Payloads that would not parse.
@@ -1252,6 +1281,26 @@ struct FramePayloads {
     /// The skip fields held no EMDF container that opens, so whatever metadata
     /// the frame carried is lost; `verify` counts the same frame.
     container_failed: bool,
+}
+
+impl FramePayloads {
+    fn joc_header(&self) -> Option<JocHeader> {
+        self.joc.as_ref().map(Joc::header).or(self.joc_reserved)
+    }
+
+    fn wait_for_programme(&self, frame: &ProgramFrame, leading: bool) -> bool {
+        frame.metadata_part().decoded.crc_concealed
+            || ((frame.unresolved_crc || leading)
+                && (self.oamd.is_empty() || self.joc_header().is_none()))
+    }
+}
+
+fn programme_payloads(frame: &ProgramFrame, sparse: SparseReading) -> FramePayloads {
+    frame_payloads(
+        frame.metadata_skip_fields(),
+        sparse,
+        !frame.unresolved_crc && declares_joc(&frame.metadata_part().decoded),
+    )
 }
 
 /// Extracts the OAMD and JOC payloads of one substream's skip fields.
@@ -1275,15 +1324,21 @@ fn frame_payloads(
     }
     let data = container::joined(skip_fields);
     let mut opened = false;
+    let mut ordinal = 0;
     // a sync word that opens nothing is no container, as `verify` reads it
     for (c, _) in container::candidates(&data).filter_map(|(_, candidate)| candidate.ok()) {
         opened = true;
         for p in &c.payloads {
             if p.id == PAYLOAD_ID_OAMD {
                 match Oamd::parse(&p.data) {
-                    Ok(o) => out.oamd.push((o, p.config.sample_offset.unwrap_or(0))),
+                    Ok(oamd) => out.oamd.push(Payload {
+                        ordinal,
+                        oamd,
+                        offset: p.config.sample_offset.unwrap_or(0),
+                    }),
                     Err(_) => out.errors += 1,
                 }
+                ordinal += 1;
             } else if p.id == PAYLOAD_ID_JOC {
                 match Joc::parse(&p.data, sparse) {
                     Ok(j) => {
@@ -1497,6 +1552,267 @@ fn core_config(opts: &Options) -> oadec_eac3::ProgramConfig {
         aht_coupling_fill: opts.aht_coupling_fill,
         ..oadec_eac3::ProgramConfig::default()
     }
+}
+
+/// The object reader's state for one programme, using the same reconstruction
+/// pipeline and output delay as the file writer.
+pub(crate) struct JocStream {
+    decoder: ProgramDecoder,
+    compat: JocCompat,
+    programme: Option<JocProgramme>,
+    core_samples: u64,
+    last_group: Option<u64>,
+    gaps: VecDeque<Ac3Gap>,
+    fade_start: Option<u64>,
+    rows: Vec<i32>,
+}
+
+struct JocProgramme {
+    pipeline: Pipeline,
+    metadata: Program,
+    rate: u32,
+    header: JocHeader,
+}
+
+impl JocStream {
+    pub(crate) fn new(options: &ObjectStreamOptions) -> Self {
+        let defaults = Options::default();
+        let decoder = ProgramDecoder::with_config(defaults.core, core_config(&defaults))
+            .with_crc_policy(options.on_crc_error.unwrap_or_default());
+        Self {
+            decoder,
+            compat: options.joc_compat,
+            programme: None,
+            core_samples: 0,
+            last_group: None,
+            gaps: VecDeque::new(),
+            fade_start: None,
+            rows: Vec::new(),
+        }
+    }
+
+    pub(crate) fn take(
+        &mut self,
+        unit: &UnitRef<'_>,
+        header: &oadec_eac3::FrameHeader,
+        out: &mut Delivery<'_>,
+    ) -> Result<()> {
+        let input = oadec_eac3::FrameInput::new(unit.bytes, header).at(unit.offset);
+        self.decoder.push_input(&input)?;
+        self.groups(out)
+    }
+
+    fn groups(&mut self, out: &mut Delivery<'_>) -> Result<()> {
+        while let Some(frame) = self.decoder.pop() {
+            self.group(&frame, out)?;
+            self.last_group = Some(frame.index);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn gap(&mut self, gap: Ac3Gap) {
+        if gap.bytes == 0 {
+            return;
+        }
+        // Only waiting group starts can separate queued gaps. Byte ranges
+        // skipped before the same group share one finding.
+        if let Some(previous) = self.gaps.back_mut()
+            && !self.decoder.buffered_group_after(previous.offset)
+        {
+            previous.bytes += gap.bytes;
+        } else {
+            self.gaps.push_back(gap);
+        }
+    }
+
+    fn tell_gaps(&mut self, unit: u64, before: u64, out: &mut Delivery<'_>) -> Result<()> {
+        while let Some(gap) = self.gaps.pop_front_if(|gap| gap.offset < before) {
+            out.gap(unit, gap.offset, gap.bytes, None)?;
+        }
+        Ok(())
+    }
+
+    fn group(&mut self, frame: &ProgramFrame, out: &mut Delivery<'_>) -> Result<()> {
+        let unit = frame.index;
+        let rate = frame.core().header.sample_rate;
+        let carrier = &frame.metadata_part().decoded;
+        let crc = if carrier.crc_concealed {
+            CarrierCrc::Concealed
+        } else if carrier.crc_ok {
+            CarrierCrc::Valid
+        } else {
+            CarrierCrc::Failed
+        };
+        let payloads = programme_payloads(frame, SparseReading::Measured);
+        let header = payloads.joc_header();
+        let metadata = if self.programme.is_some() {
+            payloads
+                .oamd
+                .iter()
+                .find(|p| crate::damf::is_whole(&p.oamd) && p.oamd.object_element().is_some())
+        } else {
+            payloads.oamd.first()
+        }
+        .map(|p| Program::from_oamd(&p.oamd));
+        let base = self.core_samples + frame.leading_silence;
+        if let Some(programme) = &self.programme {
+            let change = if programme.rate != rate {
+                Some(ObjectStopReason::SampleRate)
+            } else if payloads.joc.as_ref().map(Joc::header).is_some_and(|h| {
+                let old = programme.header;
+                frame.layout_changed
+                    || (h.dmx_config, h.num_channels, h.num_objects)
+                        != (old.dmx_config, old.num_channels, old.num_objects)
+            }) {
+                Some(ObjectStopReason::JocMapping)
+            } else if metadata.as_ref().is_some_and(|p| *p != programme.metadata) {
+                Some(ObjectStopReason::Columns)
+            } else {
+                None
+            };
+            if let Some(reason) = change {
+                self.flush(out)?;
+                self.tell_gaps(unit, frame.offset, out)?;
+                out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
+                self.report_decoder(out);
+                return out.stop(unit, frame.offset, reason);
+            }
+        }
+        self.core_samples = base;
+        self.tell_gaps(unit, frame.offset, out)?;
+        out.damaged(
+            unit,
+            frame.leading_crc_frames,
+            "E-AC-3 CRC failures before a programme could be decoded",
+        )?;
+        if self.programme.is_none() {
+            if payloads.wait_for_programme(frame, base > 0) {
+                out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
+                out.damaged(
+                    unit,
+                    u64::from(frame.unresolved_crc),
+                    "E-AC-3 CRC failure without a substream identity",
+                )?;
+                self.core_samples += frame.samples() as u64;
+                return Ok(());
+            }
+            let header = header.ok_or(ObjectError::NoObjects)?;
+            let metadata = metadata.ok_or(ObjectError::NoObjects)?;
+            let defaults = Options::default();
+            let mut pipeline = Pipeline::new(
+                &header,
+                &metadata,
+                &frame.layout.channels,
+                defaults.clip_gain,
+                defaults.flat_quadrature,
+                SteepReading::Measured,
+                &defaults.joc,
+                &mut io::sink(),
+            )?;
+            pipeline.share_synthesis = false;
+            pipeline.set_compat(self.compat);
+            out.open(ObjectCodec::Eac3Joc, rate, metadata.clone())?;
+            self.programme = Some(JocProgramme {
+                pipeline,
+                metadata,
+                rate,
+                header,
+            });
+            self.fade_start = (base > 0).then_some(base);
+        }
+        out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
+        let non_carrier_faults = frame
+            .parts
+            .iter()
+            .filter(|part| {
+                let decoded = &part.decoded;
+                !std::ptr::eq(decoded, carrier) && (!decoded.crc_ok || decoded.concealed)
+            })
+            .count();
+        out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
+        out.damaged(
+            unit,
+            u64::from(frame.layout_changed),
+            "E-AC-3 group did not carry the active channel layout",
+        )?;
+        out.damaged(
+            unit,
+            u64::from(carrier.concealed && !carrier.crc_concealed),
+            "E-AC-3 carrier concealed",
+        )?;
+        out.damaged(
+            unit,
+            u64::from(frame.unresolved_crc),
+            "E-AC-3 CRC failure without a substream identity",
+        )?;
+        out.damaged(
+            unit,
+            payloads.errors
+                + payloads.joc_size_mismatches
+                + u64::from(payloads.container_failed)
+                + u64::from(payloads.joc_reserved.is_some()),
+            "invalid EMDF, OAMD or JOC payload",
+        )?;
+        out.metadata(unit, base, &payloads.oamd, Some(crc))?;
+
+        let pl = &mut self.programme.as_mut().expect("programme opened").pipeline;
+        let columns = pl.queues.len();
+        while out.samples() < base && self.fade_start == Some(base) {
+            let n = (base - out.samples()).min(1536) as usize;
+            self.rows.clear();
+            self.rows.resize(n * columns, 0);
+            out.pcm(unit, &self.rows)?;
+        }
+        self.core_samples += frame.samples() as u64;
+        pl.feed_group(frame, payloads.joc.as_ref(), carrier.crc_concealed);
+        let n = pl.ready_rows();
+        self.rows.clear();
+        if n > 0 {
+            let columns = pl.take_rows(n, &mut self.rows);
+            fade_object_start(&mut self.rows, columns, out.samples(), self.fade_start);
+        }
+        out.pcm(unit, &self.rows)
+    }
+
+    fn flush(&mut self, out: &mut Delivery<'_>) -> Result<()> {
+        if let Some(programme) = self.programme.as_mut() {
+            let pl = &mut programme.pipeline;
+            let n = pl.flush_rows(self.core_samples, out.samples());
+            self.rows.clear();
+            if n > 0 {
+                let columns = pl.take_rows(n, &mut self.rows);
+                fade_object_start(&mut self.rows, columns, out.samples(), self.fade_start);
+            }
+            out.pcm(
+                self.last_group.expect("programme group delivered"),
+                &self.rows,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(&mut self, out: &mut Delivery<'_>) -> Result<()> {
+        self.decoder.finish()?;
+        self.groups(out)?;
+        self.flush(out)?;
+        self.tell_gaps(self.last_group.map_or(0, |unit| unit + 1), u64::MAX, out)?;
+        self.report_decoder(out);
+        Ok(())
+    }
+
+    fn report_decoder(&self, out: &mut Delivery<'_>) {
+        let stats = self.decoder.stats();
+        out.joc_counters(
+            stats.orphan_dependents,
+            stats.duplicate_substream_frames,
+            self.programme.as_ref().map_or(0, |p| p.pipeline.seq_gaps),
+        );
+    }
+}
+
+fn declares_joc(carrier: &oadec_eac3::Decoded) -> bool {
+    // A concealed frame has no container to lose.
+    !carrier.concealed && matches!(carrier.bsi.joc_extension(), Some((true, _)))
 }
 
 /// The body of [`joc_pcm`] and [`joc_pcm_tapped`].
@@ -1975,6 +2291,15 @@ pub fn write_as(
             }
         }
         let carrier = &frame.metadata_part().decoded;
+        let payloads = programme_payloads(
+            frame,
+            if opts.sparse_as_printed {
+                SparseReading::AsPrinted
+            } else {
+                SparseReading::Measured
+            },
+        );
+        let wait = program.is_none() && payloads.wait_for_programme(frame, core_samples > 0);
         let FramePayloads {
             oamd: oamds,
             joc,
@@ -1982,20 +2307,7 @@ pub fn write_as(
             joc_size_mismatches,
             joc_reserved,
             container_failed,
-        } = frame_payloads(
-            frame.metadata_skip_fields(),
-            if opts.sparse_as_printed {
-                SparseReading::AsPrinted
-            } else {
-                SparseReading::Measured
-            },
-            // silence in the place of a frame that would not decode has no
-            // container to lose: the frame is counted as what it is, once,
-            // and the matrices of the frame before hold over it
-            !frame.unresolved_crc
-                && !carrier.concealed
-                && matches!(carrier.bsi.joc_extension(), Some((true, _))),
-        );
+        } = payloads;
         tally.payload_errors += errors;
         tally.joc_size_mismatches += joc_size_mismatches;
         if container_failed {
@@ -2025,10 +2337,7 @@ pub fn write_as(
         }
         let frame_start = core_samples;
         if program.is_none() {
-            if carrier.crc_concealed
-                || ((frame.unresolved_crc || core_samples > 0)
-                    && (oamds.is_empty() || (joc.is_none() && joc_reserved.is_none())))
-            {
+            if wait {
                 leading_frames += 1;
                 core_samples += frame.samples() as u64;
                 return Ok(());
@@ -2047,7 +2356,7 @@ pub fn write_as(
             let Some(header) = joc.as_ref().map(Joc::header).or(joc_reserved) else {
                 return Err(refuse("the first frame carries no JOC payload"));
             };
-            let Some((o, _)) = oamds.first() else {
+            let Some(Payload { oamd: o, .. }) = oamds.first() else {
                 return Err(refuse("the first frame carries no Object Audio Metadata"));
             };
             let p = Program::from_oamd(o);
@@ -2133,7 +2442,12 @@ pub fn write_as(
         // output drops the decoder delay, so sample `frame_start` of the
         // output is the first sample of this frame, on the timeline of the
         // encoder's input: no delay is taken off the event time.
-        for (o, smploffst) in &oamds {
+        for Payload {
+            oamd: o,
+            offset: smploffst,
+            ..
+        } in &oamds
+        {
             if let Some(p) = &program
                 && Program::from_oamd(o) != *p
             {
@@ -2155,11 +2469,7 @@ pub fn write_as(
         }
         core_samples += frame.samples() as u64;
         if let Some(pl) = &mut pipeline {
-            let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
-            if carrier.crc_concealed {
-                pl.advance_concealed_sequence();
-            }
-            pl.frame(&channels, joc.as_ref());
+            pl.feed_group(frame, joc.as_ref(), carrier.crc_concealed);
             let n = pl.ready_rows();
             if n > 0 {
                 let elements = pl.take_rows(n, &mut rows);
@@ -2236,15 +2546,7 @@ pub fn write_as(
     // the output is as long as the core minus the decoder delay
     let target = core_samples.saturating_sub(DECODER_DELAY as u64);
     let remaining = if let Some(pl) = &mut pipeline {
-        pl.flush();
-        let remaining = (target - rows_written.min(target)) as usize;
-        // pad queues that ran short (the LFE queue ends at the core length)
-        for q in &mut pl.queues {
-            while q.len() < remaining {
-                q.push_back(0.0);
-            }
-        }
-        remaining
+        pl.flush_rows(core_samples, rows_written)
     } else {
         0
     };
@@ -2654,7 +2956,7 @@ mod tests {
         };
         let first = payloads(&groups[0]);
         let header = first.joc.as_ref().expect("a JOC payload").header();
-        let program = Program::from_oamd(&first.oamd[0].0);
+        let program = Program::from_oamd(&first.oamd[0].oamd);
         let pipeline = |clip_gain: bool| {
             Pipeline::new(
                 &header,
@@ -2784,7 +3086,7 @@ mod tests {
         };
         let first = payloads(&groups[0]);
         let header = first.joc.as_ref().expect("a JOC payload").header();
-        let program = Program::from_oamd(&first.oamd[0].0);
+        let program = Program::from_oamd(&first.oamd[0].oamd);
         let counts = [0u16, 1, 2, 0, 1, 2, 9, 10, 11];
         let decode = |set: &dyn Fn(&mut Pipeline)| {
             let mut pl = Pipeline::new(
@@ -2893,7 +3195,7 @@ mod tests {
         };
         let first = payloads(&groups[0]);
         let header = first.joc.as_ref().expect("a JOC payload").header();
-        let program = Program::from_oamd(&first.oamd[0].0);
+        let program = Program::from_oamd(&first.oamd[0].oamd);
         let mut pipeline = Pipeline::new(
             &header,
             &program,
@@ -2964,7 +3266,7 @@ mod tests {
         };
         let first = payloads(&groups[0]);
         let header = first.joc.as_ref().expect("a JOC payload").header();
-        let program = Program::from_oamd(&first.oamd[0].0);
+        let program = Program::from_oamd(&first.oamd[0].oamd);
         let pipeline = || {
             Pipeline::new(
                 &header,
@@ -3038,7 +3340,7 @@ mod tests {
         };
         let first = payloads(&groups[0]);
         let header = first.joc.as_ref().expect("a JOC payload").header();
-        let program = Program::from_oamd(&first.oamd[0].0);
+        let program = Program::from_oamd(&first.oamd[0].oamd);
         let pipeline = || {
             Pipeline::new(
                 &header,

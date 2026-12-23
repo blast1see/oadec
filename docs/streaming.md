@@ -443,7 +443,7 @@ brings the presentation back begins the next one; nothing is written of the
 stretch between. Each split is said on standard error, with its access unit
 and byte offset, after the summary of the set it ends:
 
-```
+```text
 DAMF: 96000 frames x 21 channels (0:00:02.000) in out.atmos.audio
 split at access unit 2400 (byte 546456): the presentation is not in the configuration from there; the next set begins where a change brings it back
 DAMF: 96000 frames x 21 channels (0:00:02.000) in out.002.atmos.audio
@@ -657,6 +657,136 @@ a reader. What they stand on is `oadec_engine::pipeline`: a `Pass` reads a
 reader once and lends every unit to the `Stage`s it is given, in their order.
 A unit is lent for one call and a stage copies what it keeps; the compiler
 holds it to that.
+
+### Object PCM and typed metadata
+
+`oadec_engine::object_stream` is experimental, may change. It reads TrueHD
+presentation 3 or E-AC-3 JOC programme 0 on the caller's thread. Use it with a
+raw elementary stream and an `ObjectSink`. Callbacks borrow their payloads and
+PCM for the duration of the call, and the next read waits until the callback
+returns.
+
+`Opened` gives the rate and the bed, ISF and dynamic columns in stream order.
+For a unit or group, its `Finding` events precede its `Metadata`, which
+precedes any PCM the unit releases. Findings can also arrive before
+`Opened`, including from input that ultimately has no object programme.
+
+`Metadata` carries each typed OAMD payload in source order with its container
+offset and effective sample. A discarded TrueHD access unit duplicate
+contributes no payloads. TrueHD column changes require metadata from an
+intact Evolution extension. For TrueHD at 88.2 or 96 kHz the effective sample
+uses an even container offset and twice the OAMD sample offset. Use
+`ObjectConfig::block_offset_factor` to convert decoded block offsets and
+ramp lengths to PCM samples. Each E-AC-3 group reports its metadata
+carrier's CRC status. Concealment of the carrier leaves that group without
+metadata. An element size discrepancy is reported by `size_ok`.
+
+PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
+sample of each block counts samples delivered since the start of the call.
+The section number is always zero in this version. TrueHD timing events
+report branches, duplicates and gaps on this axis, and gaps add no samples.
+E-AC-3 byte gaps are delivered with the first frame group starting after them,
+or after the final PCM if no group follows. JOC rows can arrive after the
+group that describes them. A configuration change completes pending audio
+for the old configuration and returns `ObjectEnd::Stopped` with a typed
+reason. The last 1,217 JOC samples before a stop or EOF are synthesised with
+silence after them and match a file decode cut at that point. An input or
+sink error stops delivery at the point of failure.
+
+TrueHD reports `MissedOutput` when a restart closes an interval with a late
+unit. If a late unit is still pending, it is reported before `ConfigChange`
+or the final result. Its `first_sample` marks delivery when the report was
+made, and the shortfall identifies the late unit.
+
+`Complete` with `errors: 0` is not a conformance verdict. Use `oadec verify`
+for conformance checks. Decoder counters are reported separately in
+`ObjectStats`.
+
+The reader sniffs up to 64 KiB before choosing the codec and bounds each
+subsequent read to 64 KiB. It can deliver data before EOF once the framer and
+decoder have enough input.
+
+```rust
+use std::io::Read;
+use oadec_engine::object_stream::{
+    decode_object_reader, ObjectEnd, ObjectError, ObjectEvent, ObjectSink,
+    ObjectStreamOptions, SinkResult,
+};
+
+#[derive(Default)]
+struct Meter {
+    peak: u32,
+}
+
+impl ObjectSink for Meter {
+    fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+        if let ObjectEvent::Pcm(block) = event {
+            for &sample in block.pcm {
+                self.peak = self.peak.max(sample.unsigned_abs());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn peak(reader: impl Read) -> Result<(u32, ObjectEnd), ObjectError> {
+    let mut meter = Meter::default();
+    let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut meter)?;
+    Ok((meter.peak, end))
+}
+
+assert!(matches!(peak(std::io::empty()), Err(ObjectError::NoObjects)));
+```
+
+### Auditing a DAMF set or ADM BWF
+
+```sh
+cargo run --release -p oadec-engine --example object_dump -- input.thd input.jsonl input.i32le
+oadec decode input.thd --format adm -o master --loss-report master.loss.json
+python tools/object_audit.py input.jsonl input.i32le master.wav --loss-report master.loss.json
+```
+
+The dump writes JSON Lines and interleaved signed 24-bit samples in
+little-endian i32 words. Use fresh output paths. Either dump output can be
+`-` for stdout, and the auditor accepts `-` for PCM on stdin. For DAMF,
+pass the `.atmos` header with its two sidecars alongside it. The auditor
+requires NumPy and reads the PCM in bounded batches. Use `--json` for
+counts and the first 20 differences. Exit codes are 0 for a match with
+exactly matching loss counts and ramp histograms, 1 for differences, and
+2 for unreadable input, usage errors or an object reader that stopped at a
+configuration change. The summary includes the object reader's source
+error count. Use `--adm-interpolation real` when the
+ADM writer used real ramps and `--fps` when the DAMF writer used a rate
+other than 24 fps. Pass `--trim-mode none` when the DAMF writer used that
+setting. It reports only mode-2 configuration losses in that mode. A
+DAMF header with stream trims also reports later declarations it cannot
+carry. The object stream starts at sample zero. The auditor
+checks that origin against the output timestamps and against FFOA or the
+BWF time reference when present.
+
+The dump shares OAMD parsing and PCM decoding with OADEC. The Python
+auditor independently reconstructs event values, parses the exported
+containers and checks the writer and column mapping. A source code
+resolved by the parser, such as reused gain, is dumped in its canonical
+quantized form. A restatement with zero offsets and zero ramp can update
+the current ramp without emitting an event when all other values agree.
+The first ADM block initializes the object at its target with zero
+interpolation. Its source ramp is excluded from the loss count.
+
+The inspector holds the reconstructed metadata events and the ADM XML
+tree in memory. A DAMF number has to be the shortest decimal of its
+float32, which is what the writer prints; another decimal that rounds to
+the same float32 is a difference. Omitted warp and
+explicit `warping` carry the same mode. ADM block times are checked at
+five fractional digits, where distinct source samples can have the same
+printed time at high rates.
+
+The audit checks the documented `dbmd` fields used for channel assignment
+and warp mode. The tool names and opaque vendor bytes are outside its
+scope, as are unknown container chunks, XML comments, and descriptive
+tool, programme, content, pack, channel and track names. Report examples
+are checked against observed loss sites. Their relative order and the
+choice of example sites are outside the comparison.
 
 ## Machine-readable progress and delivery reports
 

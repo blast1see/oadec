@@ -900,7 +900,12 @@ impl<E: Events> AdmWriter<E> {
                 }
                 x.push_str("\t\t\t\t\t</audioBlockFormat>\n");
             }
+            let mut previous_ramp = events.last().map(|(_, s)| s.ramp);
             for (pos, s) in &trailing {
+                if !real && previous_ramp != Some(s.ramp) && s.ramp != INTERPOLATION_SAMPLES {
+                    ledger.note_ramp(element_id, *pos, s.ramp);
+                }
+                previous_ramp = Some(s.ramp);
                 note_unwritable(&mut ledger, element_id, *pos, s);
             }
             x.push_str("\t\t\t\t</audioChannelFormat>\n");
@@ -1242,6 +1247,33 @@ mod tests {
                 "object {k} has its first block only"
             );
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trailing_ramp_losses_count_only_changes_away_from_250() {
+        use crate::loss::LossKind;
+        let dir = temp_dir("trailing-ramps");
+        let mut writer = one_object_writer(&dir, 1_000);
+        writer.push_event(&object_event(10, 0, state()));
+        let mut next = state();
+        next.ramp = 96;
+        writer.push_event(&object_event(10, 100, next.clone()));
+        next.importance = 0.5;
+        writer.push_event(&object_event(10, 200, next.clone()));
+        next.ramp = INTERPOLATION_SAMPLES;
+        writer.push_event(&object_event(10, 300, next.clone()));
+        next.ramp = 96;
+        writer.push_event(&object_event(10, 400, next));
+        let summary = writer.finish().unwrap();
+        assert_eq!(summary.blocks, 1);
+        assert_eq!(summary.losses.count(LossKind::RampReplaced), 2);
+        assert_eq!(
+            summary.losses.examples(LossKind::RampReplaced),
+            &[(10, 100), (10, 400)]
+        );
+        assert_eq!(summary.losses.ramp_sources().get(&96), Some(&2));
+        assert_eq!(summary.losses.ramp_sources().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

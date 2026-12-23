@@ -486,6 +486,8 @@ pub struct ProgramFrame {
     /// Silent samples per channel reserved before this group's audio when
     /// damaged initial syncframes exceeded the layout lookahead.
     pub leading_silence: u64,
+    /// Damaged independent syncframes represented by that silence.
+    pub leading_crc_frames: u64,
     /// The programme's channels and where each is taken from.
     pub layout: ProgramLayout,
     /// The substreams of this group in bitstream order; `parts[0]` is the
@@ -683,6 +685,7 @@ struct GroupSlot {
     offset: u64,
     unresolved_crc: bool,
     leading_silence: u64,
+    leading_crc_frames: u64,
     /// Substream slots fed this group, in bitstream order.
     members: Vec<usize>,
     /// The slot of the independent substream, once it has been fed.
@@ -1059,6 +1062,7 @@ pub struct ProgramDecoder {
     pending: VecDeque<GroupSlot>,
     prefix_ready: VecDeque<ProgramFrame>,
     prefix_silence: u64,
+    prefix_crc_frames: u64,
     prefix_exhausted: bool,
     next_group: u64,
     /// Substream id of the programme the frames now arriving belong to.
@@ -1121,6 +1125,7 @@ impl ProgramDecoder {
             pending: VecDeque::new(),
             prefix_ready: VecDeque::new(),
             prefix_silence: 0,
+            prefix_crc_frames: 0,
             prefix_exhausted: false,
             next_group: 0,
             program: None,
@@ -1202,6 +1207,33 @@ impl ProgramDecoder {
     #[must_use]
     pub fn stats(&self) -> &ProgramStats {
         &self.stats
+    }
+
+    /// Whether an independent frame past this byte offset still awaits
+    /// delivery. A single-pass caller can use this to keep skipped byte
+    /// ranges on either side of a waiting group separate.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn buffered_group_after(&self, offset: u64) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|group| group.offset > offset)
+            || self
+                .pending
+                .back()
+                .is_some_and(|group| group.offset > offset)
+            || self
+                .held
+                .as_ref()
+                .is_some_and(|frame| frame.offset > offset)
+            || self.prefix.as_ref().is_some_and(|prefix| {
+                prefix
+                    .frames
+                    .iter()
+                    .rev()
+                    .take_while(|frame| frame.offset > offset)
+                    .any(|frame| frame.header.stream_type != StreamType::Dependent)
+            })
     }
 
     /// The count and first byte offset of CRC concealments of this programme.
@@ -1385,6 +1417,7 @@ impl ProgramDecoder {
             if raw.substream_id == wanted {
                 self.note_crc(input.offset);
                 self.prefix_silence += raw.samples() as u64;
+                self.prefix_crc_frames += 1;
             } else if self.config.programme.is_none() {
                 self.note_crc(input.offset);
             }
@@ -1553,6 +1586,7 @@ impl ProgramDecoder {
                 offset: input.offset,
                 unresolved_crc: false,
                 leading_silence: std::mem::take(&mut self.prefix_silence),
+                leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
                 members: Vec::new(),
                 core: Some(slot),
             });
@@ -1996,6 +2030,7 @@ impl ProgramDecoder {
                 index: g.index,
                 offset: g.offset,
                 leading_silence: g.leading_silence,
+                leading_crc_frames: g.leading_crc_frames,
                 layout,
                 parts,
                 unresolved_crc: g.unresolved_crc,
@@ -2047,6 +2082,7 @@ impl ProgramDecoder {
             index: g.index,
             offset: g.offset,
             leading_silence: g.leading_silence,
+            leading_crc_frames: g.leading_crc_frames,
             layout,
             parts,
             unresolved_crc: g.unresolved_crc,
@@ -2500,6 +2536,7 @@ mod tests {
             offset: 0,
             unresolved_crc: false,
             leading_silence: 0,
+            leading_crc_frames: 0,
             members: vec![core, dep],
             core: Some(core),
         });
@@ -2605,6 +2642,7 @@ mod tests {
                 offset: 0,
                 unresolved_crc: false,
                 leading_silence: 0,
+                leading_crc_frames: 0,
                 members,
                 core: Some(core),
             });
@@ -2652,6 +2690,7 @@ mod tests {
                 offset: 0,
                 unresolved_crc: false,
                 leading_silence: 0,
+                leading_crc_frames: 0,
                 members,
                 core: Some(core),
             });

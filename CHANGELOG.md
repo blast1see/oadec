@@ -32,6 +32,14 @@ Changes to the library's public items. The command line is not among them.
   render outputs count them in `timing_warnings`.
 - `decode --on-crc-error conceal|decode` chooses what an E-AC-3 syncframe
   whose checksum fails becomes. `decode` is what every version before did.
+- `oadec_engine::object_stream`, an experimental reader in the library that
+  hands out the object samples of TrueHD Atmos and E-AC-3 JOC and their typed
+  metadata as the stream arrives, without writing a file. What it says of
+  damage is not a conformance verdict; `verify` gives that. See
+  [docs/streaming.md](docs/streaming.md).
+- `tools/object_audit.py` holds a written DAMF or ADM file against that
+  reader: every sample, event time, position, gain and declared loss. It
+  changes nothing in what `oadec` writes.
 - `decode --render` says when it does not apply an object's size, zone
   constraint, elevation disable, snap or screen factor, or the trim bypass of
   an object or bed channel, on standard error and in the reports. The sound is
@@ -57,6 +65,10 @@ Changes to the library's public items. The command line is not among them.
 - `oamd` of an E-AC-3 stream is about a third faster, and `info`, `emdf` and
   `verify` go the same way: a report that needs no sound no longer works out
   the coefficients. What they say is the same, byte for byte.
+- The ADM loss report counts the ramps of an object's last events when the
+  file leaves those events out because nothing else in them changes, so
+  `ramp-replaced` can be higher than before. The file and the exit code are the
+  same.
 
 ### Fixed
 
