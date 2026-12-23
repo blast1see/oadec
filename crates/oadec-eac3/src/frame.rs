@@ -173,7 +173,9 @@ pub struct Options {
     /// Make the samples of every frame. A caller that reads what a stream
     /// says and does not listen to it turns this off: the decoder hands out
     /// the frames it would, in the calls it would, with their channels and
-    /// no samples in them, and does not run the transform.
+    /// no samples in them, and does not run the transform. Of an E-AC-3
+    /// frame it does not work out the coefficients either. The parses of
+    /// [`Frame`] do, whatever this says; [`Frame::inspect`] does not.
     pub samples: bool,
 }
 
@@ -2276,7 +2278,9 @@ impl<'a> Parser<'a> {
     }
 
     /// Reads one mantissa with the given bap, using the shared groups; `None`
-    /// for one that has no bits.
+    /// for one that has no bits. Without `COEFFICIENTS` it goes past the same
+    /// bits, with the same errors and coverage, and what it returns says
+    /// nothing.
     fn read_mantissa<const COEFFICIENTS: bool>(
         &mut self,
         bap: u8,

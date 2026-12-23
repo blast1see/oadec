@@ -8488,6 +8488,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/frame.rs',
      'self.r.skip(large_bits as usize)?;',
      'self.r.skip(small_bits as usize)?;'),
+    ('r17-p7-skip-the-wrong-vector-width',
+     'crates/oadec-eac3/src/frame.rs',
+     'self.r.skip(usize::from(HEBAP_BITS[usize::from(hb)]))?;',
+     'self.r.skip(usize::from(HEBAP_BITS[usize::from(hb)]) - 1)?;'),
 ]
 
 
