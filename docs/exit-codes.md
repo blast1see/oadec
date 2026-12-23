@@ -121,15 +121,15 @@ length; `decode --on-error stop` ends the decode there instead (exit 2), as it
 did before. An independent AC-3 or E-AC-3 frame that does not decode is
 replaced with overlapping silence. A complete E-AC-3 syncframe that fails its CRC
 is concealed by default. `--on-crc-error decode` selects the old audio and
-metadata behaviour. Either policy reports the failed CRC and exits 7 when
-it delivers output. A concealed carrier does not also count as a missing
+metadata behaviour. AC-3 output is identical under either policy. Both
+policies report the failed CRC. A concealed carrier does not also count as a missing
 EMDF container. An object decode that never finds usable JOC and OAMD exits
 with the usual missing-programme error (2).
 
 ```text
-integrity: 1 CRC failures
+integrity: 1 CRC failures, 1 E-AC-3 syncframes concealed after CRC failure
 first problem: frame 22: CRC failure
-the output was written and is not trustworthy; `oadec verify` reports the same faults
+the output contains concealed syncframes; `oadec verify` inspects the original frame bodies
 ```
 
 A clean decode prints none of this. There is no flag to turn the verdict off:

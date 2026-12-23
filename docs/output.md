@@ -41,8 +41,9 @@ a change of channels there ends the set later than in a complete decode.
 Use [`oadec verify`](exit-codes.md)
 for more thorough stream checks.
 
-On E-AC-3, a carrier with a failed CRC takes its full duration on the metadata
-clock without adding events. `--on-crc-error decode` selects the checksum
+On E-AC-3, a concealed carrier uses the duration of its position in the
+trustworthy access unit on the metadata clock without adding events.
+`--on-crc-error decode` selects the checksum
 handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc).
 
 | Input, output or option | Behaviour with `--metadata-only` |

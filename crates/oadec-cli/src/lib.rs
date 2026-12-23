@@ -329,7 +329,8 @@ enum Command {
         #[arg(long, value_enum, value_name = "MODE")]
         on_error: Option<OnErrorArg>,
         /// Conceal an E-AC-3 frame with a failed checksum (default), or
-        /// decode its body. Both modes report CRC failures.
+        /// decode its body. Both modes report CRC failures. AC-3 output
+        /// is identical under both modes.
         #[arg(long, value_enum, value_name = "MODE")]
         on_crc_error: Option<args::OnCrcErrorArg>,
         /// TrueHD: begin the output this many seconds into the stream, at the
@@ -893,11 +894,12 @@ fn run_eac3_objects(
         let written = eac3_objects::write_as(source, output, options, compat, compat_given, err)?;
         written.print_summary(err)?;
         written.write_loss_report()?;
-        report.finish(
+        report.finish_with(
             source,
             Some(written.output_report()),
             options.loss_report.as_deref(),
             written.findings(),
+            |findings, err| written.report_findings(findings, err),
             err,
         )
     };

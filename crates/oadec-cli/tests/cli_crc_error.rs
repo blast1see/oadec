@@ -106,10 +106,10 @@ fn checksum_errors_keep_every_block_and_ignore_the_body() {
         let mut b = a.clone();
         let body = b.len() / 2;
         b[6..body].fill(0xff);
-        let damaged = |bad: &[u8]| [bad, good, bad, bad, good, bad].concat();
+        let damaged = |bad: &[u8]| [bad, good, good, bad, bad, good, bad].concat();
         let a = damaged(&a);
         let b = damaged(&b);
-        let expected_len = (4 * blocks + 12) * 256 * 6 * 4;
+        let expected_len = 7 * 1536 * 6 * 4;
         let file = pcm(&dir, &a, &[], 7);
         assert_eq!(file.len(), expected_len, "{blocks} blocks");
         assert!(
@@ -159,9 +159,10 @@ fn a_damaged_dependent_preserves_the_layout_and_the_core() {
     let stream_core = pcm(&dir, &clean, &["--core-only", "--order", "stream"], 0);
     let stream_concealed = pcm(&dir, &body_errors, &["--order", "stream"], 7);
     for i in [0, 2, 3, 5] {
-        let start = i * 1536;
-        let core = &stream_core[start * 24..(start + 1536) * 24];
-        let full = &stream_concealed[start * 32..(start + 1536) * 32];
+        let start = i * 1536 + 256;
+        let end = (i + 1) * 1536;
+        let core = &stream_core[start * 24..end * 24];
+        let full = &stream_concealed[start * 32..end * 32];
         assert!(
             full.as_chunks::<32>()
                 .0
@@ -192,6 +193,248 @@ fn a_damaged_dependent_preserves_the_layout_and_the_core() {
         pcm(&dir, &body_errors, &["--decorrelate"], 7),
         pcm(&dir, &tail_errors, &["--decorrelate"], 7),
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn accepted_crc_bad_headers_cannot_move_or_split_the_programme() {
+    let dir = temp("accepted-headers");
+    let source = std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3")).unwrap();
+    let parts = frames(&source);
+    let parts = &parts[..24];
+    let source: Vec<u8> = parts
+        .iter()
+        .flat_map(|(_, bytes)| bytes.iter().copied())
+        .collect();
+    let options = ["--no-dither", "--no-tpnp", "--on-layout-change", "split"];
+    let clean = pcm(&dir, &source, &options, 0);
+    let boundary = 5 * 1536 * 8 * 4;
+    let after_overlap = (6 * 1536 + 256) * 8 * 4;
+    for at in [10, 11] {
+        let offset = parts[..at]
+            .iter()
+            .map(|(_, bytes)| bytes.len())
+            .sum::<usize>();
+        for (byte, mask) in [
+            (2, 0x08),
+            (2, 0x40),
+            (2, if at == 10 { 0x80 } else { 0xc0 }),
+            (4, 0x01),
+            (4, 0x08),
+            (4, 0x10),
+            (4, 0x40),
+        ] {
+            let mut damaged = source.clone();
+            damaged[offset + byte] ^= mask;
+            let frame = &damaged[offset..offset + parts[at].0.frame_bytes];
+            assert!(!crc_ok(frame, &FrameHeader::parse(frame).unwrap()));
+            let actual = pcm(&dir, &damaged, &options, 7);
+            let case = format!("frame {at}, byte {byte}, mask {mask:02x}");
+            assert_eq!(actual.len(), clean.len(), "{case}");
+            assert!(actual[..boundary] == clean[..boundary], "before {case}");
+            assert!(
+                actual[after_overlap..] == clean[after_overlap..],
+                "after {case}"
+            );
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{case}");
+            let json = run(
+                &[
+                    "decode",
+                    "-",
+                    "--format",
+                    "pcm",
+                    "--json",
+                    "-o",
+                    path(&dir.join("out.pcm")),
+                ],
+                Some(&damaged),
+            );
+            status(&json, 7);
+            let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+            assert_eq!(report["crc_concealed_syncframes"], 1, "{case}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_reserved_stream_type_is_still_a_sync_error() {
+    let mut source =
+        std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3")).unwrap();
+    let parts = frames(&source);
+    let offset = parts[..11]
+        .iter()
+        .map(|(_, bytes)| bytes.len())
+        .sum::<usize>();
+    let end = offset + parts[11].1.len();
+    source[offset + 2] ^= 0x80;
+    assert!(FrameHeader::parse(&source[offset..end]).is_err());
+    let args = ["decode", "-", "--format", "pcm", "-o", "-"];
+    let default = run(&args, Some(&source));
+    let legacy = run(
+        &[&args[..], &["--on-crc-error", "decode"]].concat(),
+        Some(&source),
+    );
+    let said = status(&default, 7);
+    status(&legacy, 7);
+    assert!(said.contains("sync errors"), "{said}");
+    assert!(!said.contains("concealed after CRC failure"), "{said}");
+    assert_eq!(default.stdout, legacy.stdout);
+}
+
+#[test]
+fn a_damaged_dependent_prefix_waits_for_the_real_layout() {
+    let dir = temp("long-prefix");
+    for (fixture_name, modes) in [
+        ("eac3-71-tones.ec3", &[&["--format", "pcm"][..]][..]),
+        (
+            "joc-512-tones.ec3",
+            &[
+                &["--format", "damf"][..],
+                &["--format", "pcm", "--render", "7.1.4"],
+            ][..],
+        ),
+    ] {
+        let source = std::fs::read(fixture(&format!(
+            "../oadec-eac3/tests/fixtures/{fixture_name}"
+        )))
+        .unwrap();
+        let parts = frames(&source);
+        for bad in [1, 4, 5, 40] {
+            let mut clean = Vec::new();
+            let mut damaged = Vec::new();
+            for (i, pair) in parts[..2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .cycle()
+                .take(bad)
+                .chain(parts[2..12].as_chunks::<2>().0)
+                .enumerate()
+            {
+                clean.extend(pair[0].1);
+                clean.extend(pair[1].1);
+                damaged.extend(pair[0].1);
+                let mut dep = pair[1].1.to_vec();
+                if i < bad {
+                    damage(&mut dep, false);
+                }
+                damaged.extend(dep);
+            }
+            for mode in modes {
+                let decode = |source: &[u8], code| {
+                    let output = dir.join("out");
+                    let result = run(
+                        &[&["decode", "-", "-o", path(&output)][..], mode].concat(),
+                        Some(source),
+                    );
+                    let said = status(&result, code);
+                    if code == 7 {
+                        assert!(
+                            said.contains(&format!("{bad} E-AC-3 syncframes concealed")),
+                            "{said}"
+                        );
+                    }
+                    if mode.contains(&"damf") {
+                        let caf = std::fs::read(output.with_extension("atmos.audio")).unwrap();
+                        if code == 7 {
+                            let row = u32::from_be_bytes(caf[36..40].try_into().unwrap()) as usize;
+                            let first = 68 + bad * 1536 * row;
+                            assert!(caf[68..first].iter().all(|&v| v == 0));
+                            let peak = |bytes: &[u8]| {
+                                bytes
+                                    .as_chunks::<3>()
+                                    .0
+                                    .iter()
+                                    .map(|&[a, b, c]| {
+                                        i32::from_be_bytes([a, b, c, 0]).unsigned_abs() >> 8
+                                    })
+                                    .max()
+                                    .unwrap()
+                            };
+                            let entry = peak(&caf[first..first + row]);
+                            let window = peak(&caf[first..first + 256 * row]);
+                            assert!(window > 0 && entry * 100 < window, "{entry} / {window}");
+                        }
+                        caf.len() as u64
+                    } else {
+                        std::fs::metadata(output).unwrap().len()
+                    }
+                };
+                assert_eq!(
+                    decode(&damaged, 7),
+                    decode(&clean, 0),
+                    "{fixture_name}, {bad}, {mode:?}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dependent_replacements_use_the_core_overlap_at_both_joins() {
+    let dir = temp("replacement-overlap");
+    for (name, channels) in [("eac3-71-tones.ec3", [3, 4]), ("joc-512-tones.ec3", [0, 2])] {
+        let bytes =
+            std::fs::read(fixture(&format!("../oadec-eac3/tests/fixtures/{name}"))).unwrap();
+        let parts = frames(&bytes);
+        let offset = parts[..21].iter().map(|(_, b)| b.len()).sum::<usize>();
+        let mut damaged = bytes.clone();
+        damage(&mut damaged[offset..offset + parts[21].1.len()], false);
+        let samples = |bytes, code| {
+            pcm(
+                &dir,
+                bytes,
+                &["--no-dither", "--no-tpnp", "--order", "stream"],
+                code,
+            )
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&sample| f32::from_le_bytes(sample))
+            .collect::<Vec<_>>()
+        };
+        let clean = samples(&bytes, 0);
+        let concealed = samples(&damaged, 7);
+        for channel in channels {
+            let at = |pcm: &[f32], n: usize| pcm[n * 8 + channel];
+            let step = |pcm: &[f32], n| (at(pcm, n) - at(pcm, n - 1)).abs();
+            let largest = (1..clean.len() / 8)
+                .map(|n| step(&clean, n))
+                .fold(0.0f32, f32::max);
+            for n in [10 * 1536, 11 * 1536] {
+                assert!(
+                    step(&concealed, n) <= 2.0 * largest,
+                    "{name}, channel {channel}, sample {n}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_entirely_damaged_stream_reports_crc_without_opening_pcm() {
+    let dir = temp("all-damaged");
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let parts = frames(&source);
+    let mut broken = Vec::new();
+    for (_, bytes) in &parts[..4] {
+        let mut frame = bytes.to_vec();
+        damage(&mut frame, false);
+        broken.extend(frame);
+    }
+    let output = dir.join("output.pcm");
+    let result = run(
+        &["decode", "-", "--format", "pcm", "-o", path(&output)],
+        Some(&broken),
+    );
+    let said = status(&result, 7);
+    assert!(said.contains("4 E-AC-3 syncframes concealed"), "{said}");
+    assert!(said.contains("no audio was written"), "{said}");
+    assert!(!said.contains("no decodable frames"), "{said}");
+    assert!(!output.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

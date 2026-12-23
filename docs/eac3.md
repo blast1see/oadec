@@ -1044,26 +1044,41 @@ rule says something of an encoder
 ## A frame with a failed CRC
 
 By default, `decode` checks a complete E-AC-3 syncframe's CRC before reading
-its body, as required by ETSI TS 102 366 V1.4.1, E.2.2. A failed check gives
-256 samples of concealment per coded block. Zero transform coefficients let
-the previous frame fade out through the shared block. For a failed dependent
-substream, a valid core still supplies its channels, and the dependent's
-additional channels are concealed using the last usable channel map. Where a
-dependent starts with a failed CRC, the decoder can wait for its first valid
-map within the programme's existing lookahead limit.
+its body, as required by ETSI TS 102 366 V1.4.1, E.2.2. After a failed check,
+the decoder uses that position in the last trustworthy access unit for the
+substream identity, rate, block count, channel mode, LFE and channel map.
+If a valid frame has already updated that substream's channels, concealment
+keeps that newer layout and its decoder history.
+Zero transform coefficients give 256 samples per block and let the previous
+frame fade out through the shared block. A healthy core supplies overlapping
+channels during a dependent substream failure, with a transition over one
+block at each end. Concealment applies once framing has accepted the syncframe.
+A reserved stream type rejected by the header parser still produces the same
+sync error and skipped bytes as the legacy policy.
+
+At the start of a stream the decoder awaits a trustworthy access unit for
+at least two seconds of coded duration, within a 16 MiB input limit. A unit
+that arrives in time establishes the prefix's channel layout. If the bound
+or end of stream arrives first without a usable layout, the decoder keeps
+the healthy frames and omits the unresolved syncframes. Their CRC failures
+are counted in the default decode. A later unit can establish the layout
+if delivery has yet to open, or update it for outputs that follow layout
+changes. An entirely damaged stream may therefore produce no audio.
 
 JOC matrices, clip gain and object metadata already read from valid frames
 hold through a concealed carrier. It supplies no metadata events. An initial
 run of concealed carriers takes its full place on the object timeline. Once
 usable JOC and OAMD describe the programme, object audio begins with silence
-for that interval. Without a usable programme, object output ends with an
-error.
+for that interval and fades in over its first block. Without a usable
+programme, object output ends with an error.
 
 `decode --on-crc-error decode` reads the body even when the checksum fails,
 as in 0.19.0. A decode that delivers output with CRC failures reports them and
-exits 7 under either policy. AC-3 keeps its existing checksum handling under
-both policies. `verify`, `info`, `oamd`, `emdf` and `census` keep inspecting
-the coded stream so they can report what it contains.
+exits 7 under either policy. The option applies to E-AC-3 syncframes and
+leaves AC-3 output byte-for-byte identical. `verify`, `info`, `oamd` and
+`emdf` inspect the coded stream so they can report what it contains.
+`compare` keeps the 0.19.0 decode policy for its PCM comparison. The
+`verify --census` option applies to TrueHD.
 
 ## A frame that will not decode
 

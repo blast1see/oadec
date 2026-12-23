@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use oadec_diag::{Rule, Tally};
-use oadec_eac3::{FrameHeader, FrameInput};
+use oadec_eac3::FrameInput;
 use oadec_truehd::{Extractor, Unit};
 
 use crate::api::{
@@ -425,6 +425,24 @@ impl StreamEnd {
         match &self.told {
             Told::Ac3 { report, .. } => report.decorrelation(),
             Told::TrueHd { .. } => None,
+        }
+    }
+
+    /// Accepted E-AC-3 syncframes whose body was concealed after a CRC failure.
+    #[must_use]
+    pub fn crc_concealed_syncframes(&self) -> u64 {
+        match &self.told {
+            Told::Ac3 { report, .. } => report.crc_concealed_syncframes(),
+            Told::TrueHd { .. } => 0,
+        }
+    }
+
+    /// Writes the delivery's findings, including whether concealment produced audio.
+    pub fn report_findings(&self, err: &mut dyn Write) -> io::Result<Verdict> {
+        if self.crc_concealed_syncframes() > 0 {
+            eac3::report_concealment(&self.findings, self.samples > 0, false, err)
+        } else {
+            self.findings.report(err)
         }
     }
 
@@ -1557,10 +1575,6 @@ struct Groups {
     /// a channel a later core does not carry.
     channels: Vec<oadec_eac3::ChannelLoc>,
     silence: Vec<f32>,
-    /// Where each independent frame starts, by its count from 0: where the
-    /// frame group of that index starts.
-    starts: VecDeque<(u64, u64)>,
-    independents: u64,
     changed: bool,
     stopped: Option<(u64, u64)>,
     samples: u64,
@@ -1577,23 +1591,13 @@ enum Out {
 }
 
 impl Groups {
-    /// Where frame group `index` starts.
-    fn start_of(&mut self, index: u64) -> u64 {
-        while self.starts.len() > 1 && self.starts.front().is_some_and(|&(k, _)| k < index) {
-            self.starts.pop_front();
-        }
-        self.starts.front().map_or(0, |&(_, at)| at)
-    }
-
     fn event(&mut self, event: StreamEvent) {
         self.told.push(Out::Event(event));
     }
 
     fn group(&mut self, frame: &oadec_eac3::ProgramFrame) -> Result<()> {
         self.groups = self.groups.max(frame.index + 1);
-        // the starts of the groups before this one are given up here, so
-        // they are held for the groups in flight and no longer
-        let start = self.start_of(frame.index);
+        let start = frame.offset;
         let (chans, pcm) = eac3::output_channels(frame, self.core_only);
         let rate = frame.core().header.sample_rate;
         let (old, old_rate) = if let Some(opened) = self.opened {
@@ -1765,8 +1769,6 @@ impl Ac3Lane {
                 order: Vec::new(),
                 channels: Vec::new(),
                 silence: Vec::new(),
-                starts: VecDeque::new(),
-                independents: 0,
                 changed: false,
                 stopped: None,
                 samples: 0,
@@ -1785,30 +1787,30 @@ impl Ac3Lane {
     fn frame(
         &mut self,
         offset: u64,
-        bytes: &[u8],
-        header: &FrameHeader,
+        input: &FrameInput<'_>,
         sink: &mut dyn EverySink,
     ) -> Result<()> {
         // With the decorrelation on, the independent frame before this one
         // waited for it: what it lets go is told where it is, as it is with
         // the decorrelation off.
+        if !self.opened
+            && self.walk.header_for(input).is_some_and(|h| {
+                h.stream_type != oadec_eac3::StreamType::Dependent && h.substream_id == self.id
+            })
+        {
+            self.open(sink)?;
+        }
         let groups = &mut self.groups;
-        let input = FrameInput::new(bytes, header);
         if let Some(at) = self
             .walk
-            .settle(Some(&input), &mut |frame| groups.group(frame))?
+            .settle(Some(input), &mut |frame| groups.group(frame))?
         {
             let found = self.listed.new_in(self.walk.diag(), self.groups.groups, at);
             self.tell(found, sink)?;
         }
-        if counts_as_a_start(header, self.id) {
-            let k = self.groups.independents;
-            self.groups.independents += 1;
-            self.groups.starts.push_back((k, offset));
-        }
         let groups = &mut self.groups;
         self.walk
-            .frame_input(offset, &input, &mut |frame| groups.group(frame))?;
+            .frame_input(offset, input, &mut |frame| groups.group(frame))?;
         let found = self
             .listed
             .new_in(self.walk.diag(), self.groups.groups, offset);
@@ -1937,16 +1939,6 @@ impl Ac3Lane {
     }
 }
 
-/// Whether the frame `header` begins a frame group of programme `id`, whose
-/// start the lane keeps until the group is told: an independent frame of
-/// that programme. The independent frames of the other programmes begin
-/// groups the lane never tells; counted, they put the start of its group
-/// `k` at the `k`th independent frame of the stream, and were held for the
-/// length of it.
-fn counts_as_a_start(header: &FrameHeader, id: u8) -> bool {
-    header.stream_type != oadec_eac3::StreamType::Dependent && header.substream_id == id
-}
-
 impl Ac3 {
     fn new(options: &StreamOptions, every: bool) -> Self {
         let lanes = if every {
@@ -2014,20 +2006,12 @@ impl Ac3 {
                     header,
                 } => {
                     walking.at(offset);
+                    let input = FrameInput::new(bytes, &header).at(offset);
                     for lane in &mut self.lanes {
                         if lane.failed.is_some() {
                             continue;
                         }
-                        // the first frame of a programme opens it
-                        if !lane.opened
-                            && header.stream_type != oadec_eac3::StreamType::Dependent
-                            && header.substream_id == lane.id
-                            && let Err(e) = lane.open(sink)
-                        {
-                            Self::fail(self.every, lane, e)?;
-                            continue;
-                        }
-                        if let Err(e) = lane.frame(offset, bytes, &header, sink) {
+                        if let Err(e) = lane.frame(offset, &input, sink) {
                             Self::fail(self.every, lane, e)?;
                         }
                     }
@@ -3003,8 +2987,7 @@ mod tests {
     /// programme 0, is told at the byte its group begins at: where the
     /// independent frame of programme 1 that opens the group is, and not
     /// where the independent frame of that count among all the programmes
-    /// is. And where the groups begin is held for the groups in flight, not
-    /// for every independent frame of the stream.
+    /// is.
     #[test]
     fn a_change_of_layout_is_told_where_the_group_of_its_programme_begins() {
         let zero = eac3_groups("eac3-20-coupled.ec3", 0);
@@ -3036,10 +3019,6 @@ mod tests {
         let mut events = Events::default();
         let mut decoder = StreamDecoder::new(options);
         decoder.push(&stream, &mut events).expect("decoded");
-        let Some(Codec::Ac3(ac3)) = &decoder.codec else {
-            panic!("an AC-3 family stream");
-        };
-        let held = ac3.lanes[0].groups.starts.len();
         decoder.finish(&mut events).expect("finished");
         let changes: Vec<(u64, u64)> = events
             .0
@@ -3052,7 +3031,6 @@ mod tests {
             })
             .collect();
         assert_eq!(changes, [(10, starts_of_one[10])]);
-        assert!(held <= 4, "{held} group starts held");
     }
 
     fn fixture(relative: &str) -> Vec<u8> {

@@ -419,7 +419,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
                 for line in written.get(id).map_or(&[][..], |w| w.said.as_slice()) {
                     writeln!(err, "{line}")?;
                 }
-                end.findings.report(&mut *err)?;
+                end.report_findings(&mut *err)?;
             }
             MemberEnd::Failed { error, .. } => writeln!(err, "error: {error:#}")?,
         }

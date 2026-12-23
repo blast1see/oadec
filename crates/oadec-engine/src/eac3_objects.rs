@@ -46,6 +46,22 @@ pub use tap::{
 /// any sample, where an object and the core channel it was made of meet.
 pub const DECODER_DELAY: usize = 256;
 
+// Latency compensation drops the first decoder overlap. When PCM already
+// contains a silent prefix, restore the window at that join without moving
+// the object audio or its metadata on the output timeline.
+fn fade_object_start(rows: &mut [i32], channels: usize, written: u64, start: Option<u64>) {
+    let Some(first) = start.and_then(|start| written.checked_sub(start)) else {
+        return;
+    };
+    let window = &oadec_eac3::tables::WINDOW_TABLE;
+    let gains = &window[first.min(window.len() as u64) as usize..];
+    for (row, &gain) in rows.chunks_exact_mut(channels).zip(gains) {
+        for sample in row {
+            *sample = (f64::from(*sample) * gain).round() as i32;
+        }
+    }
+}
+
 /// What `--joc-compat dolby` says on stderr when the decode follows it: the
 /// rules of the mode are what one build of Dolby's object decoder was
 /// measured to do (`docs/joc.md` says which were measured and which matched),
@@ -1521,7 +1537,7 @@ fn joc_pcm_with(
                 .map(Joc::header)
                 .or(payloads.joc_reserved)
             else {
-                if carrier.crc_concealed || leading_frames > 0 {
+                if carrier.crc_concealed || frame.unresolved_crc || leading_frames > 0 {
                     leading_frames += 1;
                     core_samples += frame.samples();
                     return Ok(());
@@ -1788,6 +1804,15 @@ impl Written {
     pub fn findings(&self) -> Findings {
         self.tally.findings(&self.stats, &self.losses)
     }
+
+    /// Writes delivery findings using the checksum policy that produced the output.
+    pub fn report_findings(&self, findings: &Findings, err: &mut dyn Write) -> io::Result<Verdict> {
+        if self.tally.crc_concealed > 0 {
+            crate::eac3::report_concealment(findings, true, self.losses.declared_loss(), err)
+        } else {
+            findings.report(err)
+        }
+    }
 }
 
 /// Runs the object output for an E-AC-3 JOC stream; `base` is the output path
@@ -1828,7 +1853,7 @@ pub fn run_as(
     let written = write_as(source, base, opts, compat, said, err)?;
     written.print_summary(err)?;
     written.write_loss_report()?;
-    Ok(written.findings().report(err)?)
+    Ok(written.report_findings(&written.findings(), err)?)
 }
 
 /// Decodes the objects of an E-AC-3 JOC stream into a DAMF set or an ADM BWF
@@ -1915,6 +1940,7 @@ pub fn write_as(
     let mut rows_written: u64 = 0;
     let mut metadata_frames = 0;
     let mut leading_frames = 0;
+    let mut fade_start = None;
     // the rows of a frame, in a buffer every frame of the delivery uses
     let mut rows: Vec<i32> = Vec::new();
 
@@ -1996,7 +2022,7 @@ pub fn write_as(
         let frame_start = core_samples;
         if program.is_none() {
             if carrier.crc_concealed
-                || (leading_frames > 0
+                || ((frame.unresolved_crc || leading_frames > 0)
                     && (oamds.is_empty() || (joc.is_none() && joc_reserved.is_none())))
             {
                 leading_frames += 1;
@@ -2093,6 +2119,7 @@ pub fn write_as(
                     w.end_unit(remarks)?;
                     rows_written += count as u64;
                 }
+                fade_start = (frame_start > 0).then_some(frame_start);
             }
         }
         let w = sink.as_mut().expect("created above");
@@ -2132,6 +2159,7 @@ pub fn write_as(
             let n = pl.ready_rows();
             if n > 0 {
                 let elements = pl.take_rows(n, &mut rows);
+                fade_object_start(&mut rows, elements, rows_written, fade_start);
                 w.write_frames(rows.chunks_exact(elements), elements);
                 rows_written += n as u64;
             }
@@ -2180,9 +2208,12 @@ pub fn write_as(
     tally.decode_errors = stats.decode_errors.values().sum();
     tally.sync_errors = sync_errors;
     tally.skipped = skipped;
+    let (concealed, _) = decoder.crc_concealment();
+    tally.crc_failures += concealed.saturating_sub(tally.crc_concealed);
+    tally.crc_concealed = concealed;
 
     let Some(mut sink) = sink else {
-        let e = if leading_frames > 0 {
+        let e = if leading_frames > 0 || tally.crc_concealed > 0 {
             let why = anyhow::anyhow!(
                 "the first frame carries no JOC payload and no usable JOC/OAMD structure followed ({} CRC failures, {} syncframes concealed)",
                 tally.crc_failures,
@@ -2217,6 +2248,7 @@ pub fn write_as(
         let pl = pipeline.as_mut().expect("the pipeline has audio to write");
         let mut rows = Vec::new();
         let elements = pl.take_rows(remaining, &mut rows);
+        fade_object_start(&mut rows, elements, rows_written, fade_start);
         if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
             // a write that fails takes the files away (docs/output.md)
             let lines = sink.discard();
