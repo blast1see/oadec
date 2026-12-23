@@ -1517,7 +1517,7 @@ pub struct Written {
     first_payload_error: Option<String>,
     losses: LossLedger,
     pass: input::PassSummary,
-    check: Checked,
+    check: Result<crate::verify::TimingVerdict>,
     segment_checksum_faults: u64,
     /// Under `--on-layout-change split`, the sets before the last, whose
     /// summary is `sink` and whose losses are `losses`; and where each
@@ -1532,19 +1532,25 @@ pub struct Written {
 #[derive(Debug)]
 enum Checked {
     Thread(crate::verify::StreamChecking),
-    Done(Box<Result<crate::verify::StreamCheck>>),
+    Done(Box<Result<crate::verify::TimingVerdict>>),
     Metadata,
 }
 
 impl Checked {
-    fn verdict(self) -> Result<crate::verify::StreamCheck> {
+    fn verdict(self) -> Result<crate::verify::TimingVerdict> {
         match self {
-            Self::Thread(check) => crate::verify::join_stream_check(check),
+            Self::Thread(check) => {
+                let check = crate::verify::join_delivery_check(check)?;
+                Ok((check.verdict, check.timing_warnings))
+            }
             Self::Done(verdict) => *verdict,
-            Self::Metadata => Ok(crate::verify::StreamCheck {
-                clean: true,
-                first_problem: None,
-            }),
+            Self::Metadata => Ok((
+                crate::verify::StreamCheck {
+                    clean: true,
+                    first_problem: None,
+                },
+                crate::verify::TimingWarnings::default(),
+            )),
         }
     }
 }
@@ -1652,6 +1658,14 @@ impl Written {
         report["units"] = serde_json::json!(self.pass.stats.units);
         report["bytes"] = serde_json::json!(self.pass.file_bytes);
         report["format"] = serde_json::json!("TrueHD");
+        if let Ok((_, warnings)) = &self.check {
+            let warnings: Vec<_> = warnings.entries().map(|(rule, count)| {
+                serde_json::json!({"rule": rule, "severity": "warning", "count": count})
+            }).collect();
+            if !warnings.is_empty() {
+                report["timing_warnings"] = serde_json::json!(warnings);
+            }
+        }
         report
     }
 
@@ -1662,6 +1676,9 @@ impl Written {
     /// Says on stderr what was decoded and written, and what the output
     /// could not carry.
     pub fn print_summary(&self, err: &mut dyn Write) -> io::Result<()> {
+        if let Ok((_, warnings)) = &self.check {
+            crate::decode::print_timing_warnings(*warnings, err)?;
+        }
         if let Some(stop) = &self.stopped {
             // under split the sets before the one stopped were written too
             let written = if self.opts.split {
@@ -1776,7 +1793,7 @@ impl Written {
     /// When the checks could not read the stream.
     pub fn findings(self) -> Result<crate::integrity::Findings> {
         let losses = self.all_losses();
-        let stream = self.check.verdict()?;
+        let (stream, _) = self.check?;
         let mut f =
             crate::decode::truehd_findings(&self.pass, self.session.stats.as_ref(), &stream);
         f.note(self.payload_errors, "metadata payload errors");
@@ -2829,7 +2846,7 @@ pub fn write(
             feed.end(&mut on_unit)?;
             Ok((
                 crate::pipeline::truehd_summary(&end),
-                Checked::Done(Box::new(checking.verdict())),
+                Checked::Done(Box::new(checking.timing_verdict())),
             ))
         };
         run()
@@ -2939,7 +2956,7 @@ pub fn write(
         first_payload_error,
         losses,
         pass,
-        check,
+        check: check.verdict(),
         segment_checksum_faults: metadata_clock.checksum_faults,
         earlier,
         splits: sets.splits,

@@ -334,6 +334,10 @@ pub struct BranchReport {
     pub fifo_duration: bool,
     pub within_75ms: bool,
     pub data_rate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_suspect_unit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortfall_samples: Option<u32>,
 }
 
 /// Extra-data statistics.
@@ -1197,6 +1201,17 @@ impl Scan {
             }
             let timing = StreamTiming::new(ms, &config);
             match &mut self.timing {
+                Some(model)
+                    if model.config().sampling_frequency != timing.sampling_frequency
+                        || model.config().samples_per_au != timing.samples_per_au =>
+                {
+                    // The restart that would have judged a late unit belongs
+                    // to another clock, as if the stream had ended here.
+                    if let Some(late) = model.pending_missed_output() {
+                        note_missed_output(&mut self.diag.tally, late);
+                    }
+                    model.begin_again(timing)
+                }
                 Some(model) => model.update_config(timing),
                 None => self.timing = Some(TimingModel::new(timing)),
             }
@@ -1266,7 +1281,8 @@ impl Scan {
             // at its unit: the model keeps the first jumps and counts the
             // rest, so a jump past those it keeps is named all the same
             // (round 8, P2).
-            if let Some(b) = model.unit_branch()
+            let branch = model.unit_branch();
+            if let Some(b) = branch
                 && !b.is_valid()
             {
                 let c = b.conditions;
@@ -1290,20 +1306,47 @@ impl Scan {
                     }
                 };
                 // counted above from the model, as before rules had names
+                let failed = if failed.is_empty() {
+                    String::new()
+                } else {
+                    format!("; failed: {failed}")
+                };
+                let shortfall = b.delivery_shortfall.map_or_else(String::new, |s| {
+                    format!(
+                        ". First delivery shortfall at access unit {}: {} samples short",
+                        s.unit, s.samples
+                    )
+                });
                 self.diag.tally.add(RuleId::TimingInvalidBranch, at, 1, || {
                     format!(
-                        "advance {} -> {}; failed: {}",
-                        b.prev_advance,
-                        b.advance,
-                        if failed.is_empty() { "none" } else { &failed }
+                        "advance {} -> {}{failed}{shortfall}",
+                        b.prev_advance, b.advance
                     )
                 });
                 note_first(&mut self.first_error, || {
                     format!(
-                        "access unit {}: timing jump that is not a valid seamless branch (advance {} -> {})",
+                        "access unit {}: timing jump that is not a valid seamless branch (advance {} -> {}){shortfall}",
                         b.unit, b.prev_advance, b.advance
                     )
                 });
+            }
+            if let Some(b) = branch
+                && b.is_same_rate_jump()
+            {
+                let delta = b.output_delta;
+                self.diag.tally.add(
+                    RuleId::TimingSameRateJump,
+                    at_unit,
+                    u64::from(delta),
+                    || {
+                        let backwards = if delta >= 0x8000 {
+                            format!(" or {} samples back", 65_536 - u32::from(delta))
+                        } else {
+                            String::new()
+                        };
+                        format!("peak data rate stayed the same. Output timing modulo 65536 reads as {delta} samples forward{backwards}. A splice, repetition or missing units could explain the jump. The clocks do not distinguish these cases")
+                    },
+                );
             }
             // A gap is named at the unit of its jump, one that is not a valid
             // branch, and judges nothing by default (round 11). The 16 bits
@@ -1358,6 +1401,8 @@ impl Scan {
                     fifo_duration: b.conditions.fifo_duration,
                     within_75ms: b.conditions.within_75ms,
                     data_rate: b.conditions.data_rate,
+                    first_suspect_unit: b.delivery_shortfall.map(|s| s.unit),
+                    shortfall_samples: b.delivery_shortfall.map(|s| s.samples),
                 });
             }
         }
@@ -1441,6 +1486,9 @@ impl Scan {
                 seg.blocks.first().and_then(|b| b.restart.as_ref()),
             ) {
                 let r = model.restart_header(i, rh.output_timing);
+                if let Some(late) = r.missed_output {
+                    note_missed_output(&mut self.diag.tally, late);
+                }
                 if r.duplicate_timing {
                     self.timing_stats.duplicate_candidates += 1;
                 }
@@ -1646,6 +1694,13 @@ impl Scan {
     }
 
     pub(crate) fn finish(&mut self, summary: PassSummary) {
+        if let Some(late) = self
+            .timing
+            .as_ref()
+            .and_then(TimingModel::pending_missed_output)
+        {
+            note_missed_output(&mut self.diag.tally, late);
+        }
         if let Some(gap) = summary.final_gap {
             self.take_gap(gap, None);
         }
@@ -1687,6 +1742,24 @@ impl Scan {
         let secs = self.duration_seconds()?;
         (secs > 0.0).then(|| self.total_unit_bytes as f64 * 8.0 / secs)
     }
+}
+
+fn note_missed_output(tally: &mut Tally, late: oadec_truehd::timing::TimingShortfall) {
+    let at = Location {
+        unit: Some(late.unit),
+        ..Location::default()
+    };
+    tally.add(
+        RuleId::TimingMissedOutput,
+        at,
+        u64::from(late.samples),
+        || {
+            format!(
+                "access unit arrived {} samples after its expected output time",
+                late.samples
+            )
+        },
+    );
 }
 
 /// Scans a whole file, listing up to [`Tally::DEFAULT_MAX_PER_RULE`] findings

@@ -163,6 +163,10 @@ fn set_restart_time(unit: &mut [u8], segment: usize, time: u16) {
 #[derive(Clone, Copy)]
 enum Edit {
     Splice(bool),
+    ShortWaitSplice,
+    LateCancelled,
+    /// Two units cut out, and a new peak data rate at the next restart.
+    PeakCut,
     Cut {
         keep: usize,
         resume: usize,
@@ -179,6 +183,7 @@ impl Edit {
     fn retained(self, units: usize) -> Vec<usize> {
         match self {
             Self::Cut { keep, resume, .. } => (0..keep).chain(resume..units).collect(),
+            Self::LateCancelled | Self::PeakCut => (0..10).chain(12..units).collect(),
             Self::Repeat => (0..32).chain(8..units).collect(),
             Self::Part => (16..units).collect(),
             Self::ToolJoin => (0..11).chain(16..units).collect(),
@@ -195,7 +200,8 @@ impl Edit {
         for k in 0..units {
             let mut unit = scene.au(k).to_vec();
             let (input_bias, output_bias) = match self {
-                Self::Splice(_) if k >= RESTART => (8, 8),
+                Self::Splice(_) | Self::ShortWaitSplice if k >= RESTART => (8, 8),
+                Self::LateCancelled if k >= 2 * RESTART => (-2, -2),
                 Self::Cut {
                     resume,
                     input_units,
@@ -208,7 +214,8 @@ impl Edit {
                 .wrapping_sub(1)
                 .wrapping_add_signed(input_bias)
                 .wrapping_mul(spa)
-                .wrapping_sub(scene.advance);
+                .wrapping_sub(scene.advance)
+                .wrapping_add(u16::from(matches!(self, Self::ShortWaitSplice) && k == 5));
             let output = (k as u16)
                 .wrapping_add_signed(output_bias)
                 .wrapping_mul(spa);
@@ -223,7 +230,9 @@ impl Edit {
                 // including the bytes added by the OAMD carrier.
                 let peak = if spa == 40 { 0x9000u16 } else { 0x9200 };
                 let peak = peak
-                    + if matches!(self, Self::Splice(true)) && k >= RESTART {
+                    + if matches!(self, Self::Splice(true)) && k >= RESTART
+                        || matches!(self, Self::PeakCut) && k >= 2 * RESTART
+                    {
                         0x100
                     } else {
                         0
@@ -451,6 +460,9 @@ fn verify_edit(edit: Edit, input: &Input<'_>, scene: &Scene) {
         Edit::Repeat => (Some(32), Some(true), 0),
         Edit::ToolJoin => (Some(11), Some(true), 0),
         Edit::Wrap | Edit::Part | Edit::ByteJoin => (None, None, 0),
+        Edit::ShortWaitSplice | Edit::LateCancelled | Edit::PeakCut => {
+            unreachable!("tested separately")
+        }
     };
     assert_eq!(
         branches.len(),
@@ -827,7 +839,6 @@ fn a_rate_change_leaves_the_prefix_on_its_own_sample_clock() {
 }
 
 #[test]
-#[ignore = "needs the P1 verdict"]
 fn missed_units_and_unannounced_splices_get_the_p1_verdict() {
     let dir = temp("p1");
     for rate in [48_000, 96_000] {
@@ -836,9 +847,9 @@ fn missed_units_and_unannounced_splices_get_the_p1_verdict() {
         for &(name, edit) in CASES {
             let (scene, code, rule, severity) = match name {
                 "advance-long" => (&short, 7, "timing.invalid_branch", "error"),
-                "long-restart" => (&long, 0, "timing.unannounced_branch", "warning"),
+                "long-restart" => (&long, 0, "timing.same_rate_jump", "warning"),
                 "unannounced" | "repeat-24" | "tool-join" => {
-                    (&short, 0, "timing.unannounced_branch", "warning")
+                    (&short, 0, "timing.same_rate_jump", "warning")
                 }
                 _ => continue,
             };
@@ -865,5 +876,229 @@ fn missed_units_and_unannounced_splices_get_the_p1_verdict() {
             }
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_short_wait_can_splice_and_a_missed_output_can_warn_without_a_jump_or_restart() {
+    let dir = temp("p1-short-wait");
+    for rate in [48_000, 96_000] {
+        let mut regular = Scene::new(rate, SHORT);
+        let mut last = Scene::new(rate, 2 * RESTART);
+        regular.advance = 0;
+        last.advance = 0;
+        for (scene, edit, suspect, jump) in [
+            (&regular, Edit::ShortWaitSplice, None, true),
+            (&regular, Edit::LateCancelled, Some(10), false),
+            (
+                &last,
+                Edit::Cut {
+                    keep: 10,
+                    resume: 12,
+                    input_units: 0,
+                },
+                Some(10),
+                false,
+            ),
+        ] {
+            let bytes = edit.bytes(scene);
+            let input = Input {
+                path: dir.join("input.thd"),
+                bytes: &bytes,
+                label: rate.to_string(),
+            };
+            std::fs::write(&input.path, &bytes).unwrap();
+            let (code, report) = input.verify();
+            assert_eq!(code, 0, "{report}");
+            assert!(
+                findings(&report, "timing.invalid_branch").is_empty(),
+                "{report}"
+            );
+            assert_eq!(
+                !findings(&report, "timing.same_rate_jump").is_empty(),
+                jump,
+                "{report}"
+            );
+            let late = findings(&report, "timing.missed_output");
+            assert_eq!(late.first().map(|(unit, _)| *unit), suspect, "{report}");
+            assert_eq!(late.len(), usize::from(suspect.is_some()), "{report}");
+            let decoded = run(
+                "decode",
+                &input.path,
+                None,
+                &[
+                    "-p",
+                    "0",
+                    "--format",
+                    "pcm",
+                    "--order",
+                    "stream",
+                    "-o",
+                    dir.join("out.pcm").to_str().unwrap(),
+                ],
+            );
+            assert_eq!(decoded.status.code(), Some(0));
+            let pcm = std::fs::read(dir.join("out.pcm")).unwrap();
+            assert!(pcm == scene.expected_pcm(&edit.retained(scene.stream.unit_offsets.len()), 0));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn same_rate_jump_reaches_pcm_object_and_render_deliveries() {
+    let dir = temp("p1-decode-warning");
+    let scene = Scene::new(48_000, SHORT);
+    let bytes = Edit::Splice(false).bytes(&scene);
+    let path = dir.join("input.thd");
+    std::fs::write(&path, &bytes).unwrap();
+    let output = dir.join("out.pcm");
+    let object = dir.join("object");
+    let render = dir.join("render.wav");
+    for (args, pipe, json) in [
+        (
+            vec![
+                "-p",
+                "all",
+                "--format",
+                "pcm",
+                "-o",
+                output.to_str().unwrap(),
+            ],
+            false,
+            false,
+        ),
+        (vec!["-p", "0", "--format", "pcm", "-o", "-"], false, false),
+        (
+            vec![
+                "-p",
+                "0",
+                "--format",
+                "pcm",
+                "--json",
+                "--on-layout-change",
+                "split",
+                "-o",
+                output.to_str().unwrap(),
+            ],
+            true,
+            true,
+        ),
+        (
+            vec!["--format", "damf", "--json", "-o", object.to_str().unwrap()],
+            false,
+            true,
+        ),
+        (
+            vec!["--format", "adm", "--json", "-o", object.to_str().unwrap()],
+            true,
+            true,
+        ),
+        (
+            vec![
+                "--render",
+                "7.1.4",
+                "--json",
+                "-o",
+                render.to_str().unwrap(),
+            ],
+            false,
+            true,
+        ),
+    ] {
+        let result = run("decode", &path, pipe.then_some(bytes.as_slice()), &args);
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(0), "{args:?}: {err}");
+        assert_eq!(
+            err.lines()
+                .filter(|l| l.contains("warning: 1 timing.same_rate_jump finding"))
+                .count(),
+            1,
+            "{args:?}: {err}"
+        );
+        if json {
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(report.contains("timing.same_rate_jump"), "{args:?}");
+            // An object or render report has a field for it, a PCM report
+            // lists it with the events.
+            assert_eq!(
+                report.contains("\"timing_warnings\""),
+                !args.contains(&"pcm"),
+                "{args:?}: {report}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_late_unit_is_told_at_a_new_sampling_rate_and_not_at_a_new_peak_rate() {
+    let dir = temp("p1-late-end");
+    let mut first = Scene::new(48_000, 2 * RESTART);
+    let mut second = Scene::new(96_000, SHORT);
+    first.advance = 0;
+    second.advance = 0;
+    let cut = Edit::Cut {
+        keep: 10,
+        resume: 12,
+        input_units: 0,
+    };
+    let none = Edit::ByteJoin;
+    for (label, bytes, late) in [
+        (
+            "sound, then a new sampling rate",
+            [none.bytes(&first), none.bytes(&second)].concat(),
+            vec![],
+        ),
+        (
+            "cut, then a new sampling rate",
+            [cut.bytes(&first), none.bytes(&second)].concat(),
+            vec![10],
+        ),
+        (
+            "cut, then a new peak rate",
+            Edit::PeakCut.bytes(&Scene {
+                advance: 0,
+                ..Scene::new(48_000, SHORT)
+            }),
+            vec![],
+        ),
+    ] {
+        let input = Input {
+            path: dir.join("input.thd"),
+            bytes: &bytes,
+            label: label.into(),
+        };
+        std::fs::write(&input.path, &bytes).unwrap();
+        let (_, report) = input.verify();
+        let units: Vec<u64> = findings(&report, "timing.missed_output")
+            .into_iter()
+            .map(|(unit, _)| unit)
+            .collect();
+        assert_eq!(units, late, "{label}: {report}");
+        for rule in ["timing.invalid_branch", "timing.same_rate_jump"] {
+            assert!(findings(&report, rule).is_empty(), "{label}: {report}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_jump_back_is_read_both_ways() {
+    let dir = temp("p1-backwards");
+    let bytes = Edit::Repeat.bytes(&Scene::new(48_000, SHORT));
+    let input = Input {
+        path: dir.join("input.thd"),
+        bytes: &bytes,
+        label: "repeat".into(),
+    };
+    std::fs::write(&input.path, &bytes).unwrap();
+    let (_, report) = input.verify();
+    let report = report.to_string();
+    // 24 units of 40 samples come again.
+    assert!(
+        report.contains("64576 samples forward or 960 samples back"),
+        "{report}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

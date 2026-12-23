@@ -68,6 +68,25 @@
         "type": "object"
       }
     },
+    "timing_warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule", "severity", "count"],
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "severity": {
+            "const": "warning"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    },
     "parts": {
       "type": "array",
       "items": {
