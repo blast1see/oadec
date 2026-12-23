@@ -782,7 +782,11 @@ struct AccessUnit {
     previous: Vec<TrustedHeader>,
     current: Vec<TrustedHeader>,
     independent: Option<u8>,
+    /// The unit cannot be a template: a failed checksum or a malformed set of
+    /// substreams.
     damaged: bool,
+    /// A frame of the unit failed its checksum.
+    crc_failed: bool,
 }
 
 impl AccessUnit {
@@ -816,9 +820,11 @@ impl AccessUnit {
                 }
                 self.current.clear();
                 self.damaged = false;
+                self.crc_failed = false;
             }
             self.independent = Some(h.substream_id);
         }
+        self.crc_failed |= damaged;
         self.damaged |= damaged
             || h.stream_type == StreamType::Dependent
                 && self.current.iter().any(|t| {
@@ -1424,6 +1430,7 @@ impl ProgramDecoder {
             self.program = None;
         }
         self.unit.damaged = true;
+        self.unit.crc_failed = true;
         Ok(())
     }
 
@@ -1561,7 +1568,8 @@ impl ProgramDecoder {
             self.seen |= 1 << (header.substream_id & 7);
         }
         if dependent && self.program.is_none() {
-            if self.unit.damaged {
+            // Its core may be the frame whose checksum failed.
+            if self.unit.crc_failed {
                 return Ok(());
             }
             self.stats.orphan_dependents += 1;

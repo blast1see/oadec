@@ -400,8 +400,9 @@ four are the same specification, and for enhanced coupling they disagree.
     enhanced coupling (`--ecpl-spec`), where a frame is held back one call,
     a change of mode or scope holds from the frames given after it: the
     held frame keeps what it was given under. No encoder at hand writes a
-    frame of fewer than six blocks. A frame whose checksum fails is decoded,
-    not concealed. On a 2/0 stream with three frames that do not parse,
+    frame of fewer than six blocks. A frame whose checksum fails is
+    concealed by default, which brings the states back to their start; with
+    `--on-crc-error decode` it is decoded. On a 2/0 stream with three frames that do not parse,
     Dolby's decoder leaves out about three frames of output at each; in the
     seconds after them the coupled band agrees with Dolby's to 25 to 31 dB
     whether the states start again, are kept or are set to zero (the three

@@ -762,7 +762,9 @@ setting. It reports only mode-2 configuration losses in that mode. A
 DAMF header with stream trims also reports later declarations it cannot
 carry. The object stream starts at sample zero. The auditor
 checks that origin against the output timestamps and against FFOA or the
-BWF time reference when present.
+BWF time reference when present. A TrueHD stream with a timing gap always
+differs: the reader adds no samples for the gap, and the written file is
+silent there.
 
 The dump shares OAMD parsing and PCM decoding with OADEC. The Python
 auditor independently reconstructs event values, parses the exported

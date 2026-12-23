@@ -18,9 +18,19 @@ Changes to the library's public items. The command line is not among them.
 - **`oadec_spatial::LossKind` has six new kinds** for what a render does not
   apply, and `oadec_render::Renderer::set_bed_distribution` returns a
   `BedDistributionLoss` instead of a count.
-- **The decode options of E-AC-3 have `on_crc_error`**, and `ProgramFrame`,
-  `Decoded` and the stream reports say which frames were concealed. Code
-  outside the workspace that builds one with every field named must name them.
+- **`oadec_truehd::RuleId` has two new variants**, `TimingSameRateJump` and
+  `TimingMissedOutput`, and `RuleId::ALL` is two longer. The enum is not
+  `#[non_exhaustive]`: a `match` outside the workspace must take the new ones.
+- **The E-AC-3 `Decoder` and `ProgramDecoder` conceal a syncframe whose
+  checksum fails**; they used to decode it. `Decoder::set_on_crc_error` and
+  `ProgramDecoder::with_crc_policy` with `OnCrcError::Decode` bring that back.
+- **New fields for that concealment**: `on_crc_error` in
+  `oadec_engine::api::PcmOptions`, `eac3::DecodeOptions` and
+  `eac3_objects::JocOverrides`; `crc_concealed` in `oadec_eac3::Decoded`;
+  `offset`, `leading_silence`, `leading_crc_frames` and `unresolved_crc` in
+  `oadec_eac3::ProgramFrame`; `unassigned_crc_syncframes` in
+  `oadec_engine::stream::EveryEnd`. Code outside the workspace that builds one
+  with every field named must name them.
 
 ### Added
 
@@ -43,7 +53,14 @@ Changes to the library's public items. The command line is not among them.
 - `decode --render` says when it does not apply an object's size, zone
   constraint, elevation disable, snap or screen factor, or the trim bypass of
   an object or bed channel, on standard error and in the reports. The sound is
-  the same as before.
+  the same as before. Two of these say why a bed's distribution flag has no
+  effect; they replace `bed-distribute-dropped` in the reports of a render,
+  which said so of flags the render does follow as well.
+- JSON reports have `crc_concealed_syncframes`, the E-AC-3 syncframes replaced
+  by silence, and `decode --programme all` has `unassigned_crc_syncframes`,
+  those that name no programme. A branch in the report of `verify` has
+  `first_suspect_unit` and `shortfall_samples` where a unit arrived too late:
+  the first such unit and by how many samples.
 
 ### Changed
 

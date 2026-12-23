@@ -253,6 +253,15 @@ class AuditTests(unittest.TestCase):
                 self.dump.write_text("\n".join(altered), encoding="utf-8")
                 self.audit(self.atmos, 2)
 
+    def test_findings_before_the_header(self):
+        finding = json.dumps(dict(event="finding", finding="Crc")) + "\n"
+        text = self.dump.read_text(encoding="utf-8")
+        self.dump.write_text(finding * 2 + text, encoding="utf-8")
+        self.audit(self.atmos)
+        self.audit(self.wav)
+        self.dump.write_text(finding, encoding="utf-8")
+        self.audit(self.atmos, 2)
+
     def test_source_errors_and_stop(self):
         text = self.dump.read_text(encoding="utf-8").replace('"errors": 0', '"errors": 3')
         self.dump.write_text(text, encoding="utf-8")

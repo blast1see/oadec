@@ -260,7 +260,9 @@ def json_lines(path):
 
 def read_dump(path, audit, keep_all=False):
     records = json_lines(path)
-    config = next(records, {})
+    # Findings can arrive before the reader knows its columns.
+    config = next((r for r in records
+                   if not (isinstance(r, dict) and r.get("event") == "finding")), {})
     require(isinstance(config, dict) and config.get("event") == "opened"
             and config.get("schema") == 1, "invalid dump header")
     require(config["first"] == config["section"] == 0 and config["rate"] > 0, "unsupported dump clock")
