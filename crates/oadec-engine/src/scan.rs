@@ -334,6 +334,8 @@ pub struct BranchReport {
     pub fifo_duration: bool,
     pub within_75ms: bool,
     pub data_rate: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub advance_underflow: bool,
 }
 
 /// Extra-data statistics.
@@ -1266,7 +1268,8 @@ impl Scan {
             // at its unit: the model keeps the first jumps and counts the
             // rest, so a jump past those it keeps is named all the same
             // (round 8, P2).
-            if let Some(b) = model.unit_branch()
+            let branch = model.unit_branch();
+            if let Some(b) = branch
                 && !b.is_valid()
             {
                 let c = b.conditions;
@@ -1290,9 +1293,14 @@ impl Scan {
                     }
                 };
                 // counted above from the model, as before rules had names
+                let underflow = if b.advance_underflow {
+                    "; advance underflow before restart"
+                } else {
+                    ""
+                };
                 self.diag.tally.add(RuleId::TimingInvalidBranch, at, 1, || {
                     format!(
-                        "advance {} -> {}; failed: {}",
+                        "advance {} -> {}; failed: {}{underflow}",
                         b.prev_advance,
                         b.advance,
                         if failed.is_empty() { "none" } else { &failed }
@@ -1300,10 +1308,23 @@ impl Scan {
                 });
                 note_first(&mut self.first_error, || {
                     format!(
-                        "access unit {}: timing jump that is not a valid seamless branch (advance {} -> {})",
+                        "access unit {}: timing jump that is not a valid seamless branch (advance {} -> {}{underflow})",
                         b.unit, b.prev_advance, b.advance
                     )
                 });
+            }
+            if let Some(b) = branch
+                && b.is_unannounced()
+            {
+                let delta = b.output_delta;
+                self.diag.tally.add(
+                    RuleId::TimingUnannouncedBranch,
+                    at_unit,
+                    u64::from(delta),
+                    || format!(
+                        "output timing reads as {delta} samples forward with no peak data rate change; access units may be missing or two segments may have been joined at the same peak data rate. The stream does not distinguish them"
+                    ),
+                );
             }
             // A gap is named at the unit of its jump, one that is not a valid
             // branch, and judges nothing by default (round 11). The 16 bits
@@ -1358,6 +1379,7 @@ impl Scan {
                     fifo_duration: b.conditions.fifo_duration,
                     within_75ms: b.conditions.within_75ms,
                     data_rate: b.conditions.data_rate,
+                    advance_underflow: b.advance_underflow,
                 });
             }
         }

@@ -888,14 +888,34 @@ the timing of the stream jumps: the `input_timing` of the access units, the
 `output_timing` of the restart headers, or both. The timing model
 (`crates/oadec-truehd/src/timing.rs`) judges each jump by the advance -- the
 output time less one frame less the input time -- before and after it, and by
-the delivery rate across it. A jump that meets its four conditions is a valid
-seamless branch; one that does not is `timing.invalid_branch`. Dolby's
+the delivery rate across it. A jump that fails one of the four conditions
+is `timing.invalid_branch`. Dolby's
 high-level description has no clause on a join: section 2.7 gives the buffer
 and a frame for each access unit, and says nothing of a jump.
 
 A synthetic timing test checks that the previous access unit can fill the
 branch delivery interval exactly and that one more word fails both the FIFO
 duration and data-rate conditions.
+
+A unit without a restart header can arrive after the advance runs out and
+make the 16-bit advance wrap below zero. The model remembers this when the
+previous advance plus one unit fits in 75 ms and the input interval exceeds
+that sum but is less than half the clock range. At the next restart, an
+unchanged peak data rate and a forward output jump of whole access units
+below half the clock range make the branch invalid. `verify` reports
+`advance underflow before restart` separately from the four conditions.
+
+A branch that passes these checks remains valid. If its output clock jumps
+without a peak data rate change, `timing.unannounced_branch` warns that access
+units may be missing or two segments may have been joined at the same peak data
+rate. The elementary stream does not distinguish those cases. The magnitude
+reads the 16-bit output jump forward in samples. All 441 timing jumps observed
+in 21 streams from one library changed the peak data rate. This is a measurement,
+and no known specification forbids a join at the same peak data rate.
+`verify --fail-on warning` fails on the warning. The file-to-file PCM decode
+prints a warning count and keeps its verdict. Decode reports in JSON carry
+the finding. Decoding still writes the samples at either side of the jump,
+and `verify --decode` counts the branch lossless checks it skipped.
 
 A jump that is not a valid branch, at which both clocks move on, the input
 one by more than 75 ms (the longest interval the model lets two units of one

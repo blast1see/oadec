@@ -817,6 +817,20 @@ pub fn truehd_findings(
     f
 }
 
+fn print_timing_warnings(
+    check: &crate::verify::DeliveryCheck,
+    err: &mut dyn Write,
+) -> io::Result<()> {
+    let count = check.unannounced_branches;
+    if count > 0 {
+        writeln!(
+            err,
+            "warning: {count} timing.unannounced_branch findings; access units may be missing or segments may have been joined at the same peak data rate"
+        )?;
+    }
+    Ok(())
+}
+
 /// Says what concealment did, on stderr.
 pub fn print_concealment(
     c: &Concealment,
@@ -1441,10 +1455,11 @@ impl Decoded {
         self.findings_for(None)
     }
 
-    fn findings_for(self, source: Option<&Source>) -> Result<Findings> {
+    fn findings_for(self, delivery: Option<(&Source, &mut dyn Write)>) -> Result<Findings> {
         let check = crate::verify::join_delivery_check(self.check)?;
-        if let Some(source) = source {
+        if let Some((source, err)) = delivery {
             check.say(source, None);
+            print_timing_warnings(&check, err)?;
         }
         let stream = check.verdict;
         let mut f = truehd_findings(&self.pass, self.summary.stats.as_ref(), &stream);
@@ -1616,9 +1631,9 @@ pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) 
                 None,
             );
         }
-        return Ok(decoded.findings_for(Some(source))?.report_clean(err)?);
     }
-    Ok(decoded.findings()?.report_clean(err)?)
+    let findings = decoded.findings_for(Some((source, err)))?;
+    Ok(findings.report_clean(err)?)
 }
 
 pub(crate) fn diagnose_clipping(
@@ -1982,6 +1997,7 @@ pub fn run_every(
         return Err(crate::info::no_stream(source));
     };
     let checked = crate::verify::join_delivery_check(check)?;
+    print_timing_warnings(&checked, err)?;
     let stream = checked.verdict.clone();
     let elapsed = started.elapsed().as_secs_f64();
     let mut worst = Verdict::Clean;

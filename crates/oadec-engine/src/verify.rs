@@ -511,6 +511,7 @@ pub(crate) fn visit_unlisted<R: oadec_diag::Rule>(
 #[derive(Debug)]
 pub(crate) struct DeliveryCheck {
     pub(crate) verdict: StreamCheck,
+    pub(crate) unannounced_branches: u64,
     diagnostics: Vec<(String, Severity, String)>,
     unlisted: Vec<(&'static str, u64)>,
 }
@@ -531,6 +532,7 @@ impl DeliveryCheck {
         }
         Self {
             verdict,
+            unannounced_branches: 0,
             diagnostics,
             unlisted,
         }
@@ -551,6 +553,7 @@ impl DeliveryCheck {
 /// Runs the checks of `verify` (without `--decode`) over a stream of either
 /// codec. Given up with an error at the first access unit or syncframe at
 /// which `go_on` says no.
+#[cfg(test)]
 fn stream_check(source: &Source, go_on: &dyn Fn() -> bool) -> Result<StreamCheck> {
     if crate::eac3::is_eac3(source)? {
         return crate::eac3::stream_check(source, go_on);
@@ -560,7 +563,8 @@ fn stream_check(source: &Source, go_on: &dyn Fn() -> bool) -> Result<StreamCheck
 }
 
 /// The verdict of `verify` on a TrueHD stream, from a finished scan of it.
-pub(crate) fn truehd_check(scan: scan::Scan) -> StreamCheck {
+#[cfg(test)]
+fn truehd_check(scan: scan::Scan) -> StreamCheck {
     truehd_check_of(scan, false)
 }
 
@@ -817,22 +821,19 @@ fn spawn_under(source: &Source, given_up: Arc<AtomicBool>, followed: bool) -> St
     let flag = Arc::clone(&given_up);
     StreamChecking {
         thread: Some(std::thread::spawn(move || {
-            if !followed && source.diagnostic_watcher().is_none() {
-                return stream_check(&source, &|| !flag.load(Ordering::Relaxed)).map(|verdict| {
-                    DeliveryCheck {
-                        verdict,
-                        diagnostics: Vec::new(),
-                        unlisted: Vec::new(),
-                    }
-                });
-            }
             let go_on = || !flag.load(Ordering::Relaxed);
             if crate::eac3::is_eac3(&source)? {
                 return crate::eac3::delivery_check(&source, &go_on);
             }
             let scan = scan::scan_while(&source, Tally::DEFAULT_MAX_PER_RULE, false, &go_on)?;
             let verdict = truehd_check_of_ref(&scan, followed);
-            Ok(DeliveryCheck::new(&source, &scan.diag.tally, verdict))
+            let mut check = DeliveryCheck::new(&source, &scan.diag.tally, verdict);
+            check.unannounced_branches = scan
+                .diag
+                .tally
+                .get(RuleId::TimingUnannouncedBranch)
+                .map_or(0, |t| t.count);
+            Ok(check)
         })),
         given_up,
     }
@@ -1740,8 +1741,11 @@ impl Report {
         if let Some(c) = checks {
             writeln!(
                 out,
-                "Lossless checks:   {} evaluated, {} failed, {} skipped",
-                c.evaluated, c.failed, c.skipped
+                "Lossless checks:   {} evaluated, {} failed, {} skipped{}",
+                c.evaluated,
+                c.failed,
+                c.skipped,
+                if c.skipped > 0 { " at branches" } else { "" }
             )?;
             for p in &c.per_presentation {
                 if let Some(e) = &p.error {
@@ -1783,7 +1787,7 @@ impl Report {
         for b in t.branches.iter().take(8) {
             writeln!(
                 out,
-                "                   access unit {}: {} advance {} -> {}{} (step {}, fifo {}, 75ms {}, rate {})",
+                "                   access unit {}: {} advance {} -> {}{} (step {}, fifo {}, 75ms {}, rate {}){}",
                 b.unit,
                 if b.valid {
                     "seamless branch"
@@ -1800,7 +1804,12 @@ impl Report {
                 b.advance_step,
                 b.fifo_duration,
                 b.within_75ms,
-                b.data_rate
+                b.data_rate,
+                if b.advance_underflow {
+                    "; advance underflow before restart"
+                } else {
+                    ""
+                }
             )?;
         }
         print_buffer(scan, out)?;

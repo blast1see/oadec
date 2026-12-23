@@ -257,6 +257,14 @@ oadec_diag::catalog! {
         summary: "a timing jump that is not a valid seamless branch; the stream restarts there",
         provenance: [spec(DOLBY_HL, "2.7"), measured(BRANCHES)],
     },
+    /// A valid seamless branch whose peak data rate did not change.
+    TimingUnannouncedBranch {
+        id: "timing.unannounced_branch",
+        severity: Warning,
+        legacy: None,
+        summary: "an output timing jump at a valid branch with no peak data rate change; access units may be missing or two segments may have been joined at the same peak data rate, which the stream does not distinguish (magnitude: the forward reading in samples)",
+        provenance: [measured("docs/truehd.md")],
+    },
     /// A timing jump that leaves a gap in the timeline the stream codes.
     TimingGap {
         id: "timing.gap",
