@@ -2781,6 +2781,17 @@ impl Frame {
         opts: Options,
         fill: AhtCouplingFill,
     ) -> std::result::Result<Self, Box<Partial>> {
+        Self::parse_body(bytes, FrameHeader::parse(bytes), noise, opts, fill, None)
+    }
+
+    pub(crate) fn parse_body(
+        bytes: &[u8],
+        header: Result<FrameHeader>,
+        noise: &mut Noise,
+        opts: Options,
+        fill: AhtCouplingFill,
+        checked_crc: Option<bool>,
+    ) -> std::result::Result<Self, Box<Partial>> {
         let fail = |error: Eac3Error,
                     header: Option<FrameHeader>,
                     bsi: Option<Bsi>,
@@ -2796,7 +2807,7 @@ impl Frame {
                 breaches: Vec::new(),
             })
         };
-        let header = match FrameHeader::parse(bytes) {
+        let header = match header {
             Ok(h) => h,
             Err(e) => return Err(fail(e, None, None, Vec::new(), 0)),
         };
@@ -2884,7 +2895,7 @@ impl Frame {
             return Err(partial);
         }
         let (auxdata, auxdata_overrun) = read_auxdata(frame, end_bit);
-        let crc = crc_ok(frame, &header);
+        let crc = checked_crc.unwrap_or_else(|| crc_ok(frame, &header));
         Ok(Self {
             header,
             bsi,
