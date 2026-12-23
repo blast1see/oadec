@@ -365,9 +365,49 @@ fn decode_frame(frame: &[u8], options: Options, crc: OnCrcError) -> Vec<Vec<u32>
 /// finite samples, the same ones every time, under either reading of
 /// enhanced coupling.
 pub fn eac3_frame(data: &[u8]) {
+    use oadec_eac3::{Frame, Noise};
+
     let Ok(header) = FrameHeader::parse(data) else {
         return;
     };
+    let inspected = Frame::inspect(data, &mut Noise::default());
+    let decoded = Frame::parse(
+        data,
+        &mut Noise::default(),
+        Options {
+            dither: false,
+            ..Options::default()
+        },
+    );
+    match (inspected, decoded) {
+        (Ok(a), Ok(b)) => {
+            assert_eq!(a.header, b.header);
+            assert_eq!(a.bsi, b.bsi);
+            assert_eq!(a.skip_fields, b.skip_fields);
+            assert_eq!(a.skip_bits, b.skip_bits);
+            assert_eq!(a.skipflde_bit, b.skipflde_bit);
+            assert_eq!(a.coverage, b.coverage);
+            assert_eq!(a.end_bit, b.end_bit);
+            assert_eq!(a.crc_ok, b.crc_ok);
+            assert_eq!(a.transproc, b.transproc);
+            assert_eq!(a.tail_overrun, b.tail_overrun);
+            assert_eq!(a.auxdata, b.auxdata);
+            assert_eq!(a.auxdata_overrun, b.auxdata_overrun);
+            assert_eq!(a.breaches, b.breaches);
+            assert_eq!(a.blocks.len(), b.blocks.len());
+            for (a, b) in a.blocks.iter().zip(&b.blocks) {
+                assert_eq!(a.blksw, b.blksw);
+                assert_eq!(a.coupling, b.coupling);
+                assert_eq!(a.coeffs.len(), b.coeffs.len());
+            }
+        }
+        (Err(a), Err(b)) => assert_eq!(a, b),
+        (a, b) => panic!(
+            "inspection and full parsing disagree: {:?} / {:?}",
+            a.err(),
+            b.err()
+        ),
+    }
     let Some(frame) = data.get(..header.frame_bytes) else {
         return;
     };
@@ -461,6 +501,7 @@ fn eac3_program_with(data: &[u8], crc: OnCrcError) {
     let mut decoder = ProgramDecoder::new(options).with_crc_policy(crc);
     let mut unheard = ProgramDecoder::new(Options {
         samples: false,
+        block_info: false,
         ..options
     })
     .with_crc_policy(crc);
