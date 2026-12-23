@@ -10,7 +10,8 @@ use oadec_engine::{
     api::{ObjectOptions, Source, decode_objects},
     object_stream::{
         CarrierCrc, ObjectCodec, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent, ObjectFinding,
-        ObjectSink, ObjectStreamOptions, OnCrcError, SinkResult, decode_object_reader,
+        ObjectSink, ObjectStopReason, ObjectStreamOptions, OnCrcError, SinkResult,
+        decode_object_reader,
     },
 };
 use oadec_spatial::Timeline;
@@ -32,6 +33,7 @@ struct Capture {
     pcm: Vec<i32>,
     groups: Vec<(u64, CarrierCrc)>,
     payloads: Vec<(u64, usize, u64, u64)>,
+    matches: Vec<usize>,
     blocks: Vec<usize>,
 }
 
@@ -57,6 +59,7 @@ impl ObjectSink for Capture {
                 );
                 self.payloads
                     .push((m.unit, m.ordinal, m.base_sample, m.first_sample));
+                self.matches.push(m.matched_columns);
             }
             ObjectEvent::Pcm(block) => {
                 let config = self.configuration.as_ref().unwrap();
@@ -70,6 +73,7 @@ impl ObjectSink for Capture {
                 return Ok(());
             }
             ObjectEvent::Finding(_) => {}
+            _ => unreachable!("unexpected experimental event: {event:?}"),
         }
         self.events.push(format!("{event:?}"));
         Ok(())
@@ -146,16 +150,20 @@ fn evolution(objects: usize, count: usize) -> Vec<u8> {
 }
 
 fn truehd(rate: u32, count: usize) -> Vec<u8> {
+    truehd_with_layout(rate, count, 10)
+}
+
+fn truehd_with_layout(rate: u32, count: usize, declared_columns: u8) -> Vec<u8> {
     const COLUMNS: usize = 10;
     let mut layout = Layout::new(Family::TrueHd, rate, 2);
     layout.above = vec![Above::new(4), Above::new(2), Above::objects(2)];
     layout.sixteen = Some(Sixteen {
-        channel_count: None,
+        channel_count: Some(declared_columns - 1),
         content_description: 0b100,
         lfe_only: false,
         assignment: 0,
         isf: 0,
-        dynamic_object_count: (COLUMNS - 1) as u8,
+        dynamic_object_count: declared_columns - 1,
     });
     let n = layout.samples_per_unit();
     let coding: [Coding; 4] = std::array::from_fn(|_| Coding::default());
@@ -244,8 +252,11 @@ fn truehd_pcm_and_payload_order_at_both_rates() {
         for cuts in [&[1][..], &[7, 997, 32, 2]] {
             assert_eq!(read(&bytes, cuts), (end.clone(), whole.clone()));
         }
-        assert_eq!(whole.configuration.as_ref().unwrap().sample_rate, rate);
+        let config = whole.configuration.as_ref().unwrap();
+        assert_eq!(config.sample_rate, rate);
+        assert_eq!(config.block_offset_factor, rate / 48_000);
         assert_eq!(whole.payloads.len(), 21);
+        assert_eq!(whole.matches, vec![10; 21]);
         assert_eq!(
             whole.payloads[..3],
             [
@@ -279,6 +290,191 @@ fn joc_pcm_uses_the_same_pipeline_and_drains_its_last_block() {
 }
 
 #[test]
+fn joc_preserves_seventy_damaged_initial_frames() {
+    let clean = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&clean).unwrap();
+    let mut core = clean[..groups[0][0].1.frame_bytes].to_vec();
+    *core.last_mut().unwrap() ^= 1;
+    let bytes = [core.repeat(70), clean.clone()].concat();
+    let (ObjectEnd::Complete(stats), out) = read(&bytes, &[343, 8192, 7]) else {
+        panic!("a damaged prefix stopped the reader");
+    };
+    assert_eq!(stats.samples, (70 + groups.len() as u64) * 1536 - 256);
+    assert!(out.pcm == damf_pcm(&bytes, "crc-prefix"));
+    let columns = out.configuration.as_ref().unwrap().columns.len();
+    let first_sound = 70 * 1536 * columns;
+    assert!(out.pcm[..first_sound].iter().all(|&sample| sample == 0));
+    assert!(out.pcm[first_sound..].iter().any(|&sample| sample != 0));
+    assert_eq!(out.payloads[0].2, 70 * 1536);
+    assert!(
+        out.events.iter().any(|e| {
+            e.contains("E-AC-3 CRC failures before a programme could be decoded")
+                && e.contains("count: 70")
+        }),
+        "{:?}",
+        &out.events[..out.events.len().min(6)]
+    );
+}
+
+#[test]
+fn joc_gaps_follow_group_order_and_ignore_the_empty_eof_marker() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let groups = carrier::groups(&clean).unwrap();
+    let first = groups[9][0].0;
+    let second = groups[10][0].0;
+    let bytes = [
+        &clean[..first],
+        &[0x55; 333],
+        &clean[first..second],
+        &[0x55; 211],
+        &clean[second..],
+    ]
+    .concat();
+    let clean_out = read(&clean, &[137]).1;
+    assert!(
+        !clean_out
+            .events
+            .iter()
+            .any(|e| e.starts_with("Finding(Gap"))
+    );
+    let expected = read(&bytes, &[4 << 20]);
+    assert_eq!(expected, read(&bytes, &[1]));
+    assert_eq!(expected, read(&bytes, &[771, 19, 2, 8]));
+    let (_, out) = expected;
+    assert!(out.pcm == damf_pcm(&bytes, "joc-byte-gaps"));
+    let gaps: Vec<_> = out
+        .events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.starts_with("Finding(Gap"))
+        .collect();
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    // At these sync losses the framer also skips the dependent frame just
+    // ahead of the junk bytes.
+    let first_skip = groups[8][1].0;
+    let second_skip = groups[9][1].0;
+    for ((at, event), (group, offset, bytes)) in gaps.into_iter().zip([
+        (9, first_skip, first - first_skip + 333),
+        (10, second_skip + 333, second - second_skip + 211),
+    ]) {
+        assert!(event.contains(&format!("unit: {group},")), "{event}");
+        assert!(
+            event.contains(&format!("offset: {offset}, bytes: {bytes},")),
+            "{event}"
+        );
+        assert!(out.events[at - 1].starts_with(&format!("pcm {} ", group - 1)));
+        assert!(out.events[at + 1].contains(&format!("CarrierCrc {{ unit: {group},")));
+    }
+}
+
+#[test]
+fn joc_missing_dependents_hold_the_matrices_and_continue() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let groups = carrier::groups(&clean).unwrap();
+    for group in [10, groups.len() - 1] {
+        let (dependent, header) = &groups[group][1];
+        let bytes = [
+            &clean[..*dependent],
+            &clean[*dependent + header.frame_bytes..],
+        ]
+        .concat();
+        let (ObjectEnd::Complete(stats), out) = read(&bytes, &[317, 5, 2]) else {
+            panic!("a missing dependent stopped the reader");
+        };
+        assert_eq!(stats.samples, groups.len() as u64 * 1536 - 256);
+        assert!(out.pcm == damf_pcm(&bytes, &format!("dependent-{group}")));
+        assert!(!out.payloads.iter().any(|p| p.0 == group as u64));
+        assert!(out.events.iter().any(|e| e == &format!(
+            "Finding(Damaged {{ unit: {group}, count: 1, reason: \"E-AC-3 group did not carry the active channel layout\" }})"
+        )));
+    }
+}
+
+#[test]
+fn joc_separately_reports_demux_and_sequence_counters() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let groups = carrier::groups(&clean).unwrap();
+    let (start, dep) = &groups[0][1];
+    let dependent = &clean[*start..*start + dep.frame_bytes];
+    let at = groups[10][0].0;
+    let end = groups[11][0].0;
+    let mut bytes = dependent.to_vec();
+    bytes.extend_from_slice(&clean[..at]);
+    bytes.extend_from_slice(&clean[end..groups[15][0].0]);
+    let at = groups[16][0].0;
+    bytes.extend_from_slice(&clean[groups[15][0].0..at]);
+    let (start, dep) = &groups[15][1];
+    bytes.extend_from_slice(&clean[*start..*start + dep.frame_bytes]);
+    bytes.extend_from_slice(&clean[at..]);
+    let (ObjectEnd::Complete(stats), _) = read(&bytes, &[113]) else {
+        panic!("a malformed group stopped the reader");
+    };
+    assert_eq!(stats.eac3_orphan_dependents, 1);
+    assert_eq!(stats.eac3_duplicate_substream_frames, 1);
+    assert!(stats.joc_sequence_gaps > 0);
+}
+
+#[test]
+fn joc_reports_non_carrier_damage_and_unusable_containers() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let mut reserved = carrier::joc_payloads(&clean)[4].take().unwrap();
+    reserved[1] |= 0x10; // joc_ext_config_idx
+    let mut bytes = carrier::with_containers(&clean, |group| match group {
+        3 => Some(vec![0; 16]),
+        4 => Some(carrier::emdf_container(&[(PAYLOAD_ID_JOC, &reserved)])),
+        _ => None,
+    })
+    .unwrap();
+    let groups = carrier::groups(&bytes).unwrap();
+    let (core, header) = &groups[2][0];
+    bytes[core + header.frame_bytes - 1] ^= 1;
+    let (ObjectEnd::Complete(_), out) = read(&bytes, &[4096]) else {
+        panic!("damage stopped the reader");
+    };
+    for (unit, reason) in [
+        (2, "damaged E-AC-3 substream"),
+        (3, "invalid EMDF, OAMD or JOC payload"),
+        (4, "invalid EMDF, OAMD or JOC payload"),
+    ] {
+        assert!(
+            out.events.iter().any(|e| e
+                == &format!("Finding(Damaged {{ unit: {unit}, count: 1, reason: \"{reason}\" }})")),
+            "{:?}",
+            out.events
+                .iter()
+                .filter(|e| e.contains("Damaged"))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn joc_reports_crc_damage_when_the_carrier_cannot_be_identified() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let groups = carrier::groups(&clean).unwrap();
+    let mut bytes = Vec::new();
+    for i in 0..69 {
+        let group = if i < 63 { i % 8 } else { i - 55 };
+        bytes.extend_from_slice(&clean[groups[group][0].0..groups[group + 1][0].0]);
+        if i < 63 {
+            *bytes.last_mut().unwrap() ^= 1;
+        }
+    }
+    let (ObjectEnd::Complete(stats), out) = read(&bytes, &[503, 8, 391]) else {
+        panic!("unresolved dependent CRC stopped the reader");
+    };
+    assert_eq!(stats.samples, 69 * 1536 - 256);
+    assert_eq!(stats.errors, 63);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| e.contains("E-AC-3 CRC failure without a substream identity"))
+    );
+    assert!(out.payloads.iter().all(|p| p.0 >= 63));
+    assert!(out.pcm == damf_pcm(&bytes, "crc-carrier"));
+}
+
+#[test]
 fn joc_flushes_the_old_configuration_before_stopping() {
     let bytes = carrier::fixture(FIXTURE_512);
     let joc = carrier::joc_payloads(&bytes);
@@ -297,6 +493,7 @@ fn joc_flushes_the_old_configuration_before_stopping() {
         panic!("{end:?}")
     };
     assert_eq!(change.unit, 3);
+    assert_eq!(change.reason, ObjectStopReason::Columns);
     assert_eq!(stats.samples, 3 * 1536 - 256);
     assert!(*out.blocks.last().unwrap() < 1536);
     assert!(out.payloads.iter().all(|p| p.0 < 3));
@@ -305,6 +502,9 @@ fn joc_flushes_the_old_configuration_before_stopping() {
 #[test]
 fn incorrectly_sized_oamd_is_delivered_with_its_validity_flag() {
     let bytes = carrier::fixture(FIXTURE_512);
+    let (ObjectEnd::Complete(clean), _) = read(&bytes, &[873]) else {
+        panic!("fixture did not complete");
+    };
     let joc = carrier::joc_payloads(&bytes);
     let mut spec = payload_spec(1);
     let actual_size = spec.write().unwrap().len();
@@ -324,9 +524,9 @@ fn incorrectly_sized_oamd_is_delivered_with_its_validity_flag() {
     let ObjectEnd::Complete(stats) = end else {
         panic!("{end:?}")
     };
-    assert!(stats.errors > 0);
+    assert_eq!(stats.errors, clean.errors);
     assert!(
-        out.events
+        !out.events
             .iter()
             .any(|e| e.contains("incomplete OAMD payload"))
     );
@@ -376,19 +576,14 @@ fn dependent_metadata_is_ordered_and_a_concealed_carrier_emits_no_payload() {
     }
     assert_eq!(n, 2);
     let mut out = Capture::default();
-    let options = ObjectStreamOptions {
-        on_crc_error: Some(OnCrcError::Conceal),
-        ..ObjectStreamOptions::default()
-    };
+    let mut options = ObjectStreamOptions::default();
+    options.on_crc_error = Some(OnCrcError::Conceal);
     decode_object_reader(&bytes[..], &options, &mut out).unwrap();
     assert_eq!(out.groups[1], (1, CarrierCrc::Concealed));
     assert!(out.payloads.iter().all(|p| p.0 != 1));
 
     let mut out = Capture::default();
-    let options = ObjectStreamOptions {
-        on_crc_error: Some(OnCrcError::Decode),
-        ..options
-    };
+    options.on_crc_error = Some(OnCrcError::Decode);
     decode_object_reader(&bytes[..], &options, &mut out).unwrap();
     assert_eq!(out.groups[1], (1, CarrierCrc::Failed));
     assert_eq!(out.payloads.iter().filter(|p| p.0 == 1).count(), 2);
@@ -403,6 +598,7 @@ fn a_rate_change_returns_a_partial_result() {
         panic!("{end:?}")
     };
     assert_eq!((stats.samples, change.unit), (480, 12));
+    assert_eq!(change.reason, ObjectStopReason::SampleRate);
     assert_eq!(out.pcm.len(), 480 * 10);
     assert!(out.events.last().unwrap().contains("ConfigChange"));
 }
@@ -448,7 +644,9 @@ fn duplicate_and_gap_keep_the_delivered_sample_axis() {
     }
     assert_eq!(units.len(), 144);
     let is_major = |u: &[u8]| u[4..8] == [0xf8, 0x72, 0x6f, 0xba];
-    let repeat = (1..24).find(|&i| is_major(&units[i])).unwrap();
+    let repeat = (1..24)
+        .find(|&i| is_major(&units[i]) && i % 3 != 1)
+        .unwrap();
     let splice = (104..128).find(|&i| is_major(&units[i])).unwrap();
     let mut repair = oadec_truehd::Repairer::new();
     let mut cut = units[..=repeat].concat();
@@ -483,6 +681,161 @@ fn duplicate_and_gap_keep_the_delivered_sample_axis() {
         repeat + 2,
     ))));
     assert_eq!(stats.samples, before + ((units.len() - splice) * 40) as u64);
+    assert!(out.payloads.iter().any(|p| p.0 == repeat as u64));
+    assert!(out.payloads.iter().all(|p| p.0 != repeat as u64 + 1));
+}
+
+#[test]
+fn truehd_conceals_a_first_unit_without_a_restart() {
+    let mut bytes = truehd(48_000, 32);
+    let (unit, cfg) = oadec_truehd::AccessUnit::parse(&bytes, None).unwrap();
+    let at = unit.segment_range(3).start;
+    bytes[at] ^= 0x20; // change the restart sync word without touching framing
+    let mut decoder = oadec_truehd::Decoder::new(unit.major_sync.as_ref().unwrap(), 3).unwrap();
+    let following = decoder
+        .decode_following(&bytes[..unit.header.length_bytes()])
+        .unwrap();
+    assert!(
+        following.decoded.concealed && following.decoded.channels == 1,
+        "concealed: {}, width: {}, fault: {:?}",
+        following.decoded.concealed,
+        following.decoded.channels,
+        following.fault
+    );
+
+    let (ObjectEnd::Complete(stats), out) = read(&bytes, &[4096, 8, 1]) else {
+        panic!("concealment stopped the reader");
+    };
+    assert_eq!(cfg.sampling_frequency, 48_000);
+    assert_eq!(stats.samples, 32 * 40);
+    assert!(out.pcm[..40 * 10].iter().all(|&sample| sample == 0));
+    assert!(out.pcm[40 * 10..].iter().any(|&sample| sample != 0));
+    assert!(
+        out.events.iter().any(|e| e
+            == "Finding(Damaged { unit: 0, count: 1, reason: \"TrueHD access unit concealed\" })")
+    );
+    assert!(out.pcm == damf_pcm(&bytes, "thd-restart"));
+}
+
+#[test]
+fn truehd_reports_missed_output_at_restart_and_end() {
+    let mut bytes = truehd(48_000, 21);
+    let mut at = 0;
+    for i in 0..21 {
+        let header = oadec_truehd::AuHeader::parse(&bytes[at..]).unwrap();
+        if i == 5 || i == 20 {
+            let adjusted = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]).wrapping_add(120);
+            bytes[at + 2..at + 4].copy_from_slice(&adjusted.to_be_bytes());
+        }
+        at += header.length_bytes();
+    }
+    oadec_truehd::repair_stream(&mut bytes);
+    let (_, out) = read(&bytes, &[19, 231]);
+    let missed: Vec<_> = out
+        .events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.starts_with("Finding(MissedOutput"))
+        .collect();
+    assert_eq!(missed.len(), 2, "{missed:?}");
+    assert!(missed[0].1.contains("TimingShortfall { unit: 5,"));
+    assert!(missed[0].0 < out.events.len() - 2);
+    assert!(
+        missed[1]
+            .1
+            .contains("first_sample: 840, shortfall: TimingShortfall { unit: 20,")
+    );
+    assert_eq!(missed[1].0, out.events.len() - 1);
+}
+
+#[test]
+fn truehd_names_a_final_skipped_byte_range() {
+    let mut bytes = truehd(48_000, 21);
+    let start = bytes.len();
+    bytes.extend_from_slice(&[0; 777]);
+    let (_, out) = read(&bytes, &[1, 53]);
+    assert!(
+        out.events.iter().any(|e| e.starts_with(&format!(
+            "Finding(Gap {{ unit: 21, first_sample: 840, offset: {start}, bytes: "
+        ))),
+        "{:?}",
+        &out.events[out.events.len() - 5..]
+    );
+}
+
+#[test]
+fn truehd_names_an_internal_byte_gap_on_the_following_unit() {
+    let bytes = truehd(48_000, 32);
+    let mut at = 0;
+    let mut index = 0;
+    loop {
+        let size = oadec_truehd::AuHeader::parse(&bytes[at..])
+            .unwrap()
+            .length_bytes();
+        at += size;
+        index += 1;
+        if bytes[at + 4..at + 8] == [0xf8, 0x72, 0x6f, 0xba] {
+            break;
+        }
+    }
+    let bytes = [&bytes[..at], &[0; 777], &bytes[at..]].concat();
+    let (_, out) = read(&bytes, &[1, 53]);
+    let first = index * 40;
+    let gap =
+        format!("Finding(Gap {{ unit: {index}, first_sample: {first}, offset: {at}, bytes: 777,");
+    let event = out.events.iter().position(|e| e.starts_with(&gap)).unwrap();
+    let pcm = out
+        .events
+        .iter()
+        .position(|e| e == &format!("pcm {index} {first}"))
+        .unwrap();
+    assert!(event < pcm);
+}
+
+#[test]
+fn truehd_rejects_a_real_pcm_width_mismatch() {
+    for (declared, damage_restart) in [(9, false), (17, true)] {
+        let mut bytes = truehd_with_layout(48_000, 21, declared);
+        if damage_restart {
+            let (unit, _) = oadec_truehd::AccessUnit::parse(&bytes, None).unwrap();
+            bytes[unit.segment_range(3).start] ^= 0x20;
+        }
+        let mut out = Capture::default();
+        let result = decode_object_reader(&bytes[..], &ObjectStreamOptions::default(), &mut out);
+        assert!(
+            matches!(result, Err(ObjectError::ColumnMismatch)),
+            "{result:?}"
+        );
+        assert!(out.configuration.is_none());
+    }
+}
+
+#[test]
+fn truehd_damaged_evolution_cannot_change_columns() {
+    let clean = truehd(48_000, 21);
+    let mut bytes = clean.clone();
+    let mut end = 0;
+    for _ in 0..4 {
+        end += oadec_truehd::AuHeader::parse(&bytes[end..])
+            .unwrap()
+            .length_bytes();
+    }
+    // A bit in the second OAMD payload changes its column assignment but
+    // leaves it parseable. The Evolution parity byte still describes the
+    // original payload.
+    bytes[end - 23] ^= 8;
+    let (end, out) = read(&bytes, &[137, 4096, 1]);
+    assert!(matches!(end, ObjectEnd::Complete(_)), "{end:?}");
+    assert!(out.pcm == read(&clean, &[4096]).1.pcm);
+    assert!(
+        out.payloads
+            .iter()
+            .zip(out.matches)
+            .any(|(p, count)| p.0 == 3 && count < 10)
+    );
+    assert!(out.events.iter().any(|e| e.contains(
+        "Finding(Damaged { unit: 3, count: 1, reason: \"invalid TrueHD OAMD or Evolution container\""
+    )));
 }
 
 #[test]

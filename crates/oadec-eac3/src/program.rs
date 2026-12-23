@@ -15,6 +15,8 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, VecDeque};
 
+use oadec_bits::BitReader;
+
 use crate::bsi::Bsi;
 use crate::decoder::{Decoded, Decoder, FrameInput, OnCrcError};
 use crate::decorr::{Decorrelation, ProgrammeScope, Status as DecorrelationStatus};
@@ -481,6 +483,11 @@ pub struct ProgramFrame {
     pub index: u64,
     /// Byte offset of the independent syncframe, when supplied by the caller.
     pub offset: u64,
+    /// Silent samples per channel reserved before this group's audio when
+    /// damaged initial syncframes exceeded the layout lookahead.
+    pub leading_silence: u64,
+    /// Damaged independent syncframes represented by that silence.
+    pub leading_crc_frames: u64,
     /// The programme's channels and where each is taken from.
     pub layout: ProgramLayout,
     /// The substreams of this group in bitstream order; `parts[0]` is the
@@ -542,6 +549,16 @@ impl ProgramFrame {
             .rev()
             .find(|p| p.key.0 == StreamType::Dependent as u8)
             .unwrap_or(&self.parts[0])
+    }
+
+    /// Skip fields of a known metadata carrier.
+    #[must_use]
+    pub fn metadata_skip_fields(&self) -> &[Vec<u8>] {
+        if self.unresolved_crc {
+            &[]
+        } else {
+            &self.metadata_part().decoded.skip_fields
+        }
     }
 }
 
@@ -667,6 +684,8 @@ struct GroupSlot {
     index: u64,
     offset: u64,
     unresolved_crc: bool,
+    leading_silence: u64,
+    leading_crc_frames: u64,
     /// Substream slots fed this group, in bitstream order.
     members: Vec<usize>,
     /// The slot of the independent substream, once it has been fed.
@@ -680,6 +699,7 @@ struct Held {
     bytes: Vec<u8>,
     header: FrameHeader,
     crc: Option<bool>,
+    syntax: crate::header::Syntax,
     chanmap: Option<u16>,
     offset: u64,
 }
@@ -690,6 +710,7 @@ impl Held {
             bytes: input.bytes.to_vec(),
             header: input.header.clone(),
             crc: input.crc.get().copied(),
+            syntax: input.syntax,
             chanmap: input.chanmap,
             offset: input.offset,
         }
@@ -700,6 +721,7 @@ impl Held {
             bytes: &self.bytes,
             header: &self.header,
             crc: self.crc.map_or_else(OnceCell::new, OnceCell::from),
+            syntax: self.syntax,
             chanmap: self.chanmap,
             offset: self.offset,
         }
@@ -710,6 +732,47 @@ impl Held {
 struct TrustedHeader {
     header: FrameHeader,
     chanmap: Option<u16>,
+    programme: Option<u8>,
+}
+
+impl TrustedHeader {
+    fn for_input(&self, input: &FrameInput<'_>) -> Self {
+        let mut trusted = self.clone();
+        trusted.header.frame_bytes = input.header.frame_bytes;
+        trusted
+    }
+
+    fn bind<'a>(&'a self, input: &'a FrameInput<'_>) -> FrameInput<'a> {
+        let mut effective = input.with_header(&self.header);
+        effective.chanmap = self.chanmap;
+        effective
+    }
+}
+
+fn same_format(a: &FrameHeader, b: &FrameHeader) -> bool {
+    (a.fscod, a.fscod2, a.blocks, a.acmod, a.lfeon)
+        == (b.fscod, b.fscod2, b.blocks, b.acmod, b.lfeon)
+}
+
+// Read only the dependent header through chanmap. The value may corroborate
+// an existing binding but never contributes a new channel map.
+fn raw_chanmap(input: &FrameInput<'_>) -> Result<Option<u16>> {
+    if input.header.stream_type != StreamType::Dependent {
+        return Ok(None);
+    }
+    let mut r = BitReader::new(input.bytes);
+    r.skip(45)?;
+    for _ in 0..1 + usize::from(input.header.acmod == 0) {
+        r.skip(5)?;
+        if r.read_bool()? {
+            r.skip(8)?;
+        }
+    }
+    Ok(if r.read_bool()? {
+        Some(r.read(16)? as u16)
+    } else {
+        None
+    })
 }
 
 /// Header positions within the access unit, across all programmes. The
@@ -725,7 +788,18 @@ struct AccessUnit {
 impl AccessUnit {
     fn finish(&mut self) {
         if !self.damaged && self.independent.is_some() && !self.current.is_empty() {
-            std::mem::swap(&mut self.previous, &mut self.current);
+            // A unit can arrive without its final dependent. Remember that
+            // slot for an exact match if the next dependent is damaged.
+            if self.current.len() < self.previous.len()
+                && self.current.iter().zip(&self.previous).all(|(a, b)| {
+                    (a.programme, a.header.stream_type, a.header.substream_id)
+                        == (b.programme, b.header.stream_type, b.header.substream_id)
+                })
+            {
+                self.previous[..self.current.len()].clone_from_slice(&self.current);
+            } else {
+                std::mem::swap(&mut self.previous, &mut self.current);
+            }
             self.current.clear();
         }
     }
@@ -745,7 +819,13 @@ impl AccessUnit {
             }
             self.independent = Some(h.substream_id);
         }
-        self.damaged |= damaged;
+        self.damaged |= damaged
+            || h.stream_type == StreamType::Dependent
+                && self.current.iter().any(|t| {
+                    t.programme == self.independent
+                        && (t.header.stream_type, t.header.substream_id)
+                            == (h.stream_type, h.substream_id)
+                });
         // At most eight programmes, each with an independent substream and
         // eight possible dependent IDs. Oversized units cannot be templates.
         if self.current.len() >= 72 {
@@ -766,18 +846,67 @@ impl AccessUnit {
         self.current.push(TrustedHeader {
             header: h.clone(),
             chanmap,
+            programme: self.independent,
         });
     }
 
-    fn for_damaged(&self) -> Option<&TrustedHeader> {
-        let position = self.current.len();
-        if position < self.previous.len() {
-            self.previous.get(position)
-        } else if !self.damaged && !self.previous.is_empty() {
-            self.current.first().or_else(|| self.previous.first())
-        } else {
-            self.previous.first()
+    /// A damaged core with the first unit's identity can mark its end.
+    fn finish_first(&mut self, next: &FrameHeader) {
+        if self.previous.is_empty()
+            && next.stream_type != StreamType::Dependent
+            && self.current.first().is_some_and(|t| {
+                t.header.stream_type != StreamType::Dependent
+                    && next.substream_id == t.header.substream_id
+            })
+        {
+            self.finish();
         }
+    }
+
+    fn for_damaged(&self, input: &FrameInput<'_>) -> Option<&TrustedHeader> {
+        let first = self.previous.first()?;
+        let fallback = self.previous.get(self.current.len()).unwrap_or_else(|| {
+            if self.damaged {
+                first
+            } else {
+                self.current.first().unwrap_or(first)
+            }
+        });
+        let raw = input.header;
+        let dependent = raw.stream_type == StreamType::Dependent;
+        let same_slot = |t: &&TrustedHeader| {
+            let h = &t.header;
+            (h.stream_type, h.substream_id) == (raw.stream_type, raw.substream_id)
+                && (!dependent || t.programme == self.independent)
+        };
+        let mut known = self
+            .current
+            .iter()
+            .rev()
+            .chain(&self.previous)
+            .filter(same_slot);
+        let exact = known.clone().find(|t| {
+            t.header.syntax == raw.syntax
+                && same_format(&t.header, raw)
+                && raw_chanmap(input).is_ok_and(|map| map == t.chanmap)
+        });
+        if let Some(t) = exact {
+            // A repeated dependent without a new core cannot begin a group.
+            let duplicate = dependent && self.current.iter().any(|c| same_slot(&c));
+            return (!duplicate).then_some(t);
+        }
+        let expected_dependent = fallback.header.stream_type == StreamType::Dependent;
+        if dependent != expected_dependent && !same_format(raw, &fallback.header) {
+            // A missing member or a real layout change may have shifted the
+            // position. Use a known core by identity, or leave the dependent
+            // unattached when its layout is unknown.
+            return if dependent {
+                known.next()
+            } else {
+                known.next().or(Some(fallback))
+            };
+        }
+        Some(fallback)
     }
 }
 
@@ -790,6 +919,7 @@ struct Prefix {
     bytes: usize,
     micros: [u64; 2],
     damaged_core_ids: u8,
+    repeated_core_ids: u8,
 }
 
 const PREFIX_MICROS: u64 = 2_001_000;
@@ -800,7 +930,9 @@ impl Prefix {
     fn push(&mut self, input: &FrameInput<'_>, damaged: bool) -> bool {
         let h = input.header;
         if damaged && h.stream_type != StreamType::Dependent {
-            self.damaged_core_ids |= 1 << (h.substream_id & 7);
+            let bit = 1 << (h.substream_id & 7);
+            self.repeated_core_ids |= self.damaged_core_ids & bit;
+            self.damaged_core_ids |= bit;
         }
         if h.stream_type != StreamType::Dependent
             && self.unit.current.first().is_none_or(|first| {
@@ -817,9 +949,12 @@ impl Prefix {
         self.unit.damaged |= damaged;
         self.unit.record(input, damaged);
         !self.unit.previous.is_empty()
-            || self.micros.into_iter().max().unwrap_or_default() >= PREFIX_MICROS
             || self.bytes >= PREFIX_BYTES
             || self.frames.len() >= PREFIX_FRAMES
+    }
+
+    fn expired(&self) -> bool {
+        self.micros.into_iter().max().unwrap_or_default() >= PREFIX_MICROS
     }
 }
 
@@ -926,6 +1061,9 @@ pub struct ProgramDecoder {
     open: Option<GroupSlot>,
     pending: VecDeque<GroupSlot>,
     prefix_ready: VecDeque<ProgramFrame>,
+    prefix_silence: u64,
+    prefix_crc_frames: u64,
+    prefix_exhausted: bool,
     next_group: u64,
     /// Substream id of the programme the frames now arriving belong to.
     program: Option<u8>,
@@ -986,6 +1124,9 @@ impl ProgramDecoder {
             open: None,
             pending: VecDeque::new(),
             prefix_ready: VecDeque::new(),
+            prefix_silence: 0,
+            prefix_crc_frames: 0,
+            prefix_exhausted: false,
             next_group: 0,
             program: None,
             seen: 0,
@@ -1068,6 +1209,33 @@ impl ProgramDecoder {
         &self.stats
     }
 
+    /// Whether an independent frame past this byte offset still awaits
+    /// delivery. A single-pass caller can use this to keep skipped byte
+    /// ranges on either side of a waiting group separate.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn buffered_group_after(&self, offset: u64) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|group| group.offset > offset)
+            || self
+                .pending
+                .back()
+                .is_some_and(|group| group.offset > offset)
+            || self
+                .held
+                .as_ref()
+                .is_some_and(|frame| frame.offset > offset)
+            || self.prefix.as_ref().is_some_and(|prefix| {
+                prefix
+                    .frames
+                    .iter()
+                    .rev()
+                    .take_while(|frame| frame.offset > offset)
+                    .any(|frame| frame.header.stream_type != StreamType::Dependent)
+            })
+    }
+
     /// The count and first byte offset of CRC concealments of this programme.
     /// A default decode also counts CRC failures whose identity is unresolved.
     #[must_use]
@@ -1147,12 +1315,23 @@ impl ProgramDecoder {
             return self.push_group(input);
         }
         let damaged = self.conceals_crc(input);
-        if self.prefix.is_some() || (damaged && self.unit.for_damaged().is_none()) {
-            if self
-                .prefix
-                .get_or_insert_with(Prefix::default)
-                .push(input, damaged)
-            {
+        if damaged && self.prefix.is_none() {
+            self.unit.finish_first(input.header);
+        }
+        // Exhaust the duration allowance at a group boundary, so a healthy
+        // core cannot be delivered before its dependent layout is known.
+        if input.header.stream_type != StreamType::Dependent
+            && self.prefix.as_ref().is_some_and(Prefix::expired)
+        {
+            self.prefix_exhausted = true;
+            self.resolve_prefix(false)?;
+        }
+        if !self.prefix_exhausted
+            && (self.prefix.is_some() || (damaged && self.unit.previous.is_empty()))
+        {
+            let prefix = self.prefix.get_or_insert_with(Prefix::default);
+            if prefix.push(input, damaged) {
+                self.prefix_exhausted = prefix.unit.previous.is_empty();
                 self.resolve_prefix(false)?;
             }
             return Ok(());
@@ -1176,7 +1355,7 @@ impl ProgramDecoder {
         // At startup a template may omit an entirely damaged programme.
         // An independent ID it never confirms cannot identify a slot or
         // supply a layout. Keep all the healthy frames in that case.
-        if prefix.damaged_core_ids & !trusted_ids == 0 {
+        if prefix.repeated_core_ids & !trusted_ids == 0 {
             self.unit.previous = prefix.unit.previous;
         }
         let mut concealed_micros = 0;
@@ -1190,9 +1369,7 @@ impl ProgramDecoder {
                     concealed_micros += h.samples() as u64 * 1_000_000 / u64::from(h.sample_rate);
                 }
                 if concealed_micros >= PREFIX_MICROS * 2 {
-                    if self.config.programme.is_none_or(|id| id == h.substream_id) {
-                        self.note_crc(input.offset);
-                    }
+                    self.unbound_crc(&input)?;
                     continue;
                 }
             }
@@ -1206,20 +1383,12 @@ impl ProgramDecoder {
 
     fn push_position(&mut self, input: &FrameInput<'_>, damaged: bool) -> Result<()> {
         if damaged {
-            let Some(trusted) = self.unit.for_damaged() else {
-                if self.config.programme.is_none() {
-                    self.note_crc(input.offset);
-                    if let Some(open) = &mut self.open {
-                        open.unresolved_crc = true;
-                    }
-                }
-                self.unit.damaged = true;
-                return Ok(());
+            self.unit.finish_first(input.header);
+            let Some(trusted) = self.unit.for_damaged(input) else {
+                return self.unbound_crc(input);
             };
-            let mut header = trusted.header.clone();
-            header.frame_bytes = input.header.frame_bytes;
-            let mut effective = input.with_header(&header);
-            effective.chanmap = trusted.chanmap;
+            let trusted = trusted.for_input(input);
+            let effective = trusted.bind(input);
             self.push_group(&effective)?;
             self.unit.record(&effective, true);
         } else {
@@ -1229,12 +1398,41 @@ impl ProgramDecoder {
         Ok(())
     }
 
+    fn unbound_crc(&mut self, input: &FrameInput<'_>) -> Result<()> {
+        self.settle_group(None)?;
+        let raw = input.header;
+        let wanted = self.config.programme.unwrap_or(0);
+        if raw.stream_type == StreamType::Dependent {
+            if self.program == Some(wanted) {
+                self.note_crc(input.offset);
+                if self.unit.previous.is_empty()
+                    && let Some(group) = &mut self.open
+                {
+                    group.unresolved_crc = true;
+                }
+            } else if self.program.is_none() && self.config.programme.is_none() {
+                self.note_crc(input.offset);
+            }
+        } else {
+            if raw.substream_id == wanted {
+                self.note_crc(input.offset);
+                self.prefix_silence += raw.samples() as u64;
+                self.prefix_crc_frames += 1;
+            } else if self.config.programme.is_none() {
+                self.note_crc(input.offset);
+            }
+            self.program = None;
+        }
+        self.unit.damaged = true;
+        Ok(())
+    }
+
     /// The trusted identity of this frame, if its access unit is known.
     #[doc(hidden)]
     #[must_use]
     pub fn header_for<'a>(&'a self, input: &'a FrameInput<'_>) -> Option<&'a FrameHeader> {
         if self.conceals_crc(input) {
-            self.unit.for_damaged().map(|t| &t.header)
+            self.unit.for_damaged(input).map(|t| &t.header)
         } else {
             Some(input.header)
         }
@@ -1294,13 +1492,11 @@ impl ProgramDecoder {
             self.resolve_prefix(true)?;
         }
         if let Some(input) = next.filter(|i| self.conceals_crc(i)) {
-            let Some(trusted) = self.unit.for_damaged() else {
+            let Some(trusted) = self.unit.for_damaged(input) else {
                 return Ok(());
             };
-            let mut header = trusted.header.clone();
-            header.frame_bytes = input.header.frame_bytes;
-            let mut effective = input.with_header(&header);
-            effective.chanmap = trusted.chanmap;
+            let trusted = trusted.for_input(input);
+            let effective = trusted.bind(input);
             return self.settle_group(Some(&effective));
         }
         self.settle_group(next)
@@ -1365,6 +1561,9 @@ impl ProgramDecoder {
             self.seen |= 1 << (header.substream_id & 7);
         }
         if dependent && self.program.is_none() {
+            if self.unit.damaged {
+                return Ok(());
+            }
             self.stats.orphan_dependents += 1;
             self.stats
                 .note("a dependent substream before any independent one".to_string());
@@ -1386,6 +1585,8 @@ impl ProgramDecoder {
                 index: self.next_group,
                 offset: input.offset,
                 unresolved_crc: false,
+                leading_silence: std::mem::take(&mut self.prefix_silence),
+                leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
                 members: Vec::new(),
                 core: Some(slot),
             });
@@ -1828,6 +2029,8 @@ impl ProgramDecoder {
             return Some(ProgramFrame {
                 index: g.index,
                 offset: g.offset,
+                leading_silence: g.leading_silence,
+                leading_crc_frames: g.leading_crc_frames,
                 layout,
                 parts,
                 unresolved_crc: g.unresolved_crc,
@@ -1878,6 +2081,8 @@ impl ProgramDecoder {
         Some(ProgramFrame {
             index: g.index,
             offset: g.offset,
+            leading_silence: g.leading_silence,
+            leading_crc_frames: g.leading_crc_frames,
             layout,
             parts,
             unresolved_crc: g.unresolved_crc,
@@ -1942,6 +2147,52 @@ fn blend_replacements(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exact_core_match_can_pass_a_missing_dependent_position() {
+        let bytes = include_bytes!("../tests/fixtures/eac3-71-tones.ec3");
+        let header = FrameHeader::parse(bytes).unwrap();
+        let core = TrustedHeader {
+            header: header.clone(),
+            chanmap: None,
+            programme: Some(0),
+        };
+        let dependent = TrustedHeader {
+            header: FrameHeader {
+                stream_type: StreamType::Dependent,
+                ..header.clone()
+            },
+            ..core.clone()
+        };
+        let unit = AccessUnit {
+            previous: vec![core.clone(), dependent],
+            current: vec![core],
+            independent: Some(0),
+            damaged: false,
+        };
+        assert_eq!(
+            unit.for_damaged(&FrameInput::new(bytes, &header))
+                .unwrap()
+                .header,
+            header
+        );
+    }
+
+    #[test]
+    fn after_the_prefix_budget_old_cores_are_only_sample_counts() {
+        let bytes = include_bytes!("../tests/fixtures/eac3-71-tones.ec3");
+        let header = FrameHeader::parse(bytes).unwrap();
+        let mut broken = bytes[..header.frame_bytes].to_vec();
+        *broken.last_mut().unwrap() ^= 1;
+        let mut decoder = ProgramDecoder::new(Options::default());
+        for _ in 0..64 {
+            decoder.push(&broken, &header).unwrap();
+        }
+        assert_eq!(decoder.prefix_silence, 64 * 1536);
+        assert!(decoder.prefix.is_none());
+        assert!(decoder.pop().is_none());
+    }
 
     /// Each counter the verdict reads, one at a time.
     ///
@@ -2004,7 +2255,6 @@ mod tests {
             );
         }
     }
-    use super::*;
     use crate::header::Syntax;
     use crate::tables::CHANMAP_LOCATIONS;
 
@@ -2285,6 +2535,8 @@ mod tests {
             index: 0,
             offset: 0,
             unresolved_crc: false,
+            leading_silence: 0,
+            leading_crc_frames: 0,
             members: vec![core, dep],
             core: Some(core),
         });
@@ -2389,6 +2641,8 @@ mod tests {
                 index,
                 offset: 0,
                 unresolved_crc: false,
+                leading_silence: 0,
+                leading_crc_frames: 0,
                 members,
                 core: Some(core),
             });
@@ -2435,6 +2689,8 @@ mod tests {
                 index,
                 offset: 0,
                 unresolved_crc: false,
+                leading_silence: 0,
+                leading_crc_frames: 0,
                 members,
                 core: Some(core),
             });

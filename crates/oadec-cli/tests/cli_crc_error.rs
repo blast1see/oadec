@@ -283,6 +283,158 @@ fn a_reserved_stream_type_is_still_a_sync_error() {
 }
 
 #[test]
+fn an_eac3_body_is_withheld_even_with_an_ac3_template() {
+    let dir = temp("ac3-template");
+    let ac3 = std::fs::read(fixture("../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3")).unwrap();
+    let eac3 = std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3")).unwrap();
+    let ac3 = frames(&ac3);
+    let eac3 = frames(&eac3);
+    let core = &ac3[..8];
+    let surround = |bad: &[u8]| {
+        core.iter()
+            .map(|(_, f)| *f)
+            .chain([bad])
+            .chain(eac3[1..8].iter().map(|(_, f)| *f))
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let mut first = eac3[0].1.to_vec();
+    damage(&mut first, false);
+    let mut second = first.clone();
+    second[8..].fill(0);
+    assert!(!crc_ok(&second, &eac3[0].0));
+    let a = pcm(&dir, &surround(&first), &[], 7);
+    assert_eq!(a.len(), 16 * 1536 * 2 * 4);
+    assert!(a == pcm(&dir, &surround(&second), &[], 7));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_lost_frame_or_departing_dependent_cannot_move_the_next_damaged_slot() {
+    let dir = temp("shifted-slot");
+    let source = std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3")).unwrap();
+    let parts = frames(&source);
+    for (lost, damaged) in [(17, 18), (16, 17)] {
+        let mut bytes = Vec::new();
+        for (i, (_, frame)) in parts[..32].iter().enumerate() {
+            if i != lost {
+                let mut copy = frame.to_vec();
+                if i == damaged {
+                    damage(&mut copy, false);
+                }
+                bytes.extend(copy);
+            }
+        }
+        let core_lost = lost == 16;
+        let split: &[&str] = if core_lost {
+            &["--on-layout-change", "split"]
+        } else {
+            &[]
+        };
+        let out = pcm(&dir, &bytes, split, 7);
+        assert_eq!(out.len(), (16 - usize::from(core_lost)) * 1536 * 8 * 4);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+    let mut bytes = parts[..16]
+        .iter()
+        .map(|(_, f)| *f)
+        .collect::<Vec<_>>()
+        .concat();
+    for (i, (_, frame)) in parts[16..32].iter().step_by(2).enumerate() {
+        let mut copy = frame.to_vec();
+        if i == 1 {
+            damage(&mut copy, false);
+        }
+        bytes.extend(copy);
+    }
+    let out = pcm(&dir, &bytes, &[], 7);
+    assert_eq!(out.len(), 16 * 1536 * 8 * 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn early_programme_id_errors_keep_their_duration() {
+    let dir = temp("early-id");
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let parts = frames(&source);
+    for index in [0, 1] {
+        let mut bytes = source.clone();
+        let at = parts[..index].iter().map(|(_, b)| b.len()).sum::<usize>();
+        bytes[at + 2] ^= 8;
+        assert_eq!(pcm(&dir, &bytes, &[], 7).len(), parts.len() * 1536 * 6 * 4);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn startup_overflow_keeps_silence_and_leaves_another_programme_alone() {
+    let dir = temp("prefix-overflow");
+    let surround =
+        std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3")).unwrap();
+    let stereo =
+        std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3")).unwrap();
+    let surround = frames(&surround);
+    let stereo = frames(&stereo);
+    for count in [63, 126] {
+        let mut bad = Vec::new();
+        let mut interleaved = Vec::new();
+        let mut good = Vec::new();
+        for i in 0..count + 6 {
+            let start = bad.len();
+            for (_, frame) in &surround[2 * (i % 16)..][..2] {
+                let mut copy = frame.to_vec();
+                if i < count {
+                    damage(&mut copy, false);
+                }
+                bad.extend(copy);
+            }
+            interleaved.extend(&bad[start..]);
+            let mut sibling = stereo[i % stereo.len()].1.to_vec();
+            sibling[2] |= 8;
+            oadec_eac3::repair::fix_crcs(&mut sibling).unwrap();
+            interleaved.extend(&sibling);
+            good.extend(sibling);
+        }
+        let out = pcm(&dir, &bad, &["--on-layout-change", "split"], 7);
+        assert_eq!(out.len(), (count + 6) * 1536 * 8 * 4);
+        assert!(out[..count * 1536 * 8 * 4].iter().all(|&v| v == 0));
+        let selected = ["--programme", "1"];
+        assert!(pcm(&dir, &good, &selected, 0) == pcm(&dir, &interleaved, &selected, 0));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn skipped_joc_dependents_do_not_report_an_emdf_failure() {
+    let dir = temp("skipped-joc");
+    let source = std::fs::read(fixture("../oadec-eac3/tests/fixtures/joc-512-tones.ec3")).unwrap();
+    let parts = frames(&source);
+    let mut bytes = Vec::new();
+    for i in 0..69 {
+        let j = if i < 63 { i % 8 } else { i - 55 };
+        bytes.extend_from_slice(parts[2 * j].1);
+        let mut dependent = parts[2 * j + 1].1.to_vec();
+        if i < 63 {
+            damage(&mut dependent, false);
+        }
+        bytes.extend(dependent);
+    }
+    let base = dir.join("output");
+    let result = run(
+        &["decode", "-", "--format", "damf", "-o", path(&base)],
+        Some(&bytes),
+    );
+    let said = status(&result, 7);
+    assert!(said.contains("63 E-AC-3 syncframes concealed"), "{said}");
+    assert!(!said.contains("EMDF container did not open"), "{said}");
+    let caf = std::fs::read(base.with_extension("atmos.audio")).unwrap();
+    let row = u32::from_be_bytes(caf[36..40].try_into().unwrap()) as usize;
+    // Object delivery removes one block of decoder delay.
+    assert_eq!((caf.len() - 68) / row, 69 * 1536 - 256);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_damaged_dependent_prefix_waits_for_the_real_layout() {
     let dir = temp("long-prefix");
     for (fixture_name, modes) in [
@@ -432,7 +584,10 @@ fn an_entirely_damaged_stream_reports_crc_without_opening_pcm() {
     );
     let said = status(&result, 7);
     assert!(said.contains("4 E-AC-3 syncframes concealed"), "{said}");
-    assert!(said.contains("no audio was written"), "{said}");
+    assert!(
+        said.contains("no audio was written; `--on-crc-error decode`"),
+        "{said}"
+    );
     assert!(!said.contains("no decodable frames"), "{said}");
     assert!(!output.exists());
     for programme in ["0", "all"] {
@@ -595,6 +750,86 @@ fn object_deliveries_keep_timing_without_using_damaged_metadata() {
     );
     assert!(status(&refused, 2).contains("the first frame carries no JOC payload"));
     assert!(!output.with_extension("atmos").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn damage_after_the_first_unit_keeps_the_object_audio_and_events_aligned() {
+    let dir = temp("first-unit-object-timing");
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let scene = frames(&source);
+    let mut clean = Vec::new();
+    let mut damaged = Vec::new();
+    for (i, (_, frame)) in scene.iter().cycle().take(94).enumerate() {
+        clean.extend_from_slice(frame);
+        let mut copy = frame.to_vec();
+        if (1..64).contains(&i) {
+            damage(&mut copy, false);
+        }
+        damaged.extend(copy);
+    }
+    let write = |bytes, code| {
+        let base = dir.join("objects");
+        status(
+            &run(
+                &["decode", "-", "--format", "damf", "-o", path(&base)],
+                Some(bytes),
+            ),
+            code,
+        );
+        (
+            std::fs::read(base.with_extension("atmos.audio")).unwrap(),
+            std::fs::read_to_string(base.with_extension("atmos.metadata")).unwrap(),
+        )
+    };
+    let (audio, metadata) = write(&damaged, 7);
+    let (clean_audio, clean_metadata) = write(&clean, 0);
+    let row = u32::from_be_bytes(audio[36..40].try_into().unwrap()) as usize;
+    let samples = &audio[68..];
+    let at = 64 * 1536;
+    assert_eq!(audio.len(), clean_audio.len());
+    assert_eq!(samples.len(), (94 * 1536 - 256) * row);
+    // The first recovered block can overlap the decoder's last delayed block.
+    assert!(
+        samples[4 * 1536 * row..(at - 1536) * row]
+            .iter()
+            .all(|&b| b == 0)
+    );
+    assert!(
+        samples[at * row..(at + 2 * 1536) * row]
+            .iter()
+            .any(|&b| b != 0)
+    );
+    let tail = 68 + (at + 2 * 1536) * row;
+    assert!(audio[tail..].iter().any(|&b| b != 0));
+    assert!(audio[tail..] == clean_audio[tail..]);
+    let event_positions = |text: &str| {
+        text.lines()
+            .filter_map(|line| line.split_once("samplePos: "))
+            .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+            .filter(|&position| position >= at)
+            .collect::<Vec<_>>()
+    };
+    let positions = event_positions(&metadata);
+    assert!(!positions.is_empty());
+    assert_eq!(positions, event_positions(&clean_metadata));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_damaged_tail_after_the_first_unit_keeps_the_full_pcm_length() {
+    let dir = temp("first-unit-pcm-timing");
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let scene = frames(&source);
+    let mut damaged = Vec::new();
+    for (i, (_, frame)) in scene.iter().cycle().take(71).enumerate() {
+        let mut copy = frame.to_vec();
+        if i != 0 {
+            damage(&mut copy, false);
+        }
+        damaged.extend(copy);
+    }
+    assert_eq!(pcm(&dir, &damaged, &[], 7).len(), 71 * 1536 * 6 * 4);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

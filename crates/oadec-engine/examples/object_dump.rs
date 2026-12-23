@@ -148,6 +148,7 @@ impl ObjectSink for Dump {
                         }
                         ObjectColumn::Isf { format, index } => json!(["isf", index, format]),
                         ObjectColumn::Dynamic { index } => json!(["object", index]),
+                        _ => json!(["unknown"]),
                     })
                     .collect();
                 json!({"event": "opened", "schema": 1, "codec": format!("{:?}", c.codec),
@@ -158,7 +159,7 @@ impl ObjectSink for Dump {
             ObjectEvent::Metadata(m) => json!({
                 "event": "oamd", "unit": m.unit, "ordinal": m.ordinal, "base": m.base_sample,
                 "offset": m.container_offset, "first": m.first_sample, "size_ok": m.size_ok,
-                "matched": m.matched_columns, "late": m.late,
+                "matched": m.matched_columns,
                 "crc": m.carrier_crc.map(|c| format!("{c:?}")), "payload": payload(m.payload),
             }),
             ObjectEvent::Pcm(p) => {
@@ -168,6 +169,7 @@ impl ObjectSink for Dump {
                 self.pcm.write_all(&self.bytes)?;
                 json!({"event":"pcm", "first": p.first_sample, "frames": p.frames, "unit": p.unit})
             }
+            _ => json!({"event": "unknown"}),
         };
         self.record(&value)
     }
@@ -203,7 +205,8 @@ fn main() -> Result<()> {
     let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut dump)?;
     let (stats, stop) = match end {
         ObjectEnd::Complete(stats) => (stats, None),
-        ObjectEnd::Stopped { stats, change } => (stats, Some(change.reason)),
+        ObjectEnd::Stopped { stats, change } => (stats, Some(format!("{:?}", change.reason))),
+        _ => bail!("the reader ended in a way this example does not know"),
     };
     dump.pcm.flush()?;
     dump.record(

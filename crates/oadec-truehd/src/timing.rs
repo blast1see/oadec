@@ -174,6 +174,7 @@ pub struct TimingModel {
     /// The branch judged in the access unit being read, for every restart
     /// header of it and not only the one it was judged at.
     unit_branch: Option<Branch>,
+    unit_missed_output: Option<TimingShortfall>,
     /// A major sync declared a new peak data rate and the access unit it opens
     /// has not begun yet.
     rate_changed: bool,
@@ -237,6 +238,7 @@ impl TimingModel {
             judged_this_unit: false,
             valid_branch_this_unit: false,
             unit_branch: None,
+            unit_missed_output: None,
             rate_changed: false,
             rate_changed_this_unit: false,
             interval: 0,
@@ -311,6 +313,7 @@ impl TimingModel {
         self.judged_this_unit = false;
         self.valid_branch_this_unit = false;
         self.unit_branch = None;
+        self.unit_missed_output = None;
         self.unit_gap = None;
         self.interval = 0;
         // The major sync of this access unit, if it carried one, was read
@@ -407,6 +410,9 @@ impl TimingModel {
                 if delivery_shortfall.is_none() {
                     r.missed_output = late;
                 }
+            }
+            if r.missed_output.is_some() {
+                self.unit_missed_output = r.missed_output;
             }
             if (r.output_jump || self.input_jump || self.rate_changed_this_unit)
                 && !self.judged_this_unit
@@ -572,6 +578,13 @@ impl TimingModel {
     #[must_use]
     pub fn unit_branch(&self) -> Option<Branch> {
         self.unit_branch
+    }
+
+    /// The first late unit, if a restart closed its interval in the current
+    /// access unit without attaching the shortfall to a branch.
+    #[must_use]
+    pub fn unit_missed_output(&self) -> Option<TimingShortfall> {
+        self.unit_missed_output
     }
 
     /// The gap in the timeline the stream codes at the jump judged in the
