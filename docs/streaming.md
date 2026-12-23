@@ -721,6 +721,36 @@ fn peak(reader: impl Read) -> Result<(u32, ObjectEnd), ObjectError> {
 assert!(matches!(peak(std::io::empty()), Err(ObjectError::NoObjects)));
 ```
 
+### Auditing a DAMF set or ADM BWF
+
+```sh
+cargo run --release -p oadec-engine --example object_dump -- input.thd input.jsonl input.i32le
+oadec decode input.thd --format adm -o master --loss-report master.loss.json
+python tools/object_audit.py input.jsonl input.i32le master.wav --loss-report master.loss.json
+```
+
+The dump writes JSON Lines and interleaved signed 24-bit samples in
+little-endian i32 words. Use fresh output paths. Either dump output can be
+`-` for stdout, and the auditor accepts `-` for PCM on stdin. For DAMF,
+pass the `.atmos` header with its two sidecars alongside it. The auditor
+requires NumPy and reads the PCM in bounded batches. Use `--json` for
+counts and the first 20 differences. Exit codes are 0 for a match with
+all observed losses named in the ledger, 1 for differences, and 2 for
+unreadable input or usage errors. Use `--adm-interpolation real` when the
+ADM writer used real ramps and `--fps` when the DAMF writer used a rate
+other than 24 fps. The object stream starts at sample zero. The auditor
+checks that origin against the output timestamps and against FFOA or the
+BWF time reference when present.
+
+The dump shares OAMD parsing and PCM decoding with OADEC. The Python
+auditor independently reconstructs event values, parses the exported
+containers and checks the writer and column mapping. A source code
+resolved by the parser, such as reused gain, is dumped in its canonical
+quantized form. The audit covers the documented `dbmd` fields used for
+channel assignment and warp mode. Other vendor data are opaque. ADM
+block times are checked at the format's five fractional digits. At high
+sample rates, distinct source samples can have the same printed time.
+
 ## Machine-readable progress and delivery reports
 
 `oadec decode INPUT --events FILE` and `oadec verify INPUT --events FILE`
