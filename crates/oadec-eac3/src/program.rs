@@ -2178,6 +2178,7 @@ mod tests {
             current: vec![core],
             independent: Some(0),
             damaged: false,
+            crc_failed: false,
         };
         assert_eq!(
             unit.for_damaged(&FrameInput::new(bytes, &header))
