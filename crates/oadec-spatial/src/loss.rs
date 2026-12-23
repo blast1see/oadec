@@ -1,4 +1,4 @@
-//! What a DAMF or ADM output could not carry of the programme it was given.
+//! What an object output or render could not carry of its programme.
 //!
 //! The writers approximate or drop several things. The Dolby Atmos master ADM
 //! profile fixes the interpolation length and forbids gain and importance on
@@ -149,6 +149,10 @@ pub enum LossKind {
     RenderObjectElevation,
     /// Render: an object that requests loudspeaker lock.
     RenderObjectSnap,
+    /// Render: the layout and warp mode do not apply bed channel distribution.
+    RenderBedDistributionLayout,
+    /// Render: a bed instance has no measured distribution on the effective layout.
+    RenderBedDistributionUnmeasured,
 }
 
 impl LossKind {
@@ -208,7 +212,9 @@ impl LossKind {
             | Self::RenderObjectSize
             | Self::RenderObjectZones
             | Self::RenderObjectElevation
-            | Self::RenderObjectSnap => LossClass::Approximation,
+            | Self::RenderObjectSnap
+            | Self::RenderBedDistributionLayout
+            | Self::RenderBedDistributionUnmeasured => LossClass::Approximation,
             Self::IsfDropped | Self::OutOfOrderWrittenAsIs | Self::NonProfileSampleRate => {
                 LossClass::DeclaredLoss
             }
@@ -246,6 +252,8 @@ impl LossKind {
             Self::RenderObjectZones => "render-object-zones",
             Self::RenderObjectElevation => "render-object-elevation",
             Self::RenderObjectSnap => "render-object-snap",
+            Self::RenderBedDistributionLayout => "render-bed-distribution-layout",
+            Self::RenderBedDistributionUnmeasured => "render-bed-distribution-unmeasured",
         }
     }
 
@@ -338,7 +346,51 @@ impl LossKind {
                 ("object elevation disable", "object elevation disables")
             }
             Self::RenderObjectSnap => ("object snap", "object snaps"),
+            Self::RenderBedDistributionLayout => (
+                "bed distribution request outside the layout and warp mode's support",
+                "bed distribution requests outside the layout and warp mode's support",
+            ),
+            Self::RenderBedDistributionUnmeasured => (
+                "unmeasured bed instance with distribution requested",
+                "unmeasured bed instances with distribution requested",
+            ),
         }
+    }
+
+    /// Wording for an object field ignored by the render.
+    #[must_use]
+    pub const fn render_object_field(self) -> Option<&'static str> {
+        match self {
+            Self::RenderObjectSize
+            | Self::RenderObjectZones
+            | Self::RenderObjectElevation
+            | Self::RenderObjectSnap => Some(self.wording().0),
+            Self::ScreenReferenceDropped => Some("object screen factor"),
+            Self::TrimBypassDropped => Some("per-object trim bypass"),
+            _ => None,
+        }
+    }
+
+    fn render_line(self, count: u64) -> Option<String> {
+        if let Some(field) = self.render_object_field() {
+            return Some(format!("render: {field} is not applied (docs/render.md)"));
+        }
+        let (one, many) = self.wording();
+        let request = if count == 1 { one } else { many };
+        match self {
+            Self::RenderBedDistributionLayout | Self::RenderBedDistributionUnmeasured => Some(
+                format!("render: used ordinary routing for {count} {request} (docs/render.md)"),
+            ),
+            _ => None,
+        }
+    }
+
+    const fn has_render_line(self) -> bool {
+        self.render_object_field().is_some()
+            || matches!(
+                self,
+                Self::RenderBedDistributionLayout | Self::RenderBedDistributionUnmeasured
+            )
     }
 
     /// Whether the report names the elements and samples; payload-level kinds
@@ -456,15 +508,19 @@ impl LossLedger {
             .map(|(&kind, &n)| (kind, n))
     }
 
-    /// One line per class that has losses, prefixed with `target`
-    /// (`adm` or `damf`), kinds joined with semicolons.
+    /// One line per class that has losses, prefixed with `target`.
+    /// Render notices for individual metadata fields each get their own line.
     #[must_use]
     pub fn lines(&self, target: &str) -> Vec<String> {
         let mut out = Vec::new();
+        let render = target == "render";
+        if render {
+            out.extend(self.iter().filter_map(|(kind, n)| kind.render_line(n)));
+        }
         for class in LossClass::ALL {
             let parts: Vec<String> = self
                 .iter()
-                .filter(|(kind, _)| kind.class() == class)
+                .filter(|(kind, _)| kind.class() == class && !(render && kind.has_render_line()))
                 .map(|(kind, n)| self.phrase(kind, n))
                 .collect();
             if !parts.is_empty() {

@@ -545,6 +545,15 @@ pub struct Renderer {
     bed_distribution: bool,
 }
 
+/// Requests left on ordinary routing when the bed distribution flag changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BedDistributionLoss {
+    /// This layout and warp mode have no distribution rules for the request.
+    pub unsupported_layout: bool,
+    /// Bed instances with no measured distribution for the effective layout.
+    pub unmeasured: usize,
+}
+
 impl Renderer {
     /// A renderer of `elements` (in input order) to `layout`.
     ///
@@ -657,12 +666,17 @@ impl Renderer {
 
     /// Apply a change of the OAMD bed distribution flag, in payload order,
     /// from sample `from` on. Each bed instance is matched independently.
-    /// Return the number of unmeasured instances left on the ordinary path.
+    /// Returns the requests left on ordinary routing, by reason.
     /// An already playing bed moves to its new row over at least 64 samples.
     /// Before the first bed event the flag selects the initial row directly.
-    pub fn set_bed_distribution(&mut self, enabled: bool, beds: &[Bed], from: u64) -> usize {
+    pub fn set_bed_distribution(
+        &mut self,
+        enabled: bool,
+        beds: &[Bed],
+        from: u64,
+    ) -> BedDistributionLoss {
         if enabled == self.bed_distribution {
-            return 0;
+            return BedDistributionLoss::default();
         }
         self.bed_distribution = enabled;
         let fold_distribution = matches!(
@@ -677,7 +691,13 @@ impl Renderer {
         if self.options.bed != BedMode::Object
             || !matches!(layout.name, "9.1.6" | "7.1.4" | "7.1" | "7.1.2")
         {
-            return 0;
+            return BedDistributionLoss {
+                unsupported_layout: enabled
+                    && beds
+                        .iter()
+                        .any(|bed| bed.channels.iter().any(|&ch| !is_lfe(ch))),
+                unmeasured: 0,
+            };
         }
 
         let mut unmeasured = 0;
@@ -717,7 +737,10 @@ impl Renderer {
                 self.replace_pending_gains(index, from);
             }
         }
-        unmeasured
+        BedDistributionLoss {
+            unsupported_layout: false,
+            unmeasured,
+        }
     }
 
     /// The trims the programme asks for from sample `from` on. Objects
@@ -1303,7 +1326,10 @@ mod tests {
                 .iter()
                 .position(|&ch| ch == channel)
                 .unwrap();
-            assert_eq!(renderer.set_bed_distribution(true, &[input_bed], 0), 0);
+            assert_eq!(
+                renderer.set_bed_distribution(true, &[input_bed], 0),
+                BedDistributionLoss::default()
+            );
             renderer.push(index, 0, &bed(Gain::Db(0), 0)).unwrap();
             let mut input = vec![0.0; renderer.elements()];
             input[index] = 1.0;
@@ -1344,9 +1370,12 @@ mod tests {
         }
         assert_eq!(
             renderer.set_bed_distribution(true, std::slice::from_ref(&input_bed), 16),
-            0
+            BedDistributionLoss::default()
         );
-        assert_eq!(renderer.set_bed_distribution(false, &[input_bed], 96), 0);
+        assert_eq!(
+            renderer.set_bed_distribution(false, &[input_bed], 96),
+            BedDistributionLoss::default()
+        );
         let output = run(&mut renderer, &input);
         let rear = |at| output[at * layout.channels() + layout.index("Lrs").unwrap()];
         assert_eq!(rear(15), 0.0);
@@ -1377,7 +1406,10 @@ mod tests {
             let mut ordinary = renderer.clone();
             assert_eq!(
                 renderer.set_bed_distribution(true, &beds, 0),
-                usize::from(name == "7.1.4")
+                BedDistributionLoss {
+                    unsupported_layout: name != "7.1.4",
+                    unmeasured: usize::from(name == "7.1.4"),
+                }
             );
             let side = bed(Gain::Db(0), 0);
             renderer.push(4, 0, &side).unwrap();
@@ -1406,7 +1438,10 @@ mod tests {
             let mut renderer = Renderer::for_program(layout(name).unwrap(), &program).unwrap();
             assert_eq!(
                 renderer.set_bed_distribution(true, std::slice::from_ref(&input_bed), 0),
-                1,
+                BedDistributionLoss {
+                    unsupported_layout: false,
+                    unmeasured: 1,
+                },
                 "{name}"
             );
         }
@@ -2688,7 +2723,7 @@ mod tests {
                     };
                     let mut r = Renderer::with_options(target, &channels, options).unwrap();
                     r.set_trims(Trims::Off, 0);
-                    let notes = input.map_or(0, |bed| {
+                    let notes = input.map_or(BedDistributionLoss::default(), |bed| {
                         r.set_bed_distribution(true, std::slice::from_ref(bed), 0)
                     });
                     r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
@@ -2696,11 +2731,24 @@ mod tests {
                 };
                 let dry = render(None).0;
                 let (distributed, notes) = render(Some(&input));
-                assert_eq!(notes, 0, "{name} {mode:?}");
                 let folded = matches!(mode, LoRo | ProLogicIIx);
                 assert_eq!(
+                    notes,
+                    BedDistributionLoss {
+                        unsupported_layout: !folded,
+                        unmeasured: 0,
+                    },
+                    "{name} {mode:?}"
+                );
+                assert_eq!(
                     render(Some(&unmeasured)),
-                    (dry.clone(), usize::from(folded)),
+                    (
+                        dry.clone(),
+                        BedDistributionLoss {
+                            unsupported_layout: !folded,
+                            unmeasured: usize::from(folded),
+                        },
+                    ),
                     "{name} {mode:?}"
                 );
                 if !folded {

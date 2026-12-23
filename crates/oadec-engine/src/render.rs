@@ -209,9 +209,11 @@ fn moves_surrounds(layout: &Layout) -> bool {
 /// is not lost to it. The trims a stream carries are applied by every layout
 /// that is trimmed and are of no use to one that is not (7.1.4, 9.1.6): they
 /// are lost to none, and what a render leaves out of them it says itself
-/// (`RenderWriter::note_payload`).
+/// (`RenderWriter::note_payload`). Bed distribution has render-specific
+/// findings from the routing decision, so discard the object-output loss.
 pub(crate) fn forget_unused(to: &RenderTo, losses: &mut LossLedger) {
     losses.forget(LossKind::TrimConfigDropped);
+    losses.forget(LossKind::BedDistributeDropped);
     if !downmixes(to.layout) {
         losses.forget(LossKind::WarpModeDropped);
     }
@@ -336,8 +338,7 @@ pub(crate) struct RenderWriter {
     trim_changes: u64,
     trims_unapplied: u64,
     unapplied: std::collections::BTreeSet<&'static str>,
-    unmeasured_bed_distributions: usize,
-    object_losses: LossLedger,
+    losses: LossLedger,
 }
 
 impl RenderWriter {
@@ -446,8 +447,7 @@ impl RenderWriter {
             trim_changes: 0,
             trims_unapplied: 0,
             unapplied: std::collections::BTreeSet::new(),
-            unmeasured_bed_distributions: 0,
-            object_losses: LossLedger::default(),
+            losses: LossLedger::default(),
         })
     }
 
@@ -478,11 +478,19 @@ impl RenderWriter {
     /// trims before it. Called once the timeline has taken the payload. What
     /// the layout leaves out of them is counted, once per change.
     fn apply_payload(&mut self, oamd: &Oamd, at: u64) {
-        self.unmeasured_bed_distributions += self.renderer.set_bed_distribution(
+        let distribution = self.renderer.set_bed_distribution(
             oamd.program.bed_chan_distribute,
             &oamd.program.beds,
             at,
         );
+        if distribution.unsupported_layout {
+            self.losses
+                .note(LossKind::RenderBedDistributionLayout, 0, at);
+        }
+        for _ in 0..distribution.unmeasured {
+            self.losses
+                .note(LossKind::RenderBedDistributionUnmeasured, 0, at);
+        }
         let Some(element) = oamd.trim_element() else {
             return;
         };
@@ -503,13 +511,13 @@ impl RenderWriter {
     /// Keeps the earliest occurrence so a flag entirely beyond the written
     /// frames stays quiet, even when targets arrive out of sample order.
     fn note_object_loss(&mut self, kind: LossKind, id: u32, at: u64) {
-        if let Some(&(_, first)) = self.object_losses.examples(kind).first() {
+        if let Some(&(_, first)) = self.losses.examples(kind).first() {
             if first <= at {
                 return;
             }
-            self.object_losses.forget(kind);
+            self.losses.forget(kind);
         }
-        self.object_losses.note(kind, id, at);
+        self.losses.note(kind, id, at);
     }
 
     fn note_object_losses(&mut self, event: &Event, at: u64) {
@@ -800,24 +808,16 @@ impl RenderWriter {
                 layout.name
             ));
         }
-        if self.unmeasured_bed_distributions > 0 {
-            let count = self.unmeasured_bed_distributions;
-            let suffix = if count == 1 { "" } else { "s" };
-            said.push(format!(
-                "render: used ordinary routing on {} for {count} unmeasured bed instance{suffix} with distribution requested (docs/render.md)",
-                layout.name
-            ));
-        }
-        for (kind, _) in self.object_losses.iter() {
-            if self.object_losses.examples(kind)[0].1 >= self.frames {
-                continue;
-            }
-            let field = match kind {
-                LossKind::ScreenReferenceDropped => "object screen factor",
-                LossKind::TrimBypassDropped => "per-object trim bypass",
-                _ => kind.wording().0,
-            };
-            said.push(format!("render: {field} is not applied (docs/render.md)"));
+        let mut losses = std::mem::take(&mut self.losses);
+        let beyond_end: Vec<_> = losses
+            .iter()
+            .map(|(kind, _)| kind)
+            .filter(|&kind| {
+                kind.render_object_field().is_some() && losses.examples(kind)[0].1 >= self.frames
+            })
+            .collect();
+        for kind in beyond_end {
+            losses.forget(kind);
         }
         if self.isf_objects > 0 {
             said.push(format!(
@@ -857,6 +857,7 @@ impl RenderWriter {
             events: self.events,
             rf64,
             files: self.out.form().split.then(|| self.out.paths().len()),
+            losses,
             said,
         })
     }
@@ -926,6 +927,7 @@ pub(crate) struct Rendered {
     pub(crate) rf64: bool,
     /// The files of a split output.
     pub(crate) files: Option<usize>,
+    pub(crate) losses: LossLedger,
     pub(crate) said: Vec<String>,
 }
 
@@ -1012,7 +1014,8 @@ mod tests {
             let finished = writer.finish().unwrap();
             std::fs::remove_file(path).unwrap();
             let count = finished
-                .said
+                .losses
+                .lines("render")
                 .iter()
                 .filter(|line| line.contains("is not applied"))
                 .count();
@@ -1071,7 +1074,11 @@ mod tests {
             let rendered = writer.finish().unwrap();
             std::fs::remove_file(path).unwrap();
             assert_eq!(
-                rendered.said.iter().any(|line| line == warning),
+                rendered
+                    .losses
+                    .lines("render")
+                    .iter()
+                    .any(|line| line == warning),
                 expected,
                 "{name}: {:?}",
                 rendered.said
@@ -1297,6 +1304,52 @@ mod tests {
         }];
         oamd.program.bed_chan_distribute = distribute;
         oamd
+    }
+
+    #[test]
+    fn render_records_only_the_beds_left_on_ordinary_routing() {
+        use oadec_emdf::oamd::Bed;
+        let applied = player_bed_payload(None, true);
+        let mut mixed = applied.clone();
+        mixed.program.beds.push(Bed {
+            lfe_only: false,
+            standard: true,
+            channels: BedChannel::from_standard(16),
+        });
+        let mut unrequested = mixed.clone();
+        unrequested.program.bed_chan_distribute = false;
+        let mut lfe_only = applied.clone();
+        lfe_only.program.beds = vec![Bed {
+            lfe_only: true,
+            standard: true,
+            channels: vec![BedChannel::LFE],
+        }];
+        for (name, metadata, layout, expected) in [
+            ("applied", &applied, "7.1.4", [0, 0]),
+            ("mixed", &mixed, "7.1.4", [0, 1]),
+            ("unsupported", &mixed, "5.1.4", [1, 0]),
+            ("unrequested", &unrequested, "5.1.4", [0, 0]),
+            ("lfe-only", &lfe_only, "5.1.4", [0, 0]),
+        ] {
+            let to = RenderTo::speakers(layout_named(layout).unwrap(), PcmForm::of(Container::Pcm));
+            let program = Program::from_oamd(metadata);
+            let path = std::env::temp_dir().join(format!(
+                "oadec-render-bed-notices-{name}-{}.pcm",
+                std::process::id()
+            ));
+            let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+            writer.note_payload(metadata, 0_u64.into());
+            writer.note_payload(metadata, 64_u64.into());
+            let result = writer.finish().unwrap();
+            std::fs::remove_file(path).unwrap();
+            let counts = [
+                LossKind::RenderBedDistributionLayout,
+                LossKind::RenderBedDistributionUnmeasured,
+            ]
+            .map(|kind| result.losses.count(kind));
+            assert_eq!(counts, expected, "{name}");
+            assert!(!result.losses.declared_loss());
+        }
     }
 
     #[test]
@@ -1988,6 +2041,8 @@ second line"
         let mut stream = LossLedger::default();
         stream.note(LossKind::WarpModeDropped, 0, 1536);
         stream.note(LossKind::TrimConfigDropped, 0, 3072);
+        stream.note(LossKind::BedDistributeDropped, 0, 3072);
+        stream.note(LossKind::RenderBedDistributionUnmeasured, 0, 3072);
         stream.note(LossKind::SizeAxesCollapsed, 10, 0);
         for name in ["7.1.4", "9.1.6", "7.1", "7.1.2"] {
             let to = RenderTo::speakers(
@@ -1998,6 +2053,12 @@ second line"
             forget_unused(&to, &mut l);
             assert_eq!(l.count(LossKind::WarpModeDropped), 0, "{name}");
             assert_eq!(l.count(LossKind::TrimConfigDropped), 0, "{name}");
+            assert_eq!(l.count(LossKind::BedDistributeDropped), 0, "{name}");
+            assert_eq!(
+                l.count(LossKind::RenderBedDistributionUnmeasured),
+                1,
+                "{name}"
+            );
             assert!(l.examples(LossKind::WarpModeDropped).is_empty(), "{name}");
             assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
         }
@@ -2010,6 +2071,12 @@ second line"
             forget_unused(&to, &mut l);
             assert_eq!(l.count(LossKind::WarpModeDropped), 1, "{name}");
             assert_eq!(l.count(LossKind::TrimConfigDropped), 0, "{name}");
+            assert_eq!(l.count(LossKind::BedDistributeDropped), 0, "{name}");
+            assert_eq!(
+                l.count(LossKind::RenderBedDistributionUnmeasured),
+                1,
+                "{name}"
+            );
             assert_eq!(l.count(LossKind::SizeAxesCollapsed), 1, "{name}");
         }
     }

@@ -258,11 +258,16 @@ warping and no adaptive warping.
 | Metadata | Render behavior |
 | --- | --- |
 | Position, gain, warp and layout trims | Applied as described above and in [Trims](#trims). |
-| Bed channel distribution | Measured rows apply where the layout, warp and bed support them. An unmeasured bed on a supported layout uses ordinary routing and is reported. |
+| Bed channel distribution | Measured rows apply where the layout, warp and bed support them. Ordinary routing is reported separately for unsupported layout and warp combinations and for unmeasured bed instances. |
 | Object size, zone constraints, snap and screen factor | Each effective field is reported once. Objects use point panning at their room positions. |
 | Disabled object elevation | Reported once for a position above ear level on a layout with height channels. The object's coded height is used. |
 | Per-object trim bypass | Reported once when an object requests bypass and its position takes a non-unity trim. |
 | Divergence and intermediate spatial format | Divergence is reported in the loss ledger. ISF objects are silent and counted. |
+
+The object notices follow active, unmuted targets before the end of the
+render, including targets subsequently replaced at the same sample.
+The same loss kinds appear in stderr and in `object_output.losses` with
+`--json` or `--report`.
 
 Where the documents leave a choice, a measurement chose between documented
 readings. Where Dolby's render was measured to differ from the text, the

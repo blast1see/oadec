@@ -151,12 +151,12 @@ fn render_reports_effective_joc_object_fields_once() {
     let source = std::fs::read(fixture("authored-scene.ec3")).unwrap();
     let joc = carrier::joc_payloads(&source);
     let fields = [
-        "non-zero object size",
-        "object zone constraint",
-        "object elevation disable",
-        "object snap",
-        "object screen factor",
-        "per-object trim bypass",
+        ("non-zero object size", "render-object-size"),
+        ("object zone constraint", "render-object-zones"),
+        ("object elevation disable", "render-object-elevation"),
+        ("object snap", "render-object-snap"),
+        ("object screen factor", "screen-reference-dropped"),
+        ("per-object trim bypass", "trim-bypass-dropped"),
     ];
     let run = |name: &str, flags: bool, z, global_trim_mode| {
         let info = RenderInfo {
@@ -223,12 +223,25 @@ fn render_reports_effective_joc_object_fields_once() {
         let input = dir.join(format!("{name}.ec3"));
         std::fs::write(&input, stream).unwrap();
         let output = dir.join(format!("{name}.wav"));
-        let result = render(input.to_str().unwrap(), "5.1.4", &output, &["--json"]);
+        let report = dir.join(format!("{name}.json"));
+        let result = render(
+            input.to_str().unwrap(),
+            "5.1.4",
+            &output,
+            &["--json", "--report", report.to_str().unwrap()],
+        );
         let said = stderr(&result);
         assert_eq!(result.status.code(), Some(0), "{name}: {said}");
-        let counts = fields.map(|field| {
+        let stdout: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let sidecar: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+        assert_eq!(stdout, sidecar);
+        let losses = &stdout["object_output"]["losses"];
+        let counts = fields.map(|(field, key)| {
             let warning = format!("render: {field} is not applied (docs/render.md)");
-            said.lines().filter(|line| *line == warning).count()
+            let count = said.lines().filter(|line| *line == warning).count();
+            assert_eq!(losses[key].as_u64().unwrap_or(0), count as u64, "{key}");
+            count
         });
         (counts, Wave::read(&output).data)
     };
