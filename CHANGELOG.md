@@ -18,7 +18,6 @@ Changes to the library's public items. The command line is not among them.
 - **`oadec_spatial::LossKind` has six new kinds** for what a render does not
   apply, and `oadec_render::Renderer::set_bed_distribution` returns a
   `BedDistributionLoss` instead of a count.
-
 - **The decode options of E-AC-3 have `on_crc_error`**, and `ProgramFrame`,
   `Decoded` and the stream reports say which frames were concealed. Code
   outside the workspace that builds one with every field named must name them.
@@ -55,6 +54,9 @@ Changes to the library's public items. The command line is not among them.
 - A TrueHD timing check starts again at a new sampling rate, so
   `decode --on-layout-change split` no longer exits 7 only because the two
   parts' clocks do not meet there.
+- `oamd` of an E-AC-3 stream is about a third faster, and `info`, `emdf` and
+  `verify` go the same way: a report that needs no sound no longer works out
+  the coefficients. What they say is the same, byte for byte.
 
 ### Fixed
 
