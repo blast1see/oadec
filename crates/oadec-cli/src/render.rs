@@ -114,6 +114,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) channel_options: bool,
     pub(crate) keep_duplicates: bool,
     pub(crate) on_error: Option<OnErrorArg>,
+    pub(crate) on_crc_error: Option<oadec_eac3::OnCrcError>,
     /// `--threads`.
     pub(crate) threads: Option<usize>,
     pub(crate) no_dither: bool,
@@ -258,6 +259,8 @@ pub(crate) fn decode(
         } else {
             None
         }
+    } else if asked.on_crc_error.is_some() {
+        Some(api::CRC_ERROR_IS_EAC3)
     } else if asked.no_dither || asked.no_tpnp || asked.ecpl_spec {
         Some(api::CORE_DECODE_IS_AC3)
     } else if asked.joc_given() {
@@ -280,6 +283,7 @@ pub(crate) fn decode(
             low_band: asked.joc_low_band,
             phase: asked.joc_phase,
             low_fir: asked.joc_low_fir,
+            on_crc_error: asked.on_crc_error,
         },
         core: oadec_eac3::Options {
             dither: !asked.no_dither,

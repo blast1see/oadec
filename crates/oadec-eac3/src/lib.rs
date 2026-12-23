@@ -30,7 +30,7 @@ pub mod vq;
 
 pub use breach::{Breach, BreachKind};
 pub use bsi::{Bsi, Downmix};
-pub use decoder::{Decoded, Decoder, find_sync};
+pub use decoder::{Decoded, Decoder, FrameInput, OnCrcError, find_sync};
 pub use decorr::{Decorrelation, NotApplied, ProgrammeScope, Status as DecorrelationStatus};
 pub use error::{Eac3Error, Result};
 pub use frame::{

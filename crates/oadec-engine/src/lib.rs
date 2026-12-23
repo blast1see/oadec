@@ -62,6 +62,7 @@ pub mod info;
 pub mod input;
 pub mod integrity;
 pub mod oamd;
+pub mod object_stream;
 pub mod output;
 pub mod pipeline;
 pub mod protection;
@@ -72,6 +73,10 @@ pub mod spool;
 pub mod stream;
 pub mod threads;
 pub mod verify;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/streaming.md")]
+mod streaming_guide {}
 
 pub use calls::{
     Error, Format, Metadata, Probe, RuleCount, Tally, VerifyReport, decode, decode_objects,

@@ -264,8 +264,13 @@ decode of the file; a test holds it on every object fixture, with and without
 `--warp-mode`, and a stream longer than the memory a decode is allowed
 (`cli_stdin.rs`).
 
-An E-AC-3 stream was decoded to objects in one pass already; its programme
-is that of the first Object Audio Metadata payload, and nothing else changes.
+An E-AC-3 stream is decoded to objects in one pass. The CRC policy is the same
+as from a file. With the default policy, a damaged carrier contributes the
+duration of its position in the trustworthy access unit without updating
+object metadata. The decoder can wait for a usable channel layout before
+opening the output. Once usable JOC and Object Audio Metadata arrive, it
+writes silence for the recovered prefix, then fades in over one block.
+See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc) for the wait bound.
 A TrueHD stream takes its programme (the bed and the number of objects) from
 the major sync, as from a file. The checks of `verify`, which a decode of a
 file runs over a second read of the file on a thread of their own, are given
@@ -437,7 +442,7 @@ brings the presentation back begins the next one; nothing is written of the
 stretch between. Each split is said on standard error, with its access unit
 and byte offset, after the summary of the set it ends:
 
-```
+```text
 DAMF: 96000 frames x 21 channels (0:00:02.000) in out.atmos.audio
 split at access unit 2400 (byte 546456): the presentation is not in the configuration from there; the next set begins where a change brings it back
 DAMF: 96000 frames x 21 channels (0:00:02.000) in out.002.atmos.audio
@@ -651,6 +656,70 @@ a reader. What they stand on is `oadec_engine::pipeline`: a `Pass` reads a
 reader once and lends every unit to the `Stage`s it is given, in their order.
 A unit is lent for one call and a stage copies what it keeps; the compiler
 holds it to that.
+
+### Object PCM and typed metadata
+
+`oadec_engine::object_stream` is experimental, may change. It reads TrueHD
+presentation 3 or E-AC-3 JOC programme 0 on the caller's thread. Use it with a
+raw elementary stream and an `ObjectSink`. Callbacks borrow their payloads and
+PCM for the duration of the call, and the next read waits until the callback
+returns.
+
+`Opened` gives the rate and the bed, ISF and dynamic columns in stream order.
+`Metadata` carries each typed OAMD payload in source order with its container
+offset and effective sample. For TrueHD at 88.2 or 96 kHz the effective sample
+uses an even container offset and twice the OAMD sample offset. The same
+`Timeline` rules apply to block offsets and ramps. Each E-AC-3 group reports
+its metadata carrier's CRC status. Concealment of the carrier leaves that
+group without metadata.
+
+PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
+sample of each block counts samples delivered since the start of the call.
+The section number is always zero in this version. TrueHD timing events report branches,
+duplicates and gaps on this axis, and gaps add no samples. JOC rows can arrive
+after the group that describes them. A configuration change completes pending
+audio for the old configuration and returns `ObjectEnd::Stopped`. An input or
+sink error stops delivery at the point of failure.
+
+If TrueHD reaches the end of a configuration with a late unit still pending
+in the timing model, it reports `MissedOutput` before `ConfigChange` or the
+final result.
+
+The reader sniffs up to 64 KiB before choosing the codec and bounds each
+subsequent read to 64 KiB. It can deliver data before EOF once the framer and
+decoder have enough input.
+
+```rust
+use std::io::Read;
+use oadec_engine::object_stream::{
+    decode_object_reader, ObjectEnd, ObjectError, ObjectEvent, ObjectSink,
+    ObjectStreamOptions, SinkResult,
+};
+
+#[derive(Default)]
+struct Meter {
+    peak: u32,
+}
+
+impl ObjectSink for Meter {
+    fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+        if let ObjectEvent::Pcm(block) = event {
+            for &sample in block.pcm {
+                self.peak = self.peak.max(sample.unsigned_abs());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn peak(reader: impl Read) -> Result<(u32, ObjectEnd), ObjectError> {
+    let mut meter = Meter::default();
+    let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut meter)?;
+    Ok((meter.peak, end))
+}
+
+assert!(matches!(peak(std::io::empty()), Err(ObjectError::NoObjects)));
+```
 
 ## Machine-readable progress and delivery reports
 

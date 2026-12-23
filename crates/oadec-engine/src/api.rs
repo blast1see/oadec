@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 /// How an AC-3 or E-AC-3 core is decoded on the way to its objects.
-pub use oadec_eac3::Options as CoreOptions;
+pub use oadec_eac3::{OnCrcError, Options as CoreOptions};
 pub use oadec_spatial::{Interpolation, IsfPolicy};
 pub use oadec_truehd::Severity;
 use oadec_truehd::Tally;
@@ -73,6 +73,10 @@ pub const DISC_OF_AC3_IS_BD: &str = "--require-disc takes bd alone for an AC-3 o
 pub const PROFILE_IS_AC3: &str = "--require-profile holds an AC-3 or E-AC-3 stream to the \
      secondary audio of Blu-ray Disc (bd-secondary), the access units of ATSC A/52 (atsc) or a \
      CMAF track (cmaf); a TrueHD stream has --require-disc";
+
+/// What `--on-crc-error` on a TrueHD stream is told.
+pub const CRC_ERROR_IS_EAC3: &str =
+    "--on-crc-error chooses what an E-AC-3 decode does with a failed frame checksum";
 
 /// What `--on-error` on an AC-3 family stream is told.
 pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode does with an \
@@ -561,6 +565,8 @@ pub struct PcmOptions {
     /// TrueHD: what to do with an access unit that cannot be read; `None`
     /// for the default, which is to conceal it.
     pub on_error: Option<OnError>,
+    /// How to handle a failed E-AC-3 frame checksum. `None` conceals it.
+    pub on_crc_error: Option<OnCrcError>,
     /// AC-3 family: only the channels of the independent substream.
     pub core_only: bool,
     /// AC-3 family: dither for mantissas without bits.
@@ -602,6 +608,7 @@ impl Default for PcmOptions {
             keep_duplicates: false,
             start: None,
             on_error: None,
+            on_crc_error: None,
             core_only: false,
             dither: true,
             tpnp: true,
@@ -664,6 +671,7 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         programme: options.programme,
         decorrelate: options.decorrelate,
         aht_coupling_fill: options.aht_coupling_fill,
+        on_crc_error: options.on_crc_error,
         // the sink is what decides the samples written, too
         sample_format: None,
         split_mono: false,
@@ -706,6 +714,9 @@ pub fn decode_pcm(
             sink,
             remarks,
         )?));
+    }
+    if options.on_crc_error.is_some() {
+        return Err(refusal(CRC_ERROR_IS_EAC3));
     }
     if options.core_only || !options.dither || !options.tpnp || options.ecpl_full {
         return Err(refusal(CORE_DECODE_IS_AC3));
@@ -792,9 +803,9 @@ impl Objects {
 /// a TrueHD stream, `on_error` for an E-AC-3 one.
 ///
 /// The JOC objects of an E-AC-3 stream follow [`JocCompat::default()`],
-/// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and,
-/// like it, say nothing of the mode (round 10). The decode of 0.12.0 is
-/// [`decode_objects_with`] under [`JocCompat::Standard`].
+/// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and
+/// say nothing of the mode. [`JocCompat::Standard`] selects the earlier
+/// reconstruction rules explicitly.
 pub fn decode_objects(
     source: &Source,
     base: &Path,
@@ -856,6 +867,9 @@ fn decode_objects_as(
         return Err(refusal(damf::TRIM_MODE_IS_DAMF));
     }
     let ac3 = eac3::is_eac3(source).unwrap_or(false);
+    if !ac3 && options.joc.on_crc_error.is_some() {
+        return Err(refusal(CRC_ERROR_IS_EAC3));
+    }
     if !ac3 && options.joc != JocOverrides::default() {
         return Err(refusal(JOC_MEASURES_EAC3_OBJECTS));
     }

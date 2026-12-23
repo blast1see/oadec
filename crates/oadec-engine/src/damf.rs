@@ -326,8 +326,23 @@ impl TimedOamd<'_> {
 /// writes the first payload of a segment with another payload's size, and
 /// `Oamd::parse` reads it anyway (`ElementMd::size_ok`); a stream's
 /// declarations are not read from such a payload.
-fn is_whole(oamd: &Oamd) -> bool {
+pub(crate) fn is_whole(oamd: &Oamd) -> bool {
     oamd.elements.iter().all(|e| e.size_ok)
+}
+
+pub(crate) fn evolution(
+    au: &AccessUnit,
+) -> Result<Option<container::Container>, container::ContainerError> {
+    match au.extra.as_ref().map(|extra| &extra.kind) {
+        Some(ExtraKind::Evolution { frame, .. }) if !frame.is_empty() => {
+            container::parse_evolution(frame).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn pcm_rows(pcm: &[[i32; 16]], channels: usize) -> impl Iterator<Item = &[i32]> {
+    pcm.iter().map(move |row| &row[..channels])
 }
 
 /// The first of `payloads`, Object Audio Metadata payloads in stream order,
@@ -2690,10 +2705,8 @@ pub fn write(
         // A frame whose container does not parse carries none; the decoder
         // counts it with the extra-data checks `verify` uses, and the verdict
         // below notes it.
-        if let Some(extra) = au.as_ref().and_then(|au| au.extra.as_ref())
-            && let ExtraKind::Evolution { frame: evo, .. } = &extra.kind
-            && !evo.is_empty()
-            && let Ok(c) = container::parse_evolution(evo).inspect_err(|error| {
+        if let Some(au) = au.as_ref()
+            && let Ok(Some(c)) = evolution(au).inspect_err(|error| {
                 if opts.metadata_only {
                     payload_errors += 1;
                     first_payload_error.get_or_insert_with(|| {
@@ -2779,10 +2792,7 @@ pub fn write(
         }
 
         if let Some(frame) = frame {
-            w.write_frames(
-                frame.pcm.iter().map(|row| &row[..frame.channels]),
-                frame.channels,
-            );
+            w.write_frames(pcm_rows(frame.pcm, frame.channels), frame.channels);
             if opts.split && (frame.changed || shown.is_none()) {
                 shown = Some(session.output_labels());
             }

@@ -1,14 +1,84 @@
 //! Stream-level decoder: syncframes in, PCM out.
 
+use std::cell::OnceCell;
+
 use crate::bsi::Bsi;
 use crate::decorr::{Decorrelation, Decorrelator, Mapping, NotApplied, ProgrammeScope, Status};
 use crate::ecpl;
 use crate::error::{Eac3Error, Result};
 use crate::frame::{AhtCouplingFill, Block, Coverage, Frame, N, Noise, Options, crc_ok};
-use crate::header::FrameHeader;
+use crate::header::{FrameHeader, Syntax};
 use crate::imdct::Imdct;
 use crate::tables::CHANNEL_ORDER;
 use crate::tpnp;
+
+/// What to do with a complete E-AC-3 syncframe whose checksum fails.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OnCrcError {
+    /// Supply overlapping silence without reading the frame body.
+    #[default]
+    Conceal,
+    /// Decode the body and report the checksum failure.
+    Decode,
+}
+
+/// A syncframe shared by programme lookahead and decoding, with a checksum
+/// computed on demand and reused when both need it.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct FrameInput<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) header: &'a FrameHeader,
+    pub(crate) crc: OnceCell<bool>,
+    pub(crate) chanmap: Option<u16>,
+    pub(crate) offset: u64,
+}
+
+impl<'a> FrameInput<'a> {
+    #[must_use]
+    pub fn new(bytes: &'a [u8], header: &'a FrameHeader) -> Self {
+        Self {
+            bytes,
+            header,
+            crc: OnceCell::new(),
+            chanmap: None,
+            offset: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn at(mut self, offset: u64) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    pub(crate) fn with_header<'b>(&'b self, header: &'b FrameHeader) -> FrameInput<'b> {
+        FrameInput {
+            header,
+            bytes: self.bytes,
+            crc: self.crc.clone(),
+            chanmap: self.chanmap,
+            offset: self.offset,
+        }
+    }
+
+    #[must_use]
+    pub fn header(&self) -> &'a FrameHeader {
+        self.header
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    pub(crate) fn crc_concealed(&self, on_crc_error: OnCrcError) -> bool {
+        on_crc_error == OnCrcError::Conceal
+            && self.header.syntax == Syntax::Eac3
+            && self.bytes.len() >= self.header.frame_bytes
+            && !*self.crc.get_or_init(|| crc_ok(self.bytes, self.header))
+    }
+}
 
 /// One decoded syncframe.
 #[derive(Debug, Clone)]
@@ -35,10 +105,12 @@ pub struct Decoded {
     pub transproc: Vec<Option<crate::frame::Transient>>,
     /// The audio blocks ended inside the space the frame tail needs.
     pub tail_overrun: bool,
-    /// The frame would not decode and this is silence standing in for it
-    /// ([`Decoder::conceal`]): its header, its `bsi` where that could be
-    /// read, whether its checksum holds, and nothing else of it.
+    /// This is overlapping silence standing in for a damaged or undecodable
+    /// frame. CRC concealment leaves only a trusted channel map in `bsi`,
+    /// when the programme has one for the substream.
     pub concealed: bool,
+    /// A checksum failure stopped the decoder before it read the body.
+    pub crc_concealed: bool,
     /// What the syntax of the frame breaks of the constraints the standard
     /// puts on an encoder ([`crate::breach`]); empty for a frame that breaks
     /// none, and for one concealed.
@@ -55,6 +127,9 @@ pub struct Decoder {
     delay: Vec<[f64; N]>,
     noise: Noise,
     opts: Options,
+    on_crc_error: OnCrcError,
+    last_header: Option<FrameHeader>,
+    trusted_channels: Option<(u8, bool, Option<u16>)>,
     layout: Option<(u8, bool)>,
     /// Enhanced coupling synthesis, which needs the following block.
     ecpl: ecpl::Synth,
@@ -62,7 +137,7 @@ pub struct Decoder {
     /// enhanced coupling block (clause E.3.5.5.1), whether it is silence
     /// standing in for a frame that would not decode, and the decorrelation
     /// it was taken under.
-    hold: Option<(Frame, bool, Told)>,
+    hold: Option<(Frame, Option<Concealment>, Told)>,
     /// Set by the first frame that uses enhanced coupling and never cleared
     /// except by `reset`: once the decoder holds a frame it must hold every
     /// frame, so that `decode` yields at most one frame per call.
@@ -91,6 +166,12 @@ pub struct Decoder {
     aht_coupling_fill: AhtCouplingFill,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Concealment {
+    Syntax,
+    Crc,
+}
+
 impl Default for Decoder {
     fn default() -> Self {
         Self::new(Options::default())
@@ -106,6 +187,9 @@ impl Decoder {
             delay: Vec::new(),
             noise: Noise::default(),
             opts,
+            on_crc_error: OnCrcError::default(),
+            last_header: None,
+            trusted_channels: None,
             layout: None,
             ecpl: ecpl::Synth::new(),
             hold: None,
@@ -129,6 +213,11 @@ impl Decoder {
     /// choice with [`Options::dither`] off.
     pub fn set_aht_coupling_fill(&mut self, fill: AhtCouplingFill) {
         self.aht_coupling_fill = fill;
+    }
+
+    /// How to handle an E-AC-3 checksum failure in the frames fed from now on.
+    pub fn set_on_crc_error(&mut self, policy: OnCrcError) {
+        self.on_crc_error = policy;
     }
 
     /// The fill [`Self::set_aht_coupling_fill`] gave last;
@@ -272,6 +361,8 @@ impl Decoder {
     /// Forgets the overlap history and any held frame (after a splice or an
     /// error). Drain [`Decoder::flush`] first if the held frame is wanted.
     pub fn reset(&mut self) {
+        self.last_header = None;
+        self.trusted_channels = None;
         self.delay.fill([0.0; N]);
         self.ecpl.reset();
         self.hold = None;
@@ -303,8 +394,37 @@ impl Decoder {
     /// filling the one-frame lookahead that enhanced coupling needs. A stream
     /// without enhanced coupling returns `Some` on every call.
     pub fn decode(&mut self, bytes: &[u8]) -> Result<Option<Decoded>> {
-        let frame = Frame::parse_with(bytes, &mut self.noise, self.opts, self.aht_coupling_fill)?;
-        self.take(frame, false)
+        let header = FrameHeader::parse(bytes)?;
+        let input = FrameInput::new(bytes, &header);
+        if input.crc_concealed(self.on_crc_error) {
+            if let Some(mut trusted) = self.last_header.clone() {
+                trusted.frame_bytes = header.frame_bytes;
+                return self.conceal_input(&input.with_header(&trusted));
+            }
+        } else if self.on_crc_error == OnCrcError::Conceal && bytes.len() >= header.frame_bytes {
+            self.last_header = (header.syntax == Syntax::Eac3).then(|| header.clone());
+        }
+        self.decode_input(&input)
+    }
+
+    pub(crate) fn decode_input(&mut self, input: &FrameInput<'_>) -> Result<Option<Decoded>> {
+        if input.crc_concealed(self.on_crc_error) {
+            return self.conceal_input(input);
+        }
+        let frame = Frame::parse_body(
+            input.bytes,
+            Ok(input.header.clone()),
+            &mut self.noise,
+            self.opts,
+            self.aht_coupling_fill,
+            input.crc.get().copied(),
+        )
+        .map_err(|p| p.error)?;
+        if self.on_crc_error == OnCrcError::Conceal && frame.crc_ok {
+            self.trusted_channels =
+                Some((frame.header.acmod, frame.header.lfeon, frame.bsi.chanmap));
+        }
+        self.take(frame, None)
     }
 
     /// Stands a frame of silence in for the syncframe `bytes`, which
@@ -325,6 +445,48 @@ impl Decoder {
     /// None of its own: the transform of a held frame may fail as it may in
     /// [`Self::decode`].
     pub fn conceal(&mut self, bytes: &[u8], header: &FrameHeader) -> Result<Option<Decoded>> {
+        self.conceal_input(&FrameInput::new(bytes, header))
+    }
+
+    pub(crate) fn conceal_input(&mut self, input: &FrameInput<'_>) -> Result<Option<Decoded>> {
+        let header = input.header;
+        if input.crc_concealed(self.on_crc_error) {
+            // A valid frame can already have changed this slot's layout
+            // even when another frame made its access unit untrustworthy.
+            let (acmod, lfeon, chanmap) =
+                self.trusted_channels
+                    .unwrap_or((header.acmod, header.lfeon, input.chanmap));
+            let header = FrameHeader {
+                acmod,
+                lfeon,
+                ..header.clone()
+            };
+            let bsi = Bsi {
+                chanmap,
+                ..Bsi::default()
+            };
+            return self.silence(&header, bsi, false, Concealment::Crc);
+        }
+        let bsi = Bsi::parse(input.bytes, header).unwrap_or_default();
+        let crc_ok = input.bytes.len() >= header.frame_bytes
+            && input
+                .crc
+                .get()
+                .copied()
+                .unwrap_or_else(|| crc_ok(input.bytes, header));
+        if self.on_crc_error == OnCrcError::Conceal && crc_ok {
+            self.trusted_channels = Some((header.acmod, header.lfeon, bsi.chanmap));
+        }
+        self.silence(header, bsi, crc_ok, Concealment::Syntax)
+    }
+
+    fn silence(
+        &mut self,
+        header: &FrameHeader,
+        bsi: Bsi,
+        crc_ok: bool,
+        why: Concealment,
+    ) -> Result<Option<Decoded>> {
         let silence = Block {
             coeffs: vec![[0.0; N]; header.nchans()],
             blksw: vec![false; header.nfchans()],
@@ -334,26 +496,26 @@ impl Decoder {
         };
         let frame = Frame {
             header: header.clone(),
-            bsi: Bsi::parse(bytes, header).unwrap_or_default(),
+            bsi,
             blocks: vec![silence; usize::from(header.blocks)],
             skip_fields: Vec::new(),
             skip_bits: Vec::new(),
             skipflde_bit: None,
             coverage: Coverage::default(),
             end_bit: 0,
-            crc_ok: bytes.len() >= header.frame_bytes && crc_ok(bytes, header),
+            crc_ok,
             transproc: Vec::new(),
             tail_overrun: false,
             auxdata: Vec::new(),
             auxdata_overrun: false,
             breaches: Vec::new(),
         };
-        self.take(frame, true)
+        self.take(frame, Some(why))
     }
 
     /// Takes one frame in, decoded or standing in for one, and hands out
     /// the frame that is now final.
-    fn take(&mut self, frame: Frame, concealed: bool) -> Result<Option<Decoded>> {
+    fn take(&mut self, frame: Frame, concealed: Option<Concealment>) -> Result<Option<Decoded>> {
         let told = self.told;
         let ready = if self.holding {
             let next = first_ecpl(&frame);
@@ -399,7 +561,7 @@ impl Decoder {
         &mut self,
         mut frame: Frame,
         next: Option<[f64; N]>,
-        concealed: bool,
+        concealed: Option<Concealment>,
         (mode, scope): Told,
     ) -> Result<()> {
         // the decorrelation the frame was taken under
@@ -410,7 +572,9 @@ impl Decoder {
             self.delay = vec![[0.0; N]; nch];
             self.layout = Some(layout);
             self.ecpl.reset();
-            self.post.reset();
+            if concealed != Some(Concealment::Crc) {
+                self.post.reset();
+            }
             self.decorrelator.reset();
         }
         // What the transform makes of the blocks of a frame, and what a
@@ -426,7 +590,7 @@ impl Decoder {
                 self.ecpl.skip_block();
             }
             // after the enhanced coupling, whose coefficients it reads
-            self.decorrelate(&mut frame, concealed);
+            self.decorrelate(&mut frame, concealed.is_some());
             let mut pcm: Vec<Vec<f32>> = (0..nch).map(|_| Vec::with_capacity(samples)).collect();
             let mut out = [0.0f64; N];
             let nf = frame.header.nfchans();
@@ -445,7 +609,7 @@ impl Decoder {
             Some(pcm)
         } else {
             // the decorrelation says it is not applied, and why
-            self.decorrelate(&mut frame, concealed);
+            self.decorrelate(&mut frame, concealed.is_some());
             if frame.blocks.iter().any(|block| block.coeffs.len() != nch) {
                 // Nobody listens, and the transform, which is half of a
                 // decode, is not run. The frame is refused for what it
@@ -466,7 +630,8 @@ impl Decoder {
             crc_ok: frame.crc_ok,
             transproc: frame.transproc.clone(),
             tail_overrun: frame.tail_overrun,
-            concealed,
+            concealed: concealed.is_some(),
+            crc_concealed: concealed == Some(Concealment::Crc),
             breaches: std::mem::take(&mut frame.breaches),
         };
         let transproc: &[Option<crate::frame::Transient>] = if self.opts.tpnp {
