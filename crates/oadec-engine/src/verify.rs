@@ -331,15 +331,16 @@ impl Checking {
 
     /// The verdict, as [`join_stream_check`] gives it.
     pub(crate) fn verdict(self) -> Result<StreamCheck> {
-        self.verdict_of(false)
+        self.timing_verdict(false).map(|(verdict, _)| verdict)
     }
 
-    /// The verdict of a delivery that followed the changes of
-    /// configuration where `followed` ([`truehd_check_of`]).
-    pub(crate) fn verdict_of(self, followed: bool) -> Result<StreamCheck> {
+    fn timing_verdict(self, followed: bool) -> Result<TimingVerdict> {
         match self {
-            Self::TrueHd(scanning) => Ok(truehd_check_of(*scanning.scan, followed)),
-            Self::Ac3(checking) => checking.verdict(),
+            Self::TrueHd(scanning) => {
+                let warnings = TimingWarnings::from_tally(&scanning.scan.diag.tally);
+                Ok((truehd_check_of(*scanning.scan, followed), warnings))
+            }
+            Self::Ac3(checking) => Ok((checking.verdict()?, TimingWarnings::default())),
         }
     }
 }
@@ -511,6 +512,7 @@ pub(crate) fn visit_unlisted<R: oadec_diag::Rule>(
 #[derive(Debug)]
 pub(crate) struct DeliveryCheck {
     pub(crate) verdict: StreamCheck,
+    pub(crate) timing_warnings: TimingWarnings,
     diagnostics: Vec<(String, Severity, String)>,
     unlisted: Vec<(&'static str, u64)>,
 }
@@ -531,6 +533,7 @@ impl DeliveryCheck {
         }
         Self {
             verdict,
+            timing_warnings: TimingWarnings::default(),
             diagnostics,
             unlisted,
         }
@@ -548,23 +551,42 @@ impl DeliveryCheck {
     }
 }
 
-/// Runs the checks of `verify` (without `--decode`) over a stream of either
-/// codec. Given up with an error at the first access unit or syncframe at
-/// which `go_on` says no.
-fn stream_check(source: &Source, go_on: &dyn Fn() -> bool) -> Result<StreamCheck> {
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct TimingWarnings([u64; 2]);
+
+impl TimingWarnings {
+    const RULES: [RuleId; 2] = [RuleId::TimingSameRateJump, RuleId::TimingMissedOutput];
+
+    pub(crate) fn from_tally(tally: &Tally) -> Self {
+        Self(Self::RULES.map(|rule| tally.get(rule).map_or(0, |t| t.count)))
+    }
+
+    pub(crate) fn entries(self) -> impl Iterator<Item = (&'static str, u64)> {
+        Self::RULES
+            .into_iter()
+            .zip(self.0)
+            .filter(|&(_, count)| count != 0)
+            .map(|(rule, count)| (rule.info().id, count))
+    }
+}
+
+/// Checks a delivery over a stream of either codec.
+fn delivery_check(
+    source: &Source,
+    followed: bool,
+    go_on: &dyn Fn() -> bool,
+) -> Result<DeliveryCheck> {
     if crate::eac3::is_eac3(source)? {
-        return crate::eac3::stream_check(source, go_on);
+        return crate::eac3::delivery_check(source, go_on);
     }
     let scan = scan::scan_while(source, Tally::DEFAULT_MAX_PER_RULE, false, go_on)?;
-    Ok(truehd_check(scan))
+    let verdict = truehd_check_of_ref(&scan, followed);
+    let mut check = DeliveryCheck::new(source, &scan.diag.tally, verdict);
+    check.timing_warnings = TimingWarnings::from_tally(&scan.diag.tally);
+    Ok(check)
 }
 
-/// The verdict of `verify` on a TrueHD stream, from a finished scan of it.
-pub(crate) fn truehd_check(scan: scan::Scan) -> StreamCheck {
-    truehd_check_of(scan, false)
-}
-
-/// [`truehd_check`] of a delivery that followed the changes of
+/// The checks of a delivery that followed the changes of
 /// configuration: a change the stream signals at a major sync and the
 /// delivery followed is not a fault of what it delivered, so
 /// `config.changed` is left out of the verdict; every other rule is in it.
@@ -623,8 +645,10 @@ fn truehd_check_of_ref(scan: &scan::Scan, followed: bool) -> StreamCheck {
 /// 14% more wall time than 0.13.0's, which took the pipe into memory whole,
 /// and the thread of the checks nearly three times the processor time.
 pub(crate) struct CheckingThread {
-    thread: Option<std::thread::JoinHandle<Result<StreamCheck>>>,
+    thread: Option<std::thread::JoinHandle<Result<TimingVerdict>>>,
 }
+
+pub(crate) type TimingVerdict = (StreamCheck, TimingWarnings);
 
 /// What a [`Tee`] hands the thread of its checks.
 enum Piece {
@@ -665,7 +689,7 @@ impl CheckingThread {
             .framed_as(crate::pipeline::Codec::TrueHd);
             let mut checking = Checking::new(&name, crate::pipeline::Codec::TrueHd);
             crate::pipeline::Pass::run(input, &name, None, &mut [&mut checking])?;
-            checking.verdict_of(followed)
+            checking.timing_verdict(followed)
         });
         let tee = Tee {
             from,
@@ -682,7 +706,7 @@ impl CheckingThread {
 
     /// The verdict, once the pass has read the stream to its end through
     /// the tee and dropped it.
-    pub(crate) fn verdict(mut self) -> Result<StreamCheck> {
+    pub(crate) fn timing_verdict(mut self) -> Result<TimingVerdict> {
         self.thread
             .take()
             .expect("the thread is there until it is joined")
@@ -817,22 +841,8 @@ fn spawn_under(source: &Source, given_up: Arc<AtomicBool>, followed: bool) -> St
     let flag = Arc::clone(&given_up);
     StreamChecking {
         thread: Some(std::thread::spawn(move || {
-            if !followed && source.diagnostic_watcher().is_none() {
-                return stream_check(&source, &|| !flag.load(Ordering::Relaxed)).map(|verdict| {
-                    DeliveryCheck {
-                        verdict,
-                        diagnostics: Vec::new(),
-                        unlisted: Vec::new(),
-                    }
-                });
-            }
             let go_on = || !flag.load(Ordering::Relaxed);
-            if crate::eac3::is_eac3(&source)? {
-                return crate::eac3::delivery_check(&source, &go_on);
-            }
-            let scan = scan::scan_while(&source, Tally::DEFAULT_MAX_PER_RULE, false, &go_on)?;
-            let verdict = truehd_check_of_ref(&scan, followed);
-            Ok(DeliveryCheck::new(&source, &scan.diag.tally, verdict))
+            delivery_check(&source, followed, &go_on)
         })),
         given_up,
     }
@@ -1740,8 +1750,11 @@ impl Report {
         if let Some(c) = checks {
             writeln!(
                 out,
-                "Lossless checks:   {} evaluated, {} failed, {} skipped",
-                c.evaluated, c.failed, c.skipped
+                "Lossless checks:   {} evaluated, {} failed, {} skipped{}",
+                c.evaluated,
+                c.failed,
+                c.skipped,
+                if c.skipped > 0 { " at branches" } else { "" }
             )?;
             for p in &c.per_presentation {
                 if let Some(e) = &p.error {
@@ -2225,8 +2238,12 @@ mod tests {
         for name in STREAMS {
             let file = fixture(name);
             let memory = in_memory(&file);
-            let of_file = stream_check(&file, &|| true).expect("checked");
-            let of_memory = stream_check(&memory, &|| true).expect("checked");
+            let of_file = delivery_check(&file, false, &|| true)
+                .expect("checked")
+                .verdict;
+            let of_memory = delivery_check(&memory, false, &|| true)
+                .expect("checked")
+                .verdict;
             assert_eq!(said(&of_file), said(&of_memory), "{name}");
             if name.ends_with(".ec3") {
                 continue;
@@ -2244,7 +2261,7 @@ mod tests {
     fn a_check_told_to_stop_gives_the_stream_up_at_once() {
         for name in STREAMS {
             let asked = std::cell::Cell::new(0u32);
-            let stopped = stream_check(&fixture(name), &|| {
+            let stopped = delivery_check(&fixture(name), false, &|| {
                 asked.set(asked.get() + 1);
                 false
             });
@@ -2262,7 +2279,9 @@ mod tests {
     fn a_check_that_is_joined_gives_the_verdict_of_the_check() {
         for name in STREAMS {
             let source = fixture(name);
-            let here = stream_check(&source, &|| true).expect("checked");
+            let here = delivery_check(&source, false, &|| true)
+                .expect("checked")
+                .verdict;
             let there = join_stream_check(spawn_stream_check(&source)).expect("checked");
             assert_eq!(said(&here), said(&there), "{name}");
         }
@@ -2473,7 +2492,7 @@ mod tests {
                     io::Read::read_to_end(&mut tee, &mut read).expect("read");
                     assert_eq!(read, bytes, "{name}: the pass reads what it read");
                     drop(tee);
-                    let tee = checking.verdict().expect("checked");
+                    let (tee, _) = checking.timing_verdict().expect("checked");
                     assert_eq!(said(&tee), said(&file), "{name}, {most}, {followed}");
                     judged += 1;
                 }
@@ -2497,7 +2516,7 @@ mod tests {
             let mut part = Vec::new();
             io::Read::read_to_end(&mut io::Read::take(tee, read as u64), &mut part).expect("read");
             assert_eq!(part.len(), read);
-            let error = checking.verdict().expect_err("no verdict");
+            let error = checking.timing_verdict().expect_err("no verdict");
             assert!(
                 format!("{error:#}").contains(PASS_STOPPED),
                 "{read}: {error:#}"

@@ -1454,6 +1454,7 @@ impl TrueHd {
         crate::verify::visit_unlisted(&scan.diag.tally, |kind, count| {
             unlisted.push((kind, count));
         });
+        decode::stream_timing(&scan, sink, self.lanes.first().map(ThdLane::id))?;
         let check = crate::verify::truehd_check_of(*scan, self.follow);
         if self.lanes.is_empty() {
             return Err(crate::info::no_stream_named(&options.name));

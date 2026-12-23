@@ -888,14 +888,51 @@ the timing of the stream jumps: the `input_timing` of the access units, the
 `output_timing` of the restart headers, or both. The timing model
 (`crates/oadec-truehd/src/timing.rs`) judges each jump by the advance -- the
 output time less one frame less the input time -- before and after it, and by
-the delivery rate across it. A jump that meets its four conditions is a valid
-seamless branch; one that does not is `timing.invalid_branch`. Dolby's
+the delivery rate across it. A jump that fails one of the four conditions
+is `timing.invalid_branch`. Dolby's
 high-level description has no clause on a join: section 2.7 gives the buffer
 and a frame for each access unit, and says nothing of a jump.
 
 A synthetic timing test checks that the previous access unit can fill the
 branch delivery interval exactly and that one more word fails both the FIFO
 duration and data-rate conditions.
+
+Within a restart interval, take the previous wait from input to output, add
+one access unit, and subtract the input timing interval. The check uses a
+previous wait of at most 75 ms and an input interval below half the clock
+range. A negative result means a non-restart unit arrived after its expected
+output time. A nonnegative result shorter than one access unit can still
+deliver the unit in time. For this second case the model checks the signed
+delivery interval at the next restart against the previous unit's minimum
+delivery duration. A shortfall in either case makes a same-rate jump invalid
+when its output clock moves forward by whole units below half the clock range.
+`verify` reports the first suspect unit and the shortfall in samples separately
+from the four conditions.
+
+If the first late unit did not make the branch invalid, `timing.missed_output`
+warns once about that unit when the next restart arrives or the stream ends.
+A changed peak data rate at the restart suppresses that warning.
+
+`timing.same_rate_jump` warns when the output clock jumps at a valid branch
+without a change in peak data rate. Its magnitude is the forward reading of
+the jump modulo 65536, in samples. Large jumps also show the backward reading.
+A splice, repetition or missing units could account for the jump. The clocks
+do not determine the cause. All 177 valid output timing jumps measured in 15
+streams from one library changed the peak data rate. No known specification
+forbids a join at the same peak data rate.
+
+`verify --fail-on warning` fails on either warning. PCM decode, DAMF, ADM and
+render deliveries report these warnings on stderr and JSON decode reports
+carry them. The warnings alone leave their exit code unchanged. Metadata-only
+object extraction uses its separate metadata checks. The lossless check at a
+branch is skipped because the new restart's check word may cover samples from
+the source segment's own history.
+
+The timing checks can miss these losses:
+
+- A loss of a whole number of turns of both clocks.
+- A loss in the interval before a splice that changes the peak data rate.
+- A loss shorter than the available wait in the final restart interval.
 
 A jump that is not a valid branch, at which both clocks move on, the input
 one by more than 75 ms (the longest interval the model lets two units of one

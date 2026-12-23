@@ -84,7 +84,7 @@ fn cut(units: &[Vec<u8>], keep: usize, from: usize) -> (Vec<u8>, usize) {
 /// Units left out past 75 ms keep the advance: a valid branch, whose two
 /// clocks read as moving on by the samples the units took, and read the
 /// same had both gone back `65536` less that many together. No gap is
-/// named; the verdict is the stream's without it, under every severity.
+/// named; the same-rate output jump warns.
 #[test]
 fn units_left_out_past_75_ms_at_a_valid_branch_are_no_gap() {
     let units = plain();
@@ -94,7 +94,7 @@ fn units_left_out_past_75_ms_at_a_valid_branch_are_no_gap() {
     let t = &scan.timing_stats;
     assert_eq!((t.valid_branches, t.invalid_branches), (1, 0), "{t:?}");
     assert!(scan.diag.tally.get(RuleId::TimingGap).is_none());
-    assert!(scan.diag.tally.passes(Severity::Warning));
+    assert!(!scan.diag.tally.passes(Severity::Warning));
 }
 
 /// `units` with the input timing of every unit from `from` on moved back
@@ -246,7 +246,7 @@ fn clocks_that_go_back_a_second_are_no_gap() {
             "{back}: {:?}",
             scan.diag.tally.get(RuleId::TimingGap)
         );
-        assert!(scan.diag.tally.passes(Severity::Warning), "{back}");
+        assert!(!scan.diag.tally.passes(Severity::Warning), "{back}");
     }
 }
 

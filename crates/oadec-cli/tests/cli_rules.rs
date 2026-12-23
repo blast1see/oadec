@@ -125,6 +125,103 @@ fn verify_json(path: &str, extra: &[&str]) -> (Option<i32>, Value) {
     (out.status.code(), report)
 }
 
+#[test]
+fn a_truehd_cut_warns_at_a_restart_and_fails_after_advance_underflow() {
+    use oadec_synth::recipe::Made;
+    use oadec_synth::signal::noise;
+    use oadec_synth::{Coding, Family, Layout, UnitPlan};
+
+    let dir = temp("truehd-cut");
+    for rate in [48_000, 96_000] {
+        let spa = rate as usize / 1200;
+        let made = Made {
+            layout: Layout::new(Family::TrueHd, rate, 2),
+            plans: vec![UnitPlan::uniform(&[spa], &[Coding::default(), Coding::default()]); 24],
+            pcm: vec![noise(24 * spa, 16, 1), noise(24 * spa, 16, 2)],
+        };
+        let stream = made.stream().unwrap();
+        let original = write(&dir, "original.thd", &stream.bytes);
+        let pcm = decode_frames(&dir, &original, 0, "original").unwrap();
+        assert_eq!(pcm.len(), 24 * spa * 2);
+
+        for (from, to, invalid) in [(3, 5, true), (6, 8, false)] {
+            let bytes = [
+                &stream.bytes[..stream.unit_offsets[from]],
+                &stream.bytes[stream.unit_offsets[to]..],
+            ]
+            .concat();
+            let path = write(&dir, "cut.thd", &bytes);
+            let expected_code = Some(if invalid { 7 } else { 0 });
+            let (code, json) = verify_json(&path, &["--decode"]);
+            assert_eq!(code, expected_code, "{json}");
+            assert_eq!(verify_json(&path, &["--fail-on", "warning"]).0, Some(7));
+            assert_eq!(json["lossless_checks"]["skipped"], 1, "{json}");
+            let rules = json["diagnostics"]["rules"].as_array().unwrap();
+            let find = |id| rules.iter().find(|r| r["id"].as_str() == Some(id));
+            let issue = find(if invalid {
+                "timing.invalid_branch"
+            } else {
+                "timing.same_rate_jump"
+            })
+            .unwrap();
+            assert_eq!(issue["count"], 1, "{issue}");
+            assert_eq!(find("timing.same_rate_jump").is_some(), !invalid);
+            let text = oadec(&["verify", "--decode", &path]);
+            let text = String::from_utf8_lossy(&text.stdout);
+            assert!(text.contains("1 skipped at branches"), "{text}");
+            if invalid {
+                let branch = &json["timing_stats"]["branches"][0];
+                for key in ["advance_step", "fifo_duration", "within_75ms", "data_rate"] {
+                    assert_eq!(branch[key], true, "{branch}");
+                }
+                assert_eq!(branch["first_suspect_unit"], from);
+                assert_eq!(branch["missing_samples"], spa);
+                assert!(text.contains("First delivery shortfall"), "{text}");
+                assert!(!text.contains("failed: none"), "{text}");
+            } else {
+                assert_eq!(issue["severity"], "warning", "{issue}");
+                assert_eq!(issue["magnitude"], spa * (to - from), "{issue}");
+                assert!(text.contains("missing units could explain"), "{text}");
+            }
+
+            let output = dir.join("cut.pcm");
+            let decode = oadec(&[
+                "decode",
+                &path,
+                "-p",
+                "0",
+                "--format",
+                "pcm",
+                "--order",
+                "stream",
+                "-o",
+                output.to_str().unwrap(),
+            ]);
+            let warnings = String::from_utf8_lossy(&decode.stderr);
+            assert_eq!(decode.status.code(), expected_code, "{warnings}");
+            assert_eq!(
+                warnings
+                    .lines()
+                    .filter(|l| l.contains("warning: 1 timing.same_rate_jump finding"))
+                    .count(),
+                usize::from(!invalid),
+                "{warnings}"
+            );
+            let expected: Vec<u8> = pcm[..from * spa * 2]
+                .iter()
+                .chain(&pcm[to * spa * 2..])
+                .flatten()
+                .copied()
+                .collect();
+            assert!(
+                std::fs::read(output).unwrap() == expected,
+                "PCM at {rate} Hz, cut {from}..{to}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Every counter `verify --json` has always reported is a rule, and the
 /// findings of that rule add up to it -- on a clean stream and on five kinds of
 /// damage. The verdict is the same whichever of the two is read.
