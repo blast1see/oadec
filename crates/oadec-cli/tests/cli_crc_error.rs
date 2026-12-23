@@ -297,6 +297,18 @@ fn object_deliveries_keep_timing_without_using_damaged_metadata() {
             assert_eq!(concealed[0].len(), intact[0].len(), "{options:?}");
             assert_ne!(concealed[0], intact[0], "{options:?}");
         }
+        if suffixes[0] == "atmos.audio" {
+            // The DAMF CAF descriptor has one sample frame per packet.
+            // Check its PCM clock directly, before a render applies events.
+            let caf = &concealed[0];
+            assert_eq!(&caf[..4], b"caff");
+            assert_eq!(&caf[52..56], b"data");
+            let row = u32::from_be_bytes(caf[36..40].try_into().unwrap()) as usize;
+            let prefix_bytes = 2 * 1536 * row;
+            let (prefix, rest) = caf[68..].split_at(prefix_bytes);
+            assert!(prefix.iter().all(|&b| b == 0));
+            assert!(rest[..prefix_bytes].iter().any(|&b| b != 0));
+        }
         if suffixes == ["pcm"] {
             let (prefix, rest) = concealed[0].split_at(2 * 1536 * 12 * 4);
             assert!(
