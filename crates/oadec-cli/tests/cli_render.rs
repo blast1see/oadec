@@ -156,7 +156,7 @@ fn render_reports_effective_joc_object_fields_once() {
         ("object elevation disable", "render-object-elevation"),
         ("object snap", "render-object-snap"),
         ("object screen factor", "screen-reference-dropped"),
-        ("per-object trim bypass", "trim-bypass-dropped"),
+        ("per-element trim bypass", "trim-bypass-dropped"),
     ];
     let run = |name: &str, flags: bool, z, global_trim_mode| {
         let info = RenderInfo {
@@ -252,6 +252,101 @@ fn render_reports_effective_joc_object_fields_once() {
     assert!(sound == control, "metadata notices changed the render");
     assert_eq!(run("ineffective", true, 0, 1).0, [1, 1, 0, 1, 1, 0]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn bed_bypass_oamd() -> Vec<u8> {
+    use oadec_synth::oamd::{
+        BasicInfo, Bed, BlockTiming, ElementBody, ElementMd, InfoBlock, MixedProgram,
+        ObjectElement, Payload, Program, Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock,
+        Timing, TrimElement,
+    };
+
+    let mut payload = Payload::dynamic(16);
+    payload.program = Program::Mixed(MixedProgram {
+        content_description: 0b1010,
+        bed_chan_distribute: false,
+        beds: vec![Bed::Standard(0b11_1100_0000)],
+        isf_idx: 0,
+        dynamic_objects: 10,
+        reserved: SizedBlock {
+            data: RawBits::default(),
+            size: None,
+        },
+    });
+    let mut objects = vec![vec![InfoBlock::bed(BasicInfo::UNITY)]; 6];
+    objects.extend(vec![
+        vec![InfoBlock::full(
+            BasicInfo::UNITY,
+            RenderInfo::CENTRE
+        )];
+        10
+    ]);
+    payload
+        .elements
+        .push(ElementMd::new(ElementBody::Object(ObjectElement {
+            timing: Timing {
+                sample_offset: SampleOffset::Zero,
+                blocks: vec![BlockTiming {
+                    offset_factor: 0,
+                    ramp: Ramp::Bits(0),
+                }],
+            },
+            reserved: None,
+            objects,
+        })));
+    let mut flags = vec![false; 16];
+    flags[4] = true; // Ls
+    payload
+        .elements
+        .push(ElementMd::new(ElementBody::Trim(TrimElement {
+            warp_mode: 1,
+            reserved: 0,
+            global_trim_mode: 0,
+            configs: vec![],
+            disable_per_object: Some(flags),
+        })));
+    payload.write().unwrap()
+}
+
+#[test]
+fn a_bed_channel_trim_bypass_is_reported_when_its_layout_trim_applies() {
+    let dir = temp("bed-bypass");
+    let source = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let joc = carrier::joc_payloads(&source);
+    let payload = bed_bypass_oamd();
+    let stream = carrier::with_containers(&source, |g| {
+        Some(carrier::emdf_container(&[
+            (oadec_emdf::PAYLOAD_ID_OAMD, &payload),
+            (oadec_emdf::PAYLOAD_ID_JOC, joc[g].as_deref().unwrap()),
+        ]))
+    })
+    .unwrap();
+    let input = dir.join("bed-bypass.ec3");
+    std::fs::write(&input, stream).unwrap();
+    for (layout, expected) in [("5.1.4", 1), ("7.1.4", 0)] {
+        let result = render(
+            input.to_str().unwrap(),
+            layout,
+            &dir.join(format!("{layout}.wav")),
+            &["--json"],
+        );
+        let said = stderr(&result);
+        assert!(result.status.success(), "{said}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(
+            report["object_output"]["losses"]["trim-bypass-dropped"]
+                .as_u64()
+                .unwrap_or(0),
+            expected
+        );
+        assert_eq!(
+            said.lines()
+                .filter(|line| line.contains("trim bypass"))
+                .count(),
+            expected as usize
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

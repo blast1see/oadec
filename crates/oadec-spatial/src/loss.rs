@@ -366,7 +366,7 @@ impl LossKind {
             | Self::RenderObjectElevation
             | Self::RenderObjectSnap => Some(self.wording().0),
             Self::ScreenReferenceDropped => Some("object screen factor"),
-            Self::TrimBypassDropped => Some("per-object trim bypass"),
+            Self::TrimBypassDropped => Some("per-element trim bypass"),
             _ => None,
         }
     }
@@ -639,7 +639,14 @@ mod tests {
             LossKind::IsfDropped => 20,
             LossKind::OutOfOrderWrittenAsIs => 21,
             LossKind::NonProfileSampleRate => 22,
-            kind => panic!("render-only kind in the file format schema: {kind:?}"),
+            LossKind::RenderObjectSize
+            | LossKind::RenderObjectZones
+            | LossKind::RenderObjectElevation
+            | LossKind::RenderObjectSnap
+            | LossKind::RenderBedDistributionLayout
+            | LossKind::RenderBedDistributionUnmeasured => {
+                panic!("render-only kind in the file format schema: {kind:?}")
+            }
         };
         for (i, kind) in LossKind::ALL.iter().enumerate() {
             assert_eq!(index(*kind), i, "{kind:?}");
@@ -676,5 +683,23 @@ mod tests {
         );
         assert_eq!(lines[3], "adm: written with loss: 1 ISF element dropped");
         assert!(LossLedger::default().lines("damf").is_empty());
+    }
+
+    #[test]
+    fn render_losses_use_exactly_one_line_per_kind() {
+        let mut ledger = LossLedger::default();
+        ledger.note(LossKind::RenderObjectSnap, 10, 0);
+        ledger.note(LossKind::ScreenReferenceDropped, 10, 10);
+        ledger.note(LossKind::RenderBedDistributionUnmeasured, 0, 0);
+        ledger.note(LossKind::WarpModeDropped, 0, 20);
+        assert_eq!(
+            ledger.lines("render"),
+            [
+                "render: object screen factor is not applied (docs/render.md)",
+                "render: object snap is not applied (docs/render.md)",
+                "render: used ordinary routing for 1 unmeasured bed instance with distribution requested (docs/render.md)",
+                "render: approximations: 1 warp mode setting",
+            ]
+        );
     }
 }

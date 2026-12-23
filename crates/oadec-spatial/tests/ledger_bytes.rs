@@ -294,7 +294,14 @@ fn scenario(kind: LossKind) -> (Ledgers, Target) {
             ),
             Target::Adm,
         ),
-        kind => panic!("render-only kind in the file format schema: {kind:?}"),
+        LossKind::RenderObjectSize
+        | LossKind::RenderObjectZones
+        | LossKind::RenderObjectElevation
+        | LossKind::RenderObjectSnap
+        | LossKind::RenderBedDistributionLayout
+        | LossKind::RenderBedDistributionUnmeasured => {
+            panic!("render-only kind in the file format schema: {kind:?}")
+        }
     }
 }
 

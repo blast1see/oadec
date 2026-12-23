@@ -691,8 +691,16 @@ impl Renderer {
         if self.options.bed != BedMode::Object
             || !matches!(layout.name, "9.1.6" | "7.1.4" | "7.1" | "7.1.2")
         {
+            // The flag was measured to leave these four downmixes unchanged.
+            let measured_no_effect = self.options.bed == BedMode::Object
+                && matches!(layout.name, "2.0" | "5.1" | "5.1.2" | "5.1.4")
+                && matches!(
+                    self.options.small,
+                    SmallLayout::Downmix(WarpMode::Normal | WarpMode::Warping)
+                );
             return BedDistributionLoss {
                 unsupported_layout: enabled
+                    && !measured_no_effect
                     && beds
                         .iter()
                         .any(|bed| bed.channels.iter().any(|&ch| !is_lfe(ch))),
@@ -828,6 +836,17 @@ impl Renderer {
     #[must_use]
     pub const fn layout_trim(&self) -> LayoutTrim {
         self.trim
+    }
+
+    /// The ID and trim in dB of the bed channel in an input slot.
+    #[must_use]
+    pub fn bed_trim_db(&self, index: usize, trims: &Trims) -> Option<(u32, f64)> {
+        let slot = self.slots.get(index)?;
+        let Element::Bed(channel) = slot.kind else {
+            return None;
+        };
+        let pos = room_position(slot.bed_trim?);
+        Some((bed_channel_id(channel), self.trim.db(trims, pos)))
     }
 
     /// What of `trims` the render does not apply ([`LayoutTrim::unapplied`]).
@@ -1407,7 +1426,7 @@ mod tests {
             assert_eq!(
                 renderer.set_bed_distribution(true, &beds, 0),
                 BedDistributionLoss {
-                    unsupported_layout: name != "7.1.4",
+                    unsupported_layout: false,
                     unmeasured: usize::from(name == "7.1.4"),
                 }
             );
@@ -1423,6 +1442,18 @@ mod tests {
                 assert_eq!(output, run(&mut ordinary, &input));
             }
         }
+    }
+
+    #[test]
+    fn a_direct_small_layout_has_no_measured_distribution_result() {
+        let mut renderer = with_small(
+            "5.1.4",
+            SmallLayout::Direct,
+            &[spec(Element::Bed(BedChannel::Ls))],
+        );
+        let result = renderer.set_bed_distribution(true, &[distribution_bed(15)], 0);
+        assert!(result.unsupported_layout);
+        assert_eq!(result.unmeasured, 0);
     }
 
     #[test]
@@ -2732,20 +2763,13 @@ mod tests {
                 let dry = render(None).0;
                 let (distributed, notes) = render(Some(&input));
                 let folded = matches!(mode, LoRo | ProLogicIIx);
-                assert_eq!(
-                    notes,
-                    BedDistributionLoss {
-                        unsupported_layout: !folded,
-                        unmeasured: 0,
-                    },
-                    "{name} {mode:?}"
-                );
+                assert_eq!(notes, BedDistributionLoss::default(), "{name} {mode:?}");
                 assert_eq!(
                     render(Some(&unmeasured)),
                     (
                         dry.clone(),
                         BedDistributionLoss {
-                            unsupported_layout: !folded,
+                            unsupported_layout: false,
                             unmeasured: usize::from(folded),
                         },
                     ),
