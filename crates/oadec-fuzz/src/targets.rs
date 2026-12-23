@@ -1030,6 +1030,48 @@ pub fn pipeline_push(data: &[u8]) {
     let most = 1 + usize::from(first) * 37;
     let pieces = pass_told(stream, || rng.below(most) + 1);
     assert!(pieces == whole, "the pieces differ from the whole");
+    object_reader(stream, most);
+}
+
+/// Borrowed object events and their PCM must be independent of read boundaries.
+fn object_reader(stream: &[u8], small: usize) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use oadec_engine::object_stream::{
+        ObjectEvent, ObjectSink, ObjectStreamOptions, SinkResult, decode_object_reader,
+    };
+
+    #[derive(Default)]
+    struct Digest {
+        hash: DefaultHasher,
+        samples: u64,
+    }
+
+    impl ObjectSink for Digest {
+        fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+            if let ObjectEvent::Pcm(block) = event {
+                assert_eq!(block.first_sample, self.samples);
+                assert_eq!(block.frames * block.columns, block.pcm.len());
+                self.samples += block.frames as u64;
+                (block.unit, block.frames, block.columns, block.pcm).hash(&mut self.hash);
+            } else {
+                format!("{event:?}").hash(&mut self.hash);
+            }
+            Ok(())
+        }
+    }
+
+    let run = |size| {
+        let reader = Cut {
+            bytes: stream,
+            at: 0,
+            next: || size,
+        };
+        let mut out = Digest::default();
+        let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut out);
+        (out.hash.finish(), format!("{end:?}"))
+    };
+    assert_eq!(run(4 << 20), run(small));
 }
 
 /// Records given to a spool come back whole and in the order they were

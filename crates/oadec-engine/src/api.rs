@@ -803,9 +803,9 @@ impl Objects {
 /// a TrueHD stream, `on_error` for an E-AC-3 one.
 ///
 /// The JOC objects of an E-AC-3 stream follow [`JocCompat::default()`],
-/// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and,
-/// like it, say nothing of the mode (round 10). The decode of 0.12.0 is
-/// [`decode_objects_with`] under [`JocCompat::Standard`].
+/// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and
+/// say nothing of the mode. [`JocCompat::Standard`] selects the earlier
+/// reconstruction rules explicitly.
 pub fn decode_objects(
     source: &Source,
     base: &Path,

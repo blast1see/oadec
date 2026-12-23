@@ -1,0 +1,568 @@
+mod support;
+
+use std::{
+    cell::Cell,
+    io::{self, Read},
+};
+
+use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
+use oadec_engine::{
+    api::{ObjectOptions, Source, decode_objects},
+    object_stream::{
+        CarrierCrc, ObjectCodec, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent, ObjectFinding,
+        ObjectSink, ObjectStreamOptions, OnCrcError, SinkResult, decode_object_reader,
+    },
+};
+use oadec_spatial::Timeline;
+use oadec_synth::{
+    Above, Coding, Family, Layout, Sixteen, UnitPlan,
+    bits::BitWriter,
+    oamd::{
+        BlockTiming, ElementBody, ElementMd, ElementSize, InfoBlock, ObjectElement, Payload, Ramp,
+        SampleOffset, Timing, put_variable_bits,
+    },
+};
+
+use support::carrier::{self, FIXTURE_512};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Capture {
+    configuration: Option<ObjectConfig>,
+    events: Vec<String>,
+    pcm: Vec<i32>,
+    groups: Vec<(u64, CarrierCrc)>,
+    payloads: Vec<(u64, usize, u64, u64)>,
+    blocks: Vec<usize>,
+}
+
+impl ObjectSink for Capture {
+    fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+        match event {
+            ObjectEvent::Opened(config) => {
+                assert!(self.configuration.replace(config.clone()).is_none());
+                assert_eq!((config.section, config.first_sample), (0, 0));
+            }
+            ObjectEvent::Finding(ObjectFinding::CarrierCrc { unit, status }) => {
+                self.groups.push((unit, status));
+            }
+            ObjectEvent::Metadata(m) => {
+                let config = self.configuration.as_ref().unwrap();
+                let mut timeline = Timeline::new(true);
+                if config.codec == ObjectCodec::TrueHd {
+                    timeline.set_truehd_rate(config.sample_rate);
+                }
+                assert_eq!(
+                    m.first_sample,
+                    timeline.payload_start(m.base_sample, u64::from(m.container_offset), m.payload),
+                );
+                self.payloads
+                    .push((m.unit, m.ordinal, m.base_sample, m.first_sample));
+            }
+            ObjectEvent::Pcm(block) => {
+                let config = self.configuration.as_ref().unwrap();
+                assert_eq!(block.first_sample as usize * block.columns, self.pcm.len());
+                assert_eq!(block.columns, config.columns.len());
+                assert_eq!(block.frames * block.columns, block.pcm.len());
+                self.blocks.push(block.frames);
+                self.pcm.extend_from_slice(block.pcm);
+                self.events
+                    .push(format!("pcm {} {}", block.unit, block.first_sample));
+                return Ok(());
+            }
+            ObjectEvent::Finding(_) => {}
+        }
+        self.events.push(format!("{event:?}"));
+        Ok(())
+    }
+}
+
+struct Cut<'a> {
+    bytes: &'a [u8],
+    chunks: &'a [usize],
+    index: usize,
+}
+
+impl Read for Cut<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = buf.len().min(self.chunks[self.index % self.chunks.len()]);
+        self.index += 1;
+        self.bytes.read(&mut buf[..n])
+    }
+}
+
+fn read(bytes: &[u8], chunks: &[usize]) -> (ObjectEnd, Capture) {
+    let mut out = Capture::default();
+    let reader = Cut {
+        bytes,
+        chunks,
+        index: 0,
+    };
+    let reader = io::BufReader::with_capacity(4 << 20, reader);
+    let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut out).unwrap();
+    (end, out)
+}
+
+fn payload(objects: usize) -> Vec<u8> {
+    payload_spec(objects).write().unwrap()
+}
+
+fn payload_spec(objects: usize) -> Payload {
+    Payload {
+        elements: vec![ElementMd::new(ElementBody::Object(ObjectElement {
+            timing: Timing {
+                sample_offset: SampleOffset::Bits(7),
+                blocks: vec![BlockTiming {
+                    offset_factor: 1,
+                    ramp: Ramp::Code(1),
+                }],
+            },
+            reserved: None,
+            objects: vec![vec![InfoBlock::inactive()]; objects],
+        }))],
+        ..Payload::dynamic(objects)
+    }
+}
+
+fn evolution(objects: usize, count: usize) -> Vec<u8> {
+    let payload = payload(objects);
+    let mut w = BitWriter::new();
+    w.put(2, 0);
+    w.put(3, 0);
+    for _ in 0..count {
+        w.put(5, u64::from(PAYLOAD_ID_OAMD));
+        w.put_bool(true);
+        put_variable_bits(&mut w, 11, 2, 5).unwrap();
+        for _ in 0..3 {
+            w.put_bool(false);
+        }
+        w.put_bool(true);
+        put_variable_bits(&mut w, 8, 16, payload.len() as u64).unwrap();
+        w.put_bytes(&payload);
+    }
+    w.put(5, 0);
+    w.put(4, 0);
+    w.align(8);
+    w.into_bytes()
+}
+
+fn truehd(rate: u32, count: usize) -> Vec<u8> {
+    const COLUMNS: usize = 10;
+    let mut layout = Layout::new(Family::TrueHd, rate, 2);
+    layout.above = vec![Above::new(4), Above::new(2), Above::objects(2)];
+    layout.sixteen = Some(Sixteen {
+        channel_count: None,
+        content_description: 0b100,
+        lfe_only: false,
+        assignment: 0,
+        isf: 0,
+        dynamic_object_count: (COLUMNS - 1) as u8,
+    });
+    let n = layout.samples_per_unit();
+    let coding: [Coding; 4] = std::array::from_fn(|_| Coding::default());
+    let plan = UnitPlan::uniform(&[n], &coding[..2])
+        .over(UnitPlan::uniform(&[n], &coding))
+        .over(UnitPlan::uniform(&[n], &coding[..2]))
+        .over(UnitPlan::uniform(&[n], &coding[..2]));
+    let pcm: Vec<_> = (0..COLUMNS)
+        .map(|ch| oadec_synth::signal::noise(n * count, 16, ch as u64 + 1))
+        .collect();
+    let stream = oadec_synth::write(&layout, &vec![plan; count], &pcm).unwrap();
+    let mut result = Vec::new();
+    for (i, (&start, end)) in stream
+        .unit_offsets
+        .iter()
+        .zip(
+            stream
+                .unit_offsets
+                .iter()
+                .skip(1)
+                .copied()
+                .chain([stream.bytes.len()]),
+        )
+        .enumerate()
+    {
+        let mut unit = stream.bytes[start..end].to_vec();
+        if unit.get(4..8) == Some(&[0xf8, 0x72, 0x6f, 0xba]) {
+            unit[14] |= 0x10; // Evolution in extra data
+        }
+        let frame = evolution(
+            COLUMNS,
+            match i % 3 {
+                0 => 2,
+                1 => 0,
+                _ => 1,
+            },
+        );
+        let bytes = (frame.len() + 3).next_multiple_of(2);
+        unit.extend_from_slice(&((bytes / 2) as u16).to_be_bytes());
+        unit.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+        unit.extend_from_slice(&frame);
+        unit.resize(unit.len() + bytes - frame.len() - 2, 0);
+        let words = unit.len() as u16 / 2;
+        unit[0] = (unit[0] & 0xf0) | words.to_be_bytes()[0];
+        unit[1] = words.to_be_bytes()[1];
+        result.extend(unit);
+    }
+    assert_eq!(oadec_truehd::repair_stream(&mut result).1, count);
+    result
+}
+
+fn damf_pcm(bytes: &[u8], key: &str) -> Vec<i32> {
+    let dir = std::env::temp_dir().join(format!("object-reader-{key}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let base = dir.join("test");
+    let options = ObjectOptions {
+        bed_conform: false,
+        ..ObjectOptions::default()
+    };
+    decode_objects(
+        &Source::memory(key, bytes.to_vec()),
+        &base,
+        &options,
+        &mut io::sink(),
+    )
+    .unwrap();
+    let bytes = std::fs::read(base.with_extension("atmos.audio")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let mut at = 8;
+    while &bytes[at..at + 4] != b"data" {
+        at += 12 + i64::from_be_bytes(bytes[at + 4..at + 12].try_into().unwrap()) as usize;
+    }
+    let (samples, remainder) = bytes[at + 16..].as_chunks::<3>();
+    assert!(remainder.is_empty());
+    samples
+        .iter()
+        .map(|s| i32::from_be_bytes([if s[0] & 0x80 != 0 { 0xff } else { 0 }, s[0], s[1], s[2]]))
+        .collect()
+}
+
+#[test]
+fn truehd_pcm_and_payload_order_at_both_rates() {
+    for (rate, samples, effective) in [(48_000, 40, 12), (96_000, 80, 18)] {
+        let bytes = truehd(rate, 21);
+        let (end, whole) = read(&bytes, &[4 << 20]);
+        for cuts in [&[1][..], &[7, 997, 32, 2]] {
+            assert_eq!(read(&bytes, cuts), (end.clone(), whole.clone()));
+        }
+        assert_eq!(whole.configuration.as_ref().unwrap().sample_rate, rate);
+        assert_eq!(whole.payloads.len(), 21);
+        assert_eq!(
+            whole.payloads[..3],
+            [
+                (0, 0, 0, effective),
+                (0, 1, 0, effective),
+                (2, 0, 2 * samples, 2 * samples + effective)
+            ]
+        );
+        let expected = damf_pcm(&bytes, &rate.to_string());
+        assert!(whole.pcm == expected, "{rate} Hz PCM differs from DAMF");
+    }
+}
+
+#[test]
+fn joc_pcm_uses_the_same_pipeline_and_drains_its_last_block() {
+    let bytes = carrier::fixture(FIXTURE_512);
+    let whole = read(&bytes, &[4 << 20]);
+    assert_eq!(whole, read(&bytes, &[1]));
+    assert_eq!(whole, read(&bytes, &[511, 7, 3133, 3]));
+    let (end, out) = whole;
+    let ObjectEnd::Complete(stats) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(stats.samples, out.groups.len() as u64 * 1536 - 256);
+    assert!(*out.blocks.last().unwrap() < 1536);
+    assert_eq!(out.configuration.unwrap().codec, ObjectCodec::Eac3Joc);
+    assert!(
+        out.pcm == damf_pcm(&bytes, "joc"),
+        "JOC PCM differs from DAMF"
+    );
+}
+
+#[test]
+fn joc_flushes_the_old_configuration_before_stopping() {
+    let bytes = carrier::fixture(FIXTURE_512);
+    let joc = carrier::joc_payloads(&bytes);
+    let changed = payload(1);
+    let bytes = carrier::with_containers(&bytes, |group| {
+        (group == 3).then(|| {
+            carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, &changed),
+                (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
+            ])
+        })
+    })
+    .unwrap();
+    let (end, out) = read(&bytes, &[137]);
+    let ObjectEnd::Stopped { stats, change } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(change.unit, 3);
+    assert_eq!(stats.samples, 3 * 1536 - 256);
+    assert!(*out.blocks.last().unwrap() < 1536);
+    assert!(out.payloads.iter().all(|p| p.0 < 3));
+}
+
+#[test]
+fn incorrectly_sized_oamd_is_delivered_with_its_validity_flag() {
+    let bytes = carrier::fixture(FIXTURE_512);
+    let joc = carrier::joc_payloads(&bytes);
+    let mut spec = payload_spec(1);
+    let actual_size = spec.write().unwrap().len();
+    spec.elements[0].size = ElementSize::Bytes(16);
+    let mut partial = spec.write().unwrap();
+    partial.truncate(actual_size);
+    let bytes = carrier::with_containers(&bytes, |group| {
+        (group == 2).then(|| {
+            carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, &partial),
+                (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
+            ])
+        })
+    })
+    .unwrap();
+    let (end, out) = read(&bytes, &[873]);
+    let ObjectEnd::Complete(stats) = end else {
+        panic!("{end:?}")
+    };
+    assert!(stats.errors > 0);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| e.contains("incomplete OAMD payload"))
+    );
+    assert!(out.events.iter().any(|e| e.contains("size_ok: false")));
+    assert!(out.payloads.iter().any(|p| p.0 > 2));
+}
+
+#[test]
+fn dependent_metadata_is_ordered_and_a_concealed_carrier_emits_no_payload() {
+    let bytes = carrier::fixture(FIXTURE_512);
+    let joc = carrier::joc_payloads(&bytes);
+    let header = oadec_emdf::joc::JocHeader::parse(joc[0].as_ref().unwrap()).unwrap();
+    let oamd = payload(header.num_objects);
+    let mut bytes = carrier::with_containers(&bytes, |group| {
+        (group <= 1).then(|| {
+            carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, &oamd),
+                (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
+                (PAYLOAD_ID_OAMD, &oamd),
+            ])
+        })
+    })
+    .unwrap();
+    let (_, clean) = read(&bytes, &[4 << 20]);
+    assert_eq!(
+        clean.payloads[..4],
+        [
+            (0, 0, 0, 7),
+            (0, 1, 0, 7),
+            (1, 0, 1536, 1543),
+            (1, 1, 1536, 1543)
+        ]
+    );
+
+    let mut n = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let h = oadec_eac3::FrameHeader::parse(&bytes[at..]).unwrap();
+        at += h.frame_bytes;
+        if h.stream_type == oadec_eac3::StreamType::Dependent {
+            n += 1;
+            if n == 2 {
+                bytes[at - 1] ^= 1;
+                break;
+            }
+        }
+    }
+    assert_eq!(n, 2);
+    let mut out = Capture::default();
+    let options = ObjectStreamOptions {
+        on_crc_error: Some(OnCrcError::Conceal),
+        ..ObjectStreamOptions::default()
+    };
+    decode_object_reader(&bytes[..], &options, &mut out).unwrap();
+    assert_eq!(out.groups[1], (1, CarrierCrc::Concealed));
+    assert!(out.payloads.iter().all(|p| p.0 != 1));
+
+    let mut out = Capture::default();
+    let options = ObjectStreamOptions {
+        on_crc_error: Some(OnCrcError::Decode),
+        ..options
+    };
+    decode_object_reader(&bytes[..], &options, &mut out).unwrap();
+    assert_eq!(out.groups[1], (1, CarrierCrc::Failed));
+    assert_eq!(out.payloads.iter().filter(|p| p.0 == 1).count(), 2);
+}
+
+#[test]
+fn a_rate_change_returns_a_partial_result() {
+    let first = truehd(48_000, 12);
+    let second = truehd(96_000, 12);
+    let (end, out) = read(&[first, second].concat(), &[4 << 20]);
+    let ObjectEnd::Stopped { stats, change } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!((stats.samples, change.unit), (480, 12));
+    assert_eq!(out.pcm.len(), 480 * 10);
+    assert!(out.events.last().unwrap().contains("ConfigChange"));
+}
+
+#[test]
+fn a_late_unit_is_reported_before_the_rate_change() {
+    let mut before = truehd(48_000, 12);
+    let mut at = 0;
+    loop {
+        let words = u16::from_be_bytes([before[at], before[at + 1]]) & 0x0fff;
+        let next = at + usize::from(words) * 2;
+        if next == before.len() {
+            break;
+        }
+        at = next;
+    }
+    let timing = u16::from_be_bytes([before[at + 2], before[at + 3]]).wrapping_add(120);
+    before[at + 2..at + 4].copy_from_slice(&timing.to_be_bytes());
+    oadec_truehd::repair_stream(&mut before);
+    let (end, out) = read(&[before, truehd(96_000, 12)].concat(), &[23, 841]);
+    let ObjectEnd::Stopped { stats, change } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!((stats.samples, change.unit), (480, 12));
+    let last = &out.events[out.events.len() - 2..];
+    assert!(
+        last[0].contains("MissedOutput { first_sample: 480, shortfall: TimingShortfall { unit: 11"),
+        "{last:?}"
+    );
+    assert!(last[1].contains("ConfigChange"), "{last:?}");
+}
+
+#[test]
+fn duplicate_and_gap_keep_the_delivered_sample_axis() {
+    let bytes = truehd(48_000, 144);
+    let mut uncut = &bytes[..];
+    let mut units = Vec::new();
+    while uncut.len() >= 2 {
+        let words = u16::from_be_bytes([uncut[0], uncut[1]]) & 0x0fff;
+        let (unit, rest) = uncut.split_at(usize::from(words) * 2);
+        units.push(unit.to_vec());
+        uncut = rest;
+    }
+    assert_eq!(units.len(), 144);
+    let is_major = |u: &[u8]| u[4..8] == [0xf8, 0x72, 0x6f, 0xba];
+    let repeat = (1..24).find(|&i| is_major(&units[i])).unwrap();
+    let splice = (104..128).find(|&i| is_major(&units[i])).unwrap();
+    let mut repair = oadec_truehd::Repairer::new();
+    let mut cut = units[..=repeat].concat();
+    cut.extend_from_slice(&units[repeat]);
+    for mut unit in units[splice..].iter().cloned() {
+        let timing = u16::from_be_bytes([unit[2], unit[3]]).wrapping_sub(200);
+        unit[2..4].copy_from_slice(&timing.to_be_bytes());
+        cut.extend_from_slice(&unit);
+    }
+    let mut at = 0;
+    while at < cut.len() {
+        let size = usize::from(u16::from_be_bytes([cut[at], cut[at + 1]]) & 0x0fff) * 2;
+        repair.repair(&mut cut[at..at + size]);
+        at += size;
+    }
+
+    let (end, out) = read(&cut, &[1, 45, 778]);
+    let ObjectEnd::Complete(stats) = end else {
+        panic!("{end:?}")
+    };
+    let before = ((repeat + 1) * 40) as u64;
+    assert!(out.events.iter().any(|e| e.contains(&format!(
+        "Duplicate {{ unit: {}, first_sample: {before}",
+        repeat + 1,
+    ))));
+    assert!(out.events.iter().any(|e| e.contains(&format!(
+        "Branch {{ unit: {}, first_sample: {before}",
+        repeat + 2,
+    ))));
+    assert!(out.events.iter().any(|e| e.contains(&format!(
+        "Gap {{ unit: {}, first_sample: {before}",
+        repeat + 2,
+    ))));
+    assert_eq!(stats.samples, before + ((units.len() - splice) * 40) as u64);
+}
+
+#[test]
+fn delivers_pcm_to_a_live_receiver_before_eof_and_stops_on_sink_error() {
+    struct Live<'a> {
+        bytes: &'a [u8],
+        reads: &'a Cell<usize>,
+    }
+    impl Read for Live<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads.set(self.reads.get() + 1);
+            assert!(!self.bytes.is_empty(), "the source has not closed");
+            assert!(buf.len() <= 64 << 10, "the reader bounds its input chunks");
+            let n = buf.len().min(4096);
+            self.bytes.read(&mut buf[..n])
+        }
+    }
+
+    struct Reject<'a> {
+        reads: &'a Cell<usize>,
+        rejected: bool,
+    }
+    impl ObjectSink for Reject<'_> {
+        fn on_event(&mut self, e: ObjectEvent<'_>) -> SinkResult {
+            assert!(!self.rejected, "a callback followed the error");
+            if matches!(e, ObjectEvent::Pcm(_)) {
+                assert!(self.reads.get() > 0);
+                self.rejected = true;
+                anyhow::bail!("receiver closed");
+            }
+            Ok(())
+        }
+    }
+
+    let joc = carrier::fixture(FIXTURE_512);
+    for bytes in [joc.repeat(10), truehd(48_000, 640)] {
+        let reads = Cell::new(0);
+        let mut out = Reject {
+            reads: &reads,
+            rejected: false,
+        };
+        let result = decode_object_reader(
+            Live {
+                bytes: &bytes,
+                reads: &reads,
+            },
+            &ObjectStreamOptions::default(),
+            &mut out,
+        );
+        assert!(matches!(result, Err(ObjectError::Sink(_))), "{result:?}");
+        assert!(out.rejected);
+    }
+}
+
+#[test]
+fn empty_and_cut_input_and_reader_error() {
+    let opts = ObjectStreamOptions::default();
+    let mut out = Capture::default();
+    assert!(matches!(
+        decode_object_reader(&[][..], &opts, &mut out),
+        Err(ObjectError::NoObjects)
+    ));
+    let mut cut = truehd(48_000, 21);
+    cut.truncate(cut.len() - 10);
+    let (end, capture) = read(&cut, &[1]);
+    let ObjectEnd::Complete(stats) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(stats.samples, 20 * 40);
+    assert!(stats.errors > 0);
+    assert!(!capture.pcm.is_empty());
+
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("reader failed"))
+        }
+    }
+    assert!(matches!(
+        decode_object_reader(Broken, &opts, &mut out),
+        Err(ObjectError::Io(_))
+    ));
+}
