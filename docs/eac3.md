@@ -1041,6 +1041,64 @@ other frames are at 111,2 to 118,0 dB and their lowest tenth under 101,6 to
 rule says something of an encoder
 (`audit/evidence/engine-round-2026-11/62-a-library-read-from-end-to-end.json`).
 
+## A frame with a failed CRC
+
+By default, `decode` checks a complete E-AC-3 syncframe's CRC before reading
+its body, as required by ETSI TS 102 366 V1.4.1, E.2.2. The framed syntax
+determines whether to conceal, even when the slot last carried AC-3. After
+a failed check, a header whose identity, format and channel map match a
+known slot can identify that slot even if a frame has gone missing. The
+decoder otherwise uses the position in the last trustworthy access unit
+where the position remains credible. A missing core does not turn its
+dependent frame into a new programme group.
+At a real block-count change, if the first frame of the new format is
+damaged, its duration can still come from the previous trustworthy header.
+When the first frames after a channel layout change are damaged, the
+previous layout can persist for a few access units.
+If a valid frame has already updated that substream's channels, concealment
+keeps that newer layout and its decoder history.
+Zero transform coefficients give 256 samples per block and let the previous
+frame fade out through the shared block. A healthy core supplies overlapping
+channels during a dependent substream failure, with a transition over one
+block at each end. Concealment applies once framing has accepted the syncframe.
+A reserved stream type rejected by the header parser still produces the same
+sync error and skipped bytes as the legacy policy.
+
+At the start of a stream the decoder awaits a trustworthy access unit for
+at least two seconds of coded duration, within a 16 MiB input limit. A unit
+that arrives in time establishes the prefix's channel layout. If the bound
+or end of stream arrives first without a usable layout, the decoder keeps
+the healthy frames and releases the unresolved syncframes. Their CRC failures
+are counted in the default decode. The decoder then counts the samples of
+unresolved starting cores without keeping their bytes. It writes that duration
+as silence when a trustworthy layout becomes available. A later unit can
+establish the layout if delivery has yet to open, or update it for outputs
+that follow layout changes. An entirely damaged stream can produce no audio.
+If a 7.1 stream starts with healthy cores and more than two seconds of
+damaged dependents, a fixed-layout WAVE delivery stays at 5.1, while split
+delivery writes a second file when the 7.1 layout returns.
+When a particular programme or every programme is requested, a stream whose CRC
+failures leave none to identify is reported with the CRC count and exits 2.
+An all-programmes report includes the input's unresolved CRC failures
+separately from the verdicts of the programmes it could identify.
+In a two-programme stream, frequent damage after a missing second-programme
+core can still shorten that programme if its slot can no longer be identified.
+
+JOC matrices, clip gain and object metadata already read from valid frames
+hold through a concealed carrier. It supplies no metadata events. An initial
+run of concealed carriers takes its full place on the object timeline. Once
+usable JOC and OAMD describe the programme, object audio begins with silence
+for that interval and fades in over its first block. Without a usable
+programme, object output ends with an error.
+
+`decode --on-crc-error decode` reads the body even when the checksum fails,
+as in 0.19.0. A decode that delivers output with CRC failures reports them and
+exits 7 under either policy. The option applies to E-AC-3 syncframes and
+leaves AC-3 output byte-for-byte identical. `verify`, `info`, `oamd` and
+`emdf` inspect the coded stream so they can report what it contains.
+`compare` keeps the 0.19.0 decode policy for its PCM comparison. The
+`verify --census` option applies to TrueHD.
+
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
@@ -1051,10 +1109,9 @@ the frame before it fades out over the block the two share, and the frame
 after it fades in over its first. It is what a TrueHD access unit that does
 not decode gets (`docs/truehd.md`), and for the same reason.
 
-The frame is counted, `frame.decode`, and its checksum is still read: a frame
-that would not decode and fails its checksum is reported as both, which tells
-a frame damaged on the way from one that was written so. It says nothing
-else. Its level, its downmix and its coding tools are not counted, and the
+The frame is counted, `frame.decode`, and its checksum is still read when the
+decoder tried to read the body. A syntax error and a failed checksum are
+reported as separate findings. Its level, downmix and coding tools are not counted, and the
 metadata container that went with its audio is not a second loss: over the
 frame the matrices of the frame before hold, and the objects are as long as
 the stream. A decode says what it wrote, and exits 7:

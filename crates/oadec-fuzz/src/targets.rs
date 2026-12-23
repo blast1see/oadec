@@ -1,7 +1,11 @@
 //! The targets: one function per parser or decoder, each asserting what has
 //! to hold of any input.
 
-use oadec_eac3::{FrameHeader, MAX_PENDING_GROUPS, MAX_PROGRAM_CHANNELS, Options, ProgramDecoder};
+use oadec_eac3::{
+    FrameHeader, MAX_PENDING_GROUPS, MAX_PROGRAM_CHANNELS, OnCrcError, Options, ProgramDecoder,
+};
+
+const CRC_POLICIES: [OnCrcError; 2] = [OnCrcError::Conceal, OnCrcError::Decode];
 use oadec_emdf::container::{self, Container};
 use oadec_emdf::joc::{Joc, SparseReading};
 use oadec_emdf::oamd::Oamd;
@@ -333,8 +337,9 @@ pub fn joc_params(data: &[u8]) {
 
 /// The samples a fresh core decoder makes of `frame`, as their bit patterns;
 /// none when the frame does not decode.
-fn decode_frame(frame: &[u8], options: Options) -> Vec<Vec<u32>> {
+fn decode_frame(frame: &[u8], options: Options, crc: OnCrcError) -> Vec<Vec<u32>> {
     let mut decoder = oadec_eac3::Decoder::new(options);
+    decoder.set_on_crc_error(crc);
     let mut out = Vec::new();
     let mut take = |pcm: Vec<Vec<f32>>| {
         for channel in pcm {
@@ -374,10 +379,12 @@ pub fn eac3_frame(data: &[u8]) {
             block_info: true,
             samples: true,
         };
-        assert!(
-            decode_frame(frame, options) == decode_frame(frame, options),
-            "two decodes of the same frame differ"
-        );
+        for crc in CRC_POLICIES {
+            assert!(
+                decode_frame(frame, options, crc) == decode_frame(frame, options, crc),
+                "two decodes of the same frame differ"
+            );
+        }
     }
 }
 
@@ -436,6 +443,12 @@ fn drain(decoder: &mut ProgramDecoder, unheard: &mut ProgramDecoder) {
 /// what the one that makes them does: the same groups in the same calls, and
 /// the same counts.
 pub fn eac3_program(data: &[u8]) {
+    for crc in CRC_POLICIES {
+        eac3_program_with(data, crc);
+    }
+}
+
+fn eac3_program_with(data: &[u8], crc: OnCrcError) {
     let options = Options {
         dither: false,
         tpnp: true,
@@ -445,11 +458,12 @@ pub fn eac3_program(data: &[u8]) {
         block_info: true,
         samples: true,
     };
-    let mut decoder = ProgramDecoder::new(options);
+    let mut decoder = ProgramDecoder::new(options).with_crc_policy(crc);
     let mut unheard = ProgramDecoder::new(Options {
         samples: false,
         ..options
-    });
+    })
+    .with_crc_policy(crc);
     let mut at = 0;
     let mut pushed = 0;
     while at + 8 <= data.len() && pushed < MAX_FRAMES {
@@ -868,12 +882,14 @@ impl oadec_engine::stream::StreamSink for Told {
 }
 
 /// Pushes `stream` in pieces whose lengths `cut` gives, and finishes.
-fn pushed(stream: &[u8], cut: impl FnMut() -> usize) -> (Told, Result<String, String>) {
-    pushed_as(
-        oadec_engine::stream::StreamOptions::new("<fuzz>"),
-        stream,
-        cut,
-    )
+fn pushed(
+    stream: &[u8],
+    crc: Option<OnCrcError>,
+    cut: impl FnMut() -> usize,
+) -> (Told, Result<String, String>) {
+    let mut options = oadec_engine::stream::StreamOptions::new("<fuzz>");
+    options.pcm.on_crc_error = crc;
+    pushed_as(options, stream, cut)
 }
 
 /// [`pushed`], decoded as `options` ask.
@@ -926,11 +942,13 @@ pub fn stream_push(data: &[u8]) {
         return;
     };
     let stream = &stream[..stream.len().min(MAX_UNITS * 4096)];
-    let whole = pushed(stream, || usize::MAX);
-    let mut rng = crate::mutate::Rng::new(u64::from(first));
-    let most = 1 + usize::from(first) * 37;
-    let pieces = pushed(stream, || rng.below(most) + 1);
-    assert!(pieces == whole, "the pieces differ from the whole");
+    for crc in [None, Some(OnCrcError::Decode)] {
+        let whole = pushed(stream, crc, || usize::MAX);
+        let mut rng = crate::mutate::Rng::new(u64::from(first));
+        let most = 1 + usize::from(first) * 37;
+        let pieces = pushed(stream, crc, || rng.below(most) + 1);
+        assert!(pieces == whole, "the pieces differ from the whole");
+    }
 }
 
 /// A reader that gives its bytes in reads of the lengths `next` says.
@@ -1117,6 +1135,12 @@ fn programme_said(mut decoder: ProgramDecoder, frames: &[(&[u8], FrameHeader)]) 
 /// under either policy, each group a push later; and with the decorrelation
 /// on it never panics and keeps the same bound.
 pub fn eac3_program_config(data: &[u8]) {
+    for crc in CRC_POLICIES {
+        eac3_program_config_with(data, crc);
+    }
+}
+
+fn eac3_program_config_with(data: &[u8], crc: OnCrcError) {
     use oadec_eac3::{Decorrelation, LayoutPolicy, ProgramConfig};
     let Some((&first, stream)) = data.split_first() else {
         return;
@@ -1129,12 +1153,10 @@ pub fn eac3_program_config(data: &[u8]) {
         samples: true,
     };
     let frames = syncframes(stream);
+    let configured = |config| ProgramDecoder::with_config(options, config).with_crc_policy(crc);
     assert_eq!(
-        programme_said(ProgramDecoder::new(options), &frames),
-        programme_said(
-            ProgramDecoder::with_config(options, ProgramConfig::default()),
-            &frames
-        ),
+        programme_said(ProgramDecoder::new(options).with_crc_policy(crc), &frames),
+        programme_said(configured(ProgramConfig::default()), &frames),
         "the default configuration is not what new makes"
     );
     for layout in [LayoutPolicy::Fixed, LayoutPolicy::Follow] {
@@ -1143,7 +1165,7 @@ pub fn eac3_program_config(data: &[u8]) {
             layout,
             ..ProgramConfig::default()
         };
-        programme_said(ProgramDecoder::with_config(options, config), &frames);
+        programme_said(configured(config), &frames);
         // the configuration above, whose decorrelation is off
         let plain = config;
         // the groups come out a push later, which a push that went well
@@ -1153,20 +1175,14 @@ pub fn eac3_program_config(data: &[u8]) {
             said.into_iter().filter(|s| *s != went_well).collect()
         };
         assert_eq!(
-            delivered(programme_said(
-                ProgramDecoder::with_config(options, plain).deferring(),
-                &frames
-            )),
-            delivered(programme_said(
-                ProgramDecoder::with_config(options, plain),
-                &frames
-            )),
+            delivered(programme_said(configured(plain).deferring(), &frames)),
+            delivered(programme_said(configured(plain), &frames)),
             "holding the independent frame for its scope changed the decode with the decorrelation off"
         );
         let decorrelated = ProgramConfig {
             decorrelation: Decorrelation::Experimental,
             ..plain
         };
-        programme_said(ProgramDecoder::with_config(options, decorrelated), &frames);
+        programme_said(configured(decorrelated), &frames);
     }
 }

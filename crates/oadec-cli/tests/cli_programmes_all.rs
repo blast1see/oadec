@@ -293,6 +293,40 @@ fn a_change_of_layout_in_one_programme_is_its_alone() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn crc_failures_without_an_identity_are_reported_for_the_input() {
+    let dir = temp("unassigned-crc");
+    let good = programme(STEREO, 0);
+    let bad = programme(STEREO, 1);
+    let lanes = [
+        Lane::from_start(good[..8].to_vec()),
+        Lane::from_start(damaged(&bad[..8], 0..8)),
+    ];
+    let base = dir.join("out.pcm");
+    let ran = piped(
+        &[
+            "decode",
+            "-",
+            "--programme",
+            "all",
+            "--format",
+            "pcm",
+            "--json",
+            "-o",
+            base.to_str().unwrap(),
+        ],
+        &interleaved(&lanes),
+    );
+    let report = json_of(&ran);
+    assert_eq!(ran.status.code(), Some(7));
+    assert_eq!(report["programmes"].as_array().unwrap().len(), 1);
+    assert_eq!(report["programmes"][0]["exit_code"], 0);
+    assert_eq!(report["unassigned_crc_syncframes"], 8);
+    assert_eq!(report["combined_exit_code"], 7);
+    assert!(dir.join("out.g0.pcm").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A programme of a dependent substream beside one of none: the dependent
 /// frames reach the programme they follow, whichever comes first.
 #[test]

@@ -51,6 +51,18 @@ impl Asked<'_> {
         findings: Findings,
         err: &mut dyn Write,
     ) -> Result<Verdict> {
+        self.finish_with(source, data, loss_report, findings, Findings::report, err)
+    }
+
+    pub(crate) fn finish_with(
+        self,
+        source: &Source,
+        data: Option<Value>,
+        loss_report: Option<&Path>,
+        findings: Findings,
+        report_findings: impl FnOnce(&Findings, &mut dyn Write) -> io::Result<Verdict>,
+        err: &mut dyn Write,
+    ) -> Result<Verdict> {
         if crate::events::active() {
             for message in findings.entries() {
                 crate::events::warning_at(
@@ -83,7 +95,7 @@ impl Asked<'_> {
                 }
             }
         }
-        let verdict = findings.report(err)?;
+        let verdict = report_findings(&findings, err)?;
         if self.enabled() {
             let mut report = data.expect("a requested report has delivery details");
             report["stream"] = json!(source.name());

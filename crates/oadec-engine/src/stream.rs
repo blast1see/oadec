@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use oadec_diag::{Rule, Tally};
-use oadec_eac3::FrameHeader;
+use oadec_eac3::FrameInput;
 use oadec_truehd::{Extractor, Unit};
 
 use crate::api::{
@@ -428,6 +428,24 @@ impl StreamEnd {
         }
     }
 
+    /// Accepted E-AC-3 syncframes whose body was concealed after a CRC failure.
+    #[must_use]
+    pub fn crc_concealed_syncframes(&self) -> u64 {
+        match &self.told {
+            Told::Ac3 { report, .. } => report.crc_concealed_syncframes(),
+            Told::TrueHd { .. } => 0,
+        }
+    }
+
+    /// Writes the delivery's findings, including whether concealment produced audio.
+    pub fn report_findings(&self, err: &mut dyn Write) -> io::Result<Verdict> {
+        if self.crc_concealed_syncframes() > 0 {
+            eac3::report_concealment(&self.findings, self.samples > 0, false, err)
+        } else {
+            self.findings.report(err)
+        }
+    }
+
     /// Writes what a decode of the same stream from a file says of it: the
     /// summary of a TrueHD decode to `err`, and the report of the pass of an
     /// AC-3 family decode to `out`, with where the output ended if it ended
@@ -678,7 +696,7 @@ impl StreamDecoder {
     /// a start past its end, deliver nothing, and the error says so by its
     /// kind: [`crate::Error::NoStream`].
     pub fn finish(self, sink: &mut dyn StreamSink) -> Result<StreamEnd> {
-        let (_, mut members) = self.finish_members(&mut One(sink))?;
+        let mut members = self.finish_members(&mut One(sink))?.members;
         // a decode of one has one member, and fails where it does
         match members.pop() {
             Some((_, MemberEnd::Ended(end))) => Ok(*end),
@@ -689,10 +707,7 @@ impl StreamDecoder {
 
     /// [`Self::finish`], every member: the syntax of the stream, and what
     /// each member came to, by its id in ascending order.
-    fn finish_members(
-        mut self,
-        sink: &mut dyn EverySink,
-    ) -> Result<(Format, Vec<(u8, MemberEnd)>)> {
+    fn finish_members(mut self, sink: &mut dyn EverySink) -> Result<FinishedMembers> {
         self.going()?;
         let codec = match self.codec.take() {
             Some(codec) => codec,
@@ -704,13 +719,20 @@ impl StreamDecoder {
             }
         };
         let elapsed = || self.started.elapsed().as_secs_f64();
-        let (format, mut members) = match codec {
-            Codec::TrueHd(t) => t.finish(&self.options, self.pushed, sink, elapsed)?,
+        let mut finished = match codec {
+            Codec::TrueHd(t) => {
+                let (format, members) = t.finish(&self.options, self.pushed, sink, elapsed)?;
+                FinishedMembers {
+                    format,
+                    members,
+                    unassigned_crc_syncframes: 0,
+                }
+            }
             Codec::Ac3(a) => a.finish(&self.options, self.pushed, sink, elapsed)?,
         };
-        members.sort_by_key(|(id, _)| *id);
+        finished.members.sort_by_key(|(id, _)| *id);
         self.walking.finish(self.pushed);
-        Ok((format, members))
+        Ok(finished)
     }
 
     /// Tells `sink` everything decoded so far: what waits for the checks of
@@ -777,6 +799,9 @@ impl StreamDecoder {
                 self.every == Some(Every::Programmes),
             )))
         } else {
+            if pcm.on_crc_error.is_some() {
+                return Err(refusal(crate::api::CRC_ERROR_IS_EAC3));
+            }
             if self.every == Some(Every::Programmes) {
                 return Err(refusal(EVERY_PROGRAMME_IS_AC3));
             }
@@ -1555,10 +1580,6 @@ struct Groups {
     /// a channel a later core does not carry.
     channels: Vec<oadec_eac3::ChannelLoc>,
     silence: Vec<f32>,
-    /// Where each independent frame starts, by its count from 0: where the
-    /// frame group of that index starts.
-    starts: VecDeque<(u64, u64)>,
-    independents: u64,
     changed: bool,
     stopped: Option<(u64, u64)>,
     samples: u64,
@@ -1571,27 +1592,37 @@ struct Groups {
 #[derive(Debug)]
 enum Out {
     Event(StreamEvent),
-    Pcm(u64, Vec<u8>),
+    Pcm(u64, Vec<u8>, u64, usize),
+}
+
+impl Out {
+    fn tell(self, id: u8, sink: &mut dyn EverySink) -> Result<()> {
+        match self {
+            Self::Event(event) => sink.event(id, &event),
+            Self::Pcm(unit, bytes, leading, channels) => {
+                eac3::pcm_silence(leading, channels, |bytes| {
+                    sink.pcm(id, PcmFrame { unit, bytes })
+                })?;
+                sink.pcm(
+                    id,
+                    PcmFrame {
+                        unit,
+                        bytes: &bytes,
+                    },
+                )
+            }
+        }
+    }
 }
 
 impl Groups {
-    /// Where frame group `index` starts.
-    fn start_of(&mut self, index: u64) -> u64 {
-        while self.starts.len() > 1 && self.starts.front().is_some_and(|&(k, _)| k < index) {
-            self.starts.pop_front();
-        }
-        self.starts.front().map_or(0, |&(_, at)| at)
-    }
-
     fn event(&mut self, event: StreamEvent) {
         self.told.push(Out::Event(event));
     }
 
     fn group(&mut self, frame: &oadec_eac3::ProgramFrame) -> Result<()> {
         self.groups = self.groups.max(frame.index + 1);
-        // the starts of the groups before this one are given up here, so
-        // they are held for the groups in flight and no longer
-        let start = self.start_of(frame.index);
+        let start = frame.offset;
         let (chans, pcm) = eac3::output_channels(frame, self.core_only);
         let rate = frame.core().header.sample_rate;
         let (old, old_rate) = if let Some(opened) = self.opened {
@@ -1686,8 +1717,13 @@ impl Groups {
         let pcm = eac3::fit_channels(&self.channels, &chans, pcm, &self.silence);
         let mut bytes = Vec::new();
         eac3::interleave(&mut bytes, &pcm, &self.order, frame.samples());
-        self.samples += frame.samples() as u64;
-        self.told.push(Out::Pcm(frame.index, bytes));
+        self.samples += frame.leading_silence + frame.samples() as u64;
+        self.told.push(Out::Pcm(
+            frame.index,
+            bytes,
+            frame.leading_silence,
+            self.channels.len(),
+        ));
         Ok(())
     }
 }
@@ -1709,6 +1745,7 @@ struct Ac3 {
     lanes: Vec<Ac3Lane>,
     /// Every programme is a member, and not the one the options name.
     every: bool,
+    input_crc_failures: u64,
 }
 
 /// One programme of an AC-3 family stream as it arrives.
@@ -1750,6 +1787,7 @@ impl Ac3Lane {
                     decorrelation: eac3::decorrelation(pcm.decorrelate),
                     aht_coupling_fill: pcm.aht_coupling_fill,
                 },
+                pcm.on_crc_error.unwrap_or_default(),
                 Tally::<oadec_eac3::RuleId>::DEFAULT_MAX_PER_RULE,
             ),
             groups: Groups {
@@ -1762,8 +1800,6 @@ impl Ac3Lane {
                 order: Vec::new(),
                 channels: Vec::new(),
                 silence: Vec::new(),
-                starts: VecDeque::new(),
-                independents: 0,
                 changed: false,
                 stopped: None,
                 samples: 0,
@@ -1782,29 +1818,30 @@ impl Ac3Lane {
     fn frame(
         &mut self,
         offset: u64,
-        bytes: &[u8],
-        header: &FrameHeader,
+        input: &FrameInput<'_>,
         sink: &mut dyn EverySink,
     ) -> Result<()> {
         // With the decorrelation on, the independent frame before this one
         // waited for it: what it lets go is told where it is, as it is with
         // the decorrelation off.
+        if !self.opened
+            && self.walk.header_for(input).is_some_and(|h| {
+                h.stream_type != oadec_eac3::StreamType::Dependent && h.substream_id == self.id
+            })
+        {
+            self.open(sink)?;
+        }
         let groups = &mut self.groups;
         if let Some(at) = self
             .walk
-            .settle(Some((bytes, header)), &mut |frame| groups.group(frame))?
+            .settle(Some(input), &mut |frame| groups.group(frame))?
         {
             let found = self.listed.new_in(self.walk.diag(), self.groups.groups, at);
             self.tell(found, sink)?;
         }
-        if counts_as_a_start(header, self.id) {
-            let k = self.groups.independents;
-            self.groups.independents += 1;
-            self.groups.starts.push_back((k, offset));
-        }
         let groups = &mut self.groups;
         self.walk
-            .frame(offset, bytes, header, &mut |frame| groups.group(frame))?;
+            .frame_input(offset, input, &mut |frame| groups.group(frame))?;
         let found = self
             .listed
             .new_in(self.walk.diag(), self.groups.groups, offset);
@@ -1842,16 +1879,7 @@ impl Ac3Lane {
             sink.event(id, &StreamEvent::Finding(f))?;
         }
         for out in self.groups.told.drain(..) {
-            match out {
-                Out::Pcm(unit, bytes) => sink.pcm(
-                    id,
-                    PcmFrame {
-                        unit,
-                        bytes: &bytes,
-                    },
-                )?,
-                Out::Event(event) => sink.event(id, &event)?,
-            }
+            out.tell(id, sink)?;
         }
         Ok(())
     }
@@ -1896,16 +1924,7 @@ impl Ac3Lane {
             sink.event(id, &StreamEvent::Finding(f))?;
         }
         for out in groups.told.drain(..) {
-            match out {
-                Out::Pcm(unit, bytes) => sink.pcm(
-                    id,
-                    PcmFrame {
-                        unit,
-                        bytes: &bytes,
-                    },
-                )?,
-                Out::Event(event) => sink.event(id, &event)?,
-            }
+            out.tell(id, sink)?;
         }
         let Some(report) = eac3::Report::delivered(&options.name, pass, elapsed) else {
             return Err(crate::info::no_stream_named(&options.name));
@@ -1933,16 +1952,6 @@ impl Ac3Lane {
     }
 }
 
-/// Whether the frame `header` begins a frame group of programme `id`, whose
-/// start the lane keeps until the group is told: an independent frame of
-/// that programme. The independent frames of the other programmes begin
-/// groups the lane never tells; counted, they put the start of its group
-/// `k` at the `k`th independent frame of the stream, and were held for the
-/// length of it.
-fn counts_as_a_start(header: &FrameHeader, id: u8) -> bool {
-    header.stream_type != oadec_eac3::StreamType::Dependent && header.substream_id == id
-}
-
 impl Ac3 {
     fn new(options: &StreamOptions, every: bool) -> Self {
         let lanes = if every {
@@ -1962,6 +1971,7 @@ impl Ac3 {
             splitter: Splitter::new(eac3::READ_BYTES),
             lanes,
             every,
+            input_crc_failures: 0,
         }
     }
 
@@ -2010,20 +2020,15 @@ impl Ac3 {
                     header,
                 } => {
                     walking.at(offset);
+                    let input = FrameInput::new(bytes, &header).at(offset);
+                    if self.every && self.lanes[0].walk.conceals_crc(&input) {
+                        self.input_crc_failures += 1;
+                    }
                     for lane in &mut self.lanes {
                         if lane.failed.is_some() {
                             continue;
                         }
-                        // the first frame of a programme opens it
-                        if !lane.opened
-                            && header.stream_type != oadec_eac3::StreamType::Dependent
-                            && header.substream_id == lane.id
-                            && let Err(e) = lane.open(sink)
-                        {
-                            Self::fail(self.every, lane, e)?;
-                            continue;
-                        }
-                        if let Err(e) = lane.frame(offset, bytes, &header, sink) {
+                        if let Err(e) = lane.frame(offset, &input, sink) {
                             Self::fail(self.every, lane, e)?;
                         }
                     }
@@ -2038,7 +2043,7 @@ impl Ac3 {
         pushed: u64,
         sink: &mut dyn EverySink,
         elapsed: impl Fn() -> f64,
-    ) -> Result<(Format, Vec<(u8, MemberEnd)>)> {
+    ) -> Result<FinishedMembers> {
         self.splitter.finish();
         let mut nobody = Walking::of(None, "reading", 0);
         self.split(&mut nobody, sink)?;
@@ -2046,6 +2051,7 @@ impl Ac3 {
             splitter,
             lanes,
             every,
+            input_crc_failures: input_crc,
         } = self;
         let elapsed = elapsed();
         let mut members = Vec::new();
@@ -2067,7 +2073,13 @@ impl Ac3 {
             }
         }
         if members.is_empty() {
-            // no frame of any programme came: the stream held nothing
+            if input_crc > 0 {
+                let error = crate::calls::no_stream(format!(
+                    "could not identify any programme in {}",
+                    options.name
+                ));
+                return Err(eac3::unidentified_crc(error, input_crc));
+            }
             return Err(crate::info::no_stream_named(&options.name));
         }
         let format = members
@@ -2077,7 +2089,18 @@ impl Ac3 {
                 MemberEnd::Failed { .. } => None,
             })
             .unwrap_or(Format::Eac3);
-        Ok((format, members))
+        let reported_crc: u64 = members
+            .iter()
+            .filter_map(|(_, member)| match member {
+                MemberEnd::Ended(end) => Some(end.crc_concealed_syncframes()),
+                MemberEnd::Failed { .. } => None,
+            })
+            .sum();
+        Ok(FinishedMembers {
+            format,
+            members,
+            unassigned_crc_syncframes: input_crc.saturating_sub(reported_crc),
+        })
     }
 }
 
@@ -2364,10 +2387,18 @@ pub struct EveryEnd {
     pub format: Format,
     /// Each member, by its id in ascending order.
     pub members: Vec<(u8, MemberEnd)>,
+    /// E-AC-3 CRC failures absent from the individual programme reports.
+    pub unassigned_crc_syncframes: u64,
     /// Bytes of the stream read, once each.
     pub bytes: u64,
     /// How the queue between the reader and the decode was used.
     pub queue: QueueStats,
+}
+
+struct FinishedMembers {
+    format: Format,
+    members: Vec<(u8, MemberEnd)>,
+    unassigned_crc_syncframes: u64,
 }
 
 /// Reads `from` once, to its end, on a thread of its own, as
@@ -2398,7 +2429,11 @@ pub fn decode_reader_every(
 ) -> Result<EveryEnd> {
     let (decoder, high_water, read) =
         read_through(from, StreamDecoder::of_every(options, every), sink)?;
-    let (format, mut members) = decoder.finish_members(sink)?;
+    let FinishedMembers {
+        format,
+        mut members,
+        unassigned_crc_syncframes,
+    } = decoder.finish_members(sink)?;
     sink.flush()?;
     let mut queue = QueueStats {
         bound: QUEUE_PIECES,
@@ -2417,6 +2452,7 @@ pub fn decode_reader_every(
     Ok(EveryEnd {
         format,
         members,
+        unassigned_crc_syncframes,
         bytes: read,
         queue,
     })
@@ -2999,8 +3035,7 @@ mod tests {
     /// programme 0, is told at the byte its group begins at: where the
     /// independent frame of programme 1 that opens the group is, and not
     /// where the independent frame of that count among all the programmes
-    /// is. And where the groups begin is held for the groups in flight, not
-    /// for every independent frame of the stream.
+    /// is.
     #[test]
     fn a_change_of_layout_is_told_where_the_group_of_its_programme_begins() {
         let zero = eac3_groups("eac3-20-coupled.ec3", 0);
@@ -3032,10 +3067,6 @@ mod tests {
         let mut events = Events::default();
         let mut decoder = StreamDecoder::new(options);
         decoder.push(&stream, &mut events).expect("decoded");
-        let Some(Codec::Ac3(ac3)) = &decoder.codec else {
-            panic!("an AC-3 family stream");
-        };
-        let held = ac3.lanes[0].groups.starts.len();
         decoder.finish(&mut events).expect("finished");
         let changes: Vec<(u64, u64)> = events
             .0
@@ -3048,7 +3079,6 @@ mod tests {
             })
             .collect();
         assert_eq!(changes, [(10, starts_of_one[10])]);
-        assert!(held <= 4, "{held} group starts held");
     }
 
     fn fixture(relative: &str) -> Vec<u8> {
@@ -3083,6 +3113,7 @@ mod tests {
                     programme: None,
                     decorrelate: false,
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                    on_crc_error: None,
                     sample_format: None,
                     split_mono: false,
                     bext: false,
