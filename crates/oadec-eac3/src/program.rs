@@ -12,10 +12,11 @@
 //! feeds — hangs off one enum, so the three can never disagree with each other
 //! the way three separate `match` ladders eventually do.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::bsi::Bsi;
-use crate::decoder::{Decoded, Decoder};
+use crate::decoder::{Decoded, Decoder, FrameInput, OnCrcError};
 use crate::decorr::{Decorrelation, ProgrammeScope, Status as DecorrelationStatus};
 use crate::ecpl;
 use crate::error::{Eac3Error, Result};
@@ -408,11 +409,17 @@ pub struct ProgramLayout {
 impl ProgramLayout {
     /// Merges the channels of substream `part`, given in coded order.
     pub fn merge(&mut self, part: usize, locations: &[ChannelLoc]) -> MergeOutcome {
+        self.merge_part(part, locations, true)
+    }
+
+    fn merge_part(&mut self, part: usize, locations: &[ChannelLoc], replace: bool) -> MergeOutcome {
         let mut out = MergeOutcome::default();
         for (coded, &loc) in locations.iter().enumerate() {
             if let Some(i) = self.channels.iter().position(|c| *c == loc) {
-                self.sources[i] = (part, coded);
-                out.replaced += 1;
+                if replace {
+                    self.sources[i] = (part, coded);
+                    out.replaced += 1;
+                }
             } else if self.channels.len() < MAX_PROGRAM_CHANNELS {
                 self.channels.push(loc);
                 self.sources.push((part, coded));
@@ -647,6 +654,38 @@ struct Sub {
     inflight: VecDeque<u64>,
     /// Released frames with the group they belong to.
     ready: VecDeque<(u64, Decoded)>,
+    /// The last valid dependent map and the coded layout it describes.
+    map: Option<KnownMap>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KnownMap {
+    layout: (u8, bool),
+    custom: Option<u16>,
+}
+
+impl Sub {
+    fn previous_map(&self, header: &FrameHeader) -> Option<Option<u16>> {
+        self.map
+            .filter(|m| m.layout == (header.acmod, header.lfeon))
+            .map(|m| m.custom)
+    }
+
+    fn conceal_map(&self, header: &FrameHeader) -> Option<Option<u16>> {
+        self.previous_map(header).or_else(|| {
+            self.ready
+                .iter()
+                .find_map(|(_, d)| Self::usable_map(d, header))
+        })
+    }
+
+    fn usable_map(d: &Decoded, header: &FrameHeader) -> Option<Option<u16>> {
+        (d.crc_ok
+            && !d.concealed
+            && (d.header.acmod, d.header.lfeon) == (header.acmod, header.lfeon)
+            && dependent_locations(&d.header, &d.bsi).is_ok())
+        .then_some(d.bsi.chanmap)
+    }
 }
 
 /// A group being assembled or waiting for its substreams.
@@ -665,6 +704,7 @@ struct GroupSlot {
 struct Held {
     bytes: Vec<u8>,
     header: FrameHeader,
+    crc: Option<bool>,
 }
 
 /// What a [`ProgramDecoder`] does when a group carries a different set of
@@ -760,6 +800,7 @@ pub struct ProgramConfig {
 pub struct ProgramDecoder {
     opts: Options,
     config: ProgramConfig,
+    on_crc_error: OnCrcError,
     subs: Vec<Sub>,
     slots: BTreeMap<SubstreamKey, usize>,
     open: Option<GroupSlot>,
@@ -813,6 +854,7 @@ impl ProgramDecoder {
         Self {
             opts,
             config,
+            on_crc_error: OnCrcError::default(),
             subs: Vec::new(),
             slots: BTreeMap::new(),
             open: None,
@@ -840,6 +882,16 @@ impl ProgramDecoder {
     #[must_use]
     pub fn with_ecpl_model(mut self, model: ecpl::Model) -> Self {
         self.ecpl_model = model;
+        self
+    }
+
+    /// Sets the CRC policy of every substream for frames fed from now on.
+    #[must_use]
+    pub fn with_crc_policy(mut self, policy: OnCrcError) -> Self {
+        self.on_crc_error = policy;
+        for sub in &mut self.subs {
+            sub.dec.set_on_crc_error(policy);
+        }
         self
     }
 
@@ -872,6 +924,7 @@ impl ProgramDecoder {
             dec.set_decorrelation(self.config.decorrelation, ProgrammeScope::Unknown);
         }
         dec.set_aht_coupling_fill(self.config.aht_coupling_fill);
+        dec.set_on_crc_error(self.on_crc_error);
         dec
     }
 
@@ -916,6 +969,7 @@ impl ProgramDecoder {
             dec,
             inflight: VecDeque::new(),
             ready: VecDeque::new(),
+            map: None,
         });
         self.slots.insert(key, s);
         s
@@ -941,7 +995,14 @@ impl ProgramDecoder {
     /// Only from flushing a decoder: after a failed frame, or one holding a
     /// group back.
     pub fn push(&mut self, bytes: &[u8], header: &FrameHeader) -> Result<()> {
-        let settled = self.settle(Some((bytes, header)));
+        self.push_input(&FrameInput::new(bytes, header))
+    }
+
+    /// [`Self::push`] with a checksum shared with [`Self::settle_input`].
+    #[doc(hidden)]
+    pub fn push_input(&mut self, input: &FrameInput<'_>) -> Result<()> {
+        let settled = self.settle_input(Some(input));
+        let FrameInput { bytes, header, .. } = *input;
         let dependent = header.stream_type == StreamType::Dependent;
         let pushed = if self.defer
             && !dependent
@@ -953,10 +1014,11 @@ impl ProgramDecoder {
             self.held = Some(Held {
                 bytes: bytes.to_vec(),
                 header: header.clone(),
+                crc: input.crc.get().copied(),
             });
             Ok(())
         } else {
-            self.take(bytes, header, ProgrammeScope::Unknown)
+            self.take(input, ProgrammeScope::Unknown)
         };
         settled.and(pushed)
     }
@@ -980,13 +1042,42 @@ impl ProgramDecoder {
     ///
     /// As [`Self::push`].
     pub fn settle(&mut self, next: Option<(&[u8], &FrameHeader)>) -> Result<()> {
+        self.settle_input(
+            next.map(|(bytes, header)| FrameInput::new(bytes, header))
+                .as_ref(),
+        )
+    }
+
+    /// [`Self::settle`] with a checksum shared with [`Self::push_input`].
+    #[doc(hidden)]
+    pub fn settle_input(&mut self, next: Option<&FrameInput<'_>>) -> Result<()> {
         let Some(held) = self.held.take() else {
             return Ok(());
         };
         let scope = match next {
-            Some((bytes, h)) if h.stream_type == StreamType::Dependent => {
-                let seven_one = Bsi::parse(bytes, h)
-                    .is_ok_and(|bsi| crate::decorr::is_seven_one(&held.header, h, &bsi));
+            Some(input) if input.header.stream_type == StreamType::Dependent => {
+                let h = input.header;
+                let bsi = if self.conceals_crc(input) {
+                    let key = (h.stream_type as u8, h.substream_id);
+                    self.slots
+                        .get(&key)
+                        .and_then(|&s| {
+                            let sub = &self.subs[s];
+                            sub.ready
+                                .iter()
+                                .rev()
+                                .find_map(|(_, d)| Sub::usable_map(d, h))
+                                .or_else(|| sub.previous_map(h))
+                        })
+                        .map(|chanmap| Bsi {
+                            chanmap,
+                            ..Bsi::default()
+                        })
+                } else {
+                    Bsi::parse(input.bytes, h).ok()
+                };
+                let seven_one =
+                    bsi.is_some_and(|bsi| crate::decorr::is_seven_one(&held.header, h, &bsi));
                 if seven_one {
                     ProgrammeScope::SevenOne
                 } else {
@@ -995,7 +1086,19 @@ impl ProgramDecoder {
             }
             _ => ProgrammeScope::CoreOnly,
         };
-        self.take(&held.bytes, &held.header, scope)
+        let input = FrameInput {
+            bytes: &held.bytes,
+            header: &held.header,
+            crc: held.crc.map_or_else(OnceCell::new, OnceCell::from),
+        };
+        self.take(&input, scope)
+    }
+
+    /// Whether this syncframe's body is withheld from the delivery pass.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn conceals_crc(&self, input: &FrameInput<'_>) -> bool {
+        input.crc_concealed(self.on_crc_error)
     }
 
     /// Whether an independent frame waits for the frame after it
@@ -1007,7 +1110,8 @@ impl ProgramDecoder {
 
     /// What [`Self::push`] does with a frame, the independent frame of the
     /// programme told `scope` where the decorrelation is on.
-    fn take(&mut self, bytes: &[u8], header: &FrameHeader, scope: ProgrammeScope) -> Result<()> {
+    fn take(&mut self, input: &FrameInput<'_>, scope: ProgrammeScope) -> Result<()> {
+        let header = input.header;
         let key = (header.stream_type as u8, header.substream_id);
         let dependent = header.stream_type == StreamType::Dependent;
         // Dependent substreams immediately follow the independent substream
@@ -1073,7 +1177,7 @@ impl ProgramDecoder {
             self.core_scope = scope;
             scope
         };
-        self.feed(slot, group, bytes, header, scope)
+        self.feed(slot, group, input, scope)
     }
 
     /// Decodes a frame of the programme's substream in `slot`, of `group`,
@@ -1087,10 +1191,10 @@ impl ProgramDecoder {
         &mut self,
         slot: usize,
         group: u64,
-        bytes: &[u8],
-        header: &FrameHeader,
+        input: &FrameInput<'_>,
         scope: ProgrammeScope,
     ) -> Result<()> {
+        let header = input.header;
         let key = (header.stream_type as u8, header.substream_id);
         let dependent = header.stream_type == StreamType::Dependent;
         let counting = self.config.decorrelation != Decorrelation::Off;
@@ -1102,7 +1206,7 @@ impl ProgramDecoder {
         }
         sub.inflight.push_back(group);
         let held = sub.dec.holds_a_frame();
-        match sub.dec.decode(bytes) {
+        match sub.dec.decode_input(input) {
             Ok(out) => {
                 // a call renders a frame unless it began holding one
                 if counting && (held || !sub.dec.holds_a_frame()) {
@@ -1134,7 +1238,7 @@ impl ProgramDecoder {
                     // it: a group without one has no audio, and a group left
                     // out makes everything after it early. A frame of silence
                     // stands in for the frame, in its group and in its turn.
-                    let out = sub.dec.conceal(bytes, header)?;
+                    let out = sub.dec.conceal_input(input)?;
                     if counting && (held || !sub.dec.holds_a_frame()) {
                         tally(&mut self.decorrelated, sub.dec.decorrelation_status());
                     }
@@ -1365,6 +1469,24 @@ impl ProgramDecoder {
                 }
                 self.release_front();
             }
+            // A damaged leading dependent cannot supply its custom channel
+            // map. Within the normal queue bound, let a trustworthy map
+            // arrive before fixing the output layout from the first group.
+            if !self.finished
+                && self.pending.len() < MAX_PENDING_GROUPS
+                && self.pending.front().is_some_and(|g| {
+                    g.members.iter().any(|&s| {
+                        let sub = &self.subs[s];
+                        sub.ready.front().is_some_and(|(_, d)| {
+                            d.crc_concealed
+                                && d.header.stream_type == StreamType::Dependent
+                                && sub.conceal_map(&d.header).is_none()
+                        })
+                    })
+                })
+            {
+                return None;
+            }
             let g = self.pending.pop_front()?;
             // a group whose independent substream failed produced no audio
             let Some(core) = g.core else {
@@ -1383,8 +1505,9 @@ impl ProgramDecoder {
     fn assemble(&mut self, g: &GroupSlot, core: usize) -> Option<ProgramFrame> {
         let mut parts: Vec<Part> = Vec::with_capacity(g.members.len());
         for &s in &g.members {
-            let key = self.subs[s].key;
-            let (_, decoded) = self.subs[s].ready.pop_front()?;
+            let sub = &mut self.subs[s];
+            let key = sub.key;
+            let (_, decoded) = sub.ready.pop_front()?;
             if s != core {
                 let ch = &parts[0].decoded.header;
                 if decoded.header.blocks != ch.blocks
@@ -1400,15 +1523,32 @@ impl ProgramDecoder {
                     continue;
                 }
             }
-            match dependent_locations(&decoded.header, &decoded.bsi) {
+            let header = &decoded.header;
+            let locations = if decoded.crc_concealed && s != core {
+                let bsi = Bsi {
+                    chanmap: sub.conceal_map(header).flatten(),
+                    ..Bsi::default()
+                };
+                dependent_locations(header, &bsi)
+            } else {
+                dependent_locations(header, &decoded.bsi)
+            };
+            match locations {
                 Ok(l) => {
-                    if l.lfe_implied {
+                    if s != core && decoded.crc_ok && !decoded.concealed {
+                        sub.map = Some(KnownMap {
+                            layout: (header.acmod, header.lfeon),
+                            custom: decoded.bsi.chanmap,
+                        });
+                    }
+                    let lfe_implied = l.lfe_implied && !decoded.crc_concealed;
+                    if lfe_implied {
                         self.stats.lfe_implied += 1;
                     }
                     parts.push(Part {
                         key,
                         locations: l.locations,
-                        lfe_implied: l.lfe_implied,
+                        lfe_implied,
                         decoded,
                     });
                 }
@@ -1426,7 +1566,7 @@ impl ProgramDecoder {
         }
         let mut layout = ProgramLayout::default();
         for (i, part) in parts.iter().enumerate() {
-            let out = layout.merge(i, &part.locations);
+            let out = layout.merge_part(i, &part.locations, !part.decoded.crc_concealed);
             if out.over_capacity > 0 {
                 self.stats.over_capacity += u64::try_from(out.over_capacity).unwrap_or(u64::MAX);
                 self.stats.dependent_dropped += 1;
@@ -1898,6 +2038,7 @@ mod tests {
             transproc: Vec::new(),
             tail_overrun: false,
             concealed: false,
+            crc_concealed: false,
             breaches: Vec::new(),
         }
     }

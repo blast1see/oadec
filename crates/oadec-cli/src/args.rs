@@ -112,6 +112,22 @@ impl From<OnErrorArg> for OnError {
     }
 }
 
+/// `--on-crc-error`: what an E-AC-3 decode does with a failed checksum.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum OnCrcErrorArg {
+    Conceal,
+    Decode,
+}
+
+impl From<OnCrcErrorArg> for oadec_eac3::OnCrcError {
+    fn from(arg: OnCrcErrorArg) -> Self {
+        match arg {
+            OnCrcErrorArg::Conceal => Self::Conceal,
+            OnCrcErrorArg::Decode => Self::Decode,
+        }
+    }
+}
+
 /// `--order`: the channel order of the output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum OrderArg {

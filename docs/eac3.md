@@ -1041,6 +1041,30 @@ other frames are at 111,2 to 118,0 dB and their lowest tenth under 101,6 to
 rule says something of an encoder
 (`audit/evidence/engine-round-2026-11/62-a-library-read-from-end-to-end.json`).
 
+## A frame with a failed CRC
+
+By default, `decode` checks a complete E-AC-3 syncframe's CRC before reading
+its body, as required by ETSI TS 102 366 V1.4.1, E.2.2. A failed check gives
+256 samples of concealment per coded block. Zero transform coefficients let
+the previous frame fade out through the shared block. For a failed dependent
+substream, a valid core still supplies its channels, and the dependent's
+additional channels are concealed using the last usable channel map. Where a
+dependent starts with a failed CRC, the decoder can wait for its first valid
+map within the programme's existing lookahead limit.
+
+JOC matrices, clip gain and object metadata already read from valid frames
+hold through a concealed carrier. It supplies no metadata events. An initial
+run of concealed carriers takes its full place on the object timeline. Once
+usable JOC and OAMD describe the programme, object audio begins with silence
+for that interval. Without a usable programme, object output ends with an
+error.
+
+`decode --on-crc-error decode` reads the body even when the checksum fails,
+as in 0.19.0. A decode that delivers output with CRC failures reports them and
+exits 7 under either policy. AC-3 keeps its existing checksum handling under
+both policies. `verify`, `info`, `oamd`, `emdf` and `census` keep inspecting
+the coded stream so they can report what it contains.
+
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
@@ -1051,10 +1075,9 @@ the frame before it fades out over the block the two share, and the frame
 after it fades in over its first. It is what a TrueHD access unit that does
 not decode gets (`docs/truehd.md`), and for the same reason.
 
-The frame is counted, `frame.decode`, and its checksum is still read: a frame
-that would not decode and fails its checksum is reported as both, which tells
-a frame damaged on the way from one that was written so. It says nothing
-else. Its level, its downmix and its coding tools are not counted, and the
+The frame is counted, `frame.decode`, and its checksum is still read when the
+decoder tried to read the body. A syntax error and a failed checksum are
+reported as separate findings. Its level, downmix and coding tools are not counted, and the
 metadata container that went with its audio is not a second loss: over the
 frame the matrices of the frame before hold, and the objects are as long as
 the stream. A decode says what it wrote, and exits 7:

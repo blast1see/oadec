@@ -649,23 +649,30 @@ fn findings(report: &Value) -> Vec<(String, u64, u64)> {
 /// An independent frame waits for the frame after it with the option, and
 /// what it finds is still filed where it is: of a damaged stream the
 /// findings, their units and their bytes, the verdict and the exit code
-/// are what they are without the option, from a file and from a pipe; the
-/// frames that would not decode are said to be concealed.
+/// are what they are without the option, from a file and from a pipe.
 #[test]
 fn the_findings_are_where_they_are_without_it() {
-    let dir = temp("findings");
+    for (policy, rule) in [("conceal", "frame.crc"), ("decode", "frame.decode")] {
+        check_findings(policy, rule);
+    }
+}
+
+fn check_findings(policy: &str, rule: &str) {
+    let dir = temp(policy);
     let stream = damaged_stereo();
     let path = dir.join("damaged.ec3");
     std::fs::write(&path, &stream).unwrap();
-    let (plain, without, _) = reported(&path, &[], &dir, "plain");
-    let (run, with, _) = reported(&path, &["--decorrelate"], &dir, "with");
+    let (plain, without, _) = reported(&path, &["--on-crc-error", policy], &dir, "plain");
+    let (run, with, _) = reported(
+        &path,
+        &["--decorrelate", "--on-crc-error", policy],
+        &dir,
+        "with",
+    );
     assert_eq!(run.status.code(), plain.status.code());
     assert_eq!(run.status.code(), Some(7), "{}", text(&run.stderr));
     let found = findings(&without);
-    assert!(
-        found.iter().any(|(rule, ..)| rule == "frame.decode"),
-        "{found:?}"
-    );
+    assert!(found.iter().any(|(found, ..)| found == rule), "{found:?}");
     assert_eq!(findings(&with), found);
     assert_eq!(with["findings"], without["findings"]);
     assert_eq!(with["verdict"], without["verdict"]);
@@ -684,6 +691,8 @@ fn the_findings_are_where_they_are_without_it() {
             "-",
             "--format",
             "pcm",
+            "--on-crc-error",
+            policy,
             "--decorrelate",
             "--json",
         ],

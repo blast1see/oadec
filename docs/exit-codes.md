@@ -115,14 +115,16 @@ page ([`testing-tools.md`](testing-tools.md)).
 
 ## What a fault does
 
-The output is still written. Throwing away audio that decodes is the wrong
-trade, and it is the trade this project already declined once, over a frame in
-*title-172* that three decoders agree on. A TrueHD access unit that does
+The output is still written. A TrueHD access unit that does
 not decode is written too, as silence in its place, so the programme keeps its
 length; `decode --on-error stop` ends the decode there instead (exit 2), as it
-did before. A frame of AC-3 or E-AC-3 that does not decode is a frame of
-silence in its place as well, and for the same reason. What changes is that
-the run says what it found and does not exit clean:
+did before. An independent AC-3 or E-AC-3 frame that does not decode is
+replaced with overlapping silence. A complete E-AC-3 syncframe that fails its CRC
+is concealed by default. `--on-crc-error decode` selects the old audio and
+metadata behaviour. Either policy reports the failed CRC and exits 7 when
+it delivers output. A concealed carrier does not also count as a missing
+EMDF container. An object decode that never finds usable JOC and OAMD exits
+with the usual missing-programme error (2).
 
 ```text
 integrity: 1 CRC failures
@@ -294,6 +296,7 @@ for a measurement that is a wrong number under a right name.
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has one programme (`--core-only` writes the channels of its independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 | `--on-error` | a TrueHD stream | an AC-3 or E-AC-3 stream |
+| `--on-crc-error` | decode of an AC-3 or E-AC-3 stream, including object outputs and renders. AC-3 retains its checksum handling | a TrueHD stream |
 | `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, and `-p all` |
 | `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, and an object output |
 | `--order` (`decode`) | a sample output | an object output, which has the order of its format |

@@ -1606,6 +1606,7 @@ pub(crate) struct Pass {
     /// Frames of the independent substream that would not decode and came
     /// as silence in their place, and the first of them.
     concealed: u64,
+    crc_concealed: u64,
     first_concealed: Option<u64>,
     /// The programme whose decode the experimental decorrelation was on
     /// for (`--decorrelate`); `None` with it off, and then nothing is said
@@ -2503,9 +2504,10 @@ fn pass(
     source: &Source,
     opts: Options,
     config: ProgramConfig,
+    on_crc_error: oadec_eac3::OnCrcError,
     on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
-    pass_while(source, opts, config, &|| true, on_pcm)
+    pass_while(source, opts, config, on_crc_error, &|| true, on_pcm)
 }
 
 /// [`pass`], given up with an error at the first syncframe at which `go_on`
@@ -2514,6 +2516,7 @@ fn pass_while(
     source: &Source,
     opts: Options,
     config: ProgramConfig,
+    on_crc_error: oadec_eac3::OnCrcError,
     go_on: &dyn Fn() -> bool,
     on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
@@ -2521,6 +2524,7 @@ fn pass_while(
         source,
         opts,
         config,
+        on_crc_error,
         &|_| go_on(),
         Diag::DEFAULT_MAX_PER_RULE,
         on_pcm,
@@ -2534,13 +2538,14 @@ fn pass_listing(
     source: &Source,
     opts: Options,
     config: ProgramConfig,
+    on_crc_error: oadec_eac3::OnCrcError,
     go_on: &dyn Fn(&Pass) -> bool,
     listed: usize,
     mut on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
     // The walk is told from two places that are two closures: the syncframes
     // of the bytes, and what is between them.
-    let walk = std::cell::RefCell::new(Walk::new(opts, config, listed));
+    let walk = std::cell::RefCell::new(Walk::new(opts, config, on_crc_error, listed));
     let (_, sync_errors, skipped) = for_each_frame_and_gap(
         source,
         |offset, bytes, header| {
@@ -2577,11 +2582,16 @@ impl Walk {
         self.dec.config()
     }
 
-    pub(crate) fn new(opts: Options, config: ProgramConfig, listed: usize) -> Self {
+    pub(crate) fn new(
+        opts: Options,
+        config: ProgramConfig,
+        on_crc_error: oadec_eac3::OnCrcError,
+        listed: usize,
+    ) -> Self {
         let decorrelating = (config.decorrelation != oadec_eac3::Decorrelation::Off)
             .then(|| config.programme.unwrap_or(0));
         Self {
-            dec: ProgramDecoder::with_config(opts, config),
+            dec: ProgramDecoder::with_config(opts, config).with_crc_policy(on_crc_error),
             p: Pass {
                 decorrelating,
                 ..Pass::default()
@@ -2608,13 +2618,13 @@ impl Walk {
     /// waiting frame let go where that frame is.
     pub(crate) fn settle(
         &mut self,
-        next: Option<(&[u8], &FrameHeader)>,
+        next: Option<&oadec_eac3::FrameInput<'_>>,
         mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
     ) -> Result<Option<u64>> {
         let Some(held_at) = self.held_at.take() else {
             return Ok(None);
         };
-        self.dec.settle(next)?;
+        self.dec.settle_input(next)?;
         while let Some(frame) = self.dec.pop() {
             account(&mut self.p, &frame, &mut on_pcm, &mut self.diag)?;
         }
@@ -2630,14 +2640,34 @@ impl Walk {
         offset: u64,
         bytes: &[u8],
         header: &FrameHeader,
+        on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+    ) -> Result<()> {
+        self.frame_input(offset, &oadec_eac3::FrameInput::new(bytes, header), on_pcm)
+    }
+
+    pub(crate) fn frame_input(
+        &mut self,
+        offset: u64,
+        input: &oadec_eac3::FrameInput<'_>,
         mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
     ) -> Result<()> {
         // the independent frame before this one, if it waited for this one
-        self.settle(Some((bytes, header)), on_pcm)?;
+        self.settle(Some(input), on_pcm)?;
+        let header = input.header();
         self.p
             .order
             .frame(header, Location::byte(offset), &mut self.diag);
         self.p.disc.frame(header);
+        let bytes = if header.blocks < 6
+            && header.substream_id == 0
+            && header.stream_type != oadec_eac3::StreamType::Dependent
+            && self.dec.conceals_crc(input)
+        {
+            // A short frame's conversion sync bit is in its untrusted BSI.
+            &[]
+        } else {
+            input.bytes()
+        };
         self.p.profile.frame(bytes, header);
         let p = &mut self.p;
         let key = (header.stream_type as u8, header.substream_id);
@@ -2646,7 +2676,7 @@ impl Walk {
             oadec_eac3::StreamType::Dependent => p.dependent += 1,
             _ => p.independent += 1,
         }
-        self.dec.push(bytes, header)?;
+        self.dec.push_input(input)?;
         while let Some(frame) = self.dec.pop() {
             account(p, &frame, &mut on_pcm, &mut self.diag)?;
         }
@@ -2973,6 +3003,11 @@ fn account(
     let index = frame.index;
     let d = frame.core();
     p.frames += 1;
+    p.crc_concealed += frame
+        .parts
+        .iter()
+        .filter(|p| p.decoded.crc_concealed)
+        .count() as u64;
     p.disc.channels = p.disc.channels.max(frame.layout.channels.len());
     p.profile.coded(frame);
     for part in frame.parts.iter().skip(1) {
@@ -3044,16 +3079,18 @@ fn account(
     // as the container. It is read before the scan, because a frame that
     // carries no skip field at all is a lost container exactly where the
     // substream declares one.
-    let extension = frame.metadata_part().decoded.bsi.joc_extension();
-    let declares_joc = matches!(extension, Some((true, _)));
-    p.emdf.scan_frame(
-        index,
-        &frame.metadata_part().decoded.skip_fields,
-        declares_joc,
-        diag,
-    );
-    if p.metadata_bsi.is_none() {
-        p.metadata_bsi = Some(frame.metadata_part().decoded.bsi.clone());
+    let carrier = &frame.metadata_part().decoded;
+    let extension = carrier.bsi.joc_extension();
+    if !carrier.crc_concealed {
+        p.emdf.scan_frame(
+            index,
+            &carrier.skip_fields,
+            matches!(extension, Some((true, _))),
+            diag,
+        );
+        if p.metadata_bsi.is_none() {
+            p.metadata_bsi = Some(carrier.bsi.clone());
+        }
     }
     if let Some((true, complexity)) = extension
         && let Some(total) = p.emdf.oamd_total
@@ -3326,6 +3363,10 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
             &format!("CRC failures in dependent substream {id}"),
         );
     }
+    f.note(
+        p.crc_concealed,
+        "E-AC-3 syncframes concealed after CRC failure",
+    );
     f.first_problem(p.first_fault.as_deref());
     f
 }
@@ -3498,6 +3539,9 @@ fn pass_json(
     let mut report = report;
     if let Some(said) = decorrelation_json(p) {
         report["decorrelation"] = said;
+    }
+    if p.crc_concealed > 0 {
+        report["crc_concealed_syncframes"] = json!(p.crc_concealed);
     }
     Some(report)
 }
@@ -3881,7 +3925,7 @@ fn print_pass(
         "Integrity:         {} decode errors, {} CRC failures, {} frames ending inside the frame tail",
         p.decode_errors, p.crc_failures, p.tail_overruns
     )?;
-    if p.concealed > 0 && p.heard > 0 {
+    if p.concealed > 0 && p.heard > 0 && p.crc_concealed == 0 {
         // what was written in the place of the frames that would not decode
         writeln!(
             out,
@@ -4214,6 +4258,7 @@ pub fn report_with(source: &Source, options: &ReportOptions) -> Result<Report> {
             ..Options::default()
         },
         programme(options.programme),
+        oadec_eac3::OnCrcError::Decode,
         &|_| true,
         options.max_per_rule,
         |_| Ok(()),
@@ -4239,6 +4284,7 @@ pub fn report_from<R: Read>(
             ..Options::default()
         },
         programme(options.programme),
+        oadec_eac3::OnCrcError::Decode,
         options.max_per_rule,
     ));
     crate::pipeline::Pass::run(input, name, watcher, &mut [&mut walking])?;
@@ -4304,6 +4350,7 @@ impl WalkStage {
                 ..Options::default()
             },
             ProgramConfig::default(),
+            oadec_eac3::OnCrcError::Decode,
             Diag::DEFAULT_MAX_PER_RULE,
         ))
     }
@@ -4515,7 +4562,14 @@ fn check_pass(source: &Source, go_on: &dyn Fn() -> bool) -> Result<(Pass, u64, u
         samples: false,
         ..Options::default()
     };
-    pass_while(source, unheard, ProgramConfig::default(), go_on, |_| Ok(()))
+    pass_while(
+        source,
+        unheard,
+        ProgramConfig::default(),
+        oadec_eac3::OnCrcError::Decode,
+        go_on,
+        |_| Ok(()),
+    )
 }
 
 /// Options of `decode` for AC-3 family streams.
@@ -4537,6 +4591,8 @@ pub struct DecodeOptions {
     /// What the coefficients without bits of a hybrid-transform coupling
     /// channel give ([`ProgramConfig::aht_coupling_fill`]).
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
+    /// What to do with E-AC-3 frames that fail their checksum.
+    pub on_crc_error: Option<oadec_eac3::OnCrcError>,
     /// The sample format written (`--sample-format`); `None` for the 32-bit
     /// floats the decode makes.
     pub sample_format: Option<crate::decode::WavSample>,
@@ -4638,6 +4694,7 @@ pub fn decode_into(
             samples: true,
         },
         program_config(opts),
+        opts.on_crc_error.unwrap_or_default(),
         |frame| {
             let (chans, pcm) = output_channels(frame, opts.core_only);
             if !header_written {
@@ -4875,6 +4932,7 @@ pub fn compare(
             samples: true,
         },
         programme(opts.programme),
+        oadec_eac3::OnCrcError::Decode,
         |frame| {
             let (chans, pcm) = output_channels(frame, opts.core_only);
             if order.is_empty() {
@@ -5768,6 +5826,7 @@ mod tests {
                 &source,
                 Options::default(),
                 ProgramConfig::default(),
+                oadec_eac3::OnCrcError::Decode,
                 &|_| true,
                 Diag::DEFAULT_MAX_PER_RULE,
                 |_| Ok(()),
@@ -8022,6 +8081,7 @@ mod r7_core_only {
             programme: None,
             decorrelate: false,
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+            on_crc_error: None,
             sample_format: None,
             split_mono: false,
             bext: false,
@@ -8145,6 +8205,7 @@ mod r8_aht_coupling_fill {
             programme: None,
             decorrelate: false,
             aht_coupling_fill: fill,
+            on_crc_error: None,
             sample_format: None,
             split_mono: false,
             bext: false,
@@ -8162,7 +8223,12 @@ mod r8_aht_coupling_fill {
         ] {
             let config = program_config(&options(fill));
             assert_eq!(config.aht_coupling_fill, fill);
-            let walk = Walk::new(Options::default(), config, 0);
+            let walk = Walk::new(
+                Options::default(),
+                config,
+                oadec_eac3::OnCrcError::default(),
+                0,
+            );
             assert_eq!(walk.config().aht_coupling_fill, fill, "{fill:?}");
         }
         assert_eq!(

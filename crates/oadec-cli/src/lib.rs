@@ -328,6 +328,10 @@ enum Command {
         /// leaves the output that much shorter.
         #[arg(long, value_enum, value_name = "MODE")]
         on_error: Option<OnErrorArg>,
+        /// Conceal an E-AC-3 frame with a failed checksum (default), or
+        /// decode its body. Both modes report CRC failures.
+        #[arg(long, value_enum, value_name = "MODE")]
+        on_crc_error: Option<args::OnCrcErrorArg>,
         /// TrueHD: begin the output this many seconds into the stream, at the
         /// first access unit at or after it that carries a major sync. What is
         /// written is the tail of a full decode, sample for sample, because a
@@ -1128,6 +1132,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             binaural_lfe,
             keep_duplicates,
             on_error,
+            on_crc_error,
             start,
             threads,
             metadata_only,
@@ -1239,6 +1244,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             let fill_given: Option<oadec_eac3::frame::AhtCouplingFill> =
                 aht_coupling_fill.map(Into::into);
             let aht_coupling_fill = fill_given.unwrap_or_default();
+            let on_crc_error = on_crc_error.map(oadec_eac3::OnCrcError::from);
             // An option that is absent is told from one given at its default,
             // which is what lets one that does not apply be refused.
             let given_for_objects = no_bed_conform
@@ -1326,6 +1332,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     channel_options: core_only || decorrelate || programme.is_some(),
                     keep_duplicates,
                     on_error,
+                    on_crc_error,
                     threads,
                     no_dither,
                     no_tpnp,
@@ -1397,6 +1404,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         ecpl_full: ecpl_spec,
                         decorrelate,
                         aht_coupling_fill,
+                        on_crc_error,
                         ..api::PcmOptions::default()
                     },
                     fill_given,
@@ -1425,6 +1433,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     Some(EVERY_IS_FILES)
                 } else if threads.is_some() {
                     Some(EVERY_IS_ON_ONE_THREAD)
+                } else if on_crc_error.is_some() {
+                    Some(api::CRC_ERROR_IS_EAC3)
                 } else {
                     None
                 };
@@ -1582,6 +1592,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         keep_duplicates,
                         start,
                         on_error,
+                        on_crc_error,
                         core_only,
                         dither: !no_dither,
                         tpnp: !no_tpnp,
@@ -1664,6 +1675,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // option that reads as applied while changing nothing is the
                     // defect named below.
                     Err(anyhow::anyhow!(api::ON_ERROR_IS_TRUEHD))
+                } else if on_crc_error.is_some() && !eac3::is_eac3(&source).unwrap_or(false) {
+                    Err(anyhow::anyhow!(api::CRC_ERROR_IS_EAC3))
                 } else if start.is_some()
                     && (eac3::is_eac3(&source).unwrap_or(false)
                         || matches!(format, Format::Damf | Format::Adm))
@@ -1745,6 +1758,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                 low_band: joc_low_band,
                                 phase: joc_phase,
                                 low_fir: joc_low_fir,
+                                on_crc_error,
                             },
                             core: oadec_eac3::Options {
                                 dither: !no_dither,
@@ -1815,6 +1829,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                 programme,
                                 decorrelate,
                                 aht_coupling_fill,
+                                on_crc_error,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
                                 bext,

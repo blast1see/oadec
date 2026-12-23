@@ -41,6 +41,10 @@ a change of channels there ends the set later than in a complete decode.
 Use [`oadec verify`](exit-codes.md)
 for more thorough stream checks.
 
+On E-AC-3, a carrier with a failed CRC takes its full duration on the metadata
+clock without adding events. `--on-crc-error decode` selects the checksum
+handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc).
+
 | Input, output or option | Behaviour with `--metadata-only` |
 |---|---|
 | Named input or stdin (`-`) | Both accepted |
@@ -48,6 +52,7 @@ for more thorough stream checks.
 | `--no-bed-conform`, `--warp-mode`, `--trim-mode`, `--fps`, `--all-events`, `--isf` | Apply to the header and events as in a complete set |
 | `--on-layout-change split`, `--keep-duplicates` | TrueHD only, as for a complete set |
 | `--sparse-as-printed` | E-AC-3 JOC metadata parsing |
+| `--on-crc-error conceal\|decode` | E-AC-3 only. Concealment is the default |
 | ADM, other sample formats, `--render`, `--render-timing`, `--split-mono`, `--start` | Refused |
 | `--report`, `--json`, `--events` | Accepted. The report says `"audio_written": false` |
 | `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |

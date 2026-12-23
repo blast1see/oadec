@@ -258,8 +258,12 @@ decode of the file; a test holds it on every object fixture, with and without
 `--warp-mode`, and a stream longer than the memory a decode is allowed
 (`cli_stdin.rs`).
 
-An E-AC-3 stream was decoded to objects in one pass already; its programme
-is that of the first Object Audio Metadata payload, and nothing else changes.
+An E-AC-3 stream is decoded to objects in one pass. The CRC policy is the same
+as from a file. With the default policy, a damaged carrier contributes its
+coded duration without updating the object timeline. At the start of a
+stream the decoder counts that duration until it can open the output with
+usable JOC and Object Audio Metadata. It keeps a sample count for the silent
+prefix, and writes silence once the output opens.
 A TrueHD stream takes its programme (the bed and the number of objects) from
 the major sync, as from a file. The checks of `verify`, which a decode of a
 file runs over a second read of the file on a thread of their own, are given

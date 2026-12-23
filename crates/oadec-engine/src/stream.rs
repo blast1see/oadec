@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use oadec_diag::{Rule, Tally};
-use oadec_eac3::FrameHeader;
+use oadec_eac3::{FrameHeader, FrameInput};
 use oadec_truehd::{Extractor, Unit};
 
 use crate::api::{
@@ -777,6 +777,9 @@ impl StreamDecoder {
                 self.every == Some(Every::Programmes),
             )))
         } else {
+            if pcm.on_crc_error.is_some() {
+                return Err(refusal(crate::api::CRC_ERROR_IS_EAC3));
+            }
             if self.every == Some(Every::Programmes) {
                 return Err(refusal(EVERY_PROGRAMME_IS_AC3));
             }
@@ -1749,6 +1752,7 @@ impl Ac3Lane {
                     decorrelation: eac3::decorrelation(pcm.decorrelate),
                     aht_coupling_fill: pcm.aht_coupling_fill,
                 },
+                pcm.on_crc_error.unwrap_or_default(),
                 Tally::<oadec_eac3::RuleId>::DEFAULT_MAX_PER_RULE,
             ),
             groups: Groups {
@@ -1789,9 +1793,10 @@ impl Ac3Lane {
         // waited for it: what it lets go is told where it is, as it is with
         // the decorrelation off.
         let groups = &mut self.groups;
+        let input = FrameInput::new(bytes, header);
         if let Some(at) = self
             .walk
-            .settle(Some((bytes, header)), &mut |frame| groups.group(frame))?
+            .settle(Some(&input), &mut |frame| groups.group(frame))?
         {
             let found = self.listed.new_in(self.walk.diag(), self.groups.groups, at);
             self.tell(found, sink)?;
@@ -1803,7 +1808,7 @@ impl Ac3Lane {
         }
         let groups = &mut self.groups;
         self.walk
-            .frame(offset, bytes, header, &mut |frame| groups.group(frame))?;
+            .frame_input(offset, &input, &mut |frame| groups.group(frame))?;
         let found = self
             .listed
             .new_in(self.walk.diag(), self.groups.groups, offset);
@@ -3082,6 +3087,7 @@ mod tests {
                     programme: None,
                     decorrelate: false,
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
+                    on_crc_error: None,
                     sample_format: None,
                     split_mono: false,
                     bext: false,
