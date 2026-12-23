@@ -221,8 +221,11 @@ leaves the verdict alone. For E-AC-3 the programme decoder counts it in
 `layout_follows`, which no verdict reads; for TrueHD the checks of `verify`
 count it under `config.changed`, which the delivery leaves out of its
 verdict when it followed the change, and every other rule still counts: a
-join of two streams that breaks the timing (`timing.invalid_branch`) is a
-fault, exit 7, whether or not the change was followed. `verify` itself is not
+join of two streams at one sampling rate that breaks the timing
+(`timing.invalid_branch`) is a fault, exit 7, whether or not the change was
+followed. At a new sampling rate the timing starts again, so no branch is
+judged there; a unit that was late before it is a warning,
+`timing.missed_output`. `verify` itself is not
 told what a decode followed, and calls such a stream non-conformant as it
 always did. An object output of a TrueHD stream that splits (round 11; a set
 for each configuration) is judged the same way.
@@ -231,7 +234,9 @@ A valid TrueHD branch with an output timing jump at the same peak data rate
 raises `timing.same_rate_jump`. `timing.missed_output` reports a late unit
 whose restart interval did not fail the timing check. These warnings give
 exit 7 under `verify --fail-on warning`. Default `verify` and decode report
-the warnings and keep their verdict.
+the warnings and keep their verdict. `decode --metadata-only` of a TrueHD
+stream reports neither the warnings nor `timing.invalid_branch`; run
+`oadec verify` for them.
 
 `decode -p all` writes every presentation to a file of its own, and
 `decode --programme all` every programme; each run exits with the code of

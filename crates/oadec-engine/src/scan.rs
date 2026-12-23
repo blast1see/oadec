@@ -337,7 +337,7 @@ pub struct BranchReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_suspect_unit: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub missing_samples: Option<u32>,
+    pub shortfall_samples: Option<u32>,
 }
 
 /// Extra-data statistics.
@@ -1205,6 +1205,11 @@ impl Scan {
                     if model.config().sampling_frequency != timing.sampling_frequency
                         || model.config().samples_per_au != timing.samples_per_au =>
                 {
+                    // The restart that would have judged a late unit belongs
+                    // to another clock, as if the stream had ended here.
+                    if let Some(late) = model.pending_missed_output() {
+                        note_missed_output(&mut self.diag.tally, late);
+                    }
                     model.begin_again(timing)
                 }
                 Some(model) => model.update_config(timing),
@@ -1308,7 +1313,7 @@ impl Scan {
                 };
                 let shortfall = b.delivery_shortfall.map_or_else(String::new, |s| {
                     format!(
-                        ". First delivery shortfall at access unit {}: {} missing samples",
+                        ". First delivery shortfall at access unit {}: {} samples short",
                         s.unit, s.samples
                     )
                 });
@@ -1397,7 +1402,7 @@ impl Scan {
                     within_75ms: b.conditions.within_75ms,
                     data_rate: b.conditions.data_rate,
                     first_suspect_unit: b.delivery_shortfall.map(|s| s.unit),
-                    missing_samples: b.delivery_shortfall.map(|s| s.samples),
+                    shortfall_samples: b.delivery_shortfall.map(|s| s.samples),
                 });
             }
         }
