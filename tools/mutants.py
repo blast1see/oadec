@@ -4203,7 +4203,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     ('round 8: WP1c a zero after a zero is not muted',
      'crates/oadec-engine/src/eac3_objects.rs',
      'mute = self.splice == SpliceRule::MuteKeepOwn;',
-     'mute = self.splice == SpliceRule::MuteKeepOwn && self.last_seq != Some(0);'),
+     'mute = self.splice == SpliceRule::MuteKeepOwn && self.next_seq != Some(1);'),
     # caught by joc_configs::dolby_compat_splice_zero_run_is_exact
     ('round 8: WP1 a muted splice forgets the history',
      'crates/oadec-engine/src/eac3_objects.rs',
