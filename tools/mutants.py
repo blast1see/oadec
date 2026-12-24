@@ -8619,6 +8619,11 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/damf.rs',
      'if prev != Some(ramp) || in_file != Some(ramp) {',
      'if in_file != Some(ramp) {'),
+    # Round 18 P6: the full reading of enhanced coupling reads its channel unheard.
+    ('r18-p6-full-reading-unheard-skips-the-coefficients',
+     'crates/oadec-eac3/src/frame.rs',
+     '            && !opts.ecpl_full\n',
+     ''),
 ]
 
 
