@@ -1128,7 +1128,9 @@ Concealed:         2 frames of silence (64.0 ms) where one would not decode, the
 A frame of a dependent substream that will not decode is left out of its
 group, as it was: the programme falls back on its core there, which is the
 better audio. It is counted as `substream.decode`, and as `substream.crc` too
-when its checksum fails.
+when its checksum fails. An object output or a render made with
+`--on-crc-error decode` counts both as well, and `emdf` and `oamd` count the
+failed checksum of a frame of either kind that they cannot parse.
 
 Until this a frame that would not decode was left out of what was written. A
 shelf of a library read whole had three such frames in two tracks: two side

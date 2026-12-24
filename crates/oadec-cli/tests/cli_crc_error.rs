@@ -888,3 +888,52 @@ fn decode_mode_keeps_legacy_audio_and_truehd_refuses_the_option() {
     assert!(!out.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Every object output says the checksum of a dependent frame whose body does
+/// not decode either, once and under either policy; a frame that only fails to
+/// decode is not called a failed checksum.
+#[test]
+fn r18_p1b_object_outputs_count_the_checksum_of_an_undecodable_dependent() {
+    let dir = temp("r18-p1b-objects");
+    let source = std::fs::read(fixture("../oadec-eac3/tests/fixtures/joc-512-tones.ec3")).unwrap();
+    let parts = frames(&source);
+    let at: usize = parts[..11].iter().map(|(_, b)| b.len()).sum();
+    let (header, dependent) = &parts[11];
+    assert_eq!(header.stream_type, StreamType::Dependent);
+    let base = dir.join("out");
+    for (undecodable, failing) in [(true, true), (true, false), (false, true)] {
+        let mut frame = dependent.to_vec();
+        if undecodable {
+            let end = frame.len() - 2;
+            frame[end / 4..end].fill(0xff);
+            oadec_eac3::repair::fix_crcs(&mut frame).unwrap();
+        }
+        if failing {
+            damage(&mut frame, false);
+        }
+        let mut bytes = source.clone();
+        bytes[at..at + frame.len()].copy_from_slice(&frame);
+        for mode in [
+            &["--format", "damf"][..],
+            &["--format", "damf", "--metadata-only"],
+            &["--format", "adm"],
+            &["--format", "pcm", "--render", "5.1"],
+        ] {
+            for policy in ["decode", "conceal"] {
+                let args = ["decode", "-", "--on-crc-error", policy, "-o", path(&base)];
+                let said = status(&run(&[&args[..], mode].concat(), Some(&bytes)), 7);
+                let what = format!("{undecodable}, {failing}, {mode:?}, {policy}\n{said}");
+                let concealed = failing && policy == "conceal";
+                for (words, want) in [
+                    ("1 frames failed to decode", undecodable && !concealed),
+                    ("1 CRC failures", failing),
+                    ("1 E-AC-3 syncframes concealed", concealed),
+                ] {
+                    assert_eq!(said.contains(words), want, "{words}: {what}");
+                }
+                assert_eq!(said.contains("CRC failures"), failing, "{what}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
