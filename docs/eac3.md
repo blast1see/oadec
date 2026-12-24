@@ -1131,7 +1131,11 @@ are two kinds:
   same sizes, and the first sound frame after the damage is exactly as far
   away as the frames that belong before it are long, and is the one that comes
   after them. This holds for damage of up to two seconds, and one access unit
-  more at each end, whose frames may be damaged in part.
+  more at each end, whose frames may be damaged in part. Where the core is
+  AC-3 and has one E-AC-3 dependent, only that dependent is told by its place:
+  the core before it and the core after it have to be sound, all of them of
+  the sizes of the last eight access units or more, and the damage exactly as
+  long as the dependent.
 
 Otherwise the bytes are skipped as before, and no frame is made of them. So it
 is with the first access unit of a stream, with a stream of AC-3 alone, with a

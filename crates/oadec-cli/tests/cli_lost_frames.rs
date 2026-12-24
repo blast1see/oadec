@@ -235,6 +235,50 @@ fn overwritten_frames_are_told_by_the_sizes_of_a_steady_stream() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// On an AC-3 core the dependent whose sync word and body are both damaged is
+/// told by the two cores around it, so that a pipe does not end at a core
+/// that seems to stand alone. Anything less than that proves nothing.
+#[test]
+fn a_dependent_of_an_ac3_core_is_told_by_the_cores_around_it() {
+    let dir = temp("ac3-core");
+    let frames = frames(JOC_ON_AC3);
+    let damage = |f: &mut [u8]| {
+        f[0] ^= 1;
+        f[300] ^= 1;
+    };
+    let unit = pcm(&dir, &frames.concat(), &[]).0.len() / (frames.len() / 2);
+    for lost in [&[25][..], &[25, 27], &[17, 31]] {
+        let (expected, ..) = pcm(&dir, &failing(&frames, lost), &[]);
+        assert_eq!(expected.len(), 24 * unit);
+        let (actual, code, said) = pcm(&dir, &changed(&frames, lost, damage), &[]);
+        assert!(actual == expected, "{lost:?}: {said}");
+        assert_eq!(code, Some(7));
+    }
+    let mut cases = vec![("too early", changed(&frames, &[15], damage))];
+    for (case, at) in [("the core before", 24), ("the core behind", 26)] {
+        let mut frames = frames.clone();
+        damage(&mut frames[25]);
+        frames[at][400] ^= 1;
+        cases.push((case, frames.concat()));
+    }
+    let mut other = frames.clone();
+    damage(&mut other[25]);
+    other[25].pop();
+    cases.push(("a byte less", other.concat()));
+    other[25].extend([0; 2]);
+    cases.push(("a byte more", other.concat()));
+    for (case, stream) in cases {
+        for (_, code, said) in both(&dir, &stream, &[]) {
+            assert!(
+                !said.contains("whose header does not read"),
+                "{case}: {said}"
+            );
+            assert_eq!(code, Some(7), "{case}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Bytes that are no frame are not made into one, and the sound frames on
 /// either side of them stay.
 #[test]

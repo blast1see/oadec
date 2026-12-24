@@ -16,7 +16,9 @@
 //! - **the place.** Where the body is overwritten too, in a stream of E-AC-3
 //!   frames that has had the same sizes for [`STEADY`] access units: the
 //!   first sound frame after the damage is as far away as the sizes of the
-//!   frames that belong before it, and is the one that belongs there.
+//!   frames that belong before it, and is the one that belongs there. On an
+//!   AC-3 core this is so for its one dependent alone, between two sound
+//!   cores.
 //!
 //! Anything else is not a frame, and none is made of it. No byte is changed:
 //! the header of the place goes into the checksum and to the decoder, which
@@ -359,8 +361,13 @@ impl Units {
     /// Whether the access unit under way has every frame of `template`, all
     /// sound and as they were.
     fn repeats(&self) -> bool {
+        self.unit.len() == self.template.len() && self.repeats_so_far()
+    }
+
+    /// Whether the frames of the access unit under way are the first ones of
+    /// `template`, all sound and as they were.
+    fn repeats_so_far(&self) -> bool {
         self.whole
-            && self.unit.len() == self.template.len()
             && self.unit.iter().zip(&self.template).all(|(a, b)| {
                 a.is_like(&b.header)
                     && a.chanmap == b.chanmap
@@ -619,8 +626,11 @@ impl Units {
     fn by_place(&self, view: View<'_>, next: usize) -> Waits<Option<Vec<Lost>>> {
         let units = &self.template;
         let steady = self.steady + u32::from(self.repeats());
-        if steady < STEADY || units.iter().any(|s| s.header.syntax != Syntax::Eac3) {
+        if steady < STEADY {
             return Ok(None);
+        }
+        if units.iter().any(|s| s.header.syntax != Syntax::Eac3) {
+            return self.between_cores(view, next);
         }
         let one = &units[0].header;
         let micros = one.samples() as u64 * 1_000_000 / u64::from(one.sample_rate.max(1));
@@ -649,6 +659,33 @@ impl Units {
             let after = &units[(next % units.len() + last + 1) % units.len()];
             lost.truncate(last + 1);
             after.is_like(&header).then_some(lost)
+        }))
+    }
+
+    /// The one E-AC-3 dependent of an AC-3 core, where the bytes are as long
+    /// as it is and stand between two sound cores of the size cores have had.
+    /// The core is never told by its place, so neither is more than this.
+    fn between_cores(&self, view: View<'_>, next: usize) -> Waits<Option<Vec<Lost>>> {
+        let [core, dependent] = self.template.as_slice() else {
+            return Ok(None);
+        };
+        if next != 1
+            || !self.repeats_so_far()
+            || (dependent.header.syntax, dependent.header.stream_type)
+                != (Syntax::Eac3, StreamType::Dependent)
+        {
+            return Ok(None);
+        }
+        let size = dependent.header.frame_bytes;
+        let behind = view.sound_from(1, size)?.is_some_and(|(at, header)| {
+            at == size && core.is_like(&header) && header.frame_bytes == core.header.frame_bytes
+        });
+        Ok(behind.then(|| {
+            vec![Lost {
+                header: dependent.header.clone(),
+                chanmap: dependent.chanmap,
+                place: Place::At(1),
+            }]
         }))
     }
 }
@@ -1016,6 +1053,129 @@ mod tests {
         assert_eq!(split(&frames)[5..], [lost(64), Sound(64)]);
         frames[5][40] ^= 1;
         assert_eq!(split(&frames)[5..], [Gap(64), Sound(64)]);
+    }
+
+    /// A sound AC-3 frame of 128 bytes, or of 160 if `longer`.
+    fn core(longer: bool, seed: u64) -> Vec<u8> {
+        let mut bytes = frame(if longer { 160 } else { 128 }, 0, seed);
+        bytes[4..7].copy_from_slice(&[if longer { 2 } else { 0 }, 0x40, 0x40]);
+        let first = bytes.len() / 8 * 5;
+        let holds = (0..=u16::MAX).any(|word| {
+            bytes[2..4].copy_from_slice(&word.to_be_bytes());
+            CRC16.update_bytes(0, &bytes[2..first]) == 0
+        });
+        assert!(holds, "a word makes the first checksum hold");
+        seal(&mut bytes);
+        bytes
+    }
+
+    /// A sound frame of 64 bytes of dependent substream `id`.
+    fn dependent(id: u8, seed: u64) -> Vec<u8> {
+        let mut bytes = frame(64, id, seed);
+        bytes[2] |= 0x40;
+        bytes[6..8].fill(0);
+        seal(&mut bytes);
+        bytes
+    }
+
+    /// Access units of an AC-3 core and an E-AC-3 dependent.
+    fn on_ac3(units: u64) -> Vec<Vec<u8>> {
+        (0..units)
+            .flat_map(|i| [core(false, i), dependent(0, i)])
+            .collect()
+    }
+
+    /// What is told of `units` of them, but for `other`.
+    fn units_but(units: usize, other: &[(usize, Told)]) -> Vec<Told> {
+        let mut told = [Sound(128), Sound(64)].repeat(units);
+        for &(at, what) in other {
+            told[at] = what;
+        }
+        told
+    }
+
+    /// The one dependent of an AC-3 core is told by its place between two
+    /// sound cores, once eight access units have had the same sizes; so in
+    /// each of the access units that lose it.
+    #[test]
+    fn the_dependent_of_an_ac3_core_is_told_by_the_cores_around_it() {
+        for before in 6..=10 {
+            let mut frames = on_ac3(14);
+            frames[2 * before + 1].fill(0);
+            let what = if before < 8 { Gap(64) } else { lost(64) };
+            assert_eq!(split(&frames), units_but(14, &[(2 * before + 1, what)]));
+        }
+        let mut frames = on_ac3(16);
+        for at in [21, 23, 27] {
+            frames[at].fill(0);
+        }
+        let expected = [21, 23, 27].map(|at| (at, lost(64)));
+        assert_eq!(split(&frames), units_but(16, &expected));
+    }
+
+    /// Anything else between or around the cores proves nothing, and a core
+    /// is never told by its place.
+    #[test]
+    fn the_dependent_of_an_ac3_core_needs_its_size_and_both_cores() {
+        let none = |frames: &[Vec<u8>], case: &str| {
+            let told = split(frames);
+            let lost = told.iter().any(|t| matches!(t, Told::Lost(..)));
+            assert!(!lost, "{case}: {told:?}");
+            told
+        };
+        for length in [1, 62, 63, 65, 66, 128, 192] {
+            let mut frames = on_ac3(14);
+            frames[21] = vec![0; length];
+            let expected = units_but(14, &[(21, Gap(length))]);
+            assert_eq!(none(&frames, "another length"), expected, "{length}");
+        }
+        // as long as one, where none is missing
+        let mut frames = on_ac3(14);
+        frames.insert(22, vec![0; 64]);
+        none(&frames, "bytes behind the dependent");
+        for (at, case) in [(20, "the core before"), (22, "the core behind")] {
+            let mut frames = on_ac3(14);
+            frames[21].fill(0);
+            frames[at][40] ^= 1;
+            none(&frames, case);
+            frames[at] = core(true, 3);
+            none(&frames, case);
+            // as long as the core, and of E-AC-3
+            frames[at] = frame(128, 0, 3);
+            none(&frames, case);
+            frames[at].fill(0);
+            none(&frames, case);
+        }
+        let mut frames = on_ac3(14);
+        frames[20].fill(0);
+        let mut expected = units_but(14, &[]);
+        expected[20] = Gap(128);
+        assert_eq!(none(&frames, "a core alone"), expected);
+        // nothing behind it
+        let mut frames = on_ac3(14);
+        frames[27].fill(0);
+        none(&frames, "the last");
+        // two dependents, of which one or both are missing
+        let two: Vec<Vec<u8>> = (0..14)
+            .flat_map(|i| [core(false, i), dependent(0, i), dependent(1, i)])
+            .collect();
+        for lost in [&[31][..], &[32], &[31, 32]] {
+            let mut frames = two.clone();
+            for &at in lost {
+                frames[at].fill(0);
+            }
+            none(&frames, "two dependents");
+        }
+        let mut frames = two.clone();
+        frames[31].fill(0);
+        frames.remove(32);
+        none(&frames, "two dependents, and one of them left out");
+        // another programme on the core's heels is no dependent of it
+        let mut frames: Vec<Vec<u8>> = (0..14)
+            .flat_map(|i| [core(false, i), frame(64, 1, i)])
+            .collect();
+        frames[21].fill(0);
+        none(&frames, "another programme");
     }
 
     /// Bytes that are one frame by their checksum and two by theirs are
