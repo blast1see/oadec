@@ -222,9 +222,9 @@
         "bytes": {"type": "integer", "minimum": 0},
         "combined_exit_code": {"enum": [0, 2, 4, 7]},
         "unassigned_crc_syncframes": {"type": "integer", "minimum": 1},
-        "programmes": {"type": "array", "items": {"$ref": "#/$defs/member"}}
+        "programmes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "every_presentation": {
       "description": "decode -p all",
@@ -235,9 +235,9 @@
         "format": {"enum": ["TrueHD", "MLP"]},
         "bytes": {"type": "integer", "minimum": 0},
         "combined_exit_code": {"enum": [0, 2, 4, 7]},
-        "presentations": {"type": "array", "items": {"$ref": "#/$defs/member"}}
+        "presentations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "member": {
       "description": "One programme or presentation: the report of its decode alone with its id and file, or what is known of one whose decode could not go on.",
@@ -256,13 +256,15 @@
       "type": "object",
       "required": ["stream", "samples", "error", "verdict", "exit_code"],
       "properties": {
+        "id": {"type": "integer", "minimum": 0},
+        "file": {"type": "string"},
         "stream": {"type": "string"},
         "samples": {"type": "integer", "minimum": 0},
         "error": {"type": "string"},
         "verdict": {"enum": ["failed"]},
         "exit_code": {"enum": [2]}
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   }
 }

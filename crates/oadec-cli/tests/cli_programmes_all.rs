@@ -522,7 +522,7 @@ fn a_programme_that_cannot_be_written_is_two_and_the_others_go_on() {
     assert!(dir.join("out.g3.wav").is_file(), "programme 3 was written");
     // what the schema takes of this report it does not take of any object
     type Wrong = (&'static str, fn(&mut Value));
-    let wrong: [Wrong; 8] = [
+    let wrong: [Wrong; 12] = [
         ("no combined exit code", |r| {
             r.as_object_mut().unwrap().remove("combined_exit_code");
         }),
@@ -547,6 +547,18 @@ fn a_programme_that_cannot_be_written_is_two_and_the_others_go_on() {
         }),
         ("a failed member of exit code 0", |r| {
             r["programmes"][1]["exit_code"] = 0.into();
+        }),
+        ("an empty list of members", |r| {
+            r["programmes"] = Value::Array(Vec::new());
+        }),
+        ("presentations beside the programmes", |r| {
+            r["presentations"] = r["programmes"].clone();
+        }),
+        ("a field no run writes", |r| {
+            r["unassigned_crc_frames"] = 8.into();
+        }),
+        ("a failed member with a field of a report", |r| {
+            r["programmes"][1]["units"] = 0.into();
         }),
     ];
     for (what, spoil) in wrong {
