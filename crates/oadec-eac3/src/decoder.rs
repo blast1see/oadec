@@ -75,6 +75,12 @@ impl<'a> FrameInput<'a> {
         self.bytes
     }
 
+    /// Whether the frame is whole and its checksum holds.
+    pub(crate) fn crc_holds(&self) -> bool {
+        self.bytes.len() >= self.header.frame_bytes
+            && *self.crc.get_or_init(|| crc_ok(self.bytes, self.header))
+    }
+
     pub(crate) fn crc_concealed(&self, on_crc_error: OnCrcError) -> bool {
         on_crc_error == OnCrcError::Conceal
             && self.syntax == Syntax::Eac3
@@ -471,12 +477,7 @@ impl Decoder {
             return self.silence(&header, bsi, false, Concealment::Crc);
         }
         let bsi = Bsi::parse(input.bytes, header).unwrap_or_default();
-        let crc_ok = input.bytes.len() >= header.frame_bytes
-            && input
-                .crc
-                .get()
-                .copied()
-                .unwrap_or_else(|| crc_ok(input.bytes, header));
+        let crc_ok = input.crc_holds();
         if self.on_crc_error == OnCrcError::Conceal && crc_ok {
             self.trusted_channels = Some((header.acmod, header.lfeon, bsi.chanmap));
         }

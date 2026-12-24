@@ -2805,6 +2805,9 @@ impl Walk {
                 p.subs.entry((*t, *id)).or_default().decode_errors = *n;
             }
         }
+        for (key, n) in &p.program.undecoded_crc_failures {
+            p.subs.entry(*key).or_default().crc_failures += n;
+        }
         if p.first_error.is_none() {
             p.first_error = p.program.first_error.clone();
         }
@@ -2841,6 +2844,7 @@ impl Pass {
 struct ProgramSeen {
     counts: [u64; 9],
     decode_errors: BTreeMap<(u8, u8), u64>,
+    undecoded_crc_failures: BTreeMap<(u8, u8), u64>,
 }
 
 impl ProgramSeen {
@@ -2919,6 +2923,14 @@ impl ProgramSeen {
             };
             for _ in *before..after {
                 diag.add(rule, place, 1, || "the frame would not decode".to_string());
+            }
+            *before = after;
+        }
+        for (key, &after) in &stats.undecoded_crc_failures {
+            let before = self.undecoded_crc_failures.entry(*key).or_default();
+            let place = at.in_substream(usize::from(key.1));
+            for _ in *before..after {
+                diag.add(RuleId::SubstreamCrc, place, 1, || "CRC failure".to_string());
             }
             *before = after;
         }
@@ -6902,6 +6914,65 @@ mod tests {
             String::from_utf8(text).expect("text"),
             json,
         )
+    }
+
+    /// The checksum of a dependent frame is reported whether or not its body
+    /// decodes, as it is for a frame of the independent substream: a frame
+    /// that breaks both rules is found under both, where it is, and one whose
+    /// checksum holds only under `substream.decode`.
+    #[test]
+    fn r18_p1_a_dependent_frame_that_will_not_decode_still_says_its_checksum_fails() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        );
+        let whole = std::fs::read(path).expect("the fixture");
+        let core = FrameHeader::parse(&whole).expect("a core").frame_bytes;
+        let header = FrameHeader::parse(&whole[core..]).expect("a dependent frame");
+        assert_eq!(header.stream_type, oadec_eac3::StreamType::Dependent);
+        let group = core + header.frame_bytes;
+        // the dependent frame of the second group
+        let at = group + core;
+        for (undecodable, failing) in [(true, true), (true, false), (false, true), (false, false)] {
+            let what = format!("undecodable {undecodable}, failing {failing}");
+            let mut stream = whole[..4 * group].to_vec();
+            let frame = &mut stream[at..at + header.frame_bytes];
+            if undecodable {
+                let end = frame.len() - 2;
+                frame[end / 4..end].fill(0xFF);
+                oadec_eac3::repair::fix_crcs(frame).expect("a whole syncframe");
+            }
+            if failing {
+                *frame.last_mut().expect("a byte") ^= 1;
+            }
+            let parsed = oadec_eac3::Frame::inspect(frame, &mut oadec_eac3::Noise::default());
+            assert_eq!(parsed.is_err(), undecodable, "{what}");
+
+            let (clean, text, json) = verify_at(stream, None);
+            assert_eq!(clean, !undecodable && !failing, "{what}\n{text}");
+            let (failures, sub) = (&json["failures"], &json["program"][1]);
+            for (total, own, want) in [
+                ("substream_decode_errors", "decode_errors", undecodable),
+                ("substream_crc_failures", "crc_failures", failing),
+            ] {
+                assert_eq!(failures[total], u64::from(want), "{what}: {total}");
+                assert_eq!(sub[own], u64::from(want), "{what}: {own}");
+            }
+            assert_eq!(failures["crc_failures"], 0, "{what}: the core is whole");
+            let rules = json["diagnostics"]["rules"].as_array().expect("the rules");
+            for (id, want) in [
+                ("substream.decode", undecodable),
+                ("substream.crc", failing),
+            ] {
+                let rule = rules.iter().find(|r| r["id"] == id);
+                assert_eq!(rule.is_some(), want, "{what}: {id}");
+                if let Some(rule) = rule.filter(|_| undecodable) {
+                    assert_eq!(rule["count"], 1, "{what}: {id}");
+                    assert_eq!(rule["first"]["offset"], at, "{what}: {id}");
+                    assert_eq!(rule["first"]["substream"], 0, "{what}: {id}");
+                }
+            }
+        }
     }
 
     /// What an Object Audio Metadata payload is read on past is a warning in

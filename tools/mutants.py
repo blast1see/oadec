@@ -8609,6 +8609,23 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/adm.rs',
      'if !real && previous_ramp != Some(s.ramp) && s.ramp != INTERPOLATION_SAMPLES {',
      'if !real && previous_ramp == Some(s.ramp) && s.ramp != INTERPOLATION_SAMPLES {'),
+    # round 18, P1: the checksum of a dependent frame that will not decode
+    ('r18-p1-forget-the-checksum-of-an-undecodable-dependent',
+     'crates/oadec-eac3/src/program.rs',
+     'if !input.crc_holds() {',
+     'if false {'),
+    ('r18-p1-call-every-undecodable-dependent-damaged',
+     'crates/oadec-eac3/src/program.rs',
+     'if !input.crc_holds() {',
+     'if true {'),
+    ('r18-p1-leave-the-undecoded-checksum-out-of-the-counter',
+     'crates/oadec-engine/src/eac3.rs',
+     'p.subs.entry(*key).or_default().crc_failures += n;',
+     'p.subs.entry(*key).or_default().crc_failures += 0 * n;'),
+    ('r18-p1-file-the-undecoded-checksum-without-its-substream',
+     'crates/oadec-engine/src/eac3.rs',
+     'let place = at.in_substream(usize::from(key.1));',
+     'let place = at;'),
 ]
 
 

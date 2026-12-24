@@ -314,12 +314,14 @@ fn digest(groups: &[ProgramFrame]) -> u64 {
     h.0
 }
 
-/// The stats' `Debug` text as it read before `layout_follows` existed: the
-/// pinned digests were recorded then. The field is taken out only when it is
-/// zero, which it must be for every pinned decode, so a pass that counted a
-/// followed change would not match.
+/// The stats' `Debug` text as it read before `layout_follows` and
+/// `undecoded_crc_failures` existed: the pinned digests were recorded then.
+/// Each field is taken out only when it counted nothing, as it must have for
+/// every pinned decode, so a pass that counted there would not match.
 fn pinned_stats_text(stats: &ProgramStats) -> String {
-    format!("{stats:?}").replacen(", layout_follows: 0,", ",", 1)
+    format!("{stats:?}")
+        .replacen(", layout_follows: 0,", ",", 1)
+        .replacen(", undecoded_crc_failures: {},", ",", 1)
 }
 
 fn text_digest(text: &str) -> u64 {
