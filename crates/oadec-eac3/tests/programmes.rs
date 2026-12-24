@@ -17,7 +17,7 @@
 
 use oadec_eac3::program::{LayoutPolicy, ProgramConfig};
 use oadec_eac3::{
-    ChannelLoc, Decoder, Eac3Error, FrameHeader, Options, ProgramDecoder, ProgramFrame,
+    ChannelLoc, Decoder, Eac3Error, FrameHeader, OnCrcError, Options, ProgramDecoder, ProgramFrame,
     ProgramStats, StreamType, Syntax, repair,
 };
 
@@ -762,6 +762,32 @@ fn the_default_programme_is_programme_0_and_never_missing() {
             format!("{:?}", by_default.stats),
             "{name}"
         );
+    }
+}
+
+/// Every dependent frame before the first independent one is an orphan, under
+/// either treatment of a failed checksum: no checksum fails here.
+#[test]
+fn every_dependent_frame_before_the_first_core_is_counted() {
+    for lost in [1, 3, 6] {
+        let mut frames = tones();
+        for group in &mut frames[..lost] {
+            group.remove(0);
+        }
+        let frames = flatten(&frames);
+        for on_crc_error in [OnCrcError::Conceal, OnCrcError::Decode] {
+            let mut dec = ProgramDecoder::new(Options::default()).with_crc_policy(on_crc_error);
+            let mut groups = 0;
+            for frame in &frames {
+                dec.push(frame, &header(frame)).expect("a push");
+                groups += std::iter::from_fn(|| dec.pop()).count();
+            }
+            dec.finish().expect("the end");
+            groups += std::iter::from_fn(|| dec.pop()).count();
+            let orphans = dec.stats().orphan_dependents;
+            assert_eq!(orphans, lost as u64, "{on_crc_error:?}");
+            assert_eq!(groups, 40 - lost, "{on_crc_error:?}");
+        }
     }
 }
 

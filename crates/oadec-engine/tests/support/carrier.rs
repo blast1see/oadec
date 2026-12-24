@@ -154,7 +154,7 @@ const TAIL_BITS: usize = 1 + 1 + 16;
 
 /// The syncframes of a stream, grouped: an independent substream (or an
 /// AC-3 frame) and the dependent ones after it.
-fn groups(stream: &[u8]) -> Result<Vec<Vec<(usize, FrameHeader)>>, SpliceError> {
+pub fn groups(stream: &[u8]) -> Result<Vec<Vec<(usize, FrameHeader)>>, SpliceError> {
     let mut out: Vec<Vec<(usize, FrameHeader)>> = Vec::new();
     let mut at = 0;
     while at < stream.len() {

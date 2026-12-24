@@ -506,7 +506,11 @@ have, in the calls it would have, with their channels and no samples in them.
 `verify`, `info` and the check read a stream that way. Where a second clip
 gain showed, `verify` and `info` started over from the first frame with the
 samples, so that the row was the one every frame decoded gives (they no
-longer do: the row went to `verify --decode`, below). `verify --decode`,
+longer do: the row went to `verify --decode`, below). Of an E-AC-3 frame such
+a decoder, and the walk of `oamd` and `emdf`, does not work out the
+coefficients either: it goes past every mantissa at its own width, reads the
+ones whose code can be out of range, and keeps each error and count.
+`verify --decode`,
 which this family took and did nothing with, makes the samples of every
 frame, and its report was the same.
 

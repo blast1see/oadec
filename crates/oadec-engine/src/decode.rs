@@ -817,6 +817,38 @@ pub fn truehd_findings(
     f
 }
 
+fn timing_warning_lines(warnings: crate::verify::TimingWarnings) -> impl Iterator<Item = String> {
+    warnings.entries().map(|(rule, count)| {
+        let noun = if count == 1 { "finding" } else { "findings" };
+        format!("warning: {count} {rule} {noun}")
+    })
+}
+
+pub(crate) fn print_timing_warnings(
+    warnings: crate::verify::TimingWarnings,
+    err: &mut dyn Write,
+) -> io::Result<()> {
+    for line in timing_warning_lines(warnings) {
+        writeln!(err, "{line}")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn stream_timing(
+    scan: &crate::scan::Scan,
+    sink: &mut dyn crate::stream::EverySink,
+    member: Option<u8>,
+) -> Result<()> {
+    if let Some(id) = member {
+        for line in
+            timing_warning_lines(crate::verify::TimingWarnings::from_tally(&scan.diag.tally))
+        {
+            sink.event(id, &crate::stream::StreamEvent::Remark(line))?;
+        }
+    }
+    Ok(())
+}
+
 /// Says what concealment did, on stderr.
 pub fn print_concealment(
     c: &Concealment,
@@ -1441,10 +1473,11 @@ impl Decoded {
         self.findings_for(None)
     }
 
-    fn findings_for(self, source: Option<&Source>) -> Result<Findings> {
+    fn findings_for(self, delivery: Option<(&Source, &mut dyn Write)>) -> Result<Findings> {
         let check = crate::verify::join_delivery_check(self.check)?;
-        if let Some(source) = source {
+        if let Some((source, err)) = delivery {
             check.say(source, None);
+            print_timing_warnings(check.timing_warnings, err)?;
         }
         let stream = check.verdict;
         let mut f = truehd_findings(&self.pass, self.summary.stats.as_ref(), &stream);
@@ -1616,9 +1649,9 @@ pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) 
                 None,
             );
         }
-        return Ok(decoded.findings_for(Some(source))?.report_clean(err)?);
     }
-    Ok(decoded.findings()?.report_clean(err)?)
+    let findings = decoded.findings_for(Some((source, err)))?;
+    Ok(findings.report_clean(err)?)
 }
 
 pub(crate) fn diagnose_clipping(
@@ -1982,6 +2015,7 @@ pub fn run_every(
         return Err(crate::info::no_stream(source));
     };
     let checked = crate::verify::join_delivery_check(check)?;
+    print_timing_warnings(checked.timing_warnings, err)?;
     let stream = checked.verdict.clone();
     let elapsed = started.elapsed().as_secs_f64();
     let mut worst = Verdict::Clean;

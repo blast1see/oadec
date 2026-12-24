@@ -2035,7 +2035,7 @@ channels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11
 speed: <masked>
 ADM BWF: 96000 frames x 21 channels (0:00:02.000) in <out>/adm.wav, 24 object blocks, 6090390 bytes
 metadata: 63 payloads in 63 access units, 36 events (0 restating payloads, 0 out-of-order events), 0 payload errors
-adm: profile reductions: 13 interpolation lengths replaced by 250 samples (1536 x12, 768 x1)
+adm: profile reductions: 23 interpolation lengths replaced by 250 samples (1536 x12, 768 x11)
 done
 [file] adm.wav: 6090390 bytes
 

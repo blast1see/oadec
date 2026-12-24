@@ -1,0 +1,1104 @@
+//! TrueHD splices through the command line. Sample identities come from the
+//! authored PCM and from the ordered list of AUs that survive each edit.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use oadec_synth::bits::BitWriter;
+use oadec_synth::oamd::{
+    BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
+    Position, Ramp, RenderInfo, SampleOffset, Timing, put_variable_bits,
+};
+use oadec_synth::recipe::{Made, pcm_bytes};
+use oadec_synth::{Above, Coding, Family, Layout, Sixteen, Stream, UnitPlan};
+use oadec_truehd::{AccessUnit, Repairer};
+use serde_json::Value;
+
+// The decoder hands work to its threads after 5120 samples, 128 units at
+// 48 kHz: what an edit leaves of either length has to be longer than that.
+const SHORT: usize = 152;
+const LONG: usize = 240;
+const RESTART: usize = 8;
+const OBJECTS: usize = 9;
+
+struct Scene {
+    stream: Stream,
+    presentations: Vec<Vec<Vec<i32>>>,
+    spa: usize,
+    advance: u16,
+}
+
+impl Scene {
+    fn new(rate: u32, units: usize) -> Self {
+        let mut layout = Layout::new(Family::TrueHd, rate, 2);
+        layout.sync_interval = RESTART;
+        layout.above = vec![Above::new(4), Above::new(2), Above::objects(1)];
+        layout.sixteen = Some(Sixteen {
+            channel_count: None,
+            content_description: 4,
+            lfe_only: false,
+            assignment: 0,
+            isf: 0,
+            dynamic_object_count: (OBJECTS - 1) as u8,
+        });
+        let spa = layout.samples_per_unit();
+        let plain = |n| UnitPlan::uniform(&[spa], &vec![Coding::default(); n]);
+        let plan = plain(2).over(plain(4)).over(plain(2)).over(plain(1));
+        let mut pcm = vec![vec![0; units * spa]; OBJECTS];
+        for (channel, samples) in pcm.iter_mut().enumerate() {
+            for (unit, frame) in samples.chunks_exact_mut(spa).enumerate() {
+                frame[spa / 2] = (10_000 + 100 * unit + channel) as i32;
+            }
+        }
+        // This object also carries a constant signal so a change in the
+        // render's gain can be located between the PCM markers.
+        for sample in &mut pcm[0] {
+            *sample += 8_000;
+        }
+        let made = Made {
+            layout,
+            plans: vec![plan; units],
+            pcm,
+        };
+        let stream = made.stream().unwrap();
+        let presentations = made.presentations(&stream);
+        Self {
+            stream,
+            presentations,
+            spa,
+            advance: 3 * spa as u16,
+        }
+    }
+
+    fn au(&self, unit: usize) -> &[u8] {
+        let offsets = &self.stream.unit_offsets;
+        let end = offsets
+            .get(unit + 1)
+            .copied()
+            .unwrap_or(self.stream.bytes.len());
+        &self.stream.bytes[offsets[unit]..end]
+    }
+
+    fn expected_pcm(&self, order: &[usize], p: usize) -> Vec<u8> {
+        let pcm: Vec<Vec<i32>> = self.presentations[p]
+            .iter()
+            .map(|channel| {
+                order
+                    .iter()
+                    .flat_map(|&u| channel[u * self.spa..(u + 1) * self.spa].iter().copied())
+                    .collect()
+            })
+            .collect();
+        pcm_bytes(&pcm)
+    }
+}
+
+/// One position update. The test uses a 17-sample offset in the 48 kHz
+/// metadata clock and a step, with no interpolation ramp.
+fn object_update(right: bool) -> Vec<u8> {
+    let mut objects = vec![vec![InfoBlock::inactive()]; OBJECTS];
+    objects[0][0] = InfoBlock::full(
+        BasicInfo::UNITY,
+        RenderInfo {
+            position: Some(Position {
+                coords: Coords::Absolute {
+                    x: if right { 62 } else { 0 },
+                    y: 63,
+                    z_positive: true,
+                    z: 0,
+                },
+                distance: None,
+            }),
+            ..RenderInfo::CENTRE
+        },
+    );
+    let mut payload = Payload::dynamic(OBJECTS);
+    payload
+        .elements
+        .push(ElementMd::new(ElementBody::Object(ObjectElement {
+            timing: Timing {
+                sample_offset: SampleOffset::Bits(17),
+                blocks: vec![BlockTiming {
+                    offset_factor: 0,
+                    ramp: Ramp::Bits(0),
+                }],
+            },
+            reserved: None,
+            objects,
+        })));
+    payload.write().unwrap()
+}
+
+/// Wrap an authored payload in extra data. The protection field is empty
+/// data and the repairer writes the outer parity and the check nibble.
+fn add_update(unit: &mut Vec<u8>, payload: &[u8]) {
+    let mut w = BitWriter::new();
+    w.put(5, 0); // Evolution version and key ID
+    w.put(5, 11); // OAMD
+    w.put(5, 1); // only the discard flag
+    put_variable_bits(&mut w, 8, 16, payload.len() as u64).unwrap();
+    w.put_bytes(payload);
+    w.put(5, 0); // end of payloads
+    w.put(2, 1);
+    w.put(2, 0);
+    w.put(8, 0);
+    w.align(8);
+    let frame = w.into_bytes();
+    let words = (frame.len() + 3).div_ceil(2);
+    let start = unit.len();
+    unit.extend_from_slice(&(words as u16).to_be_bytes());
+    unit.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+    unit.extend_from_slice(&frame);
+    unit.resize(start + 2 + 2 * words, 0);
+    let len = (unit.len() / 2) as u16;
+    unit[..2].copy_from_slice(&len.to_be_bytes());
+}
+
+/// The restart clock follows the two block flags and the 14-bit sync.
+fn set_restart_time(unit: &mut [u8], segment: usize, time: u16) {
+    unit[segment + 2..segment + 4].copy_from_slice(&time.to_be_bytes());
+}
+
+#[derive(Clone, Copy)]
+enum Edit {
+    Splice(bool),
+    ShortWaitSplice,
+    LateCancelled,
+    /// Two units cut out, and a new peak data rate at the next restart.
+    PeakCut,
+    Cut {
+        keep: usize,
+        resume: usize,
+        input_units: i16,
+    },
+    Wrap,
+    Repeat,
+    Part,
+    ToolJoin,
+    ByteJoin,
+}
+
+impl Edit {
+    fn retained(self, units: usize) -> Vec<usize> {
+        match self {
+            Self::Cut { keep, resume, .. } => (0..keep).chain(resume..units).collect(),
+            Self::LateCancelled | Self::PeakCut => (0..10).chain(12..units).collect(),
+            Self::Repeat => (0..32).chain(8..units).collect(),
+            Self::Part => (16..units).collect(),
+            Self::ToolJoin => (0..11).chain(16..units).collect(),
+            _ => (0..units).collect(),
+        }
+    }
+
+    fn bytes(self, scene: &Scene) -> Vec<u8> {
+        let updates = [object_update(false), object_update(true)];
+        let mut repairer = Repairer::new();
+        let mut authored = Vec::new();
+        let spa = scene.spa as u16;
+        let units = scene.stream.unit_offsets.len();
+        for k in 0..units {
+            let mut unit = scene.au(k).to_vec();
+            let (input_bias, output_bias) = match self {
+                Self::Splice(_) | Self::ShortWaitSplice if k >= RESTART => (8, 8),
+                Self::LateCancelled if k >= 2 * RESTART => (-2, -2),
+                Self::Cut {
+                    resume,
+                    input_units,
+                    ..
+                } if k >= resume => (input_units, 0),
+                Self::Wrap => (-12, -12),
+                _ => (0, 0),
+            };
+            let input = (k as u16)
+                .wrapping_sub(1)
+                .wrapping_add_signed(input_bias)
+                .wrapping_mul(spa)
+                .wrapping_sub(scene.advance)
+                .wrapping_add(u16::from(matches!(self, Self::ShortWaitSplice) && k == 5));
+            let output = (k as u16)
+                .wrapping_add_signed(output_bias)
+                .wrapping_mul(spa);
+            unit[2..4].copy_from_slice(&input.to_be_bytes());
+            if k.is_multiple_of(RESTART) {
+                let (au, _) = AccessUnit::parse(scene.au(k), None).unwrap();
+                for sub in 0..au.directory.len() {
+                    set_restart_time(&mut unit, au.segment_range(sub).start, output);
+                }
+                unit[14] |= 0x10; // Evolution in extra data
+                // Keep the peak over the bitrate of the authored AUs,
+                // including the bytes added by the OAMD carrier.
+                let peak = if spa == 40 { 0x9000u16 } else { 0x9200 };
+                let peak = peak
+                    + if matches!(self, Self::Splice(true)) && k >= RESTART
+                        || matches!(self, Self::PeakCut) && k >= 2 * RESTART
+                    {
+                        0x100
+                    } else {
+                        0
+                    };
+                unit[18..20].copy_from_slice(&peak.to_be_bytes());
+            }
+            if has_update(k) {
+                add_update(&mut unit, &updates[(k / 4) % 2]);
+            }
+            repairer.repair(&mut unit);
+            authored.push(unit);
+        }
+        match self {
+            Self::Part => authored[11..].concat(),
+            Self::ByteJoin => [authored[..11].concat(), authored[11..].concat()].concat(),
+            _ => self
+                .retained(units)
+                .iter()
+                .flat_map(|&u| authored[u].iter().copied())
+                .collect(),
+        }
+    }
+}
+
+fn has_update(unit: usize) -> bool {
+    unit.is_multiple_of(4)
+}
+
+fn run(command: &str, input: &Path, pipe: Option<&[u8]>, args: &[&str]) -> Output {
+    let mut process = Command::new(env!("CARGO_BIN_EXE_oadec"));
+    process.arg(command).arg(if pipe.is_some() {
+        "-"
+    } else {
+        input.to_str().unwrap()
+    });
+    process.args(args);
+    if let Some(bytes) = pipe {
+        let mut child = process
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(bytes));
+            let output = child.wait_with_output().unwrap();
+            if let Err(err) = writer.join().unwrap() {
+                assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+            }
+            output
+        })
+    } else {
+        process.output().unwrap()
+    }
+}
+
+fn temp(tag: &str) -> PathBuf {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("oadec-branches-{tag}-{}-{now}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+const CASES: &[(&str, Edit)] = &[
+    ("announced", Edit::Splice(true)),
+    ("unannounced", Edit::Splice(false)),
+    (
+        "one-au",
+        Edit::Cut {
+            keep: 10,
+            resume: 11,
+            input_units: 0,
+        },
+    ),
+    (
+        "advance-short",
+        Edit::Cut {
+            keep: 10,
+            resume: 12,
+            input_units: 0,
+        },
+    ),
+    (
+        "advance-equal",
+        Edit::Cut {
+            keep: 10,
+            resume: 13,
+            input_units: 0,
+        },
+    ),
+    (
+        "advance-long",
+        Edit::Cut {
+            keep: 10,
+            resume: 14,
+            input_units: 0,
+        },
+    ),
+    (
+        "under-75ms",
+        Edit::Cut {
+            keep: 15,
+            resume: 104,
+            input_units: -1,
+        },
+    ),
+    (
+        "over-75ms",
+        Edit::Cut {
+            keep: 13,
+            resume: 104,
+            input_units: -1,
+        },
+    ),
+    (
+        "long-restart",
+        Edit::Cut {
+            keep: 12,
+            resume: 104,
+            input_units: 0,
+        },
+    ),
+    ("wrap", Edit::Wrap),
+    (
+        "clock-conflict",
+        Edit::Cut {
+            keep: 12,
+            resume: 24,
+            input_units: 203,
+        },
+    ),
+    ("repeat-24", Edit::Repeat),
+    ("bare-part", Edit::Part),
+    ("tool-join", Edit::ToolJoin),
+    ("byte-join", Edit::ByteJoin),
+];
+
+fn findings(report: &Value, id: &str) -> Vec<(u64, u64)> {
+    report["diagnostics"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["id"] == id)
+        .map(|finding| {
+            (
+                finding["first"]["unit"].as_u64().unwrap_or_default(),
+                finding["magnitude"].as_u64().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+struct Input<'a> {
+    path: PathBuf,
+    bytes: &'a [u8],
+    label: String,
+}
+
+impl Input<'_> {
+    fn verify(&self) -> (i32, Value) {
+        let verify = |pipe| {
+            let out = run("verify", &self.path, pipe, &["--json"]);
+            let mut json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+                panic!(
+                    "{}: {e}: {}",
+                    self.label,
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            });
+            for key in ["file", "seconds", "realtime_factor"] {
+                json.as_object_mut().unwrap().remove(key);
+            }
+            (out.status.code().unwrap(), json)
+        };
+        let file = verify(None);
+        assert_eq!(file, verify(Some(self.bytes)), "{}", self.label);
+        file
+    }
+
+    fn decode(&self, target: &Path, pipe: bool, args: &[&str]) -> i32 {
+        let mut options = args.to_vec();
+        options.extend(["-o", target.to_str().unwrap()]);
+        let out = run("decode", &self.path, pipe.then_some(self.bytes), &options);
+        let code = out.status.code().unwrap();
+        assert!(
+            matches!(code, 0 | 4 | 7),
+            "{} {options:?}, exit {code}: {}",
+            self.label,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        code
+    }
+}
+
+fn verify_edit(edit: Edit, input: &Input<'_>, scene: &Scene) {
+    let (code, report) = input.verify();
+    let branches = report["timing_stats"]["branches"].as_array().unwrap();
+    let (unit, valid, gap) = match edit {
+        Edit::Splice(changed) => {
+            assert_eq!(branches[0]["rate_change"], changed, "{}", input.label);
+            (Some(RESTART), Some(true), 0)
+        }
+        Edit::Cut {
+            keep,
+            resume: 104,
+            input_units,
+        } => {
+            let gap = if keep == 13 {
+                (104 - keep) * scene.spa
+            } else {
+                0
+            };
+            (Some(keep), Some(input_units == 0), gap)
+        }
+        Edit::Cut {
+            keep, resume: 24, ..
+        } => (Some(keep), Some(false), 12 * scene.spa),
+        Edit::Cut { resume: 14, .. } => (Some(12), None, 0),
+        Edit::Cut { resume, .. } => (Some(16 - (resume - 10)), Some(false), 0),
+        Edit::Repeat => (Some(32), Some(true), 0),
+        Edit::ToolJoin => (Some(11), Some(true), 0),
+        Edit::Wrap | Edit::Part | Edit::ByteJoin => (None, None, 0),
+        Edit::ShortWaitSplice | Edit::LateCancelled | Edit::PeakCut => {
+            unreachable!("tested separately")
+        }
+    };
+    assert_eq!(
+        branches.len(),
+        usize::from(unit.is_some()),
+        "{}",
+        input.label
+    );
+    if let Some(unit) = unit {
+        assert_eq!(branches[0]["unit"], unit, "{}", input.label);
+    }
+    if let Some(valid) = valid {
+        assert_eq!(branches[0]["valid"], valid, "{}", input.label);
+        let rule = findings(&report, "timing.invalid_branch");
+        let expected: Vec<_> = (!valid)
+            .then(|| (unit.unwrap() as u64, 1))
+            .into_iter()
+            .collect();
+        assert_eq!(rule, expected, "{}", input.label);
+    }
+    if !matches!(edit, Edit::Cut { resume: 14, .. }) {
+        assert_eq!(
+            code,
+            if valid == Some(false) || matches!(edit, Edit::Part) {
+                7
+            } else {
+                0
+            },
+            "{}",
+            input.label
+        );
+    }
+    let named = findings(&report, "timing.gap");
+    let expected: Vec<_> = (gap > 0)
+        .then(|| (unit.unwrap() as u64, gap as u64))
+        .into_iter()
+        .collect();
+    assert_eq!(named, expected, "{}", input.label);
+    let skipped = findings(&report, "sync.skipped_bytes");
+    assert_eq!(
+        skipped.len(),
+        usize::from(matches!(edit, Edit::Part)),
+        "{}",
+        input.label
+    );
+}
+
+fn check_pcm(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
+    let all = dir.join("all.pcm");
+    let format = ["--format", "pcm", "--order", "stream"];
+    let all_args = ["-p", "all", format[0], format[1], format[2], format[3]];
+    let file_code = input.decode(&all, false, &all_args);
+    let pipe_code = input.decode(&dir.join("pipe-all.pcm"), true, &all_args);
+    assert_eq!(file_code, pipe_code, "{}", input.label);
+    let mut worst = 0;
+    for p in 0..4 {
+        let expected = scene.expected_pcm(order, p);
+        for prefix in ["all", "pipe-all"] {
+            let pcm = std::fs::read(dir.join(format!("{prefix}.p{p}.pcm"))).unwrap();
+            assert!(pcm == expected, "{} {prefix} p{p}", input.label);
+        }
+        let p = p.to_string();
+        let target = dir.join("one.pcm");
+        let mut codes = Vec::new();
+        for (pipe, threads) in [(false, "1"), (false, "4"), (true, "4")] {
+            let mut args = vec!["-p", &p, "--threads", threads];
+            args.extend(format);
+            codes.push(input.decode(&target, pipe, &args));
+            let pcm = std::fs::read(&target).unwrap();
+            assert!(pcm == expected, "{} p{p} threads={threads}", input.label);
+        }
+        assert_eq!(codes, [codes[0]; 3], "{} p{p}", input.label);
+        worst = worst.max(codes[0]);
+    }
+    assert_eq!(file_code, worst, "{}", input.label);
+    assert_eq!(file_code, input.verify().0, "{}", input.label);
+}
+
+fn chunk(data: &[u8], wanted: &[u8; 4], caf: bool) -> Vec<u8> {
+    let mut at = if caf { 8 } else { 12 };
+    while at < data.len() {
+        let tag = &data[at..at + 4];
+        let size = if caf {
+            u64::from_be_bytes(data[at + 4..at + 12].try_into().unwrap()) as usize
+        } else {
+            u32::from_le_bytes(data[at + 4..at + 8].try_into().unwrap()) as usize
+        };
+        at += if caf { 12 } else { 8 };
+        if tag == wanted {
+            return data[at..at + size].to_vec();
+        }
+        at += size + if caf { 0 } else { size % 2 };
+    }
+    panic!("missing chunk {wanted:?}");
+}
+
+/// Object audio follows the ten conformed bed columns in both formats.
+fn object_pcm(data: &[u8], caf: bool) -> Vec<u8> {
+    let chunk = chunk(data, b"data", caf);
+    let data = if caf { &chunk[4..] } else { &chunk[..] };
+    let mut output = Vec::new();
+    let width = (10 + OBJECTS) * 3;
+    assert!(data.len().is_multiple_of(width));
+    for row in data.chunks_exact(width) {
+        assert!(row[..30].iter().all(|&byte| byte == 0));
+        for sample in row[30..].as_chunks::<3>().0 {
+            if caf {
+                output.extend(sample.iter().rev());
+            } else {
+                output.extend_from_slice(sample);
+            }
+        }
+    }
+    output
+}
+
+fn object_events(order: &[usize], spa: usize) -> Vec<(usize, bool)> {
+    order
+        .iter()
+        .enumerate()
+        .filter(|&(_, &k)| has_update(k))
+        .map(|(u, &k)| (u * spa + 17 * (spa / 40), k / 4 % 2 == 1))
+        .collect()
+}
+
+fn check_damf_events(metadata: &str, expected: &[(usize, bool)]) {
+    let mut right = None;
+    let events: Vec<_> = metadata
+        .split("  - ID: 10\n")
+        .skip(1)
+        .map(|block| {
+            let mut lines = block.lines();
+            let sample = lines
+                .next()
+                .unwrap()
+                .trim()
+                .strip_prefix("samplePos: ")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            if let Some(position) = lines
+                .take_while(|line| !line.starts_with("  - ID:"))
+                .find_map(|line| line.strip_prefix("    pos: ["))
+            {
+                right = Some(!position.starts_with('-'));
+            }
+            (sample, right.unwrap())
+        })
+        .collect();
+    assert_eq!(events, expected);
+}
+
+fn check_adm_events(wav: &[u8], expected: &[(usize, bool)], rate: u32) {
+    let xml = String::from_utf8(chunk(wav, b"axml", false)).unwrap();
+    let events: Vec<_> = xml
+        .split("audioBlockFormatID=\"AB_00031001_")
+        .skip(1)
+        .map(|block| {
+            let (_, rest) = block.split_once("rtime=\"").unwrap();
+            let (time, _) = rest.split_once('"').unwrap();
+            let (_, position) = block.split_once("<position coordinate=\"X\">").unwrap();
+            (time, !position.starts_with('-'))
+        })
+        .collect();
+    // ADM holds the first state from sample zero. At these rates its five
+    // fractional digits uniquely encode the nearest PCM sample.
+    let mut expected = expected.to_vec();
+    expected.insert(0, (0, expected[0].1));
+    while expected.len() > 2 && expected[expected.len() - 2].1 == expected.last().unwrap().1 {
+        expected.pop();
+    }
+    assert_eq!(events.len(), expected.len(), "{events:?}");
+    for ((time, right), (sample, expected_right)) in events.into_iter().zip(expected) {
+        let digits = (sample * 100_000 + rate as usize / 2) / rate as usize;
+        assert_eq!(time, format!("00:00:00.{digits:05}"), "sample {sample}");
+        assert_eq!(right, expected_right, "sample {sample}");
+    }
+}
+
+fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], rate: u32) {
+    let expected_pcm = scene.expected_pcm(order, 3);
+    let events = object_events(order, scene.spa);
+    let mut previous = None;
+    for (pipe, threads) in [(false, "1"), (true, "4")] {
+        let damf = input.decode(
+            &dir.join("objects"),
+            pipe,
+            &["--format", "damf", "--all-events", "--threads", threads],
+        );
+        let adm = input.decode(
+            &dir.join("adm"),
+            pipe,
+            &[
+                "--format",
+                "adm",
+                "--all-events",
+                "--adm-interpolation",
+                "real",
+                "--adm-allow-non-profile-rate",
+                "--threads",
+                threads,
+            ],
+        );
+        let meta = input.decode(
+            &dir.join("meta"),
+            pipe,
+            &["--format", "damf", "--all-events", "--metadata-only"],
+        );
+        let statuses = (damf, adm, meta);
+        assert_eq!(
+            *previous.get_or_insert(statuses),
+            statuses,
+            "{}",
+            input.label
+        );
+        let caf = std::fs::read(dir.join("objects.atmos.audio")).unwrap();
+        let wav = std::fs::read(dir.join("adm.wav")).unwrap();
+        assert!(
+            object_pcm(&caf, true) == expected_pcm,
+            "{} DAMF",
+            input.label
+        );
+        assert!(
+            object_pcm(&wav, false) == expected_pcm,
+            "{} ADM",
+            input.label
+        );
+        assert!(!dir.join("meta.atmos.audio").exists());
+        let metadata = std::fs::read_to_string(dir.join("objects.atmos.metadata")).unwrap();
+        let metadata_only = std::fs::read_to_string(dir.join("meta.atmos.metadata")).unwrap();
+        check_damf_events(&metadata, &events);
+        check_damf_events(&metadata_only, &events);
+        check_adm_events(&wav, &events, rate);
+    }
+}
+
+fn check_render(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
+    for timing in ["stream", "player"] {
+        let mut events = object_events(order, scene.spa);
+        if timing == "player" {
+            let offset = 17 * scene.spa / 40;
+            for (sample, _) in &mut events {
+                // Both offsets (17 and 34) round to 32. Each AU has one
+                // zero-length ramp, so it cannot start again at the delay.
+                *sample = (*sample - offset) / 32 * 32 + 32;
+            }
+        }
+        let target = dir.join("render.pcm");
+        let mut previous = None;
+        for (pipe, threads) in [(false, "1"), (true, "4")] {
+            let code = input.decode(
+                &target,
+                pipe,
+                &[
+                    "--render",
+                    "2.0",
+                    "--render-timing",
+                    timing,
+                    "--format",
+                    "pcm",
+                    "--threads",
+                    threads,
+                ],
+            );
+            assert_eq!(
+                *previous.get_or_insert(code),
+                code,
+                "{} {timing}",
+                input.label
+            );
+            let pcm = std::fs::read(&target).unwrap();
+            assert_eq!(
+                pcm.len(),
+                order.len() * scene.spa * 8,
+                "{} {timing}",
+                input.label
+            );
+            let mut events = events.iter().peekable();
+            let mut side = None;
+            for (sample, row) in pcm.as_chunks::<8>().0.iter().enumerate() {
+                if let Some(&&(when, right)) = events.peek()
+                    && sample == when
+                {
+                    side = Some(usize::from(right));
+                    events.next();
+                }
+                let marker = scene.presentations[3][0]
+                    [order[sample / scene.spa] * scene.spa + sample % scene.spa];
+                for (channel, &bytes) in row.as_chunks::<4>().0.iter().enumerate() {
+                    let gain = if side == Some(channel) {
+                        10f32.powf(-6.0 / 20.0)
+                    } else {
+                        0.0
+                    };
+                    let expect = gain * (marker as f32 / 8_388_608.0);
+                    let heard = f32::from_le_bytes(bytes);
+                    assert!(
+                        (heard - expect).abs() < 2e-8,
+                        "{} {timing} sample {sample} channel {channel}: {heard} != {expect}",
+                        input.label
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_rate(rate: u32) {
+    let dir = temp(&rate.to_string());
+    let short = Scene::new(rate, SHORT);
+    let long = Scene::new(rate, LONG);
+    for &(name, edit) in CASES {
+        let (scene, units) = if matches!(edit, Edit::Cut { resume: 104, .. }) {
+            (&long, LONG)
+        } else {
+            (&short, SHORT)
+        };
+        let bytes = edit.bytes(scene);
+        let input = Input {
+            path: dir.join("input.thd"),
+            bytes: &bytes,
+            label: format!("{rate} {name}"),
+        };
+        std::fs::write(&input.path, &bytes).unwrap();
+        let order = edit.retained(units);
+        verify_edit(edit, &input, scene);
+        check_pcm(&dir, &input, scene, &order);
+        check_objects(&dir, &input, scene, &order, rate);
+        check_render(&dir, &input, scene, &order);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn edited_truehd_keeps_48_khz_samples_and_events_in_order() {
+    check_rate(48_000);
+}
+
+#[test]
+fn edited_truehd_keeps_96_khz_samples_and_events_in_order() {
+    check_rate(96_000);
+}
+
+#[test]
+fn a_rate_change_leaves_the_prefix_on_its_own_sample_clock() {
+    let dir = temp("rate");
+    let before = Scene::new(48_000, 16);
+    let mut after = Scene::new(96_000, 16);
+    // Keep the advance across the announced rate change so the timing
+    // branch and the layout-following decision can be judged separately.
+    after.advance = before.advance;
+    let bytes = [Edit::ByteJoin.bytes(&before), Edit::ByteJoin.bytes(&after)].concat();
+    let input = Input {
+        path: dir.join("change.thd"),
+        bytes: &bytes,
+        label: "rate change".into(),
+    };
+    std::fs::write(&input.path, &bytes).unwrap();
+    let (code, report) = input.verify();
+    assert_eq!(code, 7, "{report}");
+    assert_eq!(findings(&report, "config.changed"), [(16, 2)], "{report}");
+    let order: Vec<_> = (0..16).collect();
+    check_pcm(&dir, &input, &before, &order);
+    check_objects(&dir, &input, &before, &order, 48_000);
+    check_render(&dir, &input, &before, &order);
+    let split = input.decode(
+        &dir.join("split.pcm"),
+        false,
+        &["-p", "3", "--format", "pcm", "--on-layout-change", "split"],
+    );
+    assert_eq!(split, 0);
+    assert!(std::fs::read(dir.join("split.pcm")).unwrap() == before.expected_pcm(&order, 3));
+    assert!(std::fs::read(dir.join("split.002.pcm")).unwrap() == after.expected_pcm(&order, 3));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn missed_units_and_unannounced_splices_get_the_p1_verdict() {
+    let dir = temp("p1");
+    for rate in [48_000, 96_000] {
+        let short = Scene::new(rate, SHORT);
+        let long = Scene::new(rate, LONG);
+        for &(name, edit) in CASES {
+            let (scene, code, rule, severity) = match name {
+                "advance-long" => (&short, 7, "timing.invalid_branch", "error"),
+                "long-restart" => (&long, 0, "timing.same_rate_jump", "warning"),
+                "unannounced" | "repeat-24" | "tool-join" => {
+                    (&short, 0, "timing.same_rate_jump", "warning")
+                }
+                _ => continue,
+            };
+            let bytes = edit.bytes(scene);
+            let input = Input {
+                path: dir.join("input.thd"),
+                bytes: &bytes,
+                label: format!("{rate} {name}"),
+            };
+            std::fs::write(&input.path, &bytes).unwrap();
+            let (actual, report) = input.verify();
+            assert_eq!(actual, code, "{}: {report}", input.label);
+            let findings: Vec<_> = report["diagnostics"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|finding| finding["id"] == rule)
+                .collect();
+            assert_eq!(findings.len(), 1, "{}: {report}", input.label);
+            assert_eq!(findings[0]["severity"], severity, "{}", input.label);
+            if severity == "warning" {
+                let strict = run("verify", &input.path, None, &["--fail-on", "warning"]);
+                assert_eq!(strict.status.code(), Some(7), "{}", input.label);
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_short_wait_can_splice_and_a_missed_output_can_warn_without_a_jump_or_restart() {
+    let dir = temp("p1-short-wait");
+    for rate in [48_000, 96_000] {
+        let mut regular = Scene::new(rate, SHORT);
+        let mut last = Scene::new(rate, 2 * RESTART);
+        regular.advance = 0;
+        last.advance = 0;
+        for (scene, edit, suspect, jump) in [
+            (&regular, Edit::ShortWaitSplice, None, true),
+            (&regular, Edit::LateCancelled, Some(10), false),
+            (
+                &last,
+                Edit::Cut {
+                    keep: 10,
+                    resume: 12,
+                    input_units: 0,
+                },
+                Some(10),
+                false,
+            ),
+        ] {
+            let bytes = edit.bytes(scene);
+            let input = Input {
+                path: dir.join("input.thd"),
+                bytes: &bytes,
+                label: rate.to_string(),
+            };
+            std::fs::write(&input.path, &bytes).unwrap();
+            let (code, report) = input.verify();
+            assert_eq!(code, 0, "{report}");
+            assert!(
+                findings(&report, "timing.invalid_branch").is_empty(),
+                "{report}"
+            );
+            assert_eq!(
+                !findings(&report, "timing.same_rate_jump").is_empty(),
+                jump,
+                "{report}"
+            );
+            let late = findings(&report, "timing.missed_output");
+            assert_eq!(late.first().map(|(unit, _)| *unit), suspect, "{report}");
+            assert_eq!(late.len(), usize::from(suspect.is_some()), "{report}");
+            let decoded = run(
+                "decode",
+                &input.path,
+                None,
+                &[
+                    "-p",
+                    "0",
+                    "--format",
+                    "pcm",
+                    "--order",
+                    "stream",
+                    "-o",
+                    dir.join("out.pcm").to_str().unwrap(),
+                ],
+            );
+            assert_eq!(decoded.status.code(), Some(0));
+            let pcm = std::fs::read(dir.join("out.pcm")).unwrap();
+            assert!(pcm == scene.expected_pcm(&edit.retained(scene.stream.unit_offsets.len()), 0));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn same_rate_jump_reaches_pcm_object_and_render_deliveries() {
+    let dir = temp("p1-decode-warning");
+    let scene = Scene::new(48_000, SHORT);
+    let bytes = Edit::Splice(false).bytes(&scene);
+    let path = dir.join("input.thd");
+    std::fs::write(&path, &bytes).unwrap();
+    let output = dir.join("out.pcm");
+    let object = dir.join("object");
+    let render = dir.join("render.wav");
+    for (args, pipe, json) in [
+        (
+            vec![
+                "-p",
+                "all",
+                "--format",
+                "pcm",
+                "-o",
+                output.to_str().unwrap(),
+            ],
+            false,
+            false,
+        ),
+        (vec!["-p", "0", "--format", "pcm", "-o", "-"], false, false),
+        (
+            vec![
+                "-p",
+                "0",
+                "--format",
+                "pcm",
+                "--json",
+                "--on-layout-change",
+                "split",
+                "-o",
+                output.to_str().unwrap(),
+            ],
+            true,
+            true,
+        ),
+        (
+            vec!["--format", "damf", "--json", "-o", object.to_str().unwrap()],
+            false,
+            true,
+        ),
+        (
+            vec!["--format", "adm", "--json", "-o", object.to_str().unwrap()],
+            true,
+            true,
+        ),
+        (
+            vec![
+                "--render",
+                "7.1.4",
+                "--json",
+                "-o",
+                render.to_str().unwrap(),
+            ],
+            false,
+            true,
+        ),
+    ] {
+        let result = run("decode", &path, pipe.then_some(bytes.as_slice()), &args);
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(0), "{args:?}: {err}");
+        assert_eq!(
+            err.lines()
+                .filter(|l| l.contains("warning: 1 timing.same_rate_jump finding"))
+                .count(),
+            1,
+            "{args:?}: {err}"
+        );
+        if json {
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(report.contains("timing.same_rate_jump"), "{args:?}");
+            // An object or render report has a field for it, a PCM report
+            // lists it with the events.
+            assert_eq!(
+                report.contains("\"timing_warnings\""),
+                !args.contains(&"pcm"),
+                "{args:?}: {report}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_late_unit_is_told_at_a_new_sampling_rate_and_not_at_a_new_peak_rate() {
+    let dir = temp("p1-late-end");
+    let mut first = Scene::new(48_000, 2 * RESTART);
+    let mut second = Scene::new(96_000, SHORT);
+    first.advance = 0;
+    second.advance = 0;
+    let cut = Edit::Cut {
+        keep: 10,
+        resume: 12,
+        input_units: 0,
+    };
+    let none = Edit::ByteJoin;
+    for (label, bytes, late) in [
+        (
+            "sound, then a new sampling rate",
+            [none.bytes(&first), none.bytes(&second)].concat(),
+            vec![],
+        ),
+        (
+            "cut, then a new sampling rate",
+            [cut.bytes(&first), none.bytes(&second)].concat(),
+            vec![10],
+        ),
+        (
+            "cut, then a new peak rate",
+            Edit::PeakCut.bytes(&Scene {
+                advance: 0,
+                ..Scene::new(48_000, SHORT)
+            }),
+            vec![],
+        ),
+    ] {
+        let input = Input {
+            path: dir.join("input.thd"),
+            bytes: &bytes,
+            label: label.into(),
+        };
+        std::fs::write(&input.path, &bytes).unwrap();
+        let (_, report) = input.verify();
+        let units: Vec<u64> = findings(&report, "timing.missed_output")
+            .into_iter()
+            .map(|(unit, _)| unit)
+            .collect();
+        assert_eq!(units, late, "{label}: {report}");
+        for rule in ["timing.invalid_branch", "timing.same_rate_jump"] {
+            assert!(findings(&report, rule).is_empty(), "{label}: {report}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_jump_back_is_read_both_ways() {
+    let dir = temp("p1-backwards");
+    let bytes = Edit::Repeat.bytes(&Scene::new(48_000, SHORT));
+    let input = Input {
+        path: dir.join("input.thd"),
+        bytes: &bytes,
+        label: "repeat".into(),
+    };
+    std::fs::write(&input.path, &bytes).unwrap();
+    let (_, report) = input.verify();
+    let report = report.to_string();
+    // 24 units of 40 samples come again.
+    assert!(
+        report.contains("64576 samples forward or 960 samples back"),
+        "{report}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

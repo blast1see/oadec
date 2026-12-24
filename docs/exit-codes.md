@@ -115,19 +115,21 @@ page ([`testing-tools.md`](testing-tools.md)).
 
 ## What a fault does
 
-The output is still written. Throwing away audio that decodes is the wrong
-trade, and it is the trade this project already declined once, over a frame in
-*title-172* that three decoders agree on. A TrueHD access unit that does
+The output is still written. A TrueHD access unit that does
 not decode is written too, as silence in its place, so the programme keeps its
 length; `decode --on-error stop` ends the decode there instead (exit 2), as it
-did before. A frame of AC-3 or E-AC-3 that does not decode is a frame of
-silence in its place as well, and for the same reason. What changes is that
-the run says what it found and does not exit clean:
+did before. An independent AC-3 or E-AC-3 frame that does not decode is
+replaced with overlapping silence. A complete E-AC-3 syncframe that fails its CRC
+is concealed by default. `--on-crc-error decode` selects the old audio and
+metadata behaviour. AC-3 output is identical under either policy. Both
+policies report the failed CRC. A concealed carrier does not also count as a missing
+EMDF container. An object decode that never finds usable JOC and OAMD exits
+with the usual missing-programme error (2).
 
 ```text
-integrity: 1 CRC failures
+integrity: 1 CRC failures, 1 E-AC-3 syncframes concealed after CRC failure
 first problem: frame 22: CRC failure
-the output was written and is not trustworthy; `oadec verify` reports the same faults
+the output contains concealed syncframes; `oadec verify` inspects the original frame bodies
 ```
 
 A clean decode prints none of this. There is no flag to turn the verdict off:
@@ -219,11 +221,22 @@ leaves the verdict alone. For E-AC-3 the programme decoder counts it in
 `layout_follows`, which no verdict reads; for TrueHD the checks of `verify`
 count it under `config.changed`, which the delivery leaves out of its
 verdict when it followed the change, and every other rule still counts: a
-join of two streams that breaks the timing (`timing.invalid_branch`) is a
-fault, exit 7, whether or not the change was followed. `verify` itself is not
+join of two streams at one sampling rate that breaks the timing
+(`timing.invalid_branch`) is a fault, exit 7, whether or not the change was
+followed. At a new sampling rate the timing starts again, so no branch is
+judged there; a unit that was late before it is a warning,
+`timing.missed_output`. `verify` itself is not
 told what a decode followed, and calls such a stream non-conformant as it
 always did. An object output of a TrueHD stream that splits (round 11; a set
 for each configuration) is judged the same way.
+
+A valid TrueHD branch with an output timing jump at the same peak data rate
+raises `timing.same_rate_jump`. `timing.missed_output` reports a late unit
+whose restart interval did not fail the timing check. These warnings give
+exit 7 under `verify --fail-on warning`. Default `verify` and decode report
+the warnings and keep their verdict. `decode --metadata-only` of a TrueHD
+stream reports neither the warnings nor `timing.invalid_branch`; run
+`oadec verify` for them.
 
 `decode -p all` writes every presentation to a file of its own, and
 `decode --programme all` every programme; each run exits with the code of
@@ -294,6 +307,7 @@ for a measurement that is a wrong number under a right name.
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has one programme (`--core-only` writes the channels of its independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 | `--on-error` | a TrueHD stream | an AC-3 or E-AC-3 stream |
+| `--on-crc-error` | decode of an AC-3 or E-AC-3 stream, including object outputs and renders. AC-3 retains its checksum handling | a TrueHD stream |
 | `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, and `-p all` |
 | `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, and an object output |
 | `--order` (`decode`) | a sample output | an object output, which has the order of its format |

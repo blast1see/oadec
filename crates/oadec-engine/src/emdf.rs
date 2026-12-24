@@ -16,7 +16,7 @@ use std::time::Instant;
 use crate::source::Source;
 use anyhow::{Context, Result};
 use oadec_eac3::StreamType;
-use oadec_eac3::frame::{Frame, Noise, Options as FrameOptions};
+use oadec_eac3::frame::{Frame, Noise};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::oamd::Oamd;
 use oadec_emdf::programme::{
@@ -307,11 +307,7 @@ fn find_emdf(
     crc_failures: &mut u64,
 ) -> (Vec<(usize, ContainerResult)>, bool, bool) {
     let mut out = Vec::new();
-    let opts = FrameOptions {
-        dither: false,
-        ..FrameOptions::default()
-    };
-    let Ok(parsed) = Frame::parse(frame, noise, opts) else {
+    let Ok(parsed) = Frame::inspect(frame, noise) else {
         *unparsed += 1;
         return (out, false, false);
     };

@@ -26,7 +26,7 @@ use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, CRC16_MAJOR_SYNC, fold_nib
 
 use crate::au::{AccessUnit, StreamConfig};
 use crate::block::SampleBuffer;
-use crate::segment::{PARITY_XOR, Segment};
+use crate::segment::{PARITY_XOR, Segment, TERMINATOR};
 use crate::state::ParserState;
 use crate::sync::{FLAG_EVOLUTION_IN_EXTRA_DATA, MajorSync};
 
@@ -83,6 +83,12 @@ fn put(buf: &mut [u8], at: usize, bytes: &[u8]) -> bool {
     let changed = place != bytes;
     place.copy_from_slice(bytes);
     changed
+}
+
+fn put_segment_trailer(segment: &mut [u8], at: usize) -> bool {
+    let parity = xor_bytes(&segment[..at]) ^ PARITY_XOR;
+    let crc = CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, &segment[..at]);
+    put(segment, at, &[parity, crc])
 }
 
 /// Writes the eight bits of `value` at bit offset `bit`, which need not be on
@@ -230,9 +236,21 @@ impl Repairer {
                     done.restart_crcs += u32::from(put_at_bit(segment, site.bit, site.value));
                 }
                 if let Some(at) = trailer {
-                    let parity = xor_bytes(&segment[..at]) ^ PARITY_XOR;
-                    let crc = CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, &segment[..at]);
-                    done.segment_trailers += u32::from(put(segment, at, &[parity, crc]));
+                    let mut changed = put_segment_trailer(segment, at);
+                    // An unexpected tail has room for both a terminator and
+                    // a trailer. The new checksum can spell the first 16
+                    // bits of the terminator, making the parser accept it
+                    // on the next read. Seal the trailer after that word
+                    // now: this write is beyond the word and cannot alter it.
+                    if parsed.is_ok_and(|read| read.unexpected_tail)
+                        && (u32::from(segment[at]) << 10
+                            | u32::from(segment[at + 1]) << 2
+                            | u32::from(segment[at + 2]) >> 6)
+                            == TERMINATOR
+                    {
+                        changed |= put_segment_trailer(segment, at + 4);
+                    }
+                    done.segment_trailers += u32::from(changed);
                 }
             }
         }
@@ -704,6 +722,24 @@ mod tests {
         let again = Repairer::new().repair(&mut unit);
         assert!(!again.any(), "{again:?}");
         assert_eq!(unit, once);
+    }
+
+    /// The repaired trailer and the next two bytes become a terminator.
+    #[test]
+    fn a_trailer_that_spells_a_terminator_is_repaired_in_one_go() {
+        let mut stream = include_bytes!(
+            "../../oadec-fuzz/found/truehd_unit_repaired/trailer-spells-terminator.bin"
+        )
+        .to_vec();
+        assert_eq!(&stream[116..122], &[0x22, 0x01, 0xc6, 0xc0, 0x30, 0xd7]);
+
+        let (changed, units) = repair_stream(&mut stream);
+        assert_eq!(units, 1);
+        assert_eq!(changed.segment_trailers, 1);
+        assert_eq!(&stream[116..122], &[0xd2, 0x34, 0xc6, 0xc0, 0x32, 0x2c]);
+        let once = stream.clone();
+        assert_eq!(repair_stream(&mut stream), (Repaired::default(), 1));
+        assert_eq!(stream, once);
     }
 
     /// A segment cut short anywhere is repaired in one go. The end pointer of

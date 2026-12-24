@@ -606,7 +606,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     for line in &said {
         writeln!(err, "{line}")?;
     }
-    let verdict = end.findings.report(&mut *err)?;
+    let verdict = end.report_findings(&mut *err)?;
     if matches!(verdict, Verdict::Clean) {
         writeln!(err, "done")?;
     }
@@ -737,6 +737,10 @@ pub(crate) fn report(
     }
     if let Some(said) = end.decorrelation() {
         report["decorrelation"] = said;
+    }
+    let concealed = end.crc_concealed_syncframes();
+    if concealed > 0 {
+        report["crc_concealed_syncframes"] = json!(concealed);
     }
     report
 }
