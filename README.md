@@ -34,7 +34,7 @@ The arm64 archives are **experimental**. Testing has been limited to CI. The
 macOS build has yet to be tested on physical Mac hardware, and the 127-stream
 compatibility suite has yet to run on either arm64 platform.
 
-The Linux executables of 0.19.0 need glibc 2.34 or newer.
+The Linux executables of 0.20.0 need glibc 2.34 or newer.
 
 The macOS executable has no Developer ID signature or notarization. Verify
 the download against its SHA-256 file. If Gatekeeper blocks `oadec`, run
