@@ -974,16 +974,53 @@ fn pushed_as(
     (told, end)
 }
 
+/// `stream` with the headers of some of its AC-3 and E-AC-3 syncframes
+/// changed, as `seed` says: what a decode that conceals tells apart from
+/// bytes that are no frame. A stream of no such frames comes back as it is.
+fn headers_damaged(stream: &[u8], seed: u64) -> Vec<u8> {
+    let mut rng = crate::mutate::Rng::new(seed);
+    let mut out = stream.to_vec();
+    let mut at = 0;
+    while let Some(size) = stream
+        .get(at..)
+        .and_then(|rest| FrameHeader::parse(rest).ok())
+        .map(|header| header.frame_bytes)
+        .filter(|&size| size >= 8 && at + size <= stream.len())
+    {
+        let frame = &mut out[at..at + size];
+        match rng.below(12) {
+            // one bit of what the framer goes by, or a size at its largest
+            0..=2 => frame[rng.below(6)] ^= 1 << rng.below(8),
+            3 => {
+                frame[2] |= 7;
+                frame[3] = 0xFF;
+            }
+            4 => frame[..8].fill(0),
+            // no body to know the frame by either
+            5 => frame.fill(rng.below(256) as u8),
+            _ => {}
+        }
+        at += size;
+    }
+    out
+}
+
 /// A stream of either family decoded as it arrives, in pieces of the lengths
 /// the first byte of the input seeds, against the same bytes pushed whole:
 /// the same events, samples and verdict, or the same error; and after an
-/// error every call is an error, and none panics.
+/// error every call is an error, and none panics. So with the headers of
+/// some of its syncframes damaged.
 pub fn stream_push(data: &[u8]) {
     let Some((&first, stream)) = data.split_first() else {
         return;
     };
     let stream = &stream[..stream.len().min(MAX_UNITS * 4096)];
-    for crc in [None, Some(OnCrcError::Decode)] {
+    let damaged = headers_damaged(stream, u64::from(first));
+    for (stream, crc) in [
+        (stream, None),
+        (stream, Some(OnCrcError::Decode)),
+        (&damaged, None),
+    ] {
         let whole = pushed(stream, crc, || usize::MAX);
         let mut rng = crate::mutate::Rng::new(u64::from(first));
         let most = 1 + usize::from(first) * 37;
@@ -1035,22 +1072,35 @@ impl oadec_engine::pipeline::Stage for PassTold {
         self.0.push(format!("{gap:?}"));
     }
 
+    fn lost(&mut self, frame: &oadec_engine::pipeline::LostFrame<'_>) -> anyhow::Result<()> {
+        assert_eq!(frame.bytes.len(), frame.header.frame_bytes);
+        self.0.push(format!("{frame:?}"));
+        Ok(())
+    }
+
     fn finish(&mut self, end: &oadec_engine::pipeline::PassEnd) -> anyhow::Result<()> {
         self.0.push(format!("{end:?}"));
         Ok(())
     }
 }
 
-/// What the stages of a pass are told of `stream` read in reads of the
-/// lengths `next` says: every unit, every gap and the end, or the error.
-fn pass_told(stream: &[u8], next: impl FnMut() -> usize) -> Result<Vec<String>, String> {
+/// What the stages of a pass, one that conceals if `conceals`, are told of
+/// `stream` read in reads of the lengths `next` says: every unit, every gap
+/// and the end, or the error.
+fn pass_told(
+    stream: &[u8],
+    conceals: bool,
+    next: impl FnMut() -> usize,
+) -> Result<Vec<String>, String> {
     use oadec_engine::pipeline::{Once, Pass};
     let reader = Cut {
         bytes: stream,
         at: 0,
         next,
     };
-    let once = Once::new(reader).map_err(|e| e.to_string())?;
+    let once = Once::new(reader)
+        .map_err(|e| e.to_string())?
+        .concealing(conceals);
     let mut stage = PassTold::default();
     Pass::run(once, "fuzz", None, &mut [&mut stage]).map_err(|e| format!("{e:#}"))?;
     Ok(stage.0)
@@ -1060,18 +1110,23 @@ fn pass_told(stream: &[u8], next: impl FnMut() -> usize) -> Result<Vec<String>, 
 /// reads of the lengths the first byte of the input seeds, against the same
 /// bytes given in reads as long as the pass asks for: the same units, gaps
 /// and end, or the same error. A pipe cuts its reads where it likes, and a
-/// report must not depend on where.
+/// report must not depend on where. So where the headers of some syncframes
+/// are damaged and the pass conceals them.
 pub fn pipeline_push(data: &[u8]) {
     let Some((&first, stream)) = data.split_first() else {
         return;
     };
     let stream = &stream[..stream.len().min(MAX_UNITS * 4096)];
-    let whole = pass_told(stream, || usize::MAX);
-    let mut rng = crate::mutate::Rng::new(u64::from(first));
+    let damaged = headers_damaged(stream, u64::from(first));
     let most = 1 + usize::from(first) * 37;
-    let pieces = pass_told(stream, || rng.below(most) + 1);
-    assert!(pieces == whole, "the pieces differ from the whole");
+    for (stream, conceals) in [(stream, false), (stream, true), (&damaged, true)] {
+        let whole = pass_told(stream, conceals, || usize::MAX);
+        let mut rng = crate::mutate::Rng::new(u64::from(first));
+        let pieces = pass_told(stream, conceals, || rng.below(most) + 1);
+        assert!(pieces == whole, "the pieces differ from the whole");
+    }
     object_reader(stream, most);
+    object_reader(&damaged, most);
 }
 
 /// Borrowed object events and their PCM must be independent of read boundaries.
