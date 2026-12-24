@@ -2525,6 +2525,9 @@ pub fn write_as(
     let (concealed, _) = decoder.crc_concealment();
     tally.crc_failures += concealed.saturating_sub(tally.crc_concealed);
     tally.crc_concealed = concealed;
+    // a dependent frame that would not decode is in no group, so the count
+    // over the parts missed its checksum; a concealed one is not among these
+    tally.crc_failures += stats.undecoded_crc_failures.values().sum::<u64>();
 
     let Some(mut sink) = sink else {
         let e = if leading_frames > 0 || tally.crc_concealed > 0 {
