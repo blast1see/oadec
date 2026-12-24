@@ -8651,6 +8651,38 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/decoder.rs',
      '                .filter(|(held, ..)| layout(held) == layout(&frame))\n',
      ''),
+
+    # Round 18 P6: the ramp of a DAMF event against the file, not only the state.
+    ('r18-p6-ramp-against-the-state-alone',
+     'crates/oadec-spatial/src/damf.rs',
+     'if prev != Some(ramp) || in_file != Some(ramp) {',
+     'if prev != Some(ramp) {'),
+    ('r18-p6-ramp-against-the-file-alone',
+     'crates/oadec-spatial/src/damf.rs',
+     'if prev != Some(ramp) || in_file != Some(ramp) {',
+     'if in_file != Some(ramp) {'),
+    # Round 18 P6: the full reading of enhanced coupling reads its channel unheard.
+    ('r18-p6-full-reading-unheard-skips-the-coefficients',
+     'crates/oadec-eac3/src/frame.rs',
+     '            && !opts.ecpl_full\n',
+     ''),
+    # Round 18 P6: the schema of the report of every member.
+    ('r18-p6-schema-without-every-programme',
+     'docs/schemas/decode-report.schema.json',
+     '    {"$ref": "#/$defs/every_programme"},\n',
+     ''),
+    ('r18-p6-schema-without-every-presentation',
+     'docs/schemas/decode-report.schema.json',
+     '    {"$ref": "#/$defs/every_programme"},\n    {"$ref": "#/$defs/every_presentation"}\n',
+     '    {"$ref": "#/$defs/every_programme"}\n'),
+    ('r18-p6-schema-without-a-failed-member',
+     'docs/schemas/decode-report.schema.json',
+     '        {"$ref": "#/$defs/report"},\n        {"$ref": "#/$defs/failed"}\n',
+     '        {"$ref": "#/$defs/report"}\n'),
+    ('r18-p6-schema-takes-any-member',
+     'docs/schemas/decode-report.schema.json',
+     '      "oneOf": [\n        {"$ref": "#/$defs/report"},\n        {"$ref": "#/$defs/failed"}\n      ]',
+     '      "additionalProperties": true'),
 ]
 
 

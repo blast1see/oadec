@@ -1,206 +1,270 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "oadec decode report (version 1 for object outputs)",
-  "type": "object",
-  "required": [
-    "stream",
-    "format",
-    "output",
-    "samples",
-    "units",
-    "bytes",
-    "events",
-    "parts",
-    "findings",
-    "first_problem",
-    "verdict",
-    "exit_code"
+  "description": "What decode --json and --report write: the report of one decode, or, with --programme all or -p all, one object with the report of every member.",
+  "oneOf": [
+    {"$ref": "#/$defs/report"},
+    {"$ref": "#/$defs/every_programme"},
+    {"$ref": "#/$defs/every_presentation"}
   ],
-  "properties": {
-    "schema": {
-      "enum": [
-        1
-      ]
-    },
-    "stream": {
-      "type": "string"
-    },
-    "format": {
-      "enum": ["TrueHD", "MLP", "AC-3", "E-AC-3"]
-    },
-    "output": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "properties": {
-        "format": {
-          "type": "string"
-        },
-        "channels": {
-          "type": ["integer", "null"],
-          "minimum": 0
-        },
-        "rate": {
-          "type": ["integer", "null"],
-          "minimum": 0
-        }
-      }
-    },
-    "samples": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "units": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "bytes": {
-      "type": [
-        "integer",
-        "null"
-      ],
-      "minimum": 0
-    },
-    "events": {
-      "type": "array",
-      "items": {
-        "type": "object"
-      }
-    },
-    "timing_warnings": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["rule", "severity", "count"],
-        "properties": {
-          "rule": {
-            "type": "string"
-          },
-          "severity": {
-            "const": "warning"
-          },
-          "count": {
-            "type": "integer",
-            "minimum": 1
-          }
-        }
-      }
-    },
-    "parts": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "findings": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "first_problem": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "verdict": {
-      "enum": [
-        "clean",
-        "lossy",
-        "faulty"
-      ]
-    },
-    "exit_code": {
-      "enum": [
-        0,
-        4,
-        7
-      ]
-    },
-    "object_output": {
+  "$defs": {
+    "report": {
       "type": "object",
       "required": [
-        "target",
-        "render_layout",
-        "audio_written",
-        "bed_conform",
-        "adm_profile",
-        "duration_seconds",
-        "input_bed_channels",
-        "sets",
-        "metadata_events",
-        "losses"
+        "stream",
+        "format",
+        "output",
+        "samples",
+        "units",
+        "bytes",
+        "events",
+        "parts",
+        "findings",
+        "first_problem",
+        "verdict",
+        "exit_code"
       ],
       "properties": {
-        "target": {
+        "schema": {
           "enum": [
-            "damf",
-            "adm",
-            "render"
+            1
           ]
         },
-        "render_layout": {
+        "stream": {
+          "type": "string"
+        },
+        "format": {
+          "enum": ["TrueHD", "MLP", "AC-3", "E-AC-3"]
+        },
+        "output": {
           "type": [
-            "string",
+            "object",
             "null"
-          ]
-        },
-        "audio_written": {
-          "type": "boolean"
-        },
-        "bed_conform": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "adm_profile": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "duration_seconds": {
-          "type": "number",
-          "minimum": 0
-        },
-        "input_bed_channels": {
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "minimum": 0
-          }
-        },
-        "sets": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["parts", "samples", "channels", "rate"],
-            "properties": {
-              "parts": {"type": "array", "items": {"type": "string"}},
-              "samples": {"type": "integer", "minimum": 0},
-              "channels": {"type": "integer", "minimum": 0},
-              "rate": {"type": "integer", "minimum": 0}
+          ],
+          "properties": {
+            "format": {
+              "type": "string"
             },
-            "additionalProperties": false
+            "channels": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            },
+            "rate": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            }
           }
         },
-        "metadata_events": {
+        "samples": {
           "type": "integer",
           "minimum": 0
         },
-        "losses": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "integer",
-            "minimum": 0
+        "units": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object"
           }
+        },
+        "timing_warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule", "severity", "count"],
+            "properties": {
+              "rule": {
+                "type": "string"
+              },
+              "severity": {
+                "const": "warning"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "first_problem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdict": {
+          "enum": [
+            "clean",
+            "lossy",
+            "faulty"
+          ]
+        },
+        "exit_code": {
+          "enum": [
+            0,
+            4,
+            7
+          ]
+        },
+        "object_output": {
+          "type": "object",
+          "required": [
+            "target",
+            "render_layout",
+            "audio_written",
+            "bed_conform",
+            "adm_profile",
+            "duration_seconds",
+            "input_bed_channels",
+            "sets",
+            "metadata_events",
+            "losses"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "damf",
+                "adm",
+                "render"
+              ]
+            },
+            "render_layout": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "audio_written": {
+              "type": "boolean"
+            },
+            "bed_conform": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "adm_profile": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duration_seconds": {
+              "type": "number",
+              "minimum": 0
+            },
+            "input_bed_channels": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "sets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["parts", "samples", "channels", "rate"],
+                "properties": {
+                  "parts": {"type": "array", "items": {"type": "string"}},
+                  "samples": {"type": "integer", "minimum": 0},
+                  "channels": {"type": "integer", "minimum": 0},
+                  "rate": {"type": "integer", "minimum": 0}
+                },
+                "additionalProperties": false
+              }
+            },
+            "metadata_events": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "losses": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "additionalProperties": false
         }
+      },
+      "additionalProperties": true
+    },
+    "every_programme": {
+      "description": "decode --programme all",
+      "type": "object",
+      "required": ["stream", "format", "bytes", "combined_exit_code", "programmes"],
+      "properties": {
+        "stream": {"type": "string"},
+        "format": {"enum": ["AC-3", "E-AC-3"]},
+        "bytes": {"type": "integer", "minimum": 0},
+        "combined_exit_code": {"enum": [0, 2, 4, 7]},
+        "unassigned_crc_syncframes": {"type": "integer", "minimum": 1},
+        "programmes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
+      },
+      "additionalProperties": false
+    },
+    "every_presentation": {
+      "description": "decode -p all",
+      "type": "object",
+      "required": ["stream", "format", "bytes", "combined_exit_code", "presentations"],
+      "properties": {
+        "stream": {"type": "string"},
+        "format": {"enum": ["TrueHD", "MLP"]},
+        "bytes": {"type": "integer", "minimum": 0},
+        "combined_exit_code": {"enum": [0, 2, 4, 7]},
+        "presentations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
+      },
+      "additionalProperties": false
+    },
+    "member": {
+      "description": "One programme or presentation: the report of its decode alone with its id and file, or what is known of one whose decode could not go on.",
+      "type": "object",
+      "required": ["id", "file"],
+      "properties": {
+        "id": {"type": "integer", "minimum": 0},
+        "file": {"type": "string"}
+      },
+      "oneOf": [
+        {"$ref": "#/$defs/report"},
+        {"$ref": "#/$defs/failed"}
+      ]
+    },
+    "failed": {
+      "type": "object",
+      "required": ["stream", "samples", "error", "verdict", "exit_code"],
+      "properties": {
+        "id": {"type": "integer", "minimum": 0},
+        "file": {"type": "string"},
+        "stream": {"type": "string"},
+        "samples": {"type": "integer", "minimum": 0},
+        "error": {"type": "string"},
+        "verdict": {"enum": ["failed"]},
+        "exit_code": {"enum": [2]}
       },
       "additionalProperties": false
     }
-  },
-  "additionalProperties": true
+  }
 }

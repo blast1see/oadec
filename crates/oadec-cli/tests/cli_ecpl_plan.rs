@@ -295,3 +295,57 @@ fn a_band_by_band_twin_is_clean() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The full reading of enhanced coupling waits for the frame after, so a
+/// decoder nobody listens to (`Options::samples` off) has to read the
+/// coupling channel too: it hands out the frames of the one that makes
+/// samples, in the same calls, and no samples.
+#[test]
+fn the_full_reading_waits_for_a_frame_also_when_nobody_listens() {
+    use oadec_eac3::{Decoder, FrameHeader, Options};
+    let dir = temp("unheard");
+    let (_, stream) = injected(&dir, "all", &[], None);
+    std::fs::remove_dir_all(&dir).ok();
+    let options = Options {
+        ecpl_full: true,
+        ..Options::default()
+    };
+    let mut heard = Decoder::new(options);
+    let mut unheard = Decoder::new(Options {
+        samples: false,
+        ..options
+    });
+    let mut at = 0;
+    let mut call = 0;
+    let mut came = 0;
+    loop {
+        let (a, b) = if at < stream.len() {
+            let frame = &stream[at..];
+            let frame = &frame[..FrameHeader::parse(frame).unwrap().frame_bytes];
+            at += frame.len();
+            let out = (heard.decode(frame).unwrap(), unheard.decode(frame).unwrap());
+            assert!(heard.holds_a_frame(), "call {call}");
+            out
+        } else {
+            (heard.flush().unwrap(), unheard.flush().unwrap())
+        };
+        assert_eq!(
+            heard.holds_a_frame(),
+            unheard.holds_a_frame(),
+            "call {call}"
+        );
+        assert_eq!(a.is_some(), b.is_some(), "call {call}");
+        if let (Some(a), Some(b)) = (&a, &b) {
+            assert_eq!((&a.header, &a.bsi), (&b.header, &b.bsi), "call {call}");
+            assert_eq!(a.coverage, b.coverage, "call {call}");
+            assert!(b.coverage.enhanced_coupling, "call {call}");
+            assert_eq!(b.pcm.len(), a.pcm.len());
+            assert!(b.pcm.iter().all(Vec::is_empty), "call {call}: samples");
+            came += 1;
+        } else if at == stream.len() {
+            break;
+        }
+        call += 1;
+    }
+    assert_eq!(came, 63);
+}
