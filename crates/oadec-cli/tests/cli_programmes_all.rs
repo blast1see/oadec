@@ -9,6 +9,8 @@
 
 #[path = "support/programmes.rs"]
 mod programmes;
+#[path = "support/schema.rs"]
+mod schema;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -145,10 +147,26 @@ fn each_alone(dir: &Path, tag: &str, stream: &[u8], format: &str, args: &[&str])
     Compared { every, alone }
 }
 
-/// The JSON a run printed on its standard output.
+/// Holds a report to `docs/schemas/decode-report.schema.json`: every way it
+/// breaks it.
+fn breaks_the_schema(report: &Value) -> Vec<String> {
+    let root = serde_json::from_str(include_str!(
+        "../../../docs/schemas/decode-report.schema.json"
+    ))
+    .unwrap();
+    let mut errors = Vec::new();
+    schema::validate(&root, &root, report, "$", &mut errors);
+    errors
+}
+
+/// The JSON a run printed on its standard output, which is as the schema has
+/// it.
 fn json_of(out: &Output) -> Value {
-    serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("JSON: {e}: {}", text(&out.stderr)))
+    let report = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("JSON: {e}: {}", text(&out.stderr)));
+    let errors = breaks_the_schema(&report);
+    assert!(errors.is_empty(), "{errors:?}: {report}");
+    report
 }
 
 /// A stream of one programme is decoded as it always was.
@@ -502,6 +520,40 @@ fn a_programme_that_cannot_be_written_is_two_and_the_others_go_on() {
     assert_eq!(report["combined_exit_code"], 2);
     assert_eq!(ran.status.code(), Some(2));
     assert!(dir.join("out.g3.wav").is_file(), "programme 3 was written");
+    // what the schema takes of this report it does not take of any object
+    type Wrong = (&'static str, fn(&mut Value));
+    let wrong: [Wrong; 8] = [
+        ("no combined exit code", |r| {
+            r.as_object_mut().unwrap().remove("combined_exit_code");
+        }),
+        ("no members", |r| {
+            r.as_object_mut().unwrap().remove("programmes");
+        }),
+        ("programmes under the name of presentations", |r| {
+            let members = r.as_object_mut().unwrap().remove("programmes");
+            r["presentations"] = members.unwrap();
+        }),
+        ("a combined exit code no run has", |r| {
+            r["combined_exit_code"] = 1.into();
+        }),
+        ("a member without an id", |r| {
+            r["programmes"][0].as_object_mut().unwrap().remove("id");
+        }),
+        ("a member without its samples' form", |r| {
+            r["programmes"][0].as_object_mut().unwrap().remove("output");
+        }),
+        ("a failed member without its error", |r| {
+            r["programmes"][1].as_object_mut().unwrap().remove("error");
+        }),
+        ("a failed member of exit code 0", |r| {
+            r["programmes"][1]["exit_code"] = 0.into();
+        }),
+    ];
+    for (what, spoil) in wrong {
+        let mut spoilt = report.clone();
+        spoil(&mut spoilt);
+        assert!(!breaks_the_schema(&spoilt).is_empty(), "{what}");
+    }
     // the decode of programme 1 alone fails there too
     let one = oadec(&[
         "decode",

@@ -598,7 +598,7 @@ one](exit-codes.md#every-programme-and-every-presentation).
 {
   "bytes": 1234567,
   "combined_exit_code": 7,
-  "format": "eac3",
+  "format": "E-AC-3",
   "programmes": [
     { "id": 0, "file": "OUT.g0.wav", "exit_code": 0, "verdict": "clean", "...": "..." },
     { "id": 1, "file": "OUT.g1.wav", "exit_code": 7, "verdict": "faulty", "...": "..." }
@@ -611,10 +611,14 @@ one](exit-codes.md#every-programme-and-every-presentation).
 holds every field of the report of the decode of that member alone, with the
 same values, its `parts` naming its file; and `id` and `file`. A member whose
 decode could not go on has the verdict `failed`, exit code 2 and its
-`error`. The entries are in ascending order of id whatever order the stream
-first carries them in, the keys of every object in the order of their names,
-and the report holds no time: the report of a stream is the same, to the
-byte, on every run.
+`error`. Syncframes concealed for a failed CRC that no programme's report
+counts are counted in `unassigned_crc_syncframes`, beside `programmes`, and
+weigh as a 7 in the combined exit code. The entries are in ascending order of
+id whatever order the stream first carries them in, the keys of every object
+in the order of their names, and the report holds no time: the report of a
+stream is the same, to the byte, on every run. The
+[decode report schema](schemas/decode-report.schema.json) covers this object
+as well as the report of one decode.
 
 `verify --decode` does not: it decodes each presentation on a thread of its
 own, as it always did, because by the clock that is the faster
@@ -840,4 +844,5 @@ null when their values differ between sets. Use
 and JOC taps, use `--json` or `--report -`.
 
 The schemas cover [event records](schemas/events.schema.json) and
-[reports for one delivery](schemas/decode-report.schema.json).
+[decode reports](schemas/decode-report.schema.json), of one delivery or of
+every programme or presentation.

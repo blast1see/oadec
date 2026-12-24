@@ -8624,6 +8624,23 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/frame.rs',
      '            && !opts.ecpl_full\n',
      ''),
+    # Round 18 P6: the schema of the report of every member.
+    ('r18-p6-schema-without-every-programme',
+     'docs/schemas/decode-report.schema.json',
+     '    {"$ref": "#/$defs/every_programme"},\n',
+     ''),
+    ('r18-p6-schema-without-every-presentation',
+     'docs/schemas/decode-report.schema.json',
+     '    {"$ref": "#/$defs/every_programme"},\n    {"$ref": "#/$defs/every_presentation"}\n',
+     '    {"$ref": "#/$defs/every_programme"}\n'),
+    ('r18-p6-schema-without-a-failed-member',
+     'docs/schemas/decode-report.schema.json',
+     '        {"$ref": "#/$defs/report"},\n        {"$ref": "#/$defs/failed"}\n',
+     '        {"$ref": "#/$defs/report"}\n'),
+    ('r18-p6-schema-takes-any-member',
+     'docs/schemas/decode-report.schema.json',
+     '      "oneOf": [\n        {"$ref": "#/$defs/report"},\n        {"$ref": "#/$defs/failed"}\n      ]',
+     '      "additionalProperties": true'),
 ]
 
 
