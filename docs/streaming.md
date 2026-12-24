@@ -540,6 +540,19 @@ the frames, the bytes skipped and the sync errors are the ones `verify`
 counts in the same bytes; nothing waits for those reads that does not depend
 on them.
 
+Under the default CRC policy a decode also keeps the place of a syncframe
+whose header does not read
+([`eac3.md`](eac3.md#a-syncframe-whose-header-does-not-read)), from a file and
+from a stream by the same code, so there its counts of a damaged stream can
+differ from those of `verify`. Such a place is judged once the bytes the
+judgement depends on have arrived, or the stream has ended: the syncframe and
+the one after it as a rule, and the length of the damage, at most 4 MiB, where
+the bodies are overwritten. The result does not depend on the pieces the
+stream comes in. A sound stream waits for nothing it did not wait for.
+
+A stage of `oadec_engine::pipeline::Pass` is told of such a syncframe by
+`Stage::lost`, if the pass was asked for it with `Once::concealing`.
+
 ## Every presentation in one pass
 
 `decode -p all -o OUT.wav` decodes every presentation a TrueHD stream

@@ -1,0 +1,1072 @@
+//! Which bytes of an E-AC-3 stream are a syncframe whose own header does not
+//! say so.
+//!
+//! A framer goes by the header of a syncframe: a damaged one costs the frame,
+//! or, where it says a size too large, the sound frames it takes in. The
+//! place of the frame is then lost with it, and everything after it is early.
+//! What is known of the stream so far can still tell that the frame is there:
+//! which substream comes next in an access unit, and what its header looks
+//! like ([`Units`]). Two things are taken for proof:
+//!
+//! - **the body.** The checksum of a syncframe covers its header but for the
+//!   sync word. Where the header the place has always had, put in front of
+//!   the bytes as they came, makes the checksum hold, the bytes are that
+//!   frame. The frames so proved have to cover everything up to the next
+//!   frame that stands by itself, in one way only.
+//! - **the place.** Where the body is overwritten too, in a stream of E-AC-3
+//!   frames that has had the same sizes for [`STEADY`] access units: the
+//!   first sound frame after the damage is as far away as the sizes of the
+//!   frames that belong before it, and is the one that belongs there.
+//!
+//! Anything else is not a frame, and none is made of it. No byte is changed:
+//! the header of the place goes into the checksum and to the decoder, which
+//! reads nothing else of the frame (`FrameInput::lost`).
+//!
+//! What is decided is a function of the bytes and of whether the stream has
+//! ended, whatever pieces it came in: a look past the bytes in hand waits.
+
+use std::cell::Cell;
+
+use oadec_eac3::frame::{CRC16, crc_ok};
+use oadec_eac3::program::dependent_locations;
+use oadec_eac3::{Bsi, FrameHeader, StreamType, Syntax, find_sync};
+
+/// The access units in a row that must have had the same frame sizes before
+/// a frame is told by its place alone.
+const STEADY: u32 = 8;
+
+/// The longest damage in which frames are told by their place alone. The
+/// frames at its two ends may be damaged in part.
+const LONGEST_MICROS: u64 = 2_000_000;
+
+/// The most bytes looked at from the first damaged one.
+const WINDOW: usize = 4 << 20;
+
+/// The least and the most a syncframe holds.
+const SMALLEST: usize = 8;
+const LARGEST: usize = 4096;
+
+/// The most frames proved by their bodies in a row.
+const IN_A_ROW: usize = 256;
+
+/// How far from the first damaged byte the frames are looked for whose
+/// levels are tried where those from before the damage prove nothing.
+const AHEAD: usize = 64 << 10;
+
+/// The most candidates for the first sound frame after a damage.
+const CANDIDATES: usize = 64;
+
+/// The most frame sizes kept of a substream whose frames are not all of one,
+/// and the most values of its levels.
+const SIZES: usize = 4;
+const LEVELS: usize = 4;
+
+/// The last three of the first bytes of a frame.
+type Levels = [u8; 3];
+
+/// A look at bytes that have not come: how many are needed, from where the
+/// look began.
+type Waits<T> = Result<T, usize>;
+
+/// Bytes of the stream from one place on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct View<'a> {
+    pub(crate) data: &'a [u8],
+    /// The stream ends with them.
+    pub(crate) over: bool,
+    /// The bytes whose checksum may still be computed. Where there are none
+    /// left nothing is proved, so that bytes made to look like frames cost
+    /// little more than the reading of them.
+    pub(crate) left: &'a Cell<usize>,
+}
+
+impl<'a> View<'a> {
+    /// `len` bytes from `at`, or `None` where the stream has not that many.
+    fn get(&self, at: usize, len: usize) -> Waits<Option<&'a [u8]>> {
+        match self.data.get(at..at + len) {
+            None if !self.over => Err(at + len),
+            bytes => Ok(bytes),
+        }
+    }
+
+    /// Whether the checksum of `bytes` more may be computed.
+    fn spend(&self, bytes: usize) -> bool {
+        let left = self.left.get().checked_sub(bytes);
+        self.left.set(left.unwrap_or(0));
+        left.is_some()
+    }
+
+    fn header(&self, at: usize) -> Waits<Option<FrameHeader>> {
+        Ok(self
+            .get(at, SMALLEST)?
+            .and_then(|b| FrameHeader::parse(b).ok()))
+    }
+
+    /// Whether the frame `header` says begins at `at` is whole and its
+    /// checksum holds.
+    fn sound(&self, at: usize, header: &FrameHeader) -> Waits<bool> {
+        if header.frame_bytes < SMALLEST {
+            return Ok(false);
+        }
+        Ok(self
+            .get(at, header.frame_bytes)?
+            .is_some_and(|bytes| self.spend(bytes.len()) && crc_ok(bytes, header)))
+    }
+
+    /// The first sound frame from `from` on and up to `limit`.
+    fn sound_from(&self, mut from: usize, limit: usize) -> Waits<Option<(usize, FrameHeader)>> {
+        for _ in 0..CANDIDATES {
+            let header = loop {
+                let Some(at) = find_sync(self.data, from) else {
+                    return if self.over || self.data.len() > limit + 1 {
+                        Ok(None)
+                    } else {
+                        // twice as many, so that a long wait is not looked
+                        // through at every piece that comes
+                        Err((2 * self.data.len()).max(LARGEST).min(limit + 2))
+                    };
+                };
+                if at > limit {
+                    return Ok(None);
+                }
+                from = at + 1;
+                if let Some(header) = self.header(at)? {
+                    break header;
+                }
+            };
+            if self.sound(from - 1, &header)? {
+                return Ok(Some((from - 1, header)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The place of a substream's frame in the access unit.
+#[derive(Debug, Clone)]
+struct Slot {
+    /// The header of the last frame here that was sound.
+    header: FrameHeader,
+    /// The first bytes of that frame.
+    lead: [u8; SMALLEST],
+    /// What the last three of them have been, the last first: levels, which
+    /// an encoder may change from frame to frame.
+    levels: [Option<Levels>; LEVELS],
+    chanmap: Option<u16>,
+    /// The sizes frames here have had, the last first; 0 where there were
+    /// not so many.
+    sizes: [u16; SIZES],
+}
+
+impl Slot {
+    /// The place of a sound frame, or `None` where its channels cannot be
+    /// told.
+    fn of(bytes: &[u8], header: &FrameHeader) -> Option<Self> {
+        let chanmap = if header.stream_type == StreamType::Dependent {
+            let bsi = Bsi::parse(bytes, header).ok()?;
+            dependent_locations(header, &bsi).ok()?;
+            bsi.chanmap
+        } else {
+            None
+        };
+        let mut sizes = [0; SIZES];
+        sizes[0] = header.frame_bytes as u16;
+        let lead: [u8; SMALLEST] = *bytes.first_chunk()?;
+        let mut levels = [None; LEVELS];
+        levels[0] = Some([lead[5], lead[6], lead[7]]);
+        Some(Self {
+            header: header.clone(),
+            lead,
+            levels,
+            chanmap,
+            sizes,
+        })
+    }
+
+    /// Adds the sizes and the levels `before` had to those of this frame.
+    fn remember(&mut self, before: &Self) {
+        let mut n = 1;
+        for &size in &before.sizes {
+            if n < SIZES && size != 0 && size != self.sizes[0] {
+                self.sizes[n] = size;
+                n += 1;
+            }
+        }
+        let now = self.levels[0];
+        let was = before.levels.iter().filter(|&&level| level != now);
+        for (level, &was) in self.levels[1..].iter_mut().zip(was) {
+            *level = was;
+        }
+    }
+
+    fn sizes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.sizes
+            .iter()
+            .take_while(|&&size| size != 0)
+            .map(|&size| usize::from(size))
+    }
+
+    /// Whether `header` is of the substream of this place.
+    fn is_of(&self, header: &FrameHeader) -> bool {
+        let key = |h: &FrameHeader| (h.syntax, h.stream_type, h.substream_id);
+        key(&self.header) == key(header)
+    }
+
+    /// Whether `header` differs from the one here in nothing but the size.
+    fn is_like(&self, header: &FrameHeader) -> bool {
+        let format = |h: &FrameHeader| (h.fscod, h.fscod2, h.blocks, h.acmod, h.lfeon, h.bsid);
+        self.is_of(header) && format(&self.header) == format(header)
+    }
+
+    /// Whether `body`, the bytes of a frame as they came, are a frame of this
+    /// place: whether its checksum holds with the header of the place, of
+    /// which the size is that of `body`. The three bytes after the fields
+    /// that place a frame hold levels an encoder may change from frame to
+    /// frame, so they are tried as they came, but for the one that shares its
+    /// byte with such a field, as they have been, and as they are `ahead`.
+    fn proves(&self, view: View<'_>, body: &[u8], ahead: &[(FrameHeader, Levels)]) -> bool {
+        let size = body.len();
+        if self.header.syntax != Syntax::Eac3
+            || !(SMALLEST..=LARGEST).contains(&size)
+            || !size.is_multiple_of(2)
+        {
+            return false;
+        }
+        let words = size / 2 - 1;
+        let mut were = self.lead;
+        were[2] = (were[2] & !7) | (words >> 8) as u8;
+        were[3] = words as u8;
+        let mut after = were;
+        after[6..].copy_from_slice(&body[6..SMALLEST]);
+        let mut came = after;
+        came[5] = (were[5] & !7) | (body[5] & 7);
+        let ahead = ahead.iter().filter(|(header, _)| self.is_like(header));
+        let been = self.levels.iter().flatten();
+        let been = been.chain(ahead.map(|(_, levels)| levels)).map(|levels| {
+            let mut been = were;
+            been[5..].copy_from_slice(levels);
+            been
+        });
+        [came, after].into_iter().chain(been).any(|lead| {
+            let state = CRC16.update_bytes(0, &lead[2..]);
+            view.spend(size) && CRC16.update_bytes(state, &body[SMALLEST..]) == 0
+        })
+    }
+}
+
+/// Where a frame stands: at a place of the access unit that is under way, or
+/// first in a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    At(usize),
+    First,
+}
+
+impl Place {
+    /// The place in the access unit of the frame after it.
+    fn next(self) -> usize {
+        match self {
+            Self::At(k) => k + 1,
+            Self::First => 1,
+        }
+    }
+}
+
+/// A frame whose own header does not read.
+#[derive(Debug, Clone)]
+pub(crate) struct Lost {
+    /// The header of its place, with the size it was found to have.
+    pub(crate) header: FrameHeader,
+    pub(crate) chanmap: Option<u16>,
+    place: Place,
+}
+
+/// What the bytes at one place of the stream are.
+#[derive(Debug)]
+pub(crate) enum Verdict {
+    /// That many bytes are needed to tell.
+    Wait(usize),
+    /// What the framer reads them as. `crc` says whether the checksum of the
+    /// frame there holds, if it was read, and `keep` that the frame is taken
+    /// whatever follows it.
+    AsRead { crc: Option<bool>, keep: bool },
+    /// These frames, one after the other.
+    Lost(Vec<Lost>),
+    /// No frame up to the sound one that many bytes on.
+    Skip(usize),
+}
+
+/// The access units of the stream so far: what a frame can be told by.
+#[derive(Debug, Default)]
+pub(crate) struct Units {
+    /// The last access unit of which every frame was sound.
+    template: Vec<Slot>,
+    /// The access units in a row, those with damage left out, that had the
+    /// sizes and the channels of `template`.
+    steady: u32,
+    /// The frames of the access unit under way, if `whole`.
+    unit: Vec<Slot>,
+    /// Every frame of `unit` was sound, and nothing was between them.
+    whole: bool,
+    /// The place in `template` of the frame that comes next; `None` where
+    /// bytes were left out and it is not known.
+    next: Option<usize>,
+    /// The last independent substream.
+    independent: Option<u8>,
+}
+
+impl Units {
+    /// The access unit frames are told by. The first is one as soon as a
+    /// frame of the second shows that it is whole, which is for the caller to
+    /// see.
+    fn shape(&self) -> &[Slot] {
+        if self.template.is_empty() && self.whole {
+            &self.unit
+        } else {
+            &self.template
+        }
+    }
+
+    /// Whether there is an E-AC-3 frame to tell others by. A stream of AC-3
+    /// alone is framed as it always was.
+    fn armed(&self) -> bool {
+        self.shape()
+            .iter()
+            .any(|slot| slot.header.syntax == Syntax::Eac3)
+    }
+
+    /// Whether an independent substream `id` begins an access unit: the ids
+    /// ascend within one.
+    fn opens(&self, id: u8) -> bool {
+        self.independent.is_none_or(|last| id <= last)
+            || self
+                .template
+                .first()
+                .is_some_and(|slot| slot.header.substream_id == id)
+    }
+
+    /// The places a frame at `next` can have, the likeliest first.
+    fn places(&self, next: usize) -> impl Iterator<Item = (Place, &Slot)> {
+        let shape = self.shape();
+        let first = if self.whole { self.unit.first() } else { None }.or_else(|| shape.first());
+        shape
+            .get(next)
+            .map(|slot| (Place::At(next), slot))
+            .into_iter()
+            .chain(first.map(|slot| (Place::First, slot)))
+    }
+
+    /// Whether the access unit under way has every frame of `template`, all
+    /// sound and as they were.
+    fn repeats(&self) -> bool {
+        self.whole
+            && self.unit.len() == self.template.len()
+            && self.unit.iter().zip(&self.template).all(|(a, b)| {
+                a.is_like(&b.header)
+                    && a.chanmap == b.chanmap
+                    && a.header.frame_bytes == b.header.frame_bytes
+            })
+    }
+
+    /// The access unit under way is over.
+    fn close(&mut self) {
+        if !self.whole || self.unit.is_empty() {
+            return;
+        }
+        self.steady = if self.repeats() { self.steady + 1 } else { 1 };
+        std::mem::swap(&mut self.template, &mut self.unit);
+    }
+
+    /// An access unit begins, with a frame that is sound if `whole`.
+    fn open(&mut self, id: u8, whole: bool) {
+        self.close();
+        self.unit.clear();
+        self.whole = whole;
+        self.independent = Some(id);
+    }
+
+    /// A sound frame was taken.
+    pub(crate) fn sound(&mut self, bytes: &[u8], header: &FrameHeader) {
+        let independent = header.stream_type != StreamType::Dependent;
+        let first = independent && self.opens(header.substream_id);
+        if first {
+            self.open(header.substream_id, true);
+        } else if independent {
+            self.independent = Some(header.substream_id);
+        }
+        let mut of = self
+            .template
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.is_of(header));
+        let at = self
+            .next
+            .filter(|&k| !first && self.template.get(k).is_some_and(|s| s.is_of(header)))
+            .or_else(|| of.next().filter(|_| of.next().is_none()).map(|(k, _)| k));
+        let Some(mut slot) = Slot::of(bytes, header) else {
+            self.whole = false;
+            self.next = None;
+            return;
+        };
+        if let Some(k) = at {
+            slot.remember(&self.template[k]);
+        }
+        // a unit has an independent frame first and one frame of a substream
+        self.whole &= !self.unit.is_empty() || first;
+        self.whole &= independent
+            || !self
+                .unit
+                .iter()
+                .rev()
+                .take_while(|s| s.header.stream_type == StreamType::Dependent)
+                .any(|s| s.is_of(header));
+        if self.whole {
+            self.unit.push(slot);
+        }
+        self.next = at
+            .map(|k| k + 1)
+            .or_else(|| self.whole.then(|| self.unit.len().max(self.template.len())));
+    }
+
+    /// A frame was taken whose checksum fails, and whose header may be wrong:
+    /// it has the place that comes next, if it is as long as a frame there,
+    /// or else the one it says.
+    pub(crate) fn failing(&mut self, header: &FrameHeader) {
+        let place = self.next.and_then(|next| {
+            self.places(next)
+                .find(|(_, slot)| slot.header.frame_bytes == header.frame_bytes)
+                .or_else(|| self.places(next).find(|(_, slot)| slot.is_of(header)))
+                .map(|(place, slot)| (place, slot.header.clone()))
+        });
+        // such a header does not say that an access unit is over early
+        self.whole &=
+            !self.template.is_empty() && self.next.is_some_and(|next| next >= self.template.len());
+        match place {
+            Some((place, header)) => self.taken(place, &header),
+            None => self.gap(),
+        }
+    }
+
+    /// The frame `lost` was taken.
+    pub(crate) fn lost(&mut self, lost: &Lost) {
+        self.taken(lost.place, &lost.header);
+    }
+
+    fn taken(&mut self, place: Place, header: &FrameHeader) {
+        if place == Place::First {
+            self.open(header.substream_id, false);
+        } else if header.stream_type != StreamType::Dependent {
+            self.independent = Some(header.substream_id);
+        }
+        self.whole = false;
+        self.next = Some(place.next());
+    }
+
+    /// Bytes were left out.
+    pub(crate) fn gap(&mut self) {
+        self.whole = false;
+        self.next = None;
+    }
+
+    /// What the bytes of `view` begin with. `edge` says that a frame ended
+    /// where they begin.
+    pub(crate) fn judge(&self, view: View<'_>, edge: bool) -> Verdict {
+        self.verdict(view, edge).unwrap_or_else(Verdict::Wait)
+    }
+
+    fn verdict(&self, view: View<'_>, edge: bool) -> Waits<Verdict> {
+        let as_read = |crc| Verdict::AsRead { crc, keep: false };
+        // the place of a frame here, if it is known and there is a way to
+        // prove one
+        let next = || self.next.filter(|_| edge && view.left.get() > 0);
+        if !self.armed() || view.get(0, SMALLEST)?.is_none() {
+            return Ok(as_read(None));
+        }
+        let (mut crc, mut cut) = (None, false);
+        if let Some(header) = view.header(0)? {
+            let size = header.frame_bytes;
+            if let Some(bytes) = view.get(0, size)? {
+                let followed = view
+                    .get(size, 2)?
+                    .is_none_or(|after| after == [0x0B, 0x77].as_slice());
+                // the framer reads the checksum of a frame it takes anyway
+                if !view.spend(size) && !followed {
+                    return Ok(as_read(None));
+                }
+                let holds = crc_ok(bytes, &header);
+                if holds && size >= SMALLEST {
+                    let keep = !self.template.is_empty()
+                        || header.stream_type != StreamType::Dependent
+                            && self.opens(header.substream_id);
+                    return Ok(Verdict::AsRead {
+                        crc: Some(true),
+                        keep,
+                    });
+                }
+                crc = Some(holds);
+                let next = next();
+                if followed {
+                    // A frame with a sync word behind it, whose checksum
+                    // fails, is as long as it says unless the place has
+                    // another size and the body proves it.
+                    let odd = next.filter(|&next| {
+                        self.places(next)
+                            .next()
+                            .is_some_and(|(_, slot)| slot.sizes().all(|s| s != size))
+                    });
+                    if let Some(next) = odd
+                        && let Some(lost) = self.by_body(view, next)?
+                        && lost[0].header.frame_bytes != size
+                    {
+                        return Ok(Verdict::Lost(lost));
+                    }
+                    return Ok(as_read(crc));
+                }
+            } else {
+                cut = true;
+            }
+        }
+        if let Some(next) = next() {
+            if let Some(lost) = self.by_body(view, next)? {
+                return Ok(Verdict::Lost(lost));
+            }
+            if let Some(lost) = self.by_place(view, next)? {
+                return Ok(Verdict::Lost(lost));
+            }
+        }
+        // A size past the end of the stream is no reason to give up the
+        // sound frames before it.
+        if cut && let Some((at, _)) = view.sound_from(1, view.data.len())? {
+            return Ok(Verdict::Skip(at));
+        }
+        Ok(as_read(crc))
+    }
+
+    /// Whether the frame at `at`, where `next` comes next, stands by itself:
+    /// its header is that of its place and says a size it has had there, or
+    /// it is of the substream and sound.
+    fn stands(&self, view: View<'_>, at: usize, next: usize) -> Waits<bool> {
+        let Some(header) = view.header(at)? else {
+            return Ok(false);
+        };
+        let size = header.frame_bytes;
+        let mut of_it = false;
+        for (_, slot) in self.places(next) {
+            if slot.is_like(&header) && slot.sizes().any(|s| s == size) {
+                return Ok(true);
+            }
+            of_it |= slot.is_of(&header);
+        }
+        Ok(of_it && view.sound(at, &header)?)
+    }
+
+    /// The frames whose bodies prove them, from the first byte, where `next`
+    /// comes next, to a frame that stands by itself or the end of the stream;
+    /// `None` where there are none, or more than one way to have them.
+    fn by_body(&self, view: View<'_>, next: usize) -> Waits<Option<Vec<Lost>>> {
+        let search = |ahead: &[_]| -> Waits<_> {
+            let mut search = Search {
+                units: self,
+                view,
+                ahead,
+                path: Vec::new(),
+                found: None,
+                ways: 0,
+            };
+            search.from(0, next)?;
+            Ok((search.found, search.ways))
+        };
+        let (mut found, mut ways) = search(&[])?;
+        if ways == 0 {
+            let ahead = self.ahead(view)?;
+            if !ahead.is_empty() {
+                (found, ways) = search(&ahead)?;
+            }
+        }
+        Ok(found.filter(|_| ways == 1 && view.left.get() > 0))
+    }
+
+    /// The levels of the first sound frame of every E-AC-3 substream behind
+    /// the first byte that differ from those its place remembers: a level
+    /// that changed with a damaged frame is that of the frames after it.
+    fn ahead(&self, view: View<'_>) -> Waits<Vec<(FrameHeader, Levels)>> {
+        let mut ahead = Vec::new();
+        let mut waiting: Vec<&Slot> = self
+            .shape()
+            .iter()
+            .filter(|slot| slot.header.syntax == Syntax::Eac3)
+            .collect();
+        let mut from = 1;
+        while !waiting.is_empty()
+            && let Some((at, header)) = view.sound_from(from, AHEAD)?
+        {
+            from = at + header.frame_bytes;
+            let levels = [view.data[at + 5], view.data[at + 6], view.data[at + 7]];
+            waiting.retain(|slot| {
+                let of_it = slot.is_like(&header);
+                if of_it && !slot.levels.contains(&Some(levels)) {
+                    ahead.push((header.clone(), levels));
+                }
+                !of_it
+            });
+        }
+        Ok(ahead)
+    }
+
+    /// The frames that belong between the first byte, where `next` comes
+    /// next, and the first sound frame after it, if they are as long as that
+    /// is far, and it is the one that comes after them.
+    fn by_place(&self, view: View<'_>, next: usize) -> Waits<Option<Vec<Lost>>> {
+        let units = &self.template;
+        let steady = self.steady + u32::from(self.repeats());
+        if steady < STEADY || units.iter().any(|s| s.header.syntax != Syntax::Eac3) {
+            return Ok(None);
+        }
+        let one = &units[0].header;
+        let micros = one.samples() as u64 * 1_000_000 / u64::from(one.sample_rate.max(1));
+        let most = (LONGEST_MICROS / micros.max(1) + 2) as usize;
+        let mut lost = Vec::new();
+        // where each frame would end
+        let mut ends = Vec::new();
+        let (mut end, mut k) = (0, next % units.len());
+        let mut touched = 1;
+        while touched <= most && end < WINDOW {
+            let slot = &units[k];
+            end += slot.header.frame_bytes;
+            ends.push(end);
+            lost.push(Lost {
+                header: slot.header.clone(),
+                chanmap: slot.chanmap,
+                place: if k == 0 { Place::First } else { Place::At(k) },
+            });
+            k = (k + 1) % units.len();
+            touched += usize::from(k == 0);
+        }
+        let Some((at, header)) = view.sound_from(1, end)? else {
+            return Ok(None);
+        };
+        Ok(ends.binary_search(&at).ok().and_then(|last| {
+            let after = &units[(next % units.len() + last + 1) % units.len()];
+            lost.truncate(last + 1);
+            after.is_like(&header).then_some(lost)
+        }))
+    }
+}
+
+/// The search for frames proved by their bodies.
+struct Search<'u, 'v> {
+    units: &'u Units,
+    view: View<'v>,
+    /// What [`Units::ahead`] found.
+    ahead: &'u [(FrameHeader, Levels)],
+    path: Vec<Lost>,
+    /// The first way found, and how many there are, up to two.
+    found: Option<Vec<Lost>>,
+    ways: usize,
+}
+
+impl Search<'_, '_> {
+    /// Goes on at `at`, where `next` comes next, behind the frames of `path`.
+    fn from(&mut self, at: usize, next: usize) -> Waits<()> {
+        let view = self.view;
+        if !self.path.is_empty()
+            && (view.over && at == view.data.len() || self.units.stands(view, at, next)?)
+        {
+            self.ways += 1;
+            self.found.get_or_insert_with(|| self.path.clone());
+            return Ok(());
+        }
+        if self.path.len() >= IN_A_ROW {
+            return Ok(());
+        }
+        for (place, slot) in self.units.places(next) {
+            if slot.header.syntax != Syntax::Eac3 {
+                continue;
+            }
+            for size in self.sizes(at, place, slot)? {
+                if self.ways > 1 || view.left.get() == 0 {
+                    return Ok(());
+                }
+                if view
+                    .get(at, size)?
+                    .is_some_and(|body| slot.proves(view, body, self.ahead))
+                {
+                    let mut header = slot.header.clone();
+                    header.frame_bytes = size;
+                    self.path.push(Lost {
+                        header,
+                        chanmap: slot.chanmap,
+                        place,
+                    });
+                    self.from(at + size, place.next())?;
+                    self.path.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The sizes a frame of `slot` at `at` may have: those it has had, that
+    /// which ends where a frame stands by itself, and that which ends with
+    /// the stream.
+    fn sizes(&self, at: usize, place: Place, slot: &Slot) -> Waits<Vec<usize>> {
+        let mut sizes: Vec<usize> = slot.sizes().collect();
+        let mut add = |size| {
+            if !sizes.contains(&size) {
+                sizes.push(size);
+            }
+        };
+        // a frame of the largest size, and the sync word behind it
+        let view = self.view;
+        let reach = LARGEST + 2;
+        view.get(at, reach)?;
+        let window = &view.data[at..view.data.len().min(at + reach)];
+        let mut from = SMALLEST;
+        while let Some(size) = find_sync(window, from) {
+            from = size + 1;
+            if self.units.stands(view, at + size, place.next())? {
+                add(size);
+            }
+        }
+        if view.over && window.len() <= LARGEST {
+            add(window.len());
+        }
+        Ok(sizes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::eac3::{Split, Splitter};
+
+    use super::*;
+
+    /// What a splitter that conceals makes of a stream: how long each piece
+    /// is, and what.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Told {
+        Sound(usize),
+        Failing(usize),
+        Lost(usize, u8),
+        Gap(usize),
+    }
+    use Told::{Failing, Gap, Sound};
+
+    fn lost(size: usize) -> Told {
+        Told::Lost(size, 0)
+    }
+
+    /// A sound frame of independent substream `id` of six blocks at 48 kHz.
+    /// Its body is noise without a sync word.
+    fn frame(size: usize, id: u8, seed: u64) -> Vec<u8> {
+        let mut state = seed + 1;
+        let mut bytes: Vec<u8> = (0..size)
+            .map(|_| {
+                state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+                (state >> 56) as u8 | 0x80
+            })
+            .collect();
+        let words = size / 2 - 1;
+        bytes[..6].copy_from_slice(&[
+            0x0B,
+            0x77,
+            id << 3 | (words >> 8) as u8,
+            words as u8,
+            0x34,
+            0x80,
+        ]);
+        seal(&mut bytes);
+        bytes
+    }
+
+    /// Makes the checksum of a frame hold.
+    fn seal(frame: &mut [u8]) {
+        let end = frame.len() - 2;
+        frame[end..].fill(0);
+        let sum = CRC16.update_bytes(0, &frame[2..]);
+        frame[end..].copy_from_slice(&sum.to_be_bytes());
+        assert!(crc_ok(frame, &FrameHeader::parse(frame).unwrap()));
+    }
+
+    fn steady(frames: usize) -> Vec<Vec<u8>> {
+        (0..frames).map(|i| frame(64, 0, i as u64)).collect()
+    }
+
+    fn told(stream: &[u8], piece: usize) -> Vec<Told> {
+        let mut splitter = Splitter::new(4096).concealing(true);
+        let mut told = Vec::new();
+        let mut pieces = stream.chunks(piece);
+        let mut at = 0;
+        loop {
+            match splitter.next() {
+                Split::Frame { bytes, crc, .. } => {
+                    at += bytes.len();
+                    told.push(if crc.unwrap() {
+                        Sound(bytes.len())
+                    } else {
+                        Failing(bytes.len())
+                    });
+                }
+                Split::Lost(frame) => {
+                    assert_eq!(frame.offset as usize, at);
+                    assert_eq!(frame.bytes, &stream[at..at + frame.bytes.len()]);
+                    at += frame.bytes.len();
+                    told.push(Told::Lost(frame.bytes.len(), frame.header.substream_id));
+                }
+                Split::Gap { bytes, .. } => {
+                    at += bytes as usize;
+                    match told.last_mut() {
+                        Some(Gap(before)) => *before += bytes as usize,
+                        _ => told.push(Gap(bytes as usize)),
+                    }
+                }
+                Split::Wait => match pieces.next() {
+                    Some(piece) => splitter.push(piece),
+                    None => splitter.finish(),
+                },
+                Split::End => return told,
+            }
+        }
+    }
+
+    /// What is told of `frames`, the same in pieces of any size.
+    #[track_caller]
+    fn split(frames: &[Vec<u8>]) -> Vec<Told> {
+        let stream = frames.concat();
+        let whole = told(&stream, usize::MAX);
+        for piece in [1, 7, 63, 1000] {
+            assert_eq!(told(&stream, piece), whole, "pieces of {piece}");
+        }
+        whole
+    }
+
+    /// `n` sound frames of 64 bytes, `middle`, and `m` more.
+    fn between(n: usize, middle: &[Told], m: usize) -> Vec<Told> {
+        [&vec![Sound(64); n][..], middle, &vec![Sound(64); m]].concat()
+    }
+
+    /// Without a body to prove it a frame is told by its place, once eight
+    /// access units have had the same sizes and no sooner.
+    #[test]
+    fn a_place_is_proof_after_eight_access_units_of_the_same_sizes() {
+        for before in 6..=10 {
+            let mut frames = steady(16);
+            frames[before].fill(0);
+            let what = if before < 8 { Gap(64) } else { lost(64) };
+            assert_eq!(split(&frames), between(before, &[what], 15 - before));
+        }
+        // another size starts the count again
+        let mut frames = steady(24);
+        frames[9] = frame(80, 0, 1);
+        frames[16].fill(0);
+        let mut expected = between(16, &[Gap(64)], 7);
+        expected[9] = Sound(80);
+        assert_eq!(split(&frames), expected);
+        frames[16] = frame(64, 0, 16);
+        frames[18].fill(0);
+        expected[16] = Sound(64);
+        expected[18] = lost(64);
+        assert_eq!(split(&frames), expected);
+    }
+
+    /// Two seconds are 62.5 frames of 32 ms, and a frame damaged in part may
+    /// stand at each end.
+    #[test]
+    fn a_place_is_proof_for_damage_of_two_seconds() {
+        for (n, what) in [(64, vec![lost(64); 64]), (65, vec![Gap(65 * 64)])] {
+            let mut frames = steady(90);
+            frames[10..10 + n].iter_mut().for_each(|f| f.fill(0));
+            assert_eq!(split(&frames), between(10, &what, 80 - n));
+        }
+    }
+
+    /// The frames that belong there have to be as long as the damage, and
+    /// the frame behind it the one that comes after them.
+    #[test]
+    fn a_place_is_no_proof_where_the_sizes_or_the_next_frame_do_not_fit() {
+        for length in [1, 2, 63, 65, 66, 127, 130] {
+            let mut frames = steady(20);
+            frames.insert(12, vec![1; length]);
+            assert_eq!(split(&frames), between(12, &[Gap(length)], 8), "{length}");
+        }
+        // two programmes: the second is missing after the damage
+        let units = |n: u64| -> Vec<Vec<u8>> {
+            (0..n)
+                .flat_map(|i| [frame(64, 0, i), frame(64, 1, i)])
+                .collect()
+        };
+        let mut frames = units(12);
+        frames[20].fill(0);
+        assert_eq!(split(&frames), between(20, &[lost(64)], 3));
+        frames[21] = frame(64, 0, 9);
+        assert_eq!(split(&frames), between(20, &[Gap(64)], 3));
+        // and the place says which of the two it is
+        let mut frames = units(12);
+        frames[21].fill(0);
+        frames[22].fill(0);
+        let middle = [Told::Lost(64, 1), lost(64)];
+        assert_eq!(split(&frames), between(21, &middle, 1));
+    }
+
+    /// The body proves a frame of any size from the second access unit on,
+    /// at the end of the stream too, and whatever became of its header.
+    #[test]
+    fn a_body_is_proof_of_a_frame_of_any_size() {
+        let sizes = [64, 80, 72, 96, 64, 128, 70, 110];
+        let frames: Vec<Vec<u8>> = sizes.iter().map(|&s| frame(s, 0, s as u64)).collect();
+        for at in 1..sizes.len() {
+            for (from, to) in [(0, 2), (2, 4), (0, 6), (0, 8)] {
+                // the first frame is known whole by the header after it
+                if at == 1 && from == 0 {
+                    continue;
+                }
+                let mut damaged = frames.clone();
+                // what is left of the bytes an encoder changes is as before
+                damaged[at][5..8].copy_from_slice(&frames[at - 1][5..8]);
+                seal(&mut damaged[at]);
+                damaged[at][from..to].fill(0xFF);
+                let mut expected: Vec<Told> = sizes.iter().map(|&s| Sound(s)).collect();
+                expected[at] = lost(sizes[at]);
+                assert_eq!(split(&damaged), expected, "frame {at}, {from}..{to}");
+            }
+        }
+        // the levels are as they came where the bytes before them are not
+        let mut damaged = frames.clone();
+        damaged[4][5] ^= 1;
+        seal(&mut damaged[4]);
+        damaged[4][2..5].fill(0xFF);
+        damaged[5][2..6].fill(0xFF);
+        let mut expected: Vec<Told> = sizes.iter().map(|&s| Sound(s)).collect();
+        (expected[4], expected[5]) = (lost(64), lost(128));
+        assert_eq!(split(&damaged), expected);
+        // or as they were a few frames before, or are from there on
+        let levels = |levels: [u8; 6]| -> Vec<Vec<u8>> {
+            let mut frames = steady(6);
+            for (frame, level) in frames.iter_mut().zip(levels) {
+                frame[6..8].copy_from_slice(&[0x80, level]);
+                seal(frame);
+            }
+            frames[4][..8].fill(0);
+            frames
+        };
+        for told in [[1, 2, 1, 3, 2, 1], [1, 1, 1, 1, 2, 2]] {
+            assert_eq!(split(&levels(told)), between(4, &[lost(64)], 1));
+        }
+        let once = levels([1, 1, 1, 1, 2, 1]);
+        assert_eq!(split(&once), between(4, &[Gap(64)], 1));
+        let mut frames = levels([1; 6]);
+        // a byte of the body wrong as well, and nothing proves it
+        frames[4][40] ^= 1;
+        assert_eq!(split(&frames), between(4, &[Gap(64)], 1));
+    }
+
+    /// A size that ends at a sync word is what the frame says it is, unless
+    /// the body proves another; one past the end of the stream takes no
+    /// sound frame with it.
+    #[test]
+    fn a_size_too_large_gives_the_frames_inside_back() {
+        let mut frames = steady(12);
+        frames[5][3] = 63;
+        assert_eq!(FrameHeader::parse(&frames[5]).unwrap().frame_bytes, 128);
+        assert_eq!(split(&frames), between(5, &[lost(64)], 6));
+        // the body damaged too: the frame is taken at its word
+        frames[5][40] ^= 1;
+        assert_eq!(split(&frames), between(5, &[Failing(128)], 5));
+        // past the end, in a stream whose sizes vary
+        let mut frames = steady(7);
+        frames[2] = frame(80, 0, 2);
+        frames[5][2..4].copy_from_slice(&[7, 0xFF]);
+        assert_eq!(split(&frames)[5..], [lost(64), Sound(64)]);
+        frames[5][40] ^= 1;
+        assert_eq!(split(&frames)[5..], [Gap(64), Sound(64)]);
+    }
+
+    /// Bytes that are one frame by their checksum and two by theirs are
+    /// neither.
+    #[test]
+    fn two_ways_to_have_the_frames_are_none() {
+        let mut frames = vec![frame(64, 0, 0), frame(128, 0, 1), frame(64, 0, 2)];
+        let last = frames[2].clone();
+        let mut pair = [last.clone(), last.clone()].concat();
+        pair[64..66].fill(0);
+        let mut one = false;
+        for word in 0..=u16::MAX {
+            // the header of the second as it came is in the long frame alone
+            pair[66..68].copy_from_slice(&word.to_be_bytes());
+            let mut long = pair.clone();
+            long[3] = 63;
+            one = crc_ok(&long, &FrameHeader::parse(&long).unwrap());
+            if one {
+                break;
+            }
+        }
+        assert!(one, "a word makes the checksum of the long frame hold");
+        let mut two = [last.clone(), last].concat();
+        for frames in [&mut pair, &mut two] {
+            frames[..2].fill(0);
+            frames[64..66].fill(0);
+        }
+        let mut expected = vec![Sound(64), Sound(128), Sound(64), Gap(128), Sound(64)];
+        frames.push(pair);
+        frames.push(frame(64, 0, 6));
+        assert_eq!(split(&frames), expected);
+        frames[3] = two;
+        expected.splice(3..4, [lost(64), lost(64)]);
+        assert_eq!(split(&frames), expected);
+    }
+
+    /// The first access unit has nothing before it to be told by.
+    #[test]
+    fn the_first_access_unit_proves_nothing() {
+        let mut frames = steady(12);
+        frames[0][40] ^= 1;
+        frames[1][..2].fill(0);
+        // the frame in front of bytes that are no frame goes with them
+        assert_eq!(split(&frames), between(0, &[Gap(128)], 10));
+    }
+
+    /// Bytes that say a frame begins at every eighth of them cost a few times
+    /// their number, and a frame no sync word follows is not looked for
+    /// among them any more.
+    #[test]
+    fn bytes_made_to_look_like_frames_cost_little() {
+        for header in [
+            [7, 0xFF, 0x34, 0x80],
+            [6, 0xFF, 0x34, 0x80],
+            [1, 0xFE, 0x34, 0x80],
+        ] {
+            let mut splitter = Splitter::new(4096).concealing(true);
+            splitter.push(&steady(12).concat());
+            let [a, b, c, d] = header;
+            splitter.push(&[0x0B, 0x77, a, b, c, d, 0, 0].repeat(1 << 17));
+            splitter.finish();
+            while !matches!(splitter.next(), Split::End) {}
+            assert!(splitter.spent() < 8 << 20, "{}", splitter.spent());
+        }
+    }
+
+    /// Junk is not kept while it is looked through.
+    #[test]
+    fn a_long_damage_is_not_held() {
+        let mut splitter = Splitter::new(4096).concealing(true);
+        splitter.push(&steady(12).concat());
+        let junk = vec![0u8; 1 << 20];
+        let mut skipped = 0;
+        for _ in 0..24 {
+            splitter.push(&junk);
+            loop {
+                match splitter.next() {
+                    Split::Gap { bytes, .. } => skipped += bytes,
+                    Split::Wait => break,
+                    _ => {}
+                }
+            }
+            assert!(
+                splitter.held() <= WINDOW + junk.len(),
+                "{}",
+                splitter.held()
+            );
+        }
+        assert!(skipped > 20 << 20);
+    }
+}

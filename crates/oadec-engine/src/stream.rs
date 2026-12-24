@@ -439,7 +439,7 @@ impl StreamEnd {
 
     /// Writes the delivery's findings, including whether concealment produced audio.
     pub fn report_findings(&self, err: &mut dyn Write) -> io::Result<Verdict> {
-        if self.crc_concealed_syncframes() > 0 {
+        if matches!(&self.told, Told::Ac3 { report, .. } if report.conceals()) {
             eac3::report_concealment(&self.findings, self.samples > 0, false, err)
         } else {
             self.findings.report(err)
@@ -1968,7 +1968,9 @@ impl Ac3 {
             )]
         };
         Self {
-            splitter: Splitter::new(eac3::READ_BYTES),
+            splitter: Splitter::new(eac3::READ_BYTES).concealing(
+                options.pcm.on_crc_error.unwrap_or_default() == oadec_eac3::OnCrcError::Conceal,
+            ),
             lanes,
             every,
             input_crc_failures: 0,
@@ -1995,6 +1997,21 @@ impl Ac3 {
         Ok(())
     }
 
+    /// Hands a syncframe to every lane.
+    fn frame(
+        every: bool,
+        lanes: &mut [Ac3Lane],
+        input: &FrameInput<'_>,
+        sink: &mut dyn EverySink,
+    ) -> Result<()> {
+        for lane in lanes.iter_mut().filter(|lane| lane.failed.is_none()) {
+            if let Err(e) = lane.frame(input.offset(), input, sink) {
+                Self::fail(every, lane, e)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Takes whatever the splitter can tell, and tells `sink`.
     fn split(&mut self, walking: &mut Walking, sink: &mut dyn EverySink) -> Result<()> {
         loop {
@@ -2018,20 +2035,18 @@ impl Ac3 {
                     offset,
                     bytes,
                     header,
+                    crc,
                 } => {
                     walking.at(offset);
-                    let input = FrameInput::new(bytes, &header).at(offset);
+                    let input = FrameInput::new(bytes, &header).at(offset).with_crc(crc);
                     if self.every && self.lanes[0].walk.conceals_crc(&input) {
                         self.input_crc_failures += 1;
                     }
-                    for lane in &mut self.lanes {
-                        if lane.failed.is_some() {
-                            continue;
-                        }
-                        if let Err(e) = lane.frame(offset, &input, sink) {
-                            Self::fail(self.every, lane, e)?;
-                        }
-                    }
+                    Self::frame(self.every, &mut self.lanes, &input, sink)?;
+                }
+                Split::Lost(lost) => {
+                    walking.at(lost.offset);
+                    Self::frame(self.every, &mut self.lanes, &lost.input(), sink)?;
                 }
             }
         }

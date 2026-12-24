@@ -120,7 +120,10 @@ not decode is written too, as silence in its place, so the programme keeps its
 length; `decode --on-error stop` ends the decode there instead (exit 2), as it
 did before. An independent AC-3 or E-AC-3 frame that does not decode is
 replaced with overlapping silence. A complete E-AC-3 syncframe that fails its CRC
-is concealed by default. `--on-crc-error decode` selects the old audio and
+is concealed by default, and so is one whose header does not read, where the
+stream proves that it is one
+([`eac3.md`](eac3.md#a-syncframe-whose-header-does-not-read)).
+`--on-crc-error decode` selects the old audio and
 metadata behaviour. AC-3 output is identical under either policy. Both
 policies report the failed CRC. A concealed carrier does not also count as a missing
 EMDF container. An object decode that never finds usable JOC and OAMD exits

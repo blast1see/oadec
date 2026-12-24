@@ -1065,9 +1065,9 @@ keeps that newer layout and its decoder history.
 Zero transform coefficients give 256 samples per block and let the previous
 frame fade out through the shared block. A healthy core supplies overlapping
 channels during a dependent substream failure, with a transition over one
-block at each end. Concealment applies once framing has accepted the syncframe.
-A reserved stream type rejected by the header parser still produces the same
-sync error and skipped bytes as the legacy policy.
+block at each end. A syncframe whose own header does not read is concealed the
+same way where it can be told
+([below](#a-syncframe-whose-header-does-not-read)).
 
 At the start of a stream the decoder awaits a trustworthy access unit for
 at least two seconds of coded duration, within a 16 MiB input limit. A unit
@@ -1103,6 +1103,57 @@ leaves AC-3 output byte-for-byte identical. `verify`, `info`, `oamd` and
 `emdf` inspect the coded stream so they can report what it contains.
 `compare` keeps the 0.19.0 decode policy for its PCM comparison. The
 `verify --census` option applies to TrueHD.
+
+## A syncframe whose header does not read
+
+A damaged sync word, a reserved stream type or a wrong frame size used to cost
+more than the frame: its bytes were skipped, the programme became shorter by
+its duration, and a size too large took sound frames with it. By default,
+`decode` now keeps the place of such a syncframe where the stream proves that
+it is one. It is concealed as a frame with a failed CRC is, and the output is
+the one the same stream gives when nothing but the checksums of those frames
+is wrong.
+
+The proof goes by the last access unit whose syncframes were all sound, which
+says what substream comes next, with what format, channel map and size. There
+are two kinds:
+
+- **The body.** The CRC of a syncframe covers its header, all but the sync
+  word. If it holds with the header of the expected place in front of the
+  bytes as they came, the bytes are that frame. The size is one the substream
+  has had, or the distance to a frame that stands by itself. The frames proved
+  so must reach from the damage to the next such frame, or to the end of the
+  stream, and in one way only.
+- **The place.** Where the bodies are overwritten too, the sizes have to say
+  it: every substream is E-AC-3, the last eight access units or more had the
+  same sizes, and the first sound frame after the damage is exactly as far
+  away as the frames that belong before it are long, and is the one that comes
+  after them. This holds for damage of up to two seconds, and one access unit
+  more at each end, whose frames may be damaged in part.
+
+Otherwise the bytes are skipped as before, and no frame is made of them. So it
+is with the first access unit of a stream, with a stream of AC-3 alone, with a
+damaged AC-3 core (its E-AC-3 dependents are recovered), and with a frame
+damaged in its header and its body where the sizes vary. Bytes inserted into a
+steady stream that are exactly as long as its next frames cannot be told from
+frames overwritten, and count as such; inserted bytes that carry a valid header
+of their own are a frame to the framer, as they were.
+
+A sound syncframe is also no longer given up because no sync word follows it,
+once the first access unit is known, nor are sound frames because a damaged
+size before them reaches past the end of the stream.
+
+Each such frame counts as one sync error and as skipped bytes of its size, and
+not as a failed CRC; the decode says how many were concealed and exits 7:
+
+```text
+integrity: 1 sync errors, 1792 bytes skipped, 1 E-AC-3 syncframes concealed whose header does not read
+```
+
+The changed header goes into the checksum and nowhere else: no byte of the
+stream is repaired, and nothing of the frame is decoded. `decode
+--on-crc-error decode`, `verify`, `info`, `oamd`, `emdf` and `compare` cut the
+stream as they always did.
 
 ## A frame that will not decode
 

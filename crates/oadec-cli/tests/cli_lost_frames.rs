@@ -1,0 +1,455 @@
+//! An E-AC-3 syncframe whose header does not read keeps its place in the
+//! programme where its body, or its place among the frames around it, proves
+//! that it is one. The measure is the same stream with nothing but the
+//! checksum of those frames wrong, whose bodies the decoder withholds: the
+//! two decodes are the same to the byte.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use oadec_eac3::{FrameHeader, StreamType, Syntax, frame::crc_ok};
+
+const STEREO: &str = "../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3";
+const SEVEN_ONE: &str = "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3";
+const JOC: &str = "tests/fixtures/authored-scene.ec3";
+const JOC_ON_AC3: &str = "../oadec-eac3/tests/fixtures/joc-512-tones.ec3";
+const AC3: &str = "../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3";
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap()
+}
+
+/// The syncframes of a sound stream.
+fn frames(name: &str) -> Vec<Vec<u8>> {
+    let bytes = fixture(name);
+    let mut rest = bytes.as_slice();
+    let mut frames = Vec::new();
+    while !rest.is_empty() {
+        let h = FrameHeader::parse(rest).unwrap();
+        let (frame, after) = rest.split_at(h.frame_bytes);
+        assert!(crc_ok(frame, &h));
+        frames.push(frame.to_vec());
+        rest = after;
+    }
+    frames
+}
+
+fn temp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oadec-lost-frames-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run(args: &[&str], pipe: Option<&[u8]>) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(args)
+        .stdin(if pipe.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::scope(|scope| {
+        if let Some(bytes) = pipe {
+            let mut input = child.stdin.take().unwrap();
+            scope.spawn(move || input.write_all(bytes));
+        }
+        child.wait_with_output().unwrap()
+    })
+}
+
+/// What one decode gave: the channels, the exit code and what was said.
+type Decode = (Vec<u8>, Option<i32>, String);
+
+/// The channels of a stream decoded from a file and from a pipe.
+fn both(dir: &Path, stream: &[u8], extra: &[&str]) -> [Decode; 2] {
+    let (input, output) = (dir.join("in.ec3"), dir.join("out.pcm"));
+    std::fs::write(&input, stream).unwrap();
+    let _ = std::fs::remove_file(&output);
+    let tail = [&["--format", "pcm"], extra].concat();
+    let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
+    let file = run(&[&["decode", from, "-o", to], &tail[..]].concat(), None);
+    let pipe = run(
+        &[&["decode", "-", "-o", "-"], &tail[..]].concat(),
+        Some(stream),
+    );
+    let said = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let written = std::fs::read(&output).unwrap_or_default();
+    [
+        (written, file.status.code(), said(&file)),
+        (pipe.stdout.clone(), pipe.status.code(), said(&pipe)),
+    ]
+}
+
+/// [`both`] where the two are one, as they are wherever the channels of the
+/// programme stay what they are.
+fn pcm(dir: &Path, stream: &[u8], extra: &[&str]) -> Decode {
+    let [file, pipe] = both(dir, stream, extra);
+    assert_eq!(pipe.1, file.1, "{}", file.2);
+    assert!(pipe.0 == file.0, "a pipe decodes as its file: {}", file.2);
+    file
+}
+
+/// `frames` with the checksum word of those at `lost` wrong.
+fn failing(frames: &[Vec<u8>], lost: &[usize]) -> Vec<u8> {
+    let mut frames = frames.to_vec();
+    for &i in lost {
+        *frames[i].last_mut().unwrap() ^= 1;
+    }
+    frames.concat()
+}
+
+/// `frames` with the headers of those at `lost` changed.
+fn changed(frames: &[Vec<u8>], lost: &[usize], change: impl Fn(&mut [u8])) -> Vec<u8> {
+    let mut frames = frames.to_vec();
+    for &i in lost {
+        change(&mut frames[i]);
+    }
+    frames.concat()
+}
+
+type Change = (&'static str, fn(&mut [u8]));
+
+/// What makes a header one that does not read, or that says another size.
+const CHANGES: [Change; 9] = [
+    ("reserved strmtyp", |f| f[2] |= 0xC0),
+    ("one bit of the sync word", |f| f[1] ^= 0x10),
+    ("the sync word", |f| f[..2].fill(0)),
+    ("frmsiz one bit up", |f| f[3] ^= 0x02),
+    ("frmsiz the largest", |f| {
+        f[2] |= 7;
+        f[3] = 0xFF;
+    }),
+    ("frmsiz the smallest", |f| {
+        f[2] &= !7;
+        f[3] = 0;
+    }),
+    ("reserved fscod2", |f| f[4] |= 0xF0),
+    ("bsid of AC-3", |f| f[5] = (f[5] & 7) | (6 << 3)),
+    ("eight bytes", |f| {
+        f[..8].copy_from_slice(&[0x5A, 0x13, 0xC8, 0x77, 0x0B, 0x91, 0x3E, 0x64]);
+    }),
+];
+
+#[test]
+fn a_frame_whose_header_does_not_read_is_a_frame_whose_checksum_fails() {
+    let dir = temp("headers");
+    for (name, places) in [
+        (STEREO, &[&[31][..], &[31, 32, 33, 34, 35]][..]),
+        // the core, the dependent, both, and five groups of both
+        (SEVEN_ONE, &[&[20], &[21], &[20, 21]]),
+        (SEVEN_ONE, &[&[20, 21, 22, 23, 24, 25, 26, 27, 28, 29]]),
+        (SEVEN_ONE, &[&[21, 23, 25]]),
+        (JOC, &[&[30], &[30, 31, 32]]),
+        // the second frame of the stream, once the first unit is whole
+        (JOC, &[&[1]]),
+        // the dependent frames of an AC-3 core
+        (JOC_ON_AC3, &[&[25], &[25, 27, 29]]),
+    ] {
+        let frames = frames(name);
+        for lost in places {
+            let (expected, code, _) = pcm(&dir, &failing(&frames, lost), &[]);
+            assert_eq!(code, Some(7));
+            for (what, change) in CHANGES {
+                // the sync word of the second frame is what makes the first
+                // one whole
+                if lost == &[1]
+                    && matches!(
+                        what,
+                        "one bit of the sync word" | "the sync word" | "eight bytes"
+                    )
+                {
+                    continue;
+                }
+                let case = format!("{name}, {what}, {lost:?}");
+                let (actual, code, said) = pcm(&dir, &changed(&frames, lost, change), &[]);
+                assert_eq!(actual.len(), expected.len(), "{case}: {said}");
+                assert!(actual == expected, "{case}: {said}");
+                assert_eq!(code, Some(7), "{case}: {said}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A frame size of twice the frame ends at a sync word, so nothing is
+/// refused: the frame is taken with the sound one behind it inside.
+#[test]
+fn a_size_that_takes_in_the_next_frame_gives_it_back() {
+    let dir = temp("swallow");
+    let frames = frames(STEREO);
+    let double = |f: &mut [u8]| f[2] |= 1;
+    for lost in [&[31][..], &[31, 32], &[40, 42, 44]] {
+        let stream = changed(&frames, lost, double);
+        let at: usize = frames[..lost[0]].iter().map(Vec::len).sum();
+        let h = FrameHeader::parse(&stream[at..]).unwrap();
+        assert_eq!(h.frame_bytes, 2 * frames[lost[0]].len());
+        let (expected, ..) = pcm(&dir, &failing(&frames, lost), &[]);
+        let (actual, code, said) = pcm(&dir, &stream, &[]);
+        assert!(actual == expected, "{lost:?}: {said}");
+        assert_eq!(code, Some(7));
+    }
+    // past the end of the stream, which took every frame to the end with it
+    for back in 2..8 {
+        let lost = [frames.len() - back];
+        let stream = changed(&frames, &lost, CHANGES[4].1);
+        let (expected, ..) = pcm(&dir, &failing(&frames, &lost), &[]);
+        let (actual, _, said) = pcm(&dir, &stream, &[]);
+        assert!(actual == expected, "{back} from the end: {said}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bytes overwritten from the middle of one frame to the middle of another
+/// leave no body to prove a frame by. In a stream of E-AC-3 frames whose
+/// sizes stand, the frames between are told by their sizes.
+#[test]
+fn overwritten_frames_are_told_by_the_sizes_of_a_steady_stream() {
+    let dir = temp("burst");
+    for (name, first, last) in [(STEREO, 20, 40), (SEVEN_ONE, 21, 30), (JOC, 20, 28)] {
+        let frames = frames(name);
+        let start = |i: usize| frames[..i].iter().map(Vec::len).sum::<usize>();
+        let from = start(first) + frames[first].len() / 3;
+        let to = start(last) + frames[last].len() / 2;
+        let lost: Vec<usize> = (first..=last).collect();
+        let (expected, ..) = pcm(&dir, &failing(&frames, &lost), &[]);
+        for noise in [false, true] {
+            let mut stream = frames.concat();
+            let mut state = 0x2545_F491_4F6C_DD1Du64;
+            for b in &mut stream[from..to] {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *b = if noise { state as u8 } else { 0 };
+            }
+            let (actual, code, said) = pcm(&dir, &stream, &[]);
+            assert_eq!(actual.len(), expected.len(), "{name}: {said}");
+            assert!(actual == expected, "{name}, noise {noise}: {said}");
+            assert_eq!(code, Some(7));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bytes that are no frame are not made into one, and the sound frames on
+/// either side of them stay.
+#[test]
+fn bytes_that_prove_nothing_are_left_out_and_cost_no_sound_frame() {
+    let dir = temp("junk");
+    for name in [STEREO, SEVEN_ONE, JOC, JOC_ON_AC3] {
+        let frames = frames(name);
+        let (clean, code, _) = pcm(&dir, &frames.concat(), &[]);
+        assert_eq!(code, Some(0));
+        let size = frames[20].len();
+        let mut lengths = vec![1, 2, 7, 510, size - 2, size - 1, size + 1, size + 2];
+        if frames[21].len() != size {
+            lengths.push(frames[21].len());
+        }
+        for n in lengths {
+            let junk: Vec<u8> = (0..n).map(|i| (i % 7) as u8 + 1).collect();
+            let stream = [frames[..20].concat(), junk, frames[20..].concat()].concat();
+            let (actual, code, said) = pcm(&dir, &stream, &[]);
+            assert!(actual == clean, "{name}, {n} bytes: {said}");
+            assert_eq!(code, Some(7), "{name}, {n} bytes");
+        }
+        // a frame short of two bytes is no frame, and only it goes
+        let mut short = frames.clone();
+        short[21].drain(100..102);
+        let mut without = frames.clone();
+        without.remove(21);
+        let expected = both(&dir, &without.concat(), &[]);
+        let actual = both(&dir, &short.concat(), &[]);
+        for (actual, expected) in actual.iter().zip(&expected) {
+            let said = &actual.2;
+            assert!(actual.0 == expected.0, "{name}, a short frame: {said}");
+            assert_eq!(actual.1, Some(7));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Without a whole access unit there is nothing to tell a frame by, and what
+/// was decoded before is decoded still.
+#[test]
+fn the_first_access_unit_is_taken_as_it_was() {
+    let dir = temp("first");
+    let old = ["--on-crc-error", "decode"];
+    for name in [SEVEN_ONE, JOC_ON_AC3] {
+        let frames = frames(name);
+        for (what, change) in CHANGES {
+            let stream = changed(&frames, &[1], change);
+            // a size that ends at a sync word is taken with its checksum
+            // failing, which is where the two policies part
+            let at = frames[0].len();
+            if FrameHeader::parse(&stream[at..])
+                .is_ok_and(|h| stream[at + h.frame_bytes..].starts_with(&[0x0B, 0x77]))
+            {
+                continue;
+            }
+            let actual = both(&dir, &stream, &[]).map(|d| d.0);
+            let expected = both(&dir, &stream, &old).map(|d| d.0);
+            assert!(actual == expected, "{name}, {what}");
+        }
+    }
+    let mut stream = fixture(STEREO);
+    stream[0] ^= 1;
+    let (actual, code, _) = pcm(&dir, &stream, &[]);
+    assert_eq!((actual.len(), code), (0, Some(2)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A stream of AC-3 alone, and every stream under the other policy, is cut
+/// into frames as it was: the sound frame in front of other bytes goes with
+/// them.
+#[test]
+fn ac3_and_the_other_policy_are_cut_as_they_were() {
+    let dir = temp("as-it-was");
+    for (name, extra) in [
+        (AC3, &[][..]),
+        (AC3, &["--on-crc-error", "decode"]),
+        (STEREO, &["--on-crc-error", "decode"]),
+        (SEVEN_ONE, &["--on-crc-error", "decode"]),
+    ] {
+        let frames = frames(name);
+        let stream = [frames[..20].concat(), vec![1; 9], frames[20..].concat()].concat();
+        let mut without = frames.clone();
+        without.remove(19);
+        let expected = both(&dir, &without.concat(), extra);
+        let actual = both(&dir, &stream, extra);
+        for (actual, expected) in actual.iter().zip(&expected) {
+            assert!(actual.0 == expected.0, "{name} {extra:?}: {}", actual.2);
+            assert_eq!(actual.1, Some(7));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A header that does not read is not a checksum that fails: the report
+/// counts the frame as a sync error of its size, once.
+#[test]
+fn the_report_keeps_a_lost_header_apart_from_a_failed_checksum() {
+    let dir = temp("report");
+    let frames = frames(SEVEN_ONE);
+    for (what, change) in CHANGES {
+        let stream = changed(&frames, &[21, 30], change);
+        let (_, code, said) = pcm(&dir, &stream, &[]);
+        assert_eq!(code, Some(7));
+        let skipped = frames[21].len() + frames[30].len();
+        assert!(said.contains("2 sync errors"), "{what}: {said}");
+        assert!(
+            said.contains(&format!("{skipped} bytes skipped")),
+            "{what}: {said}"
+        );
+        assert!(
+            said.contains("2 E-AC-3 syncframes concealed whose header does not read"),
+            "{what}: {said}"
+        );
+        assert!(!said.contains("CRC failure"), "{what}: {said}");
+        assert!(said.contains("contains concealed syncframes"), "{what}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The objects of a JOC stream keep their place, and no metadata comes of a
+/// frame that is not read.
+#[test]
+fn the_object_outputs_keep_their_place() {
+    let dir = temp("objects");
+    let output = |stream: &[u8], extra: &[&str], ext: &[&str]| -> Vec<Vec<u8>> {
+        let input = dir.join("in.ec3");
+        std::fs::write(&input, stream).unwrap();
+        let base = dir.join("out");
+        let to = if ext.is_empty() {
+            dir.join("out.wav")
+        } else {
+            base
+        };
+        let result = run(
+            &[
+                &[
+                    "decode",
+                    input.to_str().unwrap(),
+                    "-o",
+                    to.to_str().unwrap(),
+                ],
+                extra,
+            ]
+            .concat(),
+            None,
+        );
+        let said = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(7), "{said}");
+        if ext.is_empty() {
+            return vec![std::fs::read(&to).unwrap()];
+        }
+        ext.iter()
+            .map(|e| std::fs::read(dir.join(format!("out.{e}"))).unwrap())
+            .collect()
+    };
+    for (name, lost) in [(JOC, &[30, 31][..]), (JOC_ON_AC3, &[25])] {
+        let frames = frames(name);
+        for (extra, ext) in [
+            (&["--render", "7.1.4"][..], &[][..]),
+            (&["--format", "damf"], &["atmos.audio", "atmos.metadata"]),
+        ] {
+            let expected = output(&failing(&frames, lost), extra, ext);
+            for (what, change) in CHANGES {
+                let actual = output(&changed(&frames, lost, change), extra, ext);
+                assert!(actual == expected, "{name}, {what}, {extra:?}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Of two programmes each keeps its own place.
+#[test]
+fn a_lost_frame_is_of_the_programme_its_place_says() {
+    let dir = temp("programmes");
+    let one = frames(SEVEN_ONE);
+    // the same groups as programme 1: only the identity and the checksum of
+    // the independent frames differ
+    let two: Vec<Vec<u8>> = one
+        .chunks(2)
+        .flat_map(|group| {
+            let mut core = group[0].clone();
+            core[2] |= 1 << 3;
+            oadec_eac3::repair::fix_crcs(&mut core).unwrap();
+            [group[0].clone(), group[1].clone(), core, group[1].clone()]
+        })
+        .collect();
+    let programmes = |stream: &[u8]| -> [Vec<u8>; 2] {
+        let to = dir.join("all.pcm");
+        let result = run(
+            &[
+                "decode",
+                "-",
+                "--format",
+                "pcm",
+                "--programme",
+                "all",
+                "-o",
+                to.to_str().unwrap(),
+            ],
+            Some(stream),
+        );
+        let said = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(7), "{said}");
+        [0, 1].map(|n| std::fs::read(dir.join(format!("all.g{n}.pcm"))).unwrap())
+    };
+    for at in 40..44 {
+        let h = FrameHeader::parse(&two[at]).unwrap();
+        assert_eq!(h.syntax, Syntax::Eac3);
+        assert_eq!(h.stream_type == StreamType::Dependent, at % 2 == 1);
+        let expected = programmes(&failing(&two, &[at]));
+        for (what, change) in CHANGES {
+            let actual = programmes(&changed(&two, &[at], change));
+            assert!(actual == expected, "frame {at}, {what}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

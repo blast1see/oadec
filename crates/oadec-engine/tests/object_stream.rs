@@ -349,14 +349,12 @@ fn joc_gaps_follow_group_order_and_ignore_the_empty_eof_marker() {
         .filter(|(_, e)| e.starts_with("Finding(Gap"))
         .collect();
     assert_eq!(gaps.len(), 2, "{gaps:?}");
-    // At these sync losses the framer also skips the dependent frame just
-    // ahead of the junk bytes.
-    let first_skip = groups[8][1].0;
-    let second_skip = groups[9][1].0;
-    for ((at, event), (group, offset, bytes)) in gaps.into_iter().zip([
-        (9, first_skip, first - first_skip + 333),
-        (10, second_skip + 333, second - second_skip + 211),
-    ]) {
+    // The sound dependent frame ahead of the junk bytes stays.
+    assert!(out.pcm == clean_out.pcm);
+    for ((at, event), (group, offset, bytes)) in gaps
+        .into_iter()
+        .zip([(9, first, 333), (10, second + 333, 211)])
+    {
         assert!(event.contains(&format!("unit: {group},")), "{event}");
         assert!(
             event.contains(&format!("offset: {offset}, bytes: {bytes},")),
@@ -364,6 +362,51 @@ fn joc_gaps_follow_group_order_and_ignore_the_empty_eof_marker() {
         );
         assert!(out.events[at - 1].starts_with(&format!("pcm {} ", group - 1)));
         assert!(out.events[at + 1].contains(&format!("CarrierCrc {{ unit: {group},")));
+    }
+}
+
+/// A carrier whose header does not read is one whose checksum fails, but for
+/// the bytes, which are told as skipped.
+#[test]
+fn joc_carriers_whose_header_does_not_read_keep_their_place() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let groups = carrier::groups(&clean).unwrap();
+    let lost = [10, 14, 15];
+    let mut failing = clean.clone();
+    let mut damaged = clean.clone();
+    for (n, &group) in lost.iter().enumerate() {
+        let (at, header) = &groups[group][1];
+        failing[at + header.frame_bytes - 1] ^= 1;
+        [
+            |frame: &mut [u8]| frame[0] = 0,
+            |frame: &mut [u8]| frame[2] |= 0xC0,
+            |frame: &mut [u8]| frame[..8].fill(0xFF),
+        ][n](&mut damaged[*at..]);
+    }
+    let expected = read(&failing, &[4 << 20]).1;
+    let told = read(&damaged, &[4 << 20]);
+    assert_eq!(told, read(&damaged, &[1]));
+    assert_eq!(told, read(&damaged, &[771, 19, 2, 8]));
+    let (ObjectEnd::Complete(stats), out) = told else {
+        panic!("a lost carrier stopped the reader");
+    };
+    assert_eq!(stats.samples, groups.len() as u64 * 1536 - 256);
+    assert!(out.pcm == expected.pcm);
+    assert!(out.pcm == damf_pcm(&damaged, "joc-lost-headers"));
+    assert_eq!(out.payloads, expected.payloads);
+    let (gaps, rest): (Vec<_>, Vec<_>) = out
+        .events
+        .iter()
+        .partition(|e| e.starts_with("Finding(Gap"));
+    assert!(rest.into_iter().eq(&expected.events));
+    let skipped: usize = groups[10][1].1.frame_bytes;
+    assert_eq!(gaps.len(), lost.len());
+    for (gap, group) in gaps.iter().zip(lost) {
+        let at = groups[group][1].0;
+        assert!(
+            gap.contains(&format!("offset: {at}, bytes: {skipped},")),
+            "{gap}"
+        );
     }
 }
 
