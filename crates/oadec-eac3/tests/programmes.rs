@@ -314,12 +314,14 @@ fn digest(groups: &[ProgramFrame]) -> u64 {
     h.0
 }
 
-/// The stats' `Debug` text as it read before `layout_follows` existed: the
-/// pinned digests were recorded then. The field is taken out only when it is
-/// zero, which it must be for every pinned decode, so a pass that counted a
-/// followed change would not match.
+/// The stats' `Debug` text as it read before `layout_follows` and
+/// `undecoded_crc_failures` existed: the pinned digests were recorded then.
+/// Each field is taken out only when it counted nothing, as it must have for
+/// every pinned decode, so a pass that counted there would not match.
 fn pinned_stats_text(stats: &ProgramStats) -> String {
-    format!("{stats:?}").replacen(", layout_follows: 0,", ",", 1)
+    format!("{stats:?}")
+        .replacen(", layout_follows: 0,", ",", 1)
+        .replacen(", undecoded_crc_failures: {},", ",", 1)
 }
 
 fn text_digest(text: &str) -> u64 {
@@ -1000,4 +1002,109 @@ fn keeping_the_first_layout_folds_the_seven_one_groups_into_five_one() {
         let (groups, pcm, _) = pinned("5.1 then 7.1 then 5.1");
         assert_eq!((r.groups.len(), digest(&r.groups)), (groups, pcm), "{what}");
     }
+}
+
+/// A frame waits in the decoder for the reach of transient pre-noise
+/// processing. When the channels of the substream change, the frame that
+/// waits still comes out, as it does at the end of a stream, with its own
+/// channels and in its turn, and the frames after it come out as they do from
+/// a stream that begins there: from a decoder of one substream, heard or not.
+#[test]
+fn r18_p1_a_change_of_layout_delivers_the_frame_that_waits() {
+    let surround = flatten(&scene()[..10]);
+    let stereo = flatten(&fixture_groups("eac3-20-coupled.ec3")[..10]);
+    for samples in [true, false] {
+        let opts = Options {
+            samples,
+            ..Options::default()
+        };
+        let runs = [&surround, &stereo, &surround];
+        let want: Vec<_> = runs
+            .iter()
+            .flat_map(|run| decode_alone_with(opts, *run))
+            .collect();
+        let mut dec = Decoder::new(opts);
+        let mut got = Vec::new();
+        for (n, frame) in runs.into_iter().flatten().enumerate() {
+            let out = dec.decode(frame).expect("the fixture decodes");
+            assert_eq!(out.is_some(), n > 0, "frame {n}: one waits, no more");
+            got.extend(out);
+        }
+        while let Some(d) = dec.flush().expect("a flush") {
+            got.push(d);
+        }
+        assert_eq!(got.len(), 30, "samples {samples}");
+        for (n, (got, want)) in got.iter().zip(&want).enumerate() {
+            let acmod = if (10..20).contains(&n) { 2 } else { 7 };
+            assert_eq!(got.header.acmod, acmod, "frame {n}");
+            assert!(got.pcm == *want, "frame {n}, samples {samples}");
+        }
+    }
+}
+
+/// The same change in a programme: every group comes out, numbered as the
+/// stream has it, with the channels it was coded with and no frame missing,
+/// whether the frame before the change is whole or fails its checksum.
+#[test]
+fn r18_p1_a_change_of_layout_loses_no_group_of_the_programme() {
+    let stereo = fixture_groups("eac3-20-coupled.ec3");
+    for damage in [false, true] {
+        let mut groups = [&scene()[..10], &stereo[..10]].concat();
+        if damage {
+            groups[9][0] = failing_its_crc(&groups[9][0]);
+        }
+        let r = run(&flatten(&groups), follow(None));
+        r.end.expect("programme 0 is there");
+        let index: Vec<u64> = r.groups.iter().map(|g| g.index).collect();
+        assert_eq!(index, (0..20).collect::<Vec<u64>>(), "damage {damage}");
+        for (n, g) in r.groups.iter().enumerate() {
+            assert_eq!(g.channels(), if n < 10 { 6 } else { 2 }, "group {n}");
+            assert_eq!(g.core().header.acmod, if n < 10 { 7 } else { 2 });
+            assert_eq!(g.core().crc_concealed, damage && n == 9, "group {n}");
+            assert_eq!(g.layout_changed, n == 10, "group {n}");
+        }
+        assert_eq!(r.stats.missing_substream_frames, 0, "damage {damage}");
+        assert!(r.stats.is_clean(), "{:?}", r.stats);
+    }
+}
+
+/// Silence for a frame whose checksum fails waits as a frame does, and a
+/// change of layout delivers it too, also when what follows is silence.
+#[test]
+fn r18_p1_a_change_of_layout_delivers_the_silence_that_waits() {
+    let surround = &scene()[0][0];
+    let stereo = &fixture_groups("eac3-20-coupled.ec3")[0][0];
+    let mut dec = Decoder::new(Options::default());
+    dec.set_on_crc_error(OnCrcError::Conceal);
+    let mut got = Vec::new();
+    for frame in [&failing_its_crc(surround), &failing_its_crc(stereo), stereo] {
+        got.extend(dec.decode(frame).expect("a frame or silence"));
+    }
+    while let Some(d) = dec.flush().expect("a flush") {
+        got.push(d);
+    }
+    let channels: Vec<usize> = got.iter().map(|d| d.pcm.len()).collect();
+    assert_eq!(channels, [6, 2, 2]);
+    assert!(got[..2].iter().all(|d| d.crc_concealed));
+}
+
+/// A dependent frame that decodes is counted with its group, one that does
+/// not in `undecoded_crc_failures`, and one whose checksum holds in neither.
+#[test]
+fn r18_p1_the_checksum_of_a_dependent_frame_is_counted_once() {
+    let mut groups = tones();
+    groups[3][1] = failing_its_crc(&undecodable(&groups[3][1]));
+    groups[5][1] = undecodable(&groups[5][1]);
+    let last = groups[7][1].len() - 1;
+    groups[7][1][last] ^= 1;
+    let mut dec = ProgramDecoder::new(Options::default()).with_crc_policy(OnCrcError::Decode);
+    for frame in flatten(&groups) {
+        dec.push(&frame, &header(&frame)).expect("a push");
+        while dec.pop().is_some() {}
+    }
+    dec.finish().expect("programme 0 is there");
+    let counts =
+        |map: &std::collections::BTreeMap<_, u64>| map.values().copied().collect::<Vec<_>>();
+    assert_eq!(counts(&dec.stats().decode_errors), [2]);
+    assert_eq!(counts(&dec.stats().undecoded_crc_failures), [1]);
 }

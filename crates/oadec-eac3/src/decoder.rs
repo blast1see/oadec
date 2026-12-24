@@ -75,6 +75,12 @@ impl<'a> FrameInput<'a> {
         self.bytes
     }
 
+    /// Whether the frame is whole and its checksum holds.
+    pub(crate) fn crc_holds(&self) -> bool {
+        self.bytes.len() >= self.header.frame_bytes
+            && *self.crc.get_or_init(|| crc_ok(self.bytes, self.header))
+    }
+
     pub(crate) fn crc_concealed(&self, on_crc_error: OnCrcError) -> bool {
         on_crc_error == OnCrcError::Conceal
             && self.syntax == Syntax::Eac3
@@ -471,12 +477,7 @@ impl Decoder {
             return self.silence(&header, bsi, false, Concealment::Crc);
         }
         let bsi = Bsi::parse(input.bytes, header).unwrap_or_default();
-        let crc_ok = input.bytes.len() >= header.frame_bytes
-            && input
-                .crc
-                .get()
-                .copied()
-                .unwrap_or_else(|| crc_ok(input.bytes, header));
+        let crc_ok = input.crc_holds();
         if self.on_crc_error == OnCrcError::Conceal && crc_ok {
             self.trusted_channels = Some((header.acmod, header.lfeon, bsi.chanmap));
         }
@@ -521,7 +522,13 @@ impl Decoder {
     fn take(&mut self, frame: Frame, concealed: Option<Concealment>) -> Result<Option<Decoded>> {
         let told = self.told;
         let ready = if self.holding {
-            let next = first_ecpl(&frame);
+            // a block of another layout is no neighbour
+            let layout = |f: &Frame| (f.header.acmod, f.header.lfeon);
+            let next = self
+                .hold
+                .as_ref()
+                .filter(|(held, ..)| layout(held) == layout(&frame))
+                .and_then(|_| first_ecpl(&frame));
             self.hold
                 .replace((frame, concealed, told))
                 .map(|(held, was, then)| (held, next, was, then))
@@ -575,9 +582,7 @@ impl Decoder {
             self.delay = vec![[0.0; N]; nch];
             self.layout = Some(layout);
             self.ecpl.reset();
-            if concealed != Some(Concealment::Crc) {
-                self.post.reset();
-            }
+            self.post.settle();
             self.decorrelator.reset();
         }
         // What the transform makes of the blocks of a frame, and what a

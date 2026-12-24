@@ -612,6 +612,9 @@ pub struct ProgramStats {
     pub max_pending_groups: usize,
     /// Decode errors per substream.
     pub decode_errors: BTreeMap<SubstreamKey, u64>,
+    /// Dependent frames counted in `decode_errors` whose checksum fails as
+    /// well. Such a frame is left out of its group, so no [`Part`] says it.
+    pub undecoded_crc_failures: BTreeMap<SubstreamKey, u64>,
     pub first_error: Option<String>,
 }
 
@@ -1680,6 +1683,9 @@ impl ProgramDecoder {
                     .note(format!("group {group}, {kind} substream {id}: {e}"));
                 if dependent {
                     sub.inflight.pop_back();
+                    if !input.crc_holds() {
+                        *self.stats.undecoded_crc_failures.entry(key).or_default() += 1;
+                    }
                     self.drain(slot, group)?;
                     self.subs[slot].dec.reset();
                     // the failing frame is always the one just fed, and its

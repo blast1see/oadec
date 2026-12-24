@@ -981,6 +981,10 @@ the fields and applies nothing.
   starts `2*TC1 + 2*pnlen` (up to 1 536) samples before the transient, in a
   frame already decoded. Output can only be released once no future frame can
   still rewrite it.
+- **A change of layout ends the wait.** When the coded channels of a substream
+  change, no later frame can rewrite the ones that wait. They come out as they
+  would at the end of the stream, with their own channels and before the first
+  frame of the new layout.
 - **`transproclen` is measured backwards from the pre-noise**, not from the
   transient: clause E.2.3.2.23 says otherwise but the pseudo-code and clause
   E.3.7.2 agree, and the fit below is with that reading.
@@ -1123,7 +1127,8 @@ Concealed:         2 frames of silence (64.0 ms) where one would not decode, the
 
 A frame of a dependent substream that will not decode is left out of its
 group, as it was: the programme falls back on its core there, which is the
-better audio.
+better audio. It is counted as `substream.decode`, and as `substream.crc` too
+when its checksum fails.
 
 Until this a frame that would not decode was left out of what was written. A
 shelf of a library read whole had three such frames in two tracks: two side

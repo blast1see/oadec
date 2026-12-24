@@ -3062,3 +3062,61 @@ fn joc_events_are_on_the_timeline_of_the_frames_as_truehd_says_it() {
     );
     std::fs::remove_dir_all(&work).unwrap();
 }
+
+/// The full enhanced coupling reading holds a frame back for the first block
+/// of the next. A block of another layout is not that neighbour: each side of
+/// a change of layout decodes to the samples it has alone.
+#[test]
+fn r18_p1_enhanced_coupling_does_not_reach_over_a_change_of_layout() {
+    let dir = temp("ecpl-layout");
+    let stereo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3");
+    let mut joined = Vec::new();
+    let mut alone = Vec::new();
+    let decode = |stream: &[u8], tag: &str| {
+        let (file, out) = (dir.join(format!("{tag}.ec3")), dir.join(tag));
+        std::fs::write(&file, stream).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let ran = oadec(&[
+            "decode",
+            file.to_str().unwrap(),
+            "--ecpl-spec",
+            "--on-layout-change",
+            "split",
+            "--format",
+            "pcm",
+            "-o",
+            out.join("x.pcm").to_str().unwrap(),
+        ]);
+        // 7: the stereo frames carry no object metadata for the others' objects
+        let code = ran.status.code();
+        assert!(matches!(code, Some(0 | 7)), "{tag}: {}", stderr(&ran));
+        let mut parts: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+            .collect();
+        parts.sort();
+        parts
+    };
+    for (n, source) in [fixture("authored-scene.ec3"), stereo].iter().enumerate() {
+        let coupled = dir.join(format!("coupled{n}.ec3"));
+        let ran = oadec(&[
+            "eac3-ecpl-inject",
+            source.to_str().unwrap(),
+            "-o",
+            coupled.to_str().unwrap(),
+        ]);
+        assert!(ran.status.success(), "{}", stderr(&ran));
+        let bytes = std::fs::read(&coupled).unwrap();
+        let mut end = 0;
+        for _ in 0..4 {
+            end += FrameHeader::parse(&bytes[end..]).unwrap().frame_bytes;
+        }
+        joined.extend_from_slice(&bytes[..end]);
+        alone.extend(decode(&bytes[..end], &format!("alone{n}")));
+    }
+    alone.sort();
+    assert_eq!(alone.len(), 2);
+    assert!(decode(&joined, "joined") == alone);
+    let _ = std::fs::remove_dir_all(&dir);
+}
