@@ -1121,9 +1121,11 @@ are two kinds:
 - **The body.** The CRC of a syncframe covers its header, all but the sync
   word. If it holds with the header of the expected place in front of the
   bytes as they came, the bytes are that frame. The size is one the substream
-  has had, or the distance to a frame that stands by itself. The frames proved
-  so must reach from the damage to the next such frame, or to the end of the
-  stream, and in one way only.
+  has had, or the distance to a frame that stands by itself. The levels in the
+  last bytes of such a header are taken as they came, as they have been, or as
+  they are in the next sound frame of the substream. The frames proved so must reach from
+  the damage to the next such frame, or to the end of the stream, and in one
+  way only.
 - **The place.** Where the bodies are overwritten too, the sizes have to say
   it: every substream is E-AC-3, the last eight access units or more had the
   same sizes, and the first sound frame after the damage is exactly as far

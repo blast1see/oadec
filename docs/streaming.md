@@ -696,7 +696,9 @@ uses an even container offset and twice the OAMD sample offset. Use
 `ObjectConfig::block_offset_factor` to convert decoded block offsets and
 ramp lengths to PCM samples. Each E-AC-3 group reports its metadata
 carrier's CRC status. Concealment of the carrier leaves that group without
-metadata. An element size discrepancy is reported by `size_ok`.
+metadata. A carrier concealed because its header does not read has that status
+too, and its bytes are told as a byte gap before the group. An element size
+discrepancy is reported by `size_ok`.
 
 PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
