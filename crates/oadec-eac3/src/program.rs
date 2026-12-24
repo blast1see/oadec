@@ -705,6 +705,7 @@ struct Held {
     syntax: crate::header::Syntax,
     chanmap: Option<u16>,
     offset: u64,
+    lost: bool,
 }
 
 impl Held {
@@ -716,6 +717,7 @@ impl Held {
             syntax: input.syntax,
             chanmap: input.chanmap,
             offset: input.offset,
+            lost: input.lost,
         }
     }
 
@@ -727,6 +729,7 @@ impl Held {
             syntax: self.syntax,
             chanmap: self.chanmap,
             offset: self.offset,
+            lost: self.lost,
         }
     }
 }
@@ -758,8 +761,12 @@ fn same_format(a: &FrameHeader, b: &FrameHeader) -> bool {
 }
 
 // Read only the dependent header through chanmap. The value may corroborate
-// an existing binding but never contributes a new channel map.
+// an existing binding but never contributes a new channel map. A lost
+// header has nothing to read; what came with the frame is of its place.
 fn raw_chanmap(input: &FrameInput<'_>) -> Result<Option<u16>> {
+    if input.lost {
+        return Ok(input.chanmap);
+    }
     if input.header.stream_type != StreamType::Dependent {
         return Ok(None);
     }
@@ -1063,6 +1070,7 @@ pub struct ProgramDecoder {
     on_crc_error: OnCrcError,
     crc_concealed: u64,
     first_crc_concealed: Option<u64>,
+    headers_lost: u64,
     unit: AccessUnit,
     prefix: Option<Prefix>,
     subs: Vec<Sub>,
@@ -1126,6 +1134,7 @@ impl ProgramDecoder {
             on_crc_error: OnCrcError::default(),
             crc_concealed: 0,
             first_crc_concealed: None,
+            headers_lost: 0,
             unit: AccessUnit::default(),
             prefix: None,
             subs: Vec::new(),
@@ -1252,9 +1261,21 @@ impl ProgramDecoder {
         (self.crc_concealed, self.first_crc_concealed)
     }
 
-    fn note_crc(&mut self, offset: u64) {
+    /// The syncframes of this programme concealed because their own header
+    /// does not read ([`FrameInput::lost`]), which [`Self::crc_concealment`]
+    /// does not count.
+    #[must_use]
+    pub fn headers_lost(&self) -> u64 {
+        self.headers_lost
+    }
+
+    fn note_withheld(&mut self, input: &FrameInput<'_>) {
+        if input.lost {
+            self.headers_lost += 1;
+            return;
+        }
         self.crc_concealed += 1;
-        self.first_crc_concealed.get_or_insert(offset);
+        self.first_crc_concealed.get_or_insert(input.offset);
     }
 
     /// With [`ProgramConfig::decorrelation`] on, what the experimental
@@ -1413,22 +1434,22 @@ impl ProgramDecoder {
         let wanted = self.config.programme.unwrap_or(0);
         if raw.stream_type == StreamType::Dependent {
             if self.program == Some(wanted) {
-                self.note_crc(input.offset);
+                self.note_withheld(input);
                 if self.unit.previous.is_empty()
                     && let Some(group) = &mut self.open
                 {
                     group.unresolved_crc = true;
                 }
             } else if self.program.is_none() && self.config.programme.is_none() {
-                self.note_crc(input.offset);
+                self.note_withheld(input);
             }
         } else {
             if raw.substream_id == wanted {
-                self.note_crc(input.offset);
+                self.note_withheld(input);
                 self.prefix_silence += raw.samples() as u64;
                 self.prefix_crc_frames += 1;
             } else if self.config.programme.is_none() {
-                self.note_crc(input.offset);
+                self.note_withheld(input);
             }
             self.program = None;
         }
@@ -1587,7 +1608,7 @@ impl ProgramDecoder {
             return Ok(());
         }
         if self.conceals_crc(input) {
-            self.note_crc(input.offset);
+            self.note_withheld(input);
         }
         let slot = self.slot_for(key);
         if !dependent {
@@ -2603,6 +2624,7 @@ mod tests {
             tail_overrun: false,
             concealed: false,
             crc_concealed: false,
+            header_lost: false,
             breaches: Vec::new(),
         }
     }
