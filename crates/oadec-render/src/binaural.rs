@@ -232,7 +232,8 @@ impl HrirSet {
     /// the same angle the first of the set is taken: the first whose angle
     /// is within [`SAME_ANGLE`] of the smallest of the whole set, which
     /// holds what the rounding of the arithmetic makes of two equal angles.
-    /// Distance plays no part.
+    /// Distance plays no part. Of an angle that is not finite the first
+    /// direction is taken, at an angle that is not a number.
     #[must_use]
     pub fn nearest(&self, azimuth: f64, elevation: f64) -> (usize, f64) {
         let want = Direction::unit(azimuth, elevation);
@@ -245,7 +246,7 @@ impl HrirSet {
         let first = angles
             .iter()
             .position(|&angle| angle <= least + SAME_ANGLE)
-            .expect("a set has a direction");
+            .unwrap_or(0);
         (first, angles[first])
     }
 }
@@ -1482,6 +1483,15 @@ mod tests {
         // within a billionth of the smallest angle
         let steps = [27e-10, 18e-10, 9e-10, 0.0].map(|off| (30.0 + off, 0.0));
         assert_eq!(nearest((30.0, 0.0), &steps).0, 2);
+        // no angle to hold to: the first direction, and no panic
+        for want in [
+            (f64::NAN, 0.0),
+            (0.0, f64::INFINITY),
+            (f64::NEG_INFINITY, 0.0),
+        ] {
+            let (first, angle) = nearest(want, &[(0.0, 0.0), (90.0, 0.0)]);
+            assert!(first == 0 && angle.is_nan(), "{want:?}: {first}, {angle}");
+        }
     }
 
     /// The LFE is not convolved: each ear is the LFE at its gain, sample
