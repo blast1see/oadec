@@ -142,13 +142,12 @@ impl<T> Post<T> {
         self.queue.clear();
     }
 
-    /// Starts over for frames of `channels` channels in another layout. The
-    /// frames still waiting are final as they would be at the end of a
-    /// stream: they come out of [`Post::pop`] first, with the channels they
-    /// were pushed with.
-    pub fn settle(&mut self, channels: usize) {
+    /// Starts over for frames in another layout. The frames still waiting are
+    /// final as they would be at the end of a stream: they come out of
+    /// [`Post::pop`] first, with the channels they were pushed with.
+    pub fn settle(&mut self) {
         self.settled = std::iter::from_fn(|| self.pop(true)).collect();
-        self.start_over(channels);
+        self.start_over(0);
     }
 
     /// Whether any frame so far signalled the tool.

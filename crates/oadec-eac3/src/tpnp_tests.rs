@@ -446,7 +446,7 @@ fn r18_p1_a_change_of_layout_lets_the_waiting_frames_out() {
             push(&mut post, frame, 1);
             assert!(post.pop(false).is_none(), "{what}: frame {frame}");
         }
-        post.settle(channels);
+        post.settle();
         assert!(!post.is_empty(), "{what}");
         // one in, one out, as the decoder asks for them
         let mut out = Vec::new();
@@ -479,7 +479,7 @@ fn r18_p1_a_buffer_that_starts_over_keeps_the_settled_frames() {
     for heard in [true, false] {
         let mut post: Post<usize> = Post::new();
         post.push(0, &one(1), &[]);
-        post.settle(1);
+        post.settle();
         if heard {
             post.push(1, &one(2), &[]);
         } else {
@@ -492,7 +492,7 @@ fn r18_p1_a_buffer_that_starts_over_keeps_the_settled_frames() {
     }
     let mut post: Post<usize> = Post::new();
     post.push(0, &one(1), &[]);
-    post.settle(2);
+    post.settle();
     post.reset();
     assert!(post.is_empty());
     assert!(post.pop(true).is_none());

@@ -582,7 +582,7 @@ impl Decoder {
             self.delay = vec![[0.0; N]; nch];
             self.layout = Some(layout);
             self.ecpl.reset();
-            self.post.settle(nch);
+            self.post.settle();
             self.decorrelator.reset();
         }
         // What the transform makes of the blocks of a frame, and what a
