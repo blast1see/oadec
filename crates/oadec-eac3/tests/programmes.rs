@@ -1067,3 +1067,44 @@ fn r18_p1_a_change_of_layout_loses_no_group_of_the_programme() {
         assert!(r.stats.is_clean(), "{:?}", r.stats);
     }
 }
+
+/// Silence for a frame whose checksum fails waits as a frame does, and a
+/// change of layout delivers it too, also when what follows is silence.
+#[test]
+fn r18_p1_a_change_of_layout_delivers_the_silence_that_waits() {
+    let surround = &scene()[0][0];
+    let stereo = &fixture_groups("eac3-20-coupled.ec3")[0][0];
+    let mut dec = Decoder::new(Options::default());
+    dec.set_on_crc_error(OnCrcError::Conceal);
+    let mut got = Vec::new();
+    for frame in [&failing_its_crc(surround), &failing_its_crc(stereo), stereo] {
+        got.extend(dec.decode(frame).expect("a frame or silence"));
+    }
+    while let Some(d) = dec.flush().expect("a flush") {
+        got.push(d);
+    }
+    let channels: Vec<usize> = got.iter().map(|d| d.pcm.len()).collect();
+    assert_eq!(channels, [6, 2, 2]);
+    assert!(got[..2].iter().all(|d| d.crc_concealed));
+}
+
+/// A dependent frame that decodes is counted with its group, one that does
+/// not in `undecoded_crc_failures`, and one whose checksum holds in neither.
+#[test]
+fn r18_p1_the_checksum_of_a_dependent_frame_is_counted_once() {
+    let mut groups = tones();
+    groups[3][1] = failing_its_crc(&undecodable(&groups[3][1]));
+    groups[5][1] = undecodable(&groups[5][1]);
+    let last = groups[7][1].len() - 1;
+    groups[7][1][last] ^= 1;
+    let mut dec = ProgramDecoder::new(Options::default()).with_crc_policy(OnCrcError::Decode);
+    for frame in flatten(&groups) {
+        dec.push(&frame, &header(&frame)).expect("a push");
+        while dec.pop().is_some() {}
+    }
+    dec.finish().expect("programme 0 is there");
+    let counts =
+        |map: &std::collections::BTreeMap<_, u64>| map.values().copied().collect::<Vec<_>>();
+    assert_eq!(counts(&dec.stats().decode_errors), [2]);
+    assert_eq!(counts(&dec.stats().undecoded_crc_failures), [1]);
+}

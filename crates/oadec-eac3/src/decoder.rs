@@ -522,7 +522,13 @@ impl Decoder {
     fn take(&mut self, frame: Frame, concealed: Option<Concealment>) -> Result<Option<Decoded>> {
         let told = self.told;
         let ready = if self.holding {
-            let next = first_ecpl(&frame);
+            // a block of another layout is no neighbour
+            let layout = |f: &Frame| (f.header.acmod, f.header.lfeon);
+            let next = self
+                .hold
+                .as_ref()
+                .filter(|(held, ..)| layout(held) == layout(&frame))
+                .and_then(|_| first_ecpl(&frame));
             self.hold
                 .replace((frame, concealed, told))
                 .map(|(held, was, then)| (held, next, was, then))
@@ -576,9 +582,7 @@ impl Decoder {
             self.delay = vec![[0.0; N]; nch];
             self.layout = Some(layout);
             self.ecpl.reset();
-            if concealed != Some(Concealment::Crc) {
-                self.post.settle(nch);
-            }
+            self.post.settle(nch);
             self.decorrelator.reset();
         }
         // What the transform makes of the blocks of a frame, and what a

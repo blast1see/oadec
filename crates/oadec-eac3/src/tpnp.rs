@@ -128,12 +128,18 @@ impl<T> Post<T> {
 
     /// Drops everything (a splice or an error).
     pub fn reset(&mut self) {
-        self.buf.clear();
+        self.start_over(0);
+        self.settled.clear();
+    }
+
+    /// Empties the buffer for frames of `channels` channels. What
+    /// [`Post::settle`] made final stays.
+    fn start_over(&mut self, channels: usize) {
+        self.buf = vec![Vec::new(); channels];
         self.base = 0;
         self.end = 0;
         self.pending.clear();
         self.queue.clear();
-        self.settled.clear();
     }
 
     /// Starts over for frames of `channels` channels in another layout. The
@@ -141,10 +147,8 @@ impl<T> Post<T> {
     /// stream: they come out of [`Post::pop`] first, with the channels they
     /// were pushed with.
     pub fn settle(&mut self, channels: usize) {
-        let settled = std::iter::from_fn(|| self.pop(true)).collect();
-        self.reset();
-        self.settled = settled;
-        self.buf = vec![Vec::new(); channels];
+        self.settled = std::iter::from_fn(|| self.pop(true)).collect();
+        self.start_over(channels);
     }
 
     /// Whether any frame so far signalled the tool.
@@ -174,8 +178,7 @@ impl<T> Post<T> {
             // layout change already; this is the belt to that pair of braces.
             // Frames nobody listened to have no samples in it to be mixed
             // with.
-            self.reset();
-            self.buf = vec![Vec::new(); pcm.len()];
+            self.start_over(pcm.len());
             self.listening = true;
         }
         let start = self.end;
@@ -218,8 +221,7 @@ impl<T> Post<T> {
         transproc: &[Option<Transient>],
     ) {
         if self.buf.len() != channels || self.listening {
-            self.reset();
-            self.buf = vec![Vec::new(); channels];
+            self.start_over(channels);
             self.listening = false;
         }
         let start = self.end;

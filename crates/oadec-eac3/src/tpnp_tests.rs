@@ -469,3 +469,31 @@ fn r18_p1_a_change_of_layout_lets_the_waiting_frames_out() {
         }
     }
 }
+
+/// Frames a change of layout made final stay when the next frame starts the
+/// buffer over, by its channels or by being of the other kind. Only
+/// [`Post::reset`] drops them.
+#[test]
+fn r18_p1_a_buffer_that_starts_over_keeps_the_settled_frames() {
+    let one = |channels: usize| vec![vec![1.0; 256]; channels];
+    for heard in [true, false] {
+        let mut post: Post<usize> = Post::new();
+        post.push(0, &one(1), &[]);
+        post.settle(1);
+        if heard {
+            post.push(1, &one(2), &[]);
+        } else {
+            post.push_unheard(1, 1, 256, &[]);
+        }
+        let out: Vec<_> = std::iter::from_fn(|| post.pop(true)).collect();
+        assert_eq!(out.len(), 2, "heard {heard}");
+        assert_eq!(out[0], (0, one(1)), "heard {heard}");
+        assert_eq!(out[1].0, 1, "heard {heard}");
+    }
+    let mut post: Post<usize> = Post::new();
+    post.push(0, &one(1), &[]);
+    post.settle(2);
+    post.reset();
+    assert!(post.is_empty());
+    assert!(post.pop(true).is_none());
+}
