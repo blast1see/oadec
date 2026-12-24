@@ -24,8 +24,10 @@ after [the round 13 JOC exam](#the-e-ac-3-joc-exam-of-round-13). 2.0, 5.1 and
 loudspeakers' targets of 0.14.0, which have moved since. 9.1.6 is no longer
 experimental for either codec after the exams of round 14, for
 [TrueHD](#the-truehd-exam-of-round-14) and for
-[E-AC-3 JOC](#the-e-ac-3-joc-exam-of-round-14). Binaural remains
-experimental. What the renderer does
+[E-AC-3 JOC](#the-e-ac-3-joc-exam-of-round-14). Binaural is no longer
+experimental after [the round 18 exam](#the-binaural-exam-of-round-18): it is
+a virtual 7.1.4 through the HRIR set that is given, and makes no claim to
+sound like Dolby's headphone render. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers, the surrounds of 5.1.2 and
@@ -507,10 +509,10 @@ after the last sample is not written.
 | Part | What it does, and from where |
 |---|---|
 | Virtual layout | 7.1.4, rendered as `--render 7.1.4` renders it, the loudspeakers at the nominal directions of ITU-R BS.2051-3 system J (4+7+0): L/R ±30°, C 0°, Lss/Rss ±90°, Lrs/Rrs ±135° at ear level; Ltf/Rtf ±45° and Ltb/Rtb ±135° at 30° up |
-| Responses | each loudspeaker takes the left and right response of the measured direction of the set nearest to its own (the smallest angle; of two at the same angle the first of the set; distance plays no part). There is no interpolation between directions. The run says, for each loudspeaker, the direction it took and how many degrees off it is |
+| Responses | each loudspeaker takes the left and right response of the measured direction of the set nearest to its own (the smallest angle; of those within 10⁻⁹ degrees of the smallest, which is the rounding of the arithmetic, the first of the set; distance plays no part). There is no interpolation between directions. The run says, for each loudspeaker, the direction it took and how many degrees off it is, and warns of those more than 15 degrees off ([below](#a-set-with-few-directions)) |
 | Convolution | overlap-save in the frequency domain, in double precision: a response of up to 1024 taps in one partition (transforms of four times its length rounded up to a power of two), a longer one in uniform partitions of 1024 (Wefers, *Partitioned convolution algorithms for real-time auralization*, 2015). No latency is added: each output sample is the causal convolution of the input up to it |
-| LFE | no HRIR: added to both ears at +5.5 dB, the level the Dolby Atmos Renderer user's guide v5.5 gives its binaural headphone output (clause 9.1, p. 48; clause 23.2, p. 200: "LFE signal is added to the binaural headphone output at +5.5 dB"). `--binaural-lfe DB` gives another level, `--binaural-lfe off` leaves it out |
-| Level | nothing is limited or clipped: the float file keeps every sample, the run counts those above full scale and gives the peak of the two ears |
+| LFE | no HRIR: added to both ears at +5.5 dB, the level the Dolby Atmos Renderer user's guide v5.5 gives its binaural headphone output (clause 9.1, p. 48; clause 23.2, p. 200: "LFE signal is added to the binaural headphone output at +5.5 dB"). `--binaural-lfe DB` gives another level, `--binaural-lfe off` leaves it out. The bass can be stronger than in the 2.0 render, which leaves the LFE out |
+| Level | nothing is limited or clipped: the float file keeps every sample, the run counts those above full scale and gives the peak of the two ears. Peaks above full scale are common ([below](#the-binaural-exam-of-round-18)): keep the float file, or lower its level before it is made integer |
 | Sample rate | the set's must be the stream's; nothing is resampled, and a set at another rate is refused before the output is opened |
 
 What it does not do: there are no distance modes (near, mid, far), no room,
@@ -569,6 +571,28 @@ hold every loudspeaker of the virtual 7.1.4 at its own direction: no
 loudspeaker is more than 0 degrees off. Name the licence where the render is
 passed on.
 
+### A set with few directions
+
+Where a set measures no direction near a loudspeaker, that loudspeaker is
+heard from the nearest one there is. The run then has one warning line on
+standard error, which names every loudspeaker more than 15 degrees from the
+direction it takes, and the angle, to a hundredth (to more places where a
+hundredth would read 15):
+
+```text
+warning: the HRIR set measures no direction within 15 degrees of Ltf (52.24 off), Rtf (52.24 off); each is heard from the nearest one it has
+```
+
+The 15 degrees are oadec's own choice, not a standard's and not a measured
+limit of hearing. An angle within 10⁻⁹ degrees of 15 counts as 15, which is
+not warned about: that much is the rounding of the arithmetic. The warning
+changes neither the samples nor the exit code.
+The report of `--json` and `--report` has every loudspeaker but the LFE in
+`hrir_directions`, warned about or not: `speaker`, its `azimuth` and
+`elevation`, the direction taken as `measured_azimuth` and
+`measured_elevation`, the angle between the two as `degrees_off`, and `far`,
+true above 15 degrees. All angles are in degrees.
+
 ### What the fold was tested for
 
 With synthetic responses made by the tests (no set is part of oadec):
@@ -584,6 +608,14 @@ With synthetic responses made by the tests (no set is part of oadec):
 - **Direction.** An object in one direction reaches each ear at that
   direction's delay and gain: the near ear first and louder, on the left and
   on the right, at ear level and above.
+- **LFE.** A render with the LFE less one without it (`--binaural-lfe off`)
+  is the LFE channel of the 7.1.4 file at 0 dB and at +5.5 dB, in both ears,
+  to within 10⁻⁶ and 0.01 dB.
+- **Forms.** Ears above full scale are kept in the float file and counted.
+  In `s24` and `s32` they are the same samples rounded and clipped, not
+  wrapped, and the run counts what it clipped. WAVE, CAF, Wave64 and
+  headerless files, a mono file of each ear and a stream on standard input
+  hold the same samples.
 - **The partitioned convolution** is the direct convolution to within −120 dB
   of full scale, with inputs at full scale, responses of one and of many
   partitions, and input that ends inside a block.
@@ -594,7 +626,39 @@ float render with the responses of SADIE II H3 and of Aizu EleWOF
 and E-AC-3 JOC streams at 48 and 96 kHz, 14 pairs of a stream and a set, the largest
 difference was 7.4 × 10⁻⁹ of full scale and −138 dB of the ear's own peak;
 lengths and directions were the same. It says the fold is computed as
-described, not how it sounds: the binaural render stays experimental.
+described, not how it sounds.
+
+### The binaural exam of round 18
+
+Its thresholds were written before the program was scored, and it was scored
+once. A separate program read the measured responses from their SOFA files,
+chose the nearest direction itself and convolved the 7.1.4 float render in
+double precision. The input was 13 excerpts of TrueHD Atmos and E-AC-3 JOC
+programmes, of 40 to 110 seconds, and three synthetic streams, one of them at
+96 kHz; the sets were SADIE II H3, Aizu EleWOF at 48 and 96 kHz, room
+responses of 17,000 taps, a generated set of 5,000 taps, and four sets with
+few directions.
+
+| What | Asked | Found |
+|---|---|---|
+| Each ear against the reference, 121 pairs of a stream and a set | 10⁻⁶ of full scale, −100 dB of the ear's peak | at most 4.8 × 10⁻⁷ and −140 dB; lengths the same |
+| Swapped ears, a shift of one sample, a wrong direction, no LFE | each refused | each refused wherever it can be told, in 93 to 108 pairs |
+| LFE off, 0 dB and +5.5 dB | 10⁻⁶ of full scale, 0.01 dB | pass |
+| Ears above full scale in `f32`, `s24` and `s32`; every file form; standard input | the same samples, rounded and clipped, not wrapped | pass |
+| Directions taken and the warning above 15 degrees | as computed from the set | pass |
+
+Outside the exam, each of the eleven loudspeakers was sounded alone through a
+TrueHD stream with three of the sets: the ear of its side was first and
+louder every time, and the response of each ear was that of the SOFA file to
+within −126 dB.
+
+The peak of the two ears with SADIE II H3 was above full scale in 9 of the 13
+excerpts, by up to 7.1 dB, with at most 0.46% of the samples there; without
+the LFE by up to 6.4 dB.
+
+What it says is that the fold is computed as described. It does not say that
+the render sounds like Dolby's, nor how well a listener places a sound with
+ears that are not the ones measured.
 
 ## What was measured
 

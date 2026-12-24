@@ -6,6 +6,22 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `--render binaural` warns, in one line on standard error, of the virtual
+  loudspeakers more than 15 degrees from the measured direction they take, and
+  `--json` and `--report` list the direction each takes in `hrir_directions`.
+  The samples and the exit code are unchanged.
+
+### Changed
+
+- `--render binaural` is no longer experimental. It is a virtual 7.1.4 through
+  the HRIR set you give, held to a separate computation of the same fold; it is
+  not a copy of Dolby's headphone sound
+  ([`docs/render.md`](docs/render.md#the-binaural-exam-of-round-18)).
+- Where a set measures two directions within about 0.0001 degrees of the same
+  angle from a loudspeaker, the nearer one is taken. The first of the two was.
+
 ## [0.20.0] - 2026-12-24
 
 ### Breaking

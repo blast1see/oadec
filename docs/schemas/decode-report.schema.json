@@ -208,6 +208,48 @@
             }
           },
           "additionalProperties": false
+        },
+        "hrir_directions": {
+          "description": "A binaural render: the measured direction each loudspeaker but the LFE took, in degrees",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "speaker",
+              "azimuth",
+              "elevation",
+              "measured_azimuth",
+              "measured_elevation",
+              "degrees_off",
+              "far"
+            ],
+            "properties": {
+              "speaker": {
+                "type": "string"
+              },
+              "azimuth": {
+                "type": "number"
+              },
+              "elevation": {
+                "type": "number"
+              },
+              "measured_azimuth": {
+                "type": "number"
+              },
+              "measured_elevation": {
+                "type": "number"
+              },
+              "degrees_off": {
+                "type": "number",
+                "minimum": 0
+              },
+              "far": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": true
