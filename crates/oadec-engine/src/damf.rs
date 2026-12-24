@@ -1207,6 +1207,9 @@ pub(crate) struct SinkSummary {
     /// What a render has to say after the line of what it wrote; empty for
     /// the object outputs.
     pub(crate) said: Vec<String>,
+    /// The measured direction each virtual loudspeaker of a binaural render
+    /// took; empty for every other output.
+    pub(crate) directions: Vec<oadec_render::binaural::Choice>,
 }
 
 impl Sink {
@@ -1463,6 +1466,7 @@ impl Sink {
                     losses: s.losses,
                     profile: Vec::new(),
                     said,
+                    directions: Vec::new(),
                 })
             }
             Writer::Adm(w) => {
@@ -1485,6 +1489,7 @@ impl Sink {
                     losses: s.losses,
                     profile: s.profile,
                     said,
+                    directions: Vec::new(),
                 })
             }
             Writer::Render(w) => {
@@ -1507,6 +1512,7 @@ impl Sink {
                     losses: s.losses,
                     profile: Vec::new(),
                     said: s.said,
+                    directions: s.directions,
                 })
             }
         }
@@ -1841,6 +1847,7 @@ pub(crate) fn output_report<'a>(
     let mut written_sets = Vec::new();
     let mut duration_seconds = 0.0;
     let mut bed_channels = Vec::new();
+    let mut directions: Vec<oadec_render::binaural::Choice> = Vec::new();
     let mut adm_outside_profile = opts.interpolation == Interpolation::Real;
     for sink in sets {
         channels.push(sink.channels);
@@ -1850,6 +1857,7 @@ pub(crate) fn output_report<'a>(
         parts.extend(sink.files.iter().map(|path| path.to_string_lossy()));
         duration_seconds += sink.frames as f64 / f64::from(sink.rate.max(1));
         bed_channels.push(sink.input_bed_channels);
+        directions.extend(&sink.directions);
         written_sets.push(json!({
             "parts": sink.files.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
             "samples": sink.frames,
@@ -1890,8 +1898,8 @@ pub(crate) fn output_report<'a>(
             "losses": losses,
         },
     });
-    if let Some(headphones) = opts.render.as_ref().and_then(|to| to.binaural.as_ref()) {
-        report["hrir_directions"] = headphones.directions_report();
+    if !directions.is_empty() {
+        report["hrir_directions"] = crate::render::directions_report(&directions);
     }
     report
 }
@@ -3002,6 +3010,7 @@ mod tests {
             losses: LossLedger::default(),
             profile: vec![line.to_string()],
             said: Vec::new(),
+            directions: Vec::new(),
         };
         let mut err = Vec::new();
         print_profile(&sink, &mut err).unwrap();

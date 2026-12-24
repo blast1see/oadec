@@ -1079,7 +1079,9 @@ fn ears_above_full_scale_are_the_same_samples_in_every_form() {
             clipped += n;
             let got = std::fs::read(&file).unwrap();
             let room = got.len().checked_sub(want.len()).expect(&case);
-            assert!(room < 8192, "{case}: {room} bytes that are no sample");
+            // a headerless file is its samples and nothing else
+            let most = if format == "pcm" { 0 } else { 8191 };
+            assert!(room <= most, "{case}: {room} bytes that are no sample");
             let at = (0..=room).find(|&at| got[at..at + want.len()] == want[..]);
             assert!(at.is_some(), "{case}: {}", file.display());
             std::fs::remove_file(file).unwrap();
@@ -1166,6 +1168,19 @@ fn a_loudspeaker_far_from_every_measured_direction_is_warned_about() {
         let (same, quiet, near) = run(&full);
         assert!(sound == same, "{name}: the warning changed the samples");
         assert!(!quiet.contains("warning: the HRIR set"), "{quiet}");
+        // `--report` writes the directions that `--json` prints
+        let file = dir.join("report.json");
+        let extra = [
+            "--hrir",
+            sparse.to_str().unwrap(),
+            "--report",
+            file.to_str().unwrap(),
+        ];
+        let o = render(input, "binaural", &dir.join("r.wav"), &extra);
+        assert_eq!(o.status.code(), Some(0), "{name}: {}", stderr(&o));
+        let filed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(filed["hrir_directions"], report["hrir_directions"]);
 
         let rows = report["hrir_directions"].as_array().unwrap();
         let near = near["hrir_directions"].as_array().unwrap();

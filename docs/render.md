@@ -507,7 +507,7 @@ after the last sample is not written.
 | Part | What it does, and from where |
 |---|---|
 | Virtual layout | 7.1.4, rendered as `--render 7.1.4` renders it, the loudspeakers at the nominal directions of ITU-R BS.2051-3 system J (4+7+0): L/R ±30°, C 0°, Lss/Rss ±90°, Lrs/Rrs ±135° at ear level; Ltf/Rtf ±45° and Ltb/Rtb ±135° at 30° up |
-| Responses | each loudspeaker takes the left and right response of the measured direction of the set nearest to its own (the smallest angle; of two at the same angle the first of the set; distance plays no part). There is no interpolation between directions. The run says, for each loudspeaker, the direction it took and how many degrees off it is, and warns of those more than 15 degrees off ([below](#a-set-with-few-directions)) |
+| Responses | each loudspeaker takes the left and right response of the measured direction of the set nearest to its own (the smallest angle; of those within 10⁻⁹ degrees of the smallest, which is the rounding of the arithmetic, the first of the set; distance plays no part). There is no interpolation between directions. The run says, for each loudspeaker, the direction it took and how many degrees off it is, and warns of those more than 15 degrees off ([below](#a-set-with-few-directions)) |
 | Convolution | overlap-save in the frequency domain, in double precision: a response of up to 1024 taps in one partition (transforms of four times its length rounded up to a power of two), a longer one in uniform partitions of 1024 (Wefers, *Partitioned convolution algorithms for real-time auralization*, 2015). No latency is added: each output sample is the causal convolution of the input up to it |
 | LFE | no HRIR: added to both ears at +5.5 dB, the level the Dolby Atmos Renderer user's guide v5.5 gives its binaural headphone output (clause 9.1, p. 48; clause 23.2, p. 200: "LFE signal is added to the binaural headphone output at +5.5 dB"). `--binaural-lfe DB` gives another level, `--binaural-lfe off` leaves it out |
 | Level | nothing is limited or clipped: the float file keeps every sample, the run counts those above full scale and gives the peak of the two ears |
@@ -574,7 +574,8 @@ passed on.
 Where a set measures no direction near a loudspeaker, that loudspeaker is
 heard from the nearest one there is. The run then has one warning line on
 standard error, which names every loudspeaker more than 15 degrees from the
-direction it takes, and the angle:
+direction it takes, and the angle, to a hundredth (to more places where a
+hundredth would read 15):
 
 ```text
 warning: the HRIR set measures no direction within 15 degrees of Ltf (52.24 off), Rtf (52.24 off); each is heard from the nearest one it has

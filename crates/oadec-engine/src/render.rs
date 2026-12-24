@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use oadec_emdf::oamd::{Gain, Oamd, TrimElement};
 pub use oadec_render::Layout;
-use oadec_render::binaural::{Binaural, BinauralOptions, Choice};
+use oadec_render::binaural::{Binaural, BinauralOptions, Choice, SAME_ANGLE};
 pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
 use oadec_render::renderer::BedDistributionLoss;
 use oadec_render::{RenderError, RenderOptions, Renderer, SmallLayout, Trims, program_elements};
@@ -128,36 +128,26 @@ pub struct Headphones {
 /// choice, no standard's.
 pub const FAR_DIRECTION: f64 = 15.0;
 
-/// Whether a choice is further off than [`FAR_DIRECTION`], by more than the
-/// rounding of an angle of just that much.
+/// Whether a choice is further off than [`FAR_DIRECTION`], by more than two
+/// equal angles may be apart.
 fn is_far(choice: &Choice) -> bool {
-    choice.error > FAR_DIRECTION + 1e-9
+    choice.error > FAR_DIRECTION + SAME_ANGLE
 }
 
-impl Headphones {
-    /// The direction each virtual loudspeaker takes, for the JSON report.
-    pub(crate) fn directions_report(&self) -> serde_json::Value {
-        let set = &self.hrir.set;
-        let fold = Binaural::new(
-            virtual_layout(),
-            set,
-            set.rate(),
-            BinauralOptions { lfe_db: None },
-        )
-        .expect("the render made this fold");
-        let row = |c: &Choice| {
-            serde_json::json!({
-                "speaker": c.speaker,
-                "azimuth": c.azimuth,
-                "elevation": c.elevation,
-                "measured_azimuth": c.measured.azimuth,
-                "measured_elevation": c.measured.elevation,
-                "degrees_off": c.error,
-                "far": is_far(c),
-            })
-        };
-        fold.choices().iter().map(row).collect()
-    }
+/// The direction each virtual loudspeaker took, for the JSON report.
+pub(crate) fn directions_report(choices: &[Choice]) -> serde_json::Value {
+    let row = |c: &Choice| {
+        serde_json::json!({
+            "speaker": c.speaker,
+            "azimuth": c.azimuth,
+            "elevation": c.elevation,
+            "measured_azimuth": c.measured.azimuth,
+            "measured_elevation": c.measured.elevation,
+            "degrees_off": c.error,
+            "far": is_far(c),
+        })
+    };
+    choices.iter().map(row).collect()
 }
 
 /// What `--render` names: a loudspeaker layout, or the two ears.
@@ -837,6 +827,7 @@ impl RenderWriter {
             self.apply_payload(&oamd, at);
         }
         let mut said = Vec::new();
+        let mut directions = Vec::new();
         let ears = self.binaural.is_some();
         if let Some(taken) = self.binaural.take() {
             let (mut fold, headphones) = *taken;
@@ -845,6 +836,7 @@ impl RenderWriter {
             fold.finish(&mut ears);
             self.write(&ears, 2)?;
             said = binaural_said(&fold, &headphones, self.peak);
+            directions = fold.choices().to_vec();
         }
         self.out.finish()?;
         let rf64 = self.out.rf64();
@@ -918,14 +910,29 @@ impl RenderWriter {
             files: self.out.form().split.then(|| self.out.paths().len()),
             losses,
             said,
+            directions,
         })
     }
 }
 
 /// A number of degrees, as short as it is exact to a hundredth.
 fn degrees(x: f64) -> String {
-    let s = format!("{x:.2}");
+    degrees_to(x, 2)
+}
+
+/// A number of degrees to so many places, without the zeros at its end.
+fn degrees_to(x: f64, places: usize) -> String {
+    let s = format!("{x:.places$}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// An angle above [`FAR_DIRECTION`], to a hundredth, or to as many places
+/// as it takes to read as one above it.
+fn far_degrees(x: f64) -> String {
+    (2..9)
+        .map(|places| degrees_to(x, places))
+        .find(|s| s.parse::<f64>().is_ok_and(|said| said > FAR_DIRECTION))
+        .unwrap_or_else(|| degrees_to(x, 9))
 }
 
 /// The one line that warns of the loudspeakers further than
@@ -934,7 +941,7 @@ fn far_said(choices: &[Choice]) -> Option<String> {
     let far: Vec<String> = choices
         .iter()
         .filter(|c| is_far(c))
-        .map(|c| format!("{} ({} off)", c.speaker, degrees(c.error)))
+        .map(|c| format!("{} ({} off)", c.speaker, far_degrees(c.error)))
         .collect();
     (!far.is_empty()).then(|| {
         format!(
@@ -1006,6 +1013,9 @@ pub(crate) struct Rendered {
     pub(crate) files: Option<usize>,
     pub(crate) losses: LossLedger,
     pub(crate) said: Vec<String>,
+    /// The measured direction each virtual loudspeaker of a binaural render
+    /// took; empty for loudspeakers.
+    pub(crate) directions: Vec<Choice>,
 }
 
 #[cfg(test)]
@@ -2086,6 +2096,11 @@ second line"
             "warning: the HRIR set measures no direction within 15 degrees of C (15.01 off), \
              Ltf (90 off); each is heard from the nearest one it has"
         );
+        // an angle said is never the 15 it is said to be above
+        assert_eq!(far_degrees(15.001), "15.001");
+        assert_eq!(far_degrees(15.004_9), "15.005");
+        assert_eq!(far_degrees(15.000_000_002), "15.000000002");
+        assert_eq!(far_degrees(52.238_756), "52.24");
     }
 
     /// Rows are rendered a block at a time, not as they come: the forty

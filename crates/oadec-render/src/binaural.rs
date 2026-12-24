@@ -47,12 +47,10 @@ const LONGEST_PARTITION: usize = 1024;
 /// The shortest transform of the convolution.
 const SHORTEST_TRANSFORM: usize = 64;
 
-/// How far apart the cosines of two angles may be and the angles still be
-/// taken as equal ([`HrirSet::nearest`]): the rounding of the arithmetic
-/// puts two equal angles a few units of the last place apart (30 degrees
-/// from 20 and from 40: 2.2e-16), and 1e-12 of a cosine is at most 0.0001
-/// degrees of angle (near 0, and less further out).
-pub const SAME_ANGLE: f64 = 1e-12;
+/// How far apart, in degrees, two angles may be and still be taken as equal
+/// ([`HrirSet::nearest`]): the rounding of the arithmetic puts two equal
+/// angles some 1e-14 degrees apart (30 degrees from 20 and from 40).
+pub const SAME_ANGLE: f64 = 1e-9;
 
 /// A measured direction of an HRIR set, in the spherical coordinates of
 /// AES69 (SOFA): azimuth in degrees counter-clockwise from the front (90 is
@@ -70,6 +68,20 @@ impl Direction {
     fn unit(azimuth: f64, elevation: f64) -> [f64; 3] {
         let (az, el) = (azimuth.to_radians(), elevation.to_radians());
         [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()]
+    }
+
+    /// The angle between two unit vectors, in degrees: from its sine and its
+    /// cosine, which keeps it exact near 0 and 180, where the cosine alone
+    /// hardly changes.
+    fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let cos = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let sin = cross.iter().map(|c| c * c).sum::<f64>().sqrt();
+        sin.atan2(cos).to_degrees()
     }
 }
 
@@ -217,31 +229,24 @@ impl HrirSet {
 
     /// The measured direction nearest to (`azimuth`, `elevation`), in
     /// degrees, and the angle between the two in degrees. Of directions at
-    /// the same angle the first of the set is taken: the cosines of the
-    /// angles are compared to within [`SAME_ANGLE`], which holds what the
-    /// rounding of the arithmetic makes of two equal angles. Distance plays
-    /// no part.
+    /// the same angle the first of the set is taken: the first whose angle
+    /// is within [`SAME_ANGLE`] of the smallest of the whole set, which
+    /// holds what the rounding of the arithmetic makes of two equal angles.
+    /// Distance plays no part.
     #[must_use]
     pub fn nearest(&self, azimuth: f64, elevation: f64) -> (usize, f64) {
         let want = Direction::unit(azimuth, elevation);
-        let mut best = (0, f64::NEG_INFINITY);
-        for (i, d) in self.directions.iter().enumerate() {
-            let u = Direction::unit(d.azimuth, d.elevation);
-            let cos = want[0] * u[0] + want[1] * u[1] + want[2] * u[2];
-            if cos > best.1 + SAME_ANGLE {
-                best = (i, cos);
-            }
-        }
-        // the angle from the sine and the cosine, which keeps it exact near 0
-        let d = &self.directions[best.0];
-        let u = Direction::unit(d.azimuth, d.elevation);
-        let cross = [
-            want[1] * u[2] - want[2] * u[1],
-            want[2] * u[0] - want[0] * u[2],
-            want[0] * u[1] - want[1] * u[0],
-        ];
-        let sin = cross.iter().map(|c| c * c).sum::<f64>().sqrt();
-        (best.0, sin.atan2(best.1).to_degrees())
+        let angles: Vec<f64> = self
+            .directions
+            .iter()
+            .map(|d| Direction::angle(want, Direction::unit(d.azimuth, d.elevation)))
+            .collect();
+        let least = angles.iter().copied().fold(f64::INFINITY, f64::min);
+        let first = angles
+            .iter()
+            .position(|&angle| angle <= least + SAME_ANGLE)
+            .expect("a set has a direction");
+        (first, angles[first])
     }
 }
 
@@ -1425,6 +1430,58 @@ mod tests {
         // a direction nearer by more than the rounding is taken
         let set = HrirSet::new(48_000, 1, vec![at(40.0), at(20.0)], vec![0.0; 4]).unwrap();
         assert_eq!(set.nearest(29.999, 0.0).0, 1);
+    }
+
+    /// Two angles are the same within 1e-9 degrees and no further, wherever
+    /// they lie: near 0 and 180, where a cosine hardly changes, and at the
+    /// poles; and the angle they are held to is the smallest of the set, not
+    /// the one of the direction before.
+    #[test]
+    fn a_direction_nearer_by_more_than_a_billionth_of_a_degree_is_taken() {
+        let nearest = |want: (f64, f64), measured: &[(f64, f64)]| {
+            let at = |&(azimuth, elevation): &(f64, f64)| Direction {
+                azimuth,
+                elevation,
+                distance: 1.2,
+            };
+            let n = measured.len();
+            let directions = measured.iter().map(at).collect();
+            HrirSet::new(48_000, 1, directions, vec![0.0; n * 2])
+                .unwrap()
+                .nearest(want.0, want.1)
+        };
+        for (want, further, nearer) in [
+            ((30.0, 0.0), (30.000_08, 0.0), (30.0, 0.0)),
+            ((30.0, 0.0), (30.000_000_005, 0.0), (30.0, 0.0)),
+            ((30.0, 0.0), (210.0, 0.0), (210.000_08, 0.0)),
+            ((30.0, 0.0), (210.0, 0.0), (209.999_999_995, 0.0)),
+            ((0.0, 90.0), (70.0, 89.999_92), (200.0, 90.0)),
+            ((0.0, -90.0), (70.0, -89.999_92), (200.0, -90.0)),
+            ((0.0, 90.0), (0.0, -90.0), (0.0, -89.999_92)),
+            ((45.0, 30.0), (45.0, 30.000_08), (45.0, 30.0)),
+        ] {
+            assert_eq!(nearest(want, &[further, nearer]).0, 1, "{want:?}");
+            assert_eq!(nearest(want, &[nearer, further]).0, 0, "{want:?}");
+        }
+        assert_eq!(
+            nearest((30.0, 0.0), &[(30.000_08, 0.0), (30.0, 0.0)]).1,
+            0.0
+        );
+        // the same direction by two names, and two at the same angle
+        for (want, pair) in [
+            ((30.0, 0.0), [(390.0, 0.0), (30.0, 0.0)]),
+            ((0.0, 90.0), [(120.0, 90.0), (0.0, 90.0)]),
+            ((0.0, -90.0), [(120.0, -90.0), (0.0, -90.0)]),
+            ((30.0, 0.0), [(30.000_000_000_5, 0.0), (30.0, 0.0)]),
+            ((45.0, 30.0), [(90.0, 0.0), (0.0, 0.0)]),
+        ] {
+            assert_eq!(nearest(want, &pair).0, 0, "{want:?}");
+            assert_eq!(nearest(want, &[pair[1], pair[0]]).0, 0, "{want:?}");
+        }
+        // each a little nearer than the one before: only the last two are
+        // within a billionth of the smallest angle
+        let steps = [27e-10, 18e-10, 9e-10, 0.0].map(|off| (30.0 + off, 0.0));
+        assert_eq!(nearest((30.0, 0.0), &steps).0, 2);
     }
 
     /// The LFE is not convolved: each ear is the LFE at its gain, sample
