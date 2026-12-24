@@ -960,6 +960,43 @@ mod tests {
         assert_eq!(split(&frames), between(4, &[Gap(64)], 1));
     }
 
+    /// A lost frame that is the first of its access unit says that the one
+    /// before it is whole, so that the next can be told by that one.
+    #[test]
+    fn a_lost_frame_ends_the_access_unit_before_it() {
+        let mut frames: Vec<Vec<u8>> = (0..4)
+            .flat_map(|i| [frame(64, 0, i), frame(80, 1, i)])
+            .collect();
+        frames[2][4] = 0xFF;
+        frames[4][4] = 0xFF;
+        let mut expected = [Sound(64), Sound(80)].repeat(4);
+        (expected[2], expected[4]) = (lost(64), lost(64));
+        assert_eq!(split(&frames), expected);
+    }
+
+    /// Behind bytes that belong to no frame the place is not known, and a
+    /// body proves nothing until a sound frame has come.
+    #[test]
+    fn a_frame_behind_a_gap_is_not_told_by_its_body() {
+        let mut frames = steady(12);
+        frames[5][4] = 0xFF;
+        assert!(FrameHeader::parse(&frames[5]).is_err());
+        assert_eq!(split(&frames), between(5, &[lost(64)], 6));
+        frames.insert(5, vec![1; 30]);
+        assert_eq!(split(&frames), between(5, &[Gap(30 + 64)], 6));
+    }
+
+    /// A frame of the first access unit whose checksum fails does not say
+    /// that the unit is over, though it is as long as the first of it.
+    #[test]
+    fn a_failing_frame_does_not_end_the_first_access_unit() {
+        let mut frames = steady(6);
+        frames[1][40] ^= 1;
+        frames[2][4] = 0xFF;
+        let middle = [Failing(64), Gap(64)];
+        assert_eq!(split(&frames), between(1, &middle, 3));
+    }
+
     /// A size that ends at a sync word is what the frame says it is, unless
     /// the body proves another; one past the end of the stream takes no
     /// sound frame with it.
