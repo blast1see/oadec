@@ -2097,6 +2097,8 @@ second line"
              Ltf (90 off); each is heard from the nearest one it has"
         );
         // an angle said is never the 15 it is said to be above
+        let just = far_said(&[choice("L", 15.001)]).unwrap();
+        assert!(just.contains(" of L (15.001 off);"), "{just}");
         assert_eq!(far_degrees(15.001), "15.001");
         assert_eq!(far_degrees(15.004_9), "15.005");
         assert_eq!(far_degrees(15.000_000_002), "15.000000002");
