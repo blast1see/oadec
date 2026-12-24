@@ -1863,7 +1863,7 @@ pub(crate) fn output_report<'a>(
         .iter()
         .map(|(kind, count)| (kind.name().to_owned(), json!(count)))
         .collect();
-    json!({
+    let mut report = json!({
         "schema": 1,
         "output": {
             "format": opts.render.as_ref().map_or_else(|| target(opts), |to| to.form.container.name()),
@@ -1889,7 +1889,11 @@ pub(crate) fn output_report<'a>(
             "metadata_events": metadata_events,
             "losses": losses,
         },
-    })
+    });
+    if let Some(headphones) = opts.render.as_ref().and_then(|to| to.binaural.as_ref()) {
+        report["hrir_directions"] = headphones.directions_report();
+    }
+    report
 }
 
 /// The name of set `k`, counted from 1, of a file named `path`: the name

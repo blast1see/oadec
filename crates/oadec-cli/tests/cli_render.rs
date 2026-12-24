@@ -8,8 +8,9 @@
 //! 7.1.4, the rear centre one by the back pair. The command line around it is
 //! held to what the other decodes refuse and say.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 #[allow(dead_code)]
 #[path = "../../oadec-engine/tests/support/bits.rs"]
@@ -795,6 +796,421 @@ fn binaural_is_the_714_render_folded_to_the_ears() {
             assert!(worst < 1e-6, "{name} {lfe:?}: {worst}");
         }
     }
+}
+
+/// A TrueHD stream of an LFE and nine objects round the room, 64 access
+/// units at 48 kHz, for what the authored scene does not have: an LFE that
+/// sounds. Each element is noise of `bits` bits. Written by `oadec-synth`,
+/// with the metadata in the extra data of the first unit.
+fn lfe_scene(bits: u32) -> Vec<u8> {
+    use oadec_synth::oamd::{
+        BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
+        Position, Program, Ramp, RenderInfo, SampleOffset, Timing, put_variable_bits,
+    };
+    use oadec_synth::{Above, Coding, Family, Layout, Sixteen, UnitPlan, signal::noise, write};
+
+    let (units, elements) = (64, 10);
+    let mut layout = Layout::new(Family::TrueHd, 48_000, 2);
+    layout.above = vec![Above::new(4), Above::new(2), Above::objects(elements - 8)];
+    layout.sixteen = Some(Sixteen {
+        channel_count: None,
+        content_description: 0b101,
+        lfe_only: true,
+        assignment: 0,
+        isf: 0,
+        dynamic_object_count: elements as u8 - 2,
+    });
+    let samples = layout.samples_per_unit();
+    let plain = |n: usize| vec![Coding::default(); n];
+    let plan = UnitPlan::uniform(&[samples], &plain(2))
+        .over(UnitPlan::uniform(&[samples], &plain(4)))
+        .over(UnitPlan::uniform(&[samples], &plain(2)))
+        .over(UnitPlan::uniform(&[samples], &plain(elements - 8)));
+    let pcm: Vec<Vec<i32>> = (0..elements as u64)
+        .map(|c| noise(units * samples, bits, 700 + c))
+        .collect();
+    let stream = write(&layout, &vec![plan; units], &pcm).expect("the stream");
+
+    let mut objects = vec![vec![InfoBlock::bed(BasicInfo::UNITY)]];
+    for (x, y, z) in [
+        (0, 0, 0),
+        (62, 0, 0),
+        (31, 0, 0),
+        (0, 31, 0),
+        (62, 31, 0),
+        (0, 62, 0),
+        (62, 62, 0),
+        (10, 10, 15),
+        (50, 45, 15),
+    ] {
+        let position = Position {
+            coords: Coords::Absolute {
+                x,
+                y,
+                z_positive: true,
+                z,
+            },
+            distance: None,
+        };
+        objects.push(vec![InfoBlock::full(
+            BasicInfo::UNITY,
+            RenderInfo {
+                position: Some(position),
+                ..RenderInfo::CENTRE
+            },
+        )]);
+    }
+    let payload = Payload {
+        program: Program::DynamicOnly { lfe_present: true },
+        elements: vec![ElementMd::new(ElementBody::Object(ObjectElement {
+            timing: Timing {
+                sample_offset: SampleOffset::Zero,
+                blocks: vec![BlockTiming {
+                    offset_factor: 0,
+                    ramp: Ramp::Code(0),
+                }],
+            },
+            reserved: None,
+            objects,
+        }))],
+        ..Payload::dynamic(elements)
+    }
+    .write()
+    .expect("the payload");
+
+    // an Evolution frame of the one payload, in the extra data of the unit
+    let mut w = oadec_synth::bits::BitWriter::new();
+    w.put(5, 0);
+    w.put(5, 11);
+    w.put(5, 1);
+    put_variable_bits(&mut w, 8, 16, payload.len() as u64).unwrap();
+    w.put_bytes(&payload);
+    w.put(5, 0);
+    w.put(4, 0b0100);
+    w.put(8, 0);
+    w.align(8);
+    let frame = w.into_bytes();
+    let mut extra = (frame.len() as u16).to_be_bytes().to_vec();
+    extra.extend(frame);
+    // whole words with the parity byte, which the repair writes
+    extra.resize((extra.len() + 1).next_multiple_of(2), 0);
+    let words = (extra.len() / 2) as u16;
+
+    let first = stream.unit_offsets[1];
+    let mut bytes = stream.bytes[..first].to_vec();
+    bytes.extend(words.to_be_bytes());
+    bytes.extend(extra);
+    let head = u16::from_be_bytes([bytes[0], bytes[1]]) & 0xF000;
+    let len = (bytes.len() / 2) as u16;
+    bytes[..2].copy_from_slice(&(head | len).to_be_bytes());
+    bytes.extend(&stream.bytes[first..]);
+    // the major syncs say that extra data is an Evolution frame: `flags`,
+    // behind the unit's header, the format sync, `format_info` and the
+    // signature
+    let grown = bytes.len() - stream.bytes.len();
+    for (k, &at) in stream.unit_offsets.iter().enumerate() {
+        let at = if k == 0 { at } else { at + grown };
+        if bytes[at + 4..at + 8] == [0xF8, 0x72, 0x6F, 0xBA] {
+            bytes[at + 14] |= 0x10;
+        }
+    }
+    let (_, count) = oadec_truehd::repair_stream(&mut bytes);
+    assert_eq!(count, units, "every unit repaired");
+    bytes
+}
+
+/// `decode - --render binaural`, the stream on standard input.
+fn render_fed(stream: &[u8], out: &Path, extra: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(["decode", "-", "--render", "binaural", "-o"])
+        .arg(out)
+        .args(extra)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stream).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The LFE reaches both ears at its level and nothing else changes with it:
+/// a render with it less one without it is the LFE channel of the 7.1.4
+/// render times the gain, at 0 dB, at the default and by its other name.
+#[test]
+fn the_lfe_reaches_both_ears_at_its_level() {
+    let dir = temp("binaural-lfe");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    let input = dir.join("lfe.thd");
+    std::fs::write(&input, lfe_scene(21)).unwrap();
+    let input = input.to_str().unwrap();
+    let out = dir.join("o.wav");
+    let run = |target: &str, extra: &[&str]| {
+        let o = render(input, target, &out, extra);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        Wave::read(&out)
+    };
+    let lfe = run("7.1.4", &[]).channel(3);
+    let energy = |x: &mut dyn Iterator<Item = f64>| x.map(|v| v * v).sum::<f64>();
+    let fed = energy(&mut lfe.iter().map(|&v| f64::from(v)));
+    assert!(lfe.iter().any(|v| v.abs() > 0.1), "an LFE that sounds");
+    let without = run("binaural", &["--hrir", hrir, "--binaural-lfe", "off"]);
+    for (level, db) in [
+        (&[][..], 5.5),
+        (&["--binaural-lfe", "5.5"][..], 5.5),
+        (&["--binaural-lfe", "0"][..], 0.0),
+    ] {
+        let with = run("binaural", &[&["--hrir", hrir][..], level].concat());
+        assert_eq!(with.frames(), lfe.len());
+        for ear in 0..2 {
+            let added: Vec<f64> = with
+                .channel(ear)
+                .iter()
+                .zip(without.channel(ear))
+                .map(|(&a, b)| f64::from(a) - f64::from(b))
+                .collect();
+            let gain = 10f64.powf(db / 20.0);
+            let worst = added
+                .iter()
+                .zip(&lfe)
+                .map(|(a, &v)| (a - gain * f64::from(v)).abs())
+                .fold(0.0, f64::max);
+            assert!(worst < 1e-6, "{level:?} ear {ear}: {worst}");
+            let level_db = 10.0 * (energy(&mut added.into_iter()) / fed).log10();
+            assert!((level_db - db).abs() < 0.01, "{level:?}: {level_db}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Ears above full scale, in every form: the float file keeps the samples
+/// and says how many are above it; integers are the floats rounded and
+/// clipped, never wrapped, with as many said clipped as were; and a mono
+/// file of each ear, a CAF, Wave64 or headerless file and a stream on
+/// standard input hold the same samples.
+#[test]
+fn ears_above_full_scale_are_the_same_samples_in_every_form() {
+    let dir = temp("binaural-loud");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    let stream = lfe_scene(24);
+    let input = dir.join("loud.thd");
+    std::fs::write(&input, &stream).unwrap();
+    let whole = dir.join("whole.wav");
+    let o = render(
+        input.to_str().unwrap(),
+        "binaural",
+        &whole,
+        &["--hrir", hrir],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let w = Wave::read(&whole);
+    let ears = [w.channel(0), w.channel(1)];
+    assert!(ears[0] != ears[1]);
+    for ear in &ears {
+        assert!(ear.iter().any(|&v| v > 1.5) && ear.iter().any(|&v| v < -1.5));
+    }
+    let above = ears.iter().flatten().filter(|v| v.abs() > 1.0).count();
+    let kept = format!("render: {above} samples above full scale, kept in the float output");
+    assert!(stderr(&o).contains(&kept), "{}", stderr(&o));
+
+    // little-endian, as every container here holds them
+    let bytes = |samples: &mut dyn Iterator<Item = f32>, form: &str| {
+        let mut clipped = 0;
+        let mut b = Vec::new();
+        for v in samples {
+            let bits = match form {
+                "s24" => 24,
+                "s32" => 32,
+                _ => {
+                    b.extend(v.to_le_bytes());
+                    continue;
+                }
+            };
+            let full = 2f64.powi(bits - 1);
+            let scaled = (f64::from(v) * full).round_ties_even();
+            let held = scaled.clamp(-full, full - 1.0);
+            clipped += usize::from(held != scaled);
+            b.extend(&(held as i32).to_le_bytes()[..bits as usize / 8]);
+        }
+        (b, clipped)
+    };
+    for (format, form, split, fed) in [
+        ("wav", "s24", false, false),
+        ("wav", "s32", true, true),
+        ("caf", "s24", true, false),
+        ("caf", "f32", false, true),
+        ("w64", "s32", false, true),
+        ("w64", "f32", true, true),
+        ("pcm", "s24", false, true),
+        ("pcm", "s32", false, false),
+        ("pcm", "f32", true, false),
+    ] {
+        let case = format!("{format} {form} split {split} fed {fed}");
+        let out = dir.join(format!("o.{format}"));
+        let mut extra = vec!["--hrir", hrir, "--format", format, "--sample-format", form];
+        if split {
+            extra.push("--split-mono");
+        }
+        let o = if fed {
+            render_fed(&stream, &out, &extra)
+        } else {
+            render(input.to_str().unwrap(), "binaural", &out, &extra)
+        };
+        let said = stderr(&o);
+        assert_eq!(o.status.code(), Some(0), "{case}: {said}");
+        let files = if split {
+            assert!(!out.exists(), "{case}");
+            ["L", "R"]
+                .iter()
+                .zip(&ears)
+                .map(|(name, ear)| {
+                    let file = dir.join(format!("o.{name}.{format}"));
+                    (file, bytes(&mut ear.iter().copied(), form))
+                })
+                .collect()
+        } else {
+            let mut both = ears[0].iter().zip(&ears[1]).flat_map(|(&l, &r)| [l, r]);
+            vec![(out, bytes(&mut both, form))]
+        };
+        let mut clipped = 0;
+        for (file, (want, n)) in files {
+            clipped += n;
+            let got = std::fs::read(&file).unwrap();
+            let room = got.len().checked_sub(want.len()).expect(&case);
+            assert!(room < 8192, "{case}: {room} bytes that are no sample");
+            let at = (0..=room).find(|&at| got[at..at + want.len()] == want[..]);
+            assert!(at.is_some(), "{case}: {}", file.display());
+            std::fs::remove_file(file).unwrap();
+        }
+        if form == "f32" {
+            assert!(said.contains(&kept), "{case}: {said}");
+        } else {
+            assert!(clipped > 0, "{case}");
+            let line = format!(
+                "warning: {clipped} samples clipped to {}-bit integers",
+                &form[1..]
+            );
+            assert!(said.contains(&line), "{case}: {line}\n{said}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A set that measures no direction near a loudspeaker is taken as it is,
+/// and said: one warning line names every loudspeaker more than 15 degrees
+/// from the direction it takes, with the angle, and the JSON report has the
+/// angle of each. The samples and the exit code are those of a set that
+/// holds the same responses at the loudspeakers' own directions, which is
+/// not warned about.
+#[test]
+fn a_loudspeaker_far_from_every_measured_direction_is_warned_about() {
+    let dir = temp("binaural-sparse");
+    let taps = 40;
+    let set = |name: &str, directions: &[[f64; 3]], heard: &dyn Fn(&[f64; 3]) -> [f64; 3]| {
+        let mut samples = vec![0f32; directions.len() * taps * 2];
+        for (i, d) in directions.iter().enumerate() {
+            for (e, (delay, gain)) in ears(&heard(d)).into_iter().enumerate() {
+                samples[(i * taps + delay) * 2 + e] = gain;
+            }
+        }
+        hrir::write(&dir, name, 48_000, taps, directions, &samples)
+    };
+    let around = [
+        [0.0, 0.0, 1.5],
+        [100.0, 0.0, 1.5],
+        [180.0, 0.0, 1.5],
+        [280.0, 0.0, 1.5],
+        [0.0, 90.0, 1.5],
+        [0.0, -90.0, 1.5],
+    ];
+    // the great-circle angle by the haversine, which the engine does not use
+    let angle = |a: &[f64; 3], b: &[f64; 3]| {
+        let half = |x: f64, y: f64| ((x - y).to_radians() / 2.0).sin().powi(2);
+        let across = a[1].to_radians().cos() * b[1].to_radians().cos();
+        let h = half(a[1], b[1]) + across * half(a[0], b[0]);
+        2.0 * h.sqrt().asin().to_degrees()
+    };
+    let nearest = |d: &[f64; 3]| {
+        let by = |a: &&[f64; 3], b: &&[f64; 3]| angle(d, a).total_cmp(&angle(d, b));
+        *around.iter().min_by(by).unwrap()
+    };
+    let sparse = set("sparse", &around, &|d| *d);
+    let full = set("full", &grid(), &nearest);
+    let speakers = [
+        ("L", 30.0, 0.0),
+        ("R", -30.0, 0.0),
+        ("C", 0.0, 0.0),
+        ("Lrs", 135.0, 0.0),
+        ("Rrs", -135.0, 0.0),
+        ("Lss", 90.0, 0.0),
+        ("Rss", -90.0, 0.0),
+        ("Ltf", 45.0, 30.0),
+        ("Rtf", -45.0, 30.0),
+        ("Ltb", 135.0, 30.0),
+        ("Rtb", -135.0, 30.0),
+    ];
+    for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let input = fixture(name);
+        let input = input.to_str().unwrap();
+        let run = |set: &Path| {
+            let out = dir.join("o.wav");
+            let extra = ["--hrir", set.to_str().unwrap(), "--json"];
+            let o = render(input, "binaural", &out, &extra);
+            assert_eq!(o.status.code(), Some(0), "{name}: {}", stderr(&o));
+            let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+            (std::fs::read(&out).unwrap(), stderr(&o), report)
+        };
+        let (sound, said, report) = run(&sparse);
+        let (same, quiet, near) = run(&full);
+        assert!(sound == same, "{name}: the warning changed the samples");
+        assert!(!quiet.contains("warning: the HRIR set"), "{quiet}");
+
+        let rows = report["hrir_directions"].as_array().unwrap();
+        let near = near["hrir_directions"].as_array().unwrap();
+        assert_eq!((rows.len(), near.len()), (speakers.len(), speakers.len()));
+        let mut far = Vec::new();
+        for (((speaker, azimuth, elevation), row), near) in speakers.iter().zip(rows).zip(near) {
+            let at = [*azimuth, *elevation, 1.5];
+            let took = nearest(&at);
+            let off = angle(&at, &took);
+            assert_eq!(row["speaker"], *speaker);
+            assert_eq!(
+                (&row["azimuth"], &row["elevation"]),
+                (&at[0].into(), &at[1].into())
+            );
+            assert_eq!(row["measured_azimuth"], took[0]);
+            assert_eq!(row["measured_elevation"], took[1]);
+            assert!(
+                (row["degrees_off"].as_f64().unwrap() - off).abs() < 1e-6,
+                "{row}"
+            );
+            assert_eq!(row["far"], off > 15.0, "{row}");
+            assert_eq!(near["far"], false, "{near}");
+            if off > 15.0 {
+                let two = format!("{off:.2}");
+                let short = two.trim_end_matches('0').trim_end_matches('.');
+                far.push(format!("{speaker} ({short} off)"));
+            }
+        }
+        // C is at a direction of the set, Lss and Rss 10 degrees from one
+        assert_eq!(far.len(), 8);
+        let warnings: Vec<&str> = said
+            .lines()
+            .filter(|l| l.starts_with("warning: the HRIR set"))
+            .collect();
+        assert_eq!(
+            warnings,
+            [format!(
+                "warning: the HRIR set measures no direction within 15 degrees of {}; each is \
+                 heard from the nearest one it has",
+                far.join(", ")
+            )]
+        );
+        assert!(said.contains("render: the nearest measured direction of each loudspeaker"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A binaural render is refused before the stream is read without a set,

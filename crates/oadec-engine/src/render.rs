@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use oadec_emdf::oamd::{Gain, Oamd, TrimElement};
 pub use oadec_render::Layout;
-use oadec_render::binaural::{Binaural, BinauralOptions};
+use oadec_render::binaural::{Binaural, BinauralOptions, Choice};
 pub use oadec_render::binaural::{LFE_DB, VIRTUAL_LAYOUT, lfe_gain};
 use oadec_render::renderer::BedDistributionLoss;
 use oadec_render::{RenderError, RenderOptions, Renderer, SmallLayout, Trims, program_elements};
@@ -121,6 +121,43 @@ pub struct Headphones {
     pub hrir: Hrir,
     /// The level of the LFE in both ears, in dB; `None` leaves it out.
     pub lfe_db: Option<f64>,
+}
+
+/// The angle, in degrees, between a virtual loudspeaker and the measured
+/// direction it takes above which a binaural render warns: oadec's own
+/// choice, no standard's.
+pub const FAR_DIRECTION: f64 = 15.0;
+
+/// Whether a choice is further off than [`FAR_DIRECTION`], by more than the
+/// rounding of an angle of just that much.
+fn is_far(choice: &Choice) -> bool {
+    choice.error > FAR_DIRECTION + 1e-9
+}
+
+impl Headphones {
+    /// The direction each virtual loudspeaker takes, for the JSON report.
+    pub(crate) fn directions_report(&self) -> serde_json::Value {
+        let set = &self.hrir.set;
+        let fold = Binaural::new(
+            virtual_layout(),
+            set,
+            set.rate(),
+            BinauralOptions { lfe_db: None },
+        )
+        .expect("the render made this fold");
+        let row = |c: &Choice| {
+            serde_json::json!({
+                "speaker": c.speaker,
+                "azimuth": c.azimuth,
+                "elevation": c.elevation,
+                "measured_azimuth": c.measured.azimuth,
+                "measured_elevation": c.measured.elevation,
+                "degrees_off": c.error,
+                "far": is_far(c),
+            })
+        };
+        fold.choices().iter().map(row).collect()
+    }
 }
 
 /// What `--render` names: a loudspeaker layout, or the two ears.
@@ -891,6 +928,23 @@ fn degrees(x: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
+/// The one line that warns of the loudspeakers further than
+/// [`FAR_DIRECTION`] from the measured direction they take, if any is.
+fn far_said(choices: &[Choice]) -> Option<String> {
+    let far: Vec<String> = choices
+        .iter()
+        .filter(|c| is_far(c))
+        .map(|c| format!("{} ({} off)", c.speaker, degrees(c.error)))
+        .collect();
+    (!far.is_empty()).then(|| {
+        format!(
+            "warning: the HRIR set measures no direction within {FAR_DIRECTION} degrees of {}; \
+             each is heard from the nearest one it has",
+            far.join(", ")
+        )
+    })
+}
+
 /// What a binaural render says: what it folded through, the measured
 /// direction each virtual loudspeaker took and how far it is from the
 /// loudspeaker's own, the LFE, and the peak of the two ears.
@@ -926,6 +980,7 @@ fn binaural_said(fold: &Binaural, headphones: &Headphones, peak: f32) -> Vec<Str
         each.join(", "),
         degrees(worst)
     ));
+    said.extend(far_said(choices));
     said.push(match fold.lfe_db() {
         Some(db) => format!("render: the LFE in both ears at {db:+} dB, through no HRIR"),
         None => "render: the LFE left out".to_string(),
@@ -2005,6 +2060,32 @@ second line"
             done.said
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A loudspeaker is far from its direction above 15 degrees, not at
+    /// 15 as the arithmetic rounds it; one line names all that are.
+    #[test]
+    fn only_a_direction_above_fifteen_degrees_off_is_far() {
+        let choice = |speaker, error| Choice {
+            speaker,
+            azimuth: 30.0,
+            elevation: 0.0,
+            index: 0,
+            measured: oadec_render::Direction {
+                azimuth: 30.0 + error,
+                elevation: 0.0,
+                distance: 1.0,
+            },
+            error,
+        };
+        let near = [choice("L", 0.0), choice("R", 15.0 + 1e-14)];
+        assert_eq!(far_said(&near), None);
+        let some = [near[0], choice("C", 15.01), near[1], choice("Ltf", 90.0)];
+        assert_eq!(
+            far_said(&some).unwrap(),
+            "warning: the HRIR set measures no direction within 15 degrees of C (15.01 off), \
+             Ltf (90 off); each is heard from the nearest one it has"
+        );
     }
 
     /// Rows are rendered a block at a time, not as they come: the forty
