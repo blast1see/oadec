@@ -19,6 +19,9 @@ Semantic Versioning.
   the HRIR set you give, held to a separate computation of the same fold; it is
   not a copy of Dolby's headphone sound
   ([`docs/render.md`](docs/render.md#the-binaural-exam-of-round-18)).
+- The Linux arm64 and macOS arm64 archives are no longer called experimental. CI
+  builds them and runs the test suite on both; the macOS build has not been run
+  on physical Mac hardware.
 - Where a set measures two directions within about 0.0001 degrees of the same
   angle from a loudspeaker, the nearer one is taken. The first of the two was.
 

@@ -30,9 +30,8 @@ the repository's [Releases page](https://github.com/blast1see/oadec/releases).
 | Linux arm64 | `oadec-vX.Y.Z-linux-arm64.tar.gz` |
 | macOS arm64 (Apple silicon) | `oadec-vX.Y.Z-macos-arm64.tar.gz` |
 
-The arm64 archives are **experimental**. Testing has been limited to CI. The
-macOS build has yet to be tested on physical Mac hardware, and the 127-stream
-compatibility suite has yet to run on either arm64 platform.
+CI builds the arm64 programs and runs the test suite on both platforms. The
+macOS build has not been run on physical Mac hardware.
 
 The Linux executables of 0.20.0 need glibc 2.34 or newer.
 
