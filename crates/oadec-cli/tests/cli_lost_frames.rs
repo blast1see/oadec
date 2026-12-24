@@ -406,6 +406,35 @@ fn the_object_outputs_keep_their_place() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The bytes of a lost frame are among those of the stream once.
+#[test]
+fn an_object_report_counts_the_bytes_of_a_lost_frame_once() {
+    let dir = temp("object-bytes");
+    let frames = frames(JOC);
+    let sound = frames.concat();
+    for (what, change) in CHANGES {
+        let stream = changed(&frames, &[30, 31], change);
+        let (input, output) = (dir.join("in.ec3"), dir.join("out"));
+        std::fs::write(&input, &stream).unwrap();
+        let result = run(
+            &[
+                "decode",
+                input.to_str().unwrap(),
+                "--format",
+                "damf",
+                "--json",
+                "-o",
+                output.to_str().unwrap(),
+            ],
+            None,
+        );
+        assert_eq!(result.status.code(), Some(7), "{what}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["bytes"], sound.len(), "{what}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Of two programmes each keeps its own place.
 #[test]
 fn a_lost_frame_is_of_the_programme_its_place_says() {

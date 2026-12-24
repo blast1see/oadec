@@ -2215,6 +2215,47 @@ mod tests {
         );
     }
 
+    /// Behind a programme that is missing, the place counted from the front
+    /// is that of another dependent: the channel map that came with a lost
+    /// frame says which it is.
+    #[test]
+    fn a_lost_dependent_is_the_one_its_channel_map_says() {
+        let bytes = include_bytes!("../tests/fixtures/eac3-71-tones.ec3");
+        let core = FrameHeader::parse(bytes).unwrap();
+        let dependent = FrameHeader {
+            stream_type: StreamType::Dependent,
+            ..core.clone()
+        };
+        let place = |header: &FrameHeader, programme, chanmap| TrustedHeader {
+            header: FrameHeader {
+                substream_id: if header.stream_type == StreamType::Dependent {
+                    0
+                } else {
+                    programme
+                },
+                ..header.clone()
+            },
+            chanmap,
+            programme: Some(programme),
+        };
+        let second = place(&core, 1, None);
+        let unit = AccessUnit {
+            previous: vec![
+                place(&core, 0, None),
+                place(&dependent, 0, Some(0x1A00)),
+                second.clone(),
+                place(&dependent, 1, Some(0x0200)),
+            ],
+            current: vec![second],
+            independent: Some(1),
+            damaged: false,
+            crc_failed: false,
+        };
+        let lost = FrameInput::lost(&bytes[..64], &dependent, Some(0x0200));
+        let of = unit.for_damaged(&lost).unwrap();
+        assert_eq!((of.programme, of.chanmap), (Some(1), Some(0x0200)));
+    }
+
     #[test]
     fn after_the_prefix_budget_old_cores_are_only_sample_counts() {
         let bytes = include_bytes!("../tests/fixtures/eac3-71-tones.ec3");
