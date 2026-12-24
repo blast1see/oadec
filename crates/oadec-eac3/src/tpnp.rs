@@ -78,6 +78,9 @@ pub struct Post<T> {
     end: u64,
     pending: VecDeque<Pending>,
     queue: VecDeque<Held<T>>,
+    /// Frames from before a change of layout, final and next to come out
+    /// ([`Post::settle`]).
+    settled: VecDeque<(T, Vec<Vec<f32>>)>,
     /// The constant-amplitude fade in over `TC1`; the fade out is `1 - w`.
     fade1: [f32; TC1],
     /// The constant-amplitude fade in over `TC2`.
@@ -115,6 +118,7 @@ impl<T> Post<T> {
             end: 0,
             pending: VecDeque::new(),
             queue: VecDeque::new(),
+            settled: VecDeque::new(),
             fade1: crate::phase_data::TPNP_256,
             fade2: crate::phase_data::TPNP_128,
             seen: false,
@@ -122,13 +126,25 @@ impl<T> Post<T> {
         }
     }
 
-    /// Drops everything (a splice, an error, or a layout change).
+    /// Drops everything (a splice or an error).
     pub fn reset(&mut self) {
         self.buf.clear();
         self.base = 0;
         self.end = 0;
         self.pending.clear();
         self.queue.clear();
+        self.settled.clear();
+    }
+
+    /// Starts over for frames of `channels` channels in another layout. The
+    /// frames still waiting are final as they would be at the end of a
+    /// stream: they come out of [`Post::pop`] first, with the channels they
+    /// were pushed with.
+    pub fn settle(&mut self, channels: usize) {
+        let settled = std::iter::from_fn(|| self.pop(true)).collect();
+        self.reset();
+        self.settled = settled;
+        self.buf = vec![Vec::new(); channels];
     }
 
     /// Whether any frame so far signalled the tool.
@@ -140,7 +156,7 @@ impl<T> Post<T> {
     /// Whether a frame is still waiting.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.queue.is_empty()
+        self.queue.is_empty() && self.settled.is_empty()
     }
 
     /// Samples held per channel, for the bound test.
@@ -154,7 +170,7 @@ impl<T> Post<T> {
     pub fn push(&mut self, meta: T, pcm: &[Vec<f32>], transproc: &[Option<Transient>]) {
         if self.buf.len() != pcm.len() || !self.listening {
             // A channel count change invalidates every index into the buffer,
-            // so start over rather than mix two layouts. `Decoder` resets on a
+            // so start over rather than mix two layouts. `Decoder` settles on a
             // layout change already; this is the belt to that pair of braces.
             // Frames nobody listened to have no samples in it to be mixed
             // with.
@@ -225,6 +241,9 @@ impl<T> Post<T> {
     /// lookahead is filling. With `drain` set, the remaining frames come out
     /// regardless: use it at the end of the stream.
     pub fn pop(&mut self, drain: bool) -> Option<(T, Vec<Vec<f32>>)> {
+        if let Some(frame) = self.settled.pop_front() {
+            return Some(frame);
+        }
         let final_upto = if drain {
             self.end
         } else {

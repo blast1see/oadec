@@ -577,7 +577,7 @@ impl Decoder {
             self.layout = Some(layout);
             self.ecpl.reset();
             if concealed != Some(Concealment::Crc) {
-                self.post.reset();
+                self.post.settle(nch);
             }
             self.decorrelator.reset();
         }

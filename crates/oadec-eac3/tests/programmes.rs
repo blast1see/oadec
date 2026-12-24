@@ -1003,3 +1003,67 @@ fn keeping_the_first_layout_folds_the_seven_one_groups_into_five_one() {
         assert_eq!((r.groups.len(), digest(&r.groups)), (groups, pcm), "{what}");
     }
 }
+
+/// A frame waits in the decoder for the reach of transient pre-noise
+/// processing. When the channels of the substream change, the frame that
+/// waits still comes out, as it does at the end of a stream, with its own
+/// channels and in its turn, and the frames after it come out as they do from
+/// a stream that begins there: from a decoder of one substream, heard or not.
+#[test]
+fn r18_p1_a_change_of_layout_delivers_the_frame_that_waits() {
+    let surround = flatten(&scene()[..10]);
+    let stereo = flatten(&fixture_groups("eac3-20-coupled.ec3")[..10]);
+    for samples in [true, false] {
+        let opts = Options {
+            samples,
+            ..Options::default()
+        };
+        let runs = [&surround, &stereo, &surround];
+        let want: Vec<_> = runs
+            .iter()
+            .flat_map(|run| decode_alone_with(opts, *run))
+            .collect();
+        let mut dec = Decoder::new(opts);
+        let mut got = Vec::new();
+        for (n, frame) in runs.into_iter().flatten().enumerate() {
+            let out = dec.decode(frame).expect("the fixture decodes");
+            assert_eq!(out.is_some(), n > 0, "frame {n}: one waits, no more");
+            got.extend(out);
+        }
+        while let Some(d) = dec.flush().expect("a flush") {
+            got.push(d);
+        }
+        assert_eq!(got.len(), 30, "samples {samples}");
+        for (n, (got, want)) in got.iter().zip(&want).enumerate() {
+            let acmod = if (10..20).contains(&n) { 2 } else { 7 };
+            assert_eq!(got.header.acmod, acmod, "frame {n}");
+            assert!(got.pcm == *want, "frame {n}, samples {samples}");
+        }
+    }
+}
+
+/// The same change in a programme: every group comes out, numbered as the
+/// stream has it, with the channels it was coded with and no frame missing,
+/// whether the frame before the change is whole or fails its checksum.
+#[test]
+fn r18_p1_a_change_of_layout_loses_no_group_of_the_programme() {
+    let stereo = fixture_groups("eac3-20-coupled.ec3");
+    for damage in [false, true] {
+        let mut groups = [&scene()[..10], &stereo[..10]].concat();
+        if damage {
+            groups[9][0] = failing_its_crc(&groups[9][0]);
+        }
+        let r = run(&flatten(&groups), follow(None));
+        r.end.expect("programme 0 is there");
+        let index: Vec<u64> = r.groups.iter().map(|g| g.index).collect();
+        assert_eq!(index, (0..20).collect::<Vec<u64>>(), "damage {damage}");
+        for (n, g) in r.groups.iter().enumerate() {
+            assert_eq!(g.channels(), if n < 10 { 6 } else { 2 }, "group {n}");
+            assert_eq!(g.core().header.acmod, if n < 10 { 7 } else { 2 });
+            assert_eq!(g.core().crc_concealed, damage && n == 9, "group {n}");
+            assert_eq!(g.layout_changed, n == 10, "group {n}");
+        }
+        assert_eq!(r.stats.missing_substream_frames, 0, "damage {damage}");
+        assert!(r.stats.is_clean(), "{:?}", r.stats);
+    }
+}

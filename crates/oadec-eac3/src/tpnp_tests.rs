@@ -421,3 +421,51 @@ fn a_frame_nobody_listens_to_still_says_the_tool_was_signalled() {
     assert!(post.seen());
     assert_eq!(post.buffered(), 0);
 }
+
+/// Frames that wait when the layout changes come out first, in their order
+/// and with their own channels and samples, and those after them as from a
+/// buffer that begins there, whether anybody listens or not and whether or
+/// not the number of channels changes with the layout.
+#[test]
+fn r18_p1_a_change_of_layout_lets_the_waiting_frames_out() {
+    for (heard, channels) in [(true, 2), (true, 1), (false, 2), (false, 1)] {
+        let what = format!("heard {heard}, {channels} channels");
+        let mut post: Post<usize> = Post::new();
+        let push = |post: &mut Post<usize>, frame: usize, channels: usize| {
+            if heard {
+                // far ahead: the transient of the frame before the change
+                // is not one of the frames after it
+                let transient = (frame == 3).then_some(Transient { loc: 1536, len: 0 });
+                let pcm = vec![vec![frame as f32; 256]; channels];
+                post.push(frame, &pcm, &[transient]);
+            } else {
+                post.push_unheard(frame, channels, 256, &[]);
+            }
+        };
+        for frame in 0..4 {
+            push(&mut post, frame, 1);
+            assert!(post.pop(false).is_none(), "{what}: frame {frame}");
+        }
+        post.settle(channels);
+        assert!(!post.is_empty(), "{what}");
+        // one in, one out, as the decoder asks for them
+        let mut out = Vec::new();
+        for frame in 4..16 {
+            push(&mut post, frame, channels);
+            out.push(post.pop(false).expect("a frame for a frame"));
+        }
+        out.extend(std::iter::from_fn(|| post.pop(true)));
+        assert!(post.is_empty(), "{what}");
+        assert_eq!(out.len(), 16, "{what}");
+        for (n, (frame, pcm)) in out.into_iter().enumerate() {
+            assert_eq!(frame, n, "{what}");
+            let samples = if heard {
+                vec![n as f32; 256]
+            } else {
+                Vec::new()
+            };
+            let count = if n < 4 { 1 } else { channels };
+            assert_eq!(pcm, vec![samples; count], "{what}: frame {n}");
+        }
+    }
+}

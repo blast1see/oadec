@@ -8626,6 +8626,23 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3.rs',
      'let place = at.in_substream(usize::from(key.1));',
      'let place = at;'),
+    # and the frame that waits when the layout changes
+    ('r18-p1-drop-the-waiting-frame-at-a-change-of-layout',
+     'crates/oadec-eac3/src/decoder.rs',
+     'self.post.settle(nch);',
+     'self.post.reset();'),
+    ('r18-p1-settled-frames-after-the-new-layout',
+     'crates/oadec-eac3/src/tpnp.rs',
+     '        if let Some(frame) = self.settled.pop_front() {',
+     '        if let Some(frame) = self.settled.pop_front().filter(|_| drain) {'),
+    ('r18-p1-carry-a-transient-over-a-change-of-layout',
+     'crates/oadec-eac3/src/tpnp.rs',
+     '        self.reset();\n        self.settled = settled;',
+     '        self.settled = settled;'),
+    ('r18-p1-a-settled-buffer-without-its-channels',
+     'crates/oadec-eac3/src/tpnp.rs',
+     '        self.buf = vec![Vec::new(); channels];\n    }',
+     '        let _ = channels;\n    }'),
 ]
 
 
