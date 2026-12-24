@@ -6,7 +6,7 @@
 //! them (Apache-2.0, read for facts), with a full first event per element and
 //! only the changed fields in later events.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -225,7 +225,9 @@ pub struct DamfWriter {
     slots: Vec<Slot>,
     channels: usize,
     events: u64,
-    seen: BTreeSet<u32>,
+    /// The `rampLength` last written per element, which a reader holds until
+    /// the next one. An element is here from its first event on.
+    ramps: BTreeMap<u32, u32>,
     frame: Vec<i32>,
     /// The channels of the rows of one call of `write_frames`.
     rows: Vec<i32>,
@@ -432,7 +434,7 @@ impl DamfWriter {
             slots,
             channels,
             events: 0,
-            seen: BTreeSet::new(),
+            ramps: BTreeMap::new(),
             frame: vec![0; channels],
             rows: Vec::new(),
             paths: [atmos_path, metadata_path, audio_path],
@@ -500,7 +502,12 @@ impl DamfWriter {
     /// Writes one event (full on the first occurrence of an element, changed
     /// fields only afterwards).
     pub fn push_event(&mut self, event: &Event) -> io::Result<()> {
-        let first = self.seen.insert(event.id);
+        let ramp = match &event.state {
+            ElementState::Bed(s) => s.ramp,
+            ElementState::Object(s) => s.ramp,
+        };
+        let in_file = self.ramps.insert(event.id, ramp);
+        let first = in_file.is_none();
         if let Some(&last) = self.last_pos.get(&event.id)
             && event.sample_pos < last
         {
@@ -517,7 +524,7 @@ impl DamfWriter {
                     Some(ElementState::Bed(p)) if !first => Some(p),
                     _ => None,
                 };
-                bed_fields(&mut text, s, p);
+                bed_fields(&mut text, s, p, in_file);
             }
             (ElementState::Object(s), prev) => {
                 if s.size_axes_differ() {
@@ -528,7 +535,7 @@ impl DamfWriter {
                     Some(ElementState::Object(p)) if !first => Some(p),
                     _ => None,
                 };
-                object_fields(&mut text, s, p);
+                object_fields(&mut text, s, p, in_file);
             }
         }
         self.metadata
@@ -612,12 +619,22 @@ macro_rules! field {
     };
 }
 
-fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>) {
+/// Writes `rampLength` where the ramp is not the one of the state before, or
+/// not the one the file last gave the element. The two differ after a
+/// restatement without timing, which sets the ramp of the state to 0 and is
+/// no event, so nothing is written of it.
+fn ramp_field(text: &mut String, ramp: u32, prev: Option<u32>, in_file: Option<u32>) {
+    if prev != Some(ramp) || in_file != Some(ramp) {
+        text.push_str(&format!("    rampLength: {ramp}\n"));
+    }
+}
+
+fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>, in_file: Option<u32>) {
     let p = prev.cloned().unwrap_or_else(|| s.clone());
     field!(text, prev, "active", s.active, p.active, |v: bool| v);
     field!(text, prev, "importance", s.importance, p.importance, num);
     field!(text, prev, "gain", s.gain, p.gain, gain_text);
-    field!(text, prev, "rampLength", s.ramp, p.ramp, |v: u32| v);
+    ramp_field(text, s.ramp, prev.map(|p| p.ramp), in_file);
     field!(
         text,
         prev,
@@ -632,7 +649,12 @@ fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>) {
     }
 }
 
-fn object_fields(text: &mut String, s: &ObjectState, prev: Option<&ObjectState>) {
+fn object_fields(
+    text: &mut String,
+    s: &ObjectState,
+    prev: Option<&ObjectState>,
+    in_file: Option<u32>,
+) {
     let p = prev.cloned().unwrap_or_else(|| s.clone());
     field!(text, prev, "active", s.active, p.active, |v: bool| v);
     field!(text, prev, "pos", s.pos, p.pos, pos_text);
@@ -649,7 +671,7 @@ fn object_fields(text: &mut String, s: &ObjectState, prev: Option<&ObjectState>)
     field!(text, prev, "size", s.uniform_size(), p.uniform_size(), num);
     field!(text, prev, "importance", s.importance, p.importance, num);
     field!(text, prev, "gain", s.gain, p.gain, gain_text);
-    field!(text, prev, "rampLength", s.ramp, p.ramp, |v: u32| v);
+    ramp_field(text, s.ramp, prev.map(|p| p.ramp), in_file);
     field!(
         text,
         prev,

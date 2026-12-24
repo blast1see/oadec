@@ -8609,6 +8609,16 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/adm.rs',
      'if !real && previous_ramp != Some(s.ramp) && s.ramp != INTERPOLATION_SAMPLES {',
      'if !real && previous_ramp == Some(s.ramp) && s.ramp != INTERPOLATION_SAMPLES {'),
+
+    # Round 18 P6: the ramp of a DAMF event against the file, not only the state.
+    ('r18-p6-ramp-against-the-state-alone',
+     'crates/oadec-spatial/src/damf.rs',
+     'if prev != Some(ramp) || in_file != Some(ramp) {',
+     'if prev != Some(ramp) {'),
+    ('r18-p6-ramp-against-the-file-alone',
+     'crates/oadec-spatial/src/damf.rs',
+     'if prev != Some(ramp) || in_file != Some(ramp) {',
+     'if in_file != Some(ramp) {'),
 ]
 
 
