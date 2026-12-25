@@ -533,25 +533,39 @@ impl JocDecoder {
 
     /// Reconstructs the objects of one time slot (clause 6.6.6):
     /// `out[obj] = sum_ch input[ch] * m[obj][ts][ch]`.
+    pub fn reconstruct(&self, ts: usize, input: &[[Complex; BANDS]], out: &mut [[Complex; BANDS]]) {
+        for (obj, o) in out.iter_mut().enumerate().take(self.num_objects) {
+            self.reconstruct_object(obj, ts, input, o);
+        }
+    }
+
+    /// [`Self::reconstruct`] for object `obj` alone.
+    ///
+    /// # Panics
+    /// When the frame in flight has no such object or time slot.
     #[allow(
         clippy::needless_range_loop,
         reason = "channel and subband indices address several parallel arrays"
     )]
-    pub fn reconstruct(&self, ts: usize, input: &[[Complex; BANDS]], out: &mut [[Complex; BANDS]]) {
+    pub fn reconstruct_object(
+        &self,
+        obj: usize,
+        ts: usize,
+        input: &[[Complex; BANDS]],
+        out: &mut [Complex; BANDS],
+    ) {
         let nch = self.num_channels.min(input.len());
-        for (obj, o) in out.iter_mut().enumerate().take(self.num_objects) {
-            let m = if ts < self.lag {
-                &self.carried[obj][ts]
-            } else {
-                &self.interp[obj][ts - self.lag]
-            };
-            for sb in 0..BANDS {
-                let mut acc = Complex::default();
-                for ch in 0..nch {
-                    acc = acc.plus(input[ch][sb].scale(m[ch][sb]));
-                }
-                o[sb] = acc;
+        let m = if ts < self.lag {
+            &self.carried[obj][ts]
+        } else {
+            &self.interp[obj][ts - self.lag]
+        };
+        for sb in 0..BANDS {
+            let mut acc = Complex::default();
+            for ch in 0..nch {
+                acc = acc.plus(input[ch][sb].scale(m[ch][sb]));
             }
+            out[sb] = acc;
         }
     }
 }

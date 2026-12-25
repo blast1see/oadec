@@ -12,6 +12,10 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -280,81 +284,124 @@ enum Source {
     Object(usize),
 }
 
-/// Objects from which a frame's synthesis is shared with [`Beside`].
+/// Objects from which a frame's objects are shared with [`Helpers`].
 const OBJECTS_TO_SHARE: usize = 4;
 
-/// A synthesis job: the banks of some objects and their subband samples of
-/// one frame, object after object, `num_ts` time slots each; back from the
-/// thread with the samples they made, in the same order.
-struct SynthesisJob {
-    banks: Vec<Box<Synthesis>>,
-    slots: Vec<[Complex; BANDS]>,
-    num_ts: usize,
+/// Threads that make objects beside the pipeline's own.
+const OBJECT_HELPERS: usize = 2;
+
+/// An object of a frame that is shared: its synthesis bank, and the samples
+/// the bank made of the frame.
+struct ObjectWork {
+    bank: Box<Synthesis>,
     out: Vec<f64>,
 }
 
-/// A thread that runs the synthesis of half of a frame's objects while the
-/// pipeline runs the other half.
+/// The objects of one frame, for whichever thread is free to take the next.
 ///
-/// Every object has a synthesis bank of its own and a queue of its own, and
-/// a bank is run over a frame's time slots in their order on whichever
-/// thread has it; nothing one object's bank does is read by another's. So
-/// the samples are the ones the pipeline made running every bank itself.
-/// The banks go to the thread for the frame and come back with it: between
-/// frames they are all the pipeline's, for a reset or the flush.
-struct Beside {
-    to: Option<std::sync::mpsc::Sender<SynthesisJob>>,
-    from: std::sync::mpsc::Receiver<SynthesisJob>,
-    thread: Option<std::thread::JoinHandle<()>>,
+/// The matrices and the downmix subbands are ready and only read. An object
+/// has a bank of its own, run over the time slots in their order by the one
+/// thread that takes the object; nothing one object makes is read by
+/// another. So the samples do not depend on who made them.
+struct SharedFrame {
+    joc: JocDecoder,
+    /// The downmix subbands, time slot after time slot, `inputs` channels each.
+    slots: Vec<[Complex; BANDS]>,
+    inputs: usize,
+    /// Each locked once, by the thread that `next` gave its number.
+    objects: Vec<Mutex<ObjectWork>>,
+    next: AtomicUsize,
 }
 
-impl Beside {
-    fn start() -> Self {
-        let (to, jobs) = std::sync::mpsc::channel::<SynthesisJob>();
-        let (done, from) = std::sync::mpsc::channel::<SynthesisJob>();
-        let thread = std::thread::spawn(move || {
-            for mut job in jobs {
-                let n = job.num_ts;
-                job.out.clear();
-                job.out.resize(job.banks.len() * n * BANDS, 0.0);
-                if n > 0 {
-                    for ((bank, slots), out) in job
-                        .banks
-                        .iter_mut()
-                        .zip(job.slots.chunks(n))
-                        .zip(job.out.chunks_mut(n * BANDS))
-                    {
-                        for (slot, pcm) in slots.iter().zip(out.as_chunks_mut::<BANDS>().0) {
-                            bank.step(slot, pcm);
-                        }
-                    }
-                }
-                if done.send(job).is_err() {
+impl SharedFrame {
+    /// Makes objects until none is left to take.
+    fn work(&self) {
+        let mut slot = [Complex::default(); BANDS];
+        loop {
+            let obj = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(object) = self.objects.get(obj) else {
+                return;
+            };
+            let mut object = object.lock().expect("an object is taken once");
+            let ObjectWork { bank, out } = &mut *object;
+            for (ts, (input, pcm)) in self
+                .slots
+                .chunks_exact(self.inputs)
+                .zip(out.as_chunks_mut::<BANDS>().0)
+                .enumerate()
+            {
+                self.joc.reconstruct_object(obj, ts, input, &mut slot);
+                bank.step(&slot, pcm);
+            }
+        }
+    }
+}
+
+/// Threads that make the objects of a frame together with the pipeline.
+///
+/// A frame goes to them for the time it takes and comes back whole: between
+/// frames the matrices and the banks are the pipeline's, for a splice, a
+/// reset or the flush.
+struct Helpers(Vec<Helper>);
+
+struct Helper {
+    to: Option<Sender<Arc<SharedFrame>>>,
+    done: Receiver<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Helpers {
+    /// Begins the threads, each made by a `builder`. One the system does not
+    /// give is done without: the others make its objects, or the pipeline.
+    fn start(builder: impl Fn() -> Builder) -> Self {
+        let helpers = (0..OBJECT_HELPERS).map_while(|_| Helper::start(builder()).ok());
+        Self(helpers.collect())
+    }
+
+    /// Makes every object of `frame` and gives it back.
+    fn run(&mut self, frame: SharedFrame) -> SharedFrame {
+        let frame = Arc::new(frame);
+        for helper in &mut self.0 {
+            helper.send(Arc::clone(&frame));
+        }
+        frame.work();
+        for helper in &mut self.0 {
+            helper.wait();
+        }
+        Arc::into_inner(frame).expect("a helper lets go of a frame before it says so")
+    }
+}
+
+impl Helper {
+    fn start(builder: Builder) -> std::io::Result<Self> {
+        let (to, frames) = channel::<Arc<SharedFrame>>();
+        let (say, done) = channel();
+        let thread = builder.spawn(move || {
+            for frame in frames {
+                frame.work();
+                drop(frame);
+                if say.send(()).is_err() {
                     break;
                 }
             }
-        });
-        Self {
+        })?;
+        Ok(Self {
             to: Some(to),
-            from,
+            done,
             thread: Some(thread),
-        }
+        })
     }
 
-    fn send(&mut self, job: SynthesisJob) {
-        let sent = self.to.as_ref().expect("open until dropped").send(job);
-        if sent.is_err() {
+    fn send(&mut self, frame: Arc<SharedFrame>) {
+        if self.to.as_ref().is_none_or(|to| to.send(frame).is_err()) {
             self.join();
         }
     }
 
-    fn recv(&mut self) -> SynthesisJob {
-        match self.from.recv() {
-            Ok(job) => job,
-            Err(_) => {
-                self.join();
-                unreachable!("the synthesis thread hangs up only by a panic")
-            }
+    fn wait(&mut self) {
+        if self.done.recv().is_err() {
+            self.join();
+            unreachable!("a helper hangs up only by a panic");
         }
     }
 
@@ -369,7 +416,7 @@ impl Beside {
     }
 }
 
-impl Drop for Beside {
+impl Drop for Helper {
     fn drop(&mut self) {
         drop(self.to.take());
         if let Some(thread) = self.thread.take() {
@@ -383,12 +430,12 @@ struct Pipeline {
     joc: JocDecoder,
     analysis: Vec<Analysis>,
     synthesis: Vec<Box<Synthesis>>,
-    /// The thread half of the synthesis runs on, once a frame has objects
-    /// enough to share; with a buffer of every object's subband samples of
-    /// the frame for the pipeline's half, and the job that goes to it.
-    beside: Option<Beside>,
+    /// The threads that make objects beside this one, once a frame has
+    /// objects enough to share; with the buffers a shared frame takes along:
+    /// the downmix subbands, and the samples of every object.
+    helpers: Option<Helpers>,
     frame_slots: Vec<[Complex; BANDS]>,
-    job: Option<SynthesisJob>,
+    object_samples: Vec<Vec<f64>>,
     /// Coded channel index of every JOC input channel.
     joc_inputs: Vec<usize>,
     sources: Vec<Source>,
@@ -877,9 +924,9 @@ impl Pipeline {
             synthesis: (0..joc.num_objects)
                 .map(|_| Box::new(Synthesis::new()))
                 .collect(),
-            beside: None,
+            helpers: None,
             frame_slots: Vec::new(),
-            job: None,
+            object_samples: Vec::new(),
             joc_inputs,
             sources,
             object_element,
@@ -1087,30 +1134,19 @@ impl Pipeline {
         }
     }
 
-    /// [`Self::objects`] with the synthesis of the second half of the
-    /// objects on [`Beside`]: the analysis and the matrix of every time slot
-    /// first, then the synthesis of each half of the objects over all of
-    /// them, the two halves at once. Every bank runs over the same subband
-    /// samples in the same order, and each object's samples go onto its own
-    /// queue in their order, so the queues hold what they held.
+    /// [`Self::objects`] with the objects shared with [`Helpers`]: the
+    /// analysis of every time slot first, then the matrix and the synthesis
+    /// of each object over all of them, on whichever thread takes it. Every
+    /// bank runs over the same subband samples in the same order, and each
+    /// object's samples go onto its own queue in their order, so the queues
+    /// hold what they held.
     fn objects_shared(&mut self, pcm: &[&[f32]], num_ts: usize, gain: &dyn Fn(usize) -> f64) {
-        let objects = self.synthesis.len();
-        let mid = objects / 2;
-        let mut job = self.job.take().unwrap_or(SynthesisJob {
-            banks: Vec::new(),
-            slots: Vec::new(),
-            num_ts: 0,
-            out: Vec::new(),
-        });
-        job.num_ts = num_ts;
-        job.slots.clear();
-        job.slots
-            .resize((objects - mid) * num_ts, [Complex::default(); BANDS]);
-        self.frame_slots.clear();
-        self.frame_slots
-            .resize(mid * num_ts, [Complex::default(); BANDS]);
+        let inputs = self.quad.len();
+        let mut slots = std::mem::take(&mut self.frame_slots);
+        slots.clear();
+        slots.resize(inputs * num_ts, [Complex::default(); BANDS]);
         let mut chunk = [0.0f64; BANDS];
-        for ts in 0..num_ts {
+        for (ts, rotated) in slots.chunks_exact_mut(inputs).enumerate() {
             for (k, &coded) in self.joc_inputs.iter().enumerate() {
                 for (i, c) in chunk.iter_mut().enumerate() {
                     let at = ts * BANDS + i;
@@ -1119,49 +1155,44 @@ impl Pipeline {
                 self.analysis[k].step(&chunk, &mut self.slots_in[k]);
             }
             for (k, q) in self.quad.iter_mut().enumerate() {
-                q.step(&self.slots_in[k], &mut self.slots_rot[k]);
-            }
-            self.joc
-                .reconstruct(ts, &self.slots_rot, &mut self.slots_out);
-            for (obj, slot) in self.slots_out.iter().enumerate() {
-                if obj < mid {
-                    self.frame_slots[obj * num_ts + ts] = *slot;
-                } else {
-                    job.slots[(obj - mid) * num_ts + ts] = *slot;
-                }
+                q.step(&self.slots_in[k], &mut rotated[k]);
             }
         }
-        job.banks.clear();
-        job.banks.extend(self.synthesis.drain(mid..));
-        let beside = self.beside.get_or_insert_with(Beside::start);
-        beside.send(job);
-        let mut out = [0.0f64; BANDS];
-        for (obj, syn) in self.synthesis.iter_mut().enumerate() {
-            for ts in 0..num_ts {
-                syn.step(&self.frame_slots[obj * num_ts + ts], &mut out);
-                if let Some(e) = self.object_element[obj] {
-                    queue_up(
-                        &mut self.queues[e],
-                        &mut self.to_drop[e],
-                        out.iter().copied(),
-                    );
-                }
+        self.object_samples
+            .resize_with(self.synthesis.len(), Vec::new);
+        let objects = self
+            .synthesis
+            .drain(..)
+            .zip(self.object_samples.drain(..))
+            .map(|(bank, mut out)| {
+                out.resize(num_ts * BANDS, 0.0);
+                Mutex::new(ObjectWork { bank, out })
+            })
+            .collect();
+        let frame = self
+            .helpers
+            .get_or_insert_with(|| Helpers::start(Builder::new))
+            .run(SharedFrame {
+                joc: std::mem::replace(&mut self.joc, JocDecoder::new(0, 0)),
+                slots,
+                inputs,
+                objects,
+                next: AtomicUsize::new(0),
+            });
+        self.joc = frame.joc;
+        self.frame_slots = frame.slots;
+        for (obj, object) in frame.objects.into_iter().enumerate() {
+            let ObjectWork { bank, out } = object.into_inner().expect("no helper panicked");
+            if let Some(e) = self.object_element[obj] {
+                queue_up(
+                    &mut self.queues[e],
+                    &mut self.to_drop[e],
+                    out.iter().copied(),
+                );
             }
+            self.synthesis.push(bank);
+            self.object_samples.push(out);
         }
-        let mut job = beside.recv();
-        self.synthesis.append(&mut job.banks);
-        if num_ts > 0 {
-            for (k, samples) in job.out.chunks(num_ts * BANDS).enumerate() {
-                if let Some(e) = self.object_element[mid + k] {
-                    queue_up(
-                        &mut self.queues[e],
-                        &mut self.to_drop[e],
-                        samples.iter().copied(),
-                    );
-                }
-            }
-        }
-        self.job = Some(job);
     }
 
     /// Clears every bank: the analysis and quadrature of every downmix
@@ -2681,6 +2712,7 @@ fn compat_policy(compat: JocCompat) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::eac3::for_each_frame;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use oadec_bits::BitWriter;
 
@@ -3377,13 +3409,13 @@ mod tests {
         assert!(objects >= 2, "only {objects} objects had a tail to show");
     }
 
-    /// With four objects or more and no tap, a frame hands half of the
-    /// synthesis to a second thread. Every object has its own bank and its
-    /// own queue, so the split changes nothing: the samples are those of the
-    /// one-thread path a tap takes, bit for bit, frames without a payload and
-    /// the tail included.
+    /// With four objects or more and no tap, a frame's objects are shared
+    /// with the helpers. Every object has its own bank and its own queue, so
+    /// the split changes nothing: the samples are those of the one-thread
+    /// path a tap takes, bit for bit, frames without a payload and the tail
+    /// included, and where the system gives no helper.
     #[test]
-    fn the_objects_shared_with_a_second_thread_come_out_as_made_on_one() {
+    fn the_objects_shared_with_the_helpers_come_out_as_made_on_one() {
         struct Deaf;
         impl JocTap for Deaf {
             fn slot(&mut self, _: &TapSlot<'_>) {}
@@ -3412,17 +3444,21 @@ mod tests {
             )
             .expect("a pipeline")
         };
-        let (mut shared, mut alone) = (pipeline(), pipeline());
+        let (mut shared, mut unhelped, mut alone) = (pipeline(), pipeline(), pipeline());
         assert!(shared.synthesis.len() >= OBJECTS_TO_SHARE);
+        unhelped.helpers = Some(Helpers::start(no_thread));
         for (i, group) in groups.iter().enumerate() {
             // every third frame has lost its payload
             let joc = payloads(group).joc.filter(|_| i % 3 != 2);
             let channels: Vec<&[f32]> = (0..group.channels()).map(|i| group.channel(i)).collect();
             shared.frame(&channels, joc.as_ref());
+            unhelped.frame(&channels, joc.as_ref());
             alone.frame_tapped(&channels, joc.as_ref(), Some(&mut Deaf));
         }
         shared.flush();
+        unhelped.flush();
         alone.flush_tapped(Some(&mut Deaf));
+        assert_eq!(unhelped.queues, shared.queues);
         let mut loud = 0;
         for (e, (a, b)) in shared.queues.iter().zip(&alone.queues).enumerate() {
             assert_eq!(a.len(), b.len(), "element {e}");
@@ -3435,6 +3471,45 @@ mod tests {
             loud >= OBJECTS_TO_SHARE,
             "only {loud} elements carry signal"
         );
+    }
+
+    /// What makes a thread the system refuses, for its stack.
+    fn no_thread() -> Builder {
+        Builder::new().stack_size(isize::MAX as usize)
+    }
+
+    /// A helper the system does not give is done without.
+    #[test]
+    fn the_objects_are_shared_among_the_threads_there_are() {
+        assert_eq!(Helpers::start(Builder::new).0.len(), OBJECT_HELPERS);
+        assert!(Helpers::start(no_thread).0.is_empty());
+        let asked = AtomicUsize::new(0);
+        let one = Helpers::start(|| match asked.fetch_add(1, Ordering::Relaxed) {
+            0 => Builder::new(),
+            _ => no_thread(),
+        });
+        assert_eq!(one.0.len(), 1);
+    }
+
+    /// A panic of a helper goes on from the pipeline's thread.
+    #[test]
+    fn a_panic_of_a_helper_is_the_pipelines() {
+        let mut helper = Helper::start(Builder::new()).unwrap();
+        // an object the matrices do not have
+        let frame = SharedFrame {
+            joc: JocDecoder::new(1, 0),
+            slots: vec![[Complex::default(); BANDS]],
+            inputs: 1,
+            objects: vec![Mutex::new(ObjectWork {
+                bank: Box::new(Synthesis::new()),
+                out: vec![0.0; BANDS],
+            })],
+            next: AtomicUsize::new(0),
+        };
+        helper.send(Arc::new(frame));
+        let panic = catch_unwind(AssertUnwindSafe(|| helper.wait())).unwrap_err();
+        let said = panic.downcast_ref::<String>().expect("a message");
+        assert!(said.contains("index out of bounds"), "{said}");
     }
 
     /// The object path loses a frame's metadata when the substream declares the
