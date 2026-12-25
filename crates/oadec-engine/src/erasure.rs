@@ -1183,9 +1183,11 @@ mod tests {
         let mut frames = on_ac3(14);
         frames.insert(22, vec![0; 64]);
         none(&frames, "bytes behind the dependent");
-        for (at, case) in [(20, "the core before"), (22, "the core behind")] {
+        // with its sync word left, the core before it is a frame that fails
+        let cores = [(20, "the core before"), (22, "the core behind")];
+        for ((at, case), left) in cores.into_iter().flat_map(|c| [(c, 0), (c, 2)]) {
             let mut frames = on_ac3(14);
-            frames[21].fill(0);
+            frames[21][left..].fill(0xFF);
             frames[at][40] ^= 1;
             none(&frames, case);
             frames[at] = core(true, 3);
