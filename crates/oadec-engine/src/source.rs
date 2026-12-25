@@ -349,6 +349,17 @@ impl Source {
         })
     }
 
+    /// Whether the bytes of the source are there to be read: a file that is
+    /// a regular one, or bytes in memory. A named pipe or a device is opened
+    /// by a path as well, and may even tell a size.
+    pub(crate) fn is_at_hand(&self) -> bool {
+        match &self.from {
+            From::File(path) => std::fs::metadata(path).is_ok_and(|of| of.is_file()),
+            From::Memory(_) | From::Pieces(_) => true,
+            From::Once(_) => false,
+        }
+    }
+
     /// The size of the source in bytes.
     ///
     /// # Errors

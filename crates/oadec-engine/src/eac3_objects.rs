@@ -11,15 +11,16 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use oadec_eac3::{ChannelLoc, ProgramDecoder, ProgramFrame};
+use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, JocHeader, SparseReading};
 use oadec_emdf::oamd::{BedChannel, Oamd};
@@ -33,13 +34,14 @@ use serde_json::{Value, json};
 use crate::behind::{Behind, Joined};
 use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
-use crate::eac3::{Cut, for_each_cut};
+use crate::eac3::{Cut, for_each_cut, for_each_cut_read};
 use crate::integrity::{Findings, Verdict};
 use crate::object_stream::{
     CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
     ObjectStreamOptions, Payload,
 };
 use crate::pipeline::Ac3Gap;
+use crate::source::{Walk, Watcher};
 
 mod tap;
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
@@ -2562,27 +2564,13 @@ pub fn write_as(
     };
 
     let mut frame_bytes = 0;
-    let pass = (|| -> Result<(u64, u64)> {
-        let (_, sync_errors, skipped) = for_each_cut(source, policy, |cut| {
-            let Cut::Frame(input) = cut else {
-                return Ok(());
-            };
-            // the bytes of a frame whose header does not read are skipped
-            if !input.is_lost() {
-                frame_bytes += input.bytes().len() as u64;
-            }
-            decoder.push_input(&input)?;
-            while let Some(frame) = decoder.pop() {
-                handle(&frame)?;
-            }
-            Ok(())
-        })?;
-        decoder.finish()?;
-        while let Some(frame) = decoder.pop() {
-            handle(&frame)?;
-        }
-        Ok((sync_errors, skipped))
-    })();
+    let pass = decode_groups(
+        source,
+        policy,
+        &mut decoder,
+        &mut frame_bytes,
+        &mut |frame| handle(&frame),
+    );
     // `handle` borrows the pipeline, the sink and the tally; end that borrow.
     let _ = &mut handle;
     // the writes the writer still holds come before whatever the pass
@@ -2693,6 +2681,260 @@ pub fn write_as(
     })
 }
 
+/// Frame groups the core decode hands over at a time, the bytes past which
+/// it hands over fewer, and the steps, for a stretch that makes no group.
+const GROUPS_AHEAD: usize = 8;
+const BYTES_AHEAD: usize = 2 << 20;
+const STEPS_AHEAD: usize = 1024;
+
+/// What a decoded group is charged for: its samples, once as coded and once
+/// as the programme's, and its skip fields.
+fn held_by(frame: &ProgramFrame) -> usize {
+    let coded: usize = frame
+        .parts
+        .iter()
+        .map(|p| {
+            p.decoded.pcm.iter().map(Vec::len).sum::<usize>() * size_of::<f32>()
+                + p.decoded.skip_fields.iter().map(Vec::len).sum::<usize>()
+        })
+        .sum();
+    coded + frame.channels() * frame.samples() * size_of::<f32>()
+}
+
+/// A step of the core decode: a frame group, something the watcher of the
+/// source is told, or the wish to read on.
+#[derive(Debug)]
+enum Step {
+    Begin(&'static str, u64),
+    At(u64),
+    Finish(u64),
+    End,
+    Group(Box<ProgramFrame>),
+    Read,
+}
+
+/// The steps the core decode has taken ahead and not handed over yet.
+#[derive(Debug)]
+struct Ahead {
+    batch: Vec<Step>,
+    groups: usize,
+    held: usize,
+    to: SyncSender<Vec<Step>>,
+    /// Told when a [`Step::Read`] is come to.
+    read_on: Receiver<()>,
+}
+
+impl Ahead {
+    fn new(to: SyncSender<Vec<Step>>, read_on: Receiver<()>) -> Self {
+        Self {
+            batch: Vec::new(),
+            groups: 0,
+            held: 0,
+            to,
+            read_on,
+        }
+    }
+
+    /// Takes a step; an error where nobody wants the steps any more.
+    fn step(&mut self, step: Step) -> Result<()> {
+        if let Step::Group(frame) = &step {
+            self.groups += 1;
+            self.held += held_by(frame);
+        }
+        self.batch.push(step);
+        if self.groups >= GROUPS_AHEAD
+            || self.held >= BYTES_AHEAD
+            || self.batch.len() >= STEPS_AHEAD
+        {
+            self.hand_over()?;
+        }
+        Ok(())
+    }
+
+    fn hand_over(&mut self) -> Result<()> {
+        (self.groups, self.held) = (0, 0);
+        self.to
+            .send(std::mem::take(&mut self.batch))
+            .context(GIVEN_UP)
+    }
+
+    /// Waits until every step taken has been done, which is when one thread
+    /// would read on.
+    fn before_read(&mut self) -> Result<()> {
+        self.step(Step::Read)?;
+        self.hand_over()?;
+        self.read_on.recv().context(GIVEN_UP)
+    }
+}
+
+/// What ends a core decode whose steps nobody takes; nobody is told it.
+const GIVEN_UP: &str = "the pass was given up";
+
+/// The watcher of the source as the core decode reads it: what it is told
+/// is told again, in its place among the groups, by the thread that takes
+/// the steps. The command line draws and logs on its main thread alone.
+#[derive(Debug)]
+struct Recorder(Arc<Mutex<Ahead>>);
+struct RecordedWalk(Arc<Mutex<Ahead>>);
+
+fn steps_of(ahead: &Mutex<Ahead>) -> MutexGuard<'_, Ahead> {
+    ahead.lock().expect("a step does not panic")
+}
+
+impl Watcher for Recorder {
+    fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk> {
+        let _ = steps_of(&self.0).step(Step::Begin(what, total));
+        Box::new(RecordedWalk(Arc::clone(&self.0)))
+    }
+}
+
+// a pass given up is told so by its next group or read
+impl Walk for RecordedWalk {
+    fn at(&mut self, done: u64) {
+        let _ = steps_of(&self.0).step(Step::At(done));
+    }
+
+    fn finish(&mut self, done: u64) {
+        let _ = steps_of(&self.0).step(Step::Finish(done));
+    }
+}
+
+impl Drop for RecordedWalk {
+    fn drop(&mut self) {
+        let _ = steps_of(&self.0).step(Step::End);
+    }
+}
+
+/// What a core decode calls before every read of its source, and with every
+/// frame group. An error of either ends it.
+type BeforeRead<'a> = dyn FnMut() -> Result<()> + 'a;
+type ToGroup<'a> = dyn FnMut(ProgramFrame) -> Result<()> + 'a;
+
+/// Decodes the core of `source`, cut under `policy` ([`for_each_cut`]), and
+/// gives every frame group to `handle`, in order: the sync errors and the
+/// bytes skipped.
+///
+/// The core of a file or of bytes in memory is decoded ahead of `handle`. A
+/// stream read as it arrives is read no further than what is made of it, so
+/// that nothing waits for bytes that are not there yet.
+fn decode_groups(
+    source: &crate::source::Source,
+    policy: OnCrcError,
+    decoder: &mut ProgramDecoder,
+    frame_bytes: &mut u64,
+    handle: &mut ToGroup<'_>,
+) -> Result<(u64, u64)> {
+    let mut core = |source: &crate::source::Source,
+                    before_read: &mut BeforeRead<'_>,
+                    group: &mut ToGroup<'_>| {
+        decode_core(source, policy, decoder, frame_bytes, before_read, group)
+    };
+    if source.is_at_hand() {
+        decode_ahead(Builder::new(), source, &mut core, handle)
+    } else {
+        core(source, &mut || Ok(()), handle)
+    }
+}
+
+/// The pass of [`decode_groups`] over the frames.
+fn decode_core(
+    source: &crate::source::Source,
+    policy: OnCrcError,
+    decoder: &mut ProgramDecoder,
+    frame_bytes: &mut u64,
+    before_read: &mut BeforeRead<'_>,
+    group: &mut ToGroup<'_>,
+) -> Result<(u64, u64)> {
+    let (_, sync_errors, skipped) = for_each_cut_read(source, policy, before_read, |cut| {
+        let Cut::Frame(input) = cut else {
+            return Ok(());
+        };
+        // the bytes of a frame whose header does not read are skipped
+        if !input.is_lost() {
+            *frame_bytes += input.bytes().len() as u64;
+        }
+        decoder.push_input(&input)?;
+        while let Some(frame) = decoder.pop() {
+            group(frame)?;
+        }
+        Ok(())
+    })?;
+    decoder.finish()?;
+    while let Some(frame) = decoder.pop() {
+        group(frame)?;
+    }
+    Ok((sync_errors, skipped))
+}
+
+/// Runs `core` on a thread of its own, one `builder` makes, ahead of `handle`
+/// on this one. `core` is given the source, what to call before every read
+/// of it and what to give every group to. Where the system gives no thread,
+/// both run on this one.
+///
+/// At most four batches are held: one being filled, two that wait and one
+/// being handled, each of [`GROUPS_AHEAD`] groups, or [`BYTES_AHEAD`] bytes
+/// and one group. The source is read on only once every group before has
+/// been handled, so no more of it is read than on one thread, whatever
+/// follows a group that fails. What stops the core decode, an error or a
+/// panic, is met after every group decoded before it has been handled, and
+/// not at all where `handle` failed on one of them: the order it has on one
+/// thread. The panic hook alone tells a panic where the core decode meets it.
+fn decode_ahead<T: Send>(
+    builder: Builder,
+    source: &crate::source::Source,
+    core: &mut (
+             impl FnMut(&crate::source::Source, &mut BeforeRead<'_>, &mut ToGroup<'_>) -> Result<T>
+             + Send
+         ),
+    handle: &mut ToGroup<'_>,
+) -> Result<T> {
+    let ahead_core = &mut *core;
+    let ahead = std::thread::scope(|scope| {
+        // both let go of however this ends, which ends the core decode
+        let (may_read, read_on) = channel();
+        let (to, steps) = sync_channel(2);
+        let ahead = Arc::new(Mutex::new(Ahead::new(to, read_on)));
+        let recorded = source
+            .clone()
+            .watched(Arc::new(Recorder(Arc::clone(&ahead))));
+        let begun = builder.spawn_scoped(scope, move || {
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                ahead_core(
+                    &recorded,
+                    &mut || steps_of(&ahead).before_read(),
+                    &mut |frame| steps_of(&ahead).step(Step::Group(Box::new(frame))),
+                )
+            }));
+            let _ = steps_of(&ahead).hand_over();
+            ended
+        });
+        let Ok(thread) = begun else {
+            return Ok(None);
+        };
+        let mut walk = None;
+        for step in steps.iter().flatten() {
+            match (step, &mut walk) {
+                (Step::Begin(what, total), _) => walk = Some(source.walk(what, total)),
+                (Step::At(done), Some(walk)) => walk.at(done),
+                (Step::Finish(done), Some(walk)) => walk.finish(done),
+                (Step::At(_) | Step::Finish(_) | Step::End, _) => walk = None,
+                (Step::Group(frame), _) => handle(*frame)?,
+                (Step::Read, _) => {
+                    let _ = may_read.send(());
+                }
+            }
+        }
+        match thread.join() {
+            Ok(Ok(ended)) => ended.map(Some),
+            Ok(Err(panic)) | Err(panic) => resume_unwind(panic),
+        }
+    })?;
+    match ahead {
+        Some(ended) => Ok(ended),
+        None => core(source, &mut || Ok(()), handle),
+    }
+}
+
 /// The loss report's `policy` under `--joc-compat dolby` or `dolby-unmuted`:
 /// the mode and the three rules it ran, by the names the tap gives them
 /// (decision D20 of round 8). `None` under `standard`, whose report is the
@@ -2712,7 +2954,6 @@ fn compat_policy(compat: JocCompat) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::eac3::for_each_frame;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use oadec_bits::BitWriter;
 
@@ -3473,9 +3714,449 @@ mod tests {
         );
     }
 
+    /// The first bytes of a stream, and then what `after` gives.
+    struct Until<F>(io::Cursor<Vec<u8>>, F);
+    impl<F: FnMut(&mut [u8]) -> io::Result<usize>> io::Read for Until<F> {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(to)? {
+                0 => (self.1)(to),
+                n => Ok(n),
+            }
+        }
+    }
+
+    fn fixture_bytes() -> Vec<u8> {
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-cli/tests/fixtures/authored-scene.ec3"
+        ))
+        .expect("the fixture")
+    }
+
+    /// What a damaged stream may be cut under.
+    const POLICIES: [OnCrcError; 2] = [OnCrcError::Conceal, OnCrcError::Decode];
+
+    /// The first `groups` of the fixture and zeros past the head a source
+    /// holds; then what `after` gives.
+    fn groups_then(
+        groups: usize,
+        after: impl FnMut(&mut [u8]) -> io::Result<usize> + Send + 'static,
+    ) -> crate::source::Source {
+        let mut bytes = fixture_bytes();
+        // the sync word of one more, without which the last is none
+        bytes.truncate(groups * 1792 + 2);
+        bytes.resize(100_000, 0);
+        crate::source::Source::once("groups", Until(io::Cursor::new(bytes), after)).unwrap()
+    }
+
     /// What makes a thread the system refuses, for its stack.
     fn no_thread() -> Builder {
         Builder::new().stack_size(isize::MAX as usize)
+    }
+
+    /// Where the core is decoded in a test.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Core {
+        Here,
+        Ahead,
+        AheadRefused,
+    }
+
+    /// [`decode_core`] over `source` under `policy`, where `on` says: what it
+    /// gives, and the frames concealed whose header does not read.
+    fn pass(
+        source: &crate::source::Source,
+        policy: OnCrcError,
+        on: Core,
+        frame_bytes: &mut u64,
+        handle: &mut ToGroup<'_>,
+    ) -> Result<((u64, u64), u64)> {
+        let mut decoder =
+            ProgramDecoder::new(oadec_eac3::Options::default()).with_crc_policy(policy);
+        let mut core = |source: &crate::source::Source,
+                        before_read: &mut BeforeRead<'_>,
+                        group: &mut ToGroup<'_>| {
+            decode_core(
+                source,
+                policy,
+                &mut decoder,
+                frame_bytes,
+                before_read,
+                group,
+            )
+        };
+        let totals = match on {
+            Core::Here => core(source, &mut || Ok(()), handle),
+            Core::Ahead => decode_ahead(Builder::new(), source, &mut core, handle),
+            Core::AheadRefused => decode_ahead(no_thread(), source, &mut core, handle),
+        }?;
+        Ok((totals, decoder.headers_lost()))
+    }
+
+    /// What a watcher was told and what was handled, in order, with the
+    /// thread each came on.
+    type Log = Arc<Mutex<Vec<(std::thread::ThreadId, String)>>>;
+    fn note(log: &Log, what: impl Into<String>) {
+        let mut log = log.lock().unwrap();
+        log.push((std::thread::current().id(), what.into()));
+    }
+    #[derive(Debug)]
+    struct Probe(Log);
+    struct ProbeWalk(Log);
+    impl Watcher for Probe {
+        fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk> {
+            note(&self.0, format!("begin {what} {total}"));
+            Box::new(ProbeWalk(Arc::clone(&self.0)))
+        }
+    }
+    impl Walk for ProbeWalk {
+        fn at(&mut self, done: u64) {
+            note(&self.0, format!("at {done}"));
+        }
+        fn finish(&mut self, done: u64) {
+            note(&self.0, format!("finish {done}"));
+        }
+    }
+    impl Drop for ProbeWalk {
+        fn drop(&mut self) {
+            note(&self.0, "end");
+        }
+    }
+
+    /// Gives what it is asked for a little at a time, and notes it.
+    struct Told<R>(R, Log);
+    impl<R: io::Read> io::Read for Told<R> {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            note(&self.1, "read");
+            let most = to.len().min(1000);
+            self.0.read(&mut to[..most])
+        }
+    }
+
+    /// The log of a pass over what `from` gives and what it ends on; `handle`
+    /// fails on group `fail_at`. A group is noted with its samples, and with
+    /// which of its frames are concealed and which have no header.
+    fn logged(
+        from: impl io::Read + Send + 'static,
+        policy: OnCrcError,
+        on: Core,
+        fail_at: Option<u64>,
+    ) -> (Vec<String>, String) {
+        let log = Log::default();
+        let source = crate::source::Source::once("s", Told(from, Arc::clone(&log)))
+            .unwrap()
+            .watched(Arc::new(Probe(Arc::clone(&log))));
+        let mut frame_bytes = 0;
+        let ended = catch_unwind(AssertUnwindSafe(|| {
+            let mut handle = |frame: ProgramFrame| {
+                let parts = frame.parts.iter().map(|part| {
+                    let d = &part.decoded;
+                    let mut heard = std::hash::DefaultHasher::new();
+                    for sample in d.pcm.iter().flatten() {
+                        std::hash::Hash::hash(&sample.to_bits(), &mut heard);
+                    }
+                    let heard = std::hash::Hasher::finish(&heard);
+                    format!("{} {} {heard:x}", d.crc_concealed, d.header_lost)
+                });
+                let parts: Vec<_> = parts.collect();
+                note(&log, format!("group {}: {parts:?}", frame.index));
+                anyhow::ensure!(Some(frame.index) != fail_at, "handle failed");
+                Ok(())
+            };
+            pass(&source, policy, on, &mut frame_bytes, &mut handle)
+        }));
+        let ended = match ended {
+            Ok(Ok(ended)) => format!("{ended:?}, {frame_bytes} bytes"),
+            Ok(Err(e)) => e.to_string(),
+            Err(panic) => format!("panic: {:?}", panic.downcast_ref::<&str>()),
+        };
+        let log = log.lock().unwrap();
+        let here = std::thread::current().id();
+        assert!(log.iter().all(|(on, what)| *on == here || what == "read"));
+        (log.iter().map(|(_, what)| what.clone()).collect(), ended)
+    }
+
+    /// Decoded ahead, the watcher is told what it is told on one thread and
+    /// the groups are handled in the same places between, on the calling
+    /// thread, and the source is read in the same places too: of a whole
+    /// stream, a damaged one, one whose groups fail to be handled, and one
+    /// whose reading ends in an error or a panic. So it is where the system
+    /// gives no thread.
+    #[test]
+    fn a_pass_ahead_is_the_pass_of_one_thread_step_for_step() {
+        type After = fn(&mut [u8]) -> io::Result<usize>;
+        let whole = fixture_bytes();
+        let mut damaged = whole.clone();
+        damaged[30_000..33_000].fill(0x5A);
+        damaged.splice(70_000..70_000, [0; 5000]);
+        let ends: [(After, &str); 3] = [
+            (|_| Ok(0), "bytes"),
+            (
+                |_| Err(io::Error::other("the disk is gone")),
+                "the disk is gone",
+            ),
+            (
+                |_| panic!("the reader panicked"),
+                "panic: Some(\"the reader panicked\")",
+            ),
+        ];
+        for (bytes, policy) in [
+            (&whole, OnCrcError::Conceal),
+            (&damaged, OnCrcError::Conceal),
+            (&damaged, OnCrcError::Decode),
+        ] {
+            for (after, said) in ends {
+                for fail_at in [None, Some(0), Some(20)] {
+                    let pass = |on| {
+                        let from = Until(io::Cursor::new(bytes.clone()), after);
+                        logged(from, policy, on, fail_at)
+                    };
+                    let alone = pass(Core::Here);
+                    assert!(alone.1.contains(fail_at.map_or(said, |_| "handle failed")));
+                    assert!(alone.0.len() > 2);
+                    assert_eq!(pass(Core::Ahead), alone);
+                    assert_eq!(pass(Core::AheadRefused), alone);
+                }
+            }
+        }
+    }
+
+    /// So it is of streams with frames whose headers do not read, which have
+    /// their place among the groups: single ones, a burst, a dependent, a
+    /// dependent that is not there, and the last of the stream.
+    #[test]
+    fn a_pass_ahead_has_the_lost_frames_where_one_thread_has_them() {
+        const FRAME: usize = 1792;
+        const CORE: usize = 2292;
+        const PAIR: usize = CORE + 1804;
+        let objects = fixture_bytes();
+        let wide = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        ))
+        .expect("the fixture");
+        let without_sync = |stream: &[u8], places: &[usize]| {
+            let mut stream = stream.to_vec();
+            for &at in places {
+                stream[at..at + 2].fill(0);
+            }
+            stream
+        };
+        let mut burst = objects.clone();
+        burst[20 * FRAME + 700..23 * FRAME + 300].fill(0);
+        let mut missing = wide.clone();
+        missing.drain(20 * PAIR + CORE..21 * PAIR);
+        let last = objects.len() - FRAME;
+        for (what, stream, lost) in [
+            ("two", without_sync(&objects, &[20 * FRAME, 31 * FRAME]), 2),
+            ("a burst", burst, 4),
+            ("a dependent", without_sync(&wide, &[20 * PAIR + CORE]), 1),
+            ("no dependent", missing, 0),
+            ("the last", without_sync(&objects, &[last]), 1),
+        ] {
+            for policy in POLICIES {
+                for fail_at in [None, Some(20)] {
+                    let pass = |on| logged(io::Cursor::new(stream.clone()), policy, on, fail_at);
+                    let alone = pass(Core::Here);
+                    let concealed = match policy {
+                        OnCrcError::Conceal => lost,
+                        OnCrcError::Decode => 0,
+                    };
+                    if fail_at.is_none() {
+                        let ends = format!("), {concealed}), ");
+                        assert!(alone.1.contains(&ends), "{what}, {policy:?}: {}", alone.1);
+                    }
+                    assert_eq!(pass(Core::Ahead), alone, "{what}, {policy:?}");
+                }
+            }
+        }
+    }
+
+    /// What `handle` fails on ends the pass although the core decode has
+    /// already met an error or a panic further on; where nothing fails, that
+    /// error or panic ends it, after every group.
+    #[test]
+    fn a_failure_to_handle_a_group_comes_before_what_the_core_has_met() {
+        for (panics, fails) in [(false, true), (true, true), (false, false), (true, false)] {
+            let (met, wait) = channel();
+            let mut groups = fixture_groups(GROUPS_AHEAD + 2).into_iter();
+            let mut core = |_: &crate::source::Source,
+                            _: &mut BeforeRead<'_>,
+                            group: &mut ToGroup<'_>|
+             -> Result<()> {
+                for frame in groups.by_ref() {
+                    group(frame)?;
+                }
+                met.send(()).unwrap();
+                assert!(!panics, "the core panicked");
+                bail!("the core failed")
+            };
+            let source = crate::source::Source::memory("m", [0; 8]);
+            let mut handled = 0;
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                decode_ahead(Builder::new(), &source, &mut core, &mut |_| {
+                    if handled == 0 {
+                        wait.recv_timeout(std::time::Duration::from_secs(60))
+                            .expect("the core goes on");
+                    }
+                    handled += 1;
+                    anyhow::ensure!(!fails, "handle failed");
+                    Ok(())
+                })
+            }));
+            let said = match ended {
+                Ok(ended) => ended.unwrap_err().to_string(),
+                Err(panic) => (*panic.downcast_ref::<&str>().unwrap()).to_string(),
+            };
+            let (wanted, groups) = match (fails, panics) {
+                (true, _) => ("handle failed", 1),
+                (_, true) => ("the core panicked", GROUPS_AHEAD + 2),
+                _ => ("the core failed", GROUPS_AHEAD + 2),
+            };
+            assert_eq!((said.as_str(), handled), (wanted, groups));
+        }
+    }
+
+    /// Decoded ahead, a source is read as far as on one thread before a group
+    /// is handled, however few groups are before a long stretch of none: no
+    /// further than the read that gave the group. A pass that ends on the
+    /// group, by an error or a panic, reads no more.
+    #[test]
+    fn a_source_is_read_no_further_ahead_of_a_group_than_on_one_thread() {
+        const MOST: usize = 40;
+        for (groups, policy) in (1..=9).flat_map(|n| POLICIES.map(|policy| (n, policy))) {
+            for panics in [false, true] {
+                let reads = |on: Core| {
+                    let made = Arc::new(AtomicUsize::new(0));
+                    let counted = Arc::clone(&made);
+                    let source = groups_then(groups, move |to| {
+                        to.fill(0);
+                        Ok(if counted.fetch_add(1, Ordering::Relaxed) < MOST {
+                            to.len()
+                        } else {
+                            0
+                        })
+                    });
+                    let mut at_first = None;
+                    let ended = catch_unwind(AssertUnwindSafe(|| {
+                        pass(&source, policy, on, &mut 0, &mut |_| {
+                            if on == Core::Ahead {
+                                // time to read on, for a core that would
+                                std::thread::sleep(std::time::Duration::from_millis(20));
+                            }
+                            at_first = Some(made.load(Ordering::Relaxed));
+                            assert!(!panics, "handle panicked");
+                            bail!("handle failed")
+                        })
+                    }));
+                    assert_eq!(ended.is_err(), panics);
+                    (at_first.expect("a group"), made.load(Ordering::Relaxed))
+                };
+                let alone = reads(Core::Here);
+                // a group alone is given at the end of the stream
+                assert_eq!(
+                    alone.1 < 3,
+                    groups > 1,
+                    "{groups} groups, {policy:?}: {alone:?} reads"
+                );
+                assert_eq!(reads(Core::Ahead), alone, "{groups} groups, {policy:?}");
+            }
+        }
+    }
+
+    /// A pass that ends on a group stops the core decode within the groups
+    /// that may be ahead, although no more is to be read.
+    #[test]
+    fn the_core_decode_stops_with_the_pass() {
+        let source = crate::source::Source::memory("m", fixture_bytes());
+        let mut decoder = ProgramDecoder::new(oadec_eac3::Options::default());
+        let (mut taken, mut frame_bytes) = (0, 0);
+        let mut core = |source: &crate::source::Source,
+                        before_read: &mut BeforeRead<'_>,
+                        group: &mut ToGroup<'_>| {
+            let mut counted = |frame| {
+                taken += 1;
+                group(frame)
+            };
+            decode_core(
+                source,
+                OnCrcError::Conceal,
+                &mut decoder,
+                &mut frame_bytes,
+                before_read,
+                &mut counted,
+            )
+        };
+        let ended = decode_ahead(Builder::new(), &source, &mut core, &mut |_| {
+            bail!("handle failed")
+        });
+        assert_eq!(ended.unwrap_err().to_string(), "handle failed");
+        assert!((1..=4 * GROUPS_AHEAD).contains(&taken), "{taken} groups");
+        // which are fewer than there are
+        assert!(fixture_groups(usize::MAX).len() > 4 * GROUPS_AHEAD);
+    }
+
+    /// A batch is handed over at a number of groups, of bytes held or of
+    /// steps, whichever comes first.
+    #[test]
+    fn a_batch_ends_at_each_of_its_limits() {
+        let mut groups = fixture_groups(GROUPS_AHEAD + 1).into_iter();
+        let mut group = || Step::Group(Box::new(groups.next().expect("a group")));
+        let (to, batches) = sync_channel(1);
+        let mut ahead = Ahead::new(to, channel().1);
+        for _ in 0..GROUPS_AHEAD {
+            assert!(batches.try_recv().is_err());
+            ahead.step(group()).unwrap();
+        }
+        assert_eq!(batches.try_recv().expect("the groups").len(), GROUPS_AHEAD);
+        for done in 0..STEPS_AHEAD {
+            assert!(batches.try_recv().is_err());
+            ahead.step(Step::At(done as u64)).unwrap();
+        }
+        assert_eq!(batches.try_recv().expect("the steps").len(), STEPS_AHEAD);
+        let last = group();
+        let Step::Group(frame) = &last else {
+            unreachable!()
+        };
+        ahead.held = BYTES_AHEAD - held_by(frame) - 1;
+        ahead.step(Step::At(0)).unwrap();
+        assert!(batches.try_recv().is_err());
+        ahead.held += 1;
+        ahead.step(last).unwrap();
+        assert_eq!(batches.try_recv().expect("the bytes").len(), 2);
+        assert_eq!((ahead.groups, ahead.held), (0, 0));
+    }
+
+    /// A stream read as it arrives is read by the thread that handles its
+    /// groups, and no further than the group it is at. Only a regular file
+    /// and bytes in memory are read ahead: a directory is opened by a path
+    /// too, and tells a size, as a pipe may.
+    #[test]
+    fn a_stream_read_as_it_arrives_is_not_read_ahead() {
+        let here = std::thread::current().id();
+        for policy in POLICIES {
+            let handled = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::clone(&handled);
+            let source = groups_then(12, move |_| {
+                assert_eq!(std::thread::current().id(), here);
+                assert!(seen.load(Ordering::Relaxed) >= 11, "the groups before");
+                Ok(0)
+            });
+            assert!(!source.is_at_hand());
+            let mut decoder =
+                ProgramDecoder::new(oadec_eac3::Options::default()).with_crc_policy(policy);
+            decode_groups(&source, policy, &mut decoder, &mut 0, &mut |_| {
+                handled.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(handled.load(Ordering::Relaxed), 12);
+        }
+        assert!(crate::source::Source::memory("m", [0; 8]).is_at_hand());
+        let named = |path| crate::source::Source::file(Path::new(path)).is_at_hand();
+        assert!(named(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")));
+        assert!(!named(concat!(env!("CARGO_MANIFEST_DIR"), "/src")));
+        assert!(!named("no such file"));
     }
 
     /// A helper the system does not give is done without.
