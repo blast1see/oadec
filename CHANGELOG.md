@@ -6,6 +6,18 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **New public fields**: `undecoded_crc_failures` in `oadec_eac3::ProgramStats`
+  and `header_lost` in `oadec_eac3::Decoded`. Code outside the workspace that
+  builds one with every field named must name them.
+- **`oadec_engine::pipeline::UnitRef` has a field of its own crate**, so code
+  outside it can no longer build one, or match one without `..`.
+- **`oadec_render::binaural::SAME_ANGLE` is in degrees**, 1e-9. It was a
+  difference of cosines, 1e-12.
+
 ### Added
 
 - `--render binaural` warns, in one line on standard error, of the virtual
@@ -22,12 +34,11 @@ Semantic Versioning.
 
 - Decoding the objects of an E-AC-3 JOC file is about 1.45 times as fast,
   measured against 0.20.0 on five streams, to DAMF, ADM and `--render`, on a
-  processor of twenty cores. The core is
-  decoded ahead on a thread of its own, and the objects of a frame are shared
-  among three threads. From a pipe the objects are shared and the core is
-  decoded as the stream arrives, which was 1.17 times as fast. On one core the
-  time is as it was. No more of a stream is read than before when it is refused
-  early, and the output is unchanged.
+  processor of twenty cores. The core is decoded ahead on a thread of its own,
+  and the objects of a frame are shared among three threads. From a pipe the
+  objects are shared and the core is decoded as the stream arrives, which was
+  1.17 times as fast. On one core the time is as it was. No more of a stream is
+  read than before when it is refused early, and the output is unchanged.
 - `--render binaural` is no longer experimental. It is a virtual 7.1.4 through
   the HRIR set you give, held to a separate computation of the same fold; it is
   not a copy of Dolby's headphone sound
@@ -37,9 +48,6 @@ Semantic Versioning.
   on physical Mac hardware.
 - Where a set measures two directions within about 0.0001 degrees of the same
   angle from a loudspeaker, the nearer one is taken. The first of the two was.
-- `oadec_eac3::ProgramStats` has a new public field,
-  `undecoded_crc_failures`. Code outside the workspace that builds one with
-  every field named must name it.
 
 ### Fixed
 
@@ -55,9 +63,10 @@ Semantic Versioning.
 - A sound E-AC-3 syncframe is no longer dropped because no sync word follows it,
   once the first access unit is known.
 - A decode of E-AC-3 to standard output no longer ends at an access unit that
-  lacks a dependent because of damage in it. The samples go on, with silence in
-  the channels the access unit does not carry. It still ends where the channels
-  of the core itself change.
+  lacks a dependent because of damage, where no sync word follows the frame
+  before the damage. The samples go on, with silence in the channels the access
+  unit does not carry. It still ends where a dependent that is dropped has kept
+  its sync word, and where the channels of the core itself change.
 - A stream of AC-3 or E-AC-3 whose coded channels change keeps its length. The
   frame that waited for transient pre-noise processing was dropped at every such
   change (1536 samples with six-block frames), and the groups after it were

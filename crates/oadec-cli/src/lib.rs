@@ -329,9 +329,10 @@ enum Command {
         /// leaves the output that much shorter.
         #[arg(long, value_enum, value_name = "MODE")]
         on_error: Option<OnErrorArg>,
-        /// Conceal an E-AC-3 frame with a failed checksum (default), or
-        /// decode its body. Both modes report CRC failures. AC-3 output
-        /// is identical under both modes.
+        /// Conceal an E-AC-3 frame with a failed checksum, and one whose
+        /// header does not read where the stream proves its place (default);
+        /// or decode the body of the first and drop the second. Both modes
+        /// report the damage. AC-3 output is identical under both modes.
         #[arg(long, value_enum, value_name = "MODE")]
         on_crc_error: Option<args::OnCrcErrorArg>,
         /// TrueHD: begin the output this many seconds into the stream, at the

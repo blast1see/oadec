@@ -214,8 +214,8 @@ stream ends the samples there and the run exits 7, because a receiver of
 headerless samples cannot be told their width changed;
 `--on-layout-change fixed` keeps the layout of the first unit where the codec
 offers it, and the change is still a fault (exit 7). The samples do not end
-at an E-AC-3 access unit that lacks a dependent beside damage
-([`eac3.md`](eac3.md)): they go on, with silence in the channels it does not
+at an E-AC-3 access unit that lacks a dependent beside damage, unless the
+dropped dependent has kept its sync word ([`eac3.md`](eac3.md)): they go on, with silence in the channels it does not
 carry. It is counted as a change of the layout (`program.layout_change`) all
 the same, and `split`, below, begins a part at it. Where the channels of the
 core itself are others, the samples end, damage or not.

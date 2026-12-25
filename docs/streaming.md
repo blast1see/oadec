@@ -550,9 +550,6 @@ the one after it as a rule, and the length of the damage, at most 4 MiB, where
 the bodies are overwritten. The result does not depend on the pieces the
 stream comes in. A sound stream waits for nothing it did not wait for.
 
-A stage of `oadec_engine::pipeline::Pass` is told of such a syncframe by
-`Stage::lost`, if the pass was asked for it with `Once::concealing`.
-
 ## Every presentation in one pass
 
 `decode -p all -o OUT.wav` decodes every presentation a TrueHD stream

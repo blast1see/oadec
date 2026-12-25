@@ -1167,7 +1167,10 @@ decode to standard output, which ends at such a change, goes on past an access
 unit with damage behind one of its frames, or in the header of one, if it has a
 dependent less or more than the first and its core has the channels of the
 first core. It ends at an access unit whose core has others, damaged or not,
-and at the next that differs without damage.
+and at the next that differs without damage. It also ends, as it did, where a
+dependent is dropped whose sync word still stands behind the core: one with a
+few bytes missing from its body, or one damaged in its header and its body
+before the frame sizes have been steady for eight access units.
 
 Each such frame counts as one sync error and as skipped bytes of its size, and
 not as a failed CRC; the decode says how many were concealed and exits 7:

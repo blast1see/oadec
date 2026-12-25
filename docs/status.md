@@ -277,7 +277,8 @@ provides, to headphones. With both TrueHD Atmos and E-AC-3 JOC, 2.0, 5.1,
 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against Dolby's renderer
 on held-out titles. The 9.1.6 exams had no title with a full channel bed, where
 the render is [known to differ](render.md#the-916-targets-round-14). Binaural
-remains experimental ([docs/render.md](render.md)). Every other output is the decoded
+is a virtual 7.1.4 through the set the user gives, and not a copy of Dolby's
+headphone sound ([docs/render.md](render.md)). Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to
 the licensed encoders, whose metadata protection keys are not public.
 
