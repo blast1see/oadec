@@ -202,6 +202,30 @@ fn the_validator_refuses_what_the_schema_refuses() {
     }
 }
 
+/// The report of a decode under each policy that writes one keeps the schema.
+#[test]
+fn the_policies_of_joc_compat_keep_the_schema() {
+    let out = temp("policies");
+    let report = out.join("loss.json");
+    for policy in ["dolby", "dolby-unmuted"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_oadec"))
+            .args(["decode", "tests/fixtures/authored-scene.ec3"])
+            .args(["--format", "damf", "--joc-compat", policy])
+            .arg("--loss-report")
+            .arg(&report)
+            .arg("-o")
+            .arg(out.join("x"))
+            .current_dir(manifest_dir())
+            .output()
+            .expect("run oadec");
+        assert_eq!(output.status.code(), Some(0), "{policy}");
+        let report = std::fs::read(&report).expect("the report");
+        let report: Value = serde_json::from_slice(&report).expect("JSON");
+        assert_eq!(report["policy"]["joc_compat"], policy);
+        assert_valid(&report, policy);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // What the fixtures' reports say today.
 

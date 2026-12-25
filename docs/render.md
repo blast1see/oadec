@@ -99,7 +99,8 @@ target at once.
 ### Where a render stops
 
 - **A sample that is not a finite number**: the render stops there with an
-  error (exit 2) rather than write it; the samples before it stay in the file.
+  error (exit 2) rather than write it, and takes its files back as after a
+  [failed write](output.md#when-writing-fails).
   No reading of the command line makes one; `--binaural-lfe` refuses a level
   whose gain no 32-bit float holds (above 770.6 dB).
 - **TrueHD whose major sync and first Object Audio Metadata disagree**: the

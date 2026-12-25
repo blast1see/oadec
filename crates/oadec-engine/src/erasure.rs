@@ -567,11 +567,8 @@ impl Units {
                 }
                 crc = Some(holds);
                 if followed {
-                    // such a frame is as long as it says unless the body
-                    // proves another size
                     if let Some(next) = next()
-                        && let Some(lost) = self.by_body(view, next)?
-                        && lost[0].header.frame_bytes != size
+                        && let Some(lost) = self.misled(view, next, &header)?
                     {
                         return Ok(Verdict::Lost(lost));
                     }
@@ -595,6 +592,42 @@ impl Units {
             return Ok(Verdict::Skip(at));
         }
         Ok(as_read(crc, followed))
+    }
+
+    /// The frames from the first byte, where `next` comes next and `header`
+    /// reads, if its checksum fails and it would mislead. Such a frame is what
+    /// it says unless its body proves another size or another place, or its
+    /// place does and the size is that of the place.
+    fn misled(
+        &self,
+        view: View<'_>,
+        next: usize,
+        header: &FrameHeader,
+    ) -> Waits<Option<Vec<Lost>>> {
+        if let Some(lost) = self.by_body(view, next)? {
+            return Ok(self.misleads(header, &lost[0].header).then_some(lost));
+        }
+        let place = self.template.get(next % self.template.len().max(1));
+        if !place.is_some_and(|slot| {
+            slot.header.frame_bytes == header.frame_bytes && self.misleads(header, &slot.header)
+        }) {
+            return Ok(None);
+        }
+        // the frames after it have headers of their own to be judged by
+        Ok(self.by_place(view, next)?.map(|mut lost| {
+            lost.truncate(1);
+            lost
+        }))
+    }
+
+    /// Whether `header`, of a frame whose checksum fails, would have the frame
+    /// taken for another than `proved`, which its body is: it says another
+    /// size, or a kind of frame or a substream that has a place of its own.
+    fn misleads(&self, header: &FrameHeader, proved: &FrameHeader) -> bool {
+        let kind = |h: &FrameHeader| (h.frame_bytes, h.syntax, h.stream_type);
+        kind(header) != kind(proved)
+            || header.substream_id != proved.substream_id
+                && self.shape().iter().any(|slot| slot.is_of(header))
     }
 
     /// Whether the frame at `at`, where `next` comes next, stands by itself:
@@ -1543,6 +1576,46 @@ mod tests {
         frames[10][2] |= 1 << 3;
         frames[11][2] |= 0xC0;
         (expected[10], expected[11]) = (Failing(64), lost(66));
+        assert_eq!(split(&frames), expected);
+    }
+
+    /// A header as long as its frame that says a substream of another place,
+    /// another type or AC-3 does not move a frame its body proves.
+    #[test]
+    fn a_failing_frame_is_that_of_the_place_its_body_proves() {
+        // two programmes, and the header of either says the other
+        for (at, id) in [(10, 0), (11, 1)] {
+            let mut frames: Vec<_> = (0..20).map(|i| frame(64, i as u8 % 2, i)).collect();
+            frames[at][2] ^= 1 << 3;
+            assert_eq!(
+                split(&frames),
+                between(at, &[Told::Lost(64, id)], 19 - at),
+                "{at}"
+            );
+        }
+        // a core that says it is a dependent
+        let mut frames = steady(20);
+        frames[10][2] |= 1 << 6;
+        assert_eq!(split(&frames), between(10, &[lost(64)], 9));
+        // and one that reads as AC-3 of 128 bytes
+        let mut frames: Vec<_> = (0..20).map(|i| frame(128, 0, i)).collect();
+        frames[10][4..6].copy_from_slice(&[0x00, 0x40]);
+        let header = FrameHeader::parse(&frames[10]).unwrap();
+        assert_eq!((header.syntax, header.frame_bytes), (Syntax::Ac3, 128));
+        let mut expected = vec![Sound(128); 20];
+        expected[10] = lost(128);
+        assert_eq!(split(&frames), expected);
+        // with its body damaged too it is told by its place, and the failing
+        // frame after it by its header
+        frames[10][100] ^= 1;
+        frames[11][100] ^= 1;
+        expected[11] = Failing(128);
+        assert_eq!(split(&frames), expected);
+        // but not before eight access units, nor where another stream begins
+        let early = [&[Sound(128); 7][..], &[Failing(128); 2], &[Sound(128); 8]].concat();
+        assert_eq!(split(&frames[3..]), early);
+        frames[12] = frame(128, 1, 1);
+        expected[10] = Failing(128);
         assert_eq!(split(&frames), expected);
     }
 

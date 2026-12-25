@@ -1172,6 +1172,12 @@ dependent is dropped whose sync word still stands behind the core: one with a
 few bytes missing from its body, or one damaged in its header and its body
 before the frame sizes have been steady for eight access units.
 
+A frame whose header reads and whose CRC fails is what the header says, unless
+its body proves another size, or another place: a header damaged into one of
+AC-3, of another stream type or of the substream of another programme does not
+take the frame from its own. Where the body is damaged as well, the place
+proves this of a frame as long as the one that belongs there.
+
 Each such frame counts as one sync error and as skipped bytes of its size, and
 not as a failed CRC; the decode says how many were concealed and exits 7:
 
