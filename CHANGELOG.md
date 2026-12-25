@@ -15,9 +15,19 @@ Semantic Versioning.
 - `oadec_eac3`: `Decoded::header_lost` and `ProgramDecoder::headers_lost` tell a
   syncframe concealed because its header does not read from one whose CRC
   fails.
+- `oadec_joc`: `JocDecoder::reconstruct_object` reconstructs one object of a time
+  slot; `reconstruct` does so for all of them, as before.
 
 ### Changed
 
+- Decoding the objects of an E-AC-3 JOC file is about 1.45 times as fast,
+  measured against 0.20.0 on five streams, to DAMF, ADM and `--render`, on a
+  processor of twenty cores. The core is
+  decoded ahead on a thread of its own, and the objects of a frame are shared
+  among three threads. From a pipe the objects are shared and the core is
+  decoded as the stream arrives, which was 1.17 times as fast. On one core the
+  time is as it was. No more of a stream is read than before when it is refused
+  early, and the output is unchanged.
 - `--render binaural` is no longer experimental. It is a virtual 7.1.4 through
   the HRIR set you give, held to a separate computation of the same fold; it is
   not a copy of Dolby's headphone sound
