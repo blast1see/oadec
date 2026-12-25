@@ -118,9 +118,13 @@ python tools/old_new.py --old old/oadec --new target/release/oadec \
 
 Code that a command never runs can still change its time: it moves the hot loops
 behind it across the boundaries the processor fetches by. Two builds of one
-source from two paths have read 2.7% apart that way. When `tools/bench.py
+source from two paths have read 2.7% apart that way, and in round 18 `verify` read
+4% slower on two E-AC-3 streams after a change to the binaural render and one to
+the framer; with every function at a multiple of 64 bytes, 0.20.0 and the round
+read within 1% of each other there. So `.cargo/config.toml` has every build
+place its functions so. The blocks inside them still move. When `tools/bench.py
 --compare` shows a difference of that size, compare a second pair in which every
-function, and every block not fallen into, starts at a multiple of 64 bytes.
+block not fallen into starts at a multiple of 64 bytes too.
 
 Build both revisions in one tree and one target directory, because the path is
 part of what moves, and with one compiler, because a revision's own
@@ -151,10 +155,10 @@ the revisions as commits or tags; `HEAD` would be read in the new tree.
 - One that goes away or turns round came with the layout, and no line of the change
   will be found to cost it.
 
-The aligned build answers only that question. It is larger, the precompiled
-standard library in it is not aligned, its times are not the release's, and the
-release profile does not use these flags. The pair a release is judged by is still
-the two default builds.
+That pair answers only that question. It is larger, the precompiled standard
+library in it is not aligned, and its times are not the release's, which aligns
+the functions and not the blocks. The pair a release is judged by is still the two
+default builds.
 
 # Fuzzing
 

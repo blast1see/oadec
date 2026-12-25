@@ -39,6 +39,9 @@ Changes to the library's public items. The command line is not among them.
   objects are shared and the core is decoded as the stream arrives, which was
   1.17 times as fast. On one core the time is as it was. No more of a stream is
   read than before when it is refused early, and the output is unchanged.
+- Every function of the program starts at a multiple of 64 bytes
+  (`.cargo/config.toml`), so that a change elsewhere moves the time of a command
+  less. The Windows program is 4% larger for it. The output is the same.
 - `--render binaural` is no longer experimental. It is a virtual 7.1.4 through
   the HRIR set you give, held to a separate computation of the same fold; it is
   not a copy of Dolby's headphone sound

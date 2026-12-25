@@ -1,0 +1,6 @@
+# Every function starts at a multiple of 64 bytes (2 to the power of 6). Without
+# it, code that a command never runs moves the hot loops behind it, and the time
+# of the command with them, by up to 5% (docs/testing-tools.md, "A slower build
+# or slower code"). RUSTFLAGS in the environment takes the place of this.
+[build]
+rustflags = ["-C", "llvm-args=-align-all-functions=6"]
