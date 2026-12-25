@@ -1176,10 +1176,13 @@ A frame whose header reads and whose CRC fails is what the header says, unless
 its body proves another size, or another place: a header damaged into one of
 AC-3, of another stream type and format or of the frame of another programme
 does not take the frame from its own. Where the body is damaged as well, the
-place proves this of a frame as long as the one that belongs there. In a stream of
-E-AC-3 alone, a frame that reads as AC-3 and whose CRC fails is never taken for
-one, unless another of AC-3 follows it: it has the place that comes next if a
-frame there has been as long, and is skipped if not.
+place proves this of a frame as long as the one that belongs there, if a sound
+frame has that place again after it and none of the eight access units that
+follow has a sound frame at another. In a stream of E-AC-3 alone, a frame that
+reads as AC-3 and whose CRC fails is taken for one only where the next sound
+frame is of AC-3, or where the stream ends with it and no frame of its place has
+been as long. Otherwise it has the place that comes next if a frame there has
+been as long, and is skipped if not.
 
 Each such frame counts as one sync error and as skipped bytes of its size, and
 not as a failed CRC; the decode says how many were concealed and exits 7:

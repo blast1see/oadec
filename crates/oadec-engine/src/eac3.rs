@@ -692,7 +692,7 @@ impl Splitter {
         self.pass(bytes);
         if let Some(c) = &mut self.concealing {
             c.units.lost(&lost);
-            c.frame(self.lo, true);
+            c.frame(self.lo, lost.proved);
         }
         self.ended = self.eof && self.end() == Some(self.lo);
         Split::Lost(LostFrame {
