@@ -418,9 +418,10 @@ struct Concealing {
 
 impl Concealing {
     /// The bytes whose checksum may be computed in a look from `at`: no more
-    /// than were gone through since the last frame, and 4 MiB.
-    fn credit(&self, at: u64) -> u64 {
-        ((4 << 20) + at - self.taken).saturating_sub(self.spent)
+    /// than 4 MiB and a quarter of those gone through since the last frame.
+    fn credit(&self, at: u64) -> usize {
+        let credit = ((4 << 20) + (at - self.taken) / 4).saturating_sub(self.spent);
+        usize::try_from(credit).unwrap_or(usize::MAX)
     }
 
     /// A frame ends at `edge`, one for certain if `sure`.
@@ -606,7 +607,7 @@ impl Splitter {
             return Consulted::Wait;
         }
         let credit = c.credit(lo);
-        let left = std::cell::Cell::new(credit as usize);
+        let left = std::cell::Cell::new(credit);
         let view = View {
             data: &self.data[(lo - self.start) as usize..],
             over: self.finished,
@@ -614,7 +615,7 @@ impl Splitter {
         };
         let verdict = c.units.judge(view, c.edge == Some(lo));
         if !matches!(verdict, Verdict::Wait(_)) {
-            let spent = credit - left.get() as u64;
+            let spent = (credit - left.get()) as u64;
             c.spent += spent;
             #[cfg(test)]
             {
