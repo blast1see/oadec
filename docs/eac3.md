@@ -1121,16 +1121,24 @@ are two kinds:
 - **The body.** The CRC of a syncframe covers its header, all but the sync
   word. If it holds with the header of the expected place in front of the
   bytes as they came, the bytes are that frame. The size is one the substream
-  has had, or the distance to a frame that stands by itself. The levels in the
-  last bytes of such a header are taken as they came, as they have been, or as
-  they are in the next sound frame of the substream. The frames proved so must reach from
-  the damage to the next such frame, or to the end of the stream, and in one
-  way only.
+  has had, or the distance to a frame that stands by itself, and at least 16
+  bytes: the fields an E-AC-3 syncframe cannot be without take 14 (ETSI TS 102
+  366, clause E.1.2), and a header of eight bytes is proof only of as many
+  bytes of the frame's own, which must not all be zero. The levels in the last
+  bytes of such a header are taken as they came, as they have been, or as they
+  are in the next sound frame of the substream. The frames proved so must
+  reach from the damage to the next such frame, or to the end of the stream,
+  and in one way only.
 - **The place.** Where the bodies are overwritten too, the sizes have to say
   it: every substream is E-AC-3, the last eight access units or more had the
   same sizes, and the first sound frame after the damage is exactly as far
   away as the frames that belong before it are long, and is the one that comes
-  after them. This holds for damage of up to two seconds, and one access unit
+  after them, in its size, format and channel map. The access unit the damage
+  begins in must have gone as the others until then, and the next sound frame
+  after that one must be of the substream and the format that comes next, or
+  the stream must end with that access unit. So a splice of two streams whose
+  frames are as long as each other is not taken for damage within one. This
+  holds for damage of up to two seconds, and one access unit
   more at each end, whose frames may be damaged in part. Where the core is
   AC-3 and has one E-AC-3 dependent, only that dependent is told by its place:
   the core before it and the core after it have to be sound, all of them of
@@ -1147,7 +1155,11 @@ of their own are a frame to the framer, as they were.
 
 A sound syncframe is also no longer given up because no sync word follows it,
 once the first access unit is known, nor are sound frames because a damaged
-size before them reaches past the end of the stream.
+size before them reaches past the end of the stream. A core that is kept so
+may lack its dependent. The channels it does not carry are silent, and that is
+counted as a change of the layout; a decode to standard output, which ends at
+such a change, goes on past an access unit with damage behind one of its
+frames, or in the header of one, and ends at the next that differs.
 
 Each such frame counts as one sync error and as skipped bytes of its size, and
 not as a failed CRC; the decode says how many were concealed and exits 7:

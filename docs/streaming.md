@@ -697,14 +697,15 @@ uses an even container offset and twice the OAMD sample offset. Use
 ramp lengths to PCM samples. Each E-AC-3 group reports its metadata
 carrier's CRC status. Concealment of the carrier leaves that group without
 metadata. A carrier concealed because its header does not read has that status
-too, and its bytes are told as a byte gap before the group. An element size
+too, and its bytes are told as a byte gap with the number of its own group,
+before that status. An element size
 discrepancy is reported by `size_ok`.
 
 PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
-E-AC-3 byte gaps are delivered with the first frame group starting after them,
+Other E-AC-3 byte gaps are delivered with the first frame group starting after them,
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them. A configuration change completes pending audio
 for the old configuration and returns `ObjectEnd::Stopped` with a typed
