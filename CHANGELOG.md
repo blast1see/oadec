@@ -24,6 +24,32 @@ Semantic Versioning.
   on physical Mac hardware.
 - Where a set measures two directions within about 0.0001 degrees of the same
   angle from a loudspeaker, the nearer one is taken. The first of the two was.
+- `oadec_eac3::ProgramStats` has a new public field,
+  `undecoded_crc_failures`. Code outside the workspace that builds one with
+  every field named must name it.
+
+### Fixed
+
+- A stream of AC-3 or E-AC-3 whose coded channels change keeps its length. The
+  frame that waited for transient pre-noise processing was dropped at every such
+  change (1536 samples with six-block frames), and the groups after it were
+  numbered one early. It now comes out with its own channels before the new
+  layout. A stream whose channels do not change decodes to the same bytes.
+- `verify` and `info` report the failed checksum of a dependent E-AC-3 frame
+  that will not decode either: `substream.crc` beside `substream.decode`. Only
+  the decode error was counted, there and in an object output or a render made
+  with `--on-crc-error decode`. The verdict, the output and the exit code are
+  the same.
+- `emdf` and `oamd` count the failed checksum of a frame they cannot parse, of
+  the independent substream or a dependent one. It was reported as unparsed
+  alone. The first problem `emdf` names can now be the failed checksum. The exit
+  code is the same.
+- A DAMF set now writes `rampLength: 0` for a change without a ramp that follows
+  a restatement without timing. The line was left out, and a reader went on with
+  the ramp before. None of the 380 object streams compared changes.
+- `docs/schemas/decode-report.schema.json` also covers the object that
+  `decode --programme all` and `decode -p all` write with `--json` and
+  `--report`. The output is unchanged.
 
 ## [0.20.0] - 2026-12-24
 

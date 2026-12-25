@@ -1288,6 +1288,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oadec_eac3::frame::CRC16;
 
     /// The three cases of the rule the walk reads. A mutation round found this
     /// arm untested: the media suite held it and nothing else did, so a copy of
@@ -1410,6 +1411,57 @@ mod tests {
                 for (json, key) in [(&emdf, "unparsed_frames"), (&oamd, "unparsed_units")] {
                     let got = (json[key].as_u64(), json["crc_failures"].as_u64());
                     assert_eq!(got, (Some(want.0), Some(want.1)), "{what}: {key}");
+                }
+            }
+        }
+    }
+
+    /// An AC-3 frame has two checksums, and either one failing is one failed
+    /// checksum, whether or not the frame parses.
+    #[test]
+    fn r18_an_unparsed_ac3_frame_says_that_either_checksum_fails() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3"
+        );
+        let whole = std::fs::read(path).expect("the fixture");
+        let len = FrameHeader::parse(&whole).expect("a frame").frame_bytes;
+        for unparsed in [true, false] {
+            for (crc1, crc2) in [(false, false), (true, false), (false, true), (true, true)] {
+                let what = format!("unparsed {unparsed}, crc1 {crc1}, crc2 {crc2}");
+                let mut stream = whole[..4 * len].to_vec();
+                let frame = &mut stream[len..2 * len];
+                if unparsed {
+                    frame[len / 4..len - 2].fill(0xFF);
+                    oadec_eac3::repair::fix_crcs(frame).expect("a whole syncframe");
+                }
+                if crc1 {
+                    // crc1 lies under crc2, which is closed again behind it
+                    frame[2] ^= 1;
+                    let register = CRC16.update_bytes(0, &frame[2..len - 2]);
+                    let word = CRC16.update_bytes(register, &[0, 0]);
+                    frame[len - 2..].copy_from_slice(&word.to_be_bytes());
+                    assert_eq!(CRC16.update_bytes(0, &frame[2..]), 0, "{what}");
+                }
+                if crc2 {
+                    frame[len - 1] ^= 1;
+                }
+                let source = Source::memory("damaged", stream);
+                let opts = Options {
+                    json: true,
+                    dump: None,
+                };
+                let emdf = report(&source, &opts, &mut io::sink()).expect("a report");
+                let opts = crate::oamd::Options {
+                    json: true,
+                    dump: None,
+                };
+                let oamd = crate::oamd::report(&source, &opts, &mut io::sink()).expect("a report");
+                let want = (Some(u64::from(unparsed)), Some(u64::from(crc1 || crc2)));
+                let (emdf, oamd) = (emdf.json().unwrap(), oamd.json().unwrap());
+                for (json, key) in [(&emdf, "unparsed_frames"), (&oamd, "unparsed_units")] {
+                    let got = (json[key].as_u64(), json["crc_failures"].as_u64());
+                    assert_eq!(got, want, "{what}: {key}");
                 }
             }
         }
