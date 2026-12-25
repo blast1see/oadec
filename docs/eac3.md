@@ -1124,11 +1124,11 @@ are two kinds:
   has had, or the distance to a frame that stands by itself, and at least 16
   bytes: the fields an E-AC-3 syncframe cannot be without take 14 (ETSI TS 102
   366, clause E.1.2), and a header of eight bytes is proof only of as many
-  bytes of the frame's own, which must not all be zero. The levels in the last
-  bytes of such a header are taken as they came, as they have been, or as they
-  are in the next sound frame of the substream. The frames proved so must
-  reach from the damage to the next such frame, or to the end of the stream,
-  and in one way only.
+  bytes of the frame's own, which must not all be of one value. The levels in
+  the last bytes of such a header are taken as they came, as they have been, or
+  as they are in the next sound frame of the substream. The frames proved so
+  must reach from the damage to the next such frame, or to the end of the
+  stream, and in one way only.
 - **The place.** Where the bodies are overwritten too, the sizes have to say
   it: every substream is E-AC-3, the last eight access units or more had the
   same sizes, and the first sound frame after the damage is exactly as far
@@ -1143,23 +1143,31 @@ are two kinds:
   AC-3 and has one E-AC-3 dependent, only that dependent is told by its place:
   the core before it and the core after it have to be sound, all of them of
   the sizes of the last eight access units or more, and the damage exactly as
-  long as the dependent.
+  long as the dependent. If that core is as long as its dependent, the next
+  sound dependent has to come as well, since the frames after the damage may be
+  those of a stream of AC-3 alone.
 
 Otherwise the bytes are skipped as before, and no frame is made of them. So it
 is with the first access unit of a stream, with a stream of AC-3 alone, with a
 damaged AC-3 core (its E-AC-3 dependents are recovered), and with a frame
-damaged in its header and its body where the sizes vary. Bytes inserted into a
-steady stream that are exactly as long as its next frames cannot be told from
-frames overwritten, and count as such; inserted bytes that carry a valid header
-of their own are a frame to the framer, as they were.
+damaged in its header and its body where the sizes vary, or where one sound
+frame after it more damage begins that is longer than eight access units. Bytes
+inserted into a steady stream that are exactly as long as its next frames
+cannot be told from frames overwritten, and count as such; inserted bytes that
+carry a valid header of their own are a frame to the framer, as they were.
 
 A sound syncframe is also no longer given up because no sync word follows it,
-once the first access unit is known, nor are sound frames because a damaged
-size before them reaches past the end of the stream. A core that is kept so
-may lack its dependent. The channels it does not carry are silent, and that is
-counted as a change of the layout; a decode to standard output, which ends at
-such a change, goes on past an access unit with damage behind one of its
-frames, or in the header of one, and ends at the next that differs.
+once the first access unit is known (a sync word in front of bytes of one value
+is no such frame, though it can read as one of AC-3 whose checksums hold), nor
+are sound frames because a damaged size before them reaches past the end of the
+stream. A core that is kept so may lack its dependent. The channels it does not
+carry are silent, and that is counted as a change of the layout
+(`program.layout_change`), at which `--on-layout-change split` begins a part. A
+decode to standard output, which ends at such a change, goes on past an access
+unit with damage behind one of its frames, or in the header of one, if it has a
+dependent less or more than the first and its core has the channels of the
+first core. It ends at an access unit whose core has others, damaged or not,
+and at the next that differs without damage.
 
 Each such frame counts as one sync error and as skipped bytes of its size, and
 not as a failed CRC; the decode says how many were concealed and exits 7:

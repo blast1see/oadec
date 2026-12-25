@@ -24,7 +24,7 @@ use oadec_synth::{
     },
 };
 
-use support::carrier::{self, FIXTURE_512};
+use support::carrier::{self, FIXTURE_71, FIXTURE_512};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Capture {
@@ -414,6 +414,54 @@ fn joc_carriers_whose_header_does_not_read_keep_their_place() {
             out.events[told + 1].contains(&carrier),
             "{:?}",
             &out.events[told..told + 2]
+        );
+    }
+}
+
+/// The bytes skipped behind a group are none of a frame lost in it.
+#[test]
+fn joc_bytes_behind_a_group_are_told_apart_from_its_lost_core() {
+    // the carriers on cores of E-AC-3: one of AC-3 is not concealed
+    let carriers = carrier::fixture(FIXTURE_512);
+    let cores = carrier::fixture(FIXTURE_71);
+    let of = |stream: &[u8], k: usize| -> Vec<Vec<u8>> {
+        let groups = carrier::groups(stream).unwrap();
+        groups
+            .iter()
+            .map(|group| stream[group[k].0..][..group[k].1.frame_bytes].to_vec())
+            .collect()
+    };
+    let (cores, carriers) = (of(&cores, 0), of(&carriers, 1));
+    let mut bytes = Vec::new();
+    let mut at = Vec::new();
+    for (i, (core, carrier)) in cores.iter().zip(&carriers).enumerate() {
+        if i == 11 {
+            bytes.extend([0x55; 211]);
+        }
+        at.push(bytes.len());
+        bytes.extend(core);
+        bytes.extend(carrier);
+    }
+    bytes[at[10] + 2] |= 0xC0;
+    let told = read(&bytes, &[4 << 20]);
+    assert_eq!(told, read(&bytes, &[1]));
+    let (ObjectEnd::Complete(_), out) = told else {
+        panic!("a lost core stopped the reader");
+    };
+    let gaps: Vec<_> = out
+        .events
+        .iter()
+        .filter(|e| e.starts_with("Finding(Gap"))
+        .collect();
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    for (gap, (unit, offset, bytes)) in gaps
+        .into_iter()
+        .zip([(10, at[10], cores[10].len()), (11, at[11] - 211, 211)])
+    {
+        assert!(gap.contains(&format!("unit: {unit},")), "{gap}");
+        assert!(
+            gap.contains(&format!("offset: {offset}, bytes: {bytes},")),
+            "{gap}"
         );
     }
 }
