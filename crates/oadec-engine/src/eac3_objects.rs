@@ -1565,9 +1565,19 @@ pub(crate) struct JocStream {
     programme: Option<JocProgramme>,
     core_samples: u64,
     last_group: Option<u64>,
-    gaps: VecDeque<Ac3Gap>,
+    gaps: VecDeque<Skipped>,
+    /// Where the last independent syncframe began.
+    independent: u64,
     fade_start: Option<u64>,
     rows: Vec<i32>,
+}
+
+/// Bytes skipped and not yet told.
+struct Skipped {
+    gap: Ac3Gap,
+    /// Where they are those of a syncframe whose header does not read, the
+    /// offset of its group, with which they are told.
+    group: Option<u64>,
 }
 
 struct JocProgramme {
@@ -1589,6 +1599,7 @@ impl JocStream {
             core_samples: 0,
             last_group: None,
             gaps: VecDeque::new(),
+            independent: 0,
             fade_start: None,
             rows: Vec::new(),
         }
@@ -1599,6 +1610,9 @@ impl JocStream {
         input: &oadec_eac3::FrameInput<'_>,
         out: &mut Delivery<'_>,
     ) -> Result<()> {
+        if input.header().stream_type != oadec_eac3::StreamType::Dependent {
+            self.independent = input.offset();
+        }
         self.decoder.push_input(input)?;
         self.groups(out)
     }
@@ -1618,16 +1632,43 @@ impl JocStream {
         // Only waiting group starts can separate queued gaps. Byte ranges
         // skipped before the same group share one finding.
         if let Some(previous) = self.gaps.back_mut()
-            && !self.decoder.buffered_group_after(previous.offset)
+            && previous.group.is_none()
+            && !self.decoder.buffered_group_after(previous.gap.offset)
         {
-            previous.bytes += gap.bytes;
+            previous.gap.bytes += gap.bytes;
         } else {
-            self.gaps.push_back(gap);
+            self.gaps.push_back(Skipped { gap, group: None });
         }
     }
 
-    fn tell_gaps(&mut self, unit: u64, before: u64, out: &mut Delivery<'_>) -> Result<()> {
-        while let Some(gap) = self.gaps.pop_front_if(|gap| gap.offset < before) {
+    /// A syncframe whose header does not read: its bytes are skipped, and it
+    /// has its place in its group.
+    pub(crate) fn lost(
+        &mut self,
+        input: &oadec_eac3::FrameInput<'_>,
+        out: &mut Delivery<'_>,
+    ) -> Result<()> {
+        let gap = Ac3Gap {
+            offset: input.offset(),
+            sync_error: true,
+            bytes: input.bytes().len() as u64,
+        };
+        let group = match input.header().stream_type {
+            oadec_eac3::StreamType::Dependent => self.independent,
+            _ => gap.offset,
+        };
+        let group = Some(group);
+        self.gaps.push_back(Skipped { gap, group });
+        self.take(input, out)
+    }
+
+    /// Tells the bytes skipped before the group that begins at `start`, and
+    /// those of its own frames.
+    fn tell_gaps(&mut self, unit: u64, start: u64, out: &mut Delivery<'_>) -> Result<()> {
+        let due = |skipped: &Skipped| skipped.gap.offset < start || skipped.group == Some(start);
+        let (told, kept) = self.gaps.drain(..).partition(due);
+        self.gaps = kept;
+        for Skipped { gap, .. } in told {
             out.gap(unit, gap.offset, gap.bytes, None)?;
         }
         Ok(())
@@ -1796,7 +1837,8 @@ impl JocStream {
         self.decoder.finish()?;
         self.groups(out)?;
         self.flush(out)?;
-        self.tell_gaps(self.last_group.map_or(0, |unit| unit + 1), u64::MAX, out)?;
+        let unit = self.last_group.map_or(0, |unit| unit + 1);
+        self.tell_gaps(unit, u64::MAX, out)?;
         self.report_decoder(out);
         Ok(())
     }

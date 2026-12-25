@@ -407,6 +407,14 @@ fn joc_carriers_whose_header_does_not_read_keep_their_place() {
             gap.contains(&format!("offset: {at}, bytes: {skipped},")),
             "{gap}"
         );
+        assert!(gap.contains(&format!("unit: {group},")), "{gap}");
+        let told = out.events.iter().position(|e| e == *gap).unwrap();
+        let carrier = format!("CarrierCrc {{ unit: {group}, status: Concealed");
+        assert!(
+            out.events[told + 1].contains(&carrier),
+            "{:?}",
+            &out.events[told..told + 2]
+        );
     }
 }
 

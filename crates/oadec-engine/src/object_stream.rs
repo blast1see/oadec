@@ -564,12 +564,7 @@ impl Stage for ObjectStage<'_> {
 
     fn lost(&mut self, frame: &LostFrame<'_>) -> anyhow::Result<()> {
         if let ObjectDecoder::Joc(stream) = &mut self.decoder {
-            stream.gap(Ac3Gap {
-                offset: frame.offset,
-                sync_error: true,
-                bytes: frame.bytes.len() as u64,
-            });
-            stream.take(&frame.input(), &mut self.delivery)?;
+            stream.lost(&frame.input(), &mut self.delivery)?;
         }
         Ok(())
     }
