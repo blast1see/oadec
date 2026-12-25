@@ -237,8 +237,7 @@ impl Slot {
 
     /// Whether `header` differs from the one here in nothing but the size.
     fn is_like(&self, header: &FrameHeader) -> bool {
-        let format = |h: &FrameHeader| (h.fscod, h.fscod2, h.blocks, h.acmod, h.lfeon, h.bsid);
-        self.is_of(header) && format(&self.header) == format(header)
+        self.is_of(header) && same_format(&self.header, header)
     }
 
     /// Whether the frame here is as the one of `other` was but for its size: in
@@ -287,6 +286,12 @@ impl Slot {
             view.spend(size) && CRC16.update_bytes(state, &body[LEAD..]) == 0
         })
     }
+}
+
+/// Whether two headers say the same of the sound.
+fn same_format(a: &FrameHeader, b: &FrameHeader) -> bool {
+    let format = |h: &FrameHeader| (h.fscod, h.fscod2, h.blocks, h.acmod, h.lfeon, h.bsid);
+    format(a) == format(b)
 }
 
 /// Where a frame stands: at a place of the access unit that is under way, or
@@ -572,6 +577,20 @@ impl Units {
                     {
                         return Ok(Verdict::Lost(lost));
                     }
+                    // No failing frame of AC-3 belongs to a stream of E-AC-3
+                    // alone: its channels would be those of a header that is
+                    // wrong. It has the place that comes next, as a failing
+                    // one of E-AC-3 has, if a frame there has been as long.
+                    // Where another of AC-3 follows, the stream changes.
+                    let changes = view
+                        .header(size)?
+                        .is_some_and(|after| after.syntax != Syntax::Eac3);
+                    if !holds && !changes && self.is_foreign(&header) {
+                        let lost = next().and_then(|next| self.as_long(next, size));
+                        return Ok(
+                            lost.map_or(Verdict::Skip(size), |lost| Verdict::Lost(vec![lost]))
+                        );
+                    }
                     return Ok(as_read(crc, true));
                 }
             } else {
@@ -620,14 +639,39 @@ impl Units {
         }))
     }
 
+    /// A frame of `size` bytes of the first place it can have where `next`
+    /// comes next, if the place has had one as long.
+    fn as_long(&self, next: usize, size: usize) -> Option<Lost> {
+        let (place, slot) = self
+            .places(next)
+            .find(|(_, slot)| slot.sizes().any(|had| had == size))?;
+        Some(Lost {
+            header: slot.sized(size),
+            chanmap: slot.chanmap,
+            place,
+        })
+    }
+
+    /// Whether `header`, of a frame whose checksum fails, is one of AC-3 in a
+    /// stream that has none.
+    fn is_foreign(&self, header: &FrameHeader) -> bool {
+        let shape = self.shape();
+        header.syntax != Syntax::Eac3
+            && !shape.is_empty()
+            && shape.iter().all(|slot| slot.header.syntax == Syntax::Eac3)
+    }
+
     /// Whether `header`, of a frame whose checksum fails, would have the frame
-    /// taken for another than `proved`, which its body is: it says another
-    /// size, or a kind of frame or a substream that has a place of its own.
+    /// taken for another than `proved`, which it is. The decoder of the
+    /// programmes goes by the place of such a frame itself, but not where the
+    /// header is that of another place, or of another type and format.
     fn misleads(&self, header: &FrameHeader, proved: &FrameHeader) -> bool {
-        let kind = |h: &FrameHeader| (h.frame_bytes, h.syntax, h.stream_type);
+        let kind = |h: &FrameHeader| (h.frame_bytes, h.syntax);
+        let substream = |h: &FrameHeader| (h.stream_type, h.substream_id);
         kind(header) != kind(proved)
-            || header.substream_id != proved.substream_id
-                && self.shape().iter().any(|slot| slot.is_of(header))
+            || header.stream_type != proved.stream_type && !same_format(header, proved)
+            || substream(header) != substream(proved)
+                && self.shape().iter().any(|slot| slot.is_like(header))
     }
 
     /// Whether the frame at `at`, where `next` comes next, stands by itself:
@@ -1593,9 +1637,12 @@ mod tests {
                 "{at}"
             );
         }
-        // a core that says it is a dependent
+        // a core that says it is a dependent has its place by the decoder, as
+        // one of another programme than there are, but not with another format
         let mut frames = steady(20);
         frames[10][2] |= 1 << 6;
+        assert_eq!(split(&frames), between(10, &[Failing(64)], 9));
+        frames[10][4] ^= 1 << 1;
         assert_eq!(split(&frames), between(10, &[lost(64)], 9));
         // and one that reads as AC-3 of 128 bytes
         let mut frames: Vec<_> = (0..20).map(|i| frame(128, 0, i)).collect();
@@ -1611,12 +1658,41 @@ mod tests {
         frames[11][100] ^= 1;
         expected[11] = Failing(128);
         assert_eq!(split(&frames), expected);
-        // but not before eight access units, nor where another stream begins
-        let early = [&[Sound(128); 7][..], &[Failing(128); 2], &[Sound(128); 8]].concat();
-        assert_eq!(split(&frames[3..]), early);
-        frames[12] = frame(128, 1, 1);
-        expected[10] = Failing(128);
+        // before eight access units too, where no frame is of AC-3
+        assert_eq!(split(&frames[3..]), expected[3..]);
+        // but one as long as no frame has been has no place
+        frames[10].resize(160, 1);
+        frames[10][4] = 0x02;
+        let header = FrameHeader::parse(&frames[10]).unwrap();
+        assert_eq!((header.syntax, header.frame_bytes), (Syntax::Ac3, 160));
+        expected[10] = Gap(160);
         assert_eq!(split(&frames), expected);
+        // unless the stream goes on in AC-3
+        frames[11] = frames[10].clone();
+        (expected[10], expected[11]) = (Failing(160), Gap(160));
+        assert_eq!(split(&frames), expected);
+    }
+
+    /// Without its body a header that says the other of two programmes is
+    /// believed until their sizes have been steady, and where another stream
+    /// begins.
+    #[test]
+    fn a_failing_frame_without_a_body_is_moved_by_its_place_alone() {
+        let units = |n: u64| -> Vec<_> { (0..n).map(|i| frame(64, i as u8 % 2, i)).collect() };
+        let damaged = |mut frames: Vec<Vec<u8>>, at: usize| {
+            frames[at][2] ^= 1 << 3;
+            frames[at][40] ^= 1;
+            frames
+        };
+        let steady = split(&damaged(units(24), 20));
+        assert_eq!(steady, between(20, &[lost(64)], 3));
+        assert_eq!(
+            split(&damaged(units(24), 8)),
+            between(8, &[Failing(64)], 15)
+        );
+        let mut other = damaged(units(24), 20);
+        other[21] = frame(64, 0, 1);
+        assert_eq!(split(&other), between(20, &[Failing(64)], 3));
     }
 
     /// The levels of two dependents alike but for their programmes are both

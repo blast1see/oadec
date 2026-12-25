@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use oadec_eac3::{FrameHeader, StreamType, frame::crc_ok};
+use oadec_eac3::{FrameHeader, StreamType, Syntax, frame::crc_ok};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
@@ -287,6 +287,32 @@ fn a_reserved_stream_type_is_a_sync_error_and_keeps_its_place() {
     status(&failing, 7);
     assert!(default.stdout == failing.stdout);
     assert!(default.stdout != legacy.stdout);
+}
+
+/// A frame whose header reads as AC-3 of the same size, its body damaged too,
+/// is concealed as one whose checksum alone fails, wherever it is. Its
+/// channels used to end a decode to standard output.
+#[test]
+fn a_frame_that_reads_as_ac3_does_not_change_the_channels() {
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let parts = frames(&source);
+    let args = ["decode", "-", "--format", "pcm", "-o", "-"];
+    for at in [1, 3, 20] {
+        let offset = parts[..at].iter().map(|(_, b)| b.len()).sum::<usize>();
+        let end = offset + parts[at].1.len();
+        let mut failing = source.clone();
+        failing[end - 1] ^= 1;
+        let mut misled = failing.clone();
+        // 448 kbit/s at 48 kHz, 5.1
+        misled[offset + 4..offset + 7].copy_from_slice(&[0x1E, 0x40, 0xE1]);
+        let header = FrameHeader::parse(&misled[offset..end]).unwrap();
+        assert_eq!(header.syntax, Syntax::Ac3);
+        assert_eq!(header.frame_bytes, end - offset);
+        let (failing, misled) = (run(&args, Some(&failing)), run(&args, Some(&misled)));
+        status(&failing, 7);
+        status(&misled, 7);
+        assert!(misled.stdout == failing.stdout, "frame {at}");
+    }
 }
 
 #[test]

@@ -60,10 +60,10 @@ Changes to the library's public items. The command line is not among them.
   conceals such a frame, as it does one with a failed CRC, where the checksum of
   its body or the frame sizes of a steady stream prove that it is there. So it is
   where the damaged header reads as that of another substream or of AC-3; one
-  programme used to lose the frame and another to gain it. The frame is reported as a sync error with its bytes
-  skipped, and the exit code is 7. This holds for files, pipes, every programme
-  and the object outputs. `--on-crc-error decode`, `verify` and streams of AC-3
-  alone are as they were.
+  programme used to lose the frame and another to gain it. The frame is reported
+  as a sync error with its bytes skipped, and the exit code is 7. This holds for
+  files, pipes, every programme and the object outputs. `--on-crc-error decode`,
+  `verify` and streams of AC-3 alone are as they were.
 - A sound E-AC-3 syncframe is no longer dropped because no sync word follows it,
   once the first access unit is known.
 - A decode of E-AC-3 to standard output no longer ends at an access unit that

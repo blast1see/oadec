@@ -1174,9 +1174,12 @@ before the frame sizes have been steady for eight access units.
 
 A frame whose header reads and whose CRC fails is what the header says, unless
 its body proves another size, or another place: a header damaged into one of
-AC-3, of another stream type or of the substream of another programme does not
-take the frame from its own. Where the body is damaged as well, the place
-proves this of a frame as long as the one that belongs there.
+AC-3, of another stream type and format or of the frame of another programme
+does not take the frame from its own. Where the body is damaged as well, the
+place proves this of a frame as long as the one that belongs there. In a stream of
+E-AC-3 alone, a frame that reads as AC-3 and whose CRC fails is never taken for
+one, unless another of AC-3 follows it: it has the place that comes next if a
+frame there has been as long, and is skipped if not.
 
 Each such frame counts as one sync error and as skipped bytes of its size, and
 not as a failed CRC; the decode says how many were concealed and exits 7:
