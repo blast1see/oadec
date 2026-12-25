@@ -2588,7 +2588,7 @@ pub fn write_as(
             let why = anyhow::anyhow!(
                 "the first frame carries no JOC payload and no usable JOC/OAMD structure followed ({} CRC failures, {} syncframes concealed)",
                 tally.crc_failures,
-                tally.crc_concealed
+                tally.crc_concealed + tally.headers_lost
             );
             if opts.render.is_some() {
                 why.context(crate::render::NO_OBJECTS)

@@ -106,6 +106,7 @@ use anyhow::Result;
 use oadec_eac3::FrameHeader;
 use oadec_truehd::{Extractor, Unit};
 
+#[doc(hidden)]
 pub use crate::eac3::LostFrame;
 use crate::eac3::{Split, Splitter};
 use crate::input::PassSummary;
@@ -197,6 +198,7 @@ impl<R: Read> Once<R> {
     /// For a pass that delivers the stream and conceals what is damaged of
     /// it, if `on`: its stages are told a syncframe whose own header does not
     /// read where it can be told ([`Stage::lost`]).
+    #[doc(hidden)]
     #[must_use]
     pub fn concealing(mut self, on: bool) -> Self {
         self.conceals = on;
@@ -330,6 +332,7 @@ pub trait Stage {
     ///
     /// # Errors
     /// Whatever ends the pass here; see the module.
+    #[doc(hidden)]
     fn lost(&mut self, frame: &LostFrame<'_>) -> Result<()> {
         let _ = frame;
         Ok(())

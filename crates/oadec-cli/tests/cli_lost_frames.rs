@@ -540,6 +540,31 @@ fn an_object_report_counts_the_bytes_of_a_lost_frame_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Where no object programme comes, both kinds of concealed frames are
+/// counted.
+#[test]
+fn a_stream_without_objects_counts_the_lost_frames_too() {
+    let dir = temp("no-objects");
+    let mut frames = frames(STEREO);
+    frames[0][400] ^= 1;
+    frames[5][0] = 0;
+    let input = dir.join("in.ec3");
+    std::fs::write(&input, frames.concat()).unwrap();
+    let (from, to) = (input.to_str().unwrap(), dir.join("out"));
+    let args = [
+        "decode",
+        from,
+        "--format",
+        "damf",
+        "-o",
+        to.to_str().unwrap(),
+    ];
+    let result = run(&args, None);
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(said.contains(" 2 syncframes concealed)"), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Of two programmes each keeps its own place.
 #[test]
 fn a_lost_frame_is_of_the_programme_its_place_says() {

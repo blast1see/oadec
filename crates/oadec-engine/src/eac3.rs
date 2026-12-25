@@ -185,6 +185,7 @@ fn cut_concealing(
                 bytes,
                 header,
                 crc,
+                ..
             } => {
                 progress.at(offset);
                 frames += 1;
@@ -354,6 +355,9 @@ pub(crate) enum Split<'a> {
         header: FrameHeader,
         /// Whether its checksum holds, where that was read.
         crc: Option<bool>,
+        /// A sync word follows it, or the end of the stream. One that conceals
+        /// takes a sound frame without.
+        followed: bool,
     },
     /// A syncframe whose own header does not read, from a splitter that is
     /// [`Splitter::concealing`]. It is counted as a sync error and as bytes
@@ -374,6 +378,7 @@ pub(crate) enum Split<'a> {
 
 /// A syncframe whose own header does not read ([`crate::erasure`]).
 #[derive(Debug)]
+#[doc(hidden)]
 pub struct LostFrame<'a> {
     /// Where it begins in the stream.
     pub offset: u64,
@@ -769,6 +774,7 @@ impl Splitter {
                 bytes,
                 header,
                 crc,
+                followed: next_ok,
             };
         }
     }
@@ -3157,6 +3163,11 @@ impl Walk {
 }
 
 impl Pass {
+    /// The syncframes of the programme, those concealed among them.
+    fn syncframes(&self) -> u64 {
+        self.independent + self.dependent + self.crc_concealed + self.headers_lost
+    }
+
     /// The findings of the pass by rule.
     pub(crate) fn diag(&self) -> &Diag {
         &self.diag
@@ -4055,11 +4066,12 @@ fn print_pass(
     err: &mut dyn Write,
 ) -> io::Result<()> {
     let Some((h, bsi)) = &p.first else {
-        if p.crc_concealed > 0 {
+        if p.crc_concealed + p.headers_lost > 0 {
             writeln!(
                 err,
                 "{name}: {} E-AC-3 syncframes concealed after CRC failure; {} samples written",
-                p.crc_concealed, p.samples
+                p.crc_concealed + p.headers_lost,
+                p.samples
             )?;
         } else {
             writeln!(err, "{}", no_frames(name))?;
@@ -4889,7 +4901,7 @@ impl Report {
         (p, sync_errors, skipped): (Pass, u64, u64),
         elapsed: f64,
     ) -> Option<Self> {
-        (p.independent + p.dependent + p.crc_concealed > 0).then(|| Self {
+        (p.syncframes() > 0).then(|| Self {
             name: name.to_string(),
             pass: Box::new(p),
             sync_errors,
@@ -5202,7 +5214,7 @@ pub fn decode_into(
             Ok(())
         },
     )?;
-    if p.independent + p.dependent + p.crc_concealed == 0 {
+    if p.syncframes() == 0 {
         // No whole syncframe: nothing to deliver and nothing to judge, which is
         // an unusable input (exit 2) and not a faulty run, as in a TrueHD decode.
         sink.nothing();
