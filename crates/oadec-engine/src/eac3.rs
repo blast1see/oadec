@@ -139,13 +139,26 @@ pub(crate) fn for_each_cut(
     policy: OnCrcError,
     on: impl FnMut(Cut<'_>) -> Result<()>,
 ) -> Result<(u64, u64, u64)> {
+    for_each_cut_read(source, policy, || Ok(()), on)
+}
+
+/// [`for_each_cut`], which calls `before_read` before every read of the
+/// source. An error of it ends the pass, and that read is not made.
+pub(crate) fn for_each_cut_read(
+    source: &Source,
+    policy: OnCrcError,
+    before_read: impl FnMut() -> Result<()>,
+    on: impl FnMut(Cut<'_>) -> Result<()>,
+) -> Result<(u64, u64, u64)> {
     if policy == OnCrcError::Conceal {
-        return cut_concealing(source, READ_BYTES, on);
+        return cut_concealing(source, READ_BYTES, before_read, on);
     }
     // told from two places that are two closures
     let on = std::cell::RefCell::new((on, Ok(())));
-    let totals = for_each_frame_and_gap(
+    let totals = frames_between_reads(
         source,
+        READ_BYTES,
+        before_read,
         |offset, bytes, header| {
             let (on, gap) = &mut *on.borrow_mut();
             std::mem::replace(gap, Ok(()))?;
@@ -166,11 +179,12 @@ pub(crate) fn for_each_cut(
     Ok(totals)
 }
 
-/// [`for_each_cut`] under [`OnCrcError::Conceal`], reading `read_bytes` at a
-/// time.
+/// [`for_each_cut_read`] under [`OnCrcError::Conceal`], reading `read_bytes`
+/// at a time.
 fn cut_concealing(
     source: &Source,
     read_bytes: usize,
+    mut before_read: impl FnMut() -> Result<()>,
     mut on: impl FnMut(Cut<'_>) -> Result<()>,
 ) -> Result<(u64, u64, u64)> {
     let mut progress = source.walk("reading", source.size().unwrap_or(0));
@@ -206,10 +220,13 @@ fn cut_concealing(
                 sync_error,
                 bytes,
             })?,
-            Split::Wait => match file.read(&mut piece)? {
-                0 => splitter.finish(),
-                read => splitter.push(&piece[..read]),
-            },
+            Split::Wait => {
+                before_read()?;
+                match file.read(&mut piece)? {
+                    0 => splitter.finish(),
+                    read => splitter.push(&piece[..read]),
+                }
+            }
             Split::End => break,
         }
     }
@@ -225,6 +242,17 @@ pub(crate) const READ_BYTES: usize = 4 << 20;
 fn frames_and_gaps(
     source: &Source,
     read_bytes: usize,
+    on_frame: impl FnMut(u64, &[u8], &FrameHeader) -> Result<()>,
+    on_gap: impl FnMut(u64, bool, u64),
+) -> Result<(u64, u64, u64)> {
+    frames_between_reads(source, read_bytes, || Ok(()), on_frame, on_gap)
+}
+
+/// [`frames_and_gaps`] with what [`for_each_cut_read`] calls.
+fn frames_between_reads(
+    source: &Source,
+    read_bytes: usize,
+    mut before_read: impl FnMut() -> Result<()>,
     mut on_frame: impl FnMut(u64, &[u8], &FrameHeader) -> Result<()>,
     mut on_gap: impl FnMut(u64, bool, u64),
 ) -> Result<(u64, u64, u64)> {
@@ -246,6 +274,7 @@ fn frames_and_gaps(
     let mut eof = false;
     loop {
         if buf.len() - at < 4096 && !eof {
+            before_read()?;
             eof = !fill(&mut buf, &mut at, &mut file, read_bytes)?;
         }
         let window = &buf[at..];
@@ -297,6 +326,7 @@ fn frames_and_gaps(
                 break;
             }
             let most = (header.frame_bytes - window.len()).max(read_bytes);
+            before_read()?;
             eof = !fill(&mut buf, &mut at, &mut file, most)?;
             continue;
         }
@@ -6162,20 +6192,25 @@ mod tests {
         let told_by_the_file = |stream: &[u8], read_bytes| {
             let source = Source::memory("a stream", stream.to_vec());
             let mut told = Vec::new();
-            let (_, sync_errors, skipped) = cut_concealing(&source, read_bytes, |cut| {
-                told.push(match cut {
-                    Cut::Frame(input) if input.is_lost() => {
-                        Told::Lost(input.offset(), input.bytes().len())
-                    }
-                    Cut::Frame(input) => Told::Frame(input.offset(), input.bytes().len()),
-                    Cut::Gap {
-                        offset,
-                        sync_error,
-                        bytes,
-                    } => Told::Gap(offset, sync_error, bytes),
-                });
-                Ok(())
-            })
+            let (_, sync_errors, skipped) = cut_concealing(
+                &source,
+                read_bytes,
+                || Ok(()),
+                |cut| {
+                    told.push(match cut {
+                        Cut::Frame(input) if input.is_lost() => {
+                            Told::Lost(input.offset(), input.bytes().len())
+                        }
+                        Cut::Frame(input) => Told::Frame(input.offset(), input.bytes().len()),
+                        Cut::Gap {
+                            offset,
+                            sync_error,
+                            bytes,
+                        } => Told::Gap(offset, sync_error, bytes),
+                    });
+                    Ok(())
+                },
+            )
             .expect("a pass over bytes in memory");
             (told, sync_errors, skipped)
         };
