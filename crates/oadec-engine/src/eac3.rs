@@ -3057,6 +3057,7 @@ impl Walk {
     }
 
     /// The `bytes` of a syncframe at `offset` whose header does not read.
+    #[cold]
     fn lost(&mut self, offset: u64, bytes: u64) {
         let at = Location::byte(offset);
         self.diag.add(RuleId::FrameSync, at, 1, || {

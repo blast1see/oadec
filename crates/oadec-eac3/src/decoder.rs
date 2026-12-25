@@ -500,6 +500,7 @@ impl Decoder {
         self.conceal_input(&FrameInput::new(bytes, header))
     }
 
+    #[cold]
     pub(crate) fn conceal_input(&mut self, input: &FrameInput<'_>) -> Result<Option<Decoded>> {
         let header = input.header;
         if input.crc_concealed(self.on_crc_error) {
@@ -531,6 +532,7 @@ impl Decoder {
         self.silence(header, bsi, crc_ok, Concealment::Syntax)
     }
 
+    #[cold]
     fn silence(
         &mut self,
         header: &FrameHeader,
