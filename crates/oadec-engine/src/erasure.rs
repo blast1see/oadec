@@ -696,20 +696,13 @@ impl Units {
         let one = &units[0].header;
         let micros = one.samples() as u64 * 1_000_000 / u64::from(one.sample_rate.max(1));
         let most = (LONGEST_MICROS / micros.max(1) + 2) as usize;
-        let mut lost = Vec::new();
         // where each frame would end
         let mut ends = Vec::new();
         let (mut end, mut k) = (0, next % units.len());
         let mut touched = 1;
         while touched <= most && end < WINDOW && !(on_ac3 && touched > 1) {
-            let slot = &units[k];
-            end += slot.header.frame_bytes;
+            end += units[k].header.frame_bytes;
             ends.push(end);
-            lost.push(Lost {
-                header: slot.header.clone(),
-                chanmap: slot.chanmap,
-                place: if k == 0 { Place::First } else { Place::At(k) },
-            });
             k = (k + 1) % units.len();
             touched += usize::from(k == 0);
         }
@@ -719,32 +712,47 @@ impl Units {
         let Ok(last) = ends.binary_search(&at) else {
             return Ok(None);
         };
-        lost.truncate(last + 1);
         let after = (next + last + 1) % units.len();
         let goes_on = view
             .slot(at, &header)
             .is_some_and(|slot| slot.repeats(&units[after]))
-            && self.goes_on(view, at + header.frame_bytes, after + 1)?;
-        Ok(goes_on.then_some(lost))
+            && self.goes_on(view, at + header.frame_bytes, after + 1, most)?;
+        let lost = |i: usize| {
+            let k = i % units.len();
+            Lost {
+                header: units[k].header.clone(),
+                chanmap: units[k].chanmap,
+                place: if k == 0 { Place::First } else { Place::At(k) },
+            }
+        };
+        Ok(goes_on.then(|| (next..=next + last).map(lost).collect()))
     }
 
     /// Whether the next sound frame from `at` on, where place `k` comes next,
     /// is that of its place, the frames before it as long as ever; or whether
     /// the stream ends with an access unit. Where another stream has begun
     /// whose frames are as long as those of this one, it is the order of the
-    /// substreams that says so.
-    fn goes_on(&self, view: View<'_>, mut at: usize, k: usize) -> Waits<bool> {
+    /// substreams that says so. Cores of AC-3 as long as the dependents
+    /// between them may be those of a stream of AC-3 alone, so that there a
+    /// dependent has to come, within the `most` access units of a damage.
+    fn goes_on(&self, view: View<'_>, mut at: usize, k: usize, most: usize) -> Waits<bool> {
         let units = &self.template;
+        let core = &units[0].header;
+        let alike = core.syntax != Syntax::Eac3 && core.frame_bytes == units[1].header.frame_bytes;
+        let within = if alike { most } else { STEADY as usize };
         let places = (k..).map(|k| k % units.len());
-        for k in places.take(STEADY as usize * units.len()) {
+        for k in places.take(within * units.len()) {
             if view.over && at == view.data.len() {
-                return Ok(k == 0);
+                return Ok(k == 0 && !alike);
             }
             if let Some(header) = view.header(at)?
                 && view.sound(at, &header)?
             {
                 let slot = view.slot(at, &header);
-                return Ok(slot.is_some_and(|slot| slot.is_another(&units[k])));
+                let there = slot.is_some_and(|slot| slot.is_another(&units[k]));
+                if !(there && alike && k == 0) {
+                    return Ok(there);
+                }
             }
             at += units[k].header.frame_bytes;
         }
@@ -803,30 +811,28 @@ impl Search<'_, '_> {
         Ok(())
     }
 
-    /// The sizes a frame of `slot` at `at` may have: those it has had, that
-    /// which ends where a frame stands by itself, and that which ends with
-    /// the stream.
+    /// The sizes a frame of `slot` at `at` may have: that which ends where
+    /// the first frame stands by itself, or else with the stream, and those
+    /// it has had that are less.
     fn sizes(&self, at: usize, place: Place, slot: &Slot) -> Waits<Vec<usize>> {
         let mut sizes: Vec<usize> = slot.sizes().collect();
-        let mut add = |size| {
-            if !sizes.contains(&size) {
-                sizes.push(size);
-            }
-        };
         // a frame of the largest size, and the sync word behind it
         let view = self.view;
         let reach = LARGEST + 2;
         view.get(at, reach)?;
         let window = &view.data[at..view.data.len().min(at + reach)];
+        let mut most = (view.over && window.len() <= LARGEST).then_some(window.len());
         let mut from = SMALLEST;
         while let Some(size) = find_sync(window, from) {
             from = size + 1;
             if self.units.stands(view, at + size, place.next())? {
-                add(size);
+                most = Some(size);
+                break;
             }
         }
-        if view.over && window.len() <= LARGEST {
-            add(window.len());
+        if let Some(most) = most {
+            sizes.retain(|&size| size < most);
+            sizes.push(most);
         }
         Ok(sizes)
     }
@@ -1660,6 +1666,79 @@ mod tests {
                 }
             }
             assert_eq!(alone, [3 * 4096], "reads of {read_bytes}");
+        }
+    }
+
+    /// Cores of AC-3 as long as the dependents between them say nothing of
+    /// whether one is missing: a core is not taken for a dependent where
+    /// AC-3 alone goes on, whichever of its frames are damaged.
+    #[test]
+    fn a_core_of_ac3_as_long_as_its_dependent_is_not_told_by_its_place() {
+        let on_ac3 = |units: u64| -> Vec<Vec<u8>> {
+            let dependents = with_dependent(units, 64, 128, 0x20);
+            let dependents = dependents.into_iter().skip(1).step_by(2);
+            let cores = (0..units).map(|i| core(false, i));
+            cores.zip(dependents).flat_map(|(a, b)| [a, b]).collect()
+        };
+        let ac3 = |n: u64| (0..n).map(|i| core(false, i)).collect::<Vec<_>>();
+        for (cores, damaged) in [
+            (10, &[1][..]),
+            (10, &[1, 3]),
+            (10, &[1, 3, 5, 7]),
+            (4, &[1, 3]),
+            (5, &[1, 3]),
+            (80, &[1, 3, 5, 7, 9, 11, 13, 15, 17, 19]),
+        ] {
+            let mut behind = ac3(cores);
+            for &at in damaged {
+                behind[at].fill(0xFF);
+            }
+            let told = split(&[on_ac3(10), behind].concat());
+            let lost = told.iter().any(|t| matches!(t, Told::Lost(..)));
+            assert!(!lost, "{cores}, {damaged:?}: {told:?}");
+        }
+        // where the dependents go on they are told, however many are gone
+        for damaged in [
+            &[21][..],
+            &[21, 23],
+            &(21..45).step_by(2).collect::<Vec<_>>(),
+        ] {
+            let mut frames = on_ac3(30);
+            let mut expected = vec![Sound(128); 60];
+            for &at in damaged {
+                frames[at].fill(0xFF);
+                expected[at] = lost(128);
+            }
+            assert_eq!(split(&frames), expected, "{damaged:?}");
+        }
+    }
+
+    /// Bytes in front of the last frame are no frame that has it inside,
+    /// though their checksum says so.
+    #[test]
+    fn the_last_sound_frame_is_not_taken_into_a_lost_one() {
+        for seen in [false, true] {
+            let mut frames = steady(6);
+            if seen {
+                frames[2] = frame(164, 0, 2);
+            }
+            let last = frame(64, 0, 9);
+            let mut long = [vec![1; 100], last.clone()].concat();
+            long[..LEAD].copy_from_slice(&frames[5][..LEAD]);
+            long[3] = 164 / 2 - 1;
+            let holds = (0..=u16::MAX).any(|word| {
+                long[50..52].copy_from_slice(&word.to_be_bytes());
+                CRC16.update_bytes(0, &long[2..]) == 0
+            });
+            assert!(holds, "a word makes the checksum hold");
+            long[..2].fill(0);
+            assert!(long.ends_with(&last));
+            frames.push(long);
+            let mut expected = between(6, &[Gap(100)], 1);
+            if seen {
+                expected[2] = Sound(164);
+            }
+            assert_eq!(split(&frames), expected, "a size seen before: {seen}");
         }
     }
 }
