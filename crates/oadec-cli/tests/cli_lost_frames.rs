@@ -669,6 +669,46 @@ fn seal(frame: &mut [u8]) {
     assert!(crc_ok(frame, &FrameHeader::parse(frame).unwrap()));
 }
 
+/// Damage beside a change of the channels does not hide it: a pipe ends at
+/// the first core of another layout, and at a dependent of other channels.
+#[test]
+fn a_pipe_ends_at_a_change_of_the_layout_with_damage_beside_it() {
+    let dir = temp("change");
+    // a core with the substreams of the one before it, and one with fewer
+    for (before, units) in [(JOC, 10), (SEVEN_ONE, 20)] {
+        let (before, behind) = (frames(before), frames(STEREO));
+        let expected = pcm(&dir, &before[..units].concat(), &[]).0.len();
+        for damaged in [&[][..], &[0], &[3], &(0..20).collect::<Vec<_>>()] {
+            let mut frames = [&before[..units], &behind[..20]].concat();
+            for at in damaged {
+                frames[units + at].extend([0x55; 30]);
+            }
+            let [_, pipe] = both(&dir, &frames.concat(), &[]);
+            assert_eq!(pipe.0.len(), expected, "{damaged:?}: {}", pipe.2);
+            assert_eq!(pipe.1, Some(7));
+        }
+    }
+    let mut frames = frames(SEVEN_ONE);
+    let expected = pcm(&dir, &frames[..20].concat(), &[]).0.len();
+    for at in (21..frames.len()).step_by(2) {
+        // the map of the two channels behind the core is that of two others
+        let bits = |f: &[u8], at: usize| f[at / 8] >> (7 - at % 8) & 1;
+        let frame = &mut frames[at];
+        let map = 45 + 5 + 1 + 8 * usize::from(bits(frame, 50)) + 1;
+        let set = (0..16).filter(|i| bits(frame, map + i) == 1);
+        let set: Vec<usize> = set.collect();
+        assert_eq!(set, [3, 4, 6], "the sides, and the pair of the rears");
+        for i in [6, 9] {
+            frame[(map + i) / 8] ^= 1 << (7 - (map + i) % 8);
+        }
+        seal(frame);
+        frame.extend([0x55; 30]);
+    }
+    let [_, pipe] = both(&dir, &frames.concat(), &[]);
+    assert_eq!(pipe.0.len(), expected, "other channels: {}", pipe.2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A core that ends where a read of the stream does lacks its dependent by
 /// the damage behind it as any other: a pipe goes on.
 #[test]
