@@ -112,7 +112,8 @@ pub enum LayoutChange {
     /// The output ends at the unit that changed, and the run is not clean
     /// (exit 7). Whoever receives headerless samples could not tell the new
     /// width from the old, so this is what a stream to standard output does
-    /// when nothing else is asked.
+    /// when nothing else is asked. An E-AC-3 group whose channels differ
+    /// because of damage in it is no change: it is taken as under `Fixed`.
     Stop,
     /// The output keeps the layout of the first unit where the codec offers
     /// it: an E-AC-3 programme writes silence in the channels a frame group
@@ -1581,6 +1582,10 @@ struct Groups {
     channels: Vec<oadec_eac3::ChannelLoc>,
     silence: Vec<f32>,
     changed: bool,
+    /// Where the groups begin of which a frame has damage behind it, or in
+    /// its own header: that the channels of one of them are others is no
+    /// change of the layout.
+    damaged: VecDeque<u64>,
     stopped: Option<(u64, u64)>,
     samples: u64,
     groups: u64,
@@ -1623,6 +1628,8 @@ impl Groups {
     fn group(&mut self, frame: &oadec_eac3::ProgramFrame) -> Result<()> {
         self.groups = self.groups.max(frame.index + 1);
         let start = frame.offset;
+        while self.damaged.pop_front_if(|at| *at < start).is_some() {}
+        let damaged = self.damaged.front() == Some(&start);
         let (chans, pcm) = eac3::output_channels(frame, self.core_only);
         let rate = frame.core().header.sample_rate;
         let (old, old_rate) = if let Some(opened) = self.opened {
@@ -1686,7 +1693,8 @@ impl Groups {
                 self.channels.clone_from(&chans);
             }
         } else if !self.core_only {
-            if frame.layout_changed && !self.changed {
+            let damaged = damaged && self.policy == LayoutChange::Stop;
+            if frame.layout_changed && !self.changed && !damaged {
                 self.changed = true;
                 let byte_offset = start;
                 self.event(StreamEvent::ConfigChange {
@@ -1746,6 +1754,8 @@ struct Ac3 {
     /// Every programme is a member, and not the one the options name.
     every: bool,
     input_crc_failures: u64,
+    /// Where the last independent syncframe began.
+    core: u64,
 }
 
 /// One programme of an AC-3 family stream as it arrives.
@@ -1801,6 +1811,7 @@ impl Ac3Lane {
                 channels: Vec::new(),
                 silence: Vec::new(),
                 changed: false,
+                damaged: VecDeque::new(),
                 stopped: None,
                 samples: 0,
                 groups: 0,
@@ -1974,6 +1985,7 @@ impl Ac3 {
             lanes,
             every,
             input_crc_failures: 0,
+            core: 0,
         }
     }
 
@@ -1995,6 +2007,26 @@ impl Ac3 {
         }
         lane.failed = Some(e);
         Ok(())
+    }
+
+    /// Notes the group of the syncframe at `offset`, which has damage behind
+    /// it or in its own header if `damaged`. It is one of the group at `core`,
+    /// or begins one.
+    fn group_of(
+        core: &mut u64,
+        lanes: &mut [Ac3Lane],
+        offset: u64,
+        header: &oadec_eac3::FrameHeader,
+        damaged: bool,
+    ) {
+        if header.stream_type != oadec_eac3::StreamType::Dependent {
+            *core = offset;
+        }
+        if damaged {
+            for lane in lanes {
+                lane.groups.damaged.push_back(*core);
+            }
+        }
     }
 
     /// Hands a syncframe to every lane.
@@ -2036,8 +2068,10 @@ impl Ac3 {
                     bytes,
                     header,
                     crc,
+                    followed,
                 } => {
                     walking.at(offset);
+                    Self::group_of(&mut self.core, &mut self.lanes, offset, &header, !followed);
                     let input = FrameInput::new(bytes, &header).at(offset).with_crc(crc);
                     if self.every && self.lanes[0].walk.conceals_crc(&input) {
                         self.input_crc_failures += 1;
@@ -2046,6 +2080,8 @@ impl Ac3 {
                 }
                 Split::Lost(lost) => {
                     walking.at(lost.offset);
+                    let header = &lost.header;
+                    Self::group_of(&mut self.core, &mut self.lanes, lost.offset, header, true);
                     Self::frame(self.every, &mut self.lanes, &lost.input(), sink)?;
                 }
             }
@@ -2067,6 +2103,7 @@ impl Ac3 {
             lanes,
             every,
             input_crc_failures: input_crc,
+            ..
         } = self;
         let elapsed = elapsed();
         let mut members = Vec::new();

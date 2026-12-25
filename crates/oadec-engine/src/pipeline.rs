@@ -410,6 +410,7 @@ impl Pass {
                             bytes: frame,
                             header,
                             crc,
+                            ..
                         } => {
                             progress.at(offset);
                             let unit = UnitRef {

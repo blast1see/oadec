@@ -313,6 +313,67 @@ fn bytes_that_prove_nothing_are_left_out_and_cost_no_sound_frame() {
             assert_eq!(actual.1, Some(7));
         }
     }
+    // eight bytes whose last two are the checksum of the header in front of
+    // them are none either
+    let frames = frames(STEREO);
+    let junk = vec![0, 0, 0, 0, 0, 0, 0xBB, 0x3C];
+    let stream = [frames[..20].concat(), junk, frames[20..].concat()].concat();
+    let (actual, _, said) = pcm(&dir, &stream, &[]);
+    assert!(actual == pcm(&dir, &frames.concat(), &[]).0, "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A core with no sync word behind it, or whose own header does not read,
+/// lacks its dependent by the damage, and is no change of the layout: a pipe
+/// goes on, and is as long as the stream. Any other core that stands alone
+/// ends it, as ever.
+#[test]
+fn a_pipe_goes_on_behind_a_core_whose_dependent_is_damaged() {
+    let dir = temp("lone-core");
+    for name in [SEVEN_ONE, JOC_ON_AC3] {
+        let sound = frames(name);
+        let clean = pcm(&dir, &sound.concat(), &[]).0;
+        let unit = clean.len() / (sound.len() / 2);
+        for lost in [&[25][..], &[25, 27], &[7]] {
+            let mut frames = sound.clone();
+            for &at in lost {
+                frames[at][0] = 0;
+                frames[at].drain(300..303);
+            }
+            let (actual, code, said) = pcm(&dir, &frames.concat(), &[]);
+            assert_eq!(actual.len(), clean.len(), "{name}, {lost:?}: {said}");
+            assert_eq!(code, Some(7));
+            let before = (lost[0] / 2) * unit;
+            assert!(actual[..before] == clean[..before], "{name}, {lost:?}");
+        }
+        if name == SEVEN_ONE {
+            let mut frames = sound.clone();
+            frames[24][0] = 0;
+            frames.remove(25);
+            let (actual, _, said) = pcm(&dir, &frames.concat(), &[]);
+            assert_eq!(actual.len(), clean.len(), "a lost core: {said}");
+        }
+        let cores = |junk: usize| {
+            let mut frames = sound.clone();
+            for at in (21..sound.len()).step_by(2) {
+                frames[at].clear();
+            }
+            frames[21] = vec![0; junk];
+            let [file, pipe] = both(&dir, &frames.concat(), &[]);
+            assert_eq!(file.0.len(), clean.len(), "{name}: {}", file.2);
+            pipe.0.len() / unit
+        };
+        assert_eq!((cores(0), cores(30)), (10, 11), "{name}");
+        // a dependent that is new, with damage behind it, waits for the next
+        let mut frames = sound.clone();
+        for at in (1..20).step_by(2) {
+            frames[at].clear();
+        }
+        frames[22..24].iter_mut().for_each(|f| f.fill(0));
+        let [_, pipe] = both(&dir, &frames.concat(), &[]);
+        let cores = |frames: &[Vec<u8>]| both(&dir, &frames.concat(), &[])[1].0.len();
+        assert_eq!(pipe.0.len() / 11, cores(&frames[..20]) / 10, "{name}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
