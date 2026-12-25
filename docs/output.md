@@ -17,6 +17,15 @@ stream's exact positions and ramps by default. `player` selects the timing
 measured on Dolby Reference Player at its default setting. E-AC-3 JOC uses
 stream timing with either value. See [Render timing](render.md#render-timing).
 
+## Where an E-AC-3 output begins
+
+A channel decode of E-AC-3 or AC-3 begins with the 256 samples of the decoder's
+delay (5.3 ms at 48 kHz), as FFmpeg's does. The object outputs and `--render`
+leave them out, as Dolby's decoder does, so the same moment comes 256 samples
+earlier in them than in the channel decode of the same file, and their output is
+256 samples shorter. Take the difference off before you line one up with the
+other ([`eac3.md`](eac3.md)).
+
 ## DAMF metadata only
 
 `oadec decode -p 3 --format damf --metadata-only -o OUT INPUT` writes

@@ -83,12 +83,11 @@ A damaged TrueHD stream still decodes, with silence in place of the audio that
 cannot be read. See [damaged access units](docs/truehd.md#damaged-access-units)
 for the one case that shortens the output.
 
-A damaged E-AC-3 stream decodes too. A damaged frame fades to silence
-and keeps its place, so the sound after it stays in time. Where the stream does
-not prove that a frame was there, its bytes are skipped and the output is
-shorter. See [frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc)
-and [frames whose header does not
-read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
+A damaged E-AC-3 stream decodes too. A damaged frame fades to silence and keeps
+its place, so the sound after it stays in time. Where the stream does not prove
+that a frame was there, its bytes are skipped and the output is shorter. See
+[frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames
+whose header does not read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
 
 **3. Write an output.**
 
@@ -157,12 +156,15 @@ gain and dither that Dolby adds on some titles. On the titles that Dolby's
 decoder refuses, it is byte-identical to truehdd.
 
 E-AC-3 is lossy, and decoders of it do not agree bit for bit, so the measure
-is the size of the difference. On 127 tracks, the JOC objects were compared
-with Dolby's object decoder. For the median object of a track, the difference
-is 104 dB below the signal on the median track and 80 dB on the worst.
+is the size of the difference. In November 2026 the JOC objects of forty
+seconds of each of 127 tracks were compared with Dolby's object decoder. For
+the median object of a track, the difference is 104 dB below the signal on the
+median track and 80 dB on the worst; single objects can be further away.
 
 The rendering exams compared 30-second windows of films held out from
-development with Dolby's renderer, under rules sealed beforehand. No 9.1.6
+development with Dolby's renderer, under rules sealed beforehand: in nine
+windows of ten, the difference had to be at least 30 dB below the signal on the
+worst loudspeaker and 35 dB on the others. No 9.1.6
 exam title had a bed with more channels than the LFE. With such a bed, 9.1.6
 is [known to differ](docs/render.md#the-916-targets-round-14) from Dolby's
 renderer.
