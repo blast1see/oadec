@@ -110,14 +110,11 @@ impl<'a> View<'a> {
     }
 
     /// Whether the frame `header` says begins at `at` is whole and its
-    /// checksum holds.
+    /// checksum proves it.
     fn sound(&self, at: usize, header: &FrameHeader) -> Waits<bool> {
-        if header.frame_bytes < SMALLEST {
-            return Ok(false);
-        }
-        Ok(self
-            .get(at, header.frame_bytes)?
-            .is_some_and(|bytes| self.spend(bytes.len()) && crc_ok(bytes, header)))
+        Ok(self.get(at, header.frame_bytes)?.is_some_and(|bytes| {
+            has_body(bytes) && self.spend(bytes.len()) && crc_ok(bytes, header)
+        }))
     }
 
     /// The place of the sound frame at `at`.
@@ -152,6 +149,13 @@ impl<'a> View<'a> {
         }
         Ok(None)
     }
+}
+
+/// Whether a frame has a body for its checksum to prove: bytes enough of its
+/// own behind the first [`LEAD`], and not one value over and over. A sync word
+/// in front of zeros reads as a frame of AC-3 whose checksums hold.
+fn has_body(bytes: &[u8]) -> bool {
+    bytes.len() >= SMALLEST && bytes[LEAD..].iter().any(|&byte| byte != bytes[LEAD])
 }
 
 /// The place of a substream's frame in the access unit.
@@ -257,10 +261,9 @@ impl Slot {
     fn proves(&self, view: View<'_>, body: &[u8], ahead: &[(FrameHeader, Levels)]) -> bool {
         let size = body.len();
         if self.header.syntax != Syntax::Eac3
-            || !(SMALLEST..=LARGEST).contains(&size)
+            || size > LARGEST
             || !size.is_multiple_of(2)
-            // nothing behind a header whose own checksum holds holds too
-            || body[LEAD..].iter().all(|&byte| byte == 0)
+            || !has_body(body)
         {
             return false;
         }
@@ -544,7 +547,7 @@ impl Units {
                     return Ok(as_read(None));
                 }
                 let holds = crc_ok(bytes, &header);
-                if holds && size >= SMALLEST {
+                if holds && has_body(bytes) {
                     let keep = !self.template.is_empty()
                         || header.stream_type != StreamType::Dependent
                             && self.opens(header.substream_id);
@@ -1569,5 +1572,54 @@ mod tests {
         };
         assert_eq!(sizes(0x34), [66, 64, 128]);
         assert_eq!(sizes(0x3E), [66, 64]);
+    }
+
+    /// A sync word in front of zeros reads as a frame of AC-3 of 128 bytes
+    /// whose checksums hold. It is none, and no frame is a header in front of
+    /// one value, unless a sync word follows it, as ever.
+    #[test]
+    fn a_fill_is_no_body() {
+        let zeros = |n: usize| [vec![0x0B, 0x77], vec![0; n - 2]].concat();
+        let steady = |n: u64| (0..n).map(|i| frame(256, 0, i)).collect::<Vec<_>>();
+        let around = |middle: Told| {
+            let mut told = vec![Sound(256); 12];
+            told.insert(10, middle);
+            told
+        };
+        let mut frames = steady(13);
+        frames[10] = zeros(256);
+        assert_eq!(split(&frames), around(lost(256)));
+        // nor does it end the damage before it
+        let mut frames = steady(14);
+        frames[10].fill(0xFF);
+        frames[11] = zeros(256);
+        let mut expected = around(lost(256));
+        expected.insert(10, lost(256));
+        assert_eq!(split(&frames), expected);
+        for n in [130, 200, 254] {
+            let mut frames = steady(12);
+            frames.insert(10, zeros(n));
+            assert_eq!(split(&frames), around(Gap(n)), "{n}");
+        }
+        let mut frames = steady(12);
+        frames.insert(10, zeros(200).repeat(300));
+        assert_eq!(split(&frames), around(Gap(60_000)));
+        let mut frames = steady(12);
+        frames.insert(10, zeros(128));
+        assert_eq!(split(&frames), around(Sound(128)));
+        // a header of E-AC-3 in front of another value
+        for value in [0xFF, 0x55, 0] {
+            let mut filled = frame(256, 0, 0);
+            filled[LEAD..].fill(value);
+            let holds = (0..=u16::MAX).any(|word| {
+                filled[6..LEAD].copy_from_slice(&word.to_be_bytes());
+                CRC16.update_bytes(0, &filled[2..]) == 0
+            });
+            assert!(holds, "a word makes the checksum hold");
+            filled.push(value);
+            let mut frames = steady(12);
+            frames.insert(10, filled);
+            assert_eq!(split(&frames), around(Gap(257)), "{value}");
+        }
     }
 }

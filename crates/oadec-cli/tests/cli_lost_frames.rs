@@ -612,3 +612,49 @@ fn a_lost_frame_is_of_the_programme_its_place_says() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A sync word in front of zeros reads as a frame of AC-3 of two channels
+/// whose checksums hold. A frame overwritten from behind its sync word is a
+/// lost one, and such bytes between two frames are none.
+#[test]
+fn a_sync_word_in_front_of_zeros_is_no_frame() {
+    let dir = temp("zeros");
+    let zeros = [vec![0x0B, 0x77], vec![0; 198]].concat();
+    for (name, lost) in [
+        (STEREO, &[20][..]),
+        (SEVEN_ONE, &[20, 21]),
+        (JOC, &[20]),
+        (JOC_ON_AC3, &[25]),
+    ] {
+        let frames = frames(name);
+        for &at in lost {
+            let (expected, ..) = pcm(&dir, &failing(&frames, &[at]), &[]);
+            let stream = changed(&frames, &[at], |f| f[2..].fill(0));
+            let (actual, code, said) = pcm(&dir, &stream, &[]);
+            assert!(actual == expected, "{name}, {at}: {said}");
+            assert_eq!(code, Some(7));
+        }
+        let (clean, ..) = pcm(&dir, &frames.concat(), &[]);
+        for n in [1, 5000] {
+            let stream = [
+                frames[..20].concat(),
+                zeros.repeat(n),
+                frames[20..].concat(),
+            ]
+            .concat();
+            let (actual, code, said) = pcm(&dir, &stream, &[]);
+            assert!(actual == clean, "{name}, {n} times: {said}");
+            assert_eq!(code, Some(7));
+        }
+    }
+    // a core of AC-3 is lost as it is with its sync word
+    let frames = frames(JOC_ON_AC3);
+    let whole = changed(&frames, &[24], |f| f.fill(0));
+    let behind = changed(&frames, &[24], |f| f[2..].fill(0));
+    let [whole, behind] = [whole, behind].map(|stream| both(&dir, &stream, &[]));
+    for (actual, expected) in behind.iter().zip(&whole) {
+        assert!(actual.0 == expected.0, "{}", actual.2);
+        assert_eq!(actual.1, Some(7));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
