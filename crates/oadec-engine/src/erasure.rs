@@ -1400,13 +1400,18 @@ mod tests {
                 .collect()
         };
         // where bytes stand between the two, and frames of the second are
-        // overwritten
+        // overwritten, all of them or all but their sync words
         let none =
-            |case, before: Vec<Vec<u8>>, mut behind: Vec<Vec<u8>>, damaged: Range<usize>, junk| {
-                behind[damaged].iter_mut().for_each(|f| f.fill(0));
-                let told = split(&[before, vec![vec![0; junk]], behind].concat());
-                let lost = told.iter().any(|t| matches!(t, Told::Lost(..)));
-                assert!(!lost, "{case}: {told:?}");
+            |case, before: Vec<Vec<u8>>, behind: Vec<Vec<u8>>, damaged: Range<usize>, junk| {
+                for left in [0, 2] {
+                    let mut behind = behind.clone();
+                    for frame in &mut behind[damaged.clone()] {
+                        frame[left..].fill(0xFF);
+                    }
+                    let told = split(&[before.clone(), vec![vec![0; junk]], behind].concat());
+                    let lost = told.iter().any(|t| matches!(t, Told::Lost(..)));
+                    assert!(!lost, "{case}: {told:?}");
+                }
             };
         let as_long = || both(10, 64, 64, REARS);
         none(
