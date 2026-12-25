@@ -83,6 +83,13 @@ A damaged TrueHD stream still decodes, with silence in place of the audio that
 cannot be read. See [damaged access units](docs/truehd.md#damaged-access-units)
 for the one case that shortens the output.
 
+A damaged E-AC-3 stream decodes too. A damaged frame fades to silence
+and keeps its place, so the sound after it stays in time. Where the stream does
+not prove that a frame was there, its bytes are skipped and the output is
+shorter. See [frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc)
+and [frames whose header does not
+read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
+
 **3. Write an output.**
 
 Decode a channel mix to WAVE. On a TrueHD track, `-p` chooses the mix. The
