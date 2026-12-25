@@ -322,9 +322,14 @@ pub(crate) enum Verdict {
     /// That many bytes are needed to tell.
     Wait(usize),
     /// What the framer reads them as. `crc` says whether the checksum of the
-    /// frame there holds, if it was read, and `keep` that the frame is taken
-    /// whatever follows it.
-    AsRead { crc: Option<bool>, keep: bool },
+    /// frame there holds, if it was read, `keep` that the frame is taken
+    /// whatever follows it, and `followed` that nothing is known to follow it
+    /// but a sync word or the end of the stream.
+    AsRead {
+        crc: Option<bool>,
+        keep: bool,
+        followed: bool,
+    },
     /// These frames, one after the other.
     Lost(Vec<Lost>),
     /// No frame up to the sound one that many bytes on.
@@ -528,24 +533,27 @@ impl Units {
     }
 
     fn verdict(&self, view: View<'_>, edge: bool) -> Waits<Verdict> {
-        let as_read = |crc| Verdict::AsRead { crc, keep: false };
+        let as_read = |crc, followed| Verdict::AsRead {
+            crc,
+            keep: false,
+            followed,
+        };
         // the place of a frame here, if it is known and there is a way to
         // prove one
         let next = || self.next.filter(|_| edge && view.left.get() > 0);
-        if !self.armed() || view.get(0, LEAD)?.is_none() {
-            return Ok(as_read(None));
+        // where no checksum of a whole frame may be computed there is nothing
+        // to add to what the framer reads
+        if !self.armed() || view.left.get() < LARGEST || view.get(0, LEAD)?.is_none() {
+            return Ok(as_read(None, true));
         }
-        let (mut crc, mut cut) = (None, false);
+        let (mut crc, mut cut, mut followed) = (None, false, true);
         if let Some(header) = view.header(0)? {
             let size = header.frame_bytes;
             if let Some(bytes) = view.get(0, size)? {
-                let followed = view
+                followed = view
                     .get(size, 2)?
                     .is_none_or(|after| after == [0x0B, 0x77].as_slice());
-                // the framer reads the checksum of a frame it takes anyway
-                if !view.spend(size) && !followed {
-                    return Ok(as_read(None));
-                }
+                view.spend(size);
                 let holds = crc_ok(bytes, &header);
                 if holds && has_body(bytes) {
                     let keep = !self.template.is_empty()
@@ -554,6 +562,7 @@ impl Units {
                     return Ok(Verdict::AsRead {
                         crc: Some(true),
                         keep,
+                        followed,
                     });
                 }
                 crc = Some(holds);
@@ -566,7 +575,7 @@ impl Units {
                     {
                         return Ok(Verdict::Lost(lost));
                     }
-                    return Ok(as_read(crc));
+                    return Ok(as_read(crc, true));
                 }
             } else {
                 cut = true;
@@ -585,7 +594,7 @@ impl Units {
         if cut && let Some((at, _)) = view.sound_from(1, view.data.len())? {
             return Ok(Verdict::Skip(at));
         }
-        Ok(as_read(crc))
+        Ok(as_read(crc, followed))
     }
 
     /// Whether the frame at `at`, where `next` comes next, stands by itself:
@@ -1620,6 +1629,37 @@ mod tests {
             let mut frames = steady(12);
             frames.insert(10, filled);
             assert_eq!(split(&frames), around(Gap(257)), "{value}");
+        }
+    }
+
+    /// Whether a sync word follows a frame is told from the bytes there, and
+    /// not from where a read of them ends.
+    #[test]
+    fn what_follows_a_frame_does_not_go_by_where_a_read_ends() {
+        let mut frames: Vec<Vec<u8>> = (0..12).map(|i| frame(4096, 0, i)).collect();
+        for at in [4, 8] {
+            frames.insert(at, vec![1; 3]);
+        }
+        frames[8].drain(..3);
+        let stream = frames.concat();
+        // a read ends with the fourth frame, or a byte behind it
+        for read_bytes in [4096, 4097, 8192, 4 * 4096, 4 * 4096 + 1, 1 << 20] {
+            let mut splitter = Splitter::new(read_bytes).concealing(true);
+            splitter.push(&stream);
+            splitter.finish();
+            let mut alone = Vec::new();
+            loop {
+                match splitter.next() {
+                    Split::Frame {
+                        offset,
+                        followed: false,
+                        ..
+                    } => alone.push(offset),
+                    Split::End => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(alone, [3 * 4096], "reads of {read_bytes}");
         }
     }
 }

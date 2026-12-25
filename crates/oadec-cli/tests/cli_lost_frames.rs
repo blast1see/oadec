@@ -8,7 +8,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use oadec_eac3::{FrameHeader, StreamType, Syntax, frame::crc_ok};
+use oadec_eac3::frame::{CRC16, crc_ok};
+use oadec_eac3::{FrameHeader, StreamType, Syntax};
 
 const STEREO: &str = "../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3";
 const SEVEN_ONE: &str = "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3";
@@ -656,5 +657,43 @@ fn a_sync_word_in_front_of_zeros_is_no_frame() {
         assert!(actual.0 == expected.0, "{}", actual.2);
         assert_eq!(actual.1, Some(7));
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Makes the checksum of an E-AC-3 frame hold.
+fn seal(frame: &mut [u8]) {
+    let end = frame.len() - 2;
+    frame[end..].fill(0);
+    let sum = CRC16.update_bytes(0, &frame[2..]);
+    frame[end..].copy_from_slice(&sum.to_be_bytes());
+    assert!(crc_ok(frame, &FrameHeader::parse(frame).unwrap()));
+}
+
+/// A core that ends where a read of the stream does lacks its dependent by
+/// the damage behind it as any other: a pipe goes on.
+#[test]
+fn a_pipe_goes_on_where_a_read_ends_in_front_of_the_damage() {
+    let dir = temp("read");
+    let sound = frames(SEVEN_ONE);
+    // frames of 4096 and 2048 bytes: the 683rd core ends at 4 MiB
+    let long = |frame: &[u8], size: usize| {
+        let mut frame = [frame, &vec![0; size - frame.len()]].concat();
+        let words = size / 2 - 1;
+        frame[2] = (frame[2] & !7) | (words >> 8) as u8;
+        frame[3] = words as u8;
+        seal(&mut frame);
+        frame
+    };
+    let mut frames: Vec<Vec<u8>> = (0..1400)
+        .map(|i| long(&sound[i % sound.len()], [4096, 2048][i % 2]))
+        .collect();
+    let lost = 2 * 682 + 1;
+    let at: usize = frames[..lost].iter().map(Vec::len).sum();
+    assert_eq!(at, 4 << 20);
+    frames[lost][0] = 0;
+    frames[lost].drain(300..303);
+    let (actual, code, said) = pcm(&dir, &frames.concat(), &[]);
+    assert_eq!(actual.len(), 700 * 1536 * 8 * 4, "{said}");
+    assert_eq!(code, Some(7));
     std::fs::remove_dir_all(dir).unwrap();
 }

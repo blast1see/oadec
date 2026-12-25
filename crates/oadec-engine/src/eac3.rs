@@ -403,11 +403,12 @@ struct Concealing {
     units: Units,
     /// Where the last frame ended, if nothing was left out since.
     edge: Option<u64>,
-    /// The place in the stream that was last judged, what of its checksum is
-    /// known, and whether the frame there is taken whatever follows it.
+    /// The place in the stream that was last judged, and what of the frame
+    /// there [`Verdict::AsRead`] says.
     judged: Option<u64>,
     crc: Option<bool>,
     keep: bool,
+    followed: bool,
     /// Where the stream has to reach before the next place can be judged.
     needs: u64,
     /// Where the last frame that was one for certain ended, and the bytes
@@ -632,10 +633,15 @@ impl Splitter {
                 c.needs = lo + bytes as u64;
                 Consulted::Wait
             }
-            Verdict::AsRead { crc, keep } => {
+            Verdict::AsRead {
+                crc,
+                keep,
+                followed,
+            } => {
                 c.judged = Some(lo);
                 c.crc = crc;
                 c.keep = keep;
+                c.followed = followed;
                 Consulted::AsRead
             }
             Verdict::Lost(lost) => {
@@ -758,8 +764,9 @@ impl Splitter {
             self.pass(fb);
             self.ended = self.eof && self.end() == Some(self.lo);
             let bytes = &self.data[(lo - self.start) as usize..][..fb as usize];
-            let mut crc = None;
+            let (mut crc, mut followed) = (None, next_ok);
             if let Some(c) = &mut self.concealing {
+                followed = c.followed;
                 let holds = c.crc.unwrap_or_else(|| crc_ok(bytes, &header));
                 if holds {
                     c.units.sound(bytes, &header);
@@ -774,7 +781,7 @@ impl Splitter {
                 bytes,
                 header,
                 crc,
-                followed: next_ok,
+                followed,
             };
         }
     }
