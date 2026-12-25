@@ -63,6 +63,10 @@ const IN_A_ROW: usize = 256;
 /// far behind a frame that reads as AC-3 the sound one that says if it is.
 const AHEAD: usize = 64 << 10;
 
+/// What a header that does not read counts for in bytes of checksums: about
+/// as long as it takes to find that out.
+const UNREAD: usize = 256;
+
 /// The most candidates for the first sound frame after a damage.
 const CANDIDATES: usize = 64;
 
@@ -90,6 +94,12 @@ pub(crate) struct View<'a> {
     pub(crate) left: &'a Cell<usize>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The headers that did not read.
+    static UNREADS: Cell<usize> = const { Cell::new(0) };
+}
+
 impl<'a> View<'a> {
     /// `len` bytes from `at`, or `None` where the stream has not that many.
     fn get(&self, at: usize, len: usize) -> Waits<Option<&'a [u8]>> {
@@ -106,8 +116,15 @@ impl<'a> View<'a> {
         left.is_some()
     }
 
+    /// The header at `at`, if one reads there.
     fn header(&self, at: usize) -> Waits<Option<FrameHeader>> {
-        Ok(self.get(at, LEAD)?.and_then(|b| FrameHeader::parse(b).ok()))
+        let header = self.get(at, LEAD)?.and_then(|b| FrameHeader::parse(b).ok());
+        if header.is_none() {
+            self.spend(UNREAD);
+            #[cfg(test)]
+            UNREADS.set(UNREADS.get() + 1);
+        }
+        Ok(header)
     }
 
     /// Whether the frame `header` says begins at `at` is whole and its
@@ -163,6 +180,9 @@ impl<'a> View<'a> {
                 from = at + 1;
                 if let Some(header) = self.header(at)? {
                     break header;
+                }
+                if self.left.get() == 0 {
+                    return Ok(None);
                 }
             };
             if self.sound(from - 1, &header)? {
@@ -1431,6 +1451,40 @@ mod tests {
         frames[1][..2].fill(0);
         // the frame in front of bytes that are no frame goes with them
         assert_eq!(split(&frames), between(0, &[Gap(128)], 10));
+    }
+
+    /// Sync words with no header behind them have their cost too, and are not
+    /// looked through any more once the credit is gone.
+    #[test]
+    fn sync_words_without_a_header_are_no_way_around_the_credit() {
+        let mut failing = frame(64, 0, 1);
+        failing[40] ^= 1;
+        let junk = [0x0B, 0x77, 0xFF, 0xFF].repeat(1 << 14);
+        let mut splitter = Splitter::new(4096).concealing(true);
+        splitter.push(&steady(12).concat());
+        splitter.push(&[failing.repeat(60), junk].concat());
+        splitter.push(&steady(12).concat());
+        splitter.finish();
+        while !matches!(splitter.next(), Split::End) {}
+        // all of it, and not much more headers than it is enough for
+        assert!(splitter.spent() > 4 << 20, "{}", splitter.spent());
+        assert!(UNREADS.get() < 1 << 16, "{}", UNREADS.get());
+        // nor in one look, which goes as far as two seconds of frames are long
+        let frames = |n: u64| (0..n).flat_map(|i| frame(4096, 0, i)).collect::<Vec<_>>();
+        UNREADS.set(0);
+        let mut splitter = Splitter::new(4096).concealing(true);
+        splitter.push(&frames(12));
+        splitter.push(&vec![0; 1 << 15]);
+        splitter.push(&[0x0B, 0x77, 0xFF, 0xFF].repeat(1 << 16));
+        splitter.push(&frames(12));
+        splitter.finish();
+        while matches!(splitter.next(), Split::Frame { .. }) {}
+        let credit = (4 << 20) / UNREAD;
+        assert!(
+            (credit / 2..credit + 16).contains(&UNREADS.get()),
+            "{}",
+            UNREADS.get()
+        );
     }
 
     /// Bytes that say a frame begins at every eighth of them cost a few times
