@@ -12,7 +12,7 @@ use oadec_truehd::{
 use crate::{
     damf, decode,
     eac3_objects::JocStream,
-    pipeline::{Ac3Gap, Codec, Framed, Head, Once, Pass, PassEnd, Stage, UnitRef},
+    pipeline::{Ac3Gap, Codec, Framed, Head, LostFrame, Once, Pass, PassEnd, Stage, UnitRef},
 };
 
 pub use crate::stream::SinkResult;
@@ -302,7 +302,9 @@ pub fn decode_object_reader<R: Read>(
     options: &ObjectStreamOptions,
     sink: &mut dyn ObjectSink,
 ) -> Result<ObjectEnd, ObjectError> {
-    let input = Once::new(ObjectInput(reader)).map_err(ObjectError::Io)?;
+    let input = Once::new(ObjectInput(reader))
+        .map_err(ObjectError::Io)?
+        .concealing(options.on_crc_error.unwrap_or_default() == OnCrcError::Conceal);
     let decoder = match input.codec() {
         Codec::TrueHd => ObjectDecoder::TrueHd(Box::default()),
         Codec::Ac3 => ObjectDecoder::Joc(Box::new(JocStream::new(options))),
@@ -551,10 +553,20 @@ impl Stage for ObjectStage<'_> {
                 stream.take(unit.index, au, &mut self.delivery)
             }
             (ObjectDecoder::Joc(stream), Head::Ac3(header)) => {
-                stream.take(unit, header, &mut self.delivery)
+                let input = oadec_eac3::FrameInput::new(unit.bytes, header)
+                    .at(unit.offset)
+                    .with_crc(unit.crc);
+                stream.take(&input, &mut self.delivery)
             }
             _ => unreachable!("the stage and framer follow the same codec"),
         }
+    }
+
+    fn lost(&mut self, frame: &LostFrame<'_>) -> anyhow::Result<()> {
+        if let ObjectDecoder::Joc(stream) = &mut self.decoder {
+            stream.lost(&frame.input(), &mut self.delivery)?;
+        }
+        Ok(())
     }
 
     fn gap(&mut self, gap: &Ac3Gap) {

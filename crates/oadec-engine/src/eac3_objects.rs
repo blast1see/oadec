@@ -29,13 +29,13 @@ use serde_json::{Value, json};
 use crate::behind::{Behind, Joined};
 use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
-use crate::eac3::for_each_frame;
+use crate::eac3::{Cut, for_each_cut};
 use crate::integrity::{Findings, Verdict};
 use crate::object_stream::{
     CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
     ObjectStreamOptions, Payload,
 };
-use crate::pipeline::{Ac3Gap, UnitRef};
+use crate::pipeline::Ac3Gap;
 
 mod tap;
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
@@ -1368,6 +1368,8 @@ struct Tally {
     decode_errors: u64,
     crc_failures: u64,
     crc_concealed: u64,
+    /// Syncframes concealed because their own header does not read.
+    headers_lost: u64,
     /// Frames that end inside their own tail. Out of spec, and decoded to the
     /// audio FFmpeg, Dolby and oadec agree on, so they are printed and are not
     /// a fault of the delivery (`docs/exit-codes.md`); `verify` still calls the
@@ -1416,6 +1418,7 @@ impl Tally {
             self.crc_concealed,
             "E-AC-3 syncframes concealed after CRC failure",
         );
+        f.note(self.headers_lost, crate::eac3::HEADERS_LOST);
         f.note(self.sync_errors, "sync errors");
         f.note(self.skipped, "bytes skipped");
         f.note(self.payload_errors, "metadata payload errors");
@@ -1562,9 +1565,19 @@ pub(crate) struct JocStream {
     programme: Option<JocProgramme>,
     core_samples: u64,
     last_group: Option<u64>,
-    gaps: VecDeque<Ac3Gap>,
+    gaps: VecDeque<Skipped>,
+    /// Where the last independent syncframe began.
+    independent: u64,
     fade_start: Option<u64>,
     rows: Vec<i32>,
+}
+
+/// Bytes skipped and not yet told.
+struct Skipped {
+    gap: Ac3Gap,
+    /// Where they are those of a syncframe whose header does not read, the
+    /// offset of its group, with which they are told.
+    group: Option<u64>,
 }
 
 struct JocProgramme {
@@ -1586,6 +1599,7 @@ impl JocStream {
             core_samples: 0,
             last_group: None,
             gaps: VecDeque::new(),
+            independent: 0,
             fade_start: None,
             rows: Vec::new(),
         }
@@ -1593,12 +1607,13 @@ impl JocStream {
 
     pub(crate) fn take(
         &mut self,
-        unit: &UnitRef<'_>,
-        header: &oadec_eac3::FrameHeader,
+        input: &oadec_eac3::FrameInput<'_>,
         out: &mut Delivery<'_>,
     ) -> Result<()> {
-        let input = oadec_eac3::FrameInput::new(unit.bytes, header).at(unit.offset);
-        self.decoder.push_input(&input)?;
+        if input.header().stream_type != oadec_eac3::StreamType::Dependent {
+            self.independent = input.offset();
+        }
+        self.decoder.push_input(input)?;
         self.groups(out)
     }
 
@@ -1617,16 +1632,43 @@ impl JocStream {
         // Only waiting group starts can separate queued gaps. Byte ranges
         // skipped before the same group share one finding.
         if let Some(previous) = self.gaps.back_mut()
-            && !self.decoder.buffered_group_after(previous.offset)
+            && previous.group.is_none()
+            && !self.decoder.buffered_group_after(previous.gap.offset)
         {
-            previous.bytes += gap.bytes;
+            previous.gap.bytes += gap.bytes;
         } else {
-            self.gaps.push_back(gap);
+            self.gaps.push_back(Skipped { gap, group: None });
         }
     }
 
-    fn tell_gaps(&mut self, unit: u64, before: u64, out: &mut Delivery<'_>) -> Result<()> {
-        while let Some(gap) = self.gaps.pop_front_if(|gap| gap.offset < before) {
+    /// A syncframe whose header does not read: its bytes are skipped, and it
+    /// has its place in its group.
+    pub(crate) fn lost(
+        &mut self,
+        input: &oadec_eac3::FrameInput<'_>,
+        out: &mut Delivery<'_>,
+    ) -> Result<()> {
+        let gap = Ac3Gap {
+            offset: input.offset(),
+            sync_error: true,
+            bytes: input.bytes().len() as u64,
+        };
+        let group = match input.header().stream_type {
+            oadec_eac3::StreamType::Dependent => self.independent,
+            _ => gap.offset,
+        };
+        let group = Some(group);
+        self.gaps.push_back(Skipped { gap, group });
+        self.take(input, out)
+    }
+
+    /// Tells the bytes skipped before the group that begins at `start`, and
+    /// those of its own frames.
+    fn tell_gaps(&mut self, unit: u64, start: u64, out: &mut Delivery<'_>) -> Result<()> {
+        let due = |skipped: &Skipped| skipped.gap.offset < start || skipped.group == Some(start);
+        let (told, kept) = self.gaps.drain(..).partition(due);
+        self.gaps = kept;
+        for Skipped { gap, .. } in told {
             out.gap(unit, gap.offset, gap.bytes, None)?;
         }
         Ok(())
@@ -1795,7 +1837,8 @@ impl JocStream {
         self.decoder.finish()?;
         self.groups(out)?;
         self.flush(out)?;
-        self.tell_gaps(self.last_group.map_or(0, |unit| unit + 1), u64::MAX, out)?;
+        let unit = self.last_group.map_or(0, |unit| unit + 1);
+        self.tell_gaps(unit, u64::MAX, out)?;
         self.report_decoder(out);
         Ok(())
     }
@@ -1822,8 +1865,9 @@ fn joc_pcm_with(
     measure: TapOptions,
     mut tap: Option<&mut dyn JocTap>,
 ) -> Result<JocPcm> {
-    let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts))
-        .with_crc_policy(opts.joc.on_crc_error.unwrap_or_default());
+    let policy = opts.joc.on_crc_error.unwrap_or_default();
+    let mut decoder =
+        ProgramDecoder::with_config(opts.core, core_config(opts)).with_crc_policy(policy);
     let mut pipeline: Option<Pipeline> = None;
     let mut channels: Vec<ChannelLoc> = Vec::new();
     let mut core: Vec<Vec<f64>> = Vec::new();
@@ -1925,10 +1969,12 @@ fn joc_pcm_with(
         core_samples += frame.samples();
         Ok(())
     };
-    for_each_frame(source, |_offset, bytes, header| {
-        decoder.push(bytes, header)?;
-        while let Some(frame) = decoder.pop() {
-            handle(&frame)?;
+    for_each_cut(source, policy, |cut| {
+        if let Cut::Frame(input) = cut {
+            decoder.push_input(&input)?;
+            while let Some(frame) = decoder.pop() {
+                handle(&frame)?;
+            }
         }
         Ok(())
     })?;
@@ -2124,7 +2170,7 @@ impl Written {
 
     /// Writes delivery findings using the checksum policy that produced the output.
     pub fn report_findings(&self, findings: &Findings, err: &mut dyn Write) -> io::Result<Verdict> {
-        if self.tally.crc_concealed > 0 {
+        if self.tally.crc_concealed + self.tally.headers_lost > 0 {
             crate::eac3::report_concealment(findings, true, self.losses.declared_loss(), err)
         } else {
             findings.report(err)
@@ -2243,8 +2289,8 @@ pub fn write_as(
     if opts.metadata_only {
         core.samples = false;
     }
-    let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
-        .with_crc_policy(opts.joc.on_crc_error.unwrap_or_default());
+    let policy = opts.joc.on_crc_error.unwrap_or_default();
+    let mut decoder = ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy);
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
@@ -2278,8 +2324,9 @@ pub fn write_as(
         }
         rate = d.header.sample_rate;
         for part in &frame.parts {
-            tally.crc_concealed += u64::from(part.decoded.crc_concealed);
-            if !part.decoded.crc_ok {
+            let lost = part.decoded.header_lost;
+            tally.crc_concealed += u64::from(part.decoded.crc_concealed && !lost);
+            if !part.decoded.crc_ok && !lost {
                 tally.crc_failures += 1;
                 if tally.first_error.is_none() {
                     tally.first_error = Some(format!("group {frame_index}: CRC failure"));
@@ -2485,9 +2532,15 @@ pub fn write_as(
 
     let mut frame_bytes = 0;
     let pass = (|| -> Result<(u64, u64)> {
-        let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
-            frame_bytes += bytes.len() as u64;
-            decoder.push(bytes, header)?;
+        let (_, sync_errors, skipped) = for_each_cut(source, policy, |cut| {
+            let Cut::Frame(input) = cut else {
+                return Ok(());
+            };
+            // the bytes of a frame whose header does not read are skipped
+            if !input.is_lost() {
+                frame_bytes += input.bytes().len() as u64;
+            }
+            decoder.push_input(&input)?;
             while let Some(frame) = decoder.pop() {
                 handle(&frame)?;
             }
@@ -2525,16 +2578,17 @@ pub fn write_as(
     let (concealed, _) = decoder.crc_concealment();
     tally.crc_failures += concealed.saturating_sub(tally.crc_concealed);
     tally.crc_concealed = concealed;
+    tally.headers_lost = decoder.headers_lost();
     // a dependent frame that would not decode is in no group, so the count
     // over the parts missed its checksum; a concealed one is not among these
     tally.crc_failures += stats.undecoded_crc_failures.values().sum::<u64>();
 
     let Some(mut sink) = sink else {
-        let e = if leading_frames > 0 || tally.crc_concealed > 0 {
+        let e = if leading_frames > 0 || tally.crc_concealed + tally.headers_lost > 0 {
             let why = anyhow::anyhow!(
                 "the first frame carries no JOC payload and no usable JOC/OAMD structure followed ({} CRC failures, {} syncframes concealed)",
                 tally.crc_failures,
-                tally.crc_concealed
+                tally.crc_concealed + tally.headers_lost
             );
             if opts.render.is_some() {
                 why.context(crate::render::NO_OBJECTS)
@@ -2626,6 +2680,7 @@ fn compat_policy(compat: JocCompat) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eac3::for_each_frame;
 
     use oadec_bits::BitWriter;
 

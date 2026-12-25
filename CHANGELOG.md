@@ -12,6 +12,9 @@ Semantic Versioning.
   loudspeakers more than 15 degrees from the measured direction they take, and
   `--json` and `--report` list the direction each takes in `hrir_directions`.
   The samples and the exit code are unchanged.
+- `oadec_eac3`: `Decoded::header_lost` and `ProgramDecoder::headers_lost` tell a
+  syncframe concealed because its header does not read from one whose CRC
+  fails.
 
 ### Changed
 
@@ -30,6 +33,21 @@ Semantic Versioning.
 
 ### Fixed
 
+- An E-AC-3 syncframe whose header does not read keeps its place. A damaged sync
+  word, a reserved field or a wrong frame size used to shorten the programme by
+  the frame, and a size too large took sound frames with it. `decode` now
+  conceals such a frame, as it does one with a failed CRC, where the checksum of
+  its body or the frame sizes of a steady stream prove that it is there. It is
+  reported as a sync error with the bytes of the frame skipped, and the exit
+  code is 7. This holds for files, pipes, every programme and the object
+  outputs. `--on-crc-error decode`, `verify` and streams of AC-3 alone are as
+  they were.
+- A sound E-AC-3 syncframe is no longer dropped because no sync word follows it,
+  once the first access unit is known.
+- A decode of E-AC-3 to standard output no longer ends at an access unit that
+  lacks a dependent because of damage in it. The samples go on, with silence in
+  the channels the access unit does not carry. It still ends where the channels
+  of the core itself change.
 - A stream of AC-3 or E-AC-3 whose coded channels change keeps its length. The
   frame that waited for transient pre-noise processing was dropped at every such
   change (1536 samples with six-block frames), and the groups after it were

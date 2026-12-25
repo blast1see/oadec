@@ -540,6 +540,19 @@ the frames, the bytes skipped and the sync errors are the ones `verify`
 counts in the same bytes; nothing waits for those reads that does not depend
 on them.
 
+Under the default CRC policy a decode also keeps the place of a syncframe
+whose header does not read
+([`eac3.md`](eac3.md#a-syncframe-whose-header-does-not-read)), from a file and
+from a stream by the same code, so there its counts of a damaged stream can
+differ from those of `verify`. Such a place is judged once the bytes the
+judgement depends on have arrived, or the stream has ended: the syncframe and
+the one after it as a rule, and the length of the damage, at most 4 MiB, where
+the bodies are overwritten. The result does not depend on the pieces the
+stream comes in. A sound stream waits for nothing it did not wait for.
+
+A stage of `oadec_engine::pipeline::Pass` is told of such a syncframe by
+`Stage::lost`, if the pass was asked for it with `Once::concealing`.
+
 ## Every presentation in one pass
 
 `decode -p all -o OUT.wav` decodes every presentation a TrueHD stream
@@ -683,13 +696,16 @@ uses an even container offset and twice the OAMD sample offset. Use
 `ObjectConfig::block_offset_factor` to convert decoded block offsets and
 ramp lengths to PCM samples. Each E-AC-3 group reports its metadata
 carrier's CRC status. Concealment of the carrier leaves that group without
-metadata. An element size discrepancy is reported by `size_ok`.
+metadata. A carrier concealed because its header does not read has that status
+too, and its bytes are told as a byte gap with the number of its own group,
+before that status. An element size
+discrepancy is reported by `size_ok`.
 
 PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
-E-AC-3 byte gaps are delivered with the first frame group starting after them,
+Other E-AC-3 byte gaps are delivered with the first frame group starting after them,
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them. A configuration change completes pending audio
 for the old configuration and returns `ObjectEnd::Stopped` with a typed

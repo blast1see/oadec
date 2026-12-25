@@ -258,7 +258,7 @@ fn accepted_crc_bad_headers_cannot_move_or_split_the_programme() {
 }
 
 #[test]
-fn a_reserved_stream_type_is_still_a_sync_error() {
+fn a_reserved_stream_type_is_a_sync_error_and_keeps_its_place() {
     let mut source =
         std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3")).unwrap();
     let parts = frames(&source);
@@ -279,7 +279,14 @@ fn a_reserved_stream_type_is_still_a_sync_error() {
     status(&legacy, 7);
     assert!(said.contains("sync errors"), "{said}");
     assert!(!said.contains("concealed after CRC failure"), "{said}");
-    assert_eq!(default.stdout, legacy.stdout);
+    // the header of its place makes the checksum hold: a frame is there, and
+    // the default policy withholds it as one whose checksum fails
+    source[offset + 2] ^= 0x80;
+    source[end - 1] ^= 1;
+    let failing = run(&args, Some(&source));
+    status(&failing, 7);
+    assert!(default.stdout == failing.stdout);
+    assert!(default.stdout != legacy.stdout);
 }
 
 #[test]

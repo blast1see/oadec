@@ -10,8 +10,9 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use oadec_diag::{Location, Provenance, Severity};
 use oadec_eac3::{
-    ChannelLoc, Coverage, Decoder, Eac3Error, FrameHeader, Options, ProgramConfig, ProgramDecoder,
-    ProgramFrame, RuleId, SubstreamKey, Syntax, find_sync,
+    ChannelLoc, Coverage, Decoder, Eac3Error, FrameHeader, FrameInput, OnCrcError, Options,
+    ProgramConfig, ProgramDecoder, ProgramFrame, RuleId, SubstreamKey, Syntax, find_sync,
+    frame::crc_ok,
 };
 use oadec_emdf::container::{self, ContainerError, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, Slope, SparseReading};
@@ -19,6 +20,7 @@ use oadec_emdf::oamd::Oamd;
 use serde_json::{Value, json};
 
 use crate::decode::{Format, Order, format_duration};
+use crate::erasure::{Lost, Units, Verdict, View};
 use crate::integrity::Findings;
 use crate::source::Source;
 
@@ -111,6 +113,108 @@ fn for_each_frame_and_gap(
     on_gap: impl FnMut(u64, bool, u64),
 ) -> Result<(u64, u64, u64)> {
     frames_and_gaps(source, READ_BYTES, on_frame, on_gap)
+}
+
+/// What a pass that delivers a stream is handed of it.
+pub(crate) enum Cut<'a> {
+    /// A syncframe; one whose own header does not read is
+    /// [`FrameInput::is_lost`], and is counted with the gaps.
+    Frame(FrameInput<'a>),
+    /// Bytes that are no syncframe, as [`for_each_frame_and_gap`] tells them.
+    Gap {
+        offset: u64,
+        sync_error: bool,
+        bytes: u64,
+    },
+}
+
+/// The syncframes of a file and what is between them, for a pass that
+/// delivers the stream under `policy`. Where that is to conceal, a frame
+/// whose header does not read is handed over where it can be told
+/// ([`crate::erasure`]), and the stream is cut as [`Splitter`] cuts one that
+/// arrives; else it is cut as [`for_each_frame`] cuts it. Returns what that
+/// returns.
+pub(crate) fn for_each_cut(
+    source: &Source,
+    policy: OnCrcError,
+    on: impl FnMut(Cut<'_>) -> Result<()>,
+) -> Result<(u64, u64, u64)> {
+    if policy == OnCrcError::Conceal {
+        return cut_concealing(source, READ_BYTES, on);
+    }
+    // told from two places that are two closures
+    let on = std::cell::RefCell::new((on, Ok(())));
+    let totals = for_each_frame_and_gap(
+        source,
+        |offset, bytes, header| {
+            let (on, gap) = &mut *on.borrow_mut();
+            std::mem::replace(gap, Ok(()))?;
+            on(Cut::Frame(FrameInput::new(bytes, header).at(offset)))
+        },
+        |offset, sync_error, bytes| {
+            let (on, gap) = &mut *on.borrow_mut();
+            if gap.is_ok() {
+                *gap = on(Cut::Gap {
+                    offset,
+                    sync_error,
+                    bytes,
+                });
+            }
+        },
+    )?;
+    on.into_inner().1?;
+    Ok(totals)
+}
+
+/// [`for_each_cut`] under [`OnCrcError::Conceal`], reading `read_bytes` at a
+/// time.
+fn cut_concealing(
+    source: &Source,
+    read_bytes: usize,
+    mut on: impl FnMut(Cut<'_>) -> Result<()>,
+) -> Result<(u64, u64, u64)> {
+    let mut progress = source.walk("reading", source.size().unwrap_or(0));
+    let mut file = source.open()?;
+    let mut piece = vec![0u8; read_bytes];
+    let mut splitter = Splitter::new(read_bytes).concealing(true);
+    let mut frames = 0;
+    loop {
+        match splitter.next() {
+            Split::Frame {
+                offset,
+                bytes,
+                header,
+                crc,
+                ..
+            } => {
+                progress.at(offset);
+                frames += 1;
+                on(Cut::Frame(
+                    FrameInput::new(bytes, &header).at(offset).with_crc(crc),
+                ))?;
+            }
+            Split::Lost(lost) => {
+                progress.at(lost.offset);
+                on(Cut::Frame(lost.input()))?;
+            }
+            Split::Gap {
+                offset,
+                sync_error,
+                bytes,
+            } => on(Cut::Gap {
+                offset,
+                sync_error,
+                bytes,
+            })?,
+            Split::Wait => match file.read(&mut piece)? {
+                0 => splitter.finish(),
+                read => splitter.push(&piece[..read]),
+            },
+            Split::End => break,
+        }
+    }
+    progress.finish(splitter.lo);
+    Ok((frames, splitter.sync_errors, splitter.skipped))
 }
 
 /// What one read asks the source for.
@@ -249,7 +353,16 @@ pub(crate) enum Split<'a> {
         offset: u64,
         bytes: &'a [u8],
         header: FrameHeader,
+        /// Whether its checksum holds, where that was read.
+        crc: Option<bool>,
+        /// A sync word follows it, or the end of the stream. One that conceals
+        /// takes a sound frame without.
+        followed: bool,
     },
+    /// A syncframe whose own header does not read, from a splitter that is
+    /// [`Splitter::concealing`]. It is counted as a sync error and as bytes
+    /// skipped, and no gap is told of it.
+    Lost(LostFrame<'a>),
     /// Bytes that are no syncframe: what `on_gap` of [`frames_and_gaps`] is
     /// told.
     Gap {
@@ -261,6 +374,79 @@ pub(crate) enum Split<'a> {
     Wait,
     /// The stream has ended, and everything in it was told.
     End,
+}
+
+/// A syncframe whose own header does not read ([`crate::erasure`]).
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct LostFrame<'a> {
+    /// Where it begins in the stream.
+    pub offset: u64,
+    /// Its bytes, as they came.
+    pub bytes: &'a [u8],
+    /// The header of its place in the access unit, with its size.
+    pub header: FrameHeader,
+    /// The channel map of that place.
+    pub(crate) chanmap: Option<u16>,
+}
+
+impl LostFrame<'_> {
+    /// The frame as a decoder takes it.
+    pub(crate) fn input(&self) -> FrameInput<'_> {
+        FrameInput::lost(self.bytes, &self.header, self.chanmap).at(self.offset)
+    }
+}
+
+/// What a [`Splitter`] that conceals knows beside the bytes.
+#[derive(Debug, Default)]
+struct Concealing {
+    units: Units,
+    /// Where the last frame ended, if nothing was left out since.
+    edge: Option<u64>,
+    /// The place in the stream that was last judged, and what of the frame
+    /// there [`Verdict::AsRead`] says.
+    judged: Option<u64>,
+    crc: Option<bool>,
+    keep: bool,
+    followed: bool,
+    /// Where the stream has to reach before the next place can be judged.
+    needs: u64,
+    /// Where the last frame that was one for certain ended, and the bytes
+    /// whose checksum was computed since.
+    taken: u64,
+    spent: u64,
+    /// All of those.
+    #[cfg(test)]
+    spent_in_all: u64,
+    /// Frames whose headers do not read, not yet told.
+    lost: std::collections::VecDeque<Lost>,
+}
+
+impl Concealing {
+    /// The bytes whose checksum may be computed in a look from `at`: no more
+    /// than 4 MiB and a quarter of those gone through since the last frame.
+    fn credit(&self, at: u64) -> usize {
+        let credit = ((4 << 20) + (at - self.taken) / 4).saturating_sub(self.spent);
+        usize::try_from(credit).unwrap_or(usize::MAX)
+    }
+
+    /// A frame ends at `edge`, one for certain if `sure`.
+    fn frame(&mut self, edge: u64, sure: bool) {
+        self.edge = Some(edge);
+        if sure {
+            self.taken = edge;
+            self.spent = 0;
+        }
+    }
+}
+
+/// What [`Splitter::consult`] came to.
+enum Consulted {
+    /// The bytes are what the framer reads them as.
+    AsRead,
+    Wait,
+    Lost(Lost),
+    Skip(u64),
 }
 
 /// [`frames_and_gaps`] for bytes that are pushed as they arrive.
@@ -291,6 +477,9 @@ pub(crate) struct Splitter {
     /// The step the reader is at has been filled for: a step that waited
     /// for bytes goes on where it waited, and is not filled for again.
     filled: bool,
+    /// Frames whose headers do not read are told where they can be, and a
+    /// sound one is taken whatever follows it.
+    concealing: Option<Box<Concealing>>,
     /// Sync errors and bytes skipped so far.
     pub(crate) sync_errors: u64,
     pub(crate) skipped: u64,
@@ -308,9 +497,17 @@ impl Splitter {
             finished: false,
             ended: false,
             filled: false,
+            concealing: None,
             sync_errors: 0,
             skipped: 0,
         }
+    }
+
+    /// For a pass that delivers the stream and conceals what is damaged of
+    /// it, if `on`: [`Split::Lost`] is told where it can be.
+    pub(crate) fn concealing(mut self, on: bool) -> Self {
+        self.concealing = on.then(Box::default);
+        self
     }
 
     /// The next bytes of the stream.
@@ -366,7 +563,13 @@ impl Splitter {
         let offset = self.lo;
         self.sync_errors += u64::from(sync_error);
         self.skipped += bytes;
-        self.lo += bytes;
+        self.pass(bytes);
+        if let Some(c) = &mut self.concealing
+            && bytes > 0
+        {
+            c.units.gap();
+            c.edge = None;
+        }
         Split::Gap {
             offset,
             sync_error,
@@ -374,8 +577,110 @@ impl Splitter {
         }
     }
 
+    /// The bytes it holds.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.data.len()
+    }
+
+    /// The bytes whose checksum was computed to conceal.
+    #[cfg(test)]
+    pub(crate) fn spent(&self) -> u64 {
+        self.concealing.as_ref().map_or(0, |c| c.spent_in_all)
+    }
+
+    /// Goes on `bytes` further, which may be past what was asked for.
+    fn pass(&mut self, bytes: u64) {
+        self.filled = false;
+        self.lo += bytes;
+        self.target = self.target.max(self.lo);
+    }
+
+    /// What is known of the bytes at the place the splitter is at, beside
+    /// what the framer reads there.
+    fn consult(&mut self) -> Consulted {
+        let (lo, end) = (self.lo, self.data_end());
+        let Some(c) = &mut self.concealing else {
+            return Consulted::AsRead;
+        };
+        if let Some(lost) = c.lost.pop_front() {
+            return Consulted::Lost(lost);
+        }
+        if self.ended || c.judged == Some(lo) {
+            return Consulted::AsRead;
+        }
+        if !self.finished && end < c.needs {
+            return Consulted::Wait;
+        }
+        let credit = c.credit(lo);
+        let left = std::cell::Cell::new(credit);
+        let view = View {
+            data: &self.data[(lo - self.start) as usize..],
+            over: self.finished,
+            left: &left,
+        };
+        let verdict = c.units.judge(view, c.edge == Some(lo));
+        if !matches!(verdict, Verdict::Wait(_)) {
+            let spent = (credit - left.get()) as u64;
+            c.spent += spent;
+            #[cfg(test)]
+            {
+                c.spent_in_all += spent;
+            }
+        }
+        match verdict {
+            Verdict::Wait(bytes) => {
+                c.needs = lo + bytes as u64;
+                Consulted::Wait
+            }
+            Verdict::AsRead {
+                crc,
+                keep,
+                followed,
+            } => {
+                c.judged = Some(lo);
+                c.crc = crc;
+                c.keep = keep;
+                c.followed = followed;
+                Consulted::AsRead
+            }
+            Verdict::Lost(lost) => {
+                c.lost = lost.into();
+                c.lost
+                    .pop_front()
+                    .map_or(Consulted::AsRead, Consulted::Lost)
+            }
+            Verdict::Skip(bytes) => Consulted::Skip(bytes as u64),
+        }
+    }
+
+    /// A frame at the place the splitter is at whose header does not read.
+    fn lost(&mut self, lost: Lost) -> Split<'_> {
+        let (offset, bytes) = (self.lo, lost.header.frame_bytes as u64);
+        self.sync_errors += 1;
+        self.skipped += bytes;
+        self.pass(bytes);
+        if let Some(c) = &mut self.concealing {
+            c.units.lost(&lost);
+            c.frame(self.lo, true);
+        }
+        self.ended = self.eof && self.end() == Some(self.lo);
+        Split::Lost(LostFrame {
+            offset,
+            bytes: self.bytes(offset, offset + bytes),
+            header: lost.header,
+            chanmap: lost.chanmap,
+        })
+    }
+
     /// What the next bytes are.
     pub(crate) fn next(&mut self) -> Split<'_> {
+        match self.consult() {
+            Consulted::AsRead => {}
+            Consulted::Wait => return Split::Wait,
+            Consulted::Lost(lost) => return self.lost(lost),
+            Consulted::Skip(bytes) => return self.gap(true, bytes),
+        }
         loop {
             if self.ended {
                 return Split::End;
@@ -453,16 +758,30 @@ impl Splitter {
                 };
                 (end - lo == fb && self.eof) || end - lo < fb + 2
             };
-            if !next_ok {
+            if !next_ok && !self.concealing.as_ref().is_some_and(|c| c.keep) {
                 return self.gap(true, 1);
             }
-            self.lo += fb;
-            self.filled = false;
+            self.pass(fb);
             self.ended = self.eof && self.end() == Some(self.lo);
+            let bytes = &self.data[(lo - self.start) as usize..][..fb as usize];
+            let (mut crc, mut followed) = (None, next_ok);
+            if let Some(c) = &mut self.concealing {
+                followed = c.followed;
+                let holds = c.crc.unwrap_or_else(|| crc_ok(bytes, &header));
+                if holds {
+                    c.units.sound(bytes, &header);
+                } else {
+                    c.units.failing(&header);
+                }
+                c.frame(self.lo, holds);
+                crc = Some(holds);
+            }
             return Split::Frame {
                 offset: lo,
-                bytes: self.bytes(lo, lo + fb),
+                bytes,
                 header,
+                crc,
+                followed,
             };
         }
     }
@@ -1623,6 +1942,9 @@ pub(crate) struct Pass {
     concealed: u64,
     crc_concealed: u64,
     crc_concealed_delivered: u64,
+    /// Syncframes concealed because their own header does not read, which
+    /// are sync errors and not failed checksums.
+    headers_lost: u64,
     input_crc_failures: u64,
     syntax_concealed: u64,
     first_syntax_concealed: Option<u64>,
@@ -1720,7 +2042,7 @@ fn account_sub(sub: &mut SubStats, index: u64, part: &oadec_eac3::Part, diag: &m
     if sub.header.is_none() {
         sub.header = Some(d.header.clone());
     }
-    if !d.crc_ok {
+    if !d.crc_ok && !d.header_lost {
         sub.crc_failures += 1;
         diag.add(RuleId::SubstreamCrc, at, 1, || "CRC failure".to_string());
         if sub.first_error.is_none() {
@@ -2564,21 +2886,24 @@ fn pass_listing(
     listed: usize,
     mut on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
-    // The walk is told from two places that are two closures: the syncframes
-    // of the bytes, and what is between them.
-    let walk = std::cell::RefCell::new(Walk::new(opts, config, on_crc_error, listed));
-    let (_, sync_errors, skipped) = for_each_frame_and_gap(
-        source,
-        |offset, bytes, header| {
-            let walk = &mut *walk.borrow_mut();
+    let mut walk = Walk::new(opts, config, on_crc_error, listed);
+    let (_, sync_errors, skipped) = for_each_cut(source, on_crc_error, |cut| match cut {
+        Cut::Frame(input) => {
             if !go_on(&walk.p) {
                 bail!("the pass was given up");
             }
-            walk.frame(offset, bytes, header, &mut on_pcm)
-        },
-        |offset, sync_error, bytes| walk.borrow_mut().gap(offset, sync_error, bytes),
-    )?;
-    walk.into_inner().end(sync_errors, skipped, &mut on_pcm)
+            walk.frame_input(input.offset(), &input, &mut on_pcm)
+        }
+        Cut::Gap {
+            offset,
+            sync_error,
+            bytes,
+        } => {
+            walk.gap(offset, sync_error, bytes);
+            Ok(())
+        }
+    })?;
+    walk.end(sync_errors, skipped, &mut on_pcm)
 }
 
 /// A pass over an AC-3 family stream, told one syncframe and one gap at a
@@ -2695,7 +3020,9 @@ impl Walk {
         // the independent frame before this one, if it waited for this one
         self.settle(Some(input), on_pcm)?;
         let damaged = self.dec.conceals_crc(input);
-        if damaged {
+        if input.is_lost() {
+            self.lost(offset, input.bytes().len() as u64);
+        } else if damaged {
             self.p.input_crc_failures += 1;
         }
         if let Some(h) = self.dec.header_for(input) {
@@ -2727,6 +3054,18 @@ impl Walk {
             self.held_at = Some(offset);
         }
         Ok(())
+    }
+
+    /// The `bytes` of a syncframe at `offset` whose header does not read.
+    #[cold]
+    fn lost(&mut self, offset: u64, bytes: u64) {
+        let at = Location::byte(offset);
+        self.diag.add(RuleId::FrameSync, at, 1, || {
+            "the header of the syncframe here does not read".to_string()
+        });
+        self.diag.add(RuleId::FrameSkipped, at, bytes, || {
+            format!("{bytes} bytes of a syncframe whose header does not read, which is silence in its place")
+        });
     }
 
     /// Bytes at `offset` that are no syncframe.
@@ -2777,6 +3116,7 @@ impl Walk {
         }
         let (count, first) = dec.crc_concealment();
         p.crc_concealed = count;
+        p.headers_lost = dec.headers_lost();
         let undelivered = p.crc_concealed.saturating_sub(p.crc_concealed_delivered);
         if undelivered > 0 {
             p.crc_failures += undelivered;
@@ -2831,6 +3171,11 @@ impl Walk {
 }
 
 impl Pass {
+    /// The syncframes of the programme, those concealed among them.
+    fn syncframes(&self) -> u64 {
+        self.independent + self.dependent + self.crc_concealed + self.headers_lost
+    }
+
     /// The findings of the pass by rule.
     pub(crate) fn diag(&self) -> &Diag {
         &self.diag
@@ -3080,7 +3425,7 @@ fn account(
     p.crc_concealed_delivered += frame
         .parts
         .iter()
-        .filter(|part| part.decoded.crc_concealed)
+        .filter(|part| part.decoded.crc_concealed && !part.decoded.header_lost)
         .count() as u64;
     p.disc.channels = p.disc.channels.max(frame.layout.channels.len());
     p.profile.coded(frame);
@@ -3098,7 +3443,7 @@ fn account(
             p.first_syntax_concealed.get_or_insert(index);
         }
         p.concealed += 1;
-        if !d.crc_ok {
+        if !d.crc_ok && !d.header_lost {
             crc_failure(p, index, diag);
         }
         p.heard += u64::from(d.pcm.first().is_some_and(|channel| !channel.is_empty()));
@@ -3444,6 +3789,7 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         p.crc_concealed,
         "E-AC-3 syncframes concealed after CRC failure",
     );
+    f.note(p.headers_lost, HEADERS_LOST);
     f.first_problem(p.first_fault.as_deref());
     f
 }
@@ -3663,6 +4009,10 @@ fn decorrelation_said(done: &[(oadec_eac3::DecorrelationStatus, u64)]) -> String
         .join("; ")
 }
 
+/// What is said of the syncframes concealed because their own header does
+/// not read.
+pub(crate) const HEADERS_LOST: &str = "E-AC-3 syncframes concealed whose header does not read";
+
 /// Reports failed checksums when programme discovery cannot deliver audio.
 pub(crate) fn unidentified_crc(error: anyhow::Error, count: u64) -> anyhow::Error {
     error.context(format!("{count} E-AC-3 syncframes failed CRC in the input"))
@@ -3724,11 +4074,12 @@ fn print_pass(
     err: &mut dyn Write,
 ) -> io::Result<()> {
     let Some((h, bsi)) = &p.first else {
-        if p.crc_concealed > 0 {
+        if p.crc_concealed + p.headers_lost > 0 {
             writeln!(
                 err,
                 "{name}: {} E-AC-3 syncframes concealed after CRC failure; {} samples written",
-                p.crc_concealed, p.samples
+                p.crc_concealed + p.headers_lost,
+                p.samples
             )?;
         } else {
             writeln!(err, "{}", no_frames(name))?;
@@ -4558,7 +4909,7 @@ impl Report {
         (p, sync_errors, skipped): (Pass, u64, u64),
         elapsed: f64,
     ) -> Option<Self> {
-        (p.independent + p.dependent + p.crc_concealed > 0).then(|| Self {
+        (p.syncframes() > 0).then(|| Self {
             name: name.to_string(),
             pass: Box::new(p),
             sync_errors,
@@ -4626,6 +4977,11 @@ impl Report {
 
     pub(crate) fn crc_concealed_syncframes(&self) -> u64 {
         self.pass.crc_concealed
+    }
+
+    /// Whether silence stands in for a syncframe that was not read.
+    pub(crate) fn conceals(&self) -> bool {
+        self.pass.crc_concealed + self.pass.headers_lost > 0
     }
 
     /// What the experimental decorrelation did, as the JSON reports say it;
@@ -4779,7 +5135,7 @@ pub fn decode(
         crate::decode::diagnose_clipping(watcher, file.clipping(), 0, None);
     }
     let findings = report.findings();
-    if report.pass.crc_concealed > 0 {
+    if report.conceals() {
         Ok(
             report_concealment(&findings, report.pass.samples > 0, false, err)?
                 == crate::integrity::Verdict::Clean,
@@ -4866,7 +5222,7 @@ pub fn decode_into(
             Ok(())
         },
     )?;
-    if p.independent + p.dependent + p.crc_concealed == 0 {
+    if p.syncframes() == 0 {
         // No whole syncframe: nothing to deliver and nothing to judge, which is
         // an unusable input (exit 2) and not a faulty run, as in a TrueHD decode.
         sink.nothing();
@@ -5672,6 +6028,7 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum Told {
         Frame(u64, usize),
+        Lost(u64, usize),
         Gap(u64, bool, u64),
     }
 
@@ -5698,7 +6055,10 @@ mod tests {
         read_bytes: usize,
         piece: usize,
     ) -> (Vec<Told>, u64, u64) {
-        let mut splitter = Splitter::new(read_bytes);
+        told_by(Splitter::new(read_bytes), stream, piece)
+    }
+
+    fn told_by(mut splitter: Splitter, stream: &[u8], piece: usize) -> (Vec<Told>, u64, u64) {
         let mut told = Vec::new();
         let take = |splitter: &mut Splitter, told: &mut Vec<Told>| loop {
             match splitter.next() {
@@ -5708,6 +6068,13 @@ mod tests {
                         &stream[offset as usize..offset as usize + bytes.len()]
                     );
                     told.push(Told::Frame(offset, bytes.len()));
+                }
+                Split::Lost(LostFrame { offset, bytes, .. }) => {
+                    assert_eq!(
+                        bytes,
+                        &stream[offset as usize..offset as usize + bytes.len()]
+                    );
+                    told.push(Told::Lost(offset, bytes.len()));
                 }
                 Split::Gap {
                     offset,
@@ -5778,6 +6145,81 @@ mod tests {
                         "{at}: the first call that differs"
                     );
                     assert_eq!(split, file, "{at}");
+                }
+            }
+        }
+    }
+
+    /// So a stream whose damaged syncframes are concealed, whatever is wrong
+    /// with it; and one with nothing wrong, and one of AC-3, is split as it is
+    /// without.
+    #[test]
+    fn a_stream_that_is_concealed_is_split_the_same_in_any_pieces() {
+        let fixture = |name: &str| {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../oadec-eac3/tests/fixtures/");
+            std::fs::read(format!("{dir}{name}")).expect("the fixture")
+        };
+        let told_by_the_file = |stream: &[u8], read_bytes| {
+            let source = Source::memory("a stream", stream.to_vec());
+            let mut told = Vec::new();
+            let (_, sync_errors, skipped) = cut_concealing(&source, read_bytes, |cut| {
+                told.push(match cut {
+                    Cut::Frame(input) if input.is_lost() => {
+                        Told::Lost(input.offset(), input.bytes().len())
+                    }
+                    Cut::Frame(input) => Told::Frame(input.offset(), input.bytes().len()),
+                    Cut::Gap {
+                        offset,
+                        sync_error,
+                        bytes,
+                    } => Told::Gap(offset, sync_error, bytes),
+                });
+                Ok(())
+            })
+            .expect("a pass over bytes in memory");
+            (told, sync_errors, skipped)
+        };
+        let ac3 = fixture("ac3-20-coupled.ac3");
+        let clean = fixture("eac3-71-tones.ec3");
+        const PAIR: usize = 2292 + 1804;
+        let core = 12 * PAIR;
+        let mut damaged = clean.clone();
+        // a core, a dependent, a size that takes in what follows, and bytes
+        // from the middle of one frame to the middle of another
+        damaged[core] = 0;
+        damaged[core + PAIR + 2292 + 2] |= 0xC0;
+        damaged[core + 3 * PAIR + 2] |= 7;
+        damaged[core + 6 * PAIR + 500..core + 8 * PAIR + 100].fill(0);
+        let mut junk = clean.clone();
+        junk.splice(core..core, vec![1; 700]);
+        let mut cut = clean[..core].to_vec();
+        cut.extend_from_slice(&[&[0; 8], &clean[core + 8..core + 2292]].concat());
+        let mut ac3_damaged = ac3.clone();
+        ac3_damaged[20_000..20_009].fill(0);
+        for (name, stream, lost) in [
+            ("clean", &clean, 0),
+            ("AC-3", &ac3, 0),
+            ("AC-3, damaged", &ac3_damaged, 0),
+            ("damaged", &damaged, 8),
+            ("junk", &junk, 0),
+            ("cut", &cut, 1),
+        ] {
+            let whole = told_by_the_file(stream, READ_BYTES);
+            let told = |told: &Told| matches!(told, Told::Lost(..));
+            assert_eq!(whole.0.iter().filter(|&t| told(t)).count(), lost, "{name}");
+            if !matches!(name, "damaged" | "junk" | "cut") {
+                assert_eq!(whole, told_by_the_splitter(stream, READ_BYTES, 1 << 20));
+            }
+            for read_bytes in [1, 4096, 9001] {
+                let of = |piece| {
+                    let splitter = Splitter::new(read_bytes).concealing(true);
+                    told_by(splitter, stream, piece)
+                };
+                let whole = of(usize::MAX);
+                assert_eq!(told_by_the_file(stream, read_bytes), whole);
+                for piece in [1, 7, 4096] {
+                    let at = name_of_reads(read_bytes, piece, name);
+                    assert_eq!(of(piece), whole, "{at}");
                 }
             }
         }
