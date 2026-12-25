@@ -59,7 +59,8 @@ const LARGEST: usize = 4096;
 const IN_A_ROW: usize = 256;
 
 /// How far from the first damaged byte the frames are looked for whose
-/// levels are tried where those from before the damage prove nothing.
+/// levels are tried where those from before the damage prove nothing, and how
+/// far behind a frame that reads as AC-3 the sound one that says if it is.
 const AHEAD: usize = 64 << 10;
 
 /// The most candidates for the first sound frame after a damage.
@@ -122,28 +123,43 @@ impl<'a> View<'a> {
         Slot::of(self.data.get(at..at + header.frame_bytes)?, header)
     }
 
-    /// Whether the first sound frame from `from` on is one of AC-3.
-    fn is_ac3_from(&self, from: usize) -> Waits<bool> {
-        let sound = self.sound_from(from, WINDOW)?;
-        Ok(sound.is_some_and(|(_, header)| header.syntax != Syntax::Eac3))
+    /// The first sync word from `from` on and up to `limit`.
+    fn sync_from(&self, from: usize, limit: usize) -> Waits<Option<usize>> {
+        match find_sync(self.data, from) {
+            Some(at) => Ok((at <= limit).then_some(at)),
+            None if self.over || self.data.len() > limit + 1 => Ok(None),
+            // twice as many, so that a long wait is not looked through at
+            // every piece that comes
+            None => Err((2 * self.data.len()).max(LARGEST).min(limit + 2)),
+        }
+    }
+
+    /// The syntax of the first sound frame from `from` on, looked for at no
+    /// more than [`CANDIDATES`] sync words: every frame that reads as AC-3 may
+    /// ask for it.
+    fn syntax_from(&self, mut from: usize) -> Waits<Option<Syntax>> {
+        let limit = from + AHEAD;
+        for _ in 0..CANDIDATES {
+            let Some(at) = self.sync_from(from, limit)? else {
+                return Ok(None);
+            };
+            if let Some(header) = self.header(at)?
+                && self.sound(at, &header)?
+            {
+                return Ok(Some(header.syntax));
+            }
+            from = at + 1;
+        }
+        Ok(None)
     }
 
     /// The first sound frame from `from` on and up to `limit`.
     fn sound_from(&self, mut from: usize, limit: usize) -> Waits<Option<(usize, FrameHeader)>> {
         for _ in 0..CANDIDATES {
             let header = loop {
-                let Some(at) = find_sync(self.data, from) else {
-                    return if self.over || self.data.len() > limit + 1 {
-                        Ok(None)
-                    } else {
-                        // twice as many, so that a long wait is not looked
-                        // through at every piece that comes
-                        Err((2 * self.data.len()).max(LARGEST).min(limit + 2))
-                    };
-                };
-                if at > limit {
+                let Some(at) = self.sync_from(from, limit)? else {
                     return Ok(None);
-                }
+                };
                 from = at + 1;
                 if let Some(header) = self.header(at)? {
                     break header;
@@ -590,13 +606,17 @@ impl Units {
                     // alone: its channels would be those of a header that is
                     // wrong. It has the place that comes next, as a failing
                     // one of E-AC-3 has, if a frame there has been as long.
-                    if !holds && self.is_foreign(&header) && !view.is_ac3_from(size)? {
+                    // It is the first of AC-3 where a sound one follows, and
+                    // may be where no sound frame does.
+                    if !holds && self.is_foreign(&header) {
+                        let after = view.syntax_from(size)?;
                         let next = self.next.filter(|_| edge);
-                        if let Some(lost) = next.and_then(|next| self.as_long(next, size)) {
+                        if after.is_none_or(|syntax| syntax == Syntax::Eac3)
+                            && let Some(lost) = next.and_then(|next| self.as_long(next, size))
+                        {
                             return Ok(Verdict::Lost(vec![lost]));
                         }
-                        // the last frame may as well be the first of AC-3
-                        if size < view.data.len() {
+                        if after == Some(Syntax::Eac3) {
                             return Ok(Verdict::Skip(size));
                         }
                     }
@@ -659,6 +679,7 @@ impl Units {
         let mut again = false;
         let places = (next + 1..).map(|k| k % units.len());
         for k in places.take(STEADY as usize * units.len()) {
+            let mut size = units[k].header.frame_bytes;
             if let Some(header) = view.header(at)?
                 && view.sound(at, &header)?
             {
@@ -669,8 +690,9 @@ impl Units {
                     return Ok(false);
                 }
                 again |= k == next;
+                size = header.frame_bytes;
             }
-            at += units[k].header.frame_bytes;
+            at += size;
         }
         Ok(again)
     }
@@ -1743,6 +1765,11 @@ mod tests {
         frames.insert(13, unread);
         expected.insert(13, Gap(160));
         assert_eq!(split(&frames), expected);
+        // with the second cut off
+        frames.truncate(13);
+        frames.push(core(true, 1)[..100].to_vec());
+        let told = told(&frames.concat(), usize::MAX);
+        assert_eq!(told[..13], expected[..13]);
     }
 
     /// Frames that have a place for their size alone prove nothing, so that
@@ -1760,7 +1787,17 @@ mod tests {
         splitter.push(&[frame(512, 0, 0), frame(512, 0, 3)].concat());
         splitter.push(&[foreign, failing].concat().repeat(1 << 13));
         splitter.finish();
-        while !matches!(splitter.next(), Split::End) {}
+        // but none is left out where the credit ends
+        let mut lost = 0;
+        loop {
+            match splitter.next() {
+                Split::Lost(_) => lost += 1,
+                Split::End => break,
+                Split::Gap { .. } => panic!("a frame is left out"),
+                _ => {}
+            }
+        }
+        assert!(lost > 100, "{lost}");
         assert!(splitter.spent() < 9 << 20, "{}", splitter.spent());
     }
 
@@ -1811,18 +1848,27 @@ mod tests {
         (expected[21], expected[23]) = (Failing(64), Failing(64));
         assert_eq!(split(&ends), expected);
         // or the stream soon after it
-        ends.truncate(23);
-        assert_eq!(split(&ends), expected[..23]);
-        // or where dependents begin
+        let mut ends: Vec<_> = units(20);
+        ends.extend([frame(64, 1, 20), frame(64, 1, 21)]);
+        ends[20][40] ^= 1;
+        assert_eq!(split(&ends), between(20, &[Failing(64)], 1));
+        // or where dependents of another format begin
         let mut begin: Vec<_> = (0..12).map(|i| frame(64, 0, i)).collect();
         for i in 0..8 {
-            begin.extend([dependent(0, i), frame(64, 0, i)]);
+            let mut other = dependent(0, i);
+            other[4] ^= 1 << 1;
+            seal(&mut other);
+            begin.extend([other, frame(64, 0, i)]);
         }
         for at in [12, 14] {
             begin[at][40] ^= 1;
         }
         let mut expected = vec![Sound(64); 28];
         (expected[12], expected[14]) = (Failing(64), Failing(64));
+        assert_eq!(split(&begin), expected);
+        // though the sizes change with them
+        begin[14] = frame(66, 0, 1);
+        expected[14] = Sound(66);
         assert_eq!(split(&begin), expected);
     }
 
