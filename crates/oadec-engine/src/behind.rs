@@ -270,10 +270,15 @@ impl<S: Target> Behind<S> {
     fn send(&mut self, remarks: &mut dyn Write) -> Result<()> {
         if let Some(Writer::Here(sink)) = &mut self.writer {
             let batch = std::mem::take(&mut self.batch);
-            let failed = write_batch(sink, &batch);
-            self.settle(Done { batch, failed }, remarks)?;
-            self.batch = self.spare.pop().expect("the batch came back");
-            return Ok(());
+            // as the thread does it: nothing is written after a failed write
+            let failed = if self.failed {
+                None
+            } else {
+                write_batch(sink, &batch)
+            };
+            let settled = self.settle(Done { batch, failed }, remarks);
+            self.batch = self.spare.pop().unwrap_or_default();
+            return settled;
         }
         // the batches already written first, so that what was said is said
         // without waiting
@@ -707,6 +712,95 @@ mod tests {
         assert!(matches!(w.writer, Some(Writer::Here(_))));
         let w = Behind::start(kept(), 1);
         assert!(matches!(w.writer, Some(Writer::Thread(_))));
+    }
+
+    /// After a write that failed the sink is written to no more, on a thread
+    /// or on this one, though the decode goes on; the error is handed out once.
+    #[test]
+    fn r19_nothing_is_written_after_a_write_that_failed() {
+        for (builder, here) in [(Builder::new(), false), (no_thread(), true)] {
+            let sink = Kept {
+                log: Arc::default(),
+                calls: 0,
+                fail_at: 2,
+                discarded: Arc::default(),
+            };
+            let log = Arc::clone(&sink.log);
+            let mut w = Behind::start_on(builder, sink, 1);
+            assert_eq!(matches!(w.writer, Some(Writer::Here(_))), here);
+            let mut heard = Heard::default();
+            let mut errors = Vec::new();
+            for unit in 0..20 {
+                w.write_frames([&[unit][..]].into_iter(), 1);
+                write!(w.remarks(), "unit {unit}").unwrap();
+                errors.extend(w.end_unit(&mut heard).err().map(|e| e.to_string()));
+                if here {
+                    // the batch came back and was taken up again
+                    assert_eq!(w.spare.len(), BATCHES - 1, "unit {unit}");
+                }
+            }
+            match w.join(&mut heard) {
+                Ok(Joined::Discarded(lines)) => assert_eq!(lines, [HELD]),
+                Ok(Joined::Sink(_)) => panic!("a sink that failed was kept"),
+                Err(e) => errors.push(e.to_string()),
+            }
+            assert_eq!(errors, ["call 2 failed"], "here {here}");
+            assert_eq!(heard.0.concat(), "unit 0", "here {here}");
+            assert_eq!(*log.lock().unwrap(), ["frames 1 [[0]]", "frames 1 [[1]]"]);
+        }
+    }
+
+    /// Where what the decode says cannot be said, no write has failed: the
+    /// run ends on that error, on a thread or on this one, and the sink is
+    /// not discarded.
+    #[test]
+    fn r19_a_line_that_cannot_be_said_discards_no_sink() {
+        struct Deaf;
+        impl Write for Deaf {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("nobody hears"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for (builder, here) in [(Builder::new(), false), (no_thread(), true)] {
+            let sink = Kept {
+                log: Arc::default(),
+                calls: 0,
+                fail_at: usize::MAX,
+                discarded: Arc::default(),
+            };
+            let (log, discarded) = (Arc::clone(&sink.log), Arc::clone(&sink.discarded));
+            let mut w = Behind::start_on(builder, sink, 1);
+            write!(w.remarks(), "a line").unwrap();
+            let mut pass = Ok(());
+            for unit in 0..20 {
+                w.write_frames([&[unit][..]].into_iter(), 1);
+                pass = w.end_unit(&mut Deaf);
+                if pass.is_err() {
+                    break;
+                }
+            }
+            // as the callers do it: the error of the join, or that of the pass
+            let ended = w.join(&mut Deaf).and_then(|joined| {
+                assert!(matches!(joined, Joined::Sink(_)), "here {here}");
+                pass
+            });
+            assert_eq!(
+                ended.unwrap_err().to_string(),
+                "nobody hears",
+                "here {here}"
+            );
+            assert!(!*discarded.lock().unwrap(), "here {here}");
+            // every write up to the one the decode had come to, in order
+            let log = log.lock().unwrap();
+            assert!(!log.is_empty());
+            for (unit, line) in log.iter().enumerate() {
+                assert_eq!(*line, format!("frames 1 [[{unit}]]"), "here {here}");
+            }
+        }
     }
 
     /// Whatever fails where, the writer behind the decode says the same
