@@ -23,7 +23,9 @@ What is run, per stream:
 
 PCM goes to the null device, so the figure is the decoder's and not the
 disk's. The object formats seek back to finish their headers and are written
-to `--tmp`; their figures include the writing. `decode` checks the stream on a
+to a folder of the run's own, made inside `--tmp` and emptied before every
+run; their figures include the writing, and what `--tmp` already holds is left
+alone. `decode` checks the stream on a
 second thread while it decodes (`docs/exit-codes.md`), so its processor time
 is that of both.
 
@@ -62,6 +64,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -346,7 +349,8 @@ def main():
     ap.add_argument('--min-seconds', type=float, default=30.0)
     ap.add_argument('--max-seconds', type=float, default=1200.0)
     ap.add_argument('--verify-floor', type=float)
-    ap.add_argument('--tmp', help='where the object formats are written')
+    ap.add_argument('--tmp', help='make the folder the object formats are written to in here '
+                         '(default: the system temporary directory)')
     ap.add_argument('--names', action='store_true', help='record the file names')
     ap.add_argument('--out')
     ap.add_argument('paths', nargs='*')
@@ -366,13 +370,18 @@ def main():
     tools = {}
     if args.refs:
         tools = {name: shutil.which(name) for name in ('ffmpeg', 'truehdd')}
-    tmp = Path(args.tmp or os.path.join(os.environ.get('TEMP', '/tmp'), f'oadec-bench-{os.getpid()}'))
-    tmp.mkdir(parents=True, exist_ok=True)
 
     streams = select(exes[-1], args.paths, args)
     if not streams:
         print('no stream of the length asked for', file=sys.stderr)
         return 2
+    # The folder is emptied before every run, so it is never the one given,
+    # which may hold files of the user's.
+    if args.tmp:
+        os.makedirs(args.tmp, exist_ok=True)
+    own = tempfile.TemporaryDirectory(prefix='oadec-bench-', dir=args.tmp,
+                                      ignore_cleanup_errors=True)
+    tmp = Path(own.name)
     failed = [f'{name} is not installed' for name, path in tools.items() if not path]
     report = {'schema': 1, 'machine': machine(), 'runs': args.runs,
               'binaries': [binary(e) for e in exes], 'workloads': []}
@@ -431,7 +440,7 @@ def main():
                     failed.append(f'{work["alias"]}: {label} exited {row["exit"]}')
                 work['references'].append(row)
         report['workloads'].append(work)
-    shutil.rmtree(tmp, ignore_errors=True)
+    own.cleanup()
     report['failed'] = failed
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=1), encoding='utf-8')

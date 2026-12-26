@@ -32,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,7 +79,12 @@ def run(args):
     streams = [s for s in streams if s.stat().st_size <= args.max_bytes]
     if not streams:
         sys.exit('no stream under the size limit')
-    tmp = Path(args.tmp)
+    # The folder is emptied before every command, so it is never the one given,
+    # which may hold files of the user's.
+    os.makedirs(args.tmp, exist_ok=True)
+    own = tempfile.TemporaryDirectory(prefix='oadec-cov-', dir=args.tmp,
+                                      ignore_cleanup_errors=True)
+    tmp = Path(own.name)
     cargo = ['cargo', 'llvm-cov']
     # The environment an instrumented build needs, taken once: building once
     # and running the binary itself is a hundred times quicker than asking
@@ -106,7 +112,7 @@ def run(args):
             # and 7 are verdicts; anything else did not run
             failed += r.returncode not in (0, 2, 4, 7)
         print(f'[{n}/{len(streams)}] {stream.suffix}', flush=True)
-    shutil.rmtree(tmp, ignore_errors=True)
+    own.cleanup()
     subprocess.run([*cargo, 'report', '--release', '--lcov', '--output-path', args.lcov],
                    cwd=ROOT, env=env, check=True)
     print(f'{len(streams)} streams, {ran} commands, {failed} did not run')
@@ -181,7 +187,7 @@ def main():
     sub = ap.add_subparsers(dest='command', required=True)
     r = sub.add_parser('run', help='run an instrumented build over the streams')
     r.add_argument('--lcov', required=True, help='where to write the line counts')
-    r.add_argument('--tmp', required=True, help='where the decodes are written')
+    r.add_argument('--tmp', required=True, help='make the folder the decodes are written to in here')
     r.add_argument('--max-bytes', type=int, default=200 << 20,
                    help='leave out streams larger than this (default 200 MiB)')
     r.add_argument('paths', nargs='+')
