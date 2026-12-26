@@ -24,7 +24,10 @@ use oadec_synth::{
     },
 };
 
-use support::carrier::{self, FIXTURE_71, FIXTURE_512};
+use support::{
+    carrier::{self, FIXTURE_71, FIXTURE_512},
+    joc_writer::{PayloadSpec, Quant, write_joc},
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Capture {
@@ -596,6 +599,117 @@ fn joc_flushes_the_old_configuration_before_stopping() {
     assert_eq!(stats.samples, 3 * 1536 - 256);
     assert!(*out.blocks.last().unwrap() < 1536);
     assert!(out.payloads.iter().all(|p| p.0 < 3));
+}
+
+/// A frame carries one JOC payload (TS 103 420, table 55). Where it carries
+/// two, the objects are those of the first, as `emdf.payload_frequency` says.
+#[test]
+fn the_first_of_two_joc_payloads_makes_the_objects() {
+    let bytes = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let own = carrier::joc_payloads(&bytes)[0].clone().unwrap();
+    let own = oadec_emdf::joc::JocHeader::parse(&own).unwrap();
+    // payloads small enough for a frame to carry two: one gain in one band
+    let of_gain = |gain: f64, g: usize| {
+        let row = |k: usize| {
+            let input = |ch| {
+                if ch == k % own.num_channels {
+                    gain
+                } else {
+                    0.0
+                }
+            };
+            (0..own.num_channels).map(input).collect()
+        };
+        let gains: Vec<Vec<f64>> = (0..own.num_objects).map(row).collect();
+        write_joc(&PayloadSpec::dense_static(
+            own.dmx_config,
+            &gains,
+            Quant::Coarse,
+            0,
+            g as u16,
+        ))
+    };
+    let oamd = payload(own.num_objects);
+    let with = |of: &dyn Fn(usize) -> Vec<Vec<u8>>| {
+        carrier::with_containers(&bytes, |g| {
+            let of = of(g);
+            let mut all = vec![(PAYLOAD_ID_OAMD, &oamd[..])];
+            all.extend(of.iter().map(|p| (PAYLOAD_ID_JOC, &p[..])));
+            Some(carrier::emdf_container(&all))
+        })
+        .unwrap()
+    };
+    let (plain, louder) = (|g| of_gain(0.5, g), |g| of_gain(1.0, g));
+    let (a, b) = (with(&|g| vec![plain(g)]), with(&|g| vec![louder(g)]));
+    let (ab, ba) = (
+        with(&|g| vec![plain(g), louder(g)]),
+        with(&|g| vec![louder(g), plain(g)]),
+    );
+    let [a, b, ab, ba] = [a, b, ab, ba].map(|bytes| read(&bytes, &[4096]).1.pcm);
+    assert!(!a.is_empty() && a != b);
+    assert!(ab == a && ba == b);
+}
+
+/// The object stream of a JOC programme whose sampling frequency changes ends
+/// there, with what the frames before the change alone give. The change is
+/// said by a frame whose checksum holds: a damaged one that says another rate
+/// ends nothing.
+#[test]
+fn joc_ends_where_the_sampling_frequency_changes() {
+    let whole = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&whole).unwrap();
+    let half = groups.len() / 2;
+    let start = groups[half][0].0;
+    let saying_44100 = |frames: &[Vec<(usize, oadec_eac3::FrameHeader)>], sound: bool| {
+        let mut bytes = whole.clone();
+        for (at, header) in frames.iter().flatten() {
+            let frame = &mut bytes[*at..at + header.frame_bytes];
+            frame[4] |= 0x40;
+            if sound {
+                oadec_eac3::repair::fix_crcs(frame).unwrap();
+            }
+        }
+        bytes
+    };
+    let ObjectEnd::Complete(before) = read(&whole[..start], &[4096]).0 else {
+        panic!("the first half ends")
+    };
+    let (_, want) = read(&whole[..start], &[4096]);
+    let (end, out) = read(&saying_44100(&groups[half..], true), &[4096]);
+    let ObjectEnd::Stopped { stats, change } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(change.reason, ObjectStopReason::SampleRate);
+    assert_eq!(change.unit, half as u64);
+    assert_eq!(stats.samples, before.samples);
+    assert!(out.pcm == want.pcm);
+    assert_eq!(out.payloads, want.payloads);
+
+    let sound = read(&whole, &[4096]).1;
+    let (end, out) = read(&saying_44100(&groups[half..=half], false), &[4096]);
+    assert!(matches!(end, ObjectEnd::Complete(_)), "{end:?}");
+    assert_eq!(out.pcm.len(), sound.pcm.len());
+}
+
+/// The objects as samples in memory end at the change too.
+#[test]
+fn joc_pcm_ends_where_the_sampling_frequency_changes() {
+    use oadec_engine::{damf::Options, eac3_objects::joc_pcm};
+    let whole = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&whole).unwrap();
+    let start = groups[groups.len() / 2][0].0;
+    let mut bytes = whole.clone();
+    for (at, header) in groups[groups.len() / 2..].iter().flatten() {
+        let frame = &mut bytes[*at..at + header.frame_bytes];
+        frame[4] |= 0x40;
+        oadec_eac3::repair::fix_crcs(frame).unwrap();
+    }
+    let of = |bytes: Vec<u8>| {
+        joc_pcm(&Source::memory("rate", bytes), &Options::default()).expect("the objects decode")
+    };
+    let (got, want) = (of(bytes), of(whole[..start].to_vec()));
+    assert_eq!(got.rate, 48_000);
+    assert!(got.objects == want.objects && got.core == want.core);
 }
 
 #[test]

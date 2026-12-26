@@ -157,6 +157,14 @@ oadec_diag::catalog! {
         summary: "a frame group whose channels are not the channels the programme began with",
         provenance: [measured(MATRIX)],
     },
+    /// The sampling frequency of the programme changed.
+    ProgramRateChange {
+        id: "program.rate_change",
+        severity: Error,
+        legacy: None,
+        summary: "a frame group whose sampling frequency is not that of the group before it, said by an independent frame that is sound: no output of one rate holds both, so a decode ends there or begins a new part",
+        provenance: [measured("docs/eac3.md")],
+    },
     /// Two frames of one substream in one group.
     ProgramDuplicateFrame {
         id: "program.duplicate_frame",
@@ -629,13 +637,15 @@ mod tests {
                 None => named_first.push(rule.info().id),
             }
         }
-        // the ones that came with their names: what an Object Audio Metadata
+        // the ones that came with their names: a sampling frequency that
+        // changes (round 19), what an Object Audio Metadata
         // payload is read on past, what a container declares of its
         // protection, what round 7 holds a container's syntax to, and the
         // sequence counter of the JOC payloads
         assert_eq!(
             named_first,
             [
+                "program.rate_change",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",
@@ -711,9 +721,14 @@ mod tests {
     /// `--require-disc bd` (`disc.bd_primary`). Round 11 adds three more of
     /// that kind, each asked for by `--require-profile`: Blu-ray Disc's
     /// secondary audio, an ATSC access unit and a CMAF track.
+    ///
+    /// Round 19 adds a sampling frequency that changes in the middle of the
+    /// stream (`program.rate_change`), an error as a change of its channels
+    /// (`program.layout_change`) is.
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const EXCEPTIONS: [(&str, Severity); 23] = [
+        const EXCEPTIONS: [(&str, Severity); 24] = [
+            ("program.rate_change", Severity::Error),
             ("oamd.version", Severity::Warning),
             ("oamd.reserved_value", Severity::Warning),
             ("oamd.unknown_element", Severity::Warning),
@@ -754,6 +769,7 @@ mod tests {
         assert_eq!(
             excepted,
             [
+                "program.rate_change",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",
@@ -778,7 +794,7 @@ mod tests {
                 "profile.atsc",
                 "profile.cmaf",
             ],
-            "the exceptions are these twenty-three, and all are in the catalog"
+            "the exceptions are these twenty-four, and all are in the catalog"
         );
     }
 

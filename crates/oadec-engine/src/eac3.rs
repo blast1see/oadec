@@ -1925,6 +1925,11 @@ pub(crate) struct Pass {
     program: oadec_eac3::ProgramStats,
     /// The programme's channels and where each comes from.
     layout: Option<oadec_eac3::ProgramLayout>,
+    /// The channels of the core, followed where they are all a decode
+    /// delivers (`--core-only`).
+    core: Option<CoreLayout>,
+    /// Where the sampling frequency of the programme changed.
+    rates: Rates,
     samples: u64,
     decode_errors: u64,
     crc_failures: u64,
@@ -2870,6 +2875,133 @@ fn substream_of((independent, key): StreamKey) -> String {
     }
 }
 
+/// The sampling frequency of a programme, as its sound frames say it. A change
+/// of it ends one stream and begins another: what is made of the frames before
+/// it and of those after it has no sample in common.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Rate(Option<u32>);
+
+impl Rate {
+    /// The frequency that ends where `input` begins, if that is a frame of
+    /// the independent substream of `programme` (`None`: 0) that says another
+    /// one. A frame that is not sound says nothing: its header may be what
+    /// is damaged.
+    pub(crate) fn left_at(
+        &mut self,
+        programme: Option<u8>,
+        input: &oadec_eac3::FrameInput<'_>,
+    ) -> Option<u32> {
+        let header = input.header();
+        let says = header.stream_type != oadec_eac3::StreamType::Dependent
+            && header.substream_id == programme.unwrap_or(0)
+            && self.0 != Some(header.sample_rate)
+            && !input.is_lost()
+            && crate::erasure::is_sound(input.bytes(), header);
+        if says {
+            self.0.replace(header.sample_rate)
+        } else {
+            None
+        }
+    }
+}
+
+/// A frame group of a pass, as it is handed on.
+#[derive(Debug)]
+pub(crate) struct Group<'a> {
+    frame: &'a ProgramFrame,
+    /// The sampling frequency before this group, where it begins another.
+    pub(crate) rate_before: Option<u32>,
+}
+
+impl std::ops::Deref for Group<'_> {
+    type Target = ProgramFrame;
+
+    fn deref(&self) -> &ProgramFrame {
+        self.frame
+    }
+}
+
+/// What a pass counts of the sampling frequencies of the programme.
+#[derive(Debug, Default)]
+struct Rates {
+    /// Times it changed.
+    changes: u64,
+    /// The frequency left, until the first group after it is accounted for.
+    left: Option<u32>,
+    /// How long the samples before the last change last, in seconds, how many
+    /// they are, and the frequency of those after it.
+    before: (f64, u64),
+    now: Option<u32>,
+}
+
+/// The channels of the core of the first group, and the groups whose core
+/// has others.
+#[derive(Debug, Default)]
+struct CoreLayout {
+    first: Vec<ChannelLoc>,
+    changes: u64,
+}
+
+/// Where a decode ended because the sampling frequency changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RateStop {
+    /// The frame group that has another frequency, and the byte it begins at.
+    pub(crate) group: u64,
+    pub(crate) offset: u64,
+    pub(crate) from: u32,
+    pub(crate) to: u32,
+}
+
+impl RateStop {
+    /// Where `group` begins another sampling frequency.
+    pub(crate) fn at(group: &Group<'_>) -> Option<Self> {
+        group.rate_before.map(|from| Self {
+            group: group.index,
+            offset: group.offset,
+            from,
+            to: group.core().header.sample_rate,
+        })
+    }
+
+    /// Says that the output ends there, `samples` samples long.
+    pub(crate) fn print(self, samples: u64, err: &mut dyn Write) -> io::Result<()> {
+        writeln!(
+            err,
+            "stopped at frame group {} (byte {}): the sampling frequency changed from {} Hz to \
+             {} Hz; {samples} samples written",
+            self.group, self.offset, self.from, self.to
+        )
+    }
+}
+
+/// Adds what assembling the programme found after its sampling frequency
+/// changed to what it found before.
+fn add_stats(all: &mut oadec_eac3::ProgramStats, more: &oadec_eac3::ProgramStats) {
+    all.groups += more.groups;
+    all.other_program_frames += more.other_program_frames;
+    all.orphan_dependents += more.orphan_dependents;
+    all.layout_changes += more.layout_changes;
+    all.layout_follows += more.layout_follows;
+    all.misaligned += more.misaligned;
+    all.over_capacity += more.over_capacity;
+    all.location_errors += more.location_errors;
+    all.lfe_implied += more.lfe_implied;
+    all.dependent_dropped += more.dependent_dropped;
+    all.duplicate_substream_frames += more.duplicate_substream_frames;
+    all.stalled_substreams += more.stalled_substreams;
+    all.missing_substream_frames += more.missing_substream_frames;
+    all.max_pending_groups = all.max_pending_groups.max(more.max_pending_groups);
+    for (key, n) in &more.decode_errors {
+        *all.decode_errors.entry(*key).or_default() += n;
+    }
+    for (key, n) in &more.undecoded_crc_failures {
+        *all.undecoded_crc_failures.entry(*key).or_default() += n;
+    }
+    if all.first_error.is_none() {
+        all.first_error.clone_from(&more.first_error);
+    }
+}
+
 /// Decodes the programme carried by independent substream 0 and the dependent
 /// substreams that follow it, and collects statistics; `on_pcm` receives the
 /// merged frame groups in order.
@@ -2878,7 +3010,7 @@ fn pass(
     opts: Options,
     config: ProgramConfig,
     on_crc_error: oadec_eac3::OnCrcError,
-    on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
+    on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
     pass_while(source, opts, config, on_crc_error, &|| true, on_pcm)
 }
@@ -2891,7 +3023,7 @@ fn pass_while(
     config: ProgramConfig,
     on_crc_error: oadec_eac3::OnCrcError,
     go_on: &dyn Fn() -> bool,
-    on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
+    on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
     pass_listing(
         source,
@@ -2914,10 +3046,20 @@ fn pass_listing(
     on_crc_error: oadec_eac3::OnCrcError,
     go_on: &dyn Fn(&Pass) -> bool,
     listed: usize,
-    mut on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
+    on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
-    let mut walk = Walk::new(opts, config, on_crc_error, listed);
-    let (_, sync_errors, skipped) = for_each_cut(source, on_crc_error, |cut| match cut {
+    let walk = Walk::new(opts, config, on_crc_error, listed);
+    walk_over(source, walk, go_on, on_pcm)
+}
+
+/// [`pass_listing`] by a `walk` that has taken nothing yet.
+fn walk_over(
+    source: &Source,
+    mut walk: Walk,
+    go_on: &dyn Fn(&Pass) -> bool,
+    mut on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
+) -> Result<(Pass, u64, u64)> {
+    let (_, sync_errors, skipped) = for_each_cut(source, walk.on_crc_error, |cut| match cut {
         Cut::Frame(input) => {
             if !go_on(&walk.p) {
                 bail!("the pass was given up");
@@ -2942,6 +3084,16 @@ fn pass_listing(
 #[derive(Debug)]
 pub(crate) struct Walk {
     dec: ProgramDecoder,
+    opts: Options,
+    on_crc_error: oadec_eac3::OnCrcError,
+    rate: Rate,
+    /// The groups before the sampling frequency last changed, which the
+    /// decoder that took over from there does not count.
+    groups_before: u64,
+    /// The number of the next group.
+    next_group: u64,
+    /// The first syncframe withheld for its checksum.
+    first_withheld: Option<u64>,
     p: Pass,
     diag: Diag,
     seen: ProgramSeen,
@@ -2968,6 +3120,12 @@ impl Walk {
             .then(|| config.programme.unwrap_or(0));
         Self {
             dec: ProgramDecoder::with_config(opts, config).with_crc_policy(on_crc_error),
+            opts,
+            on_crc_error,
+            rate: Rate::default(),
+            groups_before: 0,
+            next_group: 0,
+            first_withheld: None,
             p: Pass {
                 decorrelating,
                 ..Pass::default()
@@ -2976,6 +3134,15 @@ impl Walk {
             seen: ProgramSeen::default(),
             held_at: None,
         }
+    }
+
+    /// This walk, for a decode that delivers the core alone if `on`: the
+    /// changes of its channels are those of the core, and no fault where the
+    /// decode follows them.
+    pub(crate) fn core_only(mut self, on: bool) -> Self {
+        let kept = self.dec.config().layout == oadec_eac3::LayoutPolicy::Fixed;
+        self.p.core = (on && kept).then(CoreLayout::default);
+        self
     }
 
     /// Whether the concealment policy withholds this syncframe's body.
@@ -3000,7 +3167,7 @@ impl Walk {
     pub(crate) fn settle(
         &mut self,
         next: Option<&oadec_eac3::FrameInput<'_>>,
-        mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        mut on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<Option<u64>> {
         let Some(held_at) = self.held_at else {
             return Ok(None);
@@ -3010,12 +3177,92 @@ impl Walk {
             return Ok(None);
         }
         self.held_at = None;
-        while let Some(frame) = self.dec.pop() {
-            account(&mut self.p, &frame, &mut on_pcm, &mut self.diag)?;
-        }
+        self.groups(&mut on_pcm)?;
         self.seen
             .file(self.dec.stats(), Location::byte(held_at), &mut self.diag);
         Ok(Some(held_at))
+    }
+
+    /// Hands on the frame groups that are complete, numbered from the first
+    /// of the stream.
+    fn groups(&mut self, on_pcm: &mut impl FnMut(&Group<'_>) -> Result<()>) -> Result<()> {
+        while let Some(mut frame) = self.dec.pop() {
+            frame.index += self.groups_before;
+            self.next_group = frame.index + 1;
+            account(&mut self.p, &frame, on_pcm, &mut self.diag)?;
+        }
+        Ok(())
+    }
+
+    /// The sampling frequency changes from `left` at `offset`: the stream of
+    /// that frequency ends there, and what follows is decoded as a stream
+    /// that begins there. Neither the overlap nor what a tool looks ahead
+    /// reaches from the one into the other.
+    fn change_rate(
+        &mut self,
+        left: u32,
+        offset: u64,
+        on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.settle(None, on_pcm)?;
+        self.close(Location::byte(offset), on_pcm)?;
+        self.dec = ProgramDecoder::with_config(self.opts, self.dec.config())
+            .with_crc_policy(self.on_crc_error);
+        self.seen = ProgramSeen::default();
+        self.groups_before = self.next_group;
+        // the substreams of the access unit are held to its first
+        self.p.order.first = None;
+        if let Some(core) = &mut self.p.core {
+            core.first.clear();
+        }
+        let rates = &mut self.p.rates;
+        let (seconds, samples) = rates.before;
+        rates.before = (
+            seconds + (self.p.samples - samples) as f64 / f64::from(left),
+            self.p.samples,
+        );
+        rates.now = self.rate.0;
+        rates.left = Some(left);
+        Ok(())
+    }
+
+    /// Ends the decoder: the groups it still holds go to `on_pcm`, and what
+    /// it counted is added to the pass, filed at `at`.
+    fn close(
+        &mut self,
+        at: Location,
+        mut on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = self.dec.finish() {
+            if let Eac3Error::ProgrammeNotFound { wanted, .. } = &error
+                && self.p.input_crc_failures > 0
+            {
+                let error =
+                    crate::calls::no_stream(format!("could not identify programme {wanted}"));
+                return Err(unidentified_crc(error, self.p.input_crc_failures));
+            }
+            return Err(programme_missing(error));
+        }
+        self.groups(&mut on_pcm)?;
+        let (dec, p) = (&self.dec, &mut self.p);
+        let (count, first) = dec.crc_concealment();
+        p.crc_concealed += count;
+        self.first_withheld = self.first_withheld.or(first);
+        p.headers_lost += dec.headers_lost();
+        self.seen.file(dec.stats(), at, &mut self.diag);
+        add_stats(&mut p.program, dec.stats());
+        for &(status, n) in dec.decorrelation() {
+            match p.decorrelated.iter_mut().find(|(s, _)| *s == status) {
+                Some((_, all)) => *all += n,
+                None => p.decorrelated.push((status, n)),
+            }
+        }
+        // what a programme that keeps its channels began with, and what one
+        // that follows them came to
+        if p.layout.is_none() || dec.config().layout == oadec_eac3::LayoutPolicy::Follow {
+            p.layout = dec.layout().cloned().or(p.layout.take());
+        }
+        Ok(())
     }
 
     /// A syncframe at `offset`; the frame groups it completes go to
@@ -3025,7 +3272,7 @@ impl Walk {
         offset: u64,
         bytes: &[u8],
         header: &FrameHeader,
-        on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<()> {
         self.frame_input(
             offset,
@@ -3045,8 +3292,11 @@ impl Walk {
         &mut self,
         offset: u64,
         input: &oadec_eac3::FrameInput<'_>,
-        mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        mut on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<()> {
+        if let Some(left) = self.rate.left_at(self.dec.config().programme, input) {
+            self.change_rate(left, offset, on_pcm)?;
+        }
         // the independent frame before this one, if it waited for this one
         self.settle(Some(input), on_pcm)?;
         let damaged = self.dec.conceals_crc(input);
@@ -3072,11 +3322,8 @@ impl Walk {
                 _ => self.p.independent += 1,
             }
         }
-        let p = &mut self.p;
         self.dec.push_input(input)?;
-        while let Some(frame) = self.dec.pop() {
-            account(p, &frame, &mut on_pcm, &mut self.diag)?;
-        }
+        self.groups(&mut on_pcm)?;
         // what assembling the programme counted while it took this frame
         self.seen
             .file(self.dec.stats(), Location::byte(offset), &mut self.diag);
@@ -3120,47 +3367,27 @@ impl Walk {
         mut self,
         sync_errors: u64,
         skipped: u64,
-        mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<(Pass, u64, u64)> {
         // the end of the stream lets the last waiting frame go
         self.settle(None, on_pcm)?;
+        self.close(Location::default(), on_pcm)?;
         let Self {
-            mut dec,
             mut p,
             mut diag,
-            mut seen,
+            first_withheld,
             ..
         } = self;
-        if let Err(error) = dec.finish() {
-            if let Eac3Error::ProgrammeNotFound { wanted, .. } = &error
-                && p.input_crc_failures > 0
-            {
-                let error =
-                    crate::calls::no_stream(format!("could not identify programme {wanted}"));
-                return Err(unidentified_crc(error, p.input_crc_failures));
-            }
-            return Err(programme_missing(error));
-        }
-        while let Some(frame) = dec.pop() {
-            account(&mut p, &frame, &mut on_pcm, &mut diag)?;
-        }
-        let (count, first) = dec.crc_concealment();
-        p.crc_concealed = count;
-        p.headers_lost = dec.headers_lost();
         let undelivered = p.crc_concealed.saturating_sub(p.crc_concealed_delivered);
         if undelivered > 0 {
             p.crc_failures += undelivered;
             diag.add(
                 RuleId::FrameCrc,
-                Location::byte(first.unwrap_or_default()),
+                Location::byte(first_withheld.unwrap_or_default()),
                 undelivered,
                 || "CRC failure in a syncframe that supplied no audio".to_string(),
             );
         }
-        seen.file(dec.stats(), Location::default(), &mut diag);
-        p.program = dec.stats().clone();
-        p.decorrelated = dec.decorrelation().to_vec();
-        p.layout = dec.layout().cloned();
         // decode errors of the independent substream are the ones that stop a
         // decode; a dependent substream's are reported against that substream
         p.decode_errors = p
@@ -3204,6 +3431,22 @@ impl Pass {
     /// The syncframes of the programme, those concealed among them.
     fn syncframes(&self) -> u64 {
         self.independent + self.dependent + self.crc_concealed + self.headers_lost
+    }
+
+    /// How long the samples of the programme last, in seconds: each at the
+    /// sampling frequency it was coded at, which for a stream that keeps one
+    /// is that of its first frame, `header`.
+    fn duration(&self, header: &FrameHeader) -> f64 {
+        let (seconds, samples) = self.rates.before;
+        let rate = self.rates.now.unwrap_or(header.sample_rate);
+        seconds + (self.samples - samples) as f64 / f64::from(rate)
+    }
+
+    /// The groups whose channels are not those a delivery began with.
+    fn layout_changes(&self) -> u64 {
+        self.core
+            .as_ref()
+            .map_or(self.program.layout_changes, |core| core.changes)
     }
 
     /// The findings of the pass by rule.
@@ -3314,7 +3557,7 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 59] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 60] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
     // a breach of the independent substream and of the dependent ones
@@ -3337,6 +3580,7 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 59] {
         (RuleId::ProgramLocation, p.program.location_errors),
         (RuleId::ProgramOverCapacity, p.program.over_capacity),
         (RuleId::ProgramLayoutChange, p.program.layout_changes),
+        (RuleId::ProgramRateChange, p.rates.changes),
         (
             RuleId::ProgramDuplicateFrame,
             p.program.duplicate_substream_frames,
@@ -3445,11 +3689,34 @@ fn disagreement(p: &Pass, sync_errors: u64, skipped: u64) -> Option<String> {
 fn account(
     p: &mut Pass,
     frame: &ProgramFrame,
-    on_pcm: &mut impl FnMut(&ProgramFrame) -> Result<()>,
+    on_pcm: &mut impl FnMut(&Group<'_>) -> Result<()>,
     diag: &mut Diag,
 ) -> Result<()> {
     let index = frame.index;
     let d = frame.core();
+    let group = Group {
+        frame,
+        rate_before: p.rates.left.take(),
+    };
+    if let Some(stop) = RateStop::at(&group) {
+        p.rates.changes += 1;
+        let problem = format!(
+            "the sampling frequency changed from {} Hz to {} Hz",
+            stop.from, stop.to
+        );
+        for first in [&mut p.first_fault, &mut p.first_error] {
+            first.get_or_insert_with(|| format!("frame {index}: {problem}"));
+        }
+        let at = Location::byte(frame.offset);
+        diag.add(RuleId::ProgramRateChange, at, 1, || problem);
+    }
+    if let Some(core) = &mut p.core {
+        let channels = &frame.parts[0].locations;
+        if core.first.is_empty() {
+            core.first.clone_from(channels);
+        }
+        core.changes += u64::from(core.first != *channels);
+    }
     p.frames += 1;
     p.samples += frame.leading_silence;
     p.crc_concealed_delivered += frame
@@ -3478,7 +3745,7 @@ fn account(
         }
         p.heard += u64::from(d.pcm.first().is_some_and(|channel| !channel.is_empty()));
         p.samples += d.header.samples() as u64;
-        return on_pcm(frame);
+        return on_pcm(&group);
     }
     if p.first.is_none() {
         p.first = Some((d.header.clone(), d.bsi.clone()));
@@ -3592,7 +3859,7 @@ fn account(
         }
     }
     p.samples += d.header.samples() as u64;
-    on_pcm(frame)
+    on_pcm(&group)
 }
 
 /// Counts and files a frame of the independent substream whose checksum
@@ -3688,6 +3955,7 @@ fn is_clean(p: &Pass, sync_errors: u64, skipped: u64) -> bool {
         // that did decode looked like. A second programme is legal and is not
         // counted here.
         && p.program.is_clean()
+        && p.rates.changes == 0
         && p.subs
             .values()
             .all(|s| s.decode_errors == 0 && s.crc_failures == 0 && s.tail_overruns == 0)
@@ -3788,10 +4056,8 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         p.program.over_capacity,
         "channels past the sixteen a programme may carry",
     );
-    f.note(
-        p.program.layout_changes,
-        "mid-stream channel layout changes",
-    );
+    f.note(p.layout_changes(), "mid-stream channel layout changes");
+    f.note(p.rates.changes, "mid-stream sampling frequency changes");
     f.note(
         p.program.duplicate_substream_frames,
         "substream frames repeated within one group",
@@ -3839,7 +4105,7 @@ fn pass_json(
         || Decoder::channel_names(h),
         oadec_eac3::ProgramLayout::names,
     );
-    let duration = p.samples as f64 / f64::from(h.sample_rate);
+    let duration = p.duration(h);
     // TS 103 420 clause 8.3.1: the extension is in the substream that carries
     // the container, which is not the independent one when a dependent follows
     let meta = p.metadata_bsi.as_ref().unwrap_or(bsi);
@@ -4126,7 +4392,7 @@ fn print_pass(
         || Decoder::channel_names(h),
         oadec_eac3::ProgramLayout::names,
     );
-    let duration = p.samples as f64 / f64::from(h.sample_rate);
+    let duration = p.duration(h);
     // TS 103 420 clause 8.3.1: the extension is in the substream that carries
     // the container, which is not the independent one when a dependent follows
     let meta = p.metadata_bsi.as_ref().unwrap_or(bsi);
@@ -4656,6 +4922,9 @@ pub struct Report {
     elapsed: f64,
     /// The threshold of the verdict.
     fail_on: Severity,
+    /// Where the output of a decode to a file ended because the sampling
+    /// frequency changed, and the samples written.
+    stopped: Option<(RateStop, u64)>,
 }
 
 /// What `verify` may be told about the rules of an AC-3 family stream.
@@ -4822,6 +5091,7 @@ fn report_of(
         skipped,
         elapsed: started.elapsed().as_secs_f64(),
         fail_on: options.fail_on,
+        stopped: None,
     })
 }
 
@@ -4948,6 +5218,7 @@ impl Report {
             // a decode is given no threshold: the report of its pass has the
             // one `verify` has when it is given none
             fail_on: Severity::Error,
+            stopped: None,
         })
     }
 
@@ -4985,6 +5256,9 @@ impl Report {
     /// # Errors
     /// What writing gives.
     pub fn print(&self, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<()> {
+        if let Some((stop, written)) = self.stopped {
+            stop.print(written, err)?;
+        }
         print_pass(
             &self.name,
             &self.pass,
@@ -5204,8 +5478,9 @@ pub fn decode_into(
     let mut silence: Vec<f32> = Vec::new();
     // the bytes of a frame, in a buffer every frame of the delivery uses
     let mut bytes: Vec<u8> = Vec::new();
-    let (p, sync_errors, skipped) = pass(
-        source,
+    let mut written = 0;
+    let mut stopped = None;
+    let walk = Walk::new(
         Options {
             dither: opts.dither,
             tpnp: opts.tpnp,
@@ -5215,43 +5490,53 @@ pub fn decode_into(
         },
         program_config(opts),
         opts.on_crc_error.unwrap_or_default(),
-        |frame| {
-            let (chans, pcm) = output_channels(frame, opts.core_only);
-            if !header_written {
-                order = output_order(&chans, opts.order);
-                let ordered: Vec<ChannelLoc> = order.iter().map(|&i| chans[i]).collect();
-                let (mask, warning) = channel_mask(&ordered);
-                let warning =
-                    mask_warning(&ordered, warning, sink.splits(), sink.states_the_channels());
-                if let Some(warning) = warning {
-                    writeln!(remarks, "{warning}")?;
-                }
-                let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
-                let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
-                sink.channel_names(&names, &masks);
-                // the WAVE header waits for the first frame, which says what
-                // the file holds
-                sink.begin(crate::decode::WavSpec {
-                    channels: chans.len() as u16,
-                    rate: frame.core().header.sample_rate,
-                    mask,
-                    sample: crate::decode::WavSample::Float32,
-                })?;
-                opened.clone_from(&chans);
-                header_written = true;
+        Diag::DEFAULT_MAX_PER_RULE,
+    )
+    .core_only(opts.core_only);
+    let (p, sync_errors, skipped) = walk_over(source, walk, &|_| true, |frame| {
+        // a file has one sampling frequency
+        if stopped.is_none() {
+            stopped = RateStop::at(frame).map(|stop| (stop, written));
+        }
+        if stopped.is_some() {
+            return Ok(());
+        }
+        let (chans, pcm) = output_channels(frame, opts.core_only);
+        if !header_written {
+            order = output_order(&chans, opts.order);
+            let ordered: Vec<ChannelLoc> = order.iter().map(|&i| chans[i]).collect();
+            let (mask, warning) = channel_mask(&ordered);
+            let warning =
+                mask_warning(&ordered, warning, sink.splits(), sink.states_the_channels());
+            if let Some(warning) = warning {
+                writeln!(remarks, "{warning}")?;
             }
-            if chans != opened && silence.len() < frame.samples() {
-                silence.resize(frame.samples(), 0.0);
-            }
-            let pcm = fit_channels(&opened, &chans, pcm, &silence);
-            interleave(&mut bytes, &pcm, &order, frame.samples());
-            pcm_silence(frame.leading_silence, opened.len(), |chunk| {
-                sink.write(chunk)
+            let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
+            let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
+            sink.channel_names(&names, &masks);
+            // the WAVE header waits for the first frame, which says what
+            // the file holds
+            sink.begin(crate::decode::WavSpec {
+                channels: chans.len() as u16,
+                rate: frame.core().header.sample_rate,
+                mask,
+                sample: crate::decode::WavSample::Float32,
             })?;
-            sink.write(&bytes)?;
-            Ok(())
-        },
-    )?;
+            opened.clone_from(&chans);
+            header_written = true;
+        }
+        if chans != opened && silence.len() < frame.samples() {
+            silence.resize(frame.samples(), 0.0);
+        }
+        let pcm = fit_channels(&opened, &chans, pcm, &silence);
+        interleave(&mut bytes, &pcm, &order, frame.samples());
+        pcm_silence(frame.leading_silence, opened.len(), |chunk| {
+            sink.write(chunk)
+        })?;
+        sink.write(&bytes)?;
+        written += frame.leading_silence + frame.samples() as u64;
+        Ok(())
+    })?;
     if p.syncframes() == 0 {
         // No whole syncframe: nothing to deliver and nothing to judge, which is
         // an unusable input (exit 2) and not a faulty run, as in a TrueHD decode.
@@ -5272,6 +5557,7 @@ pub fn decode_into(
         // a decode is given no threshold: the report of its pass has the
         // one `verify` has when it is given none
         fail_on: Severity::Error,
+        stopped,
     })
 }
 
@@ -6592,7 +6878,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 57] = [
+        let table: [(RuleId, Raise); 58] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -6619,6 +6905,7 @@ mod tests {
             (RuleId::ProgramLayoutChange, |p| {
                 p.program.layout_changes += 1
             }),
+            (RuleId::ProgramRateChange, |p| p.rates.changes += 1),
             (RuleId::ProgramDuplicateFrame, |p| {
                 p.program.duplicate_substream_frames += 1
             }),

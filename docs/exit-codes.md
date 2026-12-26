@@ -220,6 +220,10 @@ carry. It is counted as a change of the layout (`program.layout_change`) all
 the same, and `split`, below, begins a part at it. Where the channels of the
 core itself are others, the samples end, damage or not.
 
+An AC-3 family stream whose sampling frequency changes ends any output there,
+to a file too and under `fixed`; `split` begins a part. All exit 7
+(`program.rate_change`, [`eac3.md`](eac3.md)).
+
 `--on-layout-change split` (a file output only; `-o -` refuses it, exit 2)
 follows the change instead: the samples after it go on in the next part,
 `NAME.002.wav` and on, each with its own header. A change the stream signals

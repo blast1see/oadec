@@ -200,6 +200,12 @@ fn has_body(bytes: &[u8]) -> bool {
     bytes.len() >= SMALLEST && bytes[LEAD..].iter().any(|&byte| byte != bytes[LEAD])
 }
 
+/// Whether `bytes` are the whole frame `header` says, its checksum holds and
+/// there is something for it to prove.
+pub(crate) fn is_sound(bytes: &[u8], header: &FrameHeader) -> bool {
+    bytes.len() >= header.frame_bytes && has_body(bytes) && crc_ok(bytes, header)
+}
+
 /// The place of a substream's frame in the access unit.
 #[derive(Debug, Clone)]
 struct Slot {
