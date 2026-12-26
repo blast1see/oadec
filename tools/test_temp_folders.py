@@ -7,12 +7,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
 import bench
 import cov_regions
 import damf_key_probe
+import temp_folder
 
 
 class TempFolders(unittest.TestCase):
@@ -115,6 +117,43 @@ class TempFolders(unittest.TestCase):
         self.exits = [0, 0, 0, 0, 0, 0, 0, 1]
         self.assertEqual(self.bench('--tmp', str(self.given)), 1)
         self.assertEqual(self.exits, [])
+
+    def test_a_reference_run_that_fails_after_the_first_is_reported(self):
+        # 10 runs of our own, 2 of each reference; 4 and 7 are faults of a stream only of ours
+        for code in (4, 7):
+            for exits, want in (([0] * 11 + [code], 1), ([0] * 9 + [code], 0)):
+                with self.subTest(code=code, want=want):
+                    self.exits = list(exits)
+                    self.assertEqual(self.bench('--refs', '--tmp', str(self.given)), want)
+                    self.assertEqual(self.exits, [])
+
+    def test_a_row_shows_a_run_that_was_not_like_the_first(self):
+        run = {'wall': 1.0, 'user': 1.0, 'kernel': 0.0, 'peak': 0}
+        for exits, want in (((0, 0), 0), ((0, 7), 7), ((4, 0), 4), ((0, 7, 1), 1), ((7, 2), 2)):
+            with self.subTest(exits):
+                rows = [{'exit': code, **run} for code in exits]
+                self.assertEqual(bench.summarise(rows, 60.0)['exit'], want)
+
+    def test_the_processor_is_read_from_a_file_that_is_closed(self):
+        info = io.StringIO('processor\t: 0\nmodel name\t: A 1 : x\nmodel name\t: B\n')
+        system = types.SimpleNamespace(name='posix', cpu_count=lambda: 4,
+                                       path=types.SimpleNamespace(exists=lambda _: True))
+        with mock.patch.object(bench, 'os', system), \
+                mock.patch.object(bench, 'open', lambda *_, **__: info, create=True):
+            self.assertEqual(bench.machine()['processor'], 'A 1 : x')
+        self.assertTrue(info.closed)
+
+    def test_a_folder_the_tool_did_not_make_is_refused(self):
+        with temp_folder.own('oadec-bench-', self.given) as gone:
+            with temp_folder.fresh(['x', str(gone / 'out')], gone) as cmd:
+                self.assertEqual(Path(cmd[1]).parents[1], gone)
+        for folder in (self.given, str(self.given), Path(self.root.anchor), gone, gone.parent):
+            with self.subTest(folder), mock.patch.object(tempfile, 'mkdtemp') as made:
+                with self.assertRaises(ValueError):
+                    with temp_folder.fresh(['x'], folder):
+                        self.fail('a folder of another was taken')
+                made.assert_not_called()
+        self.assertEqual(self.held(), self.before)
 
     def test_coverage_reports_a_command_that_failed(self):
         self.assertEqual(self.cover(), 0)
