@@ -591,9 +591,11 @@ extend it. Four clauses settle everything a decoder needs.
   the core whose channels are kept, followed or end the output: a programme
   that gains or loses a dependent substream around the same core changes
   nothing there, and a core that hands channels to a dependent is a change,
-  though the programme keeps them all. A decode that keeps the channels still
-  waits for the dependent that left, which is a finding of its own
-  (`program.stalled_substream`, exit 7).
+  though the programme keeps them all. The verdict, the findings and the
+  events of the run are of the core in this too (`program.layout_change`);
+  `verify`, which reads the programme, may find a change where the core has
+  none, and none where it has one. A dependent frame that is damaged or does
+  not decode is a fault of the stream under `--core-only` as without it.
 
 **Two maps occur in the wild, and the file name does not say which.** Sweeping
 the 40 eight-channel E-AC-3 tracks in one library, ten seconds from ten minutes
@@ -1220,11 +1222,23 @@ rate holds both, so the first ends where the second begins:
   its own rate.
 
 Only a frame of the independent substream that is whole and whose checksum
-holds says a rate. A frame whose CRC fails or whose header does not read may
-say another one because the damage is there, and it changes nothing; the frames
-that follow say what is so. The price is paid at a change whose first frame is
-damaged: that frame belongs to the part before, concealed, and the change is
-at the next.
+holds changes the rate. A frame whose CRC fails or whose header does not read
+may say another one because the damage is there, and it changes nothing; the
+frames that follow say what is so. The price is paid at a change whose first
+frame is damaged: that frame belongs to the part before, and the change is at
+the next.
+
+The first frame of a stream is the exception, because the output begins with
+it. Where its checksum fails and it is decoded all the same (AC-3 under either
+policy, E-AC-3 under `--on-crc-error decode`, and `verify`, which decodes every
+frame), the output has the rate that frame says, and the first sound frame that
+says another ends it. So where nothing but the damage made the rate wrong, a
+stream of one rate is written as that one frame, at the wrong rate, and the run
+stops there with exit 7; `split` leaves the frame a part of its own and writes
+the rest at its rate. Under the default policy a damaged first frame of E-AC-3
+is concealed at the rate of the stream, and nothing changes. A stream of which
+no frame of the new rate is sound has no change of rate: its damaged frames
+stay in the part they are in, and the run exits 7 for them.
 
 Measured (round 19) on streams made for it: tones encoded with FFmpeg at 48,
 44.1 and 32 kHz as AC-3, E-AC-3 stereo and 5.1, and E-AC-3 with JOC payloads

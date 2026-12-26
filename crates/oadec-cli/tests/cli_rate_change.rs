@@ -112,25 +112,34 @@ fn say_44100(frame: &mut [u8]) {
     frame[4] |= 0x40;
 }
 
-/// The JOC fixture, and the byte from which its frames say 44.1 kHz.
-fn joc() -> (Vec<u8>, usize) {
-    let whole = fixture("authored-scene.ec3");
+/// A JOC fixture whose frames say 44.1 kHz from half of its groups, or from
+/// `group`, and the byte that begins at.
+fn joc(name: &str, group: Option<usize>) -> (Vec<u8>, usize) {
+    let whole = fixture(name);
     let all = frames(&whole);
     let independent =
         |f: &[u8]| FrameHeader::parse(f).unwrap().stream_type != StreamType::Dependent;
-    let half = all.iter().filter(|f| independent(f)).count() / 2;
+    let groups = all.iter().filter(|f| independent(f)).count();
     let from = (0..all.len())
         .filter(|&i| independent(all[i]))
-        .nth(half)
+        .nth(group.unwrap_or(groups / 2))
         .unwrap();
     let at = all[..from].iter().map(|f| f.len()).sum();
     let stream = with_frames(&whole, |i, frame| {
         if i >= from {
             say_44100(frame);
+            // an AC-3 core of the same code is longer at the lower rate
+            let long = FrameHeader::parse(frame).unwrap().frame_bytes;
+            frame.resize(long, 0);
             fix_crcs(frame).unwrap();
         }
     });
     (stream, at)
+}
+
+/// Damages the checksum of a frame, and nothing it says.
+fn strike(frame: &mut [u8]) {
+    *frame.last_mut().unwrap() ^= 1;
 }
 
 /// Channels, rate and `data` of a WAVE file.
@@ -402,7 +411,7 @@ fn a_change_is_found_beside_a_damaged_frame() {
     let struck = |stream: &[u8], which: usize| {
         with_frames(stream, |i, frame| {
             if i == which {
-                *frame.last_mut().unwrap() ^= 1;
+                strike(frame);
             }
         })
     };
@@ -456,28 +465,42 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     all
 }
 
+const OBJECTS: [&[&str]; 3] = [
+    &["--format", "damf"],
+    &["--format", "adm"],
+    &["--render", "5.1"],
+];
+
+/// The files an object output or a render of `bytes` writes, its exit code
+/// and what it says.
+#[allow(clippy::type_complexity)]
+fn objects(
+    dir: &Path,
+    bytes: &[u8],
+    args: &[&str],
+    pipe: bool,
+) -> (Vec<(String, Vec<u8>)>, Option<i32>, String) {
+    let (input, to) = (dir.join("in.ec3"), dir.join("to"));
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(&input, bytes).unwrap();
+    let from = if pipe { "-" } else { path(&input) };
+    let out = to.join("o.wav");
+    let ran = oadec(
+        &[&["decode", from], args, &["-o", path(&out)]].concat(),
+        pipe.then_some(bytes),
+    );
+    let text = said(&ran);
+    (files(&to), ran.status.code(), text)
+}
+
 /// An object output ends at the change with what the frames before it alone
 /// give, byte for byte, and the summary's duration is that of what was
 /// written; a damaged frame that says another rate ends nothing.
 #[test]
 fn an_object_output_ends_where_the_sampling_frequency_changes() {
     let dir = temp("objects");
-    let (stream, at) = joc();
-    let input = dir.join("in.ec3");
-    let run = |bytes: &[u8], args: &[&str], pipe: bool| {
-        let to = dir.join("to");
-        let _ = std::fs::remove_dir_all(&to);
-        std::fs::create_dir_all(&to).unwrap();
-        std::fs::write(&input, bytes).unwrap();
-        let from = if pipe { "-" } else { path(&input) };
-        let out = to.join("o.wav");
-        let ran = oadec(
-            &[&["decode", from], args, &["-o", path(&out)]].concat(),
-            pipe.then_some(bytes),
-        );
-        let text = said(&ran);
-        (files(&to), ran.status.code(), text)
-    };
+    let run = |bytes: &[u8], args: &[&str], pipe: bool| objects(&dir, bytes, args, pipe);
     let duration = |text: &str| {
         let line = text
             .lines()
@@ -493,11 +516,22 @@ fn an_object_output_ends_where_the_sampling_frequency_changes() {
             say_44100(frame);
         }
     });
-    for args in [
-        &["--format", "damf"][..],
-        &["--format", "adm"],
-        &["--render", "5.1"],
+    // in the middle, behind the first group and before the last, and with a
+    // dependent substream
+    let scene = frames(&whole).len();
+    for (name, group) in [
+        ("authored-scene.ec3", Some(1)),
+        ("authored-scene.ec3", Some(scene - 1)),
+        ("joc-512-tones.ec3", None),
     ] {
+        let (stream, at) = joc(name, group);
+        let args = ["--format", "damf"];
+        let (want, got) = (run(&stream[..at], &args, false), run(&stream, &args, false));
+        assert_eq!((want.1, got.1), (Some(0), Some(7)), "{name}: {}", got.2);
+        assert!(!want.0.is_empty() && got.0 == want.0, "{name} {group:?}");
+    }
+    let (stream, at) = joc("authored-scene.ec3", None);
+    for args in OBJECTS {
         let (want, code, text) = run(&stream[..at], args, false);
         assert_eq!(code, Some(0), "{args:?}: {text}");
         assert!(!want.is_empty());
@@ -522,6 +556,17 @@ fn an_object_output_ends_where_the_sampling_frequency_changes() {
         };
         assert_eq!(lengths(&got), lengths(&sound), "{args:?}");
     }
+    // nor does one that is decoded all the same give the summary its rate
+    let last = frames(&whole).len() - 1;
+    let damaged = with_frames(&whole, |i, frame| {
+        if i == last {
+            say_44100(frame);
+        }
+    });
+    let args = ["--format", "damf", "--on-crc-error", "decode"];
+    let [sound, got] = [&whole, &damaged].map(|bytes| run(bytes, &args, false));
+    assert_eq!((sound.1, got.1), (Some(0), Some(7)), "{}", got.2);
+    assert_eq!(duration(&got.2), duration(&sound.2));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -551,6 +596,55 @@ fn a_core_is_split_where_its_own_channels_change() {
         let (got, ran) = parts(&dir, stream, &args, false);
         (got, ran.status.code(), said(&ran))
     };
+    // what the report says: the exit code, the first problem, the findings,
+    // and the events that are findings of a layout, by their byte; the text
+    // on standard output has the rule where they are any
+    let told = |stream: &[u8], policy: &str| {
+        let input = dir.join("in.bin");
+        std::fs::write(&input, stream).unwrap();
+        let args = ["--core-only", "--on-layout-change", policy];
+        let to = dir.join("told.wav");
+        let run = |more: &[&str]| {
+            let ends = ["-o", path(&to)];
+            oadec(
+                &[
+                    &["decode", path(&input), "--format", "wav"],
+                    &args[..],
+                    more,
+                    &ends,
+                ]
+                .concat(),
+                None,
+            )
+        };
+        let json: Value = serde_json::from_slice(&run(&["--json"]).stdout).expect("JSON");
+        let events = json["events"].as_array().unwrap();
+        let layouts: Vec<u64> = events
+            .iter()
+            .filter(|e| e["event"] == "finding")
+            .map(|e| {
+                assert_eq!(e["rule"], "program.layout_change", "{e}");
+                e["byte_offset"].as_u64().unwrap_or_else(|| panic!("{e}"))
+            })
+            .collect();
+        let text = String::from_utf8_lossy(&run(&[]).stdout).into_owned();
+        assert_eq!(
+            text.contains("program.layout_change"),
+            !layouts.is_empty(),
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("layout changes"),
+            !layouts.is_empty(),
+            "{text}"
+        );
+        (
+            json["exit_code"].as_u64().unwrap(),
+            json["first_problem"].as_str().map(str::to_owned),
+            json["findings"].as_array().unwrap().len(),
+            layouts,
+        )
+    };
     let want = alone(&dir, &seven_one(|_| true), &["--core-only"]);
     assert_eq!(want.0, 6);
     let (losing, gaining) = (seven_one(|g| g < 8), seven_one(|g| g >= 8));
@@ -558,12 +652,8 @@ fn a_core_is_split_where_its_own_channels_change() {
         for (stream, what) in [(&losing, "losing"), (&gaining, "gaining")] {
             let (got, code, text) = core(policy, stream);
             assert!(got == [want.clone()], "{policy}, {what}: {got:?}");
-            assert!(!text.contains("layout change"), "{policy}, {what}: {text}");
-            // a decode that keeps the channels waits for the dependent that
-            // left, and says that it did
-            let waited = text.contains("flushed after they stopped supplying frames");
-            assert_eq!(waited, what == "losing" && policy != "split", "{text}");
-            assert_eq!(code, Some(if waited { 7 } else { 0 }), "{policy}: {text}");
+            assert_eq!(code, Some(0), "{policy}, {what}: {text}");
+            assert_eq!(told(stream, policy), (0, None, 0, Vec::new()));
         }
     }
 
@@ -595,6 +685,296 @@ fn a_core_is_split_where_its_own_channels_change() {
     assert_eq!(
         (got.len(), got[0].2.len(), code),
         (1, 2 * five.2.len(), Some(7))
+    );
+    // the core alone is judged, and every report says the same of it
+    let starts: Vec<u64> = frames(&changed)
+        .iter()
+        .scan(0, |at, f| Some(std::mem::replace(at, *at + f.len() as u64)))
+        .step_by(2)
+        .skip(8)
+        .collect();
+    let problem = "group 8: the core changed from [\"L\", \"C\", \"R\", \"Ls\", \"Rs\"] to \
+                   [\"L\", \"C\", \"R\"]";
+    for policy in ["stop", "fixed"] {
+        let want = (7, Some(problem.to_string()), 1, starts.clone());
+        assert_eq!(told(&changed, policy), want, "{policy}");
+    }
+    assert_eq!(told(&changed, "split"), (0, None, 0, Vec::new()));
+    // the report names the programme the output began with
+    let report = |stream: &[u8], policy: &str| {
+        let input = dir.join("in.bin");
+        std::fs::write(&input, stream).unwrap();
+        let out = dir.join("told.wav");
+        let args = [
+            "--format",
+            "wav",
+            "--core-only",
+            "--on-layout-change",
+            policy,
+        ];
+        let ran = oadec(
+            &[&["decode", path(&input)], &args[..], &["-o", path(&out)]].concat(),
+            None,
+        );
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    assert!(report(&losing, "fixed").contains("8 (programme"));
+    assert!(!report(&gaining, "fixed").contains("8 (programme"));
+
+    // what a failed checksum is taken for is not the core's to change
+    let struck = with_frames(&eac3(48_000), |i, frame| {
+        if i == 3 {
+            strike(frame);
+        }
+    });
+    let [concealed, decoded] = ["conceal", "decode"].map(|policy| {
+        let args = ["--on-crc-error", policy, "--core-only"];
+        let [whole, core] = [&args[..2], &args].map(|a| parts(&dir, &struck, a, false).0);
+        assert!(whole == core, "{policy}");
+        core
+    });
+    assert!(concealed != decoded);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// What the first frame says of its rate where its checksum fails. A decode
+/// that conceals such a frame begins with the one after it. One that decodes
+/// it (AC-3, or `--on-crc-error decode`) has begun an output of that rate,
+/// and no other rate goes into it: the output ends behind the frame, whether
+/// the stream changed there or the damage is all there is to it.
+#[test]
+fn a_damaged_first_frame_is_no_way_for_two_rates_into_one_file() {
+    let dir = temp("first");
+    let begins = |stream: &[u8]| {
+        with_frames(stream, |i, frame| {
+            if i == 0 {
+                strike(frame);
+            }
+        })
+    };
+    let joined = |a: &[u8], b: &[u8]| [frames(a)[0], b].concat();
+    let rest = |stream: &[u8]| stream[frames(stream)[0].len()..].to_vec();
+    // a body that is no frame's, behind a header that is
+    let trash = |stream: &[u8]| {
+        with_frames(stream, |i, frame| {
+            if i == 0 {
+                for (k, byte) in frame.iter_mut().enumerate().skip(8) {
+                    *byte = (37 * k + 11) as u8;
+                }
+            }
+        })
+    };
+    let says_other = with_frames(&eac3(48_000), |i, frame| {
+        if i == 0 {
+            say_44100(frame);
+        }
+    });
+    let decode = ["--on-crc-error", "decode"];
+    for (what, args, stream, rates) in [
+        (
+            "AC-3",
+            &[][..],
+            joined(&begins(&ac3(48_000)), &ac3(32_000)),
+            (48_000, 32_000),
+        ),
+        (
+            "E-AC-3",
+            &decode[..],
+            joined(&begins(&eac3(48_000)), &eac3(32_000)),
+            (48_000, 32_000),
+        ),
+        ("a damaged header", &decode, says_other, (44_100, 48_000)),
+        (
+            "a body lost",
+            &[],
+            joined(&trash(&ac3(48_000)), &ac3(32_000)),
+            (48_000, 32_000),
+        ),
+    ] {
+        let first = frames(&stream)[0].to_vec();
+        let (one, _) = parts(&dir, &first, args, false);
+        let two = alone(&dir, &rest(&stream), args);
+        assert_eq!((one[0].1, two.1), rates, "{what}");
+        for pipe in [false, true] {
+            for more in [&[][..], &["--programme", "0"]] {
+                let args = [args, more].concat();
+                let (got, ran) = parts(&dir, &stream, &args, pipe);
+                assert_eq!(ran.status.code(), Some(7), "{what}: {}", said(&ran));
+                assert!(got == one, "{what}, pipe {pipe}: {got:?}");
+                assert!(said(&ran).contains("stopped at frame group 1 "), "{what}");
+                let split = [&args[..], &["--on-layout-change", "split"]].concat();
+                let (got, _) = parts(&dir, &stream, &split, pipe);
+                assert!(
+                    got.len() == 2 && got[0] == one[0] && got[1] == two,
+                    "{what}, pipe {pipe}: {got:?}"
+                );
+            }
+        }
+        let (json, _) = verify(&dir, &stream);
+        assert_eq!(rate_changes(&json), Some((1, first.len() as u64)), "{what}");
+    }
+
+    // concealed, the frame is silence at the rate of the stream it is in
+    let stream = joined(&begins(&eac3(48_000)), &eac3(32_000));
+    let (got, ran) = parts(&dir, &stream, &[], false);
+    assert!(!said(&ran).contains("sampling frequency"), "{}", said(&ran));
+    let n = frames(&stream).len() * 1536 * 2 * 4;
+    assert_eq!((got.len(), got[0].1, got[0].2.len()), (1, 32_000, n));
+
+    // the objects, their render and the channels of a JOC programme
+    let (stream, at) = joc("authored-scene.ec3", Some(1));
+    let stream = begins(&stream);
+    for args in OBJECTS {
+        let args = [args, &decode].concat();
+        let (want, ..) = objects(&dir, &stream[..at], &args, false);
+        assert!(!want.is_empty());
+        for pipe in [false, true] {
+            let (got, code, text) = objects(&dir, &stream, &args, pipe);
+            assert_eq!(code, Some(7), "{args:?}: {text}");
+            assert!(got == want, "{args:?}, pipe {pipe}: {text}");
+            assert!(text.contains("stopped at frame group 1:"), "{text}");
+        }
+    }
+    let (got, _) = parts(&dir, &stream, &decode, false);
+    assert!(got == parts(&dir, &stream[..at], &decode, false).0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Where the change is: behind the first frame, before the last, together
+/// with a change of the channels, and between the halved rates of E-AC-3
+/// (`fscod2`), whose frames differ from the others in nothing else.
+#[test]
+fn a_part_begins_wherever_the_rate_changes() {
+    let dir = temp("where");
+    let (x, y) = (eac3(48_000), eac3(32_000));
+    let last = frames(&y)[0].to_vec();
+    let halved = |rate: u32| {
+        with_frames(&eac3(rate), |_, frame| {
+            // fscod goes to the place of numblkscod, six blocks both times
+            assert_eq!(frame[4] >> 4 & 3, 3);
+            frame[4] = 0xC0 | frame[4] >> 6 << 4 | frame[4] & 0x0F;
+            fix_crcs(frame).unwrap();
+        })
+    };
+    let [h48, h44, h32] = RATES.map(halved);
+    let split = ["--on-layout-change", "split"];
+    let both = "the channels of the programme and the sampling frequency";
+    let rate = "the sampling frequency";
+    let seven = seven_one(|_| true);
+    for (what, a, b, args, says) in [
+        (
+            "behind the first",
+            frames(&x)[0].to_vec(),
+            y.clone(),
+            &[][..],
+            rate,
+        ),
+        ("before the last", x.clone(), last, &[], rate),
+        ("7.1 to stereo", seven.clone(), y.clone(), &[], both),
+        (
+            "a 5.1 core to stereo",
+            seven,
+            y.clone(),
+            &["--core-only"],
+            both,
+        ),
+        ("48 to 24", x.clone(), h48.clone(), &[], rate),
+        ("24 to 22.05", h48.clone(), h44, &[], rate),
+        ("16 to 24", h32, h48, &[], rate),
+    ] {
+        let [one, two] = [&a, &b].map(|s| parts(&dir, s, args, false).0.remove(0));
+        assert_ne!(one.1, two.1, "{what}");
+        let stream = [&a[..], &b].concat();
+        for pipe in [false, true] {
+            let (got, _) = parts(&dir, &stream, args, pipe);
+            assert!(got == [one.clone()], "{what}, pipe {pipe}: {got:?}");
+            let report = dir.join("report.json");
+            let args = [args, &split, &["--report", path(&report)]].concat();
+            let (got, _) = parts(&dir, &stream, &args, pipe);
+            assert!(
+                got == [one.clone(), two.clone()],
+                "{what}, pipe {pipe}: {got:?}"
+            );
+            let report: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+            let change = report["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["event"] == "config_change")
+                .expect("the change");
+            assert_eq!(change["what"], says, "{what}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An object output counts nothing behind the change it ended at: neither the
+/// bytes nor what is damaged there, which is of no sample it wrote. What is
+/// damaged before it counts.
+#[test]
+fn an_object_output_answers_for_what_it_wrote() {
+    let dir = temp("behind");
+    let (stream, at) = joc("authored-scene.ec3", None);
+    let junk: Vec<u8> = (0..100).collect();
+    let input = dir.join("in.ec3");
+    let report = |bytes: &[u8], policy: &str| {
+        std::fs::write(&input, bytes).unwrap();
+        let out = dir.join("o");
+        let args = ["--format", "damf", "--on-crc-error", policy, "--json"];
+        let args = [&["decode", path(&input)], &args[..], &["-o", path(&out)]].concat();
+        let ran = oadec(&args, None);
+        assert_eq!(ran.status.code(), Some(7), "{}", said(&ran));
+        let json: Value = serde_json::from_slice(&ran.stdout).expect("JSON");
+        let findings = json["findings"].as_array().unwrap().len();
+        (json["bytes"].as_u64().unwrap(), findings, said(&ran))
+    };
+    let first = frames(&stream)[0].len();
+    for policy in ["conceal", "decode"] {
+        let behind = [&stream[..], &junk].concat();
+        let (bytes, findings, text) = report(&behind, policy);
+        assert_eq!((bytes, findings), (at as u64, 1), "{policy}: {text}");
+    }
+    let before = [&stream[..first], &junk, &stream[first..]].concat();
+    let (bytes, findings, text) = report(&before, "decode");
+    // the bytes are those up to the change, the skipped among them
+    assert_eq!((bytes as usize, findings), (at + junk.len(), 3), "{text}");
+    // the search for the next frame passes over the one right behind the junk
+    let skipped = junk.len() + frames(&stream)[1].len();
+    assert!(text.contains(&format!("{skipped} bytes skipped")), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The substreams of an access unit are held to independent substream 0,
+/// whichever programme is verified and whatever its own rate does.
+#[test]
+fn another_programme_is_held_to_the_first_one_throughout() {
+    let dir = temp("held");
+    let first = eac3(48_000);
+    let second = with_frames(&[first.clone(), eac3(32_000)].concat(), |_, frame| {
+        frame[2] |= 1 << 3;
+        fix_crcs(frame).unwrap();
+    });
+    let again = [first.clone(), first].concat();
+    let both = frames(&again).into_iter().zip(frames(&second));
+    let stream: Vec<u8> = both.flat_map(|(a, b)| [a, b].concat()).collect();
+    let input = dir.join("in.ec3");
+    std::fs::write(&input, &stream).unwrap();
+    for programme in ["0", "1"] {
+        let args = ["verify", "--json", "--programme", programme, path(&input)];
+        let json: Value = serde_json::from_slice(&oadec(&args, None).stdout).expect("JSON");
+        let rules = json["diagnostics"]["rules"].as_array().unwrap();
+        let held = rules.iter().find(|r| r["id"] == "substream.alignment");
+        assert_eq!(held.unwrap()["count"], 8, "programme {programme}");
+    }
+    // both change at once, and none is out of step with the other
+    let first = [eac3(48_000), eac3(32_000)].concat();
+    let both = frames(&first).into_iter().zip(frames(&second));
+    let stream: Vec<u8> = both.flat_map(|(a, b)| [a, b].concat()).collect();
+    let (json, _) = verify(&dir, &stream);
+    let rules = json["diagnostics"]["rules"].as_array().unwrap();
+    assert!(
+        rules.iter().all(|r| r["id"] != "substream.alignment"),
+        "{json}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

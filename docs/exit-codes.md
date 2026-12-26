@@ -222,7 +222,10 @@ core itself are others, the samples end, damage or not.
 
 An AC-3 family stream whose sampling frequency changes ends any output there,
 to a file too and under `fixed`; `split` begins a part. All exit 7
-(`program.rate_change`, [`eac3.md`](eac3.md)).
+(`program.rate_change`, [`eac3.md`](eac3.md)). A damaged first frame that is
+decoded all the same says the rate of the output, which then ends at the next
+sound frame of another. An object output counts nothing behind the point it
+ended at.
 
 `--on-layout-change split` (a file output only; `-o -` refuses it, exit 2)
 follows the change instead: the samples after it go on in the next part,

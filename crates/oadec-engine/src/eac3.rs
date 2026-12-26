@@ -1925,9 +1925,12 @@ pub(crate) struct Pass {
     program: oadec_eac3::ProgramStats,
     /// The programme's channels and where each comes from.
     layout: Option<oadec_eac3::ProgramLayout>,
-    /// The channels of the core, followed where they are all a decode
-    /// delivers (`--core-only`).
-    core: Option<CoreLayout>,
+    /// Whether the decode follows a change of the channels, which is then no
+    /// fault of what it delivers.
+    follows: bool,
+    /// The channels of the core of the first group, where they are what a
+    /// decode delivers and keeps (`--core-only`).
+    core: Option<Vec<ChannelLoc>>,
     /// Where the sampling frequency of the programme changed.
     rates: Rates,
     samples: u64,
@@ -2883,25 +2886,30 @@ pub(crate) struct Rate(Option<u32>);
 
 impl Rate {
     /// The frequency that ends where `input` begins, if that is a frame of
-    /// the independent substream of `programme` (`None`: 0) that says another
-    /// one. A frame that is not sound says nothing: its header may be what
-    /// is damaged.
+    /// the independent substream `decoder` decodes that says another one. A
+    /// frame that is not sound changes nothing: its header may be what is
+    /// damaged. But where `decoder` decodes the first one all the same, the
+    /// output begins with it, and at its frequency.
     pub(crate) fn left_at(
         &mut self,
-        programme: Option<u8>,
+        decoder: &ProgramDecoder,
         input: &oadec_eac3::FrameInput<'_>,
     ) -> Option<u32> {
         let header = input.header();
         let says = header.stream_type != oadec_eac3::StreamType::Dependent
-            && header.substream_id == programme.unwrap_or(0)
+            && header.substream_id == decoder.config().programme.unwrap_or(0)
             && self.0 != Some(header.sample_rate)
-            && !input.is_lost()
-            && crate::erasure::is_sound(input.bytes(), header);
-        if says {
-            self.0.replace(header.sample_rate)
-        } else {
-            None
+            && !input.is_lost();
+        if !says {
+            return None;
         }
+        if crate::erasure::is_sound(input.bytes(), header) {
+            return self.0.replace(header.sample_rate);
+        }
+        if self.0.is_none() && !decoder.conceals_crc(input) {
+            self.0 = Some(header.sample_rate);
+        }
+        None
     }
 }
 
@@ -2932,14 +2940,6 @@ struct Rates {
     /// they are, and the frequency of those after it.
     before: (f64, u64),
     now: Option<u32>,
-}
-
-/// The channels of the core of the first group, and the groups whose core
-/// has others.
-#[derive(Debug, Default)]
-struct CoreLayout {
-    first: Vec<ChannelLoc>,
-    changes: u64,
 }
 
 /// Where a decode ended because the sampling frequency changed.
@@ -3128,6 +3128,7 @@ impl Walk {
             first_withheld: None,
             p: Pass {
                 decorrelating,
+                follows: config.layout == oadec_eac3::LayoutPolicy::Follow,
                 ..Pass::default()
             },
             diag: Diag::new(listed),
@@ -3137,11 +3138,19 @@ impl Walk {
     }
 
     /// This walk, for a decode that delivers the core alone if `on`: the
-    /// changes of its channels are those of the core, and no fault where the
-    /// decode follows them.
+    /// channels that change are the core's. The dependent substreams come and
+    /// go as they do for a decode that follows the programme, which waits for
+    /// none that has left.
     pub(crate) fn core_only(mut self, on: bool) -> Self {
-        let kept = self.dec.config().layout == oadec_eac3::LayoutPolicy::Fixed;
-        self.p.core = (on && kept).then(CoreLayout::default);
+        if on {
+            self.p.core = (!self.p.follows).then(Vec::new);
+            let config = ProgramConfig {
+                layout: oadec_eac3::LayoutPolicy::Follow,
+                ..self.dec.config()
+            };
+            self.dec =
+                ProgramDecoder::with_config(self.opts, config).with_crc_policy(self.on_crc_error);
+        }
         self
     }
 
@@ -3211,9 +3220,11 @@ impl Walk {
         self.seen = ProgramSeen::default();
         self.groups_before = self.next_group;
         // the substreams of the access unit are held to its first
-        self.p.order.first = None;
+        if self.dec.config().programme.unwrap_or(0) == 0 {
+            self.p.order.first = None;
+        }
         if let Some(core) = &mut self.p.core {
-            core.first.clear();
+            core.clear();
         }
         let rates = &mut self.p.rates;
         let (seconds, samples) = rates.before;
@@ -3259,7 +3270,7 @@ impl Walk {
         }
         // what a programme that keeps its channels began with, and what one
         // that follows them came to
-        if p.layout.is_none() || dec.config().layout == oadec_eac3::LayoutPolicy::Follow {
+        if p.layout.is_none() || p.follows {
             p.layout = dec.layout().cloned().or(p.layout.take());
         }
         Ok(())
@@ -3294,7 +3305,7 @@ impl Walk {
         input: &oadec_eac3::FrameInput<'_>,
         mut on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<()> {
-        if let Some(left) = self.rate.left_at(self.dec.config().programme, input) {
+        if let Some(left) = self.rate.left_at(&self.dec, input) {
             self.change_rate(left, offset, on_pcm)?;
         }
         // the independent frame before this one, if it waited for this one
@@ -3440,13 +3451,6 @@ impl Pass {
         let (seconds, samples) = self.rates.before;
         let rate = self.rates.now.unwrap_or(header.sample_rate);
         seconds + (self.samples - samples) as f64 / f64::from(rate)
-    }
-
-    /// The groups whose channels are not those a delivery began with.
-    fn layout_changes(&self) -> u64 {
-        self.core
-            .as_ref()
-            .map_or(self.program.layout_changes, |core| core.changes)
     }
 
     /// The findings of the pass by rule.
@@ -3712,10 +3716,26 @@ fn account(
     }
     if let Some(core) = &mut p.core {
         let channels = &frame.parts[0].locations;
-        if core.first.is_empty() {
-            core.first.clone_from(channels);
+        if core.is_empty() {
+            core.clone_from(channels);
+            p.layout.get_or_insert_with(|| frame.layout.clone());
         }
-        core.changes += u64::from(core.first != *channels);
+        if core != channels {
+            p.program.layout_changes += 1;
+            let names = |of: &[ChannelLoc]| of.iter().map(|c| c.name()).collect::<Vec<_>>();
+            let problem = format!(
+                "group {index}: the core changed from {:?} to {:?}",
+                names(core),
+                names(channels)
+            );
+            for first in [&mut p.first_fault, &mut p.first_error] {
+                first.get_or_insert_with(|| problem.clone());
+            }
+            let at = Location::byte(frame.offset);
+            diag.add(RuleId::ProgramLayoutChange, at, 1, || {
+                "the channels of the core are not the channels it began with".to_string()
+            });
+        }
     }
     p.frames += 1;
     p.samples += frame.leading_silence;
@@ -4056,7 +4076,10 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         p.program.over_capacity,
         "channels past the sixteen a programme may carry",
     );
-    f.note(p.layout_changes(), "mid-stream channel layout changes");
+    f.note(
+        p.program.layout_changes,
+        "mid-stream channel layout changes",
+    );
     f.note(p.rates.changes, "mid-stream sampling frequency changes");
     f.note(
         p.program.duplicate_substream_frames,
