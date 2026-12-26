@@ -128,6 +128,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install "numpy==1.26.4"
       - run: python -m unittest discover -s tools -p test_object_audit.py
+      - run: python -m unittest discover -s tools -p test_temp_folders.py
       - name: toolkit self-tests
         working-directory: docs/audit/adm/tools
         run: python -m unittest discover -s selftest -t .

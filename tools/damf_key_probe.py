@@ -56,6 +56,9 @@ def run(cmd: list[str], timeout: int = 900) -> tuple[int, str]:
 
 
 def probe(base: Path, stem: str, out: Path, v: dict, encoder: str, oadec: str) -> dict:
+    # The folder is emptied, so the name must be that of one inside `out`.
+    if v["name"] in ("", ".", "..") or Path(v["name"]).name != v["name"]:
+        raise SystemExit(f"not the name of a folder: {v['name']!r}")
     d = out / v["name"]
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)

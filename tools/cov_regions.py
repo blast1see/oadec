@@ -29,10 +29,12 @@ measurement was made on.
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_folder  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 TRUEHD = {'.thd', '.mlp', '.truehd'}
@@ -78,7 +80,12 @@ def run(args):
     streams = [s for s in streams if s.stat().st_size <= args.max_bytes]
     if not streams:
         sys.exit('no stream under the size limit')
-    tmp = Path(args.tmp)
+    with temp_folder.own('oadec-cov-', args.tmp) as tmp:
+        return cover(args, streams, tmp)
+
+
+def cover(args, streams, tmp):
+    """Runs the streams, with `tmp` as the folder the commands write under."""
     cargo = ['cargo', 'llvm-cov']
     # The environment an instrumented build needs, taken once: building once
     # and running the binary itself is a hundred times quicker than asking
@@ -97,16 +104,14 @@ def run(args):
     ran = failed = 0
     for n, stream in enumerate(streams, 1):
         for cmd in commands(stream, tmp):
-            shutil.rmtree(tmp, ignore_errors=True)
-            tmp.mkdir(parents=True)
-            r = subprocess.run([str(exe), *cmd], env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with temp_folder.fresh(cmd, tmp) as line:
+                r = subprocess.run([str(exe), *line], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             ran += 1
             # 2 is a refusal (an object format of a stream without objects), 4
             # and 7 are verdicts; anything else did not run
             failed += r.returncode not in (0, 2, 4, 7)
         print(f'[{n}/{len(streams)}] {stream.suffix}', flush=True)
-    shutil.rmtree(tmp, ignore_errors=True)
     subprocess.run([*cargo, 'report', '--release', '--lcov', '--output-path', args.lcov],
                    cwd=ROOT, env=env, check=True)
     print(f'{len(streams)} streams, {ran} commands, {failed} did not run')
@@ -181,7 +186,7 @@ def main():
     sub = ap.add_subparsers(dest='command', required=True)
     r = sub.add_parser('run', help='run an instrumented build over the streams')
     r.add_argument('--lcov', required=True, help='where to write the line counts')
-    r.add_argument('--tmp', required=True, help='where the decodes are written')
+    r.add_argument('--tmp', required=True, help='make the folder the decodes are written to in here')
     r.add_argument('--max-bytes', type=int, default=200 << 20,
                    help='leave out streams larger than this (default 200 MiB)')
     r.add_argument('paths', nargs='+')
