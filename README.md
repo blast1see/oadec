@@ -33,7 +33,7 @@ the repository's [Releases page](https://github.com/blast1see/oadec/releases).
 CI builds the arm64 programs and runs the test suite on both platforms. The
 macOS build has not been run on physical Mac hardware.
 
-The Linux executables of 0.20.0 need glibc 2.34 or newer.
+The Linux executables of 0.21.0 need glibc 2.34 or newer.
 
 The macOS executable has no Developer ID signature or notarization. Verify
 the download against its SHA-256 file. If Gatekeeper blocks `oadec`, run

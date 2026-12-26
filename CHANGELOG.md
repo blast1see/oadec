@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-26
+
 ### Breaking
 
 Changes to the library's public items. The command line is not among them.
@@ -37,7 +39,7 @@ Changes to the library's public items. The command line is not among them.
   processor of twenty cores. The core is decoded ahead on a thread of its own,
   and the objects of a frame are shared among three threads. From a pipe the
   objects are shared and the core is decoded as the stream arrives, which was
-  1.17 times as fast. On one core the time is as it was. No more of a stream is
+  1.16 times as fast. On one core the time is as it was. No more of a stream is
   read than before when it is refused early, and the output is unchanged.
 - Every function of the program starts at a multiple of 64 bytes
   (`.cargo/config.toml`), so that a change elsewhere moves the time of a command
@@ -93,6 +95,10 @@ Changes to the library's public items. The command line is not among them.
   `--report`. The output is unchanged.
 - `docs/schemas/loss-report.schema.json` allows the policy of `--joc-compat
   dolby-unmuted`, which it refused. The output is unchanged.
+- `tools/bench.py` and `tools/cov_regions.py` no longer empty and remove the
+  folder given with `--tmp`, whatever it held. Each works in a folder of its own
+  inside it. `tools/damf_key_probe.py` refuses a variant whose name is not that
+  of a folder inside the output folder. The program was not affected.
 
 ## [0.20.0] - 2026-12-24
 
