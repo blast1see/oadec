@@ -414,6 +414,18 @@ fn a_change_is_found_beside_a_damaged_frame() {
     assert_eq!(ran.status.code(), Some(7), "{}", said(&ran));
     assert!(got.len() == 2 && got[0] == want[0] && got[1] == alone(&dir, &y, &[]));
 
+    // what a failed checksum is taken for is the same in every part
+    let within = struck(&y, 3);
+    let stream = [&x[..], &within].concat();
+    let [concealed, decoded] = ["conceal", "decode"].map(|policy| {
+        let args = ["--on-crc-error", policy];
+        let (mut want, _) = parts(&dir, &within, &args, false);
+        let (got, _) = parts(&dir, &stream, &[&args[..], &split].concat(), false);
+        assert!(got.len() == 2 && got[1] == want[0], "{policy}: {got:?}");
+        want.remove(0)
+    });
+    assert!(concealed != decoded);
+
     let after = struck(&y, 0);
     let stream = [&x[..], &after].concat();
     let (got, _) = parts(&dir, &stream, &split, false);
