@@ -19,11 +19,12 @@
 //! that many batches ahead of the writer, which bounds the memory, and the
 //! two threads meet once a batch instead of once a unit. No channel is
 //! bounded, so neither thread can wait on a send while the other waits on
-//! one too.
+//! one too. Where the system gives no thread, each batch is written on the
+//! thread that decodes, once it is full.
 
 use std::io::{self, Write};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::JoinHandle;
+use std::thread::{Builder, JoinHandle};
 
 use anyhow::Result;
 use oadec_emdf::oamd::Oamd;
@@ -132,6 +133,13 @@ struct Done {
     failed: Option<(usize, io::Error)>,
 }
 
+/// Where the writes are done.
+enum Writer<S> {
+    Thread(JoinHandle<S>),
+    /// On the calling thread: the system gave no other.
+    Here(S),
+}
+
 /// A [`Sink`] written on a thread of its own.
 pub(crate) struct Behind<S: Target = Sink> {
     batch: Batch,
@@ -140,7 +148,7 @@ pub(crate) struct Behind<S: Target = Sink> {
     from_writer: Receiver<Done>,
     /// Batches sent and not back yet.
     out: usize,
-    thread: Option<JoinHandle<S>>,
+    writer: Option<Writer<S>>,
     /// Units a batch takes before it is sent.
     units: usize,
     /// The writer has failed and the error was handed out: nothing it sends
@@ -154,17 +162,35 @@ pub(crate) struct Behind<S: Target = Sink> {
 impl<S: Target> Behind<S> {
     /// Starts the writer, which sends a batch on once it holds `units` units.
     pub(crate) fn start(sink: S, units: usize) -> Self {
+        Self::start_on(Builder::new(), sink, units)
+    }
+
+    /// [`Self::start`], the thread made by `builder`.
+    fn start_on(builder: Builder, sink: S, units: usize) -> Self {
         let payloads = sink.takes_payloads();
         let (to_writer, batches) = channel::<Batch>();
         let (written, from_writer) = channel::<Done>();
-        let thread = std::thread::spawn(move || write(sink, &batches, &written));
+        // the sink follows the thread: one that is refused must not take it along
+        let (give, given) = channel::<S>();
+        let begun = builder.spawn(move || {
+            let sink = given.recv().expect("the sink follows the thread");
+            write(sink, &batches, &written)
+        });
+        let writer = match begun {
+            Ok(thread) => {
+                // a send fails only where the thread is gone, which the join tells
+                let _ = give.send(sink);
+                Writer::Thread(thread)
+            }
+            Err(_) => Writer::Here(sink),
+        };
         Self {
             batch: Batch::default(),
             spare: (1..BATCHES).map(|_| Batch::default()).collect(),
             to_writer: Some(to_writer),
             from_writer,
             out: 0,
-            thread: Some(thread),
+            writer: Some(writer),
             units: units.max(1),
             failed: false,
             payloads,
@@ -242,6 +268,13 @@ impl<S: Target> Behind<S> {
     }
 
     fn send(&mut self, remarks: &mut dyn Write) -> Result<()> {
+        if let Some(Writer::Here(sink)) = &mut self.writer {
+            let batch = std::mem::take(&mut self.batch);
+            let failed = write_batch(sink, &batch);
+            self.settle(Done { batch, failed }, remarks)?;
+            self.batch = self.spare.pop().expect("the batch came back");
+            return Ok(());
+        }
         // the batches already written first, so that what was said is said
         // without waiting
         while let Ok(done) = self.from_writer.try_recv() {
@@ -358,11 +391,12 @@ impl<S: Target> Behind<S> {
     }
 
     fn join_thread(&mut self) -> S {
-        self.thread
-            .take()
-            .expect("the writer is joined once")
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        match self.writer.take().expect("the writer is joined once") {
+            Writer::Thread(thread) => thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Writer::Here(sink) => sink,
+        }
     }
 }
 
@@ -371,7 +405,7 @@ impl<S: Target> Drop for Behind<S> {
         // dropped without a join only while a panic unwinds: let the writer
         // finish what it has and close the files, as a dropped sink does
         drop(self.to_writer.take());
-        if let Some(thread) = self.thread.take() {
+        if let Some(Writer::Thread(thread)) = self.writer.take() {
             let _ = thread.join();
         }
     }
@@ -408,51 +442,52 @@ impl Write for Said<'_> {
 /// The writer: does every batch's writes in order until one fails, then
 /// sends the batches back unwritten.
 fn write<S: Target>(mut sink: S, batches: &Receiver<Batch>, written: &Sender<Done>) -> S {
-    let mut failed = false;
+    let mut stopped = false;
     for batch in batches {
-        let mut failure = None;
-        if !failed {
-            let mut start = 0;
-            for (at, op) in batch.ops.iter().enumerate() {
-                let result = match op {
-                    &Op::Frames {
-                        elements,
-                        rows,
-                        end,
-                    } => {
-                        let samples = &batch.samples[start..end];
-                        start = end;
-                        if elements == 0 {
-                            sink.write_frames(std::iter::repeat_n(&samples[..0], rows), 0)
-                        } else {
-                            sink.write_frames(samples.chunks_exact(elements), elements)
-                        }
-                    }
-                    Op::Event(event, truehd) => sink.push_event(event, *truehd),
-                    Op::Payload { oamd, at } => {
-                        sink.note_payload(oamd, *at);
-                        Ok(())
-                    }
-                    Op::Said { .. } | Op::Flushed => Ok(()),
-                };
-                if let Err(e) = result {
-                    failure = Some((at, e));
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        if written
-            .send(Done {
-                batch,
-                failed: failure,
-            })
-            .is_err()
-        {
+        let failed = if stopped {
+            None
+        } else {
+            write_batch(&mut sink, &batch)
+        };
+        stopped |= failed.is_some();
+        if written.send(Done { batch, failed }).is_err() {
             break;
         }
     }
     sink
+}
+
+/// Does a batch's writes in order. Returns the op that failed and why, with
+/// nothing after it written.
+fn write_batch<S: Target>(sink: &mut S, batch: &Batch) -> Option<(usize, io::Error)> {
+    let mut start = 0;
+    for (at, op) in batch.ops.iter().enumerate() {
+        let result = match op {
+            &Op::Frames {
+                elements,
+                rows,
+                end,
+            } => {
+                let samples = &batch.samples[start..end];
+                start = end;
+                if elements == 0 {
+                    sink.write_frames(std::iter::repeat_n(&samples[..0], rows), 0)
+                } else {
+                    sink.write_frames(samples.chunks_exact(elements), elements)
+                }
+            }
+            Op::Event(event, truehd) => sink.push_event(event, *truehd),
+            Op::Payload { oamd, at } => {
+                sink.note_payload(oamd, *at);
+                Ok(())
+            }
+            Op::Said { .. } | Op::Flushed => Ok(()),
+        };
+        if let Err(e) = result {
+            return Some((at, e));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -601,8 +636,14 @@ mod tests {
         (heard.0, log, end)
     }
 
-    /// The same through [`Behind`], as the object outputs drive it.
-    fn behind(steps: &[Step], fail_at: usize, units: usize) -> (Vec<String>, Vec<String>, Ended) {
+    /// The same through [`Behind`], as the object outputs drive it, its
+    /// thread made by `builder`.
+    fn behind(
+        builder: Builder,
+        steps: &[Step],
+        fail_at: usize,
+        units: usize,
+    ) -> (Vec<String>, Vec<String>, Ended) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = Kept {
             log: Arc::clone(&log),
@@ -612,7 +653,7 @@ mod tests {
         };
         let discarded = Arc::clone(&sink.discarded);
         let mut heard = Heard::default();
-        let mut w = Behind::start(sink, units);
+        let mut w = Behind::start_on(builder, sink, units);
         let pass = (|| -> Result<()> {
             for step in steps {
                 match step {
@@ -649,13 +690,33 @@ mod tests {
         (heard.0, log, result)
     }
 
+    /// What makes a thread the system refuses, for its stack.
+    fn no_thread() -> Builder {
+        Builder::new().stack_size(isize::MAX as usize)
+    }
+
+    #[test]
+    fn r19_a_thread_the_system_refuses_leaves_the_writes_to_this_one() {
+        let kept = || Kept {
+            log: Arc::default(),
+            calls: 0,
+            fail_at: usize::MAX,
+            discarded: Arc::default(),
+        };
+        let w = Behind::start_on(no_thread(), kept(), 1);
+        assert!(matches!(w.writer, Some(Writer::Here(_))));
+        let w = Behind::start(kept(), 1);
+        assert!(matches!(w.writer, Some(Writer::Thread(_))));
+    }
+
     /// Whatever fails where, the writer behind the decode says the same
     /// lines with the same write calls, makes the same calls of the sink,
     /// and ends on the same error as the decode that wrote in place: a write
     /// that failed before a decode error comes first, and nothing said after
     /// a failed write is said. The error carries what the discarded sink
     /// could not remove, whether the writer's failure was handed out at the
-    /// join or before it (round 12, P5).
+    /// join or before it (round 12, P5). So it is where the system gives no
+    /// thread and the writes are done on this one.
     #[test]
     fn the_writer_behind_does_and_says_what_the_decode_did() {
         let mut seed = 0xD1B5_4A32_D192_ED03u64;
@@ -698,8 +759,10 @@ mod tests {
             };
             let batch = 1 + next(5) as usize;
             let want = at_once(&steps, fail_at);
-            let got = behind(&steps, fail_at, batch);
+            let got = behind(Builder::new(), &steps, fail_at, batch);
             assert_eq!(got, want, "trial {trial}");
+            let got = behind(no_thread(), &steps, fail_at, batch);
+            assert_eq!(got, want, "trial {trial}, no thread");
             failures[match want.2.0.as_str() {
                 "Ok(())" => 0,
                 e if e.contains("call") => 1,
