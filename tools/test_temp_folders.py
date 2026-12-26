@@ -29,6 +29,8 @@ class TempFolders(unittest.TestCase):
         self.stream = self.root / 'a.thd'
         self.stream.write_bytes(b'stream')
         self.written = []
+        self.hold = False
+        self.exits = []
 
     def held(self):
         return {str(p.relative_to(self.given)): p.read_bytes() if p.is_file() else None
@@ -39,6 +41,10 @@ class TempFolders(unittest.TestCase):
         out = Path(out)
         self.assertEqual(list(out.parent.iterdir()), [])
         out.write_bytes(b'decoded')
+        self.assertNotIn(out.parent, [w.parent for w in self.written])
+        if self.hold:
+            # Windows does not remove a file that is open
+            self.addCleanup(open(out, 'rb').close)
         # inside a folder of the tool's own, inside the one given
         self.assertEqual(out.parents[2], self.tmp)
         self.assertRegex(out.parents[1].name, '^oadec-(bench|cov)-')
@@ -55,7 +61,7 @@ class TempFolders(unittest.TestCase):
                     self.write(cmd[cmd.index(flag) + 1])
                     if fail:
                         raise KeyboardInterrupt
-            return {'exit': 0, 'wall': 1.0, 'user': 1.0, 'kernel': 0.0, 'peak': 1 << 20}
+            return {'exit': self.exits.pop(0) if self.exits else 0, 'wall': 1.0, 'user': 1.0, 'kernel': 0.0, 'peak': 1 << 20}
 
         argv = ['bench.py', '--bin', sys.executable, '--runs', '2', *args, str(self.stream)]
         with mock.patch.object(bench, 'select', return_value=[stream]), \
@@ -97,26 +103,37 @@ class TempFolders(unittest.TestCase):
         self.assertEqual(len(self.written), 8)
         self.assertEqual(list(self.tmp.iterdir()), [])
 
-    def test_a_file_held_open_does_not_end_the_run(self):
-        run = {'exit': 0, 'wall': 1.0, 'user': 1.0, 'kernel': 0.0, 'peak': 1}
-        with mock.patch.object(bench.shutil, 'rmtree'), \
-                mock.patch.object(bench, 'measure', return_value=run):
-            _, runs = bench.timed(['x'], 2, self.given, 1.0)
-        self.assertEqual(len(runs), 2)
+    def test_a_file_held_open_is_not_in_the_way_of_the_next_run(self):
+        self.hold = True
+        self.assertEqual(self.bench('--refs', '--tmp', str(self.given)), 0)
+        self.assertEqual(len(self.written), 6)
+        self.written.clear()
+        self.assertEqual(self.cover(), 0)
+        self.assertGreater(len(self.written), 1)
 
-    def cover(self, fail=False):
+    def test_a_run_that_fails_after_the_first_is_reported(self):
+        self.exits = [0, 0, 0, 0, 0, 0, 0, 1]
+        self.assertEqual(self.bench('--tmp', str(self.given)), 1)
+        self.assertEqual(self.exits, [])
+
+    def test_coverage_reports_a_command_that_failed(self):
+        self.assertEqual(self.cover(), 0)
+        self.assertEqual(self.cover(code=101), 1)
+
+    def cover(self, fail=False, code=0):
         def ran(cmd, **_):
             if '-o' in cmd and cmd[cmd.index('-o') + 1] != cov_regions.os.devnull:
                 self.write(cmd[cmd.index('-o') + 1])
                 if fail:
                     raise KeyboardInterrupt
-            return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+            ours = 'cargo' not in cmd[0]
+            return subprocess.CompletedProcess(cmd, code if ours else 0, stdout='', stderr='')
 
         argv = ['cov_regions.py', 'run', '--lcov', str(self.root / 'x.lcov'),
                 '--tmp', str(self.tmp), str(self.stream)]
         with mock.patch.object(cov_regions.subprocess, 'run', ran), \
                 mock.patch.object(sys, 'argv', argv), redirect_stdout(io.StringIO()):
-            cov_regions.main()
+            return cov_regions.main()
 
     def test_coverage_keeps_what_the_folder_holds(self):
         self.cover()

@@ -29,11 +29,12 @@ measurement was made on.
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_folder  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 TRUEHD = {'.thd', '.mlp', '.truehd'}
@@ -79,16 +80,12 @@ def run(args):
     streams = [s for s in streams if s.stat().st_size <= args.max_bytes]
     if not streams:
         sys.exit('no stream under the size limit')
-    # The folder is emptied before every command, so it is never the one given,
-    # which may hold files of the user's.
-    os.makedirs(args.tmp, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='oadec-cov-', dir=args.tmp,
-                                     ignore_cleanup_errors=True) as own:
-        cover(args, streams, Path(own) / 'run')
+    with temp_folder.own('oadec-cov-', args.tmp) as tmp:
+        return cover(args, streams, tmp)
 
 
 def cover(args, streams, tmp):
-    """Runs the streams, with `tmp` as the folder emptied before a command."""
+    """Runs the streams, with `tmp` as the folder the commands write under."""
     cargo = ['cargo', 'llvm-cov']
     # The environment an instrumented build needs, taken once: building once
     # and running the binary itself is a hundred times quicker than asking
@@ -107,11 +104,9 @@ def cover(args, streams, tmp):
     ran = failed = 0
     for n, stream in enumerate(streams, 1):
         for cmd in commands(stream, tmp):
-            shutil.rmtree(tmp, ignore_errors=True)
-            # still there when another program holds a file of the last command open
-            tmp.mkdir(exist_ok=True)
-            r = subprocess.run([str(exe), *cmd], env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with temp_folder.fresh(cmd, tmp) as line:
+                r = subprocess.run([str(exe), *line], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             ran += 1
             # 2 is a refusal (an object format of a stream without objects), 4
             # and 7 are verdicts; anything else did not run

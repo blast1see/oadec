@@ -23,11 +23,10 @@ What is run, per stream:
 
 PCM goes to the null device, so the figure is the decoder's and not the
 disk's. The object formats seek back to finish their headers and are written
-to a folder of the run's own, made inside `--tmp` and emptied before every
-run; their figures include the writing, and what `--tmp` already holds is left
-alone. `decode` checks the stream on a
-second thread while it decodes (`docs/exit-codes.md`), so its processor time
-is that of both.
+to a new folder for every run, inside one the tool makes in `--tmp`; their
+figures include the writing, and what `--tmp` already holds is left alone.
+`decode` checks the stream on a second thread while it decodes
+(`docs/exit-codes.md`), so its processor time is that of both.
 
 The streams are found under the paths given, sorted into kinds by what
 `info --json` says of them (a TrueHD stream also by the channels of its
@@ -64,12 +63,12 @@ import shutil
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oadec_bin  # noqa: E402
+import temp_folder  # noqa: E402
 
 TRUEHD = {'.thd', '.mlp', '.truehd'}
 AC3 = {'.ec3', '.eac3', '.ac3'}
@@ -141,7 +140,9 @@ def spread(values):
 def summarise(runs, seconds):
     wall = spread([r['wall'] for r in runs])
     cpu = spread([r['user'] + r['kernel'] for r in runs])
-    out = {'exit': runs[0]['exit'], 'runs': len(runs), 'wall_s': wall, 'cpu_s': cpu,
+    # one run that failed is not hidden by those that did not
+    code = next((r['exit'] for r in runs if r['exit'] not in RAN), runs[0]['exit'])
+    out = {'exit': code, 'runs': len(runs), 'wall_s': wall, 'cpu_s': cpu,
            'user_s': round(statistics.median(r['user'] for r in runs), 4),
            'kernel_s': round(statistics.median(r['kernel'] for r in runs), 4),
            'peak_mib': round(max(r['peak'] for r in runs) / (1 << 20), 1)}
@@ -201,7 +202,7 @@ def facts(exe, path):
 
 
 def commands(stream, tmp):
-    """(label, arguments, directory to empty afterwards) for one stream."""
+    """(label, arguments, the folder it writes to if any) for one stream."""
     s = str(stream['path'])
     if stream['path'].suffix.lower() in TRUEHD:
         for index, channels in stream['presentations']:
@@ -219,7 +220,7 @@ def commands(stream, tmp):
 
 
 def references(stream, tmp):
-    """(label, whole command, directory to empty afterwards), other decoders."""
+    """(label, whole command, the folder it writes to if any), other decoders."""
     s = str(stream['path'])
     if stream['path'].suffix.lower() in TRUEHD:
         yield ('ffmpeg, its default presentation',
@@ -235,16 +236,14 @@ def references(stream, tmp):
                 '-f', 'f32le', '-y', os.devnull], None)
 
 
-def timed(cmd, runs, clear, seconds):
+def timed(cmd, runs, tmp, seconds):
     out = []
     for _ in range(runs):
-        if clear:
-            shutil.rmtree(clear, ignore_errors=True)
-            # still there when another program holds a file of the last run open
-            clear.mkdir(exist_ok=True)
-        out.append(measure(cmd))
-    if clear:
-        shutil.rmtree(clear, ignore_errors=True)
+        if tmp:
+            with temp_folder.fresh(cmd, tmp) as run:
+                out.append(measure(run))
+        else:
+            out.append(measure(cmd))
     return summarise(out, seconds), out
 
 
@@ -376,17 +375,12 @@ def main():
     if not streams:
         print('no stream of the length asked for', file=sys.stderr)
         return 2
-    # The folder is emptied before every run, so it is never the one given,
-    # which may hold files of the user's.
-    if args.tmp:
-        os.makedirs(args.tmp, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='oadec-bench-', dir=args.tmp or None,
-                                     ignore_cleanup_errors=True) as own:
-        return bench(args, exes, tools, streams, Path(own) / 'run')
+    with temp_folder.own('oadec-bench-', args.tmp) as tmp:
+        return bench(args, exes, tools, streams, tmp)
 
 
 def bench(args, exes, tools, streams, tmp):
-    """Measures the streams, with `tmp` as the folder emptied before a run."""
+    """Measures the streams, with `tmp` as the folder the runs write under."""
     failed = [f'{name} is not installed' for name, path in tools.items() if not path]
     report = {'schema': 1, 'machine': machine(), 'runs': args.runs,
               'binaries': [binary(e) for e in exes], 'workloads': []}
