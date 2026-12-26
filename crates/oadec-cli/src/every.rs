@@ -260,6 +260,18 @@ fn say_not_taken_back(lines: Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
+/// Ends the output of a member. Where it was `undecoded` past some sample,
+/// what came before is kept as partial. Gives the lines to say of its files.
+fn end_of(out: &mut PcmFile, undecoded: bool) -> (io::Result<()>, Vec<String>) {
+    let end = if undecoded { Ok(()) } else { out.finish() };
+    let lines = if undecoded || end.is_err() {
+        out.given_up()
+    } else {
+        Vec::new()
+    };
+    (end, lines)
+}
+
 /// Runs the decode of every member, says what it says, and returns the
 /// combined exit code.
 pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
@@ -315,16 +327,8 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             .members
             .iter()
             .any(|(of, end)| *of == id && matches!(end, MemberEnd::Failed { .. }));
-        let end = if undecoded {
-            // what was decoded of it is kept as partial
-            say_not_taken_back(member.out.given_up())?;
-            Ok(())
-        } else {
-            member.out.finish()
-        };
-        if end.is_err() {
-            say_not_taken_back(member.out.given_up())?;
-        }
+        let (end, lines) = end_of(&mut member.out, undecoded);
+        say_not_taken_back(lines)?;
         finished.insert(id, end);
         written.insert(
             id,
@@ -540,6 +544,37 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The output of a member that could not be decoded further is partial,
+    /// and that of one decoded to its end is not.
+    #[test]
+    fn r19_p1_a_member_not_decoded_further_is_partial() {
+        use oadec_engine::api::{WavSample, WavSpec};
+        let dir = std::env::temp_dir().join(format!("oadec-member-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, partial) = (dir.join("o.wav"), dir.join("o.partial.wav"));
+        for undecoded in [true, false] {
+            std::fs::write(&path, b"old").unwrap();
+            let form = PcmForm::of(oadec_engine::output::Container::Wav);
+            let mut out = PcmFile::create_as(&path, form).unwrap();
+            let spec = WavSpec {
+                channels: 1,
+                rate: 48_000,
+                mask: 0x4,
+                sample: WavSample::Int24,
+            };
+            out.begin(spec).unwrap();
+            out.write(&[1, 2, 3]).unwrap();
+            let (end, lines) = end_of(&mut out, undecoded);
+            assert!(end.is_ok());
+            assert_eq!(lines.len(), usize::from(undecoded), "{lines:?}");
+            assert_eq!(std::fs::read(&path).unwrap() == b"old", undecoded);
+            assert_eq!(partial.exists(), undecoded);
+            let _ = std::fs::remove_file(&partial);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The meaning of a code orders it, not its number: 2 before 7 before 4
     /// before 0, whatever order the members come in.

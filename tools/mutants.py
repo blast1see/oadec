@@ -9373,8 +9373,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'if false && *policy == LayoutChange::Stop {'),
     ('r19-p1-a-programme-not-decoded-further-is-whole',
      'crates/oadec-cli/src/every.rs',
-     '        let end = if undecoded {',
-     '        let end = if undecoded && false {'),
+     'let (end, lines) = end_of(&mut member.out, undecoded);',
+     'let (end, lines) = end_of(&mut member.out, false && undecoded);'),
     ('r19-p1-samples-from-a-pipe-are-not-followed',
      'crates/oadec-cli/src/samples.rs',
      '        input.follow(reader)\n',
@@ -9578,11 +9578,6 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'the DAMF and ADM writers it still closes never take a file back as '
         'they finish, so their error carries no line, and every file of the '
         'set is said by the removal after it',
-    'r12-p5-uyari-presentations-taken-back-before-left-to-the-drop':
-        'a presentation file opens with its first frame (round 14), so one '
-        'that cannot be made is a failed write and the files before it are '
-        'taken back, and their lines handed over, with every other failure: '
-        'nothing is left to this call to hand over',
 }
 
 

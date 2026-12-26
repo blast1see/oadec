@@ -2981,6 +2981,46 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A new file that a program holds as the output is taken back stays, and
+    /// is said once.
+    #[cfg(windows)]
+    #[test]
+    fn r19_p1_a_new_file_that_cannot_be_removed_is_said() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = temp("held-new");
+        let path = dir.join("o.wav");
+        let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+        file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+        file.write(&[1, 2, 3]).unwrap();
+        let new = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+        let hold = File::options()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(new.path())
+            .unwrap();
+        file.nothing();
+        let lines = file.given_up();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with(&not_taken_back_line(&new.path())));
+        assert!(file.given_up().is_empty());
+        drop(hold);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Input in memory, in one piece or in several, tells its end as a file
+    /// of it does.
+    #[test]
+    fn r19_p1_input_in_memory_tells_where_it_ends() {
+        use crate::source::Source;
+        let stream = include_bytes!("../../oadec-cli/tests/fixtures/truehd-51-88k.thd");
+        for (cut, short) in [(0, false), (5, true)] {
+            let bytes = &stream[..stream.len() - cut];
+            let whole = Source::memory("stream", bytes.to_vec());
+            let guard = whole.output_guard().unwrap();
+            assert_eq!(guard.ending.is_inside_a_unit(), short, "{cut}");
+        }
+    }
+
     /// An output given up while it is open is closed and kept beside its
     /// name, which is said once, and one without a sample leaves nothing.
     /// Its record says what was asked for, where it is and why. One that was

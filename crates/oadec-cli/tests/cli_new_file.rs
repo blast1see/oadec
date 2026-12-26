@@ -545,21 +545,240 @@ fn r19_p1_a_decode_that_stops_before_the_end_is_partial() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Input that holds no stream leaves the old file and nothing beside it.
+/// Input that holds no stream leaves the old files and nothing beside them.
 #[test]
 fn r19_p1_an_input_that_is_no_stream_leaves_the_old_file() {
-    let dir = temp("none");
-    let input = dir.join("zeros.bin");
-    std::fs::write(&input, [0; 9000]).unwrap();
-    let out = dir.join("o.wav");
-    for options in [&[][..], &["--json"], &["-p", "all"], &["--render", "2.0"]] {
-        for piped in [false, true] {
-            std::fs::write(&out, OLD).unwrap();
-            let o = decode(&input, piped, &out, options);
-            assert_eq!(o.status.code(), Some(2), "{options:?}");
-            assert_eq!(std::fs::read(&out).unwrap(), OLD, "{options:?}");
-            assert_eq!(names(&dir), ["o.wav", "zeros.bin"], "{options:?}");
+    every_route(|k, route| {
+        let (_, name, options) = route;
+        let made = whole(&format!("none{k}"), route);
+        let dir = temp(&format!("none{k}"));
+        let input = dir.join("zeros.bin");
+        std::fs::write(&input, [0; 9000]).unwrap();
+        for old in made.keys() {
+            std::fs::write(dir.join(old), OLD).unwrap();
         }
+        let before = files(&dir);
+        for piped in [false, true] {
+            let o = decode(&input, piped, &dir.join(name), options);
+            assert_eq!(o.status.code(), Some(2), "{route:?}");
+            assert!(files(&dir) == before, "{route:?}: {:?}", names(&dir));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    });
+}
+
+/// A stream damaged in its middle and whole at its end is decoded to its
+/// full length, and every file takes its name.
+#[test]
+fn r19_p1_a_damaged_input_gives_whole_files() {
+    every_route(|k, route| {
+        let (stream, name, options) = route;
+        let made = whole(&format!("damaged{k}"), route);
+        let dir = temp(&format!("damaged{k}"));
+        let input = temp(&format!("damaged{k}-in")).join("in.bin");
+        let mut bytes = std::fs::read(fixture(stream)).unwrap();
+        let middle = bytes.len() / 2;
+        for b in &mut bytes[middle..middle + 40] {
+            *b ^= 0x5A;
+        }
+        std::fs::write(&input, &bytes).unwrap();
+        for old in made.keys() {
+            std::fs::write(dir.join(old), OLD).unwrap();
+        }
+        let o = decode(&input, false, &dir.join(name), options);
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_eq!(o.status.code(), Some(7), "{route:?}: {said}");
+        let there = files(&dir);
+        assert!(there.keys().eq(made.keys()), "{route:?}: {:?}", names(&dir));
+        for (name, bytes) in &there {
+            assert_eq!(bytes.len(), made[name].len(), "{route:?}: {name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(input.parent().unwrap()).unwrap();
+    });
+}
+
+/// The other writers of whole files: the arguments before the input and
+/// after it, the input, and the names of their outputs, each after its
+/// option.
+type Writer = (
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+const WRITERS: [Writer; 6] = [
+    ("repair", &[], "authored-scene.ec3", &[("-o", "o.ec3")]),
+    (
+        "eac3-joc-config",
+        &["--dmx-config", "3"],
+        "authored-scene.ec3",
+        &[("-o", "o.ec3")],
+    ),
+    (
+        "eac3-joc-offset",
+        &["--offset-ts-bits", "4"],
+        "authored-scene.ec3",
+        &[("-o", "o.ec3")],
+    ),
+    (
+        "eac3-ecpl-inject",
+        &[],
+        "../../../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3",
+        &[("-o", "o.ec3")],
+    ),
+    (
+        "thd-demux",
+        &[],
+        "truehd-51-88k.thd",
+        &[("-o", "o.thd"), ("--core", "o.ac3")],
+    ),
+    (
+        "decode",
+        &["-o", NOWHERE],
+        "truehd-51-88k.thd",
+        &[("--report", "o.json")],
+    ),
+];
+
+/// `writer` run on `input` with its outputs in `dir`, each named by `name`.
+fn writes(writer: Writer, input: &Path, dir: &Path, name: impl Fn(&str) -> String) -> Command {
+    let (command, options, _, outputs) = writer;
+    let mut run = Command::new(env!("CARGO_BIN_EXE_oadec"));
+    run.arg(command).arg(input).args(options);
+    for (option, output) in outputs {
+        run.arg(option).arg(dir.join(name(output)));
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    run
+}
+
+/// Of the other writers too, a write that fails leaves the old files and
+/// nothing beside them.
+#[test]
+fn r19_p1_a_writer_whose_write_fails_leaves_the_old_files() {
+    for writer in WRITERS {
+        let dir = temp(&format!("writer-fails-{}", writer.0));
+        let named = |n: &str| n.replacen('o', "o.fails-to-write", 1);
+        for (_, old) in writer.3 {
+            std::fs::write(dir.join(named(old)), OLD).unwrap();
+        }
+        let before = files(&dir);
+        let o = writes(writer, &fixture(writer.2), &dir, named)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{}: {said}", writer.0);
+        assert!(files(&dir) == before, "{}: {said}", writer.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Of the other writers too, a file held open by another program keeps its
+/// bytes, and what was to replace it is whole beside it.
+#[cfg(windows)]
+#[test]
+fn r19_p1_a_writer_whose_name_is_held_writes_beside_it() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    std::thread::scope(|scope| {
+        for writer in WRITERS {
+            scope.spawn(move || {
+                let dir = temp(&format!("writer-held-{}", writer.0));
+                let name = writer.3[0].1;
+                let run = || {
+                    writes(writer, &fixture(writer.2), &dir, str::to_string)
+                        .output()
+                        .unwrap()
+                };
+                assert_eq!(run().status.code(), Some(0), "{}", writer.0);
+                let whole = std::fs::read(dir.join(name)).unwrap();
+                std::fs::write(dir.join(name), OLD).unwrap();
+                let hold = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0x1 | 0x2)
+                    .open(dir.join(name))
+                    .unwrap();
+                let o = run();
+                drop(hold);
+                let said = String::from_utf8_lossy(&o.stderr);
+                assert_eq!(o.status.code(), Some(2), "{}: {said}", writer.0);
+                let there = files(&dir);
+                assert_eq!(there[name], OLD, "{}: {said}", writer.0);
+                let kept = &there[&partial(name, name)];
+                // a report holds the exit code and the time of its run
+                assert!(
+                    *kept == whole || name == "o.json" && kept.ends_with(b"}\n"),
+                    "{}",
+                    writer.0
+                );
+                assert!(there.keys().all(|n| !n.starts_with('.')), "{}", writer.0);
+                std::fs::remove_dir_all(&dir).unwrap();
+            });
+        }
+    });
+}
+
+/// Of the other writers too, a run killed at any moment leaves the old file
+/// or the whole new one under the name, and beside it only files it was
+/// writing.
+#[test]
+fn r19_p1_a_writer_that_is_killed_leaves_the_old_files() {
+    std::thread::scope(|scope| {
+        for writer in WRITERS {
+            scope.spawn(move || {
+                let dir = temp(&format!("writer-killed-{}", writer.0));
+                let from = temp(&format!("writer-killed-{}-in", writer.0));
+                let input = from.join("in.bin");
+                let bytes = std::fs::read(fixture(writer.2)).unwrap();
+                std::fs::write(&input, bytes.repeat((4 << 20) / bytes.len() + 1)).unwrap();
+                let run = || writes(writer, &input, &dir, str::to_string);
+                assert_ne!(
+                    run().output().unwrap().status.code(),
+                    Some(2),
+                    "{}",
+                    writer.0
+                );
+                let whole = files(&dir);
+                let mut stopped = 0;
+                for wait in [0, 3, 10, 30, 100] {
+                    for old in whole.keys() {
+                        std::fs::write(dir.join(old), OLD).unwrap();
+                    }
+                    let mut child = run()
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap();
+                    // from the moment it has its file open, which a report
+                    // has only at the end
+                    while names(&dir).len() == whole.len() && child.try_wait().unwrap().is_none() {
+                        std::thread::yield_now();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    for (name, bytes) in files(&dir) {
+                        if name.starts_with(".oadec-") {
+                            stopped += 1;
+                            std::fs::remove_file(dir.join(name)).unwrap();
+                        } else if bytes != OLD {
+                            assert!(
+                                bytes == whole[&name]
+                                    || name == "o.json" && bytes.ends_with(b"}\n"),
+                                "{} after {wait} ms: {name}",
+                                writer.0
+                            );
+                        }
+                    }
+                }
+                assert!(
+                    stopped > 0 || writer.0 == "decode",
+                    "{}: never stopped as it wrote",
+                    writer.0
+                );
+                std::fs::remove_dir_all(&dir).unwrap();
+                std::fs::remove_dir_all(&from).unwrap();
+            });
+        }
+    });
 }
