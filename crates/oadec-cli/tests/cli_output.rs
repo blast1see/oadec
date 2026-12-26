@@ -1596,12 +1596,12 @@ fn r11_p9_a_failed_write_names_its_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A file the failed write takes back that cannot be removed, here one
-/// another program holds open without letting it be deleted, is said on
-/// standard error by its name and the reason; the run exits 2 as it would.
+/// A run that fails leaves a file of an earlier one that another program
+/// holds open without letting it be deleted, and has nothing to say of it;
+/// the run exits 2 as it would.
 #[cfg(windows)]
 #[test]
-fn a_file_that_cannot_be_taken_back_is_said() {
+fn a_file_that_is_held_is_left_by_a_run_that_fails() {
     use std::os::windows::fs::OpenOptionsExt as _;
     let dir = temp("not-taken-back");
     let thd = fixture("truehd-51-88k.thd");
@@ -1620,7 +1620,7 @@ fn a_file_that_cannot_be_taken_back_is_said() {
     let last = all.last().unwrap().replacen("all.", "held.", 1);
     std::fs::create_dir_all(dir.join(&last).join("inside")).unwrap();
     // read and write shared, not delete
-    std::fs::write(&first, b"").unwrap();
+    std::fs::write(&first, b"an earlier output").unwrap();
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0x1 | 0x2)
@@ -1636,13 +1636,8 @@ fn a_file_that_cannot_be_taken_back_is_said() {
     ]);
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     let said = stderr(&o);
-    let line = said
-        .lines()
-        .find(|l| l.contains("could not be taken back"))
-        .unwrap_or_else(|| panic!("{said}"));
-    assert!(line.starts_with("warning: "), "{line}");
-    assert!(line.contains(&first.display().to_string()), "{line}");
-    assert!(first.exists());
+    assert!(!said.contains("could not be taken back"), "{said}");
+    assert_eq!(std::fs::read(&first).unwrap(), b"an earlier output");
     drop(held);
     std::fs::remove_dir_all(&dir).unwrap();
 }

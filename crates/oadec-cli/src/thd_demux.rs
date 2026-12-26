@@ -18,11 +18,12 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use oadec_eac3::FrameHeader;
+use oadec_engine::output::{Cut, NewFile, OutputGuard};
 use oadec_truehd::AuHeader;
 
 /// Read window. Large enough for any access unit or syncframe with room to
@@ -80,31 +81,57 @@ pub struct Split {
     pub stray_bytes: u64,
 }
 
-/// Splits `path` into `truehd` and, when asked for, `core`.
+/// Whether the bytes left after a whole unit begin another one the file does
+/// not hold the end of, rather than padding.
+fn begins_a_unit(left: &[u8]) -> bool {
+    match unit_at(left, 0, true) {
+        Some(Unit::Core(len) | Unit::TrueHd(len)) => len > left.len(),
+        None => left.len() < 8 && left.iter().any(|&b| b != 0),
+    }
+}
+
+/// Splits `path` into `truehd` and, when asked for, `core`. Each takes its
+/// name when the file has been read to its end. Of a file that ends inside a
+/// unit, or cannot be read further, both are partial; a stream without a
+/// TrueHD access unit, and a write that fails, leave neither.
 pub fn run(path: &Path, truehd: &Path, core: Option<&Path>) -> Result<()> {
-    let mut input = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut thd = BufWriter::with_capacity(
-        WINDOW,
-        File::create(truehd).with_context(|| format!("creating {}", truehd.display()))?,
-    );
-    let mut ac3 = core
-        .map(|p| {
-            File::create(p)
-                .with_context(|| format!("creating {}", p.display()))
-                .map(|f| BufWriter::with_capacity(WINDOW, f))
-        })
-        .transpose()?;
+    let input = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let guard = OutputGuard::for_open_input(&input)
+        .with_context(|| format!("opening {}", path.display()))?;
+    demux(input, &guard, path, truehd, core)
+}
+
+/// [`run`] on `input`, the open file at `path`.
+fn demux(
+    mut input: impl Read,
+    guard: &OutputGuard,
+    path: &Path,
+    truehd: &Path,
+    core: Option<&Path>,
+) -> Result<()> {
+    let create = |p: &Path| {
+        NewFile::create(p, guard.clone()).with_context(|| format!("creating {}", p.display()))
+    };
+    let mut thd = create(truehd)?;
+    let mut ac3 = core.map(create).transpose()?;
 
     let mut buf: Vec<u8> = Vec::with_capacity(2 * WINDOW);
     let mut pos = 0usize;
     let mut eof = false;
     let mut s = Split::default();
+    let mut cut = None;
+    let mut unread = None;
+    // the last bytes taken were a whole unit
+    let mut after_unit = false;
     loop {
         if !eof && buf.len() - pos < WINDOW {
             buf.drain(..pos);
             pos = 0;
             let mut chunk = vec![0u8; WINDOW];
-            let n = input.read(&mut chunk)?;
+            let n = input.read(&mut chunk).unwrap_or_else(|e| {
+                unread = Some(e);
+                0
+            });
             if n == 0 {
                 eof = true;
             } else {
@@ -114,6 +141,10 @@ pub fn run(path: &Path, truehd: &Path, core: Option<&Path>) -> Result<()> {
         if pos >= buf.len() {
             break;
         }
+        if eof && after_unit && begins_a_unit(&buf[pos..]) {
+            cut = Some(Cut::Input);
+        }
+        after_unit = false;
         match unit_at(&buf, pos, eof) {
             Some(Unit::Core(len)) if pos + len <= buf.len() => {
                 if let Some(w) = ac3.as_mut() {
@@ -122,12 +153,14 @@ pub fn run(path: &Path, truehd: &Path, core: Option<&Path>) -> Result<()> {
                 s.core_frames += 1;
                 s.core_bytes += len as u64;
                 pos += len;
+                after_unit = true;
             }
             Some(Unit::TrueHd(len)) if pos + len <= buf.len() => {
                 thd.write_all(&buf[pos..pos + len])?;
                 s.access_units += 1;
                 s.truehd_bytes += len as u64;
                 pos += len;
+                after_unit = true;
             }
             // a unit that runs past the window: read more, unless there is no
             // more to read, in which case the tail is short
@@ -138,30 +171,47 @@ pub fn run(path: &Path, truehd: &Path, core: Option<&Path>) -> Result<()> {
             }
         }
     }
-    thd.flush()?;
-    if let Some(w) = ac3.as_mut() {
-        w.flush()?;
+    if unread.is_some() {
+        cut = Some(Cut::Decode);
+    }
+    if s.access_units == 0 {
+        if let Some(e) = unread {
+            return Err(e).with_context(|| format!("reading {}", path.display()));
+        }
+        bail!("no TrueHD access unit in {}", path.display());
+    }
+    // the two are streams of their own: one that cannot have its name does
+    // not keep the other from its own
+    let thd = thd.finish(cut);
+    let ac3 = ac3.map(|w| w.finish(cut)).transpose();
+    for file in [
+        thd.as_ref().ok(),
+        ac3.as_ref().ok().and_then(Option::as_ref),
+    ] {
+        if let Some(line) = file.and_then(|f| f.said()) {
+            eprintln!("{line}");
+        }
+    }
+    if let Some(e) = unread {
+        return Err(e).with_context(|| format!("reading {}", path.display()));
     }
     println!(
         "TrueHD: {} access units, {} bytes -> {}",
         s.access_units,
         s.truehd_bytes,
-        truehd.display()
+        thd?.path.display()
     );
-    match core {
-        Some(p) => println!(
+    match ac3? {
+        Some(file) => println!(
             "core:   {} frames, {} bytes -> {}",
             s.core_frames,
             s.core_bytes,
-            p.display()
+            file.path.display()
         ),
         None => println!("core:   {} frames dropped", s.core_frames),
     }
     if s.stray_bytes > 0 {
         println!("{} bytes belonged to neither stream", s.stray_bytes);
-    }
-    if s.access_units == 0 {
-        bail!("no TrueHD access unit in {}", path.display());
     }
     Ok(())
 }
@@ -213,5 +263,41 @@ mod tests {
         assert_eq!(std::fs::read(&out).expect("read the output"), expect_thd);
         let _ = std::fs::remove_file(&src);
         let _ = std::fs::remove_file(&out);
+    }
+
+    /// Bytes, and then a read that fails.
+    struct Breaks(std::io::Cursor<Vec<u8>>);
+
+    impl Read for Breaks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.read(buf)? {
+                0 => Err(std::io::Error::other("the disk is gone")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    /// Input that cannot be read further is the error of the run: what was
+    /// split is kept as partial, and nothing is where nothing was.
+    #[test]
+    fn r19_p1_a_read_that_fails_leaves_the_old_file_and_what_was_split() {
+        let dir = std::env::temp_dir().join(format!("oadec-demux-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.thd");
+        let partial = dir.join("out.partial.thd");
+        std::fs::write(&out, b"old").unwrap();
+        for units in [0, 5] {
+            let stream = au(64).repeat(units);
+            let input = Breaks(std::io::Cursor::new(stream.clone()));
+            let guard = OutputGuard::default();
+            let e = demux(input, &guard, Path::new("in"), &out, None).unwrap_err();
+            assert!(format!("{e:#}").contains("the disk is gone"), "{e:#}");
+            assert_eq!(std::fs::read(&out).unwrap(), b"old");
+            assert_eq!(partial.exists(), units > 0);
+            if units > 0 {
+                assert_eq!(std::fs::read(&partial).unwrap(), stream);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

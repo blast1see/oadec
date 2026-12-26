@@ -509,7 +509,22 @@ fn verify_edit(edit: Edit, input: &Input<'_>, scene: &Scene) {
     );
 }
 
-fn check_pcm(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
+/// Takes the output `path` of a decode, which is partial where the decode
+/// `stops` before the stream ends, and is then not under its name.
+fn take_written(path: &Path, stops: bool) -> Vec<u8> {
+    let partial = path.with_extension("partial.pcm");
+    let (there, not) = if stops {
+        (&*partial, path)
+    } else {
+        (path, &*partial)
+    };
+    assert!(!not.exists(), "{}", not.display());
+    let bytes = std::fs::read(there).unwrap();
+    std::fs::remove_file(there).unwrap();
+    bytes
+}
+
+fn check_pcm(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], stops: bool) {
     let all = dir.join("all.pcm");
     let format = ["--format", "pcm", "--order", "stream"];
     let all_args = ["-p", "all", format[0], format[1], format[2], format[3]];
@@ -520,7 +535,7 @@ fn check_pcm(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
     for p in 0..4 {
         let expected = scene.expected_pcm(order, p);
         for prefix in ["all", "pipe-all"] {
-            let pcm = std::fs::read(dir.join(format!("{prefix}.p{p}.pcm"))).unwrap();
+            let pcm = take_written(&dir.join(format!("{prefix}.p{p}.pcm")), stops);
             assert!(pcm == expected, "{} {prefix} p{p}", input.label);
         }
         let p = p.to_string();
@@ -530,7 +545,7 @@ fn check_pcm(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
             let mut args = vec!["-p", &p, "--threads", threads];
             args.extend(format);
             codes.push(input.decode(&target, pipe, &args));
-            let pcm = std::fs::read(&target).unwrap();
+            let pcm = take_written(&target, stops);
             assert!(pcm == expected, "{} p{p} threads={threads}", input.label);
         }
         assert_eq!(codes, [codes[0]; 3], "{} p{p}", input.label);
@@ -698,7 +713,7 @@ fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], 
     }
 }
 
-fn check_render(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
+fn check_render(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], stops: bool) {
     for timing in ["stream", "player"] {
         let mut events = object_events(order, scene.spa);
         if timing == "player" {
@@ -732,7 +747,7 @@ fn check_render(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize]) {
                 "{} {timing}",
                 input.label
             );
-            let pcm = std::fs::read(&target).unwrap();
+            let pcm = take_written(&target, stops);
             assert_eq!(
                 pcm.len(),
                 order.len() * scene.spa * 8,
@@ -788,9 +803,9 @@ fn check_rate(rate: u32) {
         std::fs::write(&input.path, &bytes).unwrap();
         let order = edit.retained(units);
         verify_edit(edit, &input, scene);
-        check_pcm(&dir, &input, scene, &order);
+        check_pcm(&dir, &input, scene, &order, false);
         check_objects(&dir, &input, scene, &order, rate);
-        check_render(&dir, &input, scene, &order);
+        check_render(&dir, &input, scene, &order, false);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -824,9 +839,9 @@ fn a_rate_change_leaves_the_prefix_on_its_own_sample_clock() {
     assert_eq!(code, 7, "{report}");
     assert_eq!(findings(&report, "config.changed"), [(16, 2)], "{report}");
     let order: Vec<_> = (0..16).collect();
-    check_pcm(&dir, &input, &before, &order);
+    check_pcm(&dir, &input, &before, &order, true);
     check_objects(&dir, &input, &before, &order, 48_000);
-    check_render(&dir, &input, &before, &order);
+    check_render(&dir, &input, &before, &order, true);
     let split = input.decode(
         &dir.join("split.pcm"),
         false,

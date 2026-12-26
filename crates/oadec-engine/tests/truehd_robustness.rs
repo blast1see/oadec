@@ -1183,7 +1183,12 @@ fn a_change_of_one_presentation_s_channels_stops_it_alone() {
     .expect("decoded");
     let said = String::from_utf8_lossy(&said).into_owned();
     for &p in &all {
-        let path = oadec_engine::decode::presentation_file(&base, p);
+        let mut path = oadec_engine::decode::presentation_file(&base, p);
+        if p == OBJECTS {
+            // the one that stopped lacks what came after
+            assert!(!path.exists());
+            path.set_extension("partial.pcm");
+        }
         let len = std::fs::metadata(&path).expect("written").len() as usize;
         let (told, own, _) = decoded(&units, Some(p));
         let written: usize = told.parts.iter().flat_map(|(_, w)| w).sum();

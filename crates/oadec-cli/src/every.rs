@@ -21,10 +21,11 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink};
 use oadec_engine::decode::{presentation_file, programme_file};
-use oadec_engine::output::{Clipping, PcmForm};
+use oadec_engine::output::{Clipping, Cut, PcmForm};
 use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
 use oadec_engine::stream::{
-    Every, EverySink, MemberEnd, PcmFrame, StreamEvent, StreamOptions, decode_reader_every,
+    Every, EverySink, LayoutChange, MemberEnd, PcmFrame, StreamEvent, StreamOptions,
+    decode_reader_every,
 };
 use serde_json::{Value, json};
 
@@ -191,12 +192,15 @@ impl EverySink for Members<'_> {
             StreamEvent::Finding(f) => {
                 crate::events::finding(f, Some(event_member(self.asked.every, id)))
             }
-            StreamEvent::ConfigChange { what, .. } => {
+            StreamEvent::ConfigChange { what, policy, .. } => {
                 crate::events::warning(
                     "layout_change",
                     what,
                     Some(event_member(self.asked.every, id)),
                 );
+                if *policy == LayoutChange::Stop {
+                    self.member(id)?.out.ends_early(Cut::Layout);
+                }
             }
             _ => {}
         }
@@ -292,6 +296,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         watcher: Some(watcher),
         size,
     };
+    let reader = input.follow(reader);
     let mut members = Members {
         asked,
         err,
@@ -306,7 +311,17 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     for (id, mut member) in by_id {
         // a file that cannot be finished is its member's failure, and what
         // it could not take back is said as it fails
-        let end = member.out.finish();
+        let undecoded = end
+            .members
+            .iter()
+            .any(|(of, end)| *of == id && matches!(end, MemberEnd::Failed { .. }));
+        let end = if undecoded {
+            // what was decoded of it is kept as partial
+            say_not_taken_back(member.out.given_up())?;
+            Ok(())
+        } else {
+            member.out.finish()
+        };
         if end.is_err() {
             say_not_taken_back(member.out.given_up())?;
         }
@@ -425,7 +440,12 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         &mut stdout
     };
     for (id, member) in &members {
-        writeln!(err, "{noun} {id}: {}", file_of(asked, *id).display())?;
+        // where its file is; the files of a split output are said below
+        let file = match written.get(id).map(|w| w.files.as_slice()) {
+            Some([file]) if !asked.form.split => file.clone(),
+            _ => file_of(asked, *id),
+        };
+        writeln!(err, "{noun} {id}: {}", file.display())?;
         match member {
             MemberEnd::Ended(end) => {
                 end.print_summary(out, &mut *err)?;

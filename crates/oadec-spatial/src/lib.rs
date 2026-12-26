@@ -8,6 +8,7 @@ pub mod damf;
 pub mod dbmd;
 pub mod loss;
 pub mod program;
+pub mod staged;
 
 pub use adm::{AdmError, AdmOptions, AdmSummary, AdmWriter, Interpolation};
 pub use damf::{DamfError, DamfOptions, DamfWriter};

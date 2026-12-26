@@ -26,8 +26,7 @@
 // A command that prints as it goes and is not offered as a call.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -35,6 +34,8 @@ use oadec_bits::BitWriter;
 use oadec_eac3::{BlockInfo, Frame, Noise, Options, StreamType, Syntax};
 
 use oadec_engine::eac3::for_each_frame;
+
+use crate::joc_config::{begin_rewrite, end_rewrite};
 
 /// Where `frmsiz` sits in the syncframe: after the sync word, `strmtyp` and
 /// `substreamid`.
@@ -866,12 +867,14 @@ pub fn run_with_plan(path: &Path, out: &Path, shape: Shape, plan: Option<&Path>)
     };
     let pat = Pattern { shape, plan };
     let mut number = 0usize;
-    let mut sink = BufWriter::new(File::create(out).with_context(|| out.display().to_string())?);
+    let mut sink = begin_rewrite(path, out)?;
     let mut noise = Noise::default();
     let mut converted = 0u64;
     let mut copied = 0u64;
     let source = crate::progress::watched(oadec_engine::source::Source::file(path));
-    let walked = for_each_frame(&source, |_offset, bytes, header| {
+    // a frame the rewrite refuses (a twin it would have to round, say)
+    // leaves no part of a stream behind
+    let (frames, sync_errors, skipped) = for_each_frame(&source, |_offset, bytes, header| {
         if header.syntax != Syntax::Eac3
             || header.stream_type == StreamType::Dependent
             || header.substream_id != 0
@@ -899,24 +902,14 @@ pub fn run_with_plan(path: &Path, out: &Path, shape: Shape, plan: Option<&Path>)
             }
         }
         Ok(())
-    });
-    // a frame the rewrite refuses (a twin it would have to round, say)
-    // leaves no part of a stream behind
-    let (frames, sync_errors, skipped) = match walked {
-        Ok(counts) => counts,
-        Err(e) => {
-            drop(sink);
-            let _ = std::fs::remove_file(out);
-            return Err(e);
-        }
-    };
-    sink.flush()?;
+    })?;
     println!(
         "enhanced coupling injected into {converted} of {frames} frames ({copied} copied unchanged, {sync_errors} sync errors, {skipped} bytes skipped)"
     );
     if converted == 0 {
         bail!("no frame used coupling, so there was nothing to convert");
     }
+    end_rewrite(sink, path)?;
     Ok(())
 }
 

@@ -1340,6 +1340,13 @@ pub trait PcmSink {
     /// The stream held nothing to decode: there is no output to keep.
     fn nothing(&mut self);
 
+    /// What was written is not all there was to write: the output ends
+    /// before the stream does, and `why`. Said before `finish`; a file is
+    /// then kept as partial, and the others have no use for it.
+    fn ends_early(&mut self, why: crate::output::Cut) {
+        let _ = why;
+    }
+
     /// The first sample of the output is the sample `sample` of the stream,
     /// counted from its first: where `--start` began the decode. Said
     /// before `begin`, where it is not 0; a file that keeps a time
@@ -1720,6 +1727,9 @@ pub fn decode(
         }
         return Err(crate::info::no_stream(source));
     }
+    if stopped.is_some() {
+        sink.ends_early(crate::output::Cut::Layout);
+    }
     sink.finish()?;
     Ok(Decoded {
         summary: session.summary(),
@@ -1804,22 +1814,13 @@ fn take_back_if_one_failed(files: &mut [&mut PcmFile]) -> Option<Vec<String>> {
 }
 
 /// The pass over the stream failed. Where a write failed, every file is
-/// taken back; where the stream failed, each file is closed with what it
-/// holds, and a close that fails is a failed write, which takes back the
-/// files of every presentation, those closed before it too. Returns a line
-/// for each file that could not be removed, in the order the run tried
-/// ([`take_back_if_one_failed`]), and then those of files taken back
-/// before.
+/// taken back; where the stream failed, each file that holds samples is
+/// kept as partial, but for one that cannot be closed. Returns a line for
+/// each file that could not be removed, in the order the run tried
+/// ([`take_back_if_one_failed`]), or for each kept.
 fn end_failed_pass(files: &mut [&mut PcmFile]) -> Vec<String> {
-    if !files.iter().any(|f| f.failed()) {
-        for file in files.iter_mut() {
-            if PcmSink::finish(*file).is_err() {
-                break;
-            }
-        }
-    }
     let mut lines = take_back_if_one_failed(files).unwrap_or_default();
-    // the files a file that could not be made took back
+    // the files kept, and those a file that could not be made took back
     lines.extend(files.iter_mut().flat_map(|f| f.given_up()));
     lines
 }
@@ -2002,14 +2003,23 @@ pub fn run_every(
             return Err(carrying(e, lines));
         }
     };
-    for k in 0..every.len() {
-        if let Err(e) = PcmSink::finish(&mut every[k].file) {
-            member_failed(every[k].presentation, &e);
-            let lines = take_back_if_one_failed(
-                &mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>(),
-            );
-            return Err(carrying(e.into(), lines.unwrap_or_default()));
+    // each is a decode of its own: one that cannot be finished does not keep
+    // the others from their names
+    let mut failed = None;
+    let mut lines = Vec::new();
+    for w in &mut every {
+        if w.stopped.is_some() {
+            w.file.ends_early(crate::output::Cut::Layout);
         }
+        if let Err(e) = PcmSink::finish(&mut w.file) {
+            member_failed(w.presentation, &e);
+            failed.get_or_insert(e);
+        }
+        lines.extend(w.file.given_up());
+    }
+    if let Some(e) = failed {
+        lines.extend(every.iter().filter_map(|w| w.file.partial_said()));
+        return Err(carrying(e.into(), lines));
     }
     let Some((multi, _)) = decoder else {
         return Err(crate::info::no_stream(source));
@@ -2021,7 +2031,12 @@ pub fn run_every(
     let mut worst = Verdict::Clean;
     for w in every {
         let stats = multi.stats(w.presentation);
-        writeln!(err, "presentation {}: {}", w.presentation, w.path.display())?;
+        // where its file is; the files of a split output are said below
+        let path = match w.file.delivered() {
+            [file] if !form.split => &file.path,
+            _ => &w.path,
+        };
+        writeln!(err, "presentation {}: {}", w.presentation, path.display())?;
         if let Some(stop) = &w.stopped {
             stop.print(w.samples, err)?;
         }
@@ -2394,20 +2409,24 @@ mod tests {
                 failing
             );
             drop((a, b));
-            assert_eq!(first.exists(), !failing, "the other presentation");
+            // never finished here, it is kept as partial or taken back
+            assert!(!first.exists());
+            let partial = dir.join("x.p0.partial.wav");
+            assert_eq!(partial.exists(), !failing, "the other presentation");
             assert_eq!(second.exists(), !failing, "the one that failed");
+            let _ = std::fs::remove_file(&partial);
             let _ = std::fs::remove_file(&first);
             let _ = std::fs::remove_file(&second);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A pass that fails on its stream closes the file of each
-    /// presentation with what it holds; where one of them cannot be closed,
-    /// that is a failed write, and the files of every presentation go, the
-    /// one closed before it too.
+    /// A pass that fails on its stream keeps the file of each presentation
+    /// as partial, with what it holds, and says where in their order; one
+    /// that cannot be closed goes alone. Where a write failed before, every
+    /// one goes. The files that were there stay.
     #[test]
-    fn r11_p4_a_close_that_fails_after_the_stream_did_takes_back_every_one() {
+    fn r19_p1_a_pass_that_fails_keeps_each_presentation_as_partial() {
         let dir = std::env::temp_dir().join(format!("oadec-every-close-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2417,13 +2436,16 @@ mod tests {
             mask: 0,
             sample: WavSample::Int24,
         };
-        for failing in [false, true] {
+        for (closes, writes) in [(true, true), (false, true), (false, false)] {
             let first = dir.join("x.p0.wav");
-            let second = if failing {
-                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
-            } else {
+            let second = if closes {
                 dir.join("x.p1.wav")
+            } else {
+                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
             };
+            for old in [&first, &second] {
+                std::fs::write(old, b"old").unwrap();
+            }
             let form = crate::output::PcmForm::of(crate::output::Container::Wav);
             let mut a = PcmFile::create_as(&first, form).unwrap();
             let mut b = PcmFile::create_as(&second, form).unwrap();
@@ -2431,84 +2453,44 @@ mod tests {
                 PcmSink::begin(f, spec).unwrap();
                 PcmSink::write(f, &[1, 2, 3]).unwrap();
             }
-            end_failed_pass(&mut [&mut a, &mut b]);
-            assert_eq!(b.failed(), failing);
-            assert_eq!(first.exists(), !failing, "the presentation closed first");
-            assert_eq!(second.exists(), !failing, "the one whose close failed");
+            if !writes {
+                assert!(PcmSink::write(&mut b, &vec![0; 9 << 20]).is_err());
+            }
+            let lines = end_failed_pass(&mut [&mut a, &mut b]);
+            assert_eq!(b.failed(), !closes);
             drop((a, b));
-            assert_eq!(first.exists(), !failing, "dropped");
-            if !failing {
+            for old in [&first, &second] {
+                assert_eq!(std::fs::read(old).unwrap(), b"old");
+                std::fs::remove_file(old).unwrap();
+            }
+            let mut kept = Vec::new();
+            if writes {
+                kept.push(dir.join("x.p0.partial.wav"));
+            }
+            if closes {
+                kept.push(dir.join("x.p1.partial.wav"));
+            }
+            assert_eq!(lines.len(), kept.len(), "{lines:?}");
+            for (line, path) in lines.iter().zip(&kept) {
+                assert!(line.ends_with(&format!(": {}", path.display())), "{line}");
                 // closed, with the sizes of what they hold
-                let bytes = std::fs::read(&first).unwrap();
+                let bytes = std::fs::read(path).unwrap();
                 let size_at = WAV_DATA_SIZE_POS as usize;
                 assert_eq!(bytes[size_at..size_at + 4], 3u32.to_le_bytes());
+                std::fs::remove_file(path).unwrap();
             }
-            let _ = std::fs::remove_file(&first);
-            let _ = std::fs::remove_file(&second);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// `-p all`: what the files of the presentations could not take back
-    /// is handed over in the order the run tried: the file that failed
-    /// first, which took itself back as it failed, then the others in
-    /// order; where a close failed after the pass, and where a close failed
-    /// after the stream did.
-    #[cfg(windows)]
+    /// A decode to a file whose write fails, on one thread and on two, and
+    /// `-p all` where a presentation's file cannot be made, leave the files
+    /// that were there, even where a program holds them, and have nothing to
+    /// say of them.
     #[test]
-    fn r12_p5_the_presentations_hand_over_in_the_order_they_were_taken_back() {
-        use crate::output::{held, not_taken_back_line};
-        let dir = std::env::temp_dir().join(format!("oadec-every-order-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let spec = WavSpec {
-            channels: 1,
-            rate: 48_000,
-            mask: 0,
-            sample: WavSample::Int24,
-        };
-        for after in ["the pass", "the stream"] {
-            let first = dir.join("x.p0.wav");
-            let second = dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE));
-            let holds = [held(&first), held(&second)];
-            let form = crate::output::PcmForm::of(crate::output::Container::Wav);
-            let mut a = PcmFile::create_as(&first, form).unwrap();
-            let mut b = PcmFile::create_as(&second, form).unwrap();
-            for f in [&mut a, &mut b] {
-                PcmSink::begin(f, spec).unwrap();
-                PcmSink::write(f, &[1, 2, 3]).unwrap();
-            }
-            let lines = if after == "the pass" {
-                assert!(PcmSink::finish(&mut b).is_err());
-                take_back_if_one_failed(&mut [&mut a, &mut b]).unwrap()
-            } else {
-                end_failed_pass(&mut [&mut a, &mut b])
-            };
-            assert_eq!(lines.len(), 2, "{after}: {lines:?}");
-            assert!(
-                lines[0].starts_with(&not_taken_back_line(&second)),
-                "{after}: {lines:?}"
-            );
-            assert!(
-                lines[1].starts_with(&not_taken_back_line(&first)),
-                "{after}: {lines:?}"
-            );
-            assert!(a.given_up().is_empty() && b.given_up().is_empty());
-            drop((a, b, holds));
-            std::fs::remove_file(&first).unwrap();
-            std::fs::remove_file(&second).unwrap();
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A decode to a file whose write fails hands what it could not take
-    /// back over with its error, on one thread and on two, and so does
-    /// `-p all` where a presentation's file cannot be made: nothing is
-    /// left to a file dropped to say (round 12, P5).
-    #[cfg(windows)]
-    #[test]
-    fn r12_p5_a_decode_hands_over_with_its_error_what_it_could_not_take_back() {
-        use crate::output::{held, not_taken_back, not_taken_back_line};
+    fn r19_p1_a_decode_that_cannot_be_written_leaves_the_files_that_were_there() {
+        use crate::output::not_taken_back;
         let dir = std::env::temp_dir().join(format!("oadec-run-handed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2516,9 +2498,16 @@ mod tests {
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../oadec-cli/tests/fixtures/truehd-51-88k.thd"),
         );
+        let old = |path: &Path| {
+            #[cfg(windows)]
+            let hold = crate::output::held(path);
+            std::fs::write(path, b"old").unwrap();
+            #[cfg(windows)]
+            return hold;
+        };
         for threads in [1, 2] {
             let out = dir.join(format!("a{threads}.{}.wav", crate::output::FAILS_TO_WRITE));
-            let hold = held(&out);
+            let _hold = old(&out);
             let opts = Options {
                 presentation: None,
                 format: Format::Wav,
@@ -2532,16 +2521,11 @@ mod tests {
                 threads,
             };
             let e = run(&source, &out, &opts, &mut io::sink()).unwrap_err();
-            let lines = not_taken_back(&e);
-            assert_eq!(lines.len(), 1, "{threads}: {lines:?}");
-            assert!(
-                lines[0].starts_with(&not_taken_back_line(&out)),
-                "{lines:?}"
-            );
-            drop(hold);
+            assert_eq!(not_taken_back(&e), Vec::<String>::new(), "{threads}");
+            assert_eq!(std::fs::read(&out).unwrap(), b"old");
         }
         let first = dir.join("f.p0.wav");
-        let hold = held(&first);
+        let _hold = old(&first);
         std::fs::create_dir_all(dir.join("f.p1.wav").join("inside")).unwrap();
         let form = crate::output::PcmForm::of(crate::output::Container::Wav);
         let e = run_every(
@@ -2553,13 +2537,11 @@ mod tests {
             &mut io::sink(),
         )
         .unwrap_err();
-        let lines = not_taken_back(&e);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(&not_taken_back_line(&first)),
-            "{lines:?}"
-        );
-        drop(hold);
+        assert_eq!(not_taken_back(&e), Vec::<String>::new());
+        assert_eq!(std::fs::read(&first).unwrap(), b"old");
+        // the three files that were there, and the folder
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        drop(_hold);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

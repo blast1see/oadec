@@ -140,6 +140,9 @@ struct OnceStream {
     /// reader, the first or another.
     ended: bool,
     rest: Mutex<Option<Box<dyn Read + Send>>>,
+    /// The last bytes read of it: an output of a stream that ends inside a
+    /// unit is partial.
+    last: crate::output::LastBytes,
 }
 
 impl std::fmt::Debug for OnceStream {
@@ -175,7 +178,12 @@ impl Source {
     pub fn output_guard(&self) -> io::Result<crate::output::OutputGuard> {
         match &self.from {
             From::File(path) => crate::output::OutputGuard::for_input(path),
-            _ => Ok(self.redirected_input.clone()),
+            // what is in memory tells its end as the file would
+            From::Memory(bytes) => Ok(self.redirected_input.ending_in(|last| last.push(bytes))),
+            From::Pieces(pieces) => Ok(self
+                .redirected_input
+                .ending_in(|last| pieces.iter().for_each(|piece| last.push(piece)))),
+            From::Once(stream) => Ok(self.redirected_input.ending_as_read(&stream.last)),
         }
     }
 
@@ -259,12 +267,15 @@ impl Source {
             }
         }
         head.truncate(held);
+        let last = crate::output::LastBytes::default();
+        last.push(&head);
         Ok(Self {
             name: name.into(),
             from: From::Once(Arc::new(OnceStream {
                 ended: held < HEAD,
                 head: head.into(),
                 rest: Mutex::new(Some(Box::new(from))),
+                last,
             })),
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
@@ -488,7 +499,9 @@ impl Read for OnceReader {
                 None => return Err(io::Error::other(READ_ONCE)),
             }
         }
-        self.rest.as_mut().map_or(Ok(0), |rest| rest.read(buf))
+        let n = self.rest.as_mut().map_or(Ok(0), |rest| rest.read(buf))?;
+        self.stream.last.push(&buf[..n]);
+        Ok(n)
     }
 }
 

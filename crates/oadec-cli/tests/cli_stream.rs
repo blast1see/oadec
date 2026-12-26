@@ -137,7 +137,14 @@ fn of_file(bytes: &[u8], args: &[&str], dir: &Path, tag: &str) -> (Output, Vec<u
     all.extend_from_slice(args);
     all.extend_from_slice(&["-o", output.to_str().unwrap()]);
     let ran = run(&all);
-    let written = std::fs::read(&output).unwrap_or_default();
+    // a decode of a stream that is cut is kept as partial
+    let partial = dir.join(format!("{tag}.partial.out"));
+    let written = std::fs::read(&output)
+        .or_else(|_| std::fs::read(&partial))
+        .unwrap_or_default();
+    // the next stream of the test has the same names
+    let _ = std::fs::remove_file(&output);
+    let _ = std::fs::remove_file(&partial);
     (ran, written)
 }
 
