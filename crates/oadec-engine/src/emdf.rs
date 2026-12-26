@@ -1534,7 +1534,8 @@ mod tests {
 
     /// Every programme has a clock of its own: the frames of another take no
     /// time on it, and a dependent frame has the time of the independent
-    /// frame it follows.
+    /// frame it follows. Programme 0 has two frames here for each of
+    /// programme 1, whose dependent substream has the number 0 as well.
     #[test]
     fn r19_each_programme_keeps_its_own_clock() {
         let frames = |path: &str, dependent: bool| {
@@ -1556,13 +1557,21 @@ mod tests {
         let dependent = frames("oadec-eac3/tests/fixtures/joc-512-tones.ec3", true);
         let mut stream = Vec::new();
         let mut want = Vec::new();
-        for (i, (zero, dependent)) in zero.iter().zip(&dependent).take(5).enumerate() {
-            let mut one = zero.clone();
+        for (i, (zero, dependent)) in zero
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(&dependent)
+            .take(5)
+            .enumerate()
+        {
+            let mut one = zero[0].clone();
             one[2] = (one[2] & !0x38) | (1 << 3);
             oadec_eac3::repair::fix_crcs(&mut one).expect("a whole syncframe");
-            stream.extend([&zero[..], &one[..], &dependent[..]].concat());
+            stream.extend([&zero[0][..], &zero[1], &one, dependent].concat());
             let now = i as u64 * 1536;
-            want.extend([(0, false, now), (1, false, now), (0, true, now)]);
+            want.extend([(0, false, 2 * now), (0, false, 2 * now + 1536)]);
+            want.extend([(1, false, now), (0, true, now)]);
         }
         let mut sites = Vec::new();
         for_each_container(&Source::memory("two programmes", stream), |site, c| {
