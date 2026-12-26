@@ -6,6 +6,94 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+Changes to the library's public items. The command line is not among them.
+
+- **New public fields**: `undecoded_crc_failures` in `oadec_eac3::ProgramStats`
+  and `header_lost` in `oadec_eac3::Decoded`. Code outside the workspace that
+  builds one with every field named must name them.
+- **`oadec_engine::pipeline::UnitRef` has a field of its own crate**, so code
+  outside it can no longer build one, or match one without `..`.
+- **`oadec_render::binaural::SAME_ANGLE` is in degrees**, 1e-9. It was a
+  difference of cosines, 1e-12.
+
+### Added
+
+- `--render binaural` warns, in one line on standard error, of the virtual
+  loudspeakers more than 15 degrees from the measured direction they take, and
+  `--json` and `--report` list the direction each takes in `hrir_directions`.
+  The samples and the exit code are unchanged.
+- `oadec_eac3`: `Decoded::header_lost` and `ProgramDecoder::headers_lost` tell a
+  syncframe concealed because its header does not read from one whose CRC
+  fails.
+- `oadec_joc`: `JocDecoder::reconstruct_object` reconstructs one object of a time
+  slot; `reconstruct` does so for all of them, as before.
+
+### Changed
+
+- Decoding the objects of an E-AC-3 JOC file is about 1.45 times as fast,
+  measured against 0.20.0 on five streams, to DAMF, ADM and `--render`, on a
+  processor of twenty cores. The core is decoded ahead on a thread of its own,
+  and the objects of a frame are shared among three threads. From a pipe the
+  objects are shared and the core is decoded as the stream arrives, which was
+  1.17 times as fast. On one core the time is as it was. No more of a stream is
+  read than before when it is refused early, and the output is unchanged.
+- Every function of the program starts at a multiple of 64 bytes
+  (`.cargo/config.toml`), so that a change elsewhere moves the time of a command
+  less. The Windows program is 4% larger for it. The output is the same.
+- `--render binaural` is no longer experimental. It is a virtual 7.1.4 through
+  the HRIR set you give, held to a separate computation of the same fold; it is
+  not a copy of Dolby's headphone sound
+  ([`docs/render.md`](docs/render.md#the-binaural-exam-of-round-18)).
+- The Linux arm64 and macOS arm64 archives are no longer called experimental. CI
+  builds them and runs the test suite on both; the macOS build has not been run
+  on physical Mac hardware.
+- Where a set measures two directions within about 0.0001 degrees of the same
+  angle from a loudspeaker, the nearer one is taken. The first of the two was.
+
+### Fixed
+
+- An E-AC-3 syncframe whose header does not read keeps its place. A damaged sync
+  word, a reserved field or a wrong frame size used to shorten the programme by
+  the frame, and a size too large took sound frames with it. `decode` now
+  conceals such a frame, as it does one with a failed CRC, where the checksum of
+  its body or the frame sizes of a steady stream prove that it is there. So it is
+  where the damaged header reads as that of another substream or of AC-3; one
+  programme used to lose the frame and another to gain it. The frame is reported
+  as a sync error with its bytes skipped, and the exit code is 7. This holds for
+  files, pipes, every programme and the object outputs. `--on-crc-error decode`,
+  `verify` and streams of AC-3 alone are as they were.
+- A sound E-AC-3 syncframe is no longer dropped because no sync word follows it,
+  once the first access unit is known.
+- A decode of E-AC-3 to standard output no longer ends at an access unit that
+  lacks a dependent because of damage, where no sync word follows the frame
+  before the damage. The samples go on, with silence in the channels the access
+  unit does not carry. It still ends where a dependent that is dropped has kept
+  its sync word, and where the channels of the core itself change.
+- A stream of AC-3 or E-AC-3 whose coded channels change keeps its length. The
+  frame that waited for transient pre-noise processing was dropped at every such
+  change (1536 samples with six-block frames), and the groups after it were
+  numbered one early. It now comes out with its own channels before the new
+  layout. A stream whose channels do not change decodes to the same bytes.
+- `verify` and `info` report the failed checksum of a dependent E-AC-3 frame
+  that will not decode either: `substream.crc` beside `substream.decode`. Only
+  the decode error was counted, there and in an object output or a render made
+  with `--on-crc-error decode`. The verdict, the output and the exit code are
+  the same.
+- `emdf` and `oamd` count the failed checksum of a frame they cannot parse, of
+  the independent substream or a dependent one. It was reported as unparsed
+  alone. The first problem `emdf` names can now be the failed checksum. The exit
+  code is the same.
+- A DAMF set now writes `rampLength: 0` for a change without a ramp that follows
+  a restatement without timing. The line was left out, and a reader went on with
+  the ramp before. None of the 380 object streams compared changes.
+- `docs/schemas/decode-report.schema.json` also covers the object that
+  `decode --programme all` and `decode -p all` write with `--json` and
+  `--report`. The output is unchanged.
+- `docs/schemas/loss-report.schema.json` allows the policy of `--joc-compat
+  dolby-unmuted`, which it refused. The output is unchanged.
+
 ## [0.20.0] - 2026-12-24
 
 ### Breaking

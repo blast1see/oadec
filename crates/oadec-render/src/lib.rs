@@ -2,7 +2,8 @@
 //! loudspeaker layout. Its renders of E-AC-3 JOC and TrueHD programmes to
 //! 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against
 //! Dolby's renderer on held-out titles; those to headphones ([`binaural`])
-//! are experimental (`docs/render.md`).
+//! are a virtual 7.1.4 through the set the caller gives, and not a copy of
+//! Dolby's headphone sound (`docs/render.md`).
 //!
 //! Part of the `oadec` object-audio decoder engine; `oadec decode --render`
 //! uses it. The panning law is the Cartesian (allocentric) path of

@@ -106,6 +106,8 @@ use anyhow::Result;
 use oadec_eac3::FrameHeader;
 use oadec_truehd::{Extractor, Unit};
 
+#[doc(hidden)]
+pub use crate::eac3::LostFrame;
 use crate::eac3::{Split, Splitter};
 use crate::input::PassSummary;
 use crate::source::{Walking, Watcher};
@@ -137,6 +139,8 @@ pub struct Once<R> {
     at: usize,
     rest: R,
     codec: Codec,
+    /// For a pass that delivers the stream and conceals what is damaged.
+    conceals: bool,
 }
 
 impl<R: Read> Once<R> {
@@ -166,6 +170,7 @@ impl<R: Read> Once<R> {
             at: 0,
             rest,
             codec,
+            conceals: false,
         })
     }
 
@@ -187,6 +192,16 @@ impl<R: Read> Once<R> {
     #[must_use]
     pub fn framed_as(mut self, codec: Codec) -> Self {
         self.codec = codec;
+        self
+    }
+
+    /// For a pass that delivers the stream and conceals what is damaged of
+    /// it, if `on`: its stages are told a syncframe whose own header does not
+    /// read where it can be told ([`Stage::lost`]).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn concealing(mut self, on: bool) -> Self {
+        self.conceals = on;
         self
     }
 }
@@ -216,6 +231,8 @@ pub struct UnitRef<'a> {
     pub bytes: &'a [u8],
     /// What the framer read of it.
     pub head: Head<'a>,
+    /// Whether the checksum of a syncframe holds, where the framer read it.
+    pub(crate) crc: Option<bool>,
 }
 
 /// What the framer read of a unit, by codec.
@@ -309,6 +326,18 @@ pub trait Stage {
         let _ = gap;
     }
 
+    /// A syncframe whose own header does not read, in a pass that is
+    /// [`Once::concealing`]. It is in no count of units; the bytes and the
+    /// sync error are in those of [`Framed::Ac3`], and no gap is told of it.
+    ///
+    /// # Errors
+    /// Whatever ends the pass here; see the module.
+    #[doc(hidden)]
+    fn lost(&mut self, frame: &LostFrame<'_>) -> Result<()> {
+        let _ = frame;
+        Ok(())
+    }
+
     /// The stream has ended, and every unit was told.
     ///
     /// # Errors
@@ -335,7 +364,7 @@ impl Pass {
         watcher: Option<&Arc<dyn Watcher>>,
         stages: &mut [&mut dyn Stage],
     ) -> Result<PassEnd> {
-        let codec = input.codec;
+        let (codec, conceals) = (input.codec, input.conceals);
         // Told to whoever watches; the length of a stream read once is not
         // known, so the walk has no total.
         let mut progress = Walking::of(watcher, "reading", 0);
@@ -375,7 +404,7 @@ impl Pass {
             Codec::Ac3 => {
                 // the splitter tells what the walk over a file read
                 // `READ_BYTES` at a time tells, however the bytes come
-                let mut splitter = Splitter::new(crate::eac3::READ_BYTES);
+                let mut splitter = Splitter::new(crate::eac3::READ_BYTES).concealing(conceals);
                 let mut ended = false;
                 loop {
                     match splitter.next() {
@@ -383,6 +412,8 @@ impl Pass {
                             offset,
                             bytes: frame,
                             header,
+                            crc,
+                            ..
                         } => {
                             progress.at(offset);
                             let unit = UnitRef {
@@ -390,10 +421,17 @@ impl Pass {
                                 offset,
                                 bytes: frame,
                                 head: Head::Ac3(&header),
+                                crc,
                             };
                             units += 1;
                             for stage in stages.iter_mut() {
                                 stage.unit(&unit)?;
+                            }
+                        }
+                        Split::Lost(frame) => {
+                            progress.at(frame.offset);
+                            for stage in stages.iter_mut() {
+                                stage.lost(&frame)?;
                             }
                         }
                         Split::Gap {
@@ -456,6 +494,7 @@ fn lend_unit(unit: &Unit, units: &mut u64, stages: &mut [&mut dyn Stage]) -> Res
         offset: unit.offset,
         bytes: &unit.bytes,
         head: Head::TrueHd(unit),
+        crc: None,
     };
     *units += 1;
     for stage in stages.iter_mut() {

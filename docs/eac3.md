@@ -981,6 +981,10 @@ the fields and applies nothing.
   starts `2*TC1 + 2*pnlen` (up to 1 536) samples before the transient, in a
   frame already decoded. Output can only be released once no future frame can
   still rewrite it.
+- **A change of layout ends the wait.** When the coded channels of a substream
+  change, no later frame can rewrite the ones that wait. They come out as they
+  would at the end of the stream, with their own channels and before the first
+  frame of the new layout.
 - **`transproclen` is measured backwards from the pre-noise**, not from the
   transient: clause E.2.3.2.23 says otherwise but the pseudo-code and clause
   E.3.7.2 agree, and the fit below is with that reading.
@@ -1061,9 +1065,9 @@ keeps that newer layout and its decoder history.
 Zero transform coefficients give 256 samples per block and let the previous
 frame fade out through the shared block. A healthy core supplies overlapping
 channels during a dependent substream failure, with a transition over one
-block at each end. Concealment applies once framing has accepted the syncframe.
-A reserved stream type rejected by the header parser still produces the same
-sync error and skipped bytes as the legacy policy.
+block at each end. A syncframe whose own header does not read is concealed the
+same way where it can be told
+([below](#a-syncframe-whose-header-does-not-read)).
 
 At the start of a stream the decoder awaits a trustworthy access unit for
 at least two seconds of coded duration, within a 16 MiB input limit. A unit
@@ -1100,6 +1104,98 @@ leaves AC-3 output byte-for-byte identical. `verify`, `info`, `oamd` and
 `compare` keeps the 0.19.0 decode policy for its PCM comparison. The
 `verify --census` option applies to TrueHD.
 
+## A syncframe whose header does not read
+
+A damaged sync word, a reserved stream type or a wrong frame size used to cost
+more than the frame: its bytes were skipped, the programme became shorter by
+its duration, and a size too large took sound frames with it. By default,
+`decode` now keeps the place of such a syncframe where the stream proves that
+it is one. It is concealed as a frame with a failed CRC is, and the output is
+the one the same stream gives when nothing but the checksums of those frames
+is wrong.
+
+The proof goes by the last access unit whose syncframes were all sound, which
+says what substream comes next, with what format, channel map and size. There
+are two kinds:
+
+- **The body.** The CRC of a syncframe covers its header, all but the sync
+  word. If it holds with the header of the expected place in front of the
+  bytes as they came, the bytes are that frame. The size is one the substream
+  has had, or the distance to a frame that stands by itself, and at least 16
+  bytes: the fields an E-AC-3 syncframe cannot be without take 14 (ETSI TS 102
+  366, clause E.1.2), and a header of eight bytes is proof only of as many
+  bytes of the frame's own, which must not all be of one value. The levels in
+  the last bytes of such a header are taken as they came, as they have been, or
+  as they are in the next sound frame of the substream. The frames proved so
+  must reach from the damage to the next such frame, or to the end of the
+  stream, and in one way only.
+- **The place.** Where the bodies are overwritten too, the sizes have to say
+  it: every substream is E-AC-3, the last eight access units or more had the
+  same sizes, and the first sound frame after the damage is exactly as far
+  away as the frames that belong before it are long, and is the one that comes
+  after them, in its size, format and channel map. The access unit the damage
+  begins in must have gone as the others until then, and the next sound frame
+  after that one must be of the substream and the format that comes next, or
+  the stream must end with that access unit. So a splice of two streams whose
+  frames are as long as each other is not taken for damage within one. This
+  holds for damage of up to two seconds, and one access unit
+  more at each end, whose frames may be damaged in part. Where the core is
+  AC-3 and has one E-AC-3 dependent, only that dependent is told by its place:
+  the core before it and the core after it have to be sound, all of them of
+  the sizes of the last eight access units or more, and the damage exactly as
+  long as the dependent. If that core is as long as its dependent, the next
+  sound dependent has to come as well, since the frames after the damage may be
+  those of a stream of AC-3 alone.
+
+Otherwise the bytes are skipped as before, and no frame is made of them. So it
+is with the first access unit of a stream, with a stream of AC-3 alone, with a
+damaged AC-3 core (its E-AC-3 dependents are recovered), and with a frame
+damaged in its header and its body where the sizes vary, or where one sound
+frame after it more damage begins that is longer than eight access units. Bytes
+inserted into a steady stream that are exactly as long as its next frames
+cannot be told from frames overwritten, and count as such; inserted bytes that
+carry a valid header of their own are a frame to the framer, as they were.
+
+A sound syncframe is also no longer given up because no sync word follows it,
+once the first access unit is known (a sync word in front of bytes of one value
+is no such frame, though it can read as one of AC-3 whose checksums hold), nor
+are sound frames because a damaged size before them reaches past the end of the
+stream. A core that is kept so may lack its dependent. The channels it does not
+carry are silent, and that is counted as a change of the layout
+(`program.layout_change`), at which `--on-layout-change split` begins a part. A
+decode to standard output, which ends at such a change, goes on past an access
+unit with damage behind one of its frames, or in the header of one, if it has a
+dependent less or more than the first and its core has the channels of the
+first core. It ends at an access unit whose core has others, damaged or not,
+and at the next that differs without damage. It also ends, as it did, where a
+dependent is dropped whose sync word still stands behind the core: one with a
+few bytes missing from its body, or one damaged in its header and its body
+before the frame sizes have been steady for eight access units.
+
+A frame whose header reads and whose CRC fails is what the header says, unless
+its body proves another size, or another place: a header damaged into one of
+AC-3, of another stream type and format or of the frame of another programme
+does not take the frame from its own. Where the body is damaged as well, the
+place proves this of a frame as long as the one that belongs there, if a sound
+frame has that place again after it and none of the eight access units that
+follow has a sound frame at another. In a stream of E-AC-3 alone, a frame that
+reads as AC-3 and whose CRC fails is taken for one only where the next sound
+frame is of AC-3. Otherwise it has the place that comes next if a frame there
+has been as long; if not, it is skipped where a sound frame of E-AC-3 follows
+within 64 KiB, and what its header says where none does.
+
+Each such frame counts as one sync error and as skipped bytes of its size, and
+not as a failed CRC; the decode says how many were concealed and exits 7:
+
+```text
+integrity: 1 sync errors, 1792 bytes skipped, 1 E-AC-3 syncframes concealed whose header does not read
+```
+
+The changed header goes into the checksum and nowhere else: no byte of the
+stream is repaired, and nothing of the frame is decoded. `decode
+--on-crc-error decode`, `verify`, `info`, `oamd`, `emdf` and `compare` cut the
+stream as they always did.
+
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
@@ -1123,7 +1219,10 @@ Concealed:         2 frames of silence (64.0 ms) where one would not decode, the
 
 A frame of a dependent substream that will not decode is left out of its
 group, as it was: the programme falls back on its core there, which is the
-better audio.
+better audio. It is counted as `substream.decode`, and as `substream.crc` too
+when its checksum fails. An object output or a render made with
+`--on-crc-error decode` counts both as well, and `emdf` and `oamd` count the
+failed checksum of a frame of either kind that they cannot parse.
 
 Until this a frame that would not decode was left out of what was written. A
 shelf of a library read whole had three such frames in two tracks: two side

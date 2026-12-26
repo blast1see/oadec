@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use oadec_eac3::{FrameHeader, StreamType, frame::crc_ok};
+use oadec_eac3::{FrameHeader, StreamType, Syntax, frame::crc_ok};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
@@ -258,7 +258,7 @@ fn accepted_crc_bad_headers_cannot_move_or_split_the_programme() {
 }
 
 #[test]
-fn a_reserved_stream_type_is_still_a_sync_error() {
+fn a_reserved_stream_type_is_a_sync_error_and_keeps_its_place() {
     let mut source =
         std::fs::read(fixture("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3")).unwrap();
     let parts = frames(&source);
@@ -279,7 +279,40 @@ fn a_reserved_stream_type_is_still_a_sync_error() {
     status(&legacy, 7);
     assert!(said.contains("sync errors"), "{said}");
     assert!(!said.contains("concealed after CRC failure"), "{said}");
-    assert_eq!(default.stdout, legacy.stdout);
+    // the header of its place makes the checksum hold: a frame is there, and
+    // the default policy withholds it as one whose checksum fails
+    source[offset + 2] ^= 0x80;
+    source[end - 1] ^= 1;
+    let failing = run(&args, Some(&source));
+    status(&failing, 7);
+    assert!(default.stdout == failing.stdout);
+    assert!(default.stdout != legacy.stdout);
+}
+
+/// A frame whose header reads as AC-3 of the same size, its body damaged too,
+/// is concealed as one whose checksum alone fails, wherever it is. Its
+/// channels used to end a decode to standard output.
+#[test]
+fn a_frame_that_reads_as_ac3_does_not_change_the_channels() {
+    let source = std::fs::read(fixture(SCENE)).unwrap();
+    let parts = frames(&source);
+    let args = ["decode", "-", "--format", "pcm", "-o", "-"];
+    for at in [1, 3, 20] {
+        let offset = parts[..at].iter().map(|(_, b)| b.len()).sum::<usize>();
+        let end = offset + parts[at].1.len();
+        let mut failing = source.clone();
+        failing[end - 1] ^= 1;
+        let mut misled = failing.clone();
+        // 448 kbit/s at 48 kHz, 5.1
+        misled[offset + 4..offset + 7].copy_from_slice(&[0x1E, 0x40, 0xE1]);
+        let header = FrameHeader::parse(&misled[offset..end]).unwrap();
+        assert_eq!(header.syntax, Syntax::Ac3);
+        assert_eq!(header.frame_bytes, end - offset);
+        let (failing, misled) = (run(&args, Some(&failing)), run(&args, Some(&misled)));
+        status(&failing, 7);
+        status(&misled, 7);
+        assert!(misled.stdout == failing.stdout, "frame {at}");
+    }
 }
 
 #[test]
@@ -886,5 +919,54 @@ fn decode_mode_keeps_legacy_audio_and_truehd_refuses_the_option() {
     );
     assert!(status(&refused, 2).contains("--on-crc-error chooses what an E-AC-3 decode does"));
     assert!(!out.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every object output says the checksum of a dependent frame whose body does
+/// not decode either, once and under either policy; a frame that only fails to
+/// decode is not called a failed checksum.
+#[test]
+fn r18_p1b_object_outputs_count_the_checksum_of_an_undecodable_dependent() {
+    let dir = temp("r18-p1b-objects");
+    let source = std::fs::read(fixture("../oadec-eac3/tests/fixtures/joc-512-tones.ec3")).unwrap();
+    let parts = frames(&source);
+    let at: usize = parts[..11].iter().map(|(_, b)| b.len()).sum();
+    let (header, dependent) = &parts[11];
+    assert_eq!(header.stream_type, StreamType::Dependent);
+    let base = dir.join("out");
+    for (undecodable, failing) in [(true, true), (true, false), (false, true)] {
+        let mut frame = dependent.to_vec();
+        if undecodable {
+            let end = frame.len() - 2;
+            frame[end / 4..end].fill(0xff);
+            oadec_eac3::repair::fix_crcs(&mut frame).unwrap();
+        }
+        if failing {
+            damage(&mut frame, false);
+        }
+        let mut bytes = source.clone();
+        bytes[at..at + frame.len()].copy_from_slice(&frame);
+        for mode in [
+            &["--format", "damf"][..],
+            &["--format", "damf", "--metadata-only"],
+            &["--format", "adm"],
+            &["--format", "pcm", "--render", "5.1"],
+        ] {
+            for policy in ["decode", "conceal"] {
+                let args = ["decode", "-", "--on-crc-error", policy, "-o", path(&base)];
+                let said = status(&run(&[&args[..], mode].concat(), Some(&bytes)), 7);
+                let what = format!("{undecodable}, {failing}, {mode:?}, {policy}\n{said}");
+                let concealed = failing && policy == "conceal";
+                for (words, want) in [
+                    ("1 frames failed to decode", undecodable && !concealed),
+                    ("1 CRC failures", failing),
+                    ("1 E-AC-3 syncframes concealed", concealed),
+                ] {
+                    assert_eq!(said.contains(words), want, "{words}: {what}");
+                }
+                assert_eq!(said.contains("CRC failures"), failing, "{what}");
+            }
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

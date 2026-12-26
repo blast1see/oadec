@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use crate::source::Source;
 use anyhow::{Context, Result};
-use oadec_eac3::StreamType;
-use oadec_eac3::frame::{Frame, Noise};
+use oadec_eac3::frame::{Frame, Noise, crc_ok};
+use oadec_eac3::{FrameHeader, StreamType};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::oamd::Oamd;
 use oadec_emdf::programme::{
@@ -302,6 +302,7 @@ pub(crate) type ContainerResult =
 /// at all.
 fn find_emdf(
     frame: &[u8],
+    header: &FrameHeader,
     noise: &mut Noise,
     unparsed: &mut u64,
     crc_failures: &mut u64,
@@ -309,6 +310,11 @@ fn find_emdf(
     let mut out = Vec::new();
     let Ok(parsed) = Frame::inspect(frame, noise) else {
         *unparsed += 1;
+        // the checksum covers the bytes, whatever they say; a frame cut short
+        // has none to check
+        if frame.len() >= header.frame_bytes && !crc_ok(frame, header) {
+            *crc_failures += 1;
+        }
         return (out, false, false);
     };
     if !parsed.crc_ok {
@@ -387,7 +393,7 @@ pub(crate) struct Walk {
     pub unparsed_frames: u64,
     /// Bytes the framing skipped, a last syncframe cut short included.
     pub skipped_bytes: u64,
-    /// Syncframes that parsed and whose CRC failed.
+    /// Whole syncframes whose CRC failed, whether or not they parsed.
     pub crc_failures: u64,
     /// Frames holding at least one container, opened or not.
     pub frames_with_emdf: u64,
@@ -481,6 +487,7 @@ pub(crate) fn containers_by(
         }
         let (containers, has_skip, declares_joc) = find_emdf(
             frame,
+            header,
             &mut noise,
             &mut walk.unparsed_frames,
             &mut walk.crc_failures,
@@ -1281,6 +1288,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oadec_eac3::frame::CRC16;
 
     /// The three cases of the rule the walk reads. A mutation round found this
     /// arm untested: the media suite held it and nothing else did, so a copy of
@@ -1355,5 +1363,133 @@ mod tests {
         let (walk, (frames, sync_errors, _)) = walk_and_verify("damaged", &stream);
         assert!(walk.sync_errors > 0, "the damage is noticed");
         assert_eq!((walk.frames, walk.sync_errors), (frames, sync_errors));
+    }
+
+    /// The checksum of a frame is counted whether or not the frame parses, in
+    /// both reports that read this walk and in either kind of substream: a
+    /// frame that breaks both is unparsed and a failed checksum, and one whose
+    /// checksum holds is unparsed alone.
+    #[test]
+    fn r18_p1b_a_frame_that_does_not_parse_still_says_its_checksum_fails() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        );
+        let whole = std::fs::read(path).expect("the fixture");
+        let core = FrameHeader::parse(&whole).expect("a core").frame_bytes;
+        let dependent = FrameHeader::parse(&whole[core..]).expect("a dependent frame");
+        assert_eq!(dependent.stream_type, StreamType::Dependent);
+        let group = core + dependent.frame_bytes;
+        for (at, len) in [(group, core), (group + core, dependent.frame_bytes)] {
+            for (unparsed, failing) in [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let what = format!("byte {at}, unparsed {unparsed}, failing {failing}");
+                let mut stream = whole[..4 * group].to_vec();
+                let frame = &mut stream[at..at + len];
+                if unparsed {
+                    frame[len / 4..len - 2].fill(0xFF);
+                    oadec_eac3::repair::fix_crcs(frame).expect("a whole syncframe");
+                }
+                if failing {
+                    *frame.last_mut().expect("a byte") ^= 1;
+                }
+                let source = Source::memory("damaged", stream);
+                let opts = Options {
+                    json: true,
+                    dump: None,
+                };
+                let emdf = report(&source, &opts, &mut io::sink()).expect("a report");
+                let opts = crate::oamd::Options {
+                    json: true,
+                    dump: None,
+                };
+                let oamd = crate::oamd::report(&source, &opts, &mut io::sink()).expect("a report");
+                assert_eq!(emdf.clean(), !unparsed && !failing, "{what}");
+                assert_eq!(oamd.clean(), !unparsed && !failing, "{what}");
+                let want = (u64::from(unparsed), u64::from(failing));
+                let (emdf, oamd) = (emdf.json().unwrap(), oamd.json().unwrap());
+                for (json, key) in [(&emdf, "unparsed_frames"), (&oamd, "unparsed_units")] {
+                    let got = (json[key].as_u64(), json["crc_failures"].as_u64());
+                    assert_eq!(got, (Some(want.0), Some(want.1)), "{what}: {key}");
+                }
+            }
+        }
+    }
+
+    /// An AC-3 frame has two checksums, and either one failing is one failed
+    /// checksum, whether or not the frame parses.
+    #[test]
+    fn r18_an_unparsed_ac3_frame_says_that_either_checksum_fails() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3"
+        );
+        let whole = std::fs::read(path).expect("the fixture");
+        let len = FrameHeader::parse(&whole).expect("a frame").frame_bytes;
+        for unparsed in [true, false] {
+            for (crc1, crc2) in [(false, false), (true, false), (false, true), (true, true)] {
+                let what = format!("unparsed {unparsed}, crc1 {crc1}, crc2 {crc2}");
+                let mut stream = whole[..4 * len].to_vec();
+                let frame = &mut stream[len..2 * len];
+                if unparsed {
+                    frame[len / 4..len - 2].fill(0xFF);
+                    oadec_eac3::repair::fix_crcs(frame).expect("a whole syncframe");
+                }
+                if crc1 {
+                    // crc1 lies under crc2, which is closed again behind it
+                    frame[2] ^= 1;
+                    let register = CRC16.update_bytes(0, &frame[2..len - 2]);
+                    let word = CRC16.update_bytes(register, &[0, 0]);
+                    frame[len - 2..].copy_from_slice(&word.to_be_bytes());
+                    assert_eq!(CRC16.update_bytes(0, &frame[2..]), 0, "{what}");
+                }
+                if crc2 {
+                    frame[len - 1] ^= 1;
+                }
+                let source = Source::memory("damaged", stream);
+                let opts = Options {
+                    json: true,
+                    dump: None,
+                };
+                let emdf = report(&source, &opts, &mut io::sink()).expect("a report");
+                let opts = crate::oamd::Options {
+                    json: true,
+                    dump: None,
+                };
+                let oamd = crate::oamd::report(&source, &opts, &mut io::sink()).expect("a report");
+                let want = (Some(u64::from(unparsed)), Some(u64::from(crc1 || crc2)));
+                let (emdf, oamd) = (emdf.json().unwrap(), oamd.json().unwrap());
+                for (json, key) in [(&emdf, "unparsed_frames"), (&oamd, "unparsed_units")] {
+                    let got = (json[key].as_u64(), json["crc_failures"].as_u64());
+                    assert_eq!(got, want, "{what}: {key}");
+                }
+            }
+        }
+    }
+
+    /// A frame cut short has no checksum to read: it is unparsed and nothing
+    /// else, in either syntax.
+    #[test]
+    fn r18_p1b_a_frame_cut_short_is_not_a_failed_checksum() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        );
+        let eac3 = std::fs::read(path).expect("the fixture");
+        for whole in [ac3_frame(), eac3] {
+            let header = FrameHeader::parse(&whole).expect("a header");
+            for len in [8, header.frame_bytes - 1] {
+                let (mut unparsed, mut crc_failures) = (0, 0);
+                let mut noise = Noise::default();
+                find_emdf(
+                    &whole[..len],
+                    &header,
+                    &mut noise,
+                    &mut unparsed,
+                    &mut crc_failures,
+                );
+                assert_eq!((unparsed, crc_failures), (1, 0), "{len} bytes");
+            }
+        }
     }
 }

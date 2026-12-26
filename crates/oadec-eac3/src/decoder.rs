@@ -33,6 +33,7 @@ pub struct FrameInput<'a> {
     pub(crate) syntax: Syntax,
     pub(crate) chanmap: Option<u16>,
     pub(crate) offset: u64,
+    pub(crate) lost: bool,
 }
 
 impl<'a> FrameInput<'a> {
@@ -45,7 +46,29 @@ impl<'a> FrameInput<'a> {
             syntax: header.syntax,
             chanmap: None,
             offset: 0,
+            lost: false,
         }
+    }
+
+    /// A syncframe whose own header does not read. `header` is that of its
+    /// place in the access unit, with the size the frame was found to have,
+    /// and `chanmap` the channel map of that place; `bytes` are as they came.
+    /// Under [`OnCrcError::Conceal`] the frame is silence in its place, and
+    /// nothing is read of it.
+    #[must_use]
+    pub fn lost(bytes: &'a [u8], header: &'a FrameHeader, chanmap: Option<u16>) -> Self {
+        Self {
+            chanmap,
+            lost: true,
+            ..Self::new(bytes, header)
+        }
+    }
+
+    /// The frame with its checksum already read: `true` where it holds.
+    #[must_use]
+    pub fn with_crc(mut self, holds: Option<bool>) -> Self {
+        self.crc = holds.map_or_else(OnceCell::new, OnceCell::from);
+        self
     }
 
     #[must_use]
@@ -62,7 +85,20 @@ impl<'a> FrameInput<'a> {
             syntax: self.syntax,
             chanmap: self.chanmap,
             offset: self.offset,
+            lost: self.lost,
         }
+    }
+
+    /// Whether the frame's own header does not read ([`Self::lost`]).
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Where the frame begins in the stream.
+    #[must_use]
+    pub fn offset(&self) -> u64 {
+        self.offset
     }
 
     #[must_use]
@@ -75,11 +111,17 @@ impl<'a> FrameInput<'a> {
         self.bytes
     }
 
+    /// Whether the frame is whole and its checksum holds.
+    pub(crate) fn crc_holds(&self) -> bool {
+        self.bytes.len() >= self.header.frame_bytes
+            && *self.crc.get_or_init(|| crc_ok(self.bytes, self.header))
+    }
+
     pub(crate) fn crc_concealed(&self, on_crc_error: OnCrcError) -> bool {
         on_crc_error == OnCrcError::Conceal
             && self.syntax == Syntax::Eac3
             && self.bytes.len() >= self.header.frame_bytes
-            && !*self.crc.get_or_init(|| crc_ok(self.bytes, self.header))
+            && (self.lost || !*self.crc.get_or_init(|| crc_ok(self.bytes, self.header)))
     }
 }
 
@@ -112,8 +154,14 @@ pub struct Decoded {
     /// frame. CRC concealment leaves only a trusted channel map in `bsi`,
     /// when the programme has one for the substream.
     pub concealed: bool,
-    /// A checksum failure stopped the decoder before it read the body.
+    /// The body was withheld from the decoder: its checksum fails, or
+    /// [`Self::header_lost`].
     pub crc_concealed: bool,
+    /// The frame's own header does not read ([`FrameInput::lost`]), and
+    /// `header` is that of its place. `crc_ok` then says of the bytes as they
+    /// came whether their checksum holds, which it does where only the sync
+    /// word is damaged.
+    pub header_lost: bool,
     /// What the syntax of the frame breaks of the constraints the standard
     /// puts on an encoder ([`crate::breach`]); empty for a frame that breaks
     /// none, and for one concealed.
@@ -173,6 +221,7 @@ pub struct Decoder {
 enum Concealment {
     Syntax,
     Crc,
+    Header,
 }
 
 impl Default for Decoder {
@@ -451,6 +500,7 @@ impl Decoder {
         self.conceal_input(&FrameInput::new(bytes, header))
     }
 
+    #[cold]
     pub(crate) fn conceal_input(&mut self, input: &FrameInput<'_>) -> Result<Option<Decoded>> {
         let header = input.header;
         if input.crc_concealed(self.on_crc_error) {
@@ -468,21 +518,21 @@ impl Decoder {
                 chanmap,
                 ..Bsi::default()
             };
-            return self.silence(&header, bsi, false, Concealment::Crc);
+            return if input.lost {
+                self.silence(&header, bsi, input.crc_holds(), Concealment::Header)
+            } else {
+                self.silence(&header, bsi, false, Concealment::Crc)
+            };
         }
         let bsi = Bsi::parse(input.bytes, header).unwrap_or_default();
-        let crc_ok = input.bytes.len() >= header.frame_bytes
-            && input
-                .crc
-                .get()
-                .copied()
-                .unwrap_or_else(|| crc_ok(input.bytes, header));
+        let crc_ok = input.crc_holds();
         if self.on_crc_error == OnCrcError::Conceal && crc_ok {
             self.trusted_channels = Some((header.acmod, header.lfeon, bsi.chanmap));
         }
         self.silence(header, bsi, crc_ok, Concealment::Syntax)
     }
 
+    #[cold]
     fn silence(
         &mut self,
         header: &FrameHeader,
@@ -521,7 +571,13 @@ impl Decoder {
     fn take(&mut self, frame: Frame, concealed: Option<Concealment>) -> Result<Option<Decoded>> {
         let told = self.told;
         let ready = if self.holding {
-            let next = first_ecpl(&frame);
+            // a block of another layout is no neighbour
+            let layout = |f: &Frame| (f.header.acmod, f.header.lfeon);
+            let next = self
+                .hold
+                .as_ref()
+                .filter(|(held, ..)| layout(held) == layout(&frame))
+                .and_then(|_| first_ecpl(&frame));
             self.hold
                 .replace((frame, concealed, told))
                 .map(|(held, was, then)| (held, next, was, then))
@@ -575,9 +631,7 @@ impl Decoder {
             self.delay = vec![[0.0; N]; nch];
             self.layout = Some(layout);
             self.ecpl.reset();
-            if concealed != Some(Concealment::Crc) {
-                self.post.reset();
-            }
+            self.post.settle();
             self.decorrelator.reset();
         }
         // What the transform makes of the blocks of a frame, and what a
@@ -634,7 +688,8 @@ impl Decoder {
             transproc: frame.transproc.clone(),
             tail_overrun: frame.tail_overrun,
             concealed: concealed.is_some(),
-            crc_concealed: concealed == Some(Concealment::Crc),
+            crc_concealed: matches!(concealed, Some(Concealment::Crc | Concealment::Header)),
+            header_lost: concealed == Some(Concealment::Header),
             breaches: std::mem::take(&mut frame.breaches),
         };
         let transproc: &[Option<crate::frame::Transient>] = if self.opts.tpnp {

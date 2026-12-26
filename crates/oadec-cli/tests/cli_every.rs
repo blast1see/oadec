@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "support/schema.rs"]
+mod schema;
+
 fn oadec(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oadec"))
         .args(args)
@@ -232,6 +235,13 @@ fn every_presentation_reported_is_the_report_of_each_and_the_same_every_run() {
         ]);
         let said: serde_json::Value = serde_json::from_slice(&json.stdout).expect("JSON on stdout");
         assert_eq!(said, report, "{name}");
+        let root = serde_json::from_str(include_str!(
+            "../../../docs/schemas/decode-report.schema.json"
+        ))
+        .unwrap();
+        let mut errors = Vec::new();
+        schema::validate(&root, &root, &said, "$", &mut errors);
+        assert!(errors.is_empty(), "{name}: {errors:?}: {said}");
     }
     std::fs::remove_dir_all(&dir).ok();
 }

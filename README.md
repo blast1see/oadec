@@ -30,9 +30,8 @@ the repository's [Releases page](https://github.com/blast1see/oadec/releases).
 | Linux arm64 | `oadec-vX.Y.Z-linux-arm64.tar.gz` |
 | macOS arm64 (Apple silicon) | `oadec-vX.Y.Z-macos-arm64.tar.gz` |
 
-The arm64 archives are **experimental**. Testing has been limited to CI. The
-macOS build has yet to be tested on physical Mac hardware, and the 127-stream
-compatibility suite has yet to run on either arm64 platform.
+CI builds the arm64 programs and runs the test suite on both platforms. The
+macOS build has not been run on physical Mac hardware.
 
 The Linux executables of 0.20.0 need glibc 2.34 or newer.
 
@@ -84,6 +83,12 @@ A damaged TrueHD stream still decodes, with silence in place of the audio that
 cannot be read. See [damaged access units](docs/truehd.md#damaged-access-units)
 for the one case that shortens the output.
 
+A damaged E-AC-3 stream decodes too. A damaged frame fades to silence and keeps
+its place, so the sound after it stays in time. Where the stream does not prove
+that a frame was there, its bytes are skipped and the output is shorter. See
+[frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames
+whose header does not read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
+
 **3. Write an output.**
 
 Decode a channel mix to WAVE. On a TrueHD track, `-p` chooses the mix. The
@@ -99,7 +104,7 @@ oadec decode film.ec3 --sample-format s24 -o film.wav
 ```
 
 Render the objects to speakers. See [rendering](docs/render.md) for layouts
-and the experimental headphone output.
+and the headphone output.
 
 ```text
 oadec decode film.thd --render 7.1.4 -o film-714.wav
@@ -141,7 +146,7 @@ reports](docs/streaming.md#machine-readable-progress-and-delivery-reports).
 | TrueHD and DVD-Audio MLP | Done. TrueHD decodes all four presentations, including the 16-channel object presentation. DVD-Audio needs one sample rate for all channels. |
 | AC-3 and E-AC-3 core | Done, including enhanced coupling and transient pre-noise processing. One known difference: Dolby's decoders decorrelate coupled channels when they decode E-AC-3 to channels. oadec does this only for standard coupling, with the [experimental `--decorrelate`](docs/status.md#experimental-coupling-decorrelation). |
 | Object audio and metadata | TrueHD Atmos and E-AC-3 JOC export to DAMF and ADM BWF. |
-| Object rendering | Both codecs passed exams against Dolby's renderer in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural is experimental. |
+| Object rendering | Both codecs passed exams against Dolby's renderer in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural is a virtual 7.1.4 through the HRIR set you give; it is not a copy of Dolby's headphone sound. |
 
 ## How it is verified
 
@@ -151,12 +156,15 @@ gain and dither that Dolby adds on some titles. On the titles that Dolby's
 decoder refuses, it is byte-identical to truehdd.
 
 E-AC-3 is lossy, and decoders of it do not agree bit for bit, so the measure
-is the size of the difference. On 127 tracks, the JOC objects were compared
-with Dolby's object decoder. For the median object of a track, the difference
-is 104 dB below the signal on the median track and 80 dB on the worst.
+is the size of the difference. In November 2026 the JOC objects of forty
+seconds of each of 127 tracks were compared with Dolby's object decoder. For
+the median object of a track, the difference is 104 dB below the signal on the
+median track and 80 dB on the worst; single objects can be further away.
 
 The rendering exams compared 30-second windows of films held out from
-development with Dolby's renderer, under rules sealed beforehand. No 9.1.6
+development with Dolby's renderer, under rules sealed beforehand: in nine
+windows of ten, the difference had to be at least 30 dB below the signal on the
+worst loudspeaker and 35 dB on the others. No 9.1.6
 exam title had a bed with more channels than the LFE. With such a bed, 9.1.6
 is [known to differ](docs/render.md#the-916-targets-round-14) from Dolby's
 renderer.

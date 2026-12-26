@@ -17,7 +17,7 @@ See the [README](../README.md) for downloads and the quick start.
 | ADM BWF writer | done | structurally identical to the Dolby converter's own output; semantic fidelity audited against Dolby's converters and the audit's findings closed ([report](audit/adm-remediation-report.md)) |
 | E-AC-3 / AC-3 core decoder (ETSI TS 102 366) | done | 19 streams, 3.3 million frames, zero CRC or parse failures; closer to a Dolby decode than FFmpeg is on every channel of the hardest streams, and of two fresh DD+ 5.1 cores once FFmpeg's default dynamic range compression is off (`-drc_scale 0`) |
 | JOC objects (ETSI TS 103 420) to DAMF / ADM | done | 380,000 payloads parse to the byte; against the Dolby decoder's own object output, over 127 library tracks, the median object of a track sits at 104.2 dB over the whole band at the median (quartiles 96.2 and 112.4, least 80.5, most 122.7) and at 115.2 dB in the lowest 375 Hz subband, at lag zero. What is left is highest up: 74.1 dB at the median in the band at 12 kHz and 61.4 dB in the band at 18 kHz, which is the 24-bit rounding of the DAMF output against Dolby's 32-bit float, not a difference of the decoders (round 10, `docs/joc.md`). The figures of September 2026 (the worst object of a title at 29.6 to 50.5 dB over twelve titles) are from before the operator on the lowest subband, the clip gain in the downmix and Dolby's dither were measured; the [conformance matrix](audit/conformance-matrix.md) keeps both |
-| Object rendering (`decode --render`) | done for TrueHD Atmos and E-AC-3 JOC in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural remains experimental | Both codecs passed sealed exams against Dolby's renderer on held-out titles. Two independent scorers agreed on the results of rounds 13 and 14 ([docs/render.md](render.md)). |
+| Object rendering (`decode --render`) | done for TrueHD Atmos and E-AC-3 JOC in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural is a virtual 7.1.4 through the HRIR set that is given | Both codecs passed sealed exams against Dolby's renderer on held-out titles. Two independent scorers agreed on the results of rounds 13 and 14 ([docs/render.md](render.md)). |
 | Enhanced coupling (clause E.3.5.5) | done | no stream of a library carries it, so `oadec eac3-ecpl-inject` makes one; both Dolby decoders accept it, and ignore its angle and chaos codes as the default decode here does. A sweep of the amplitude codes is **not met**: in 50 of 128 code and channel pairs the enhanced coupling decode is further from Dolby's than the standard coupling of the same frames, because Dolby decorrelates enhanced coupled channels by an amount that varies with the code and that is not modelled. `--ecpl-spec` decodes the angle and chaos terms as ATSC A/52:2018 prints them, checked against an independent reference and not against Dolby. An encoder that writes it from the lowest sub-band showed two things in the bit allocation that the standard does not print; four of its streams decode clean, 2 879 frames, a median frame within 89 dB of the Dolby decode where each channel codes its own bins |
 | Transient pre-noise processing (clause E.3.7) | done | the corrections are where two Dolby decoders have them, to the sample, and fade as theirs do; inside them a stream of Dolby's encoder is 20.9 dB closer to the Dolby decode with the tool than without; FFmpeg applies nothing |
 | JOC clip gain (clause 6.3.3.2) | done | the standard defines the value and not its use; a two-level encode shows the encoder divides the downmix by it, and the Dolby object decoder agrees on a title that changes it mid-reel |
@@ -64,7 +64,7 @@ oadec decode  film.thd -p 2 --start 90 -o cut.wav # from 90 s, at the next major
 oadec decode  film.thd -p 2 --start 90 --bext -o cut.wav # and a bext chunk saying the sample it starts at
 oadec decode  film.thd -p all -o film.wav         # every presentation in one pass: film.p0.wav, film.p1.wav, ...
 oadec decode  film.thd -p 2 --on-layout-change split -o film.wav   # a new file where the stream changes
-oadec decode  film.thd --render binaural --hrir set.wav -o film-hp.wav   # EXPERIMENTAL: for headphones, through an HRIR set
+oadec decode  film.thd --render binaural --hrir set.wav -o film-hp.wav   # for headphones, through an HRIR set
 oadec thd-demux dump.thd -o film.thd --core core.ac3   # a Blu-ray dump with its core inside
 oadec compare film.thd -p 2 -r ref.s32            # sample-by-sample against a reference
 oadec oamd    film.thd --dump 3                   # the object metadata payloads
@@ -277,7 +277,8 @@ provides, to headphones. With both TrueHD Atmos and E-AC-3 JOC, 2.0, 5.1,
 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against Dolby's renderer
 on held-out titles. The 9.1.6 exams had no title with a full channel bed, where
 the render is [known to differ](render.md#the-916-targets-round-14). Binaural
-remains experimental ([docs/render.md](render.md)). Every other output is the decoded
+is a virtual 7.1.4 through the set the user gives, and not a copy of Dolby's
+headphone sound ([docs/render.md](render.md)). Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to
 the licensed encoders, whose metadata protection keys are not public.
 

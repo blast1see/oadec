@@ -112,7 +112,8 @@ pub enum LayoutChange {
     /// The output ends at the unit that changed, and the run is not clean
     /// (exit 7). Whoever receives headerless samples could not tell the new
     /// width from the old, so this is what a stream to standard output does
-    /// when nothing else is asked.
+    /// when nothing else is asked. An E-AC-3 group whose channels differ
+    /// because of damage in it is no change: it is taken as under `Fixed`.
     Stop,
     /// The output keeps the layout of the first unit where the codec offers
     /// it: an E-AC-3 programme writes silence in the channels a frame group
@@ -439,7 +440,7 @@ impl StreamEnd {
 
     /// Writes the delivery's findings, including whether concealment produced audio.
     pub fn report_findings(&self, err: &mut dyn Write) -> io::Result<Verdict> {
-        if self.crc_concealed_syncframes() > 0 {
+        if matches!(&self.told, Told::Ac3 { report, .. } if report.conceals()) {
             eac3::report_concealment(&self.findings, self.samples > 0, false, err)
         } else {
             self.findings.report(err)
@@ -1581,6 +1582,13 @@ struct Groups {
     channels: Vec<oadec_eac3::ChannelLoc>,
     silence: Vec<f32>,
     changed: bool,
+    /// The channels of the core of the group it opened with, and how many
+    /// substreams that has.
+    first: Option<(u8, bool, usize)>,
+    /// Where the groups begin of which a frame has damage behind it, or in
+    /// its own header, for a stream that ends at a change of the layout: that
+    /// one of them lacks a dependent, or has one more, is none.
+    damaged: VecDeque<u64>,
     stopped: Option<(u64, u64)>,
     samples: u64,
     groups: u64,
@@ -1623,6 +1631,13 @@ impl Groups {
     fn group(&mut self, frame: &oadec_eac3::ProgramFrame) -> Result<()> {
         self.groups = self.groups.max(frame.index + 1);
         let start = frame.offset;
+        while self.damaged.pop_front_if(|at| *at < start).is_some() {}
+        let core = &frame.core().header;
+        let (acmod, lfeon, substreams) = (core.acmod, core.lfeon, frame.parts.len());
+        let first = *self.first.get_or_insert((acmod, lfeon, substreams));
+        let damaged = self.damaged.front() == Some(&start)
+            && (acmod, lfeon) == (first.0, first.1)
+            && substreams != first.2;
         let (chans, pcm) = eac3::output_channels(frame, self.core_only);
         let rate = frame.core().header.sample_rate;
         let (old, old_rate) = if let Some(opened) = self.opened {
@@ -1686,7 +1701,7 @@ impl Groups {
                 self.channels.clone_from(&chans);
             }
         } else if !self.core_only {
-            if frame.layout_changed && !self.changed {
+            if frame.layout_changed && !self.changed && !damaged {
                 self.changed = true;
                 let byte_offset = start;
                 self.event(StreamEvent::ConfigChange {
@@ -1746,6 +1761,8 @@ struct Ac3 {
     /// Every programme is a member, and not the one the options name.
     every: bool,
     input_crc_failures: u64,
+    /// The last independent substream, and where its syncframe began.
+    core: (u8, u64),
 }
 
 /// One programme of an AC-3 family stream as it arrives.
@@ -1801,6 +1818,8 @@ impl Ac3Lane {
                 channels: Vec::new(),
                 silence: Vec::new(),
                 changed: false,
+                first: None,
+                damaged: VecDeque::new(),
                 stopped: None,
                 samples: 0,
                 groups: 0,
@@ -1968,10 +1987,13 @@ impl Ac3 {
             )]
         };
         Self {
-            splitter: Splitter::new(eac3::READ_BYTES),
+            splitter: Splitter::new(eac3::READ_BYTES).concealing(
+                options.pcm.on_crc_error.unwrap_or_default() == oadec_eac3::OnCrcError::Conceal,
+            ),
             lanes,
             every,
             input_crc_failures: 0,
+            core: (0, 0),
         }
     }
 
@@ -1992,6 +2014,47 @@ impl Ac3 {
             return Err(e);
         }
         lane.failed = Some(e);
+        Ok(())
+    }
+
+    /// Notes the group of the syncframe at `offset`, which has damage behind
+    /// it or in its own header if `damaged`, for the lane of its programme.
+    /// It is one of the group at `core`, or begins one.
+    fn group_of(
+        core: &mut (u8, u64),
+        lanes: &mut [Ac3Lane],
+        offset: u64,
+        header: &oadec_eac3::FrameHeader,
+        damaged: bool,
+    ) {
+        if header.stream_type != oadec_eac3::StreamType::Dependent {
+            *core = (header.substream_id, offset);
+        }
+        let (id, start) = *core;
+        for lane in lanes {
+            // a lane that has failed takes no group any more
+            if lane.failed.is_some() || !damaged || lane.id != id {
+                continue;
+            }
+            let groups = &mut lane.groups;
+            if groups.policy == LayoutChange::Stop && groups.damaged.back() != Some(&start) {
+                groups.damaged.push_back(start);
+            }
+        }
+    }
+
+    /// Hands a syncframe to every lane.
+    fn frame(
+        every: bool,
+        lanes: &mut [Ac3Lane],
+        input: &FrameInput<'_>,
+        sink: &mut dyn EverySink,
+    ) -> Result<()> {
+        for lane in lanes.iter_mut().filter(|lane| lane.failed.is_none()) {
+            if let Err(e) = lane.frame(input.offset(), input, sink) {
+                Self::fail(every, lane, e)?;
+            }
+        }
         Ok(())
     }
 
@@ -2018,20 +2081,22 @@ impl Ac3 {
                     offset,
                     bytes,
                     header,
+                    crc,
+                    followed,
                 } => {
                     walking.at(offset);
-                    let input = FrameInput::new(bytes, &header).at(offset);
+                    Self::group_of(&mut self.core, &mut self.lanes, offset, &header, !followed);
+                    let input = FrameInput::new(bytes, &header).at(offset).with_crc(crc);
                     if self.every && self.lanes[0].walk.conceals_crc(&input) {
                         self.input_crc_failures += 1;
                     }
-                    for lane in &mut self.lanes {
-                        if lane.failed.is_some() {
-                            continue;
-                        }
-                        if let Err(e) = lane.frame(offset, &input, sink) {
-                            Self::fail(self.every, lane, e)?;
-                        }
-                    }
+                    Self::frame(self.every, &mut self.lanes, &input, sink)?;
+                }
+                Split::Lost(lost) => {
+                    walking.at(lost.offset);
+                    let header = &lost.header;
+                    Self::group_of(&mut self.core, &mut self.lanes, lost.offset, header, true);
+                    Self::frame(self.every, &mut self.lanes, &lost.input(), sink)?;
                 }
             }
         }
@@ -2052,6 +2117,7 @@ impl Ac3 {
             lanes,
             every,
             input_crc_failures: input_crc,
+            ..
         } = self;
         let elapsed = elapsed();
         let mut members = Vec::new();
@@ -2896,6 +2962,58 @@ mod tests {
             out.extend(one.get(i).into_iter().flatten());
         }
         out
+    }
+
+    /// The groups with damage in them are noted for the programme they are
+    /// of, once each, and only where a change of the layout ends the stream:
+    /// a lane that takes no group off its list gets none on it, and one that
+    /// has failed takes none.
+    #[test]
+    fn damaged_groups_are_noted_for_their_programme_alone() {
+        let stream = two_programmes();
+        for (policy, fails, noted) in [
+            (Some(LayoutChange::Stop), false, true),
+            (Some(LayoutChange::Stop), true, false),
+            (Some(LayoutChange::Fixed), false, false),
+            (Some(LayoutChange::Split), false, false),
+            (None, false, false),
+        ] {
+            let options = StreamOptions {
+                on_layout_change: policy,
+                ..StreamOptions::new("two programmes")
+            };
+            let mut ac3 = Ac3::new(&options, true);
+            if fails {
+                for lane in &mut ac3.lanes {
+                    lane.failed = Some(anyhow::anyhow!("the sink"));
+                }
+            }
+            let mut starts = Vec::new();
+            let mut at = 0;
+            while at < stream.len() {
+                let header = oadec_eac3::FrameHeader::parse(&stream[at..]).expect("whole frames");
+                let offset = at as u64;
+                if header.stream_type != oadec_eac3::StreamType::Dependent {
+                    starts.push((header.substream_id, offset));
+                }
+                let damaged = header.substream_id == 1
+                    || header.stream_type == oadec_eac3::StreamType::Dependent;
+                Ac3::group_of(&mut ac3.core, &mut ac3.lanes, offset, &header, damaged);
+                at += header.frame_bytes;
+            }
+            for lane in &ac3.lanes {
+                let expected: Vec<u64> = starts
+                    .iter()
+                    .filter(|(id, _)| noted && lane.id == 1 && *id == 1)
+                    .map(|(_, start)| *start)
+                    .collect();
+                assert_eq!(
+                    lane.groups.damaged, expected,
+                    "{policy:?}, failed {fails}, programme {}",
+                    lane.id
+                );
+            }
+        }
     }
 
     /// The samples a sink was told, member by member.

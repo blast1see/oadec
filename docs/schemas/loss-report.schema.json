@@ -37,14 +37,14 @@
       "items": { "$ref": "#/$defs/override" }
     },
     "policy": {
-      "description": "The discontinuity policy of the JOC reconstruction under `--joc-compat dolby` (E-AC-3 JOC only): the mode and its three rules (docs/joc.md). Present only then; the default decode, `--joc-compat standard`, writes no `policy`.",
+      "description": "The discontinuity policy of the JOC reconstruction under `--joc-compat dolby` and `dolby-unmuted` (E-AC-3 JOC only): the mode and its three rules (docs/joc.md). `dolby` is the default; `--joc-compat standard` writes no `policy`.",
       "type": "object",
       "required": ["joc_compat", "first_frame", "splice", "gap"],
       "additionalProperties": false,
       "properties": {
-        "joc_compat": { "enum": ["dolby"] },
+        "joc_compat": { "enum": ["dolby", "dolby-unmuted"] },
         "first_frame": { "enum": ["own-matrix"] },
-        "splice": { "enum": ["mute-keep-own"] },
+        "splice": { "enum": ["mute-keep-own", "reset-ramp"] },
         "gap": { "enum": ["reset-ramp"] }
       }
     }

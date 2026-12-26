@@ -290,8 +290,9 @@ enum Command {
         /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
         /// programme is refused. For both TrueHD Atmos and E-AC-3 JOC, 2.0,
         /// 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against
-        /// Dolby's renderer. Binaural remains EXPERIMENTAL. See docs/render.md
-        /// for the results.
+        /// Dolby's renderer. Binaural is that 7.1.4 through the HRIR set given
+        /// with --hrir, not Dolby's headphone sound. See docs/render.md for
+        /// the results.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
         /// With --render, TrueHD timing: exact stream positions and ramps
@@ -328,9 +329,10 @@ enum Command {
         /// leaves the output that much shorter.
         #[arg(long, value_enum, value_name = "MODE")]
         on_error: Option<OnErrorArg>,
-        /// Conceal an E-AC-3 frame with a failed checksum (default), or
-        /// decode its body. Both modes report CRC failures. AC-3 output
-        /// is identical under both modes.
+        /// Conceal an E-AC-3 frame with a failed checksum, and one whose
+        /// header does not read where the stream proves its place (default);
+        /// or decode the body of the first and drop the second. Both modes
+        /// report the damage. AC-3 output is identical under both modes.
         #[arg(long, value_enum, value_name = "MODE")]
         on_crc_error: Option<args::OnCrcErrorArg>,
         /// TrueHD: begin the output this many seconds into the stream, at the

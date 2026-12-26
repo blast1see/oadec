@@ -228,12 +228,15 @@ A programme can carry intermediate spatial format (ISF) objects between its
 beds and its dynamic objects: signals for loudspeaker positions on stacked
 rings, middle (M), upper (U), lower (L) and zenith (Z). What a format is
 called, how many channels each ring has and in what order the channels come
-is public; where a ring is, and where a channel sits on it, is not.
+is public; where a ring is, and where a channel sits on it, is not. Matrices
+that render it to loudspeakers are published for AC-4. `oadec` does not apply
+them: no stream with ISF has been found to test them on.
 
 | Source | What it says | What it does not |
 |---|---|---|
 | ETSI TS 103 420 V1.2.1, 5.6.0.11, table 11b | `intermediate_spatial_format_idx` 0 to 5: SR3.1.0.0, SR5.3.0.0, SR7.3.0.0, SR9.5.0.0, SR7.5.3.0, SR15.9.5.1 (4, 8, 10, 14, 15 and 30 objects); 6 and 7 reserved. The objects in MULZ order, `M1 M2 M3 U1` to `M1 … M15 U1 … U9 L1 … L5 Z1` (notes 1 and 2: "SR" is stacked ring, MULZ the order the signals come in). | Any azimuth, elevation or coordinate. |
 | Dolby TrueHD High-Level Bitstream Description (2018), 4.4, tables 17 and 19 | `16ch_intermediate_spatial_format` of the major sync: `010b` BH7.3.0.0 (10 channels), `011b` BH9.5.0.0 (14), `100b` BH7.5.3.0 (15); `000b`, `001b` and `101b` to `111b` reserved. The channels in M.U.L.Z. order, after the loudspeaker feeds and before the dynamic objects; together they are the channels of `16ch_channel_count`. The example: content `0111b`, C and LFE, `010b`, two objects is "C LFE M1 M2 M3 M4 M5 M6 M7 U1 U2 U3 Obj1 Obj2". | Any coordinate. |
+| ETSI TS 103 190-2 V1.3.1 (AC-4), 5.10.3 and A.2.1, tables A.25 and A.26 | How AC-4 renders ISF: the signals in MULZ order times a matrix, chosen by the format and the loudspeaker layout. The matrices of all six formats, for ten layouts from 2.x to 9.x.4, are in `ts_103190_tables_part2.c`, in the archive beside V1.1.1. | Any azimuth, elevation or coordinate; a 9.1.6; whether Dolby's renderers of TrueHD and E-AC-3 use the same matrices. |
 | US 9,807,538 B2 (Dolby), figures 4 and 5 | The rings and the BH notation; the channels of a ring "uniformly spread", channel 1 at 0° (front), the rest anticlockwise, azimuth (n − 1)/N · 360°. | Any ring elevation. It is a patent's example ("one form of speaker arrangement"), and its own list for BH9.5.0.1 does not match its counting rule. |
 | US 11,322,164 B2 and US 2018/0254047 A1 (Dolby) | The BH notation; channels "may be uniformly distributed"; BH3.1.0.0 "approximately" C, Ls, Rs and zenith. | Any number. |
 

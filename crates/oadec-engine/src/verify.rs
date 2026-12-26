@@ -2334,6 +2334,7 @@ mod tests {
                     offset: unit.offset,
                     bytes: &unit.bytes,
                     head: Head::TrueHd(unit),
+                    crc: None,
                 };
                 beside.unit(&lent).expect("lent");
             }

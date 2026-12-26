@@ -11,11 +11,16 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use oadec_eac3::{ChannelLoc, ProgramDecoder, ProgramFrame};
+use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, JocHeader, SparseReading};
 use oadec_emdf::oamd::{BedChannel, Oamd};
@@ -29,13 +34,14 @@ use serde_json::{Value, json};
 use crate::behind::{Behind, Joined};
 use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
-use crate::eac3::for_each_frame;
+use crate::eac3::{Cut, for_each_cut, for_each_cut_read};
 use crate::integrity::{Findings, Verdict};
 use crate::object_stream::{
     CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
     ObjectStreamOptions, Payload,
 };
-use crate::pipeline::{Ac3Gap, UnitRef};
+use crate::pipeline::Ac3Gap;
+use crate::source::{Walk, Watcher};
 
 mod tap;
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
@@ -280,81 +286,124 @@ enum Source {
     Object(usize),
 }
 
-/// Objects from which a frame's synthesis is shared with [`Beside`].
+/// Objects from which a frame's objects are shared with [`Helpers`].
 const OBJECTS_TO_SHARE: usize = 4;
 
-/// A synthesis job: the banks of some objects and their subband samples of
-/// one frame, object after object, `num_ts` time slots each; back from the
-/// thread with the samples they made, in the same order.
-struct SynthesisJob {
-    banks: Vec<Box<Synthesis>>,
-    slots: Vec<[Complex; BANDS]>,
-    num_ts: usize,
+/// Threads that make objects beside the pipeline's own.
+const OBJECT_HELPERS: usize = 2;
+
+/// An object of a frame that is shared: its synthesis bank, and the samples
+/// the bank made of the frame.
+struct ObjectWork {
+    bank: Box<Synthesis>,
     out: Vec<f64>,
 }
 
-/// A thread that runs the synthesis of half of a frame's objects while the
-/// pipeline runs the other half.
+/// The objects of one frame, for whichever thread is free to take the next.
 ///
-/// Every object has a synthesis bank of its own and a queue of its own, and
-/// a bank is run over a frame's time slots in their order on whichever
-/// thread has it; nothing one object's bank does is read by another's. So
-/// the samples are the ones the pipeline made running every bank itself.
-/// The banks go to the thread for the frame and come back with it: between
-/// frames they are all the pipeline's, for a reset or the flush.
-struct Beside {
-    to: Option<std::sync::mpsc::Sender<SynthesisJob>>,
-    from: std::sync::mpsc::Receiver<SynthesisJob>,
-    thread: Option<std::thread::JoinHandle<()>>,
+/// The matrices and the downmix subbands are ready and only read. An object
+/// has a bank of its own, run over the time slots in their order by the one
+/// thread that takes the object; nothing one object makes is read by
+/// another. So the samples do not depend on who made them.
+struct SharedFrame {
+    joc: JocDecoder,
+    /// The downmix subbands, time slot after time slot, `inputs` channels each.
+    slots: Vec<[Complex; BANDS]>,
+    inputs: usize,
+    /// Each locked once, by the thread that `next` gave its number.
+    objects: Vec<Mutex<ObjectWork>>,
+    next: AtomicUsize,
 }
 
-impl Beside {
-    fn start() -> Self {
-        let (to, jobs) = std::sync::mpsc::channel::<SynthesisJob>();
-        let (done, from) = std::sync::mpsc::channel::<SynthesisJob>();
-        let thread = std::thread::spawn(move || {
-            for mut job in jobs {
-                let n = job.num_ts;
-                job.out.clear();
-                job.out.resize(job.banks.len() * n * BANDS, 0.0);
-                if n > 0 {
-                    for ((bank, slots), out) in job
-                        .banks
-                        .iter_mut()
-                        .zip(job.slots.chunks(n))
-                        .zip(job.out.chunks_mut(n * BANDS))
-                    {
-                        for (slot, pcm) in slots.iter().zip(out.as_chunks_mut::<BANDS>().0) {
-                            bank.step(slot, pcm);
-                        }
-                    }
-                }
-                if done.send(job).is_err() {
+impl SharedFrame {
+    /// Makes objects until none is left to take.
+    fn work(&self) {
+        let mut slot = [Complex::default(); BANDS];
+        loop {
+            let obj = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(object) = self.objects.get(obj) else {
+                return;
+            };
+            let mut object = object.lock().expect("an object is taken once");
+            let ObjectWork { bank, out } = &mut *object;
+            for (ts, (input, pcm)) in self
+                .slots
+                .chunks_exact(self.inputs)
+                .zip(out.as_chunks_mut::<BANDS>().0)
+                .enumerate()
+            {
+                self.joc.reconstruct_object(obj, ts, input, &mut slot);
+                bank.step(&slot, pcm);
+            }
+        }
+    }
+}
+
+/// Threads that make the objects of a frame together with the pipeline.
+///
+/// A frame goes to them for the time it takes and comes back whole: between
+/// frames the matrices and the banks are the pipeline's, for a splice, a
+/// reset or the flush.
+struct Helpers(Vec<Helper>);
+
+struct Helper {
+    to: Option<Sender<Arc<SharedFrame>>>,
+    done: Receiver<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Helpers {
+    /// Begins the threads, each made by a `builder`. One the system does not
+    /// give is done without: the others make its objects, or the pipeline.
+    fn start(builder: impl Fn() -> Builder) -> Self {
+        let helpers = (0..OBJECT_HELPERS).map_while(|_| Helper::start(builder()).ok());
+        Self(helpers.collect())
+    }
+
+    /// Makes every object of `frame` and gives it back.
+    fn run(&mut self, frame: SharedFrame) -> SharedFrame {
+        let frame = Arc::new(frame);
+        for helper in &mut self.0 {
+            helper.send(Arc::clone(&frame));
+        }
+        frame.work();
+        for helper in &mut self.0 {
+            helper.wait();
+        }
+        Arc::into_inner(frame).expect("a helper lets go of a frame before it says so")
+    }
+}
+
+impl Helper {
+    fn start(builder: Builder) -> std::io::Result<Self> {
+        let (to, frames) = channel::<Arc<SharedFrame>>();
+        let (say, done) = channel();
+        let thread = builder.spawn(move || {
+            for frame in frames {
+                frame.work();
+                drop(frame);
+                if say.send(()).is_err() {
                     break;
                 }
             }
-        });
-        Self {
+        })?;
+        Ok(Self {
             to: Some(to),
-            from,
+            done,
             thread: Some(thread),
-        }
+        })
     }
 
-    fn send(&mut self, job: SynthesisJob) {
-        let sent = self.to.as_ref().expect("open until dropped").send(job);
-        if sent.is_err() {
+    fn send(&mut self, frame: Arc<SharedFrame>) {
+        if self.to.as_ref().is_none_or(|to| to.send(frame).is_err()) {
             self.join();
         }
     }
 
-    fn recv(&mut self) -> SynthesisJob {
-        match self.from.recv() {
-            Ok(job) => job,
-            Err(_) => {
-                self.join();
-                unreachable!("the synthesis thread hangs up only by a panic")
-            }
+    fn wait(&mut self) {
+        if self.done.recv().is_err() {
+            self.join();
+            unreachable!("a helper hangs up only by a panic");
         }
     }
 
@@ -369,7 +418,7 @@ impl Beside {
     }
 }
 
-impl Drop for Beside {
+impl Drop for Helper {
     fn drop(&mut self) {
         drop(self.to.take());
         if let Some(thread) = self.thread.take() {
@@ -383,12 +432,12 @@ struct Pipeline {
     joc: JocDecoder,
     analysis: Vec<Analysis>,
     synthesis: Vec<Box<Synthesis>>,
-    /// The thread half of the synthesis runs on, once a frame has objects
-    /// enough to share; with a buffer of every object's subband samples of
-    /// the frame for the pipeline's half, and the job that goes to it.
-    beside: Option<Beside>,
+    /// The threads that make objects beside this one, once a frame has
+    /// objects enough to share; with the buffers a shared frame takes along:
+    /// the downmix subbands, and the samples of every object.
+    helpers: Option<Helpers>,
     frame_slots: Vec<[Complex; BANDS]>,
-    job: Option<SynthesisJob>,
+    object_samples: Vec<Vec<f64>>,
     /// Coded channel index of every JOC input channel.
     joc_inputs: Vec<usize>,
     sources: Vec<Source>,
@@ -877,9 +926,9 @@ impl Pipeline {
             synthesis: (0..joc.num_objects)
                 .map(|_| Box::new(Synthesis::new()))
                 .collect(),
-            beside: None,
+            helpers: None,
             frame_slots: Vec::new(),
-            job: None,
+            object_samples: Vec::new(),
             joc_inputs,
             sources,
             object_element,
@@ -1087,30 +1136,19 @@ impl Pipeline {
         }
     }
 
-    /// [`Self::objects`] with the synthesis of the second half of the
-    /// objects on [`Beside`]: the analysis and the matrix of every time slot
-    /// first, then the synthesis of each half of the objects over all of
-    /// them, the two halves at once. Every bank runs over the same subband
-    /// samples in the same order, and each object's samples go onto its own
-    /// queue in their order, so the queues hold what they held.
+    /// [`Self::objects`] with the objects shared with [`Helpers`]: the
+    /// analysis of every time slot first, then the matrix and the synthesis
+    /// of each object over all of them, on whichever thread takes it. Every
+    /// bank runs over the same subband samples in the same order, and each
+    /// object's samples go onto its own queue in their order, so the queues
+    /// hold what they held.
     fn objects_shared(&mut self, pcm: &[&[f32]], num_ts: usize, gain: &dyn Fn(usize) -> f64) {
-        let objects = self.synthesis.len();
-        let mid = objects / 2;
-        let mut job = self.job.take().unwrap_or(SynthesisJob {
-            banks: Vec::new(),
-            slots: Vec::new(),
-            num_ts: 0,
-            out: Vec::new(),
-        });
-        job.num_ts = num_ts;
-        job.slots.clear();
-        job.slots
-            .resize((objects - mid) * num_ts, [Complex::default(); BANDS]);
-        self.frame_slots.clear();
-        self.frame_slots
-            .resize(mid * num_ts, [Complex::default(); BANDS]);
+        let inputs = self.quad.len();
+        let mut slots = std::mem::take(&mut self.frame_slots);
+        slots.clear();
+        slots.resize(inputs * num_ts, [Complex::default(); BANDS]);
         let mut chunk = [0.0f64; BANDS];
-        for ts in 0..num_ts {
+        for (ts, rotated) in slots.chunks_exact_mut(inputs).enumerate() {
             for (k, &coded) in self.joc_inputs.iter().enumerate() {
                 for (i, c) in chunk.iter_mut().enumerate() {
                     let at = ts * BANDS + i;
@@ -1119,49 +1157,44 @@ impl Pipeline {
                 self.analysis[k].step(&chunk, &mut self.slots_in[k]);
             }
             for (k, q) in self.quad.iter_mut().enumerate() {
-                q.step(&self.slots_in[k], &mut self.slots_rot[k]);
-            }
-            self.joc
-                .reconstruct(ts, &self.slots_rot, &mut self.slots_out);
-            for (obj, slot) in self.slots_out.iter().enumerate() {
-                if obj < mid {
-                    self.frame_slots[obj * num_ts + ts] = *slot;
-                } else {
-                    job.slots[(obj - mid) * num_ts + ts] = *slot;
-                }
+                q.step(&self.slots_in[k], &mut rotated[k]);
             }
         }
-        job.banks.clear();
-        job.banks.extend(self.synthesis.drain(mid..));
-        let beside = self.beside.get_or_insert_with(Beside::start);
-        beside.send(job);
-        let mut out = [0.0f64; BANDS];
-        for (obj, syn) in self.synthesis.iter_mut().enumerate() {
-            for ts in 0..num_ts {
-                syn.step(&self.frame_slots[obj * num_ts + ts], &mut out);
-                if let Some(e) = self.object_element[obj] {
-                    queue_up(
-                        &mut self.queues[e],
-                        &mut self.to_drop[e],
-                        out.iter().copied(),
-                    );
-                }
+        self.object_samples
+            .resize_with(self.synthesis.len(), Vec::new);
+        let objects = self
+            .synthesis
+            .drain(..)
+            .zip(self.object_samples.drain(..))
+            .map(|(bank, mut out)| {
+                out.resize(num_ts * BANDS, 0.0);
+                Mutex::new(ObjectWork { bank, out })
+            })
+            .collect();
+        let frame = self
+            .helpers
+            .get_or_insert_with(|| Helpers::start(Builder::new))
+            .run(SharedFrame {
+                joc: std::mem::replace(&mut self.joc, JocDecoder::new(0, 0)),
+                slots,
+                inputs,
+                objects,
+                next: AtomicUsize::new(0),
+            });
+        self.joc = frame.joc;
+        self.frame_slots = frame.slots;
+        for (obj, object) in frame.objects.into_iter().enumerate() {
+            let ObjectWork { bank, out } = object.into_inner().expect("no helper panicked");
+            if let Some(e) = self.object_element[obj] {
+                queue_up(
+                    &mut self.queues[e],
+                    &mut self.to_drop[e],
+                    out.iter().copied(),
+                );
             }
+            self.synthesis.push(bank);
+            self.object_samples.push(out);
         }
-        let mut job = beside.recv();
-        self.synthesis.append(&mut job.banks);
-        if num_ts > 0 {
-            for (k, samples) in job.out.chunks(num_ts * BANDS).enumerate() {
-                if let Some(e) = self.object_element[mid + k] {
-                    queue_up(
-                        &mut self.queues[e],
-                        &mut self.to_drop[e],
-                        samples.iter().copied(),
-                    );
-                }
-            }
-        }
-        self.job = Some(job);
     }
 
     /// Clears every bank: the analysis and quadrature of every downmix
@@ -1368,6 +1401,8 @@ struct Tally {
     decode_errors: u64,
     crc_failures: u64,
     crc_concealed: u64,
+    /// Syncframes concealed because their own header does not read.
+    headers_lost: u64,
     /// Frames that end inside their own tail. Out of spec, and decoded to the
     /// audio FFmpeg, Dolby and oadec agree on, so they are printed and are not
     /// a fault of the delivery (`docs/exit-codes.md`); `verify` still calls the
@@ -1416,6 +1451,7 @@ impl Tally {
             self.crc_concealed,
             "E-AC-3 syncframes concealed after CRC failure",
         );
+        f.note(self.headers_lost, crate::eac3::HEADERS_LOST);
         f.note(self.sync_errors, "sync errors");
         f.note(self.skipped, "bytes skipped");
         f.note(self.payload_errors, "metadata payload errors");
@@ -1562,9 +1598,19 @@ pub(crate) struct JocStream {
     programme: Option<JocProgramme>,
     core_samples: u64,
     last_group: Option<u64>,
-    gaps: VecDeque<Ac3Gap>,
+    gaps: VecDeque<Skipped>,
+    /// Where the last independent syncframe began.
+    independent: u64,
     fade_start: Option<u64>,
     rows: Vec<i32>,
+}
+
+/// Bytes skipped and not yet told.
+struct Skipped {
+    gap: Ac3Gap,
+    /// Where they are those of a syncframe whose header does not read, the
+    /// offset of its group, with which they are told.
+    group: Option<u64>,
 }
 
 struct JocProgramme {
@@ -1586,6 +1632,7 @@ impl JocStream {
             core_samples: 0,
             last_group: None,
             gaps: VecDeque::new(),
+            independent: 0,
             fade_start: None,
             rows: Vec::new(),
         }
@@ -1593,12 +1640,13 @@ impl JocStream {
 
     pub(crate) fn take(
         &mut self,
-        unit: &UnitRef<'_>,
-        header: &oadec_eac3::FrameHeader,
+        input: &oadec_eac3::FrameInput<'_>,
         out: &mut Delivery<'_>,
     ) -> Result<()> {
-        let input = oadec_eac3::FrameInput::new(unit.bytes, header).at(unit.offset);
-        self.decoder.push_input(&input)?;
+        if input.header().stream_type != oadec_eac3::StreamType::Dependent {
+            self.independent = input.offset();
+        }
+        self.decoder.push_input(input)?;
         self.groups(out)
     }
 
@@ -1617,16 +1665,43 @@ impl JocStream {
         // Only waiting group starts can separate queued gaps. Byte ranges
         // skipped before the same group share one finding.
         if let Some(previous) = self.gaps.back_mut()
-            && !self.decoder.buffered_group_after(previous.offset)
+            && previous.group.is_none()
+            && !self.decoder.buffered_group_after(previous.gap.offset)
         {
-            previous.bytes += gap.bytes;
+            previous.gap.bytes += gap.bytes;
         } else {
-            self.gaps.push_back(gap);
+            self.gaps.push_back(Skipped { gap, group: None });
         }
     }
 
-    fn tell_gaps(&mut self, unit: u64, before: u64, out: &mut Delivery<'_>) -> Result<()> {
-        while let Some(gap) = self.gaps.pop_front_if(|gap| gap.offset < before) {
+    /// A syncframe whose header does not read: its bytes are skipped, and it
+    /// has its place in its group.
+    pub(crate) fn lost(
+        &mut self,
+        input: &oadec_eac3::FrameInput<'_>,
+        out: &mut Delivery<'_>,
+    ) -> Result<()> {
+        let gap = Ac3Gap {
+            offset: input.offset(),
+            sync_error: true,
+            bytes: input.bytes().len() as u64,
+        };
+        let group = match input.header().stream_type {
+            oadec_eac3::StreamType::Dependent => self.independent,
+            _ => gap.offset,
+        };
+        let group = Some(group);
+        self.gaps.push_back(Skipped { gap, group });
+        self.take(input, out)
+    }
+
+    /// Tells the bytes skipped before the group that begins at `start`, and
+    /// those of its own frames.
+    fn tell_gaps(&mut self, unit: u64, start: u64, out: &mut Delivery<'_>) -> Result<()> {
+        let due = |skipped: &Skipped| skipped.gap.offset < start || skipped.group == Some(start);
+        let (told, kept) = self.gaps.drain(..).partition(due);
+        self.gaps = kept;
+        for Skipped { gap, .. } in told {
             out.gap(unit, gap.offset, gap.bytes, None)?;
         }
         Ok(())
@@ -1795,7 +1870,8 @@ impl JocStream {
         self.decoder.finish()?;
         self.groups(out)?;
         self.flush(out)?;
-        self.tell_gaps(self.last_group.map_or(0, |unit| unit + 1), u64::MAX, out)?;
+        let unit = self.last_group.map_or(0, |unit| unit + 1);
+        self.tell_gaps(unit, u64::MAX, out)?;
         self.report_decoder(out);
         Ok(())
     }
@@ -1822,8 +1898,9 @@ fn joc_pcm_with(
     measure: TapOptions,
     mut tap: Option<&mut dyn JocTap>,
 ) -> Result<JocPcm> {
-    let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts))
-        .with_crc_policy(opts.joc.on_crc_error.unwrap_or_default());
+    let policy = opts.joc.on_crc_error.unwrap_or_default();
+    let mut decoder =
+        ProgramDecoder::with_config(opts.core, core_config(opts)).with_crc_policy(policy);
     let mut pipeline: Option<Pipeline> = None;
     let mut channels: Vec<ChannelLoc> = Vec::new();
     let mut core: Vec<Vec<f64>> = Vec::new();
@@ -1925,10 +2002,12 @@ fn joc_pcm_with(
         core_samples += frame.samples();
         Ok(())
     };
-    for_each_frame(source, |_offset, bytes, header| {
-        decoder.push(bytes, header)?;
-        while let Some(frame) = decoder.pop() {
-            handle(&frame)?;
+    for_each_cut(source, policy, |cut| {
+        if let Cut::Frame(input) = cut {
+            decoder.push_input(&input)?;
+            while let Some(frame) = decoder.pop() {
+                handle(&frame)?;
+            }
         }
         Ok(())
     })?;
@@ -2124,7 +2203,7 @@ impl Written {
 
     /// Writes delivery findings using the checksum policy that produced the output.
     pub fn report_findings(&self, findings: &Findings, err: &mut dyn Write) -> io::Result<Verdict> {
-        if self.tally.crc_concealed > 0 {
+        if self.tally.crc_concealed + self.tally.headers_lost > 0 {
             crate::eac3::report_concealment(findings, true, self.losses.declared_loss(), err)
         } else {
             findings.report(err)
@@ -2243,8 +2322,8 @@ pub fn write_as(
     if opts.metadata_only {
         core.samples = false;
     }
-    let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
-        .with_crc_policy(opts.joc.on_crc_error.unwrap_or_default());
+    let policy = opts.joc.on_crc_error.unwrap_or_default();
+    let mut decoder = ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy);
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
@@ -2278,8 +2357,9 @@ pub fn write_as(
         }
         rate = d.header.sample_rate;
         for part in &frame.parts {
-            tally.crc_concealed += u64::from(part.decoded.crc_concealed);
-            if !part.decoded.crc_ok {
+            let lost = part.decoded.header_lost;
+            tally.crc_concealed += u64::from(part.decoded.crc_concealed && !lost);
+            if !part.decoded.crc_ok && !lost {
                 tally.crc_failures += 1;
                 if tally.first_error.is_none() {
                     tally.first_error = Some(format!("group {frame_index}: CRC failure"));
@@ -2484,21 +2564,13 @@ pub fn write_as(
     };
 
     let mut frame_bytes = 0;
-    let pass = (|| -> Result<(u64, u64)> {
-        let (_, sync_errors, skipped) = for_each_frame(source, |_offset, bytes, header| {
-            frame_bytes += bytes.len() as u64;
-            decoder.push(bytes, header)?;
-            while let Some(frame) = decoder.pop() {
-                handle(&frame)?;
-            }
-            Ok(())
-        })?;
-        decoder.finish()?;
-        while let Some(frame) = decoder.pop() {
-            handle(&frame)?;
-        }
-        Ok((sync_errors, skipped))
-    })();
+    let pass = decode_groups(
+        source,
+        policy,
+        &mut decoder,
+        &mut frame_bytes,
+        &mut |frame| handle(&frame),
+    );
     // `handle` borrows the pipeline, the sink and the tally; end that borrow.
     let _ = &mut handle;
     // the writes the writer still holds come before whatever the pass
@@ -2525,13 +2597,17 @@ pub fn write_as(
     let (concealed, _) = decoder.crc_concealment();
     tally.crc_failures += concealed.saturating_sub(tally.crc_concealed);
     tally.crc_concealed = concealed;
+    tally.headers_lost = decoder.headers_lost();
+    // a dependent frame that would not decode is in no group, so the count
+    // over the parts missed its checksum; a concealed one is not among these
+    tally.crc_failures += stats.undecoded_crc_failures.values().sum::<u64>();
 
     let Some(mut sink) = sink else {
-        let e = if leading_frames > 0 || tally.crc_concealed > 0 {
+        let e = if leading_frames > 0 || tally.crc_concealed + tally.headers_lost > 0 {
             let why = anyhow::anyhow!(
                 "the first frame carries no JOC payload and no usable JOC/OAMD structure followed ({} CRC failures, {} syncframes concealed)",
                 tally.crc_failures,
-                tally.crc_concealed
+                tally.crc_concealed + tally.headers_lost
             );
             if opts.render.is_some() {
                 why.context(crate::render::NO_OBJECTS)
@@ -2605,6 +2681,260 @@ pub fn write_as(
     })
 }
 
+/// Frame groups the core decode hands over at a time, the bytes past which
+/// it hands over fewer, and the steps, for a stretch that makes no group.
+const GROUPS_AHEAD: usize = 8;
+const BYTES_AHEAD: usize = 2 << 20;
+const STEPS_AHEAD: usize = 1024;
+
+/// What a decoded group is charged for: its samples, once as coded and once
+/// as the programme's, and its skip fields.
+fn held_by(frame: &ProgramFrame) -> usize {
+    let coded: usize = frame
+        .parts
+        .iter()
+        .map(|p| {
+            p.decoded.pcm.iter().map(Vec::len).sum::<usize>() * size_of::<f32>()
+                + p.decoded.skip_fields.iter().map(Vec::len).sum::<usize>()
+        })
+        .sum();
+    coded + frame.channels() * frame.samples() * size_of::<f32>()
+}
+
+/// A step of the core decode: a frame group, something the watcher of the
+/// source is told, or the wish to read on.
+#[derive(Debug)]
+enum Step {
+    Begin(&'static str, u64),
+    At(u64),
+    Finish(u64),
+    End,
+    Group(Box<ProgramFrame>),
+    Read,
+}
+
+/// The steps the core decode has taken ahead and not handed over yet.
+#[derive(Debug)]
+struct Ahead {
+    batch: Vec<Step>,
+    groups: usize,
+    held: usize,
+    to: SyncSender<Vec<Step>>,
+    /// Told when a [`Step::Read`] is come to.
+    read_on: Receiver<()>,
+}
+
+impl Ahead {
+    fn new(to: SyncSender<Vec<Step>>, read_on: Receiver<()>) -> Self {
+        Self {
+            batch: Vec::new(),
+            groups: 0,
+            held: 0,
+            to,
+            read_on,
+        }
+    }
+
+    /// Takes a step; an error where nobody wants the steps any more.
+    fn step(&mut self, step: Step) -> Result<()> {
+        if let Step::Group(frame) = &step {
+            self.groups += 1;
+            self.held += held_by(frame);
+        }
+        self.batch.push(step);
+        if self.groups >= GROUPS_AHEAD
+            || self.held >= BYTES_AHEAD
+            || self.batch.len() >= STEPS_AHEAD
+        {
+            self.hand_over()?;
+        }
+        Ok(())
+    }
+
+    fn hand_over(&mut self) -> Result<()> {
+        (self.groups, self.held) = (0, 0);
+        self.to
+            .send(std::mem::take(&mut self.batch))
+            .context(GIVEN_UP)
+    }
+
+    /// Waits until every step taken has been done, which is when one thread
+    /// would read on.
+    fn before_read(&mut self) -> Result<()> {
+        self.step(Step::Read)?;
+        self.hand_over()?;
+        self.read_on.recv().context(GIVEN_UP)
+    }
+}
+
+/// What ends a core decode whose steps nobody takes; nobody is told it.
+const GIVEN_UP: &str = "the pass was given up";
+
+/// The watcher of the source as the core decode reads it: what it is told
+/// is told again, in its place among the groups, by the thread that takes
+/// the steps. The command line draws and logs on its main thread alone.
+#[derive(Debug)]
+struct Recorder(Arc<Mutex<Ahead>>);
+struct RecordedWalk(Arc<Mutex<Ahead>>);
+
+fn steps_of(ahead: &Mutex<Ahead>) -> MutexGuard<'_, Ahead> {
+    ahead.lock().expect("a step does not panic")
+}
+
+impl Watcher for Recorder {
+    fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk> {
+        let _ = steps_of(&self.0).step(Step::Begin(what, total));
+        Box::new(RecordedWalk(Arc::clone(&self.0)))
+    }
+}
+
+// a pass given up is told so by its next group or read
+impl Walk for RecordedWalk {
+    fn at(&mut self, done: u64) {
+        let _ = steps_of(&self.0).step(Step::At(done));
+    }
+
+    fn finish(&mut self, done: u64) {
+        let _ = steps_of(&self.0).step(Step::Finish(done));
+    }
+}
+
+impl Drop for RecordedWalk {
+    fn drop(&mut self) {
+        let _ = steps_of(&self.0).step(Step::End);
+    }
+}
+
+/// What a core decode calls before every read of its source, and with every
+/// frame group. An error of either ends it.
+type BeforeRead<'a> = dyn FnMut() -> Result<()> + 'a;
+type ToGroup<'a> = dyn FnMut(ProgramFrame) -> Result<()> + 'a;
+
+/// Decodes the core of `source`, cut under `policy` ([`for_each_cut`]), and
+/// gives every frame group to `handle`, in order: the sync errors and the
+/// bytes skipped.
+///
+/// The core of a file or of bytes in memory is decoded ahead of `handle`. A
+/// stream read as it arrives is read no further than what is made of it, so
+/// that nothing waits for bytes that are not there yet.
+fn decode_groups(
+    source: &crate::source::Source,
+    policy: OnCrcError,
+    decoder: &mut ProgramDecoder,
+    frame_bytes: &mut u64,
+    handle: &mut ToGroup<'_>,
+) -> Result<(u64, u64)> {
+    let mut core = |source: &crate::source::Source,
+                    before_read: &mut BeforeRead<'_>,
+                    group: &mut ToGroup<'_>| {
+        decode_core(source, policy, decoder, frame_bytes, before_read, group)
+    };
+    if source.is_at_hand() {
+        decode_ahead(Builder::new(), source, &mut core, handle)
+    } else {
+        core(source, &mut || Ok(()), handle)
+    }
+}
+
+/// The pass of [`decode_groups`] over the frames.
+fn decode_core(
+    source: &crate::source::Source,
+    policy: OnCrcError,
+    decoder: &mut ProgramDecoder,
+    frame_bytes: &mut u64,
+    before_read: &mut BeforeRead<'_>,
+    group: &mut ToGroup<'_>,
+) -> Result<(u64, u64)> {
+    let (_, sync_errors, skipped) = for_each_cut_read(source, policy, before_read, |cut| {
+        let Cut::Frame(input) = cut else {
+            return Ok(());
+        };
+        // the bytes of a frame whose header does not read are skipped
+        if !input.is_lost() {
+            *frame_bytes += input.bytes().len() as u64;
+        }
+        decoder.push_input(&input)?;
+        while let Some(frame) = decoder.pop() {
+            group(frame)?;
+        }
+        Ok(())
+    })?;
+    decoder.finish()?;
+    while let Some(frame) = decoder.pop() {
+        group(frame)?;
+    }
+    Ok((sync_errors, skipped))
+}
+
+/// Runs `core` on a thread of its own, one `builder` makes, ahead of `handle`
+/// on this one. `core` is given the source, what to call before every read
+/// of it and what to give every group to. Where the system gives no thread,
+/// both run on this one.
+///
+/// At most four batches are held: one being filled, two that wait and one
+/// being handled, each of [`GROUPS_AHEAD`] groups, or [`BYTES_AHEAD`] bytes
+/// and one group. The source is read on only once every group before has
+/// been handled, so no more of it is read than on one thread, whatever
+/// follows a group that fails. What stops the core decode, an error or a
+/// panic, is met after every group decoded before it has been handled, and
+/// not at all where `handle` failed on one of them: the order it has on one
+/// thread. The panic hook alone tells a panic where the core decode meets it.
+fn decode_ahead<T: Send>(
+    builder: Builder,
+    source: &crate::source::Source,
+    core: &mut (
+             impl FnMut(&crate::source::Source, &mut BeforeRead<'_>, &mut ToGroup<'_>) -> Result<T>
+             + Send
+         ),
+    handle: &mut ToGroup<'_>,
+) -> Result<T> {
+    let ahead_core = &mut *core;
+    let ahead = std::thread::scope(|scope| {
+        // both let go of however this ends, which ends the core decode
+        let (may_read, read_on) = channel();
+        let (to, steps) = sync_channel(2);
+        let ahead = Arc::new(Mutex::new(Ahead::new(to, read_on)));
+        let recorded = source
+            .clone()
+            .watched(Arc::new(Recorder(Arc::clone(&ahead))));
+        let begun = builder.spawn_scoped(scope, move || {
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                ahead_core(
+                    &recorded,
+                    &mut || steps_of(&ahead).before_read(),
+                    &mut |frame| steps_of(&ahead).step(Step::Group(Box::new(frame))),
+                )
+            }));
+            let _ = steps_of(&ahead).hand_over();
+            ended
+        });
+        let Ok(thread) = begun else {
+            return Ok(None);
+        };
+        let mut walk = None;
+        for step in steps.iter().flatten() {
+            match (step, &mut walk) {
+                (Step::Begin(what, total), _) => walk = Some(source.walk(what, total)),
+                (Step::At(done), Some(walk)) => walk.at(done),
+                (Step::Finish(done), Some(walk)) => walk.finish(done),
+                (Step::At(_) | Step::Finish(_) | Step::End, _) => walk = None,
+                (Step::Group(frame), _) => handle(*frame)?,
+                (Step::Read, _) => {
+                    let _ = may_read.send(());
+                }
+            }
+        }
+        match thread.join() {
+            Ok(Ok(ended)) => ended.map(Some),
+            Ok(Err(panic)) | Err(panic) => resume_unwind(panic),
+        }
+    })?;
+    match ahead {
+        Some(ended) => Ok(ended),
+        None => core(source, &mut || Ok(()), handle),
+    }
+}
+
 /// The loss report's `policy` under `--joc-compat dolby` or `dolby-unmuted`:
 /// the mode and the three rules it ran, by the names the tap gives them
 /// (decision D20 of round 8). `None` under `standard`, whose report is the
@@ -2623,6 +2953,7 @@ fn compat_policy(compat: JocCompat) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eac3::for_each_frame;
 
     use oadec_bits::BitWriter;
 
@@ -3319,13 +3650,13 @@ mod tests {
         assert!(objects >= 2, "only {objects} objects had a tail to show");
     }
 
-    /// With four objects or more and no tap, a frame hands half of the
-    /// synthesis to a second thread. Every object has its own bank and its
-    /// own queue, so the split changes nothing: the samples are those of the
-    /// one-thread path a tap takes, bit for bit, frames without a payload and
-    /// the tail included.
+    /// With four objects or more and no tap, a frame's objects are shared
+    /// with the helpers. Every object has its own bank and its own queue, so
+    /// the split changes nothing: the samples are those of the one-thread
+    /// path a tap takes, bit for bit, frames without a payload and the tail
+    /// included, and where the system gives no helper.
     #[test]
-    fn the_objects_shared_with_a_second_thread_come_out_as_made_on_one() {
+    fn the_objects_shared_with_the_helpers_come_out_as_made_on_one() {
         struct Deaf;
         impl JocTap for Deaf {
             fn slot(&mut self, _: &TapSlot<'_>) {}
@@ -3354,17 +3685,21 @@ mod tests {
             )
             .expect("a pipeline")
         };
-        let (mut shared, mut alone) = (pipeline(), pipeline());
+        let (mut shared, mut unhelped, mut alone) = (pipeline(), pipeline(), pipeline());
         assert!(shared.synthesis.len() >= OBJECTS_TO_SHARE);
+        unhelped.helpers = Some(Helpers::start(no_thread));
         for (i, group) in groups.iter().enumerate() {
             // every third frame has lost its payload
             let joc = payloads(group).joc.filter(|_| i % 3 != 2);
             let channels: Vec<&[f32]> = (0..group.channels()).map(|i| group.channel(i)).collect();
             shared.frame(&channels, joc.as_ref());
+            unhelped.frame(&channels, joc.as_ref());
             alone.frame_tapped(&channels, joc.as_ref(), Some(&mut Deaf));
         }
         shared.flush();
+        unhelped.flush();
         alone.flush_tapped(Some(&mut Deaf));
+        assert_eq!(unhelped.queues, shared.queues);
         let mut loud = 0;
         for (e, (a, b)) in shared.queues.iter().zip(&alone.queues).enumerate() {
             assert_eq!(a.len(), b.len(), "element {e}");
@@ -3377,6 +3712,492 @@ mod tests {
             loud >= OBJECTS_TO_SHARE,
             "only {loud} elements carry signal"
         );
+    }
+
+    /// The first bytes of a stream, and then what `after` gives.
+    struct Until<F>(io::Cursor<Vec<u8>>, F);
+    impl<F: FnMut(&mut [u8]) -> io::Result<usize>> io::Read for Until<F> {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(to)? {
+                0 => (self.1)(to),
+                n => Ok(n),
+            }
+        }
+    }
+
+    fn fixture_bytes() -> Vec<u8> {
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-cli/tests/fixtures/authored-scene.ec3"
+        ))
+        .expect("the fixture")
+    }
+
+    /// What a damaged stream may be cut under.
+    const POLICIES: [OnCrcError; 2] = [OnCrcError::Conceal, OnCrcError::Decode];
+
+    /// The first `groups` of the fixture and zeros past the head a source
+    /// holds; then what `after` gives.
+    fn groups_then(
+        groups: usize,
+        after: impl FnMut(&mut [u8]) -> io::Result<usize> + Send + 'static,
+    ) -> crate::source::Source {
+        let mut bytes = fixture_bytes();
+        // the sync word of one more, without which the last is none
+        bytes.truncate(groups * 1792 + 2);
+        bytes.resize(100_000, 0);
+        crate::source::Source::once("groups", Until(io::Cursor::new(bytes), after)).unwrap()
+    }
+
+    /// What makes a thread the system refuses, for its stack.
+    fn no_thread() -> Builder {
+        Builder::new().stack_size(isize::MAX as usize)
+    }
+
+    /// Where the core is decoded in a test.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Core {
+        Here,
+        Ahead,
+        AheadRefused,
+    }
+
+    /// [`decode_core`] over `source` under `policy`, where `on` says: what it
+    /// gives, and the frames concealed whose header does not read.
+    fn pass(
+        source: &crate::source::Source,
+        policy: OnCrcError,
+        on: Core,
+        frame_bytes: &mut u64,
+        handle: &mut ToGroup<'_>,
+    ) -> Result<((u64, u64), u64)> {
+        let mut decoder =
+            ProgramDecoder::new(oadec_eac3::Options::default()).with_crc_policy(policy);
+        let mut core = |source: &crate::source::Source,
+                        before_read: &mut BeforeRead<'_>,
+                        group: &mut ToGroup<'_>| {
+            decode_core(
+                source,
+                policy,
+                &mut decoder,
+                frame_bytes,
+                before_read,
+                group,
+            )
+        };
+        let totals = match on {
+            Core::Here => core(source, &mut || Ok(()), handle),
+            Core::Ahead => decode_ahead(Builder::new(), source, &mut core, handle),
+            Core::AheadRefused => decode_ahead(no_thread(), source, &mut core, handle),
+        }?;
+        Ok((totals, decoder.headers_lost()))
+    }
+
+    /// What a watcher was told and what was handled, in order, with the
+    /// thread each came on.
+    type Log = Arc<Mutex<Vec<(std::thread::ThreadId, String)>>>;
+    fn note(log: &Log, what: impl Into<String>) {
+        let mut log = log.lock().unwrap();
+        log.push((std::thread::current().id(), what.into()));
+    }
+    #[derive(Debug)]
+    struct Probe(Log);
+    struct ProbeWalk(Log);
+    impl Watcher for Probe {
+        fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk> {
+            note(&self.0, format!("begin {what} {total}"));
+            Box::new(ProbeWalk(Arc::clone(&self.0)))
+        }
+    }
+    impl Walk for ProbeWalk {
+        fn at(&mut self, done: u64) {
+            note(&self.0, format!("at {done}"));
+        }
+        fn finish(&mut self, done: u64) {
+            note(&self.0, format!("finish {done}"));
+        }
+    }
+    impl Drop for ProbeWalk {
+        fn drop(&mut self) {
+            note(&self.0, "end");
+        }
+    }
+
+    /// Gives what it is asked for a little at a time, and notes it.
+    struct Told<R>(R, Log);
+    impl<R: io::Read> io::Read for Told<R> {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            note(&self.1, "read");
+            let most = to.len().min(1000);
+            self.0.read(&mut to[..most])
+        }
+    }
+
+    /// The log of a pass over what `from` gives and what it ends on; `handle`
+    /// fails on group `fail_at`. A group is noted with its samples, and with
+    /// which of its frames are concealed and which have no header.
+    fn logged(
+        from: impl io::Read + Send + 'static,
+        policy: OnCrcError,
+        on: Core,
+        fail_at: Option<u64>,
+    ) -> (Vec<String>, String) {
+        let log = Log::default();
+        let source = crate::source::Source::once("s", Told(from, Arc::clone(&log)))
+            .unwrap()
+            .watched(Arc::new(Probe(Arc::clone(&log))));
+        let mut frame_bytes = 0;
+        let ended = catch_unwind(AssertUnwindSafe(|| {
+            let mut handle = |frame: ProgramFrame| {
+                let parts = frame.parts.iter().map(|part| {
+                    let d = &part.decoded;
+                    let mut heard = std::hash::DefaultHasher::new();
+                    for sample in d.pcm.iter().flatten() {
+                        std::hash::Hash::hash(&sample.to_bits(), &mut heard);
+                    }
+                    let heard = std::hash::Hasher::finish(&heard);
+                    format!("{} {} {heard:x}", d.crc_concealed, d.header_lost)
+                });
+                let parts: Vec<_> = parts.collect();
+                note(&log, format!("group {}: {parts:?}", frame.index));
+                anyhow::ensure!(Some(frame.index) != fail_at, "handle failed");
+                Ok(())
+            };
+            pass(&source, policy, on, &mut frame_bytes, &mut handle)
+        }));
+        let ended = match ended {
+            Ok(Ok(ended)) => format!("{ended:?}, {frame_bytes} bytes"),
+            Ok(Err(e)) => e.to_string(),
+            Err(panic) => format!("panic: {:?}", panic.downcast_ref::<&str>()),
+        };
+        let log = log.lock().unwrap();
+        let here = std::thread::current().id();
+        assert!(log.iter().all(|(on, what)| *on == here || what == "read"));
+        (log.iter().map(|(_, what)| what.clone()).collect(), ended)
+    }
+
+    /// Decoded ahead, the watcher is told what it is told on one thread and
+    /// the groups are handled in the same places between, on the calling
+    /// thread, and the source is read in the same places too: of a whole
+    /// stream, a damaged one, one whose groups fail to be handled, and one
+    /// whose reading ends in an error or a panic. So it is where the system
+    /// gives no thread.
+    #[test]
+    fn a_pass_ahead_is_the_pass_of_one_thread_step_for_step() {
+        type After = fn(&mut [u8]) -> io::Result<usize>;
+        let whole = fixture_bytes();
+        let mut damaged = whole.clone();
+        damaged[30_000..33_000].fill(0x5A);
+        damaged.splice(70_000..70_000, [0; 5000]);
+        let ends: [(After, &str); 3] = [
+            (|_| Ok(0), "bytes"),
+            (
+                |_| Err(io::Error::other("the disk is gone")),
+                "the disk is gone",
+            ),
+            (
+                |_| panic!("the reader panicked"),
+                "panic: Some(\"the reader panicked\")",
+            ),
+        ];
+        for (bytes, policy) in [
+            (&whole, OnCrcError::Conceal),
+            (&damaged, OnCrcError::Conceal),
+            (&damaged, OnCrcError::Decode),
+        ] {
+            for (after, said) in ends {
+                for fail_at in [None, Some(0), Some(20)] {
+                    let pass = |on| {
+                        let from = Until(io::Cursor::new(bytes.clone()), after);
+                        logged(from, policy, on, fail_at)
+                    };
+                    let alone = pass(Core::Here);
+                    assert!(alone.1.contains(fail_at.map_or(said, |_| "handle failed")));
+                    assert!(alone.0.len() > 2);
+                    assert_eq!(pass(Core::Ahead), alone);
+                    assert_eq!(pass(Core::AheadRefused), alone);
+                }
+            }
+        }
+    }
+
+    /// So it is of streams with frames whose headers do not read, which have
+    /// their place among the groups: single ones, a burst, a dependent, a
+    /// dependent that is not there, and the last of the stream.
+    #[test]
+    fn a_pass_ahead_has_the_lost_frames_where_one_thread_has_them() {
+        const FRAME: usize = 1792;
+        const CORE: usize = 2292;
+        const PAIR: usize = CORE + 1804;
+        let objects = fixture_bytes();
+        let wide = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        ))
+        .expect("the fixture");
+        let without_sync = |stream: &[u8], places: &[usize]| {
+            let mut stream = stream.to_vec();
+            for &at in places {
+                stream[at..at + 2].fill(0);
+            }
+            stream
+        };
+        let mut burst = objects.clone();
+        burst[20 * FRAME + 700..23 * FRAME + 300].fill(0);
+        let mut missing = wide.clone();
+        missing.drain(20 * PAIR + CORE..21 * PAIR);
+        let last = objects.len() - FRAME;
+        for (what, stream, lost) in [
+            ("two", without_sync(&objects, &[20 * FRAME, 31 * FRAME]), 2),
+            ("a burst", burst, 4),
+            ("a dependent", without_sync(&wide, &[20 * PAIR + CORE]), 1),
+            ("no dependent", missing, 0),
+            ("the last", without_sync(&objects, &[last]), 1),
+        ] {
+            for policy in POLICIES {
+                for fail_at in [None, Some(20)] {
+                    let pass = |on| logged(io::Cursor::new(stream.clone()), policy, on, fail_at);
+                    let alone = pass(Core::Here);
+                    let concealed = match policy {
+                        OnCrcError::Conceal => lost,
+                        OnCrcError::Decode => 0,
+                    };
+                    if fail_at.is_none() {
+                        let ends = format!("), {concealed}), ");
+                        assert!(alone.1.contains(&ends), "{what}, {policy:?}: {}", alone.1);
+                    }
+                    assert_eq!(pass(Core::Ahead), alone, "{what}, {policy:?}");
+                }
+            }
+        }
+    }
+
+    /// What `handle` fails on ends the pass although the core decode has
+    /// already met an error or a panic further on; where nothing fails, that
+    /// error or panic ends it, after every group.
+    #[test]
+    fn a_failure_to_handle_a_group_comes_before_what_the_core_has_met() {
+        for (panics, fails) in [(false, true), (true, true), (false, false), (true, false)] {
+            let (met, wait) = channel();
+            let mut groups = fixture_groups(GROUPS_AHEAD + 2).into_iter();
+            let mut core = |_: &crate::source::Source,
+                            _: &mut BeforeRead<'_>,
+                            group: &mut ToGroup<'_>|
+             -> Result<()> {
+                for frame in groups.by_ref() {
+                    group(frame)?;
+                }
+                met.send(()).unwrap();
+                assert!(!panics, "the core panicked");
+                bail!("the core failed")
+            };
+            let source = crate::source::Source::memory("m", [0; 8]);
+            let mut handled = 0;
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                decode_ahead(Builder::new(), &source, &mut core, &mut |_| {
+                    if handled == 0 {
+                        wait.recv_timeout(std::time::Duration::from_secs(60))
+                            .expect("the core goes on");
+                    }
+                    handled += 1;
+                    anyhow::ensure!(!fails, "handle failed");
+                    Ok(())
+                })
+            }));
+            let said = match ended {
+                Ok(ended) => ended.unwrap_err().to_string(),
+                Err(panic) => (*panic.downcast_ref::<&str>().unwrap()).to_string(),
+            };
+            let (wanted, groups) = match (fails, panics) {
+                (true, _) => ("handle failed", 1),
+                (_, true) => ("the core panicked", GROUPS_AHEAD + 2),
+                _ => ("the core failed", GROUPS_AHEAD + 2),
+            };
+            assert_eq!((said.as_str(), handled), (wanted, groups));
+        }
+    }
+
+    /// Decoded ahead, a source is read as far as on one thread before a group
+    /// is handled, however few groups are before a long stretch of none: no
+    /// further than the read that gave the group. A pass that ends on the
+    /// group, by an error or a panic, reads no more.
+    #[test]
+    fn a_source_is_read_no_further_ahead_of_a_group_than_on_one_thread() {
+        const MOST: usize = 40;
+        for (groups, policy) in (1..=9).flat_map(|n| POLICIES.map(|policy| (n, policy))) {
+            for panics in [false, true] {
+                let reads = |on: Core| {
+                    let made = Arc::new(AtomicUsize::new(0));
+                    let counted = Arc::clone(&made);
+                    let source = groups_then(groups, move |to| {
+                        to.fill(0);
+                        Ok(if counted.fetch_add(1, Ordering::Relaxed) < MOST {
+                            to.len()
+                        } else {
+                            0
+                        })
+                    });
+                    let mut at_first = None;
+                    let ended = catch_unwind(AssertUnwindSafe(|| {
+                        pass(&source, policy, on, &mut 0, &mut |_| {
+                            if on == Core::Ahead {
+                                // time to read on, for a core that would
+                                std::thread::sleep(std::time::Duration::from_millis(20));
+                            }
+                            at_first = Some(made.load(Ordering::Relaxed));
+                            assert!(!panics, "handle panicked");
+                            bail!("handle failed")
+                        })
+                    }));
+                    assert_eq!(ended.is_err(), panics);
+                    (at_first.expect("a group"), made.load(Ordering::Relaxed))
+                };
+                let alone = reads(Core::Here);
+                // a group alone is given at the end of the stream
+                assert_eq!(
+                    alone.1 < 3,
+                    groups > 1,
+                    "{groups} groups, {policy:?}: {alone:?} reads"
+                );
+                assert_eq!(reads(Core::Ahead), alone, "{groups} groups, {policy:?}");
+            }
+        }
+    }
+
+    /// A pass that ends on a group stops the core decode within the groups
+    /// that may be ahead, although no more is to be read.
+    #[test]
+    fn the_core_decode_stops_with_the_pass() {
+        let source = crate::source::Source::memory("m", fixture_bytes());
+        let mut decoder = ProgramDecoder::new(oadec_eac3::Options::default());
+        let (mut taken, mut frame_bytes) = (0, 0);
+        let mut core = |source: &crate::source::Source,
+                        before_read: &mut BeforeRead<'_>,
+                        group: &mut ToGroup<'_>| {
+            let mut counted = |frame| {
+                taken += 1;
+                group(frame)
+            };
+            decode_core(
+                source,
+                OnCrcError::Conceal,
+                &mut decoder,
+                &mut frame_bytes,
+                before_read,
+                &mut counted,
+            )
+        };
+        let ended = decode_ahead(Builder::new(), &source, &mut core, &mut |_| {
+            bail!("handle failed")
+        });
+        assert_eq!(ended.unwrap_err().to_string(), "handle failed");
+        assert!((1..=4 * GROUPS_AHEAD).contains(&taken), "{taken} groups");
+        // which are fewer than there are
+        assert!(fixture_groups(usize::MAX).len() > 4 * GROUPS_AHEAD);
+    }
+
+    /// A batch is handed over at a number of groups, of bytes held or of
+    /// steps, whichever comes first.
+    #[test]
+    fn a_batch_ends_at_each_of_its_limits() {
+        let mut groups = fixture_groups(GROUPS_AHEAD + 1).into_iter();
+        let mut group = || Step::Group(Box::new(groups.next().expect("a group")));
+        let (to, batches) = sync_channel(1);
+        let mut ahead = Ahead::new(to, channel().1);
+        for _ in 0..GROUPS_AHEAD {
+            assert!(batches.try_recv().is_err());
+            ahead.step(group()).unwrap();
+        }
+        assert_eq!(batches.try_recv().expect("the groups").len(), GROUPS_AHEAD);
+        for done in 0..STEPS_AHEAD {
+            assert!(batches.try_recv().is_err());
+            ahead.step(Step::At(done as u64)).unwrap();
+        }
+        assert_eq!(batches.try_recv().expect("the steps").len(), STEPS_AHEAD);
+        let last = group();
+        let Step::Group(frame) = &last else {
+            unreachable!()
+        };
+        ahead.held = BYTES_AHEAD - held_by(frame) - 1;
+        ahead.step(Step::At(0)).unwrap();
+        assert!(batches.try_recv().is_err());
+        ahead.held += 1;
+        ahead.step(last).unwrap();
+        assert_eq!(batches.try_recv().expect("the bytes").len(), 2);
+        assert_eq!((ahead.groups, ahead.held), (0, 0));
+    }
+
+    /// A stream read as it arrives is read by the thread that handles its
+    /// groups, and no further than the group it is at. Only a regular file
+    /// and bytes in memory are read ahead: a directory is opened by a path
+    /// too, and tells a size, as a pipe may.
+    #[test]
+    fn a_stream_read_as_it_arrives_is_not_read_ahead() {
+        let here = std::thread::current().id();
+        for policy in POLICIES {
+            let handled = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::clone(&handled);
+            let source = groups_then(12, move |_| {
+                assert_eq!(std::thread::current().id(), here);
+                assert!(seen.load(Ordering::Relaxed) >= 11, "the groups before");
+                Ok(0)
+            });
+            assert!(!source.is_at_hand());
+            let mut decoder =
+                ProgramDecoder::new(oadec_eac3::Options::default()).with_crc_policy(policy);
+            decode_groups(&source, policy, &mut decoder, &mut 0, &mut |_| {
+                handled.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(handled.load(Ordering::Relaxed), 12);
+        }
+        assert!(crate::source::Source::memory("m", [0; 8]).is_at_hand());
+        let named = |path| crate::source::Source::file(Path::new(path)).is_at_hand();
+        assert!(named(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")));
+        assert!(!named(concat!(env!("CARGO_MANIFEST_DIR"), "/src")));
+        assert!(!named("no such file"));
+        // a file is one whatever its length
+        let name = format!("oadec-at-hand-{}", std::process::id());
+        let empty = std::env::temp_dir().join(name);
+        std::fs::write(&empty, []).unwrap();
+        let at_hand = crate::source::Source::file(&empty).is_at_hand();
+        std::fs::remove_file(&empty).unwrap();
+        assert!(at_hand);
+    }
+
+    /// A helper the system does not give is done without.
+    #[test]
+    fn the_objects_are_shared_among_the_threads_there_are() {
+        assert_eq!(Helpers::start(Builder::new).0.len(), OBJECT_HELPERS);
+        assert!(Helpers::start(no_thread).0.is_empty());
+        let asked = AtomicUsize::new(0);
+        let one = Helpers::start(|| match asked.fetch_add(1, Ordering::Relaxed) {
+            0 => Builder::new(),
+            _ => no_thread(),
+        });
+        assert_eq!(one.0.len(), 1);
+    }
+
+    /// A panic of a helper goes on from the pipeline's thread.
+    #[test]
+    fn a_panic_of_a_helper_is_the_pipelines() {
+        let mut helper = Helper::start(Builder::new()).unwrap();
+        // an object the matrices do not have
+        let frame = SharedFrame {
+            joc: JocDecoder::new(1, 0),
+            slots: vec![[Complex::default(); BANDS]],
+            inputs: 1,
+            objects: vec![Mutex::new(ObjectWork {
+                bank: Box::new(Synthesis::new()),
+                out: vec![0.0; BANDS],
+            })],
+            next: AtomicUsize::new(0),
+        };
+        helper.send(Arc::new(frame));
+        let panic = catch_unwind(AssertUnwindSafe(|| helper.wait())).unwrap_err();
+        let said = panic.downcast_ref::<String>().expect("a message");
+        assert!(said.contains("index out of bounds"), "{said}");
     }
 
     /// The object path loses a frame's metadata when the substream declares the

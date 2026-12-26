@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
+#[path = "support/hrir.rs"]
+mod hrir;
 #[path = "support/isf.rs"]
 mod isf;
 #[path = "support/schema.rs"]
@@ -646,6 +648,54 @@ fn a_report_to_stdout_is_only_json_and_protects_render_paths() {
     assert_eq!(report["object_output"]["render_layout"], "5.1");
     assert_eq!(report["parts"].as_array().unwrap().len(), 6);
     assert!(alias.is_file());
+}
+
+/// The directions of a binaural render are in the schema, and a row that
+/// lacks a field or has another one is not.
+#[test]
+fn a_binaural_report_follows_the_decode_schema() {
+    let dir = Dir::new();
+    let set = hrir::write(&dir.0, "front", 48_000, 1, &[[0.0, 0.0, 1.5]], &[1.0, 1.0]);
+    let output = dir.0.join("ears.wav");
+    let out = run(&[
+        "decode",
+        OBJECTS,
+        "--render",
+        "binaural",
+        "--hrir",
+        path(&set),
+        "-o",
+        path(&output),
+        "--json",
+    ]);
+    status(&out, 0);
+    let document = include_str!("../../../docs/schemas/decode-report.schema.json");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    check_schema(document, &report);
+    assert_eq!(report["hrir_directions"].as_array().unwrap().len(), 11);
+    let root: Value = serde_json::from_str(document).unwrap();
+    let refused = |report: &Value| {
+        let mut errors = Vec::new();
+        schema::validate(&root, &root, report, "$", &mut errors);
+        !errors.is_empty()
+    };
+    for field in [
+        "speaker",
+        "azimuth",
+        "measured_elevation",
+        "degrees_off",
+        "far",
+    ] {
+        let mut spoilt = report.clone();
+        spoilt["hrir_directions"][3]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(refused(&spoilt), "without {field}");
+    }
+    let mut spoilt = report.clone();
+    spoilt["hrir_directions"][3]["distance"] = 1.5.into();
+    assert!(refused(&spoilt));
 }
 
 #[test]

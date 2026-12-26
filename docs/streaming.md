@@ -540,6 +540,16 @@ the frames, the bytes skipped and the sync errors are the ones `verify`
 counts in the same bytes; nothing waits for those reads that does not depend
 on them.
 
+Under the default CRC policy a decode also keeps the place of a syncframe
+whose header does not read
+([`eac3.md`](eac3.md#a-syncframe-whose-header-does-not-read)), from a file and
+from a stream by the same code, so there its counts of a damaged stream can
+differ from those of `verify`. Such a place is judged once the bytes the
+judgement depends on have arrived, or the stream has ended: the syncframe and
+the one after it as a rule, and the length of the damage, at most 4 MiB, where
+the bodies are overwritten. The result does not depend on the pieces the
+stream comes in. A sound stream waits for nothing it did not wait for.
+
 ## Every presentation in one pass
 
 `decode -p all -o OUT.wav` decodes every presentation a TrueHD stream
@@ -598,7 +608,7 @@ one](exit-codes.md#every-programme-and-every-presentation).
 {
   "bytes": 1234567,
   "combined_exit_code": 7,
-  "format": "eac3",
+  "format": "E-AC-3",
   "programmes": [
     { "id": 0, "file": "OUT.g0.wav", "exit_code": 0, "verdict": "clean", "...": "..." },
     { "id": 1, "file": "OUT.g1.wav", "exit_code": 7, "verdict": "faulty", "...": "..." }
@@ -611,10 +621,14 @@ one](exit-codes.md#every-programme-and-every-presentation).
 holds every field of the report of the decode of that member alone, with the
 same values, its `parts` naming its file; and `id` and `file`. A member whose
 decode could not go on has the verdict `failed`, exit code 2 and its
-`error`. The entries are in ascending order of id whatever order the stream
-first carries them in, the keys of every object in the order of their names,
-and the report holds no time: the report of a stream is the same, to the
-byte, on every run.
+`error`. Syncframes concealed for a failed CRC that no programme's report
+counts are counted in `unassigned_crc_syncframes`, beside `programmes`, and
+weigh as a 7 in the combined exit code. The entries are in ascending order of
+id whatever order the stream first carries them in, the keys of every object
+in the order of their names, and the report holds no time: the report of a
+stream is the same, to the byte, on every run. The
+[decode report schema](schemas/decode-report.schema.json) covers this object
+as well as the report of one decode.
 
 `verify --decode` does not: it decodes each presentation on a thread of its
 own, as it always did, because by the clock that is the faster
@@ -679,13 +693,16 @@ uses an even container offset and twice the OAMD sample offset. Use
 `ObjectConfig::block_offset_factor` to convert decoded block offsets and
 ramp lengths to PCM samples. Each E-AC-3 group reports its metadata
 carrier's CRC status. Concealment of the carrier leaves that group without
-metadata. An element size discrepancy is reported by `size_ok`.
+metadata. A carrier concealed because its header does not read has that status
+too, and its bytes are told as a byte gap with the number of its own group,
+before that status. An element size
+discrepancy is reported by `size_ok`.
 
 PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
-E-AC-3 byte gaps are delivered with the first frame group starting after them,
+Other E-AC-3 byte gaps are delivered with the first frame group starting after them,
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them. A configuration change completes pending audio
 for the old configuration and returns `ObjectEnd::Stopped` with a typed
@@ -840,4 +857,5 @@ null when their values differ between sets. Use
 and JOC taps, use `--json` or `--report -`.
 
 The schemas cover [event records](schemas/events.schema.json) and
-[reports for one delivery](schemas/decode-report.schema.json).
+[decode reports](schemas/decode-report.schema.json), of one delivery or of
+every programme or presentation.

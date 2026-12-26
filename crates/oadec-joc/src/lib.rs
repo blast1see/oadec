@@ -533,25 +533,39 @@ impl JocDecoder {
 
     /// Reconstructs the objects of one time slot (clause 6.6.6):
     /// `out[obj] = sum_ch input[ch] * m[obj][ts][ch]`.
+    pub fn reconstruct(&self, ts: usize, input: &[[Complex; BANDS]], out: &mut [[Complex; BANDS]]) {
+        for (obj, o) in out.iter_mut().enumerate().take(self.num_objects) {
+            self.reconstruct_object(obj, ts, input, o);
+        }
+    }
+
+    /// [`Self::reconstruct`] for object `obj` alone.
+    ///
+    /// # Panics
+    /// Where [`Self::applied`] has no matrix for the object and time slot.
     #[allow(
         clippy::needless_range_loop,
         reason = "channel and subband indices address several parallel arrays"
     )]
-    pub fn reconstruct(&self, ts: usize, input: &[[Complex; BANDS]], out: &mut [[Complex; BANDS]]) {
+    pub fn reconstruct_object(
+        &self,
+        obj: usize,
+        ts: usize,
+        input: &[[Complex; BANDS]],
+        out: &mut [Complex; BANDS],
+    ) {
         let nch = self.num_channels.min(input.len());
-        for (obj, o) in out.iter_mut().enumerate().take(self.num_objects) {
-            let m = if ts < self.lag {
-                &self.carried[obj][ts]
-            } else {
-                &self.interp[obj][ts - self.lag]
-            };
-            for sb in 0..BANDS {
-                let mut acc = Complex::default();
-                for ch in 0..nch {
-                    acc = acc.plus(input[ch][sb].scale(m[ch][sb]));
-                }
-                o[sb] = acc;
+        let m = if ts < self.lag {
+            &self.carried[obj][ts]
+        } else {
+            &self.interp[obj][ts - self.lag]
+        };
+        for sb in 0..BANDS {
+            let mut acc = Complex::default();
+            for ch in 0..nch {
+                acc = acc.plus(input[ch][sb].scale(m[ch][sb]));
             }
+            out[sb] = acc;
         }
     }
 }
@@ -1342,6 +1356,37 @@ mod tests {
         }
         let d = JocDecoder::new(NCH, 1);
         assert!(d.applied(1, 0).is_none(), "no such object");
+    }
+
+    /// An object reconstructed alone is the one [`JocDecoder::reconstruct`]
+    /// makes among the others, in the slots the lag carries and in the rest.
+    #[test]
+    fn an_object_alone_is_the_one_among_the_others() {
+        const NUM_TS: usize = 24;
+        let input: Vec<[Complex; BANDS]> = (0..2)
+            .map(|ch| {
+                std::array::from_fn(|sb| Complex {
+                    re: (ch * BANDS + sb + 1) as f64,
+                    im: -1.0,
+                })
+            })
+            .collect();
+        for lag in [0, 10] {
+            let mut d = JocDecoder::new(2, 2);
+            d.set_lag(lag);
+            d.update(&two_objects([Some(120), Some(60)], 2), NUM_TS);
+            d.update(&two_objects([Some(40), Some(90)], 2), NUM_TS);
+            for ts in 0..NUM_TS {
+                let mut all = vec![[Complex::default(); BANDS]; 2];
+                d.reconstruct(ts, &input, &mut all);
+                assert_ne!(all[0], all[1], "lag {lag}, slot {ts}");
+                for (obj, among) in all.iter().enumerate() {
+                    let mut alone = [Complex::default(); BANDS];
+                    d.reconstruct_object(obj, ts, &input, &mut alone);
+                    assert_eq!(&alone, among, "lag {lag}, slot {ts}, object {obj}");
+                }
+            }
+        }
     }
 
     #[test]

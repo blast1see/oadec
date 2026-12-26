@@ -120,7 +120,10 @@ not decode is written too, as silence in its place, so the programme keeps its
 length; `decode --on-error stop` ends the decode there instead (exit 2), as it
 did before. An independent AC-3 or E-AC-3 frame that does not decode is
 replaced with overlapping silence. A complete E-AC-3 syncframe that fails its CRC
-is concealed by default. `--on-crc-error decode` selects the old audio and
+is concealed by default, and so is one whose header does not read, where the
+stream proves that it is one
+([`eac3.md`](eac3.md#a-syncframe-whose-header-does-not-read)).
+`--on-crc-error decode` selects the old audio and
 metadata behaviour. AC-3 output is identical under either policy. Both
 policies report the failed CRC. A concealed carrier does not also count as a missing
 EMDF container. An object decode that never finds usable JOC and OAMD exits
@@ -210,7 +213,12 @@ A change of the channels or the sampling frequency in the middle of the
 stream ends the samples there and the run exits 7, because a receiver of
 headerless samples cannot be told their width changed;
 `--on-layout-change fixed` keeps the layout of the first unit where the codec
-offers it, and the change is still a fault (exit 7).
+offers it, and the change is still a fault (exit 7). The samples do not end
+at an E-AC-3 access unit that lacks a dependent beside damage, unless the
+dropped dependent has kept its sync word ([`eac3.md`](eac3.md)): they go on, with silence in the channels it does not
+carry. It is counted as a change of the layout (`program.layout_change`) all
+the same, and `split`, below, begins a part at it. Where the channels of the
+core itself are others, the samples end, damage or not.
 
 `--on-layout-change split` (a file output only; `-o -` refuses it, exit 2)
 follows the change instead: the samples after it go on in the next part,
