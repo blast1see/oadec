@@ -12,6 +12,7 @@ from unittest import mock
 
 import bench
 import cov_regions
+import damf_key_probe
 
 
 class TempFolders(unittest.TestCase):
@@ -19,7 +20,7 @@ class TempFolders(unittest.TestCase):
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
         self.root = Path(held.name)
-        self.given = self.root / 'given'
+        self.given = self.tmp = self.root / 'given'
         (self.given / 'films').mkdir(parents=True)
         (self.given / 'notes.txt').write_text('kept', encoding='utf-8')
         (self.given / 'out').write_text('kept too', encoding='utf-8')
@@ -38,6 +39,9 @@ class TempFolders(unittest.TestCase):
         out = Path(out)
         self.assertEqual(list(out.parent.iterdir()), [])
         out.write_bytes(b'decoded')
+        # inside a folder of the tool's own, inside the one given
+        self.assertEqual(out.parents[2], self.tmp)
+        self.assertRegex(out.parents[1].name, '^oadec-(bench|cov)-')
         self.written.append(out)
 
     def bench(self, *args, fail=False):
@@ -70,30 +74,71 @@ class TempFolders(unittest.TestCase):
     def test_bench_compare_keeps_what_the_folder_holds(self):
         code = self.bench('--compare', sys.executable, sys.executable, '--tmp', str(self.given))
         self.assertEqual(code, 0)
+        self.assertEqual(len(self.written), 12)
         self.assertEqual(self.held(), self.before)
 
     def test_a_bench_run_cut_short_keeps_what_the_folder_holds(self):
         with self.assertRaises(KeyboardInterrupt):
             self.bench('--tmp', str(self.given), fail=True)
-        self.assertEqual({k: v for k, v in self.held().items() if k in self.before}, self.before)
+        self.assertEqual(self.held(), self.before)
 
     def test_bench_makes_the_folder_when_it_is_not_there(self):
-        self.assertEqual(self.bench('--tmp', str(self.root / 'new' / 'one')), 0)
-        self.assertEqual(list((self.root / 'new' / 'one').iterdir()), [])
+        self.tmp = self.root / 'new' / 'one'
+        self.assertEqual(self.bench('--tmp', str(self.tmp)), 0)
+        self.assertTrue(self.written)
+        self.assertEqual(list(self.tmp.iterdir()), [])
 
-    def test_coverage_keeps_what_the_folder_holds(self):
+    def test_bench_without_a_folder_uses_the_system_one(self):
+        self.tmp = self.root / 'system'
+        self.tmp.mkdir()
+        with mock.patch.object(tempfile, 'tempdir', str(self.tmp)):
+            for args in ((), ('--tmp', '')):
+                self.assertEqual(self.bench(*args), 0)
+        self.assertEqual(len(self.written), 8)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_a_file_held_open_does_not_end_the_run(self):
+        run = {'exit': 0, 'wall': 1.0, 'user': 1.0, 'kernel': 0.0, 'peak': 1}
+        with mock.patch.object(bench.shutil, 'rmtree'), \
+                mock.patch.object(bench, 'measure', return_value=run):
+            _, runs = bench.timed(['x'], 2, self.given, 1.0)
+        self.assertEqual(len(runs), 2)
+
+    def cover(self, fail=False):
         def ran(cmd, **_):
             if '-o' in cmd and cmd[cmd.index('-o') + 1] != cov_regions.os.devnull:
                 self.write(cmd[cmd.index('-o') + 1])
+                if fail:
+                    raise KeyboardInterrupt
             return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
 
         argv = ['cov_regions.py', 'run', '--lcov', str(self.root / 'x.lcov'),
-                '--tmp', str(self.given), str(self.stream)]
+                '--tmp', str(self.tmp), str(self.stream)]
         with mock.patch.object(cov_regions.subprocess, 'run', ran), \
                 mock.patch.object(sys, 'argv', argv), redirect_stdout(io.StringIO()):
             cov_regions.main()
+
+    def test_coverage_keeps_what_the_folder_holds(self):
+        self.cover()
         self.assertTrue(self.written)
         self.assertEqual(self.held(), self.before)
+
+    def test_a_coverage_run_cut_short_keeps_what_the_folder_holds(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.cover(fail=True)
+        self.assertEqual(self.held(), self.before)
+
+    def test_coverage_makes_the_folder_when_it_is_not_there(self):
+        self.tmp = self.root / 'new' / 'one'
+        self.cover()
+        self.assertTrue(self.written)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_a_variant_of_the_probe_is_a_folder_inside_the_one_given(self):
+        for name in ('', '.', '..', '../given', 'films/', str(self.given)):
+            with self.subTest(name), self.assertRaises(SystemExit):
+                damf_key_probe.probe(self.root, 'x', self.given / 'films', {'name': name}, '', '')
+            self.assertEqual(self.held(), self.before)
 
 
 if __name__ == '__main__':

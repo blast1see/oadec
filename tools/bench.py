@@ -240,7 +240,8 @@ def timed(cmd, runs, clear, seconds):
     for _ in range(runs):
         if clear:
             shutil.rmtree(clear, ignore_errors=True)
-            clear.mkdir(parents=True)
+            # still there when another program holds a file of the last run open
+            clear.mkdir(exist_ok=True)
         out.append(measure(cmd))
     if clear:
         shutil.rmtree(clear, ignore_errors=True)
@@ -379,9 +380,13 @@ def main():
     # which may hold files of the user's.
     if args.tmp:
         os.makedirs(args.tmp, exist_ok=True)
-    own = tempfile.TemporaryDirectory(prefix='oadec-bench-', dir=args.tmp,
-                                      ignore_cleanup_errors=True)
-    tmp = Path(own.name)
+    with tempfile.TemporaryDirectory(prefix='oadec-bench-', dir=args.tmp or None,
+                                     ignore_cleanup_errors=True) as own:
+        return bench(args, exes, tools, streams, Path(own) / 'run')
+
+
+def bench(args, exes, tools, streams, tmp):
+    """Measures the streams, with `tmp` as the folder emptied before a run."""
     failed = [f'{name} is not installed' for name, path in tools.items() if not path]
     report = {'schema': 1, 'machine': machine(), 'runs': args.runs,
               'binaries': [binary(e) for e in exes], 'workloads': []}
@@ -440,7 +445,6 @@ def main():
                     failed.append(f'{work["alias"]}: {label} exited {row["exit"]}')
                 work['references'].append(row)
         report['workloads'].append(work)
-    own.cleanup()
     report['failed'] = failed
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=1), encoding='utf-8')

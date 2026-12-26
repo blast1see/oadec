@@ -82,9 +82,13 @@ def run(args):
     # The folder is emptied before every command, so it is never the one given,
     # which may hold files of the user's.
     os.makedirs(args.tmp, exist_ok=True)
-    own = tempfile.TemporaryDirectory(prefix='oadec-cov-', dir=args.tmp,
-                                      ignore_cleanup_errors=True)
-    tmp = Path(own.name)
+    with tempfile.TemporaryDirectory(prefix='oadec-cov-', dir=args.tmp,
+                                     ignore_cleanup_errors=True) as own:
+        cover(args, streams, Path(own) / 'run')
+
+
+def cover(args, streams, tmp):
+    """Runs the streams, with `tmp` as the folder emptied before a command."""
     cargo = ['cargo', 'llvm-cov']
     # The environment an instrumented build needs, taken once: building once
     # and running the binary itself is a hundred times quicker than asking
@@ -104,7 +108,8 @@ def run(args):
     for n, stream in enumerate(streams, 1):
         for cmd in commands(stream, tmp):
             shutil.rmtree(tmp, ignore_errors=True)
-            tmp.mkdir(parents=True)
+            # still there when another program holds a file of the last command open
+            tmp.mkdir(exist_ok=True)
             r = subprocess.run([str(exe), *cmd], env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             ran += 1
@@ -112,7 +117,6 @@ def run(args):
             # and 7 are verdicts; anything else did not run
             failed += r.returncode not in (0, 2, 4, 7)
         print(f'[{n}/{len(streams)}] {stream.suffix}', flush=True)
-    own.cleanup()
     subprocess.run([*cargo, 'report', '--release', '--lcov', '--output-path', args.lcov],
                    cwd=ROOT, env=env, check=True)
     print(f'{len(streams)} streams, {ran} commands, {failed} did not run')
