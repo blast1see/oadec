@@ -3,6 +3,7 @@ what already lies in the folder given with `--tmp` stays."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -142,6 +143,16 @@ class TempFolders(unittest.TestCase):
                 mock.patch.object(bench, 'open', lambda *_, **__: info, create=True):
             self.assertEqual(bench.machine()['processor'], 'A 1 : x')
         self.assertTrue(info.closed)
+
+    def test_a_run_has_its_own_folder_however_the_path_is_written(self):
+        with temp_folder.own('oadec-bench-', self.given) as made:
+            for folder in (made, str(made), str(made) + os.sep, made.as_posix(),
+                           os.path.join(made, '.'), os.path.join(made, 'x', '..')):
+                with self.subTest(folder), \
+                        temp_folder.fresh(['x', str(made / 'out')], folder) as cmd:
+                    self.assertEqual(Path(cmd[1]).parents[1], made)
+                    self.assertTrue(Path(cmd[1]).parent.is_dir())
+        self.assertEqual(self.held(), self.before)
 
     def test_a_folder_the_tool_did_not_make_is_refused(self):
         with temp_folder.own('oadec-bench-', self.given) as gone:

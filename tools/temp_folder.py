@@ -35,7 +35,8 @@ def fresh(cmd, folder):
     A new one for every run: a file of the last run that another program still
     holds open cannot be removed, and would be in the way of the next. `folder`
     is one `own` made: any other may be the user's, and is refused."""
-    if Path(folder) not in _made:
+    folder = Path(os.path.normpath(folder))
+    if folder not in _made:
         raise ValueError(f'{folder} is not a folder this tool made')
     run = tempfile.mkdtemp(dir=folder)
     start = str(folder) + os.sep
