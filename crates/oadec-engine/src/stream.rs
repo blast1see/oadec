@@ -128,8 +128,7 @@ pub enum LayoutChange {
     /// TrueHD presentation a change takes away ends there, told with no new
     /// layout, and the change that brings it back is told as any other. A
     /// change the stream signals and the decode followed is not a fault of
-    /// what was delivered, but for a change of the sampling frequency of an
-    /// AC-3 family stream, which stays one (exit 7).
+    /// what was delivered.
     Split,
 }
 

@@ -259,7 +259,9 @@ fn no_file_holds_two_sampling_frequencies() {
                         &args[..]
                     };
                     let (got, ran) = parts(&dir, &stream, args, pipe);
-                    assert_eq!(ran.status.code(), Some(7), "{what}: {}", said(&ran));
+                    // a change that was followed is no fault of what was written
+                    let code = if policy == "split" { 0 } else { 7 };
+                    assert_eq!(ran.status.code(), Some(code), "{what}: {}", said(&ran));
                     if policy == "split" {
                         assert_eq!(got.len(), 2, "{what}");
                         assert!(got[1] == two, "{what}: {:?}, not {two:?}", got[1]);
@@ -312,10 +314,20 @@ fn a_rate_that_comes_back_begins_a_third_part() {
     let report = dir.join("report.json");
     let args = ["--on-layout-change", "split", "--report", path(&report)];
     let (got, ran) = parts(&dir, &stream, &args, false);
-    assert_eq!(ran.status.code(), Some(7), "{}", said(&ran));
+    assert_eq!(ran.status.code(), Some(0), "{}", said(&ran));
+    let text = String::from_utf8_lossy(&ran.stdout);
+    assert!(!text.contains("program.rate_change"), "{text}");
     let (at_48, at_32) = (alone(&dir, &x, &[]), alone(&dir, &y, &[]));
     assert!(got[0] == at_48 && got[1] == at_32 && got[2] == at_48 && got.len() == 3);
     let report: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(
+        (&report["verdict"], &report["exit_code"]),
+        (&Value::from("clean"), &Value::from(0))
+    );
+    assert!(report["first_problem"].is_null(), "{report}");
+    assert_eq!(report["findings"].as_array().map(Vec::len), Some(0));
+    let events = report["events"].as_array().unwrap();
+    assert!(events.iter().all(|e| e["event"] != "finding"), "{report}");
     let changes: Vec<_> = report["events"]
         .as_array()
         .unwrap()

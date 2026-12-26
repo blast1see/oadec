@@ -1214,9 +1214,12 @@ rate holds both, so the first ends where the second begins:
   ahead to nor the matrices of the objects reach across; the frame groups are
   numbered through.
 - a decode to samples ends there with exit 7, to a file and to standard output,
-  under `--on-layout-change stop` and `fixed` and without the option; `split`
-  goes on in the next part, at the new rate, and exits 7 too. An object output
-  (DAMF, ADM, `--render`) ends there, exit 7.
+  under `--on-layout-change stop` and `fixed` and without the option. An object
+  output (DAMF, ADM, `--render`) ends there, exit 7.
+- `split` goes on in the next part, at the new rate. As with a change of the
+  channels that it follows, nothing of what it wrote is wrong: the change is an
+  event of the run (`config_change`) and no finding, and the run exits 0 where
+  nothing else is wrong.
 - `verify` files `program.rate_change`, an error, at the byte the new rate
   begins, and the duration `verify` and `info` give is that of each part at
   its own rate.

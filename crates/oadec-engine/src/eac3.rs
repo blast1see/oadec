@@ -1925,8 +1925,8 @@ pub(crate) struct Pass {
     program: oadec_eac3::ProgramStats,
     /// The programme's channels and where each comes from.
     layout: Option<oadec_eac3::ProgramLayout>,
-    /// Whether the decode follows a change of the channels, which is then no
-    /// fault of what it delivers.
+    /// Whether the decode follows a change of the channels or the sampling
+    /// frequency, which is then no fault of what it delivers.
     follows: bool,
     /// The channels of the core of the first group, where they are what a
     /// decode delivers and keeps (`--core-only`).
@@ -2932,7 +2932,7 @@ impl std::ops::Deref for Group<'_> {
 /// What a pass counts of the sampling frequencies of the programme.
 #[derive(Debug, Default)]
 struct Rates {
-    /// Times it changed.
+    /// Times it changed under a decode that does not follow it.
     changes: u64,
     /// The frequency left, until the first group after it is accounted for.
     left: Option<u32>,
@@ -3702,7 +3702,7 @@ fn account(
         frame,
         rate_before: p.rates.left.take(),
     };
-    if let Some(stop) = RateStop::at(&group) {
+    if let Some(stop) = RateStop::at(&group).filter(|_| !p.follows) {
         p.rates.changes += 1;
         let problem = format!(
             "the sampling frequency changed from {} Hz to {} Hz",
