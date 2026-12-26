@@ -3007,7 +3007,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Input in memory, in one piece or in several, tells its end as a file
+    /// Of outputs that end together, one that cannot be closed takes back
+    /// the others: none is left to be kept as partial.
+    #[test]
+    fn r19_p1_a_part_that_cannot_be_closed_takes_back_the_others() {
+        let dir = temp("together");
+        let mut parts = ["a".to_string(), format!("b.{FAILS_TO_WRITE}")].map(|name| {
+            let path = dir.join(name + ".wav");
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+            file.write(&[1, 2, 3]).unwrap();
+            file
+        });
+        let [a, b] = &mut parts;
+        assert!(PcmFile::finish_together(&mut [&mut *a, &mut *b]).is_err());
+        assert!(a.given_up().is_empty() && b.given_up().is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        drop(parts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Input in memory tells its end as a file
     /// of it does.
     #[test]
     fn r19_p1_input_in_memory_tells_where_it_ends() {

@@ -725,60 +725,62 @@ fn r19_p1_a_writer_whose_name_is_held_writes_beside_it() {
 fn r19_p1_a_writer_that_is_killed_leaves_the_old_files() {
     std::thread::scope(|scope| {
         for writer in WRITERS {
+            // how long a run writes depends on the machine: the input grows
+            // until one is killed as it writes, but for the report, which is
+            // written in one piece
             scope.spawn(move || {
-                let dir = temp(&format!("writer-killed-{}", writer.0));
-                let from = temp(&format!("writer-killed-{}-in", writer.0));
-                let input = from.join("in.bin");
-                let bytes = std::fs::read(fixture(writer.2)).unwrap();
-                std::fs::write(&input, bytes.repeat((4 << 20) / bytes.len() + 1)).unwrap();
-                let run = || writes(writer, &input, &dir, str::to_string);
-                assert_ne!(
-                    run().output().unwrap().status.code(),
-                    Some(2),
-                    "{}",
-                    writer.0
-                );
-                let whole = files(&dir);
-                let mut stopped = 0;
-                for wait in [0, 3, 10, 30, 100] {
-                    for old in whole.keys() {
-                        std::fs::write(dir.join(old), OLD).unwrap();
-                    }
-                    let mut child = run()
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .unwrap();
-                    // from the moment it has its file open, which a report
-                    // has only at the end
-                    while names(&dir).len() == whole.len() && child.try_wait().unwrap().is_none() {
-                        std::thread::yield_now();
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(wait));
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                    for (name, bytes) in files(&dir) {
-                        if name.starts_with(".oadec-") {
-                            stopped += 1;
-                            std::fs::remove_file(dir.join(name)).unwrap();
-                        } else if bytes != OLD {
-                            assert!(
-                                bytes == whole[&name]
-                                    || name == "o.json" && bytes.ends_with(b"}\n"),
-                                "{} after {wait} ms: {name}",
-                                writer.0
-                            );
-                        }
-                    }
-                }
-                assert!(
-                    stopped > 0 || writer.0 == "decode",
-                    "{}: never stopped as it wrote",
-                    writer.0
-                );
-                std::fs::remove_dir_all(&dir).unwrap();
-                std::fs::remove_dir_all(&from).unwrap();
+                let stopped = [4, 16, 64, 256]
+                    .into_iter()
+                    .any(|mib| killed_as_it_wrote(writer, mib) || writer.0 == "decode");
+                assert!(stopped, "{}: never stopped as it wrote", writer.0);
             });
         }
     });
+}
+
+/// Kills runs of `writer` on `mib` MiB, a while after each has its file open,
+/// and holds what they leave to the rule. Whether one had not ended yet.
+fn killed_as_it_wrote(writer: Writer, mib: usize) -> bool {
+    let dir = temp(&format!("writer-killed-{}", writer.0));
+    let from = temp(&format!("writer-killed-{}-in", writer.0));
+    let input = from.join("in.bin");
+    let bytes = std::fs::read(fixture(writer.2)).unwrap();
+    std::fs::write(&input, bytes.repeat((mib << 20) / bytes.len() + 1)).unwrap();
+    let run = || writes(writer, &input, &dir, str::to_string);
+    let code = run().output().unwrap().status.code();
+    assert_ne!(code, Some(2), "{}", writer.0);
+    let whole = files(&dir);
+    let mut stopped = false;
+    for wait in [0, 3, 10, 30, 100] {
+        for old in whole.keys() {
+            std::fs::write(dir.join(old), OLD).unwrap();
+        }
+        let mut child = run()
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        while names(&dir).len() == whole.len() && child.try_wait().unwrap().is_none() {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        for (name, bytes) in files(&dir) {
+            if name.starts_with(".oadec-") {
+                stopped = true;
+                std::fs::remove_file(dir.join(name)).unwrap();
+            } else if bytes != OLD {
+                // a report holds the time of its run
+                assert!(
+                    bytes == whole[&name] || name == "o.json" && bytes.ends_with(b"}\n"),
+                    "{} after {wait} ms: {name}",
+                    writer.0
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&from).unwrap();
+    stopped
 }
