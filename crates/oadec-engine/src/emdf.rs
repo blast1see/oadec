@@ -372,7 +372,8 @@ fn frame_lost_container(opened: u64, has_skip: bool, declares_joc: bool) -> bool
 pub(crate) struct Site {
     /// The syncframe, counted from 0 over every substream.
     pub frame_index: u64,
-    /// The first sample of the independent frame the syncframe belongs to.
+    /// The first sample of the independent frame the syncframe belongs to,
+    /// on the clock of its own programme.
     pub sample_pos: u64,
     pub substream_id: u8,
     /// Whether the syncframe belongs to a dependent substream.
@@ -471,8 +472,10 @@ pub(crate) fn containers_by(
     let mut walk = Walk::default();
     let mut noise = Noise::default();
     let mut sample_pos: u64 = 0; // first sample of the current independent frame
+    // where the next independent frame of each programme begins: a programme
+    // is an independent substream and the dependent ones that follow it
+    let mut clocks: BTreeMap<u8, u64> = BTreeMap::new();
     let mut substreams: BTreeMap<(bool, u8), SubstreamContainers> = BTreeMap::new();
-    let mut last_frame_len: u64 = 0;
     let (_, sync_errors, skipped) = drive(&mut |_, frame, header| {
         walk.frames += 1;
         let dependent = header.stream_type == StreamType::Dependent;
@@ -480,10 +483,9 @@ pub(crate) fn containers_by(
             walk.dependent_frames += 1;
         } else {
             walk.independent_frames += 1;
-            if walk.frames > 1 {
-                sample_pos += last_frame_len;
-            }
-            last_frame_len = u64::from(header.blocks) * BLOCK_SAMPLES;
+            let clock = clocks.entry(header.substream_id).or_default();
+            sample_pos = *clock;
+            *clock += u64::from(header.blocks) * BLOCK_SAMPLES;
         }
         let (containers, has_skip, declares_joc) = find_emdf(
             frame,
@@ -1528,5 +1530,46 @@ mod tests {
             text.contains("First problem:     frame 2: CRC failure\n"),
             "{text}"
         );
+    }
+
+    /// Every programme has a clock of its own: the frames of another take no
+    /// time on it, and a dependent frame has the time of the independent
+    /// frame it follows.
+    #[test]
+    fn r19_each_programme_keeps_its_own_clock() {
+        let frames = |path: &str, dependent: bool| {
+            let whole = std::fs::read(format!("{}/../{path}", env!("CARGO_MANIFEST_DIR")))
+                .expect("the fixture");
+            let mut frames = Vec::new();
+            let mut at = 0;
+            while at < whole.len() {
+                let header = FrameHeader::parse(&whole[at..]).expect("whole frames");
+                assert_eq!(header.blocks, 6);
+                if (header.stream_type == StreamType::Dependent) == dependent {
+                    frames.push(whole[at..at + header.frame_bytes].to_vec());
+                }
+                at += header.frame_bytes;
+            }
+            frames
+        };
+        let zero = frames("oadec-cli/tests/fixtures/authored-scene.ec3", false);
+        let dependent = frames("oadec-eac3/tests/fixtures/joc-512-tones.ec3", true);
+        let mut stream = Vec::new();
+        let mut want = Vec::new();
+        for (i, (zero, dependent)) in zero.iter().zip(&dependent).take(5).enumerate() {
+            let mut one = zero.clone();
+            one[2] = (one[2] & !0x38) | (1 << 3);
+            oadec_eac3::repair::fix_crcs(&mut one).expect("a whole syncframe");
+            stream.extend([&zero[..], &one[..], &dependent[..]].concat());
+            let now = i as u64 * 1536;
+            want.extend([(0, false, now), (1, false, now), (0, true, now)]);
+        }
+        let mut sites = Vec::new();
+        for_each_container(&Source::memory("two programmes", stream), |site, c| {
+            assert!(c.is_ok());
+            sites.push((site.substream_id, site.dependent, site.sample_pos));
+        })
+        .unwrap();
+        assert_eq!(sites, want);
     }
 }
