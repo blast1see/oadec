@@ -1111,8 +1111,16 @@ fn ac3_by(
     if s.first_error.is_none() {
         s.first_error = walk.first_missing.clone();
     }
+    // what the walk does not read, a JOC payload, the payload configuration, the
+    // complexity index or the audio, `verify` checks: take its verdict rather
+    // than re-derive a part of it
+    let stream = verdict()?;
     if s.first_error.is_none() && walk.crc_failures > 0 {
-        s.first_error = Some(format!("{} syncframes whose CRC failed", walk.crc_failures));
+        // the walk only counts them; `verify` says where the first problem is
+        s.first_error = stream
+            .first_problem
+            .clone()
+            .or_else(|| Some(format!("{} syncframes whose CRC failed", walk.crc_failures)));
     }
     if s.first_error.is_none() && walk.skipped_bytes > 0 {
         s.first_error = Some(format!(
@@ -1121,10 +1129,6 @@ fn ac3_by(
         ));
     }
     s.frames_with_emdf = walk.frames_with_emdf;
-    // what the walk does not read, a JOC payload, the payload configuration, the
-    // complexity index or the audio, `verify` checks: take its verdict rather
-    // than re-derive a part of it
-    let stream = verdict()?;
     if s.first_error.is_none() && !stream.clean {
         s.first_error = stream.first_problem.clone();
     }
@@ -1491,5 +1495,38 @@ mod tests {
                 assert_eq!((unparsed, crc_failures), (1, 0), "{len} bytes");
             }
         }
+    }
+
+    /// The first problem of a stream with a failed checksum is the one
+    /// `verify` places, and not only how many there are.
+    #[test]
+    fn r19_a_failed_checksum_is_named_by_its_frame() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3"
+        );
+        let mut stream = std::fs::read(path).expect("the fixture");
+        let len = FrameHeader::parse(&stream).expect("a frame").frame_bytes;
+        for frame in [2, 3] {
+            stream[(frame + 1) * len - 1] ^= 1;
+        }
+        let opts = Options {
+            json: false,
+            dump: None,
+        };
+        let source = Source::memory("damaged", stream);
+        let report = report(&source, &opts, &mut io::sink()).expect("a report");
+        assert!(!report.clean());
+        let json = report.json().unwrap();
+        assert_eq!(json["crc_failures"], 2);
+        assert_eq!(json["first_error"], "frame 2: CRC failure");
+        assert_eq!(json["first_error"], json["verify"]["first_problem"]);
+        let mut text = Vec::new();
+        report.print(false, &mut text).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(
+            text.contains("First problem:     frame 2: CRC failure\n"),
+            "{text}"
+        );
     }
 }
