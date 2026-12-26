@@ -266,7 +266,7 @@ warping and no adaptive warping.
 | Object size, zone constraints, snap and screen factor | Each effective field is reported once. Objects use point panning at their room positions. |
 | Disabled object elevation | Reported once for a position above ear level on a layout with height channels. The object's coded height is used. |
 | Per-element trim bypass | Reported once when an object or a bed channel requests bypass and its position takes a non-unity trim. |
-| Divergence and intermediate spatial format | Divergence is reported in the loss ledger. ISF objects are silent and counted. |
+| Divergence and intermediate spatial format | Divergence is reported in the loss ledger. ISF objects are silent and counted; the matrices published for AC-4 are not applied (`docs/oamd.md`, *Intermediate spatial format*). |
 
 The object notices follow active, unmuted targets before the end of the
 render, including targets subsequently replaced at the same sample.

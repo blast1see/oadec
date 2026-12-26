@@ -28,8 +28,8 @@
 //! elevation flag, divergence and screen scaling; an object with any of
 //! them is rendered as a point at its position. The warp mode is followed
 //! by 2.0, 5.1, 5.1.2 and 5.1.4 ([`SmallLayout`]) alone.
-//! Intermediate spatial format objects are silent ([`Element::Silent`]): no
-//! public source gives their positions.
+//! Intermediate spatial format objects are silent ([`Element::Silent`]): the
+//! matrices ETSI publishes for AC-4 are not applied (`docs/oamd.md`).
 
 pub mod binaural;
 pub mod direct;

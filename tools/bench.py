@@ -140,8 +140,10 @@ def spread(values):
 def summarise(runs, seconds):
     wall = spread([r['wall'] for r in runs])
     cpu = spread([r['user'] + r['kernel'] for r in runs])
-    # one run that failed is not hidden by those that did not
-    code = next((r['exit'] for r in runs if r['exit'] not in RAN), runs[0]['exit'])
+    # one run that failed is not hidden by those that did not, nor one that
+    # found a fault, which is a failure of a reference decoder
+    exits = [r['exit'] for r in runs]
+    code = next((e for e in exits if e not in RAN), next(filter(None, exits), 0))
     out = {'exit': code, 'runs': len(runs), 'wall_s': wall, 'cpu_s': cpu,
            'user_s': round(statistics.median(r['user'] for r in runs), 4),
            'kernel_s': round(statistics.median(r['kernel'] for r in runs), 4),
@@ -255,10 +257,11 @@ def machine():
                             r'HARDWARE\DESCRIPTION\System\CentralProcessor\0') as key:
             name = winreg.QueryValueEx(key, 'ProcessorNameString')[0].strip()
     elif os.path.exists('/proc/cpuinfo'):
-        for line in open('/proc/cpuinfo', encoding='utf-8', errors='replace'):
-            if line.startswith('model name'):
-                name = line.split(':', 1)[1].strip()
-                break
+        with open('/proc/cpuinfo', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                if line.startswith('model name'):
+                    name = line.split(':', 1)[1].strip()
+                    break
     # what a figure depends on, and nothing that names the machine or its owner
     return {'processor': name, 'logical_processors': os.cpu_count(),
             'system': f'{platform.system()} {platform.release()}'}
