@@ -402,4 +402,9 @@ other commands keep the default: a decode is given no threshold.
 
 `compare` folds the two questions together on purpose: a comparison against a
 reference is only worth reporting if the decode under it was sound, and the
-printed result says which of the two failed.
+printed result says which of the two failed. A TrueHD reference that holds bytes
+after its last whole sample of every channel differs (exit 7), and the run says
+how many and from which byte: up to 0.21.0 they were left out of the length and
+the result was `BIT-EXACT`. The reference has no header that `compare` reads:
+its channels and sampling frequency are not checked, only its samples and
+its length.
