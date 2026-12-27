@@ -2563,8 +2563,9 @@ mod tests {
             #[cfg(windows)]
             let hold = crate::output::held(path);
             std::fs::write(path, b"old").unwrap();
-            #[cfg(windows)]
-            return hold;
+            #[cfg(not(windows))]
+            let hold = std::fs::File::open(path).unwrap();
+            hold
         };
         for threads in [1, 2] {
             let out = dir.join(format!("a{threads}.{}.wav", crate::output::FAILS_TO_WRITE));

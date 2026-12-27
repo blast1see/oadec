@@ -39,7 +39,9 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
             let stdout = *json
                 || output.as_os_str() == STDOUT
                 || report.as_ref().is_some_and(|p| p.as_os_str() == STDOUT)
-                || events.as_ref().is_some_and(|p| p.as_os_str() == STDOUT);
+                || events.as_ref().is_some_and(|p| p.as_os_str() == STDOUT)
+                // a decode of E-AC-3 prints its report without being asked
+                || regular_handle(&io::stdout())?.is_some();
             let mut reports: Vec<_> = report
                 .iter()
                 .chain(events)
