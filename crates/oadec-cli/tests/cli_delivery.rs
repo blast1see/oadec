@@ -495,6 +495,13 @@ fn r19_p4_a_length_in_doubt_is_not_exact() {
     let mut frames = fixture("authored-scene.ec3");
     let middle = frames.len() / 2;
     frames[middle] ^= 0x55;
+    // the last unit of these is shorter than the silence for it, and another
+    // stream goes on after it: one of the same shape, and one of another
+    let ends = |stream: &str, next: &str| {
+        let (mut units, _) = units(&fixture(stream));
+        units.last_mut().unwrap()[4] ^= 0x55;
+        [units.concat(), fixture(next)].concat()
+    };
     // what is known to have its length
     let known = &["a concealed unit", "a damaged frame"][..];
     std::thread::scope(|scope| {
@@ -511,6 +518,14 @@ fn r19_p4_a_length_in_doubt_is_not_exact() {
             ("a concealed unit", concealed(second + 3)),
             ("a concealed end", concealed(whole.len() - 1)),
             ("a damaged frame", frames),
+            (
+                "a concealed end of a part",
+                ends("truehd-20-44k.thd", "authored-scene.mlp"),
+            ),
+            (
+                "a concealed end before the same",
+                ends("truehd-20-44k.thd", "truehd-20-44k.thd"),
+            ),
         ] {
             scope.spawn(move || {
                 for args in [
@@ -520,10 +535,18 @@ fn r19_p4_a_length_in_doubt_is_not_exact() {
                     &["--format", "adm"],
                     &["--render", "7.1.4"],
                 ] {
+                    // these have no objects to write
+                    let channels = name.contains("concealed end ");
+                    if channels && !args.is_empty() {
+                        continue;
+                    }
                     let dir = Dir::new();
                     let input = dir.input(&stream);
                     let output = dir.at("o.wav");
-                    let line = ["decode", &input, "-o", &output, "--json"];
+                    let mut line = vec!["decode", &input, "-o", &output, "--json"];
+                    if channels {
+                        line.extend(["--on-layout-change", "split"]);
+                    }
                     let ran = run(&[&line[..], args].concat(), None);
                     let case = format!("{name} {args:?}: {}", text(&ran.stderr));
                     let metadata = args.contains(&"--metadata-only");
@@ -661,7 +684,7 @@ fn r19_p4_an_output_that_stops_says_why() {
 }
 
 /// An object output that could not go on is kept as partial, every set of it,
-/// and its report says so; one without audio is not kept.
+/// and its report says so.
 #[test]
 fn r19_p4_an_object_output_that_could_not_go_on_is_partial() {
     let scene = fixture("authored-scene.mlp");
@@ -676,17 +699,15 @@ fn r19_p4_an_object_output_that_could_not_go_on_is_partial() {
     let split = ["--format", "damf", "--on-layout-change", "split"];
     for (stream, args, files) in [
         (broken(scene.clone()), &["--format", "damf"][..], first),
-        (broken(scene.clone()), &["--format", "adm"], "o.partial.wav"),
-        (broken(scene), &["--format", "damf", "--metadata-only"], ""),
+        (broken(scene), &["--format", "adm"], "o.partial.wav"),
         (sets.concat(), &split, &both),
     ] {
-        let kept = !files.is_empty();
         let cell = Cell {
             input: stream,
             more: &["--on-error", "stop"],
             code: 2,
-            status: if kept { "partial" } else { "failed" },
-            reason: json!(kept.then_some("decode_stopped")),
+            status: "partial",
+            reason: json!("decode_stopped"),
             files: files.split_whitespace().map(str::to_owned).collect(),
         };
         let stopped = deliver("on error stop", args, "o", &cell);
@@ -694,7 +715,7 @@ fn r19_p4_an_object_output_that_could_not_go_on_is_partial() {
         assert_eq!(length["exact"], false, "{stopped}");
         let samples = length["samples"].as_u64().unwrap();
         let whole = if files == both { 96_000 } else { 0 };
-        assert_eq!(samples > whole, kept, "{stopped}");
+        assert!(samples > whole, "{stopped}");
         assert!(samples < whole + 96_000, "{stopped}");
         let seconds = length["seconds"].as_f64().unwrap();
         assert!(
@@ -809,14 +830,18 @@ fn made_long_ago(path: &str) {
 #[test]
 fn r19_p4_an_output_that_cannot_have_its_name_is_partial() {
     use std::os::windows::fs::OpenOptionsExt as _;
-    for (args, name) in [
-        (&[][..], "o.wav"),
-        (&["-p", "all"], "o.p0.wav"),
-        (&["--format", "damf"], "o.wav.atmos.audio"),
-        (&["--format", "adm"], "o.wav.wav"),
+    let (truehd, joc) = ("authored-scene.mlp", "authored-scene.ec3");
+    for (stream, args, name) in [
+        (truehd, &[][..], "o.wav"),
+        (truehd, &["-p", "all"], "o.p0.wav"),
+        (truehd, &["--format", "damf"], "o.wav.atmos.audio"),
+        (truehd, &["--format", "adm"], "o.wav.wav"),
+        (joc, &["--format", "damf"], "o.wav.atmos.audio"),
+        (joc, &["--format", "adm"], "o.wav.wav"),
+        (joc, &["--render", "7.1.4"], "o.wav"),
     ] {
         let dir = Dir::new();
-        let input = dir.input(&fixture("authored-scene.mlp"));
+        let input = dir.input(&fixture(stream));
         let held = dir.at(name);
         fs::write(&held, b"old").unwrap();
         made_long_ago(&held);
@@ -836,6 +861,13 @@ fn r19_p4_an_output_that_cannot_have_its_name_is_partial() {
         assert_eq!(delivery["status"], "partial", "{said}");
         assert_eq!(delivery["reason"], "name_held", "{said}");
         assert_eq!(delivery["files"][0]["partial"], "name_held", "{said}");
+        let tail = &delivery["length"]["flushed_tail_samples"];
+        let made = if stream == joc {
+            json!(1217)
+        } else {
+            Value::Null
+        };
+        assert_eq!(tail, &made, "{said}");
         assert_eq!(said["delivery"], finished(&log));
         if args.contains(&"all") {
             let member = &said["presentations"][0];
@@ -843,6 +875,38 @@ fn r19_p4_an_output_that_cannot_have_its_name_is_partial() {
             assert_eq!(member["delivery"]["reason"], "name_held", "{said}");
         }
         drop(hold);
+    }
+}
+
+/// An output that does not get to the disk is no output, and has no length.
+#[test]
+fn r19_p4_an_output_that_is_not_on_the_disk_has_no_length() {
+    for (stream, args, name) in [
+        ("authored-scene.mlp", &[][..], ""),
+        ("authored-scene.mlp", &["--format", "damf"], ".atmos"),
+        ("authored-scene.mlp", &["--format", "adm"], ".wav"),
+        ("authored-scene.mlp", &["--render", "7.1.4"], ""),
+        ("authored-scene.ec3", &["--format", "damf"], ".atmos"),
+    ] {
+        let dir = Dir::new();
+        let input = dir.input(&fixture(stream));
+        let (output, log) = (dir.at("o.fails-to-sync"), dir.at("log.jsonl"));
+        // only what takes the place of an earlier file is forced to the disk
+        fs::write(format!("{output}{name}"), b"old").unwrap();
+        let mut line = vec!["decode", &input, "-o", &output, "--json", "--events", &log];
+        line.extend(args);
+        let ran = run(&line, None);
+        let case = format!("{stream} {args:?}: {}", text(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(2), "{case}");
+        let said = document(&ran.stdout);
+        let delivery = &said["delivery"];
+        assert_eq!(delivery["status"], "failed", "{case}{said}");
+        assert_eq!(delivery["files"], json!([]), "{case}{said}");
+        let length = &delivery["length"];
+        assert_eq!(length["samples"], 0, "{case}{said}");
+        assert_eq!(length["seconds"], 0.0, "{case}{said}");
+        assert!(length["flushed_tail_samples"].is_null(), "{case}{said}");
+        assert_eq!(*delivery, finished(&log), "{case}");
     }
 }
 

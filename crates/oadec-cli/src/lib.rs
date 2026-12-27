@@ -907,11 +907,6 @@ fn run_eac3_objects(
             return eac3_objects::run_as(source, output, options, compat, compat_given, err);
         }
         let written = eac3_objects::write_as(source, output, options, compat, compat_given, err)?;
-        if !options.metadata_only && options.joc.low_fir.is_none() {
-            source
-                .record()
-                .flushed_tail(oadec_engine::integrity::JOC_TAIL);
-        }
         written.print_summary(err)?;
         written.write_loss_report()?;
         report.finish_with(

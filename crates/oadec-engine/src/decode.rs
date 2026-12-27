@@ -98,6 +98,10 @@ pub struct Concealment {
     /// missing, filled or not.
     pub missing: MissingList,
     in_region: bool,
+    /// The clock does not run on from a region to the unit after it, or
+    /// another configuration begins there: the last unit concealed can be the
+    /// last of a stream, which can be shorter than the silence for it.
+    ends_in_region: bool,
 }
 
 /// The samples a gap of `bytes` took, from the output clock's jump at the
@@ -346,6 +350,7 @@ impl Shaper {
                 }
             }
         } else {
+            c.ends_in_region |= c.in_region && (changed || decoded.output_delta != Some(0));
             c.in_region = false;
         }
         if decoded.duplicate {
@@ -978,7 +983,7 @@ pub fn print_concealment(
 /// for damage, or filled a gap, did not deliver the stream as it was.
 pub fn note_concealment(c: &Concealment, f: &mut Findings) {
     let units = "access units concealed with silence";
-    if c.regions == 0 || c.in_region {
+    if c.regions == 0 || c.in_region || c.ends_in_region {
         // the last unit can be shorter than the silence for it
         f.note(c.units, units);
     } else {

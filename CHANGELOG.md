@@ -14,6 +14,17 @@ Semantic Versioning.
 
 ### Added
 
+- **The state of a delivery.** `decode --json`, `--report` and the `finish`
+  record of `--events` say in one field, `delivery`, whether the output is
+  `complete`, `damaged`, `partial` or there is none (`failed`), with the names
+  the files have, whether the length is exact, and the parts of the programme
+  that are missing. `length.exact` is true only where every finding is known to
+  leave the length as it is. Exit codes do not follow from the field
+  ([`docs/exit-codes.md`](docs/exit-codes.md)).
+- `--json --report -` gives one document for DAMF, ADM and `--render` too.
+- The reports of JOC objects give the 1,217 samples at the end that are made
+  with silence after the stream (`flushed_tail_samples`). The samples are
+  unchanged.
 - **Every report says where frames or access units are missing from a stream**,
   by the sequence counter of the JOC payloads or the output timing of a TrueHD
   stream: the byte, the output sample, and the length, or that the length is
@@ -57,6 +68,17 @@ Semantic Versioning.
   `thd-demux --core`, `split --loss-report`), all of them are on the disk before
   the first is moved, so that one that cannot be written leaves every earlier
   file.
+- `--json` writes one document at every exit code; a run that fails says why in
+  it. With `--report -` the summary in text goes to standard error.
+- A stream that carries other programmes and not programme 0 ends `info`,
+  `verify` and `decode` with exit 2 and the programmes it carries. They exited 0
+  and said nothing of use.
+- `decode --metadata-only` of a TrueHD stream with an invalid branch exits 7, as
+  the decode with audio does, where it exited 0.
+- `--json` with `--dump` (`emdf`, `oamd`) or `--markdown` (`rules`), which wrote
+  text beside the document or in its place, is refused with exit 2.
+- The report of an object output or a render takes its name only once it is
+  whole.
 - A `--metadata-only` decode that fails leaves no file. It could take away an
   earlier set.
 - An output whose name another output of the command could take for its partial

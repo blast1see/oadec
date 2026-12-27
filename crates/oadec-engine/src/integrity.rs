@@ -588,6 +588,8 @@ impl Delivery {
     }
 
     fn of(kept: &Kept) -> Self {
+        // an output none of whose files is there has no samples
+        let there = || kept.outputs.iter().filter(|o| !o.files.is_empty());
         let files: Vec<OutputFile> = kept
             .outputs
             .iter()
@@ -616,17 +618,17 @@ impl Delivery {
             status,
             reason: cut.filter(|_| status == DeliveryStatus::Partial),
             files,
-            samples: kept.outputs.iter().map(|output| output.samples).sum(),
+            samples: there().map(|output| output.samples).sum(),
             // the sum of none is a negative zero, which a report would print
-            seconds: kept
-                .outputs
-                .iter()
+            seconds: there()
                 .map(|output| output.samples as f64 / f64::from(output.rate.max(1)))
                 .fold(0.0, |sum, seconds| sum + seconds),
             exact: exact && status <= DeliveryStatus::Damaged,
             missing_count: findings.map_or(0, Findings::missing_count),
             missing: findings.map_or_else(Vec::new, |f| f.missing().to_vec()),
-            flushed_tail: kept.flushed_tail,
+            flushed_tail: kept
+                .flushed_tail
+                .filter(|_| status != DeliveryStatus::Failed),
         }
     }
 
