@@ -176,6 +176,17 @@ impl JocHeader {
         Self::read(&mut BitReader::new(data))
     }
 
+    /// The same, with the sequence counter that follows it, which is read
+    /// without the matrices. That the rest of the payload reads is for
+    /// [`Joc::parse`] to say.
+    pub fn parse_with_count(data: &[u8]) -> Result<(Self, u16)> {
+        let mut r = BitReader::new(data);
+        let header = Self::read(&mut r)?;
+        r.read(3)?; // joc_clipgain_x
+        r.read(5)?; // joc_clipgain_y
+        Ok((header, r.read(10)? as u16))
+    }
+
     fn read(r: &mut BitReader<'_>) -> Result<Self> {
         let dmx_config = r.read(3)? as u8;
         let num_channels = *NUM_CHANNELS
@@ -564,6 +575,10 @@ mod tests {
         assert_eq!(joc.num_objects, 1);
         assert!((joc.clipgain - 1.0).abs() < 1e-12);
         assert_eq!(joc.seq_count, 7);
+        assert_eq!(
+            JocHeader::parse_with_count(&bytes),
+            Ok((joc.header(), joc.seq_count))
+        );
         assert!(joc.size_ok(bytes.len()));
         let obj = joc.objects[0].as_ref().unwrap();
         assert_eq!(obj.num_bands, 3);

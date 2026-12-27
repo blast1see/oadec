@@ -1355,9 +1355,34 @@ fn programme_payloads(frame: &ProgramFrame, sparse: SparseReading) -> FramePaylo
 
 /// The sequence counters of the first and the last JOC payload of a frame
 /// group, and the header of the one that is used.
-pub(crate) fn joc_place(frame: &ProgramFrame) -> (Option<(u16, u16)>, Option<JocHeader>) {
-    let payloads = programme_payloads(frame, SparseReading::Measured);
+pub(crate) type JocPlace = (Option<(u16, u16)>, Option<JocHeader>);
+
+/// The [`JocPlace`] of the skip fields of a frame group, as its decode reads
+/// it.
+pub(crate) fn joc_place(skip_fields: &[Vec<u8>]) -> JocPlace {
+    let payloads = frame_payloads(skip_fields, SparseReading::Measured, false);
     (payloads.joc_seq, payloads.joc_header())
+}
+
+/// [`joc_place`] without a look at the matrices, for every group of a
+/// stream. It is another one only where a payload does not read to its end.
+pub(crate) fn joc_place_at_a_glance(skip_fields: &[Vec<u8>]) -> JocPlace {
+    let data = container::joined(skip_fields);
+    let mut counters = None;
+    let mut used = None;
+    for (c, _) in container::candidates(&data).filter_map(|(_, candidate)| candidate.ok()) {
+        for p in c.payloads.iter().filter(|p| p.id == PAYLOAD_ID_JOC) {
+            let Ok((header, count)) = JocHeader::parse_with_count(&p.data) else {
+                continue;
+            };
+            used.get_or_insert(header);
+            // the decode takes no counter from a payload with an extension
+            if header.ext_config == 0 {
+                counters = Some((counters.map_or(count, |(first, _)| first), count));
+            }
+        }
+    }
+    (counters, used)
 }
 
 /// Extracts the OAMD and JOC payloads of one substream's skip fields.

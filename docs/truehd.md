@@ -1198,13 +1198,25 @@ What the output holds there:
 * The silence goes where the lack shows: before the frame group after the
   place, or before the next restart header. Between a missing access unit and
   that header nothing says that one is missing, so the units there, 107 ms at
-  the most, stay as early as they are without the option. From the header on
-  every sample is that of the whole stream.
+  the most, are what they are without the option: that much early, and often
+  not the sound of the whole stream, since a unit is predicted from the ones
+  before it. A check that fails there makes them silence, and not every one
+  does. From the header on every sample is that of the whole stream.
 * No metadata is made up. The last position, gain and size hold through the
   silence, a ramp that has begun runs on, and the next event is on the sample
   it is on in the whole stream. The matrices of a JOC decode hold as they do
   at a concealed frame.
-* CLICK
+* The edges are hard: nothing is faded, so that every sample outside the
+  silence is the stream's. Units and groups taken out of the reference streams
+  at random left a median step of -35 dBFS where the sound comes back in a
+  TrueHD stream (116 places) and of -40 dBFS at either edge in a JOC one (46).
+  In more than half of the places it is larger than any step from sample to
+  sample the sound has within 50 ms, so a click can be heard. Without the
+  option the overlap of the E-AC-3 transform joins the two ends with no such
+  step. That overlap is of 256 samples: the first 256 after the silence still
+  mix the ends of the two sides, and so do the first 1 536 in the objects of a
+  JOC stream, whose filter banks reach further. All after them are the whole
+  stream's.
 
 What can still be filled wrongly, because the stream reads the same either way:
 

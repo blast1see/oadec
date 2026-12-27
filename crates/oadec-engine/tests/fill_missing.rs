@@ -277,6 +277,11 @@ enum Part {
     Damaged(u16),
     /// One with two payloads, each with its counter.
     Two(u16, u16),
+    /// One whose payload ends after its counter, under a checksum that holds.
+    Broken(u16),
+    /// One whose payload has a reserved extension, of which a decode takes
+    /// the header and not the counter.
+    Extended(u16),
     /// One without a payload.
     Bare,
     /// Bytes of no frame, as many as this many tenths of a frame group.
@@ -285,20 +290,25 @@ enum Part {
 
 #[test]
 fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
-    use Part::{Bare, Damaged, Group, Junk, Other, Two};
+    use Part::{Bare, Broken, Damaged, Extended, Group, Junk, Other, Two};
     let fixture = carrier::fixture(FIXTURE_512);
     let at = bounds(&fixture);
-    let group = |n: usize, counters: &[u16], objects: usize| {
+    // the frame group `n` with a payload for each counter, of so many
+    // objects, with this `joc_ext_config_idx` and no longer than `len`
+    let made = |n: usize, counters: &[u16], objects: usize, ext_config: u8, len: usize| {
         let mut joc = PayloadSpec::selection(4, Quant::Coarse, 0, 0);
+        joc.ext_config = ext_config;
         joc.objects.truncate(objects);
         let oamd = oamd(joc.objects.len());
         let payloads: Vec<_> = counters
             .iter()
             .map(|&seq_count| {
-                write_joc(&PayloadSpec {
+                let mut payload = write_joc(&PayloadSpec {
                     seq_count,
                     ..joc.clone()
-                })
+                });
+                payload.truncate(len);
+                payload
             })
             .collect();
         let mut all = vec![(PAYLOAD_ID_OAMD, &oamd[..])];
@@ -306,13 +316,16 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
         let container = carrier::emdf_container(&all);
         carrier::with_containers(&fixture[at[n]..at[n + 1]], |_| Some(container.clone())).unwrap()
     };
-    let a_group = group(0, &[0], usize::MAX).len();
+    let all = usize::MAX;
+    let group = |n: usize, counters: &[u16]| made(n, counters, all, 0, all);
+    let a_group = group(0, &[0]).len();
     let not_known = "its length is not known";
     let not_borne_out = "no frame right after it bears the counter out";
     let unsteady = "the counter did not follow on right before it either";
     let damaged = "a frame beside it fails its checksum";
     let another = "the programme is not the same on either side";
     let several = "a frame beside it has more than one count";
+    let unread = "a payload beside it does not read";
     let too_many = "the bytes skipped there held more frames than the counter misses";
     // the parts, and what is made of each place: the groups filled, or why
     // none are
@@ -432,6 +445,22 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
             &[Group(1), Group(2), Group(5), Two(6, 7), Group(8)],
             &[Err(not_borne_out)],
         ),
+        (&[Two(1, 2), Two(3, 4), Group(7), Group(8)], &[Err(several)]),
+        // a payload that has its counter and does not read to its end
+        // counts for nothing in the report
+        (&[Group(5), Broken(6), Group(9), Group(10)], &[Err(unread)]),
+        (
+            &[Group(5), Group(6), Broken(9), Group(10)],
+            &[Err(not_known)],
+        ),
+        (
+            &[Group(5), Group(6), Group(9), Broken(10), Group(11)],
+            &[Err(not_borne_out)],
+        ),
+        (
+            &[Group(5), Group(6), Extended(9), Group(10), Group(11)],
+            &[Ok(2)],
+        ),
         // two parts of one programme, neither of them from its beginning:
         // nothing in the stream tells this from a loss
         (
@@ -449,10 +478,12 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
                     bytes.extend(std::iter::repeat_n(0x55, len));
                     continue;
                 }
-                Group(seq) | Damaged(seq) => group(groups, &[seq], usize::MAX),
-                Other(seq) => group(groups, &[seq], 3),
-                Two(first, last) => group(groups, &[first, last], usize::MAX),
-                Bare => group(groups, &[], usize::MAX),
+                Group(seq) | Damaged(seq) => group(groups, &[seq]),
+                Broken(seq) => made(groups, &[seq], all, 0, 5),
+                Other(seq) => made(groups, &[seq], 3, 0, all),
+                Two(first, last) => group(groups, &[first, last]),
+                Extended(seq) => made(groups, &[seq], all, 1, all),
+                Bare => group(groups, &[]),
             };
             if matches!(part, Damaged(_)) {
                 // in the padding before the checksum

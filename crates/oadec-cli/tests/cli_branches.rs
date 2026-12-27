@@ -1506,6 +1506,7 @@ fn a_gap_in_the_bytes_is_not_filled_twice() {
     let bytes = units.concat();
     let mut order: Vec<usize> = (0..SHORT).collect();
     order[gap].fill(SILENT);
+    let mut said = Vec::new();
     for fill in [false, true] {
         let input = Input {
             path: dir.join("input.thd"),
@@ -1516,7 +1517,16 @@ fn a_gap_in_the_bytes_is_not_filled_twice() {
         std::fs::write(&input.path, &bytes).unwrap();
         check_pcm(&dir, &input, &scene, &order, false);
         check_objects(&dir, &input, &scene, &order, 48_000);
+        let target = dir.join("said.wav");
+        let mut options = vec!["-o", target.to_str().unwrap()];
+        options.extend(fill.then_some("--fill-missing"));
+        let out = run("decode", &input.path, None, &options);
+        let told = String::from_utf8(out.stderr).unwrap();
+        let line = told.lines().find(|line| line.starts_with("filled "));
+        said.push(line.expect("the gap is told").to_string());
     }
+    assert!(said[0].starts_with("filled 1 gap with"), "{}", said[0]);
+    assert_eq!(said[0], said[1]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

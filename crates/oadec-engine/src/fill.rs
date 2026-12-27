@@ -12,6 +12,7 @@
 use oadec_eac3::ProgramFrame;
 use oadec_emdf::joc::JocHeader;
 
+use crate::eac3_objects::{joc_place, joc_place_at_a_glance};
 use crate::integrity::Missing;
 use crate::missing::JocCounter;
 
@@ -24,6 +25,7 @@ const UNSTEADY: &str = "the counter did not follow on right before it either";
 const DAMAGED: &str = "a frame beside it fails its checksum";
 const ANOTHER: &str = "the programme is not the same on either side";
 const SEVERAL: &str = "a frame beside it has more than one count";
+const UNREAD: &str = "a payload beside it does not read";
 const TOO_MANY_BYTES: &str = "the bytes skipped there held more frames than the counter misses";
 
 /// The distance between the restart headers of a TrueHD presentation, which
@@ -85,8 +87,11 @@ pub(crate) enum Fill {
 /// What a frame group says of its place in its programme.
 #[derive(Debug, Clone, PartialEq)]
 struct Place {
-    /// The counters of its first and its last JOC payload.
+    /// The counters of its first and its last JOC payload, as
+    /// [`joc_place_at_a_glance`] has them.
     counters: Option<(u16, u16)>,
+    /// The skip fields they are in.
+    payloads: Vec<Vec<u8>>,
     /// Where it begins, and the bytes of its syncframes.
     offset: u64,
     bytes: u64,
@@ -102,11 +107,18 @@ impl Place {
         self.counters.is_some_and(|(first, last)| first == last)
     }
 
+    /// The decode reads the same in its payloads.
+    fn reads(&self) -> bool {
+        joc_place(&self.payloads) == (self.counters, self.programme.0)
+    }
+
     fn of(frame: &ProgramFrame) -> Self {
-        let (counters, header) = crate::eac3_objects::joc_place(frame);
+        let payloads = frame.metadata_skip_fields().to_vec();
+        let (counters, header) = joc_place_at_a_glance(&payloads);
         let core = frame.core();
         Self {
             counters,
+            payloads,
             offset: frame.offset,
             bytes: frame
                 .parts
@@ -177,7 +189,8 @@ impl Filler {
         self.bytes += place.bytes;
         let held = self.held.take().map(|(held, groups)| {
             let begins = place.counters.is_some_and(|(first, _)| first == 0);
-            if lack.is_none() && place.counts_groups() && !begins && place.sound {
+            let follows = lack.is_none() && place.counts_groups() && !begins;
+            if follows && place.sound && place.reads() {
                 filled(held, groups)
             } else {
                 (held, Some(Fill::Left(NOT_BORNE_OUT)))
@@ -193,6 +206,7 @@ impl Filler {
                 Some(SEVERAL)
             }
             (Some(Some(n)), _) if self.skipped_more_than(n) => Some(TOO_MANY_BYTES),
+            (Some(Some(_)), Some(before)) if !(before.reads() && place.reads()) => Some(UNREAD),
             (Some(Some(_)), _) => None,
         };
         if place.counters.is_some() {

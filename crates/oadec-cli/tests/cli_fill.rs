@@ -12,6 +12,8 @@ use serde_json::Value;
 
 const SCENE: &str = "tests/fixtures/authored-scene.ec3";
 const TRUEHD: &str = "tests/fixtures/authored-scene.mlp";
+/// What an object decode says of a counter that jumped.
+const JUMP: &str = "1 did not follow the previous one";
 const PLAIN: &str = "../oadec-eac3/tests/fixtures/eac3-20-48000.ec3";
 
 fn temp(tag: &str) -> PathBuf {
@@ -94,7 +96,7 @@ fn a_joc_stream_is_filled_alike_from_a_file_and_from_a_pipe() {
     ];
     std::thread::scope(|scope| {
         for (n, output) in outputs.iter().enumerate() {
-            let (dir, path, cut, sound) = (&dir, &path, &cut, &sound);
+            let (dir, path, cut) = (&dir, &path, &cut);
             scope.spawn(move || {
                 let decode = |tag: &str, from: &str, stdin: Option<&[u8]>, fill: bool| {
                     let name = format!("{tag}{n}");
@@ -125,6 +127,9 @@ fn a_joc_stream_is_filled_alike_from_a_file_and_from_a_pipe() {
                         said.contains("1 gaps filled with silence"),
                         "{output:?}: {said}"
                     );
+                    // the silence takes its counts, so that the matrices of
+                    // the group after it go on from the ones before it
+                    assert!(!said.contains(JUMP), "{output:?}: {said}");
                 }
                 let size = |files: &[(String, Vec<u8>)]| {
                     files.iter().map(|file| file.1.len()).max().unwrap()
@@ -140,7 +145,9 @@ fn a_joc_stream_is_filled_alike_from_a_file_and_from_a_pipe() {
                 let left = decode("left", "-", Some(cut), false);
                 assert_eq!(left.0, 0, "{output:?}");
                 assert!(!left.2.contains("filled"), "{output:?}: {}", left.2);
-                let _ = sound;
+                if output[1] == "damf" {
+                    assert!(left.2.contains(JUMP), "{}", left.2);
+                }
             });
         }
     });
