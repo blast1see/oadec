@@ -410,9 +410,14 @@ other commands keep the default: a decode is given no threshold.
 
 `compare` folds the two questions together on purpose: a comparison against a
 reference is only worth reporting if the decode under it was sound, and the
-printed result says which of the two failed. A TrueHD reference that holds bytes
+printed result says which of the two failed. A reference that holds bytes
 after its last whole sample of every channel differs (exit 7), and the run says
-how many and from which byte: up to 0.21.0 they were left out of the length and
-the result was `BIT-EXACT`. The reference has no header that `compare` reads:
-its channels and sampling frequency are not checked, only its samples and
-its length.
+how many and from which byte; so does a comparison of an AC-3 or E-AC-3 stream
+in which a sample of either side is not a finite number, with how many and
+where the first is, whatever the other side holds there. Up to 0.21.0 both were
+a match, and so was an empty reference to a programme without a sample. A
+stream of that family whose sampling frequency changes matches no reference
+(exit 7), though every sample may agree: the run says where it changes first. A
+`--reference-skip` past the end of the reference is an error (exit 2) for either
+family. The reference has no header that `compare` reads: its channels and
+sampling frequency are not checked, only its samples and its length.
