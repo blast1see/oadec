@@ -36,10 +36,16 @@ Semantic Versioning.
   never a DAMF set of old and new files together. An output that takes the place
   of an earlier one is forced to the disk first, which takes longer: 0.07 s for
   69 MB of samples and 0.19 s for a DAMF set of 199 MB on the disk measured.
+  Where one run writes several files that replace earlier ones (`-p all`,
+  `thd-demux --core`, `split --loss-report`), all of them are on the disk before
+  the first is moved, so that one that cannot be written leaves every earlier
+  file.
 - A `--metadata-only` decode that fails leaves no file. It could take away an
   earlier set.
 - An output whose name another output of the command could take for its partial
   file is refused, exit 2. So is one that standard output is redirected to.
+  Two outputs that both exist, where the system does not tell whether they are
+  one file, are refused as well.
 - `eac3-joc-config`, `eac3-joc-offset` and `repair` exit 2, and leave the
   earlier file, where the input holds nothing they work on.
 - **An AC-3 or E-AC-3 stream whose sampling frequency changes part way no
