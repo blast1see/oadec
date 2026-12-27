@@ -448,22 +448,36 @@ fn r19_p8_every_programme_loses_its_own() {
 /// A frame of mono E-AC-3 of one block, 256 samples: its coefficients have no
 /// bits, and what it decodes to is the dither in their place.
 fn one_block() -> Vec<u8> {
+    one_block_of(0, 0, 62)
+}
+
+/// Such a frame that is whole and does not decode: its exponents fall below
+/// nought.
+fn unreadable() -> Vec<u8> {
+    one_block_of(0, 0, 0)
+}
+
+/// Such a frame of the stream type `strmtyp`, the rate `fscod` and the exponents
+/// `differences`, three to a group.
+fn one_block_of(strmtyp: u64, fscod: u64, differences: u64) -> Vec<u8> {
     const BYTES: usize = 64;
     let mut w = oadec_synth::bits::BitWriter::new();
     for (bits, value) in [
         // syncword; strmtyp, substreamid, frmsiz, fscod, numblkscod, acmod,
         // lfeon, bsid, dialnorm, compre
         (16, 0x0B77),
-        (2, 0),
+        (2, strmtyp),
         (3, 0),
         (11, BYTES as u64 / 2 - 1),
-        (2, 0),
+        (2, fscod),
         (2, 0),
         (3, 1),
         (1, 0),
         (5, 16),
         (5, 31),
         (1, 0),
+        // chanmape of a dependent substream
+        (u32::from(strmtyp == 1), 0),
         // mixmdate, infomdate, convsync, addbsie
         (4, 0),
         // snroffststrg, and the eight flags of the frame, all 0
@@ -481,9 +495,9 @@ fn one_block() -> Vec<u8> {
     ] {
         w.put(bits, value);
     }
-    // 73 coefficients in 24 groups of three differences of 0
+    // 73 coefficients in 24 groups of three differences, of 0 where the group is 62
     for _ in 0..24 {
-        w.put(7, 62);
+        w.put(7, differences);
     }
     // gainrng, convsnroffste
     w.put(3, 0);
@@ -533,8 +547,190 @@ fn r19_p8_a_stream_of_256_samples_is_a_file_of_none() {
     }
 }
 
+/// The samples of the one WAVE file or stream of floats `bytes`.
+fn no_sample(bytes: &[u8]) -> bool {
+    bytes.windows(4).any(|w| w == b"data") && bytes.ends_with(b"data\0\0\0\0")
+        || bytes.ends_with(b"data\xFF\xFF\xFF\xFF")
+}
+
+/// An output that ends before the stream does is partial, and is there, where
+/// all it would hold is the delay that was left out: the decode did come to
+/// samples. Its record says what the record of the output with the delay says,
+/// but for the length.
+#[test]
+fn r19_p8_a_cut_stream_of_256_samples_is_a_partial_output() {
+    let (one, slow) = (one_block(), one_block_of(0, 1, 62));
+    let two = fixture("eac3-20-48000.ec3");
+    let mut second = [&one[..], &one[..40]].concat();
+    second[..64].copy_from_slice(&programme_1(&one));
+    let cut = [&one[..], &one[..40]].concat();
+    let rate = [&one[..], &slow].concat();
+    let split: &[&str] = &["--on-layout-change", "split"];
+    for (what, stream, args, reason) in [
+        ("cut", cut.clone(), &[][..], "input_cut"),
+        ("cut mono", cut.clone(), &["--split-mono"], "input_cut"),
+        ("rate", rate.clone(), &[], "layout_change"),
+        (
+            "channels",
+            [&one[..], &two].concat(),
+            &["--on-layout-change", "stop"],
+            "layout_change",
+        ),
+        (
+            "parts",
+            [&rate[..], &one[..40]].concat(),
+            split,
+            "input_cut",
+        ),
+        (
+            "members",
+            [&one[..], &second].concat(),
+            &["--programme", "all"],
+            "input_cut",
+        ),
+    ] {
+        for way in ["json", "events", "stdout"] {
+            if way == "stdout" && matches!(what, "cut mono" | "parts" | "members") {
+                continue;
+            }
+            let dir = Dir::new();
+            let input = dir.input(&stream);
+            let decode = |stem: &str, more: &[&str]| {
+                let what = format!("{what} {way} {stem}");
+                let (out, log) = (dir.at(&format!("{stem}.wav")), dir.at("log.jsonl"));
+                let line = match way {
+                    "json" => vec!["decode", &input, "-o", &out, "--json"],
+                    "events" => vec!["decode", &input, "-o", &out, "--events", &log],
+                    _ => vec!["decode", "-", "-o", "-", "--events", &log],
+                };
+                let ran = run(
+                    &[&line[..], args, more].concat(),
+                    (way == "stdout").then_some(&stream[..]),
+                );
+                assert_eq!(ran.status.code(), Some(7), "{what}: {}", said(&ran));
+                let delivery = if way == "json" {
+                    let report: Value = serde_json::from_slice(&ran.stdout).unwrap();
+                    report["delivery"].clone()
+                } else {
+                    finish(&log)["delivery"].clone()
+                };
+                let outputs = if way == "stdout" {
+                    vec![ran.stdout]
+                } else {
+                    dir.files(stem).into_iter().map(|(_, b)| b).collect()
+                };
+                (delivery, outputs)
+            };
+            let ((on, files), (off, whole)) = (decode("on", &[DROP]), decode("off", &[]));
+            assert_eq!(on["status"], "partial", "{what} {way}: {on}");
+            assert_eq!(on["reason"], reason, "{what} {way}: {on}");
+            for same in ["status", "reason"] {
+                assert_eq!(on[same], off[same], "{what} {way}: {on} {off}");
+            }
+            let listed = |d: &Value| d["files"].as_array().unwrap().len();
+            assert_eq!(listed(&on), listed(&off), "{what} {way}: {on} {off}");
+            assert_eq!(files.len(), whole.len(), "{what} {way}");
+            assert_eq!(files.len(), listed(&on), "{what} {way}");
+            assert!(files.iter().all(|f| no_sample(f)), "{what} {way}");
+            assert_eq!(on["length"]["samples"], 0, "{what} {way}: {on}");
+            assert!(on["length"]["dropped_delay_samples"].as_u64() >= Some(256));
+        }
+    }
+}
+
+/// `frame` as one of programme 1.
+fn programme_1(frame: &[u8]) -> Vec<u8> {
+    let mut frame = frame.to_vec();
+    frame[2] |= 8;
+    fix_crcs(&mut frame).unwrap();
+    frame
+}
+
+/// The last record of a log.
+fn finish(log: &str) -> Value {
+    let log = fs::read_to_string(log).unwrap();
+    serde_json::from_str(log.lines().last().unwrap()).unwrap()
+}
+
+/// What is said of lost frames is of what was written, to a file as to a pipe:
+/// the number of samples, and whether there are any.
+#[test]
+fn r19_p8_what_is_said_of_lost_frames_is_of_what_was_written() {
+    let one = one_block();
+    let damaged = |mut frame: Vec<u8>| {
+        *frame.last_mut().unwrap() ^= 0x5A;
+        frame
+    };
+    let lost = damaged(one.clone());
+    let none = "no audio was written; ";
+    let concealed = "the output contains concealed syncframes; ";
+    for (what, stream, samples, words) in [
+        (
+            "all lost",
+            [unreadable(), lost.clone(), lost.clone()].concat(),
+            512,
+            "; 512 samples written\n",
+        ),
+        (
+            "a dependent lost",
+            [one.clone(), damaged(one_block_of(1, 0, 62))].concat(),
+            0,
+            none,
+        ),
+        (
+            "another rate, a frame lost",
+            [one.clone(), one_block_of(0, 1, 62), lost.clone()].concat(),
+            0,
+            none,
+        ),
+        ("some left", [one, lost].concat(), 256, concealed),
+    ] {
+        let dir = Dir::new();
+        let (input, out) = (dir.input(&stream), dir.at("on.pcm"));
+        let line = ["--format", "pcm", DROP];
+        let to_file = run(&[&["decode", &input, "-o", &out][..], &line].concat(), None);
+        let to_pipe = run(
+            &[&["decode", "-", "-o", "-"][..], &line].concat(),
+            Some(&stream),
+        );
+        assert_eq!(
+            to_pipe.stdout.len(),
+            samples * 4,
+            "{what}: {}",
+            said(&to_pipe)
+        );
+        let files = dir.files("on");
+        assert_eq!(files.len(), 1, "{what}: {}", said(&to_file));
+        assert_eq!(files[0].1.len(), samples * 4, "{what}");
+        for ran in [to_file, to_pipe] {
+            assert_eq!(ran.status.code(), Some(7), "{what}: {}", said(&ran));
+            assert!(said(&ran).contains(words), "{what}: {}", said(&ran));
+            if words == none {
+                assert!(!said(&ran).contains(concealed), "{what}: {}", said(&ran));
+            }
+        }
+    }
+}
+
+/// A decode from file to file without a report has its own way to the log.
+#[test]
+fn r19_p8_the_log_of_a_decode_from_file_to_file_has_the_count() {
+    let dir = Dir::new();
+    let input = dir.input(&fixture("eac3-20-48000.ec3"));
+    let (out, log) = (dir.at("on.wav"), dir.at("log.jsonl"));
+    let ran = run(
+        &["decode", &input, "-o", &out, "--events", &log, DROP],
+        None,
+    );
+    assert_eq!(ran.status.code(), Some(0), "{}", said(&ran));
+    let length = &finish(&log)["delivery"]["length"];
+    assert_eq!(length["dropped_delay_samples"], DELAY, "{length}");
+    assert_eq!(length["samples"], 8 * 1536 - DELAY, "{length}");
+}
+
 /// The option is of the samples of an AC-3 family stream; everything else
-/// refuses it before it writes anything.
+/// refuses it before it writes anything, and leaves the files that are there
+/// as they were.
 #[test]
 fn r19_p8_the_option_is_refused_where_there_is_no_delay_to_drop() {
     let (truehd, joc) = (fixture("truehd-20-44k.thd"), fixture("authored-scene.ec3"));
@@ -563,6 +759,29 @@ fn r19_p8_the_option_is_refused_where_there_is_no_delay_to_drop() {
             assert_eq!(ran.status.code(), Some(2), "{args:?}: {}", said(&ran));
             assert!(said(&ran).contains(words), "{args:?}: {}", said(&ran));
             assert!(dir.files("out").is_empty(), "{args:?}");
+            let there = [
+                "out.wav",
+                "out.atmos",
+                "out.atmos.audio",
+                "out.atmos.metadata",
+                "out.p0.wav",
+                "out.report",
+            ];
+            for name in there {
+                fs::write(dir.at(name), name).unwrap();
+            }
+            let out = dir.at("out.wav");
+            let report = dir.at("out.report");
+            let line = ["decode", input, "-o", &out, "--report", &report, DROP];
+            let ran = run(&[&line[..], args].concat(), pipe.then_some(&stream[..]));
+            assert_eq!(ran.status.code(), Some(2), "{args:?}: {}", said(&ran));
+            assert_eq!(dir.files("out").len(), there.len(), "{args:?}");
+            for name in there {
+                assert!(
+                    fs::read(dir.at(name)).unwrap() == name.as_bytes(),
+                    "{args:?} {name}"
+                );
+            }
         }
     }
 }

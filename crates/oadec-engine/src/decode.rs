@@ -1331,6 +1331,12 @@ pub trait PcmSink {
     /// What writing gives.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<()>;
 
+    /// A frame decoded to samples, and all of them were left out as was asked
+    /// ([`crate::api::PcmOptions::drop_decoder_delay`]). An output that holds
+    /// none for that is not one the decode never came to: cut short, it is
+    /// partial, and is kept. The others have no use for it.
+    fn left_out(&mut self) {}
+
     /// Every sample is in.
     ///
     /// # Errors

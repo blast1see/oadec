@@ -246,6 +246,9 @@ impl EverySink for Members<'_> {
 
     fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> Result<()> {
         let member = self.member(id)?;
+        if frame.bytes.is_empty() {
+            member.out.left_out();
+        }
         if let Err(e) = member.out.write(frame.bytes) {
             say_not_taken_back(member.out.given_up(), &mut io::stderr())?;
             return Err(e.into());

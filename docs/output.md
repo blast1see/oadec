@@ -38,8 +38,9 @@ much shorter and nothing is put at its end. It is off when absent.
 
 - **With `--on-layout-change split`** a part loses its first 256 samples where
   the decoder begins anew, which is where the sampling frequency changes, or the
-  channels of the core (its `acmod` or `lfeon`). Such a part is what its frames
-  alone decode to with the option. Where only dependent substreams come or go
+  channels of the core (its `acmod` or `lfeon`). After a change of the
+  sampling frequency such a part is what its frames alone decode to with the
+  option. Where only dependent substreams come or go
   the decoder of the core goes on, the part begins in the middle of the sound,
   and nothing is left out. One output that goes on through a change (`fixed`, or
   no value) loses the 256 samples at its beginning alone.
@@ -49,7 +50,8 @@ much shorter and nothing is put at its end. It is off when absent.
   option. Units, byte offsets and the durations of the stream are those of the
   stream, as without it, and so is the exit code.
 - **A stream of 256 samples or fewer** gives an output with no sample in it, and
-  exits as it does without the option.
+  exits as it does without the option. Where the stream is cut, or the output
+  ends at a change, that output is partial, as it is without the option.
 - **Refused, exit 2:** a TrueHD stream, whose decode has no such delay, and
   `--format damf`, `--format adm` and `--render`, which never have it.
 

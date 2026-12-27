@@ -1987,6 +1987,10 @@ impl PcmSink for PcmFile {
         Self::finish_together(&mut [self])
     }
 
+    fn left_out(&mut self) {
+        self.sampled = true;
+    }
+
     fn ends_early(&mut self, why: Cut) {
         self.cut.get_or_insert(why);
     }

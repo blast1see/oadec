@@ -311,7 +311,8 @@ pub struct PcmFrame<'a> {
     /// The unit they were decoded from, counted from 0.
     pub unit: u64,
     /// Every channel of every sample in turn, little-endian: the bytes a
-    /// headerless file of the decode holds.
+    /// headerless file of the decode holds. Empty where every sample of the
+    /// unit was left out ([`PcmOptions::drop_decoder_delay`]).
     pub bytes: &'a [u8],
 }
 
@@ -1643,10 +1644,6 @@ impl Out {
                 eac3::pcm_silence(leading, channels, |bytes| {
                     sink.pcm(id, PcmFrame { unit, bytes })
                 })?;
-                if bytes.is_empty() {
-                    // the whole group was the delay left out
-                    return Ok(());
-                }
                 sink.pcm(
                     id,
                     PcmFrame {
@@ -2036,6 +2033,7 @@ impl Ac3Lane {
             return Err(crate::info::no_stream_named(&options.name));
         };
         report.dropped_delay = groups.delay.dropped;
+        report.written = groups.samples;
         let mut unlisted = Vec::new();
         crate::verify::visit_unlisted(report.diagnostics(), |kind, count| {
             unlisted.push((kind, count));

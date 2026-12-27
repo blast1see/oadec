@@ -174,7 +174,11 @@ impl Parts {
 
     /// Writes samples of the part being written.
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.file()?.write(bytes)?;
+        let file = self.file()?;
+        if bytes.is_empty() {
+            file.left_out();
+        }
+        file.write(bytes)?;
         self.written += (bytes.len() / self.frame_bytes.max(1)) as u64;
         Ok(())
     }
@@ -334,6 +338,8 @@ struct Streamed {
     frame_bytes: u64,
     /// Bytes of the samples, as the decode handed them over.
     taken: u64,
+    /// Whether the decode came to samples, written or left out as was asked.
+    sampled: bool,
     cut: Option<Reason>,
 }
 
@@ -341,7 +347,7 @@ impl Streamed {
     /// Records the output as that of a file is: one that did not open, or was
     /// cut before its first sample, is none.
     fn record(&self, record: &Record) {
-        if self.rate == 0 || (self.taken == 0 && self.cut.is_some()) {
+        if self.rate == 0 || (!self.sampled && self.cut.is_some()) {
             return;
         }
         let file = OutputFile {
@@ -511,6 +517,7 @@ impl StreamSink for Sink<'_> {
                 out.write_all(bytes).map_err(Self::stdout_error)?;
                 self.written += bytes.len() as u64;
                 self.streamed.taken += frame.bytes.len() as u64;
+                self.streamed.sampled = true;
             }
         }
         Ok(())

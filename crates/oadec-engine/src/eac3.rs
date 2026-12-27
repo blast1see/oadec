@@ -4396,6 +4396,7 @@ pub(crate) fn report_concealment(
 fn print_pass(
     name: &str,
     p: &Pass,
+    dropped_delay: u64,
     sync_errors: u64,
     skipped: u64,
     elapsed: f64,
@@ -4410,7 +4411,7 @@ fn print_pass(
                 err,
                 "{name}: {} E-AC-3 syncframes concealed after CRC failure; {} samples written",
                 p.crc_concealed + p.headers_lost,
-                p.samples
+                p.samples - dropped_delay
             )?;
         } else {
             writeln!(err, "{}", no_frames(name))?;
@@ -4962,6 +4963,8 @@ pub struct Report {
     stopped: Option<(RateStop, u64)>,
     /// Samples of the decoder's delay left out of the output, per channel.
     pub(crate) dropped_delay: u64,
+    /// Samples a decode wrote, per channel.
+    pub(crate) written: u64,
 }
 
 /// What `verify` may be told about the rules of an AC-3 family stream.
@@ -5131,6 +5134,7 @@ fn report_of(
         fail_on: options.fail_on,
         stopped: None,
         dropped_delay: 0,
+        written: 0,
     })
 }
 
@@ -5259,6 +5263,7 @@ impl Report {
             fail_on: Severity::Error,
             stopped: None,
             dropped_delay: 0,
+            written: 0,
         })
     }
 
@@ -5309,6 +5314,7 @@ impl Report {
         print_pass(
             &self.name,
             &self.pass,
+            self.dropped_delay,
             self.sync_errors,
             self.skipped,
             self.elapsed,
@@ -5500,7 +5506,7 @@ pub fn decode(
     source.record().dropped_delay(None, report.dropped_delay);
     if report.conceals() {
         Ok(
-            report_concealment(&findings, report.pass.samples > 0, false, err)?
+            report_concealment(&findings, report.written > 0, false, err)?
                 == crate::integrity::Verdict::Clean,
         )
     } else {
@@ -5637,6 +5643,9 @@ pub fn decode_into(
         let silent = frame.leading_silence - delay.take(frame.leading_silence);
         pcm_silence(silent, opened.len(), |chunk| sink.write(chunk))?;
         let cut = delay.take(frame.samples() as u64);
+        if cut == frame.samples() as u64 {
+            sink.left_out();
+        }
         sink.write(&bytes[cut as usize * opened.len() * size_of::<f32>()..])?;
         written += silent + frame.samples() as u64 - cut;
         Ok(())
@@ -5667,6 +5676,7 @@ pub fn decode_into(
         fail_on: Severity::Error,
         stopped,
         dropped_delay: delay.dropped,
+        written,
     })
 }
 
@@ -6024,6 +6034,7 @@ pub fn compare(
     print_pass(
         source.name(),
         &p,
+        0,
         sync_errors,
         skipped,
         elapsed,
