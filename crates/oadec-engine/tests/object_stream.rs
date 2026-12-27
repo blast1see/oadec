@@ -504,6 +504,49 @@ fn joc_missing_dependents_hold_the_matrices_and_continue() {
     }
 }
 
+/// A dependent frame that would not decode is in no group: it is said beside
+/// the group it belonged to, and the metadata carrier it was does not pass
+/// for sound where its checksum failed.
+#[test]
+fn joc_names_a_dependent_frame_that_would_not_decode() {
+    let says = "count: 1, reason: \"E-AC-3 dependent frame could not be decoded\"";
+    let clean = carrier::fixture(FIXTURE_512);
+    let (at, header) = carrier::groups(&clean).unwrap()[3][1].clone();
+    for (policy, crc_holds, status) in [
+        (OnCrcError::Decode, false, CarrierCrc::Failed),
+        (OnCrcError::Decode, true, CarrierCrc::Valid),
+        (OnCrcError::Conceal, false, CarrierCrc::Concealed),
+        (OnCrcError::Conceal, true, CarrierCrc::Valid),
+    ] {
+        let label = format!("{policy:?} {crc_holds}");
+        let mut bytes = clean.clone();
+        let frame = &mut bytes[at..at + header.frame_bytes];
+        frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+        if crc_holds {
+            oadec_eac3::repair::fix_crcs(frame).unwrap();
+        }
+        let mut options = ObjectStreamOptions::default();
+        options.on_crc_error = Some(policy);
+        let mut out = Capture::default();
+        decode_object_reader(&bytes[..], &options, &mut out).unwrap();
+        let named: Vec<_> = out.events.iter().filter(|e| e.contains(says)).collect();
+        // a withheld frame was not asked to decode
+        if status == CarrierCrc::Concealed {
+            assert!(named.is_empty(), "{label}: {named:?}");
+        } else {
+            assert_eq!(named.len(), 1, "{label}: {:?}", out.events);
+            assert!(
+                named[0].contains("Damaged { unit: 3,"),
+                "{label}: {named:?}"
+            );
+        }
+        for &(unit, told) in &out.groups {
+            let expected = if unit == 3 { status } else { CarrierCrc::Valid };
+            assert_eq!(told, expected, "{label}: group {unit}");
+        }
+    }
+}
+
 #[test]
 fn joc_separately_reports_demux_and_sequence_counters() {
     let clean = carrier::fixture(FIXTURE_512);

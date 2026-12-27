@@ -1756,7 +1756,7 @@ impl JocStream {
         let carrier = &frame.metadata_part().decoded;
         let crc = if carrier.crc_concealed {
             CarrierCrc::Concealed
-        } else if carrier.crc_ok {
+        } else if frame.undecoded_carrier_crc.unwrap_or(carrier.crc_ok) {
             CarrierCrc::Valid
         } else {
             CarrierCrc::Failed
@@ -1848,6 +1848,11 @@ impl JocStream {
             })
             .count();
         out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
+        out.damaged(
+            unit,
+            u64::from(frame.undecoded_dependents),
+            "E-AC-3 dependent frame could not be decoded",
+        )?;
         out.damaged(
             unit,
             u64::from(frame.layout_changed),
