@@ -1394,6 +1394,12 @@ fn every_delivery_says_what_is_missing() {
             assert_eq!(said, times, "{args:?}: {err}");
         }
     }
+    for pipe in [None, Some(bytes.as_slice())] {
+        let args = ["--format", "damf", "--metadata-only", "-o", target];
+        let err = run("decode", &path, pipe, &args).stderr;
+        let err = String::from_utf8_lossy(&err);
+        assert_eq!(err.matches(&line).count(), 1, "metadata only: {err}");
+    }
     let verify = run("verify", &path, None, &[]);
     let text = String::from_utf8_lossy(&verify.stdout);
     assert!(
@@ -1428,6 +1434,20 @@ fn a_gap_filled_with_silence_is_said_where_the_sound_goes_on() {
     let verify = run("verify", &path, None, &[]);
     let text = String::from_utf8_lossy(&verify.stdout);
     assert!(text.contains(&format!("{place}, {how}\n")), "{text}");
+
+    // and so without the samples, the silence counted for a place after it
+    for unit in &mut units[20..24] {
+        unit.fill(0);
+    }
+    std::fs::write(&path, units.concat()).unwrap();
+    let damf = ["--format", "damf", "-o", target.to_str().unwrap()];
+    for more in [&[][..], &["--metadata-only"]] {
+        let out = run("decode", &path, None, &[&damf, more].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&line), "{more:?}: {err}");
+        let next = "(output sample 960), by the output timing, modulo 65536 samples; filled";
+        assert!(err.contains(next), "{more:?}: {err}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1468,6 +1488,45 @@ fn a_unit_that_does_not_read_is_not_missing() {
     let byte: usize = units[..before + 7].iter().map(Vec::len).sum();
     let place = (byte as u64, Some(80), "output_timing");
     assert_eq!(missing(&verify(&units)), [place]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bytes skipped right before a unit whose directory does not read are a
+/// place of no known length, with the samples and without.
+#[test]
+fn skipped_bytes_before_a_unit_that_does_not_read_are_told_without_samples() {
+    let dir = temp("missing-lost");
+    let scene = Scene::new(48_000, SHORT);
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    for unit in &mut units[9..16] {
+        unit.fill(0);
+    }
+    // segments that end past the unit, behind a sound major sync
+    let unit = &mut units[16];
+    let au = AccessUnit::parse(unit, None).unwrap().0;
+    let directory = au.segments_start - 2 * au.directory.len()..au.segments_start;
+    for entry in unit[directory.clone()].as_chunks_mut::<2>().0 {
+        *entry = [entry[0] | 0x0F, 0xFF];
+    }
+    unit[0] &= 0x0F;
+    let fold = unit[..4].iter().chain(&unit[directory]);
+    let fold = fold.fold(0, |x, b| x ^ (b >> 4) ^ (b & 0x0F));
+    unit[0] |= (fold ^ 0x0F) << 4;
+    let path = dir.join("input.thd");
+    std::fs::write(&path, units.concat()).unwrap();
+    let byte: usize = units[..16].iter().map(Vec::len).sum();
+    let target = dir.join("out");
+    let said = |more: &[&str]| -> Vec<String> {
+        let args = ["--format", "damf", "-o", target.to_str().unwrap()];
+        let out = run("decode", &path, None, &[&args, more].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let lines = err.lines().filter(|l| l.starts_with("missing: "));
+        lines.map(str::to_string).collect()
+    };
+    let with_samples = said(&[]);
+    let place = format!("missing: an unknown length before byte {byte} (output sample 360): bytes");
+    assert!(with_samples[0].starts_with(&place), "{with_samples:?}");
+    assert_eq!(said(&["--metadata-only"]), with_samples);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

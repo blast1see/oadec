@@ -8,6 +8,8 @@ use oadec_truehd::{
 };
 
 use crate::decode::{gap_samples, segment_checks, source_of};
+use crate::integrity::{Missing, MissingBasis};
+use crate::missing::{self, MissingList};
 
 #[derive(Default)]
 pub(super) struct Clock {
@@ -22,6 +24,12 @@ pub(super) struct Clock {
     damaged: [bool; 4],
     pub(super) concealed: u64,
     pub(super) checksum_faults: u64,
+    /// Samples of a whole access unit.
+    per_unit: u64,
+    /// Samples given so far, silence among them.
+    position: u64,
+    /// Where access units are missing.
+    pub(super) missing: MissingList,
 }
 
 pub(super) struct Span {
@@ -44,8 +52,19 @@ impl Clock {
         self.replay.reset();
         self.previous_segments.clear();
         self.previous_ends.clear();
+        if self.given != 0 && unit.gap_before.is_some() {
+            // it has no restart header that says what was in the bytes
+            self.missing.push(Missing {
+                byte_offset: unit.offset,
+                sample: Some(self.position),
+                samples: None,
+                filled: false,
+                basis: MissingBasis::SkippedBytes,
+            });
+        }
         self.given += 1;
         self.concealed += 1;
+        self.position += self.per_unit;
         if let Some(timing) = &mut self.timing {
             if let Some(header) = unit.bytes.get(..4) {
                 let length_words = u16::from_be_bytes([header[0], header[1]]) & 0xfff;
@@ -142,6 +161,7 @@ impl Clock {
                 timing.restart_header(i, header.output_timing);
             }
         }
+        self.per_unit = u64::from(config.samples_per_au);
         let mut top_timing = None;
         if let Some(parsed) = parsed {
             for header in parsed.blocks.into_iter().filter_map(|block| block.restart) {
@@ -154,6 +174,7 @@ impl Clock {
         }
         let late_channel_change = visible_channels.is_some() && self.channels != visible_channels;
         timing.end_unit();
+        let branch = timing.unit_branch();
 
         let segments = &unit.bytes[au.segments_start..au.segments_end()];
         let repeated = if keep_duplicates {
@@ -180,6 +201,23 @@ impl Clock {
             .unwrap_or_default(),
             _ => 0,
         };
+        if self.given != 0
+            && let Some((samples, basis)) = missing::before_unit(
+                unit.gap_before.map(|gap| gap.bytes),
+                top_timing.and_then(|r| r.output_delta),
+                branch,
+                self.bytes as f64 / self.units as f64,
+                u32::from(config.samples_per_au),
+            )
+        {
+            self.missing.push(Missing {
+                byte_offset: unit.offset,
+                sample: Some(self.position + before),
+                samples,
+                filled: before > 0 && samples.is_some(),
+                basis,
+            });
+        }
         self.given += 1;
         if concealed {
             self.concealed += 1;
@@ -195,6 +233,7 @@ impl Clock {
         } else {
             u64::from(config.samples_per_au.saturating_sub(trimmed))
         };
+        self.position += before + samples;
         Ok(Some(Span {
             before,
             samples,

@@ -1045,8 +1045,7 @@ After a place that is not filled, the output goes on with the next unit, and
 the object metadata of that unit stays on its samples: the sound after it is
 the sound of the whole stream, that much earlier. A render with
 `--render-timing player` updates its gains on a grid of 64 output samples, on
-which the units after the place then lie elsewhere. `--metadata-only` does not
-follow the clock and names no place.
+which the units after the place then lie elsewhere.
 
 A decode gives every access unit its frame at a jump, valid or not, the unit
 the jump is in included, and the output moves on one frame for each unit. The
