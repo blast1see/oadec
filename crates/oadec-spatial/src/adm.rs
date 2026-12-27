@@ -337,9 +337,10 @@ impl Events for MemoryEvents {
 /// [`AdmWriter::finish`]: memory unless a store is given.
 #[derive(Debug)]
 pub struct AdmWriter<E: Events = MemoryEvents> {
-    /// The file made, beside its name until it is whole.
-    staged: Staged,
     out: BufWriter<File>,
+    /// The file made, beside its name until it is whole. It is dropped after
+    /// `out`, which has it open.
+    staged: Staged,
     sample_rate: u32,
     channels: usize,
     slots: Vec<Slot>,

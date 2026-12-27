@@ -248,24 +248,12 @@ impl Staged {
     /// output is to leave alone.
     ///
     /// # Errors
-    /// Those of [`Staged::create`], and where the name is taken by what is no
-    /// file.
+    /// Those of [`Staged::create`].
     pub fn create_over_link(path: &Path) -> io::Result<(Self, File)> {
-        if has_no_file_name(path) {
+        if !path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
             return Self::create(path);
         }
-        let old = match path.symlink_metadata() {
-            Ok(m) if m.is_file() => Some(open_to_write(path)?),
-            Ok(m) if m.is_symlink() => None,
-            Ok(_) => {
-                return Err(io::Error::other(
-                    "the name is taken by something other than a file",
-                ));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let (mut staged, file) = Self::make(path, path.to_path_buf(), old.as_ref())?;
+        let (mut staged, file) = Self::make(path, path.to_path_buf(), None)?;
         staged.over_link = true;
         Ok((staged, file))
     }

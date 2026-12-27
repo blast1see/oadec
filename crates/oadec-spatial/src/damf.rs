@@ -303,12 +303,13 @@ pub struct DamfSummary {
 /// leaves nothing, and the set that was there as it was.
 #[derive(Debug)]
 pub struct DamfWriter {
-    /// The files made, the `.atmos` file first.
-    staged: Vec<Staged>,
     header: Header,
     atmos: File,
     audio: Audio,
     metadata: BufWriter<File>,
+    /// The files made, the `.atmos` file first. They are dropped after their
+    /// writers, which have them open.
+    staged: Vec<Staged>,
     /// Audio channel of each element in stream order.
     slots: Vec<Slot>,
     channels: usize,
