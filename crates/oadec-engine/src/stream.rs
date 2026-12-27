@@ -1782,12 +1782,15 @@ impl Groups {
         let mut bytes = Vec::new();
         eac3::interleave(&mut bytes, &pcm, &self.order, frame.samples());
         self.samples += frame.leading_silence + frame.samples() as u64;
-        self.told.push(Out::Pcm(
-            frame.index,
-            bytes,
-            frame.leading_silence,
-            self.channels.len(),
-        ));
+        let channels = self.channels.len();
+        let mut leading = frame.leading_silence;
+        let tail = eac3::tail(frame, self.core_only, &self.channels, &self.order);
+        if let Some((tail, samples)) = tail {
+            self.told.push(Out::Pcm(frame.index, tail, 0, channels));
+            leading -= samples;
+        }
+        self.told
+            .push(Out::Pcm(frame.index, bytes, leading, channels));
         Ok(())
     }
 }

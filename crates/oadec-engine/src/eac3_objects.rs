@@ -1282,12 +1282,16 @@ impl Pipeline {
         self.frame(&channels, joc);
     }
 
-    /// A frame group of `samples` that is missing, of silence: the matrices
-    /// hold and the counter moves on, as at a concealed one.
-    fn feed_silence(&mut self, channels: usize, samples: usize) {
+    /// A frame group that is missing before `frame`, of silence: the matrices
+    /// hold and the counter moves on, as at a concealed one. The `first` has
+    /// what the group before the place still had to give.
+    fn feed_silence(&mut self, frame: &ProgramFrame, first: bool) {
+        if let Some(tail) = frame.tail().filter(|_| first) {
+            return self.feed_group(tail, None, true);
+        }
         self.advance_concealed_sequence();
-        let zeros = vec![0.0; samples];
-        self.frame(&vec![zeros.as_slice(); channels], None);
+        let zeros = vec![0.0; frame.samples()];
+        self.frame(&vec![zeros.as_slice(); frame.channels()], None);
     }
 
     fn flush_rows(&mut self, core_samples: u64, rows_written: u64) -> usize {
@@ -2456,7 +2460,9 @@ pub fn write_as(
         core.samples = false;
     }
     let policy = opts.joc.on_crc_error.unwrap_or_default();
-    let mut decoder = ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy);
+    let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
+        .with_crc_policy(policy)
+        .keeping_seams(opts.fill_missing);
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
@@ -2562,8 +2568,8 @@ pub fn write_as(
         if let Some(Some(Fill::Filled(groups))) = asked
             && let Some((pl, w)) = pipeline.as_mut().zip(sink.as_mut())
         {
-            for _ in 0..groups {
-                pl.feed_silence(frame.channels(), frame.samples());
+            for group in 0..groups {
+                pl.feed_silence(frame, group == 0);
                 let n = pl.ready_rows();
                 let elements = pl.take_rows(n, &mut rows);
                 fade_object_start(&mut rows, elements, rows_written, fade_start);

@@ -513,9 +513,65 @@ pub struct ProgramFrame {
     /// layout: the programme's channels materialised, with silence where this
     /// group had nothing.
     filled: Vec<Vec<f32>>,
+    /// See [`Self::tail`].
+    tail: Option<Box<Self>>,
 }
 
 impl ProgramFrame {
+    /// Puts the silence of `groups` missing frame groups before this one, and
+    /// parts what this group shares with the one before the place, where
+    /// each side then is what it is without the other. The decoder has to
+    /// keep the parts ([`ProgramDecoder::keeping_seams`]), and neither group
+    /// may have changed the channels ([`Self::layout_changed`]).
+    pub fn put_silence_before(&mut self, groups: u64) {
+        self.leading_silence += groups * self.samples() as u64;
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for part in &mut self.parts {
+            let samples = part.decoded.header.samples();
+            let mut decoded = Decoded {
+                pcm: Vec::new(),
+                skip_fields: Vec::new(),
+                seams: Vec::new(),
+                ..part.decoded.clone()
+            };
+            let seams = std::mem::take(&mut part.decoded.seams);
+            for (pcm, seam) in part.decoded.pcm.iter_mut().zip(&seams) {
+                pcm[..seam.own.len()].copy_from_slice(&seam.own);
+                let mut tail = seam.before.to_vec();
+                tail.resize(samples, 0.0);
+                decoded.pcm.push(tail);
+            }
+            parts.push(Part {
+                key: part.key,
+                locations: part.locations.clone(),
+                lfe_implied: part.lfe_implied,
+                decoded,
+            });
+        }
+        self.tail = Some(Box::new(Self {
+            index: self.index,
+            offset: self.offset,
+            leading_silence: 0,
+            leading_crc_frames: 0,
+            layout: self.layout.clone(),
+            parts,
+            unresolved_crc: false,
+            undecoded_dependents: 0,
+            undecoded_carrier_crc: None,
+            layout_changed: false,
+            filled: Vec::new(),
+            tail: None,
+        }));
+    }
+
+    /// The first group of the silence [`Self::put_silence_before`] put before
+    /// this one: what the group before the place still had to give, and
+    /// silence after it. [`Self::leading_silence`] counts its samples.
+    #[must_use]
+    pub fn tail(&self) -> Option<&Self> {
+        self.tail.as_deref()
+    }
+
     /// The independent substream of the group.
     #[must_use]
     pub fn core(&self) -> &Decoded {
@@ -1122,6 +1178,8 @@ pub struct ProgramDecoder {
     /// The enhanced coupling model every decoder of the programme is told
     /// ([`Self::with_ecpl_model`]).
     ecpl_model: ecpl::Model,
+    /// See [`Self::keeping_seams`].
+    seams: bool,
 }
 
 impl ProgramDecoder {
@@ -1170,7 +1228,17 @@ impl ProgramDecoder {
             core_scope: ProgrammeScope::Unknown,
             decorrelated: Vec::new(),
             ecpl_model: ecpl::Model::Off,
+            seams: false,
         }
+    }
+
+    /// This decoder, if `on`, so that silence can be put before the groups it
+    /// hands out ([`ProgramFrame::put_silence_before`]). Given before the
+    /// first frame.
+    #[must_use]
+    pub fn keeping_seams(mut self, on: bool) -> Self {
+        self.seams = on;
+        self
     }
 
     /// This decoder, with `model` laid over the amplitude-only reading of
@@ -1224,6 +1292,9 @@ impl ProgramDecoder {
         }
         dec.set_aht_coupling_fill(self.config.aht_coupling_fill);
         dec.set_on_crc_error(self.on_crc_error);
+        if self.seams {
+            dec.keep_seams();
+        }
         dec
     }
 
@@ -2090,6 +2161,7 @@ impl ProgramDecoder {
                 undecoded_carrier_crc: g.undecoded_carrier_crc,
                 layout_changed,
                 filled: Vec::new(),
+                tail: None,
             });
         }
         let programme = self.layout.get_or_insert_with(|| layout.clone());
@@ -2144,6 +2216,7 @@ impl ProgramDecoder {
             undecoded_carrier_crc: g.undecoded_carrier_crc,
             layout_changed,
             filled,
+            tail: None,
         })
     }
 }
@@ -2690,6 +2763,7 @@ mod tests {
             crc_concealed: false,
             header_lost: false,
             breaches: Vec::new(),
+            seams: Vec::new(),
         }
     }
 

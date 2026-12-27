@@ -920,6 +920,25 @@ pub(crate) fn interleave(bytes: &mut Vec<u8>, pcm: &[&[f32]], order: &[usize], s
     }
 }
 
+/// The first samples of the silence before `frame`, interleaved: what the
+/// group before a filled place still had to give ([`ProgramFrame::tail`]).
+/// `opened` and `order` are the channels of the output and their order.
+pub(crate) fn tail(
+    frame: &ProgramFrame,
+    core_only: bool,
+    opened: &[ChannelLoc],
+    order: &[usize],
+) -> Option<(Vec<u8>, u64)> {
+    let tail = frame.tail()?;
+    let samples = tail.samples();
+    let silence = vec![0.0; samples];
+    let (chans, pcm) = output_channels(tail, core_only);
+    let pcm = fit_channels(opened, &chans, pcm, &silence);
+    let mut bytes = Vec::new();
+    interleave(&mut bytes, &pcm, order, samples);
+    Some((bytes, samples as u64))
+}
+
 pub(crate) fn pcm_silence<E>(
     mut samples: u64,
     channels: usize,
@@ -3174,6 +3193,7 @@ impl Walk {
     /// This walk, for a decode that fills what is missing if `on`.
     pub(crate) fn fill_missing(mut self, on: bool) -> Self {
         self.filler = on.then(Filler::default);
+        self.dec = self.dec.keeping_seams(on);
         self
     }
 
@@ -3259,7 +3279,8 @@ impl Walk {
         self.settle(None, on_pcm)?;
         self.close(Location::byte(offset), on_pcm)?;
         self.dec = ProgramDecoder::with_config(self.opts, self.dec.config())
-            .with_crc_policy(self.on_crc_error);
+            .with_crc_policy(self.on_crc_error)
+            .keeping_seams(self.filler.is_some());
         self.seen = ProgramSeen::default();
         self.groups_before = self.next_group;
         // the substreams of the access unit are held to its first
@@ -5684,9 +5705,12 @@ pub fn decode_into(
         }
         let pcm = fit_channels(&opened, &chans, pcm, &silence);
         interleave(&mut bytes, &pcm, &order, frame.samples());
-        pcm_silence(frame.leading_silence, opened.len(), |chunk| {
-            sink.write(chunk)
-        })?;
+        let mut leading = frame.leading_silence;
+        if let Some((tail, samples)) = tail(frame, opts.core_only, &opened, &order) {
+            sink.write(&tail)?;
+            leading -= samples;
+        }
+        pcm_silence(leading, opened.len(), |chunk| sink.write(chunk))?;
         sink.write(&bytes)?;
         written += frame.leading_silence + frame.samples() as u64;
         Ok(())

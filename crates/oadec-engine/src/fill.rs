@@ -195,7 +195,7 @@ impl Filler {
 
 fn filled(mut frame: ProgramFrame, samples: u64) -> Placed {
     let groups = samples / frame.samples() as u64;
-    frame.leading_silence += samples;
+    frame.put_silence_before(groups);
     (frame, Some(Fill::Filled(groups)))
 }
 

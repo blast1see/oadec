@@ -1195,15 +1195,19 @@ and a loss and a branch then look alike: it is told and not filled.
 branches there, but the counter is the only clock, so it has to bear itself
 out. A place is filled where
 
-* the counter moves on by no more than half a turn, 511 groups;
-* it followed on in the group before the place, and does in the group after
-  it, so that one group out of its order moves nothing;
-* the frames on both sides pass their checksums and carry one JOC payload
-  each;
+* its length is known by the rule of
+  [`eac3.md`](eac3.md#what-is-missing-from-the-stream): the two groups touch,
+  byte to byte, have one JOC payload each, and the counter moves on by no more
+  than half a turn, 511 groups;
+* the counter followed on in the group before the place, and does in the group
+  after the one behind it, so that one group out of its order moves nothing;
+* every frame of these groups passes its checksums, and their JOC payloads
+  read to the end;
 * both sides are of one programme: the same sampling frequency, channels,
-  `dialnorm` and JOC header;
-* the bytes skipped at the place, if any, had no room for more groups than the
-  counter misses.
+  `dialnorm` and JOC header.
+
+A length that is not known is not guessed: where other bytes lie at the place,
+or a group whose counter does not read, nothing is filled.
 
 In a stream without JOC nothing counts the frames, and nothing is filled.
 `verify --expected-seconds SECONDS` holds the length of an AC-3 or E-AC-3
@@ -1229,17 +1233,29 @@ What the output holds there:
   silence, a ramp that has begun runs on, and the next event is on the sample
   it is on in the whole stream. The matrices of a JOC decode hold as they do
   at a concealed frame.
-* The edges are hard: nothing is faded, so that every sample outside the
-  silence is the stream's. Units and groups taken out of the reference streams
-  at random left a median step of -35 dBFS where the sound comes back in a
-  TrueHD stream (116 places) and of -40 dBFS at either edge in a JOC one (46).
-  In more than half of the places it is larger than any step from sample to
-  sample the sound has within 50 ms, so a click can be heard. Without the
-  option the overlap of the E-AC-3 transform joins the two ends with no such
-  step. That overlap is of 256 samples: the first 256 after the silence still
-  mix the ends of the two sides, and so do the first 1 536 in the objects of a
-  JOC stream, whose filter banks reach further. All after them are the whole
-  stream's.
+* The edges in a TrueHD stream are hard: nothing is faded, so that every
+  sample outside the silence is the stream's. Units taken out of the reference
+  streams at random left a median step of -35 dBFS where the sound comes back
+  (116 places). In more than half of the places it is larger than any step from
+  sample to sample the sound has within 50 ms, so a click can be heard. In a
+  JOC stream the transform's own window fades the sound out and in, and no
+  place had such a step (46 places).
+* Nothing of one side is heard on the other. A block of an E-AC-3 transform
+  overlaps the next by 256 samples, and those behind the place are the sum of
+  both sides. The two are parted: what the group before the place still had to
+  give fades out in the first 256 samples of the silence, where it belongs,
+  and the group after the place fades in from nothing. For a programme of one
+  substream that is, sample for sample, what the whole stream gives where the
+  missing groups are there and their checksums fail. The first 256 samples
+  after the silence are not the whole stream's, which has the end of a missing
+  group in them; all after them are. The filter banks of the objects of a JOC
+  stream span 1 217 samples more, less than a group, so that they have run
+  empty before the sound comes back, and the objects are the whole stream's
+  from one group after the silence on. A TrueHD unit overlaps nothing, and
+  every sample after the silence is the whole stream's.
+* The one thing that can reach over the silence is the correction of
+  transient pre-noise, which copies from up to 1 536 samples before; none of
+  134 reference streams uses it.
 
 What can still be filled wrongly, because the stream reads the same either way:
 
@@ -1252,8 +1268,7 @@ What can still be filled wrongly, because the stream reads the same either way:
   of a TrueHD one. The little more is filled and the turns are not seen.
 
 `--fill-missing` is refused (exit 2) with `--on-error stop`, which ends at a
-fault, with `--start`, and with `--metadata-only`, which does not read the
-clock.
+fault, with `--start`, and with `--metadata-only`, which writes no samples.
 
 ## A change of configuration
 

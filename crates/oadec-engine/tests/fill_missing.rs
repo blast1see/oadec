@@ -23,8 +23,11 @@ use support::carrier::{self, FIXTURE_512};
 use support::joc_writer::{PayloadSpec, Quant, write_joc};
 
 const SCENE: &str = "../oadec-cli/tests/fixtures/authored-scene.ec3";
+const TONES_71: &str = "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3";
 /// Samples in a frame group.
 const GROUP: usize = 1536;
+/// Samples a group shares with the one after it.
+const OVERLAP: usize = 256;
 /// Frame groups after a cut in which the output still holds something of
 /// what was before it: the overlap of the core and the filter banks.
 const SETTLED: usize = 1;
@@ -34,6 +37,8 @@ struct Written {
     /// The bytes of the samples, and how many of them a sample frame has.
     pcm: Vec<u8>,
     width: usize,
+    /// They are floats, and not of 24 bits.
+    floats: bool,
     /// The DAMF events, each with its sample.
     events: Vec<(usize, String)>,
     missing: Vec<Missing>,
@@ -48,6 +53,32 @@ impl Written {
 
     fn groups(&self, groups: Range<usize>) -> &[u8] {
         &self.pcm[groups.start * GROUP * self.width..groups.end * GROUP * self.width]
+    }
+
+    /// The first sample of `other` that is another one here, as the group and
+    /// the byte in it. A zero has no sign: which one a block of nothing gives
+    /// is the transform's.
+    fn differs(&self, other: &Self) -> Option<(usize, usize)> {
+        assert_eq!((self.pcm.len(), self.width), (other.pcm.len(), other.width));
+        let bytes = |pcm: &[u8]| -> Vec<u8> {
+            let samples = pcm.as_chunks::<4>().0.iter();
+            let unsigned = |s: &[u8; 4]| {
+                if *s == (-0.0f32).to_le_bytes() {
+                    [0; 4]
+                } else {
+                    *s
+                }
+            };
+            samples.flat_map(unsigned).collect()
+        };
+        let at = if self.floats {
+            let (one, two) = (bytes(&self.pcm), bytes(&other.pcm));
+            one.iter().zip(&two).position(|(a, b)| a != b)
+        } else {
+            self.pcm.iter().zip(&other.pcm).position(|(a, b)| a != b)
+        }?;
+        let group = GROUP * self.width;
+        Some((at / group, at % group))
     }
 }
 
@@ -74,6 +105,7 @@ fn core(bytes: &[u8], fill_missing: bool, on_crc_error: Option<OnCrcError>) -> W
     Written {
         pcm: sink.bytes,
         width: usize::from(sink.spec.unwrap().channels) * 4,
+        floats: true,
         events: Vec::new(),
         missing: findings.missing().to_vec(),
         verdict: findings.verdict(),
@@ -117,6 +149,7 @@ fn objects(bytes: &[u8], fill_missing: bool, tag: &str) -> Written {
     Written {
         pcm: chunks[&b"data"[..]][4..].to_vec(),
         width: columns as usize * 3,
+        floats: false,
         events,
         missing: findings.missing().to_vec(),
         verdict: findings.verdict(),
@@ -140,6 +173,19 @@ fn oamd(objects: usize) -> Vec<u8> {
             objects: vec![vec![InfoBlock::inactive()]; objects],
         })));
     payload.write().unwrap()
+}
+
+/// `sound` with the groups `gone` damaged, which a decode makes silence.
+fn damaged(sound: &[u8], gone: &[Range<usize>]) -> Vec<u8> {
+    let groups = carrier::groups(sound).unwrap();
+    let mut bytes = sound.to_vec();
+    for group in gone.iter().cloned().flatten() {
+        for (at, header) in &groups[group] {
+            // in the padding before the checksum
+            bytes[at + header.frame_bytes - 3] ^= 1;
+        }
+    }
+    bytes
 }
 
 /// `sound` without the groups `gone`.
@@ -263,6 +309,20 @@ fn what_follows_missing_groups_is_where_the_sound_stream_has_it() {
                 .all(|m| !m.filled && m.unfilled.is_none())
         );
         assert_eq!(left.verdict, Verdict::Clean);
+        // and every sample is what it is where the groups came and would not
+        // decode: what the last one before them had yet to give is where it
+        // belongs, at the start of the silence, and not behind it. In a
+        // programme of two substreams a concealed dependent one gives its
+        // channels back to the core, so nothing is held to that there.
+        if carrier::groups(sound).unwrap()[0].len() > 1 {
+            continue;
+        }
+        let concealed = damaged(sound, gone);
+        let (a, b) = (core(&cut, true, None), core(&concealed, false, None));
+        assert_eq!(a.differs(&b), None, "core, {gone:?}");
+        let a = objects(&cut, true, &format!("{n}-filled"));
+        let b = objects(&concealed, false, &format!("{n}-concealed"));
+        assert_eq!(a.differs(&b), None, "objects, {gone:?}");
     }
 }
 
@@ -481,6 +541,70 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
         assert_eq!(objects.missing, left.missing, "case {n}");
         // the end of the last group is held by the filter banks
         assert_eq!(objects.len(), left.len() - 256, "case {n}");
+    }
+}
+
+/// A programme of two substreams, of which the dependent one has the counter
+/// and the surrounds: each side of the place is what it is alone, and what
+/// the two shared is parted between them.
+#[test]
+fn both_substreams_are_parted_at_a_place() {
+    let tones = carrier::fixture(TONES_71);
+    let at = bounds(&tones);
+    let groups = at.len() - 1;
+    let joc = PayloadSpec::selection(4, Quant::Coarse, 0, 0);
+    let oamd = oamd(joc.objects.len());
+    let sound = carrier::with_containers(&tones, |group| {
+        let payload = write_joc(&PayloadSpec {
+            seq_count: group as u16 + 1,
+            ..joc.clone()
+        });
+        Some(carrier::emdf_container(&[
+            (PAYLOAD_ID_OAMD, &oamd[..]),
+            (PAYLOAD_ID_JOC, &payload[..]),
+        ]))
+    })
+    .unwrap();
+    let gone = 3..5;
+    let cut = without(&sound, std::slice::from_ref(&gone));
+    let at = bounds(&cut);
+    assert!(groups > gone.end + 2, "{groups}");
+    let left = core(&cut, true, None);
+    assert_eq!(left.len(), groups * GROUP);
+    let before = core(&cut[..at[gone.start]], false, None);
+    let after = core(&cut[at[gone.start]..], false, None);
+    assert!(left.groups(0..gone.start) == before.pcm);
+    assert!(left.groups(gone.end..groups) == after.pcm);
+    // what the two shared is the sum of the two, and silence follows the one
+    let floats = |bytes: &[u8]| -> Vec<f32> {
+        let samples = bytes.as_chunks::<4>().0;
+        samples.iter().map(|&s| f32::from_le_bytes(s)).collect()
+    };
+    let shared = OVERLAP * left.width / 4;
+    let silence = floats(left.groups(gone.clone()));
+    let joined = floats(core(&cut, false, None).groups(gone.start..gone.start + 1));
+    let begins = floats(after.groups(0..1));
+    let loudest = silence[..shared].iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    assert!(loudest > 0.01, "{loudest}");
+    for n in 0..shared {
+        let sum = silence[n] + begins[n];
+        assert!((sum - joined[n]).abs() < 1e-6, "{n}: {sum}, {}", joined[n]);
+    }
+    assert!(silence[shared..].iter().all(|&s| s == 0.0));
+
+    // The core of a group beside the place is damaged, and its counter is not.
+    // Behind the place it is told at the group after that one, the first
+    // whose counter the report takes.
+    let damaged = "a frame beside it fails its checksum";
+    let not_known = "its length is not known";
+    for (group, reason) in [(gone.start - 1, damaged), (gone.start, not_known)] {
+        let mut bytes = cut.clone();
+        let core_ends = carrier::groups(&cut).unwrap()[group][1].0;
+        bytes[core_ends - 3] ^= 1;
+        let left = core(&bytes, true, None);
+        let why: Vec<_> = left.missing.iter().map(|m| m.unfilled).collect();
+        assert_eq!(why, [Some(reason)], "{group}: {:?}", left.missing);
+        assert_eq!(left.len(), (groups - gone.len()) * GROUP, "{group}");
     }
 }
 
