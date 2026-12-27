@@ -398,8 +398,8 @@ Two traps worth naming:
   header. Which of the two such bytes are is settled by what proves itself: a
   core frame by its CRC, an access unit by its header and its segments, and
   either by the stream going on behind it with neither beginning inside. The
-  CRC of a frame as long as the one before it is not computed where the stream
-  goes on behind it and its bytes are no header of an access unit.
+  header of a frame by itself proves nothing, of the bytes it opens or of
+  those before it.
 
 Almost any two bytes state a length, so a length alone does not make an access
 unit. What does, and what tells one that is damaged from bytes that are none:
@@ -410,12 +410,15 @@ unit. What does, and what tells one that is damaged from bytes that are none:
 | the same, and it has a major sync, or every segment holds its parity and CRC | anywhere | an access unit: the stream begins here, or begins again |
 | a check of the header or the major sync fails | behind a unit, and the length, or that of up to three more such units, leads to where the stream goes on, with neither stream beginning inside | a damaged access unit: **kept**, and counted as damaged |
 | the header of a core frame, and its CRC words hold | anywhere | a core frame |
-| the same, and they do not | the stream goes on behind it, at once or, behind a unit, after up to four damaged ones, with neither stream beginning inside | a damaged core frame: **kept** |
+| the same, and they do not | the stream goes on behind it, at once or, behind a unit, after up to three damaged ones, with neither stream beginning inside | a damaged core frame: **kept** |
 | anything else | | neither stream: **left out**, and its bytes counted |
 
 What the segments hold is not asked of a unit whose header passes: damage
-there is for the decoder to find. The stream goes on where a core frame, a
-major sync, eight access units whose headers pass, or the end of the file is.
+there is for the decoder to find. The stream goes on where a core frame whose
+CRC words hold, a major sync, eight access units whose headers pass, or the
+end of the file is; one damaged core frame among such units is passed over. The
+end of the file does not make a core frame of bytes that stand behind stray
+ones.
 Until its first major sync a stream is read with what that major sync says; a
 file in which none passes its CRC holds no access unit (exit 2).
 

@@ -25,6 +25,7 @@
 // A command that prints as it goes and is not offered as a call.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -69,8 +70,9 @@ struct Dump<'a> {
     last: bool,
     /// What the last major sync says, or the first one to come.
     config: Option<&'a StreamConfig>,
-    /// The length of the last core frame.
-    core: Option<usize>,
+    /// Where neither stream begins, from the first offset up to the second:
+    /// [`Dump::is_apart`] has looked there.
+    clear: &'a Cell<(usize, usize)>,
 }
 
 impl Dump<'_> {
@@ -87,11 +89,10 @@ impl Dump<'_> {
         let core = core_len(self.buf, at);
         if let Some(len) = core {
             let end = at + len;
-            // one more of the frames the dump is made of needs no CRC
-            let usual = after_unit && self.core == Some(len) && !self.is_sound(at);
-            if usual && self.goes_on(end)
-                || self.core_holds(at, len)
-                || !self.begins(at) && self.goes_on(end) && self.is_apart(at, end)
+            // the end of the dump proves nothing of what stands by itself
+            let stands = after_unit || end != self.buf.len();
+            if self.core_holds(at, len)
+                || stands && !self.begins(at) && self.goes_on(end) && self.is_apart(at, end)
             {
                 return Some((Unit::Core(len), false));
             }
@@ -101,8 +102,7 @@ impl Dump<'_> {
         if unit.is_none()
             && let Some(len) = core
             && after_unit
-            && self.leads_on(at + len)
-            && self.is_apart(at, at + len)
+            && self.leads_on(at, at + len)
         {
             return Some((Unit::Core(len), false));
         }
@@ -126,7 +126,7 @@ impl Dump<'_> {
         let taken = if !after_unit {
             self.begins(at)
         } else if damaged {
-            self.leads_on(at)
+            self.leads_on(at, end)
         } else {
             let edge = self.is_edge(end);
             next_holds = !edge && self.is_sound(end);
@@ -188,23 +188,35 @@ impl Dump<'_> {
     }
 
     /// Whether neither stream begins inside `at..end`.
+    ///
+    /// Where bytes that open like units follow each other closely, the same
+    /// ones are inside of many: what has been looked at is kept.
     fn is_apart(&self, at: usize, end: usize) -> bool {
-        !(at + 1..end.min(self.buf.len())).any(|at| {
+        let (from, end) = (at + 1, end.min(self.buf.len()));
+        let (mut first, mut next) = self.clear.get();
+        if !(first..=next).contains(&from) {
+            (first, next) = (from, from);
+        }
+        let begins = |at| {
             self.begins(at) || core_len(self.buf, at).is_some_and(|len| self.core_holds(at, len))
-        })
+        };
+        while next < end && !begins(next) {
+            next += 1;
+        }
+        self.clear.set((first, next));
+        next >= end
     }
 
-    /// Whether the length at `at`, or that and those of up to three units
+    /// Whether the unit at `at`, that ends at `end`, or that and up to three
     /// more, all of them damaged, lead to where the stream goes on.
-    fn leads_on(&self, at: usize) -> bool {
-        let mut end = at;
+    fn leads_on(&self, at: usize, mut end: usize) -> bool {
         for _ in 0..4 {
-            match truehd_len(self.buf, end) {
-                Some(len) if end + len <= self.buf.len() => end += len,
-                _ => return false,
-            }
             if self.goes_on(end) {
                 return self.is_apart(at, end);
+            }
+            match core_len(self.buf, end).or_else(|| truehd_len(self.buf, end)) {
+                Some(len) => end += len,
+                None => return false,
             }
         }
         false
@@ -241,21 +253,32 @@ impl Dump<'_> {
         })
     }
 
-    /// Whether the stream goes on from `at`: with a core frame, or with access
-    /// units whose headers hold up to a major sync, [`SURE`] of them, or the
-    /// end of the dump, be it inside a unit after two of them.
+    /// Whether the stream goes on from `at`: with a core frame whose CRC
+    /// holds, or with access units whose headers hold up to such a frame, a
+    /// major sync, [`SURE`] of them, or the end of the dump, be it inside a
+    /// unit after two of them. One damaged core frame among them is passed
+    /// over: it proves nothing, and nothing against them.
     fn goes_on(&self, mut at: usize) -> bool {
-        for units in 0..SURE {
+        let (mut units, mut passed_over) = (0, false);
+        while units < SURE {
             if at == self.buf.len() {
                 return self.last;
             }
-            if core_len(self.buf, at).is_some() {
+            let core = core_len(self.buf, at);
+            if core.is_some_and(|len| self.core_holds(at, len)) {
                 return true;
             }
-            match self.sound(at) {
-                Some((unit, _)) if unit.major_sync.is_some() => return true,
-                Some((unit, _)) => at += unit.header.length_bytes(),
-                None => {
+            match (self.sound(at), core) {
+                (Some((unit, _)), _) if unit.major_sync.is_some() => return true,
+                (Some((unit, _)), _) => {
+                    at += unit.header.length_bytes();
+                    units += 1;
+                }
+                (None, Some(len)) if units > 0 && !passed_over && at + len <= self.buf.len() => {
+                    at += len;
+                    passed_over = true;
+                }
+                (None, _) => {
                     return self.last
                         && units >= 2
                         && truehd_len(self.buf, at).is_some_and(|len| at + len > self.buf.len());
@@ -383,12 +406,13 @@ fn demux(
     let mut units = Vec::new();
     // what the last major sync says, before the first one what that will say
     let mut config = None;
-    let mut core = None;
+    let clear = Cell::new((0, 0));
     loop {
         let unread_from = buf.len() - pos;
         while !eof && buf.len() - pos < WINDOW {
             buf.drain(..pos);
             pos = 0;
+            clear.set((0, 0));
             let n = input.read(&mut chunk).unwrap_or_else(|e| {
                 unread = Some(e);
                 0
@@ -406,7 +430,7 @@ fn demux(
             buf: &buf,
             last: eof,
             config,
-            core,
+            clear: &clear,
         };
         if config.is_none() && buf.len() - pos > unread_from {
             config = dump(None).first_config();
@@ -422,7 +446,6 @@ fn demux(
                 pos += len;
                 after_unit = true;
                 holds = false;
-                core = Some(len);
             }
             Some((Unit::TrueHd { len, damaged }, next_holds)) if pos + len <= buf.len() => {
                 let unit = &buf[pos..pos + len];
@@ -436,6 +459,7 @@ fn demux(
                 holds = next_holds && !synced;
                 if synced && let Some((_, now)) = dump.sound(pos) {
                     config = Some(now);
+                    clear.set((0, 0));
                 }
                 s.access_units += 1;
                 s.damaged_units += u64::from(damaged);
@@ -830,8 +854,13 @@ mod tests {
                 let mut unit = wide.clone();
                 unit[frame..][..units[41].0.len()].copy_from_slice(&units[41].0);
                 unit[frame + units[41].0.len() - 1] ^= 1;
-                let mut again = wide.clone();
-                again.copy_within(..8, frame);
+                let again_with = |unit: &[u8]| {
+                    let mut unit = unit.to_vec();
+                    let frame = core_len(&unit, 0).unwrap();
+                    unit.copy_within(..8, frame);
+                    unit
+                };
+                let again = again_with(&wide);
                 let mut segment = wide.clone();
                 let (parsed, _) = AccessUnit::parse(&wide, Some(&config)).unwrap();
                 segment[parsed.segments_end() - 1] ^= 1;
@@ -841,6 +870,8 @@ mod tests {
                     (wide.clone(), 0),
                     (unit, 0),
                     (again, 0),
+                    (again_with(&segment), 0),
+                    (again_with(&header), 1),
                     (segment, 0),
                     (header, 1),
                 ]
@@ -980,24 +1011,172 @@ mod tests {
                 assert!(thd == want_thd && core == want_core, "{name}: {at}");
                 assert_eq!(split.stray_bytes as usize, junk.len(), "{name}: {at}");
             }
-            // the head of a frame of 2 560 bytes, whose length leads over the
-            // units behind it to where another begins
-            let short = (1..30).find_map(|k| {
-                let behind = joined(&units[41..41 + k]).len();
-                (1600..2560).contains(&behind).then(|| 2560 - behind)
-            });
-            let mut dump: Vec<_> = units
-                .iter()
-                .cloned()
-                .map(|(unit, _)| (unit, false))
-                .collect();
-            dump.insert(41, (junk[..short.unwrap()].to_vec(), true));
-            let frame = frames().remove(0);
-            let bytes = [&frame[..], &joined(&dump)].concat();
-            let (split, thd, core) = split("junk", &bytes).unwrap();
-            assert!(thd == joined(&units) && core == frame, "{name}");
-            assert_eq!(split.stray_bytes as usize, short.unwrap(), "{name}");
         }
+    }
+
+    /// `len` bytes that open like an AC-3 frame of 32 or 640 kbit/s, 128 or
+    /// 2 560 bytes, and hold nothing of one, nor pass for an access unit.
+    fn no_frame(len: usize) -> Vec<u8> {
+        let mut bytes = vec![0xAA; len];
+        let rate = if len == 128 { 0 } else { 0x24 };
+        bytes[..6].copy_from_slice(&[0x0B, 0x77, 0, 1, rate, 0x40]);
+        bytes
+    }
+
+    /// A header behind it that is none of a frame either proves nothing of
+    /// such bytes, however many there are in a row.
+    #[test]
+    fn r19_p11_the_headers_of_core_frames_do_not_prove_each_other() {
+        let end = b"JUNKJUNKJUNK";
+        let two = [&no_frame(2560), &no_frame(2560)[..6], end].concat();
+        let many = [&no_frame(128).repeat(50)[..], end].concat();
+        for name in STREAMS {
+            let mut units = units_of(name);
+            units.truncate(300);
+            let dump = dump_of(&units);
+            let (want_thd, want_core) = streams(&dump);
+            for junk in [&two, &many] {
+                for at in [0, 20, 25, dump.len()] {
+                    let bytes = [&joined(&dump[..at]), &junk[..], &joined(&dump[at..])].concat();
+                    let (split, thd, core) = split("prove", &bytes).unwrap();
+                    let at = format!("{name}: {} at {at}", junk.len());
+                    assert!(thd == want_thd && core == want_core, "{at}");
+                    assert_eq!(split.stray_bytes as usize, junk.len(), "{at}");
+                }
+            }
+            // nor does the end of the dump, behind bytes that are none
+            let bytes = [joined(&dump), no_frame(128).repeat(50)].concat();
+            let (split, thd, core) = split("prove", &bytes).unwrap();
+            assert!(thd == want_thd && core == want_core, "{name}");
+            assert_eq!(split.stray_bytes, 6400, "{name}");
+        }
+    }
+
+    /// A core frame that is cut has a length that leads over the units behind
+    /// it, and may lead to where another begins. It takes none of them along,
+    /// be the frame before it as long as it was or not.
+    #[test]
+    fn r19_p11_a_cut_core_frame_takes_no_units_along() {
+        let (mut met, mut over_major) = (0, 0);
+        for name in STREAMS {
+            let mut units = units_of(name);
+            units.truncate(300);
+            for major in [false, true] {
+                let hit = (1..200).find_map(|k| {
+                    (1..30).find_map(|n| {
+                        let behind = &units[k..k + n];
+                        let len = joined(behind).len();
+                        ((1000..2500).contains(&len)
+                            && behind.iter().any(|(_, sync)| *sync) == major)
+                            .then(|| (k, 2560 - len))
+                    })
+                });
+                let Some((k, left)) = hit else {
+                    continue;
+                };
+                met += 1;
+                over_major += usize::from(major);
+                for before in [frames().remove(0), with_crc(no_frame(2560))] {
+                    let bytes = [
+                        &before[..],
+                        &joined(&units[..k]),
+                        &with_crc(no_frame(2560))[..left],
+                        &joined(&units[k..]),
+                    ]
+                    .concat();
+                    let (split, thd, core) = split("cut", &bytes).unwrap();
+                    let at = format!("{name}: {k}, {left}, {}", before.len());
+                    assert!(thd == joined(&units) && core == before, "{at}");
+                    assert_eq!(split.stray_bytes as usize, left, "{at}");
+                }
+            }
+        }
+        assert!(met > 4 && over_major > 0, "{met}, {over_major}");
+    }
+
+    /// Damage to a core frame does not cost a damaged access unit near it:
+    /// the stream goes on over the frame.
+    #[test]
+    fn r19_p11_a_damaged_core_frame_costs_no_damaged_unit() {
+        for name in STREAMS {
+            let mut units = units_of(name);
+            units.truncate(300);
+            let dump = dump_of(&units);
+            let core = (20..).find(|&k| dump[k].1).unwrap();
+            let last = dump[core].0.len() - 9;
+            // units between the two
+            for between in 0..6 {
+                let mut dump = dump.clone();
+                dump[core].0[last] ^= 1;
+                dump[core - 1 - between].0[3] ^= 1;
+                let (split, thd, core) = split("near", &joined(&dump)).unwrap();
+                let (want_thd, want_core) = streams(&dump);
+                assert!(thd == want_thd && core == want_core, "{name}: {between}");
+                assert_eq!((split.stray_bytes, split.damaged_units), (0, 1));
+            }
+        }
+    }
+
+    /// Whether a stream begins inside some bytes is the same asked anew or
+    /// after other questions, and what has been looked at is not again.
+    #[test]
+    fn r19_p11_what_begins_nowhere_is_looked_at_once() {
+        let name = "truehd-20-44k.thd";
+        let units = units_of(name);
+        let config = config_of(&units);
+        let bytes = [
+            joined(&units[..12]),
+            no_frame(2560),
+            joined(&units[12..14]),
+            with_crc(no_frame(128)),
+            vec![0; 900],
+        ]
+        .concat();
+        let is_apart = |clear: &Cell<_>, at: usize, len: usize| {
+            let dump = Dump {
+                buf: &bytes,
+                last: true,
+                config: Some(&config),
+                clear,
+            };
+            dump.is_apart(at, at + len)
+        };
+        let kept = Cell::new((0, 0));
+        // onwards, as the walk does, and to and fro
+        let there = (0..bytes.len()).step_by(7);
+        let back = (0..bytes.len()).rev().step_by(131);
+        for at in there.chain(back) {
+            for len in [2560, 90, 700, 6000] {
+                let apart = is_apart(&kept, at, len);
+                let (first, next) = kept.get();
+                assert!(first <= at + 1 && next > at, "{at}, {len}");
+                let anew = Cell::new((0, 0));
+                assert_eq!(apart, is_apart(&anew, at, len), "{at}, {len}");
+                assert!(next >= anew.get().1, "{at}, {len}");
+            }
+        }
+    }
+
+    /// Nor does what was looked at before more of the dump was read stand for
+    /// what is read then.
+    #[test]
+    fn r19_p11_cut_core_frames_all_over_a_long_dump_take_no_units_along() {
+        let units = units_of("truehd-20-44k.thd");
+        let cut = &with_crc(no_frame(2560))[..1700];
+        let (mut bytes, mut want, mut left_out) = (Vec::new(), Vec::new(), 0);
+        while bytes.len() < 5 * WINDOW / 2 {
+            for (k, (unit, _)) in units.iter().enumerate() {
+                if k % 8 == 5 {
+                    bytes.extend_from_slice(cut);
+                    left_out += cut.len();
+                }
+                bytes.extend_from_slice(unit);
+                want.extend_from_slice(unit);
+            }
+        }
+        let (split, thd, core) = split("long", &bytes).unwrap();
+        assert!(thd == want && core.is_empty());
+        assert_eq!(split.stray_bytes as usize, left_out);
     }
 
     /// The check the walk makes of every unit comes to what the parser finds:
@@ -1014,7 +1193,7 @@ mod tests {
                     buf,
                     last: true,
                     config: Some(&config),
-                    core: None,
+                    clear: &Cell::new((0, 0)),
                 };
                 let sound = dump.sound(at).is_some();
                 assert_eq!(dump.is_sound(at), sound, "{name}: {at}");

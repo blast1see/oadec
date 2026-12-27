@@ -1155,9 +1155,10 @@ impl Lane {
         let mut output_bits = self.output_bits;
         let mut matrix_bypass_outputs = 0;
         let pairs = pairs && sd.sync_word != SYNC_A && sd.sync_word != SYNC_B;
-        // A delta may take all of its 32 bits, and the sum of samples by such
-        // ones 64 and more: it wraps, and so does what it is added to. A
-        // coefficient takes 26, and no sum of samples by those comes near.
+        // A delta may take all of its 32 bits, and so may a coefficient, which
+        // the delta is added to at the end of every unit: the sum of the
+        // samples by either may take more than 64. It wraps, and what is added
+        // to it does.
         let w = mmc + 1;
         let mut n = n0;
         while pairs && n + 1 < n1 {
@@ -1173,22 +1174,23 @@ impl Lane {
                     let d = &sd.d[pmi][..w];
                     for ch in 0..w {
                         let (a, b) = (i64::from(row_a[ch]), i64::from(row_b[ch]));
-                        acc_a += a * i64::from(m[ch]);
-                        acc_b += b * i64::from(m[ch]);
+                        acc_a = acc_a.wrapping_add(a * i64::from(m[ch]));
+                        acc_b = acc_b.wrapping_add(b * i64::from(m[ch]));
                         delta_a = delta_a.wrapping_add(a * i64::from(d[ch]));
                         delta_b = delta_b.wrapping_add(b * i64::from(d[ch]));
                     }
                 } else {
                     for ch in 0..w {
-                        acc_a += i64::from(row_a[ch]) * i64::from(m[ch]);
-                        acc_b += i64::from(row_b[ch]) * i64::from(m[ch]);
+                        acc_a = acc_a.wrapping_add(i64::from(row_a[ch]) * i64::from(m[ch]));
+                        acc_b = acc_b.wrapping_add(i64::from(row_b[ch]) * i64::from(m[ch]));
                     }
                 }
                 let scale = ss.dither_scale[pmi];
                 if scale != 0 {
                     let at = |n: usize| (matrices - pmi) * (2 * n + 1) + n;
-                    acc_a += i64::from(dither_table[at(n) & table_mask]) << (11 + scale);
-                    acc_b += i64::from(dither_table[at(n + 1) & table_mask]) << (11 + scale);
+                    let noise = |n| i64::from(dither_table[at(n) & table_mask]) << (11 + scale);
+                    acc_a = acc_a.wrapping_add(noise(n));
+                    acc_b = acc_b.wrapping_add(noise(n + 1));
                 }
                 acc_a = acc_a.wrapping_add((delta_a >> MATRIX_FRAC) * n as i64 * (recip << 2));
                 acc_b =
@@ -1258,18 +1260,20 @@ impl Lane {
                         if moving[pmi] {
                             for ch in 0..=mmc {
                                 let v = i64::from(row[ch]);
-                                acc += v * i64::from(sd.m[pmi][ch]);
+                                acc = acc.wrapping_add(v * i64::from(sd.m[pmi][ch]));
                                 acc_delta = acc_delta.wrapping_add(v * i64::from(sd.d[pmi][ch]));
                             }
                         } else {
                             for ch in 0..=mmc {
-                                acc += i64::from(row[ch]) * i64::from(sd.m[pmi][ch]);
+                                let v = i64::from(row[ch]);
+                                acc = acc.wrapping_add(v * i64::from(sd.m[pmi][ch]));
                             }
                         }
                         let scale = ss.dither_scale[pmi];
                         if scale != 0 {
                             let index = (matrices - pmi) * (2 * n + 1) + n;
-                            acc += i64::from(dither_table[index & table_mask]) << (11 + scale);
+                            let noise = i64::from(dither_table[index & table_mask]);
+                            acc = acc.wrapping_add(noise << (11 + scale));
                         }
                         let moved = (acc_delta >> MATRIX_FRAC) * n as i64 * (recip << 2);
                         acc = acc.wrapping_add(moved);
@@ -3345,23 +3349,38 @@ mod tests {
             };
             sub[0].update_matrices(ss, m).unwrap();
             assert_eq!(sub[0].d[0][0], i32::MIN);
-            for coefficient in [0, -1 << 25, (1 << 25) - 1] {
+            for row in sub[0].recorrelated.iter_mut() {
+                row[..channels].fill(i32::MIN);
+            }
+            // a coefficient is what the unit before left of it: the delta is
+            // added to it at the end of every one, and wraps as well
+            let widest = [-1 << 25, (1 << 25) - 1, i32::MIN, i32::MIN + 1, i32::MAX];
+            for (coefficient, moves, scale) in widest
+                .into_iter()
+                .flat_map(|m| [(m, true, 0), (m, true, 15), (m, false, 0), (m, false, 15)])
+            {
                 sub[0].m[0][..channels].fill(coefficient);
-                for row in sub[0].recorrelated.iter_mut() {
-                    row[..channels].fill(i32::MIN);
-                }
+                let delta = if moves { i32::MIN } else { 0 };
+                sub[0].d[0][..channels].fill(delta);
+                state.substream[0].dither_scale[0] = scale;
                 let sum = |by: i32| i128::from(i32::MIN) * i128::from(by) * channels as i128;
                 let buf = SampleBuffer::default();
                 for pairs in [true, false] {
                     let timing = StreamTiming::new(major_sync, &config);
                     let mut lane = Lane::new(0, &config, timing).unwrap();
                     lane.top = 0;
+                    lane.dither_seed = 0x2A_BCDE;
                     lane.rematrix_block(&sub, 0, &state, &buf, 0, 40, 40, false, pairs);
                     for n in 0..40 {
-                        let step = i128::from(low(sum(i32::MIN)) >> MATRIX_FRAC);
+                        let step = i128::from(low(sum(delta)) >> MATRIX_FRAC);
                         let moved = step * n as i128 * (((1 << 16) / 40) << 2);
-                        let want = (low(sum(coefficient) + moved) >> MATRIX_FRAC) as i32;
-                        assert_eq!(lane.output[n][0], want, "{channels} channels, {n}");
+                        let noise = i128::from(lane.dither_table[(3 * n + 1) & 63]) << 26;
+                        let noise = if scale == 0 { 0 } else { noise };
+                        let want = low(sum(coefficient) + noise + moved) >> MATRIX_FRAC;
+                        assert_eq!(
+                            lane.output[n][0], want as i32,
+                            "{channels} channels by {coefficient}, {moves}, {scale}, {n}"
+                        );
                     }
                 }
             }
