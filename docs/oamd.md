@@ -204,7 +204,10 @@ and the renderer are as they were:
   that 0 alone and was written: in DAMF as an event with a `rampLength` already
   in force, in ADM as one more block. Each writer now compares it with what its
   file holds: the DAMF writer with the last event it took, in the order they
-  come, the ADM writer with the event before it in time.
+  come, the ADM writer with the event before it in time. With
+  `--all-events` this can also leave out a repetition that was asked for, where
+  the events are not in the order of time or one lies past the end. What it
+  says is in the file already.
 * **A change DAMF has no field for.** DAMF has one `size`, so a change of the
   depth or the height alone left an event of an `ID` and a `samplePos`. It is not
   written, and `size-axes-collapsed` counts it as before. `--all-events` still
