@@ -1,6 +1,6 @@
 //! The events a DAMF set and an ADM file are written of, where an update is no
 //! event of theirs (round 19, P13): one that says again what the output holds,
-//! and one whose change has no field.
+//! one whose change has no field, and one at or after the end of the audio.
 
 mod support;
 
@@ -181,4 +181,100 @@ fn a_change_without_a_field_is_said_and_writes_no_event() {
     let last = w.events.last().unwrap();
     assert_eq!(last.lines().count(), 3, "the position alone: {last}");
     assert!(last.contains("    pos: ["), "{last}");
+}
+
+/// An event at or after the end of the audio is not written and is counted,
+/// in a DAMF set as in an ADM file, and one on the last sample is written.
+#[test]
+fn events_at_or_after_the_end_are_dropped_and_counted() {
+    let mut late = in_step(&[at(10, RAMP), at(20, RAMP), at(30, RAMP)]);
+    // the last payload applies from the last sample, the end, and after it
+    for (base, kept, dropped) in [(3071, 3, 0), (3072, 2, 1), (3100, 2, 1)] {
+        late[2].1 = base;
+        late[2].2 = 0;
+        let w = written(&format!("late-{base}"), &late, false);
+        assert_eq!(w.damf.frames, 3072);
+        assert_eq!(w.positions(10).len(), kept, "{base}: {:?}", w.events);
+        for (name, losses) in [("damf", &w.damf.losses), ("adm", &w.adm.losses)] {
+            assert_eq!(
+                losses.count(LossKind::EventBeyondEndDropped),
+                dropped,
+                "{name} {base}"
+            );
+            assert!(!losses.declared_loss(), "{name} {base}");
+        }
+        assert_eq!(w.damf.events, 1 + kept as u64);
+        assert_eq!(w.blocks(), kept, "{base}");
+    }
+}
+
+/// An event held for the audio before it leaves the order of the file alone,
+/// and one that is dropped is not what a later one is written against.
+#[test]
+fn an_event_behind_one_past_the_end_is_written_whole() {
+    let payloads = [
+        (parsed(&at(10, RAMP)), 0, 1536),
+        // past the end of the 3072 frames
+        (parsed(&at(20, RAMP)), 5000, 1536),
+        // before it, and at the place of the one dropped
+        (parsed(&at(20, RAMP)), 2000, 0),
+        (parsed(&at(20, Ramp::Code(1))), 2500, 0),
+    ];
+    let w = written("behind", &payloads, false);
+    assert_eq!(w.positions(10), [0, 2500], "{:?}", w.events);
+    let last = w.events.last().unwrap();
+    assert!(last.contains("    pos: ["), "{last}");
+    assert!(last.contains("    rampLength: 512\n"), "{last}");
+    assert_eq!(w.damf.losses.count(LossKind::EventBeyondEndDropped), 1);
+    assert_eq!(w.damf.losses.count(LossKind::OutOfOrderWrittenAsIs), 0);
+}
+
+/// A set without audio does not see its end: told it, it drops and counts
+/// what a set with audio does, however long before the end the event came,
+/// and otherwise it writes every event, in the order they came.
+#[test]
+fn a_set_without_audio_drops_events_at_the_end_it_is_told() {
+    let dir = std::env::temp_dir().join(format!("oadec-r19-events-told-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    const END: u64 = 400_000;
+    // the third is behind the second, and the fourth is a frame past the end
+    let at_samples = [0, 200_000, 100_000, END + 1536, END - 1, END];
+    let set = |end: Option<u64>| {
+        let payloads: Vec<Oamd> = (0..at_samples.len())
+            .map(|k| parsed(&at(10 + k as u8, RAMP)))
+            .collect();
+        let program = Program::from_oamd(&payloads[0]);
+        let mut w =
+            DamfWriter::create_metadata(&dir, "m", &program, 48_000, &DamfOptions::default())
+                .unwrap();
+        let mut timeline = Timeline::new(false);
+        for (p, sample) in payloads.iter().zip(at_samples) {
+            timeline
+                .push(p, sample, 0, |e| w.push_event(e).unwrap())
+                .unwrap();
+        }
+        if let Some(end) = end {
+            w.ends_at(end);
+        }
+        let summary = w.finish().unwrap();
+        let text = std::fs::read_to_string(dir.join("m.atmos.metadata")).unwrap();
+        let positions: Vec<u64> = text
+            .split("  - ID: 10\n    samplePos: ")
+            .skip(1)
+            .map(|e| e.lines().next().unwrap().parse().unwrap())
+            .collect();
+        (summary, positions)
+    };
+    let (all, positions) = set(None);
+    assert_eq!(positions, at_samples);
+    assert_eq!(all.losses.count(LossKind::EventBeyondEndDropped), 0);
+    let (told, positions) = set(Some(END));
+    assert_eq!(positions, [0, 200_000, 100_000, END - 1]);
+    assert_eq!(told.events, 5);
+    assert_eq!(
+        told.losses.examples(LossKind::EventBeyondEndDropped),
+        [(10, END + 1536), (10, END)]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

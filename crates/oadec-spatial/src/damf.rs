@@ -6,7 +6,7 @@
 //! them (Apache-2.0, read for facts), with a full first event per element and
 //! only the changed fields in later events.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,10 @@ pub const DAMF_VERSION: &str = "0.5.1";
 /// rate is header data for picture-locked workflows; event timing is in
 /// samples and does not depend on it.
 pub const DAMF_FRAME_RATES: [&str; 5] = ["23.976", "24", "25", "29.97", "30"];
+
+/// How far an event of a set without audio is held behind the latest one, in
+/// samples: more than the metadata of a frame can reach past the frame.
+const HELD: u64 = 1 << 16;
 
 /// Options of the writer.
 #[derive(Debug, Clone)]
@@ -318,6 +322,12 @@ pub struct DamfWriter {
     /// (the metadata is streamed, so an earlier event cannot be moved, only
     /// declared) and the state a reader of the file holds.
     in_file: BTreeMap<u32, (u64, ElementState)>,
+    /// Events not known to be before the end of the audio yet, as they came.
+    held: VecDeque<Event>,
+    /// Every event before this sample is before the end.
+    reached: u64,
+    /// The end, of a set without audio that was told it.
+    end: Option<u64>,
     frame: Vec<i32>,
     /// The channels of the rows of one call of `write_frames`.
     rows: Vec<i32>,
@@ -520,6 +530,9 @@ impl DamfWriter {
             channels,
             events: 0,
             in_file: BTreeMap::new(),
+            held: VecDeque::new(),
+            reached: 0,
+            end: None,
             frame: vec![0; channels],
             rows: Vec::new(),
             paths: [atmos_path, metadata_path, audio_path],
@@ -556,7 +569,8 @@ impl DamfWriter {
         }
         self.audio
             .write_samples(&self.frame)
-            .map_err(|e| crate::writing(&self.paths[2], e))
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
+        self.reach(self.reached + 1)
     }
 
     /// Writes many frames: `rows` holds the element samples of each frame in
@@ -569,7 +583,9 @@ impl DamfWriter {
         // the channels of every row in one buffer, which is kept from call
         // to call; a channel no element is written to is silence
         self.rows.clear();
+        let mut frames = 0;
         for row in rows {
+            frames += 1;
             let start = self.rows.len();
             self.rows.resize(start + self.channels, 0);
             for (i, &slot) in self.slots.iter().enumerate().take(elements) {
@@ -580,14 +596,62 @@ impl DamfWriter {
         }
         self.audio
             .write_samples(&self.rows)
-            .map_err(|e| crate::writing(&self.paths[2], e))
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
+        self.reach(self.reached + frames)
+    }
+
+    /// Takes one event. It is written once the audio is past it, in the order
+    /// the events came, and [`DamfWriter::seal`] drops and counts the ones at or
+    /// after the end. A set without audio writes them all unless it is told
+    /// its end ([`DamfWriter::ends_at`]).
+    pub fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        if matches!(self.audio, Audio::Omitted) {
+            self.reach(event.sample_pos.saturating_sub(HELD))?;
+        }
+        if self.held.is_empty() && event.sample_pos < self.reached {
+            return self.write_event(event);
+        }
+        self.held.push_back(event.clone());
+        Ok(())
+    }
+
+    /// Says where a set without audio ends, in samples, before it is closed.
+    pub fn ends_at(&mut self, frames: u64) {
+        self.end = Some(frames);
+    }
+
+    /// Writes the events held that are before `sample`, which is before the
+    /// end, up to the first that is not.
+    fn reach(&mut self, sample: u64) -> io::Result<()> {
+        self.reached = self.reached.max(sample);
+        while let Some(event) = self.held.pop_front_if(|e| e.sample_pos < self.reached) {
+            self.write_event(&event)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the events still held, but for those at or after the end.
+    fn write_held(&mut self) -> io::Result<()> {
+        let end = match self.audio {
+            Audio::Caf(_) => self.reached,
+            Audio::Omitted => self.end.unwrap_or(u64::MAX),
+        };
+        for event in std::mem::take(&mut self.held) {
+            if event.sample_pos < end {
+                self.write_event(&event)?;
+            } else {
+                self.losses
+                    .note(LossKind::EventBeyondEndDropped, event.id, event.sample_pos);
+            }
+        }
+        Ok(())
     }
 
     /// Writes one event: full on the first occurrence of an element, the
     /// fields that are not what the file says afterwards. An update the file
     /// has no field for is not written, but for one that repeats the state
     /// before it, which comes only where every update is asked for.
-    pub fn push_event(&mut self, event: &Event) -> io::Result<()> {
+    fn write_event(&mut self, event: &Event) -> io::Result<()> {
         let held = self
             .in_file
             .get(&event.id)
@@ -641,7 +705,8 @@ impl DamfWriter {
     ///
     /// # Errors
     /// When a file cannot be written or closed: every file made is taken back.
-    pub fn seal(self) -> Result<(DamfSummary, Closed), DamfError> {
+    pub fn seal(mut self) -> Result<(DamfSummary, Closed), DamfError> {
+        let events = self.write_held();
         let Self {
             staged,
             header,
@@ -658,6 +723,7 @@ impl DamfWriter {
         // each file is closed before the set is taken back or moved, which
         // Windows needs
         let closed = (|| {
+            events?;
             let frames = audio.finish().map_err(named(2))?;
             let flushed = metadata.flush();
             drop(metadata);

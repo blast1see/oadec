@@ -241,7 +241,7 @@ fn scenario(kind: LossKind) -> (Ledgers, Target) {
         // A payload at sample 9216, past the 6144 frames written.
         LossKind::EventBeyondEndDropped => (
             outputs(tag, &[(p(), 0), (moved(40), 9216)], &Outputs::default()),
-            Target::Adm,
+            Target::Both,
         ),
         // Table 20: zone index 6 is reserved.
         LossKind::ReservedZoneReadAsAll => {
