@@ -4225,6 +4225,57 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A set of which a file cannot be written as it is closed takes the sets
+    /// closed before it away with it: none is kept as partial, as they are
+    /// where the input fails. A file that cannot be removed is said.
+    #[test]
+    fn r19_p2_a_set_that_cannot_be_closed_takes_the_sets_before_it_away() {
+        let dir = std::env::temp_dir().join(format!("oadec-set-unclosed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let sink = |name: &str| {
+            let opts = sink_options(false);
+            let mut sink = Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+            sink.write_frames([[1i32, 2]].iter().map(|r| &r[..]), 2)
+                .unwrap();
+            sink
+        };
+        for held in [false, cfg!(windows)] {
+            let mut sets = Sets::new(false);
+            let done = sets.finish(sink("a"), &mut Timeline::new(false)).unwrap();
+            sets.done.push(done);
+            let first = made_beside(&dir).remove(0);
+            #[cfg(windows)]
+            let hold = held.then(|| crate::output::held(&first));
+            let failing = sink(&format!("a.002.{}", crate::output::FAILS_TO_WRITE));
+            let guard = crate::output::OutputGuard::default();
+            let lines = sets.given_up(Some(failing), &mut Timeline::new(false), &guard);
+            #[cfg(windows)]
+            drop(hold);
+            let left: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            if held {
+                assert_eq!(left, std::slice::from_ref(&first), "{lines:?}");
+                let said = format!("warning: {} could not be taken back", first.display());
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                assert!(lines[0].starts_with(&said), "{lines:?}");
+                std::fs::remove_file(first).unwrap();
+            } else {
+                assert!(left.is_empty(), "{left:?}");
+                assert_eq!(lines, Vec::<String>::new());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A DAMF set, an ADM file or a render whose write fails, or whose
     /// closing does, names the file in the error, as a file that cannot be
     /// made is named: the audio file of a DAMF set, the ADM file, the file

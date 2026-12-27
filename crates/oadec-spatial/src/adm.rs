@@ -589,8 +589,13 @@ impl<E: Events> AdmWriter<E> {
     /// Those of [`AdmWriter::seal`], and where the name cannot be had.
     pub fn finish(self) -> Result<AdmSummary, AdmError> {
         let (summary, closed) = self.seal()?;
-        match settle(vec![closed], None, |_| false).error {
-            Some(e) => Err(e.into()),
+        let settled = settle(vec![closed], None, |_| false);
+        match settled.error {
+            Some(error) if settled.lines.is_empty() => Err(error.into()),
+            Some(error) => Err(AdmError::NotTakenBack {
+                error,
+                lines: settled.lines,
+            }),
             None => Ok(summary),
         }
     }
