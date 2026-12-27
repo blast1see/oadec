@@ -1776,6 +1776,34 @@ is more than information yet.
 
 Measured: `audit/evidence/engine-round-2026-11/31-ac3-census-rules.json`.
 
+### What is missing from the stream
+
+The counter says more than that it does not follow on: it says how many frame
+groups are not there. Every report names the place and the length, in the
+fields of the [TrueHD section](truehd.md#what-is-missing-from-the-stream):
+the text of a decode and of `verify` in a `missing:` line, `verify --json` and
+the report of a core decode in `missing` and `missing_count`, with
+`joc_sequence_counter` as the `basis`. `verify` gives the sample a decode of
+the core would write at. No sample, verdict or exit code changes with it.
+
+`verify` holds a syncframe to the sync word after it, so that a whole one
+right before other bytes is among the bytes it skips, where a decode reads it.
+The counter then does not follow on in `verify`, and the length it gives is
+not known.
+
+A length is the shortest the counter allows, modulo 1 023 groups. It is not
+known (`null`) where the counter moves on by more than half a turn, which is
+as well a step back (a group that came twice, or a stream laid behind a part
+of itself), and where the bytes since the last payload would hold more than
+half a turn. A counter of 0 begins another stream, so what is missing before
+it is not told, and neither is what is missing at the end. A group whose
+payload does not read, or that is concealed, is there and is counted. In a
+stream without JOC nothing counts the frames: skipped bytes are told as a
+place of unknown length (`skipped_bytes`).
+
+An output is never filled there. The groups after the place follow the ones
+before it, and their object metadata stays on their samples.
+
 ### The same container in a TrueHD access unit
 
 The Evolution frame of a TrueHD access unit is this container without the

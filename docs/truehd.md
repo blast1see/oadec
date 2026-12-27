@@ -983,6 +983,47 @@ output clock that goes back, or forward by half its range or more, is no gap
 read the other way round); nor is a jump of the input clock alone, or one in
 which it goes back. On the 127 reference streams the rule names nothing.
 
+### What is missing from the stream
+
+Where the output timing shows that access units are not there, every report
+says so, with the place and the length: the text of a decode and of `verify`
+has a `missing:` line for each of the first 20 places, and `verify --json`
+has the first 256 in `missing` and the number of all of them in
+`missing_count`. It is a report. No sample, verdict or exit code changes with
+it. A place has:
+
+| Field | |
+|---|---|
+| `byte_offset` | the first byte of the access unit after it |
+| `sample` | the first output sample after it, per channel; `null` in `verify`, which writes no output for a TrueHD stream |
+| `samples` | how many samples per channel are missing; `null` where the stream does not settle it |
+| `filled` | whether silence of that length was written in its place |
+| `basis` | `output_timing`, `skipped_bytes`, or `joc_sequence_counter` in an [E-AC-3 stream](eac3.md#what-is-missing-from-the-stream) |
+
+The output timing is in the restart headers alone, so units are missing
+somewhere between the restart header before the place and the one at it. A
+length is known where the output timing jumps forward by whole access units,
+by less than half its range, at a jump that is not a valid seamless branch,
+and the input timing does not jump with it or units arrive too late for it.
+Where both clocks jump, or the output timing jumps by half its range or more,
+the length is not known: the clocks may as well have gone back. Where bytes
+were skipped, the length is the one *Damaged access units* fills, below; it is
+not known where nothing is filled, or where the peak data rate changes there,
+so that a branch was in those bytes whose own jump is in what was filled. A
+branch at the same rate in them does not show, and its jump is in the length. The clock counts modulo 65 536 samples, and so does a length.
+
+Not told are units lost right before a valid seamless branch or a change of
+the peak data rate, where the jump of the clock is the branch's own, units
+lost before the first or after the last restart header, and a loss of a whole
+number of turns of the clock. A unit that was repeated is not missing. Where
+two streams were joined with no valid branch, and their clocks happen to lie
+whole access units apart, the difference is told as missing.
+
+After a place that is not filled, the output goes on with the next unit, and
+the object metadata of that unit stays on its samples: the sound after it is
+the sound of the whole stream, that much earlier. `--metadata-only` does not
+follow the clock and names no place.
+
 A decode gives every access unit its frame at a jump, valid or not, the unit
 the jump is in included, and the output moves on one frame for each unit. The
 one unit left out is a duplicate: a unit whose restart header restates the

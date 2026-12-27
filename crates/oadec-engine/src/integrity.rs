@@ -102,7 +102,7 @@ impl Missing {
 }
 
 /// The missing parts a report lists; the others are counted.
-const MISSING_LISTED: usize = 256;
+pub(crate) const MISSING_LISTED: usize = 256;
 
 /// What a decode found wrong.
 ///
@@ -222,6 +222,7 @@ impl Findings {
     /// # Errors
     /// What writing to `err` gives.
     pub fn print(&self, err: &mut dyn Write) -> io::Result<()> {
+        crate::missing::print(&self.missing, self.missing_count, err)?;
         if self.lossy {
             writeln!(
                 err,

@@ -710,6 +710,8 @@ PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
+A gap of zero bytes is one that the clocks of a TrueHD stream or the JOC
+sequence counter show, with the samples it lost where they are known.
 Other E-AC-3 byte gaps are delivered with the first frame group starting after them,
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them. A configuration change completes pending audio

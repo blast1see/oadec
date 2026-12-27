@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 
 use crate::decode::{Format, Order, format_duration};
 use crate::erasure::{Lost, Units, Verdict, View};
-use crate::integrity::Findings;
+use crate::integrity::{Findings, Missing, MissingBasis};
+use crate::missing::{JocCounter, MissingList};
 use crate::source::Source;
 
 /// The findings of a pass over an AC-3 family stream, by rule.
@@ -1127,6 +1128,9 @@ struct EmdfStats {
     /// the one before them (TS 103 420 clause 6.3.3.3).
     joc_seq_first: Option<u16>,
     joc_seq_last: Option<u16>,
+    /// The counters of the first and the last JOC payload since they were
+    /// taken: those of one frame group.
+    joc_seq_group: Option<(u16, u16)>,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
     /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
@@ -1555,6 +1559,9 @@ impl EmdfStats {
                                         Some(_) => {}
                                     }
                                     self.joc_seq_last = Some(j.seq_count);
+                                    let first =
+                                        self.joc_seq_group.map_or(j.seq_count, |(first, _)| first);
+                                    self.joc_seq_group = Some((first, j.seq_count));
                                     for o in &j.objects {
                                         match o {
                                             None => self.joc_absent_objects += 1,
@@ -1992,6 +1999,13 @@ pub(crate) struct Pass {
     decorrelating: Option<u8>,
     /// What it did ([`ProgramDecoder::decorrelation`]).
     decorrelated: Vec<(oadec_eac3::DecorrelationStatus, u64)>,
+    /// The sequence counter of the JOC payloads, and where frame groups are
+    /// missing.
+    joc_counter: JocCounter,
+    missing: MissingList,
+    /// Where bytes were last skipped that no frame group came after yet, and
+    /// how many since the last group.
+    skipped_at: Option<(u64, u64)>,
 }
 
 /// What the frames of a stream say of its downmix to two channels, and how
@@ -3187,7 +3201,9 @@ impl Walk {
         while let Some(mut frame) = self.dec.pop() {
             frame.index += self.groups_before;
             self.next_group = frame.index + 1;
+            let sample = self.p.samples + frame.leading_silence;
             account(&mut self.p, &frame, on_pcm, &mut self.diag)?;
+            self.p.note_missing(&frame, sample, self.opts.samples);
         }
         Ok(())
     }
@@ -3354,6 +3370,8 @@ impl Walk {
             });
         }
         if bytes > 0 {
+            let before = self.p.skipped_at.map_or(0, |(_, bytes)| bytes);
+            self.p.skipped_at = Some((offset, before + bytes));
             diag.add(RuleId::FrameSkipped, Location::byte(offset), bytes, || {
                 let s = if bytes == 1 { "" } else { "s" };
                 format!("{bytes} byte{s} that belong to no syncframe")
@@ -3428,6 +3446,40 @@ impl Walk {
 }
 
 impl Pass {
+    /// Notes what is missing before `frame`, whose first sample is `sample`
+    /// of the output. A pass that `delivers` none, which holds a frame to the
+    /// sync word after it, can have skipped a group that a decode reads: how
+    /// much is missing is not known there where the bytes had room for one.
+    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64, delivers: bool) {
+        let begins = self.joc_counter.is_new();
+        let a_group = self.joc_counter.group_bytes();
+        let payloads = self.emdf.joc_seq_group.take();
+        let mut lack = self
+            .joc_counter
+            .group(frame.offset, payloads)
+            .map(|groups| (groups, MissingBasis::JocSequence));
+        if let Some((_, bytes)) = self.skipped_at.take_if(|(at, _)| *at < frame.offset) {
+            if !begins && !self.joc_counter.counts() {
+                // where nothing counts the frames, the bytes are all there is
+                lack = Some((None, MissingBasis::SkippedBytes));
+            } else if let Some((groups, _)) = &mut lack
+                && !delivers
+                && bytes >= a_group
+            {
+                *groups = None;
+            }
+        }
+        if let Some((groups, basis)) = lack {
+            self.missing.push(Missing {
+                byte_offset: frame.offset,
+                sample: Some(sample),
+                samples: groups.map(|n| n * frame.samples() as u64),
+                filled: false,
+                basis,
+            });
+        }
+    }
+
     /// The syncframes of the programme, those concealed among them.
     fn syncframes(&self) -> u64 {
         self.independent + self.dependent + self.crc_concealed + self.headers_lost
@@ -4099,6 +4151,7 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
     );
     f.note(p.headers_lost, HEADERS_LOST);
     f.first_problem(p.first_fault.as_deref());
+    p.missing.tell(&mut f);
     f
 }
 
@@ -4265,6 +4318,8 @@ fn pass_json(
                 .sum::<u64>(),
         })),
         "first_error": p.first_error.as_ref().or(e.first_error.as_ref()),
+        "missing": p.missing.to_json(),
+        "missing_count": p.missing.count(),
         "seconds": elapsed,
     });
     let mut report = report;
@@ -4340,6 +4395,7 @@ pub(crate) fn report_concealment(
     lossy: bool,
     err: &mut dyn Write,
 ) -> io::Result<crate::integrity::Verdict> {
+    crate::missing::print(f.missing(), f.missing_count(), err)?;
     if lossy {
         writeln!(
             err,
@@ -5307,8 +5363,10 @@ impl Report {
         decorrelation_json(&self.pass)
     }
 
-    /// Prints the line that closes the text of `verify`.
+    /// Prints where frames are missing, and the line that closes the text of
+    /// `verify`.
     pub fn print_verdict(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.pass.missing.print(out)?;
         writeln!(
             out,
             "Result:            {}",

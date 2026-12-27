@@ -194,7 +194,8 @@ pub enum ObjectFinding<'a> {
         shortfall: TimingShortfall,
     },
     /// Skipped bytes and the known duration of the gap, if available. Zero
-    /// bytes denotes a discontinuity reported by the TrueHD clocks.
+    /// bytes denotes a discontinuity that the TrueHD clocks or the sequence
+    /// counter of the JOC payloads show.
     Gap {
         unit: u64,
         first_sample: u64,
@@ -311,14 +312,7 @@ pub fn decode_object_reader<R: Read>(
     };
     let mut stage = ObjectStage {
         decoder,
-        delivery: Delivery {
-            sink,
-            config: None,
-            programme: None,
-            timeline: Timeline::default(),
-            stats: ObjectStats::default(),
-            change: None,
-        },
+        delivery: Delivery::new(sink),
     };
     match Pass::run(input, "object stream", None, &mut [&mut stage]) {
         Ok(_) => Ok(ObjectEnd::Complete(stage.delivery.stats)),
@@ -355,7 +349,18 @@ pub(crate) struct Payload {
     pub(crate) offset: u32,
 }
 
-impl Delivery<'_> {
+impl<'a> Delivery<'a> {
+    pub(crate) fn new(sink: &'a mut dyn ObjectSink) -> Self {
+        Self {
+            sink,
+            config: None,
+            programme: None,
+            timeline: Timeline::default(),
+            stats: ObjectStats::default(),
+            change: None,
+        }
+    }
+
     pub(crate) fn samples(&self) -> u64 {
         self.stats.samples
     }
@@ -677,6 +682,7 @@ impl TrueHdStream {
         let damaged = decoded.concealed || following.fault.is_some() || parsed.is_err();
         let duplicate = decoded.duplicate;
         let delta = decoded.output_delta;
+        let judged = decoded.branch;
         let programme = sync_program.and_then(Result::ok);
         let active = out
             .programme
@@ -780,6 +786,10 @@ impl TrueHdStream {
             out.gap(index, gap.offset, gap.bytes, samples)?;
         } else if let Some(samples) = clock_gap {
             out.gap(index, unit.offset, 0, Some(samples))?;
+        } else if let Some((samples, _)) =
+            crate::missing::before_unit(None, delta, judged, 0.0, samples_per_unit)
+        {
+            out.gap(index, unit.offset, 0, samples.map(|n| n as u32))?;
         }
         if !damaged {
             self.good_units += 1;

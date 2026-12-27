@@ -11,7 +11,8 @@ use anyhow::{Context, Result, bail};
 use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
 
 use crate::input;
-use crate::integrity::{Findings, Verdict};
+use crate::integrity::{Findings, Missing, Verdict};
+use crate::missing::{self, MissingList};
 use crate::output::carrying;
 use crate::source::Source;
 use crate::threads::{self, Ahead, Sections};
@@ -88,6 +89,9 @@ pub struct Concealment {
     pub gap_samples: u64,
     /// Gaps left as they were: byte offset, bytes, and why.
     pub gaps_unfilled: Vec<(u64, u64, &'static str)>,
+    /// Where the clocks or the skipped bytes show that access units are
+    /// missing, filled or not.
+    pub missing: MissingList,
     in_region: bool,
 }
 
@@ -299,6 +303,23 @@ impl Shaper {
                     "the access unit after it does not restart the presentation",
                 )),
             }
+        }
+        if index > 0
+            && let Some((samples, basis)) = missing::before_unit(
+                unit.gap_before.map(|gap| gap.bytes),
+                decoded.output_delta,
+                decoded.branch,
+                average,
+                samples_per_unit,
+            )
+        {
+            self.concealment.missing.push(Missing {
+                byte_offset: unit.offset,
+                sample: Some(self.position + lead_silence as u64),
+                samples,
+                filled: lead_silence > 0 && samples.is_some(),
+                basis,
+            });
         }
         if fault.is_none() && !decoded.concealed {
             self.bytes_seen += unit.bytes.len() as u64;
@@ -925,6 +946,7 @@ pub fn note_concealment(c: &Concealment, f: &mut Findings) {
     f.note(c.units, "access units concealed with silence");
     f.note(c.gaps_filled, "gaps filled with silence");
     f.note(c.gaps_unfilled.len() as u64, "gaps left unfilled");
+    c.missing.tell(f);
 }
 
 /// Prints the decoder summary to stderr.

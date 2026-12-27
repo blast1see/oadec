@@ -35,7 +35,8 @@ use crate::behind::{Behind, Joined};
 use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::{Cut, Rate, RateStop, for_each_cut, for_each_cut_read};
-use crate::integrity::{Findings, Verdict};
+use crate::integrity::{Findings, Missing, MissingBasis, Verdict};
+use crate::missing::{JocCounter, MissingList};
 use crate::object_stream::{
     CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
     ObjectStreamOptions, Payload,
@@ -1302,6 +1303,9 @@ struct FramePayloads {
     oamd: Vec<Payload>,
     /// The JOC payload, when one parsed.
     joc: Option<Joc>,
+    /// The sequence counters of the first and the last JOC payload that
+    /// parsed.
+    joc_seq: Option<(u16, u16)>,
     /// Payloads that would not parse.
     errors: u64,
     /// JOC payloads that parsed but whose declared size is not what their
@@ -1386,6 +1390,8 @@ fn frame_payloads(
                         if !j.size_ok(p.data.len()) {
                             out.joc_size_mismatches += 1;
                         }
+                        let of_first = out.joc_seq.map_or(j.seq_count, |(first, _)| first);
+                        out.joc_seq = Some((of_first, j.seq_count));
                         if first {
                             out.joc = Some(j);
                         }
@@ -1444,6 +1450,8 @@ struct Tally {
     /// have one frequency, and a binaural render goes through responses of
     /// one.
     rate_stop: Option<RateStop>,
+    /// Where the sequence counter shows that frame groups are missing.
+    missing: MissingList,
 }
 
 impl Tally {
@@ -1503,6 +1511,7 @@ impl Tally {
             );
         }
         f.first_problem(self.first_error.as_deref().or(stats.first_error.as_deref()));
+        self.missing.tell(&mut f);
         f
     }
 }
@@ -1618,6 +1627,7 @@ pub(crate) struct JocStream {
     rate_changed: bool,
     fade_start: Option<u64>,
     rows: Vec<i32>,
+    joc_counter: JocCounter,
 }
 
 /// Bytes skipped and not yet told.
@@ -1652,6 +1662,7 @@ impl JocStream {
             rate_changed: false,
             fade_start: None,
             rows: Vec::new(),
+            joc_counter: JocCounter::default(),
         }
     }
 
@@ -1739,13 +1750,25 @@ impl JocStream {
     }
 
     /// Tells the bytes skipped before the group that begins at `start`, and
-    /// those of its own frames.
-    fn tell_gaps(&mut self, unit: u64, start: u64, out: &mut Delivery<'_>) -> Result<()> {
+    /// those of its own frames. `lack` is what the sequence counter shows is
+    /// missing before the group, in samples ([`JocCounter::group`]).
+    fn tell_gaps(
+        &mut self,
+        unit: u64,
+        start: u64,
+        mut lack: Option<Option<u32>>,
+        out: &mut Delivery<'_>,
+    ) -> Result<()> {
         let due = |skipped: &Skipped| skipped.gap.offset < start || skipped.group == Some(start);
         let (told, kept) = self.gaps.drain(..).partition(due);
         self.gaps = kept;
-        for Skipped { gap, .. } in told {
-            out.gap(unit, gap.offset, gap.bytes, None)?;
+        for Skipped { gap, group } in told {
+            // a syncframe whose header does not read has its place
+            let samples = if group.is_none() { lack.take() } else { None };
+            out.gap(unit, gap.offset, gap.bytes, samples.flatten())?;
+        }
+        if let Some(samples) = lack {
+            out.gap(unit, start, 0, samples)?;
         }
         Ok(())
     }
@@ -1762,6 +1785,10 @@ impl JocStream {
             CarrierCrc::Failed
         };
         let payloads = programme_payloads(frame, SparseReading::Measured);
+        let lack = self
+            .joc_counter
+            .group(frame.offset, payloads.joc_seq)
+            .map(|groups| groups.map(|n| (n * frame.samples() as u64) as u32));
         let header = payloads.joc_header();
         let metadata = if self.programme.is_some() {
             payloads
@@ -1791,14 +1818,14 @@ impl JocStream {
             };
             if let Some(reason) = change {
                 self.flush(out)?;
-                self.tell_gaps(unit, frame.offset, out)?;
+                self.tell_gaps(unit, frame.offset, lack, out)?;
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
                 self.report_decoder(out);
                 return out.stop(unit, frame.offset, reason);
             }
         }
         self.core_samples = base;
-        self.tell_gaps(unit, frame.offset, out)?;
+        self.tell_gaps(unit, frame.offset, lack, out)?;
         out.damaged(
             unit,
             frame.leading_crc_frames,
@@ -1919,7 +1946,7 @@ impl JocStream {
         self.groups(out)?;
         self.flush(out)?;
         let unit = self.last_group.map_or(0, |unit| unit + 1);
-        self.tell_gaps(unit, u64::MAX, out)?;
+        self.tell_gaps(unit, u64::MAX, None, out)?;
         self.report_decoder(out);
         Ok(())
     }
@@ -2394,6 +2421,7 @@ pub fn write_as(
     let mut program: Option<Program> = None;
     let mut core_samples: u64 = 0;
     let mut tally = Tally::default();
+    let mut joc_counter = JocCounter::default();
     let mut frames_without_joc: u64 = 0;
     let mut frames_without_oamd: u64 = 0;
     let mut rate = 48_000u32;
@@ -2437,6 +2465,7 @@ pub fn write_as(
         let FramePayloads {
             oamd: oamds,
             joc,
+            joc_seq,
             errors,
             joc_size_mismatches,
             joc_reserved,
@@ -2477,6 +2506,15 @@ pub fn write_as(
             frames_without_oamd += 1;
         }
         let frame_start = core_samples;
+        if let Some(groups) = joc_counter.group(frame.offset, joc_seq) {
+            tally.missing.push(Missing {
+                byte_offset: frame.offset,
+                sample: Some(frame_start),
+                samples: groups.map(|n| n * frame.samples() as u64),
+                filled: false,
+                basis: MissingBasis::JocSequence,
+            });
+        }
         if program.is_none() {
             if wait {
                 leading_frames += 1;
@@ -3060,6 +3098,52 @@ mod tests {
     use crate::eac3::for_each_frame;
 
     use oadec_bits::BitWriter;
+
+    /// The samples the counter gives go to the bytes skipped before the
+    /// group. A syncframe of the group itself whose header does not read has
+    /// its place, so its bytes took none of them, and they are told apart.
+    #[test]
+    fn missing_samples_are_not_those_of_a_syncframe_that_has_its_place() {
+        #[derive(Default)]
+        struct Gaps(Vec<(u64, u64, Option<u32>)>);
+        impl crate::object_stream::ObjectSink for Gaps {
+            fn on_event(
+                &mut self,
+                event: crate::object_stream::ObjectEvent<'_>,
+            ) -> crate::object_stream::SinkResult {
+                if let crate::object_stream::ObjectEvent::Finding(ObjectFinding::Gap {
+                    offset,
+                    bytes,
+                    samples,
+                    ..
+                }) = event
+                {
+                    self.0.push((offset, bytes, samples));
+                }
+                Ok(())
+            }
+        }
+        let skipped = |offset, group| Skipped {
+            gap: Ac3Gap {
+                offset,
+                sync_error: true,
+                bytes: 70,
+            },
+            group,
+        };
+        for (group, told) in [
+            (None, vec![(400, 70, Some(1536))]),
+            (Some(500), vec![(400, 70, None), (500, 0, Some(1536))]),
+        ] {
+            let mut stream = JocStream::new(&ObjectStreamOptions::default());
+            stream.gaps.push_back(skipped(400, group));
+            let mut gaps = Gaps::default();
+            stream
+                .tell_gaps(3, 500, Some(Some(1536)), &mut Delivery::new(&mut gaps))
+                .unwrap();
+            assert_eq!(gaps.0, told);
+        }
+    }
 
     /// The rounding without the C runtime gives what `round` and `clamp`
     /// gave: at the ends of the range and past them, at infinity and NaN,
