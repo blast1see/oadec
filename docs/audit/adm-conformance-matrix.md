@@ -7,8 +7,8 @@ the loss ledger extended in round 5 (P3, `docs/audit/evidence/round-5-2026-11/p3
 says so (`[was …]`) and names the evidence of the change. The corpus figures are the audit's
 (`docs/audit/evidence/adm/`): the remediated binary replayed 51 of its decodes with 50
 byte-identical and 0 unexplained differences, and round 5 left the committed object fixtures
-byte-identical against its base (25 of 25 runs), so the figures still describe
-what oadec writes. Evidence classes: SPEC / REFERENCE / MEASURED / INFERRED / IMPLEMENTATION CHOICE / UNKNOWN.
+byte-identical against its base (25 of 25 runs). What oadec writes by default
+has changed since; the rows say where. Evidence classes: SPEC / REFERENCE / MEASURED / INFERRED / IMPLEMENTATION CHOICE / UNKNOWN.
 Results: PASS / PASS-TOL / PARTIAL / FAIL / N/I / N/T / UNK. Structural and semantic results are separate columns.
 
 | # | Feature | Source semantic (OAMD / DAMF) | Internal representation | DAMF | ADM (as written) | Evidence | Class | Structural | Semantic | Classification |
