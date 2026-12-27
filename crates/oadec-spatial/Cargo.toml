@@ -16,7 +16,8 @@ thiserror.workspace = true
 [features]
 # Test only, not part of the public API: a file of an output whose name holds
 # `fails-to-write` is opened for reading once it is made, so that writing it
-# fails (`staged::Staged`). Only the
+# fails, and one whose name holds `fails-to-sync` cannot be put on the disk
+# (`staged::Staged`). Only the
 # engine's dev-dependencies ask for it; a release build of the command
 # (`cargo build --release -p oadec-cli`) never has it.
 fails-to-write = []

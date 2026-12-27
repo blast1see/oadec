@@ -1021,6 +1021,35 @@ pub(crate) fn write_loss_report(
     policy: Option<&serde_json::Value>,
     input: &crate::output::OutputGuard,
 ) -> Result<()> {
+    let report = loss_report(target, losses, path, overrides, policy, input)?;
+    finish_loss_reports(report.into_iter().collect())
+}
+
+/// Gives the loss reports of a run their names once every one of them is
+/// written: where one cannot be, the files that were there all stay. One that
+/// cannot have its name does not keep the others from theirs.
+fn finish_loss_reports(mut reports: Vec<(PathBuf, crate::output::NewFile)>) -> Result<()> {
+    // the errors of a report name its file already
+    for (_, report) in &mut reports {
+        report.ready(None)?;
+    }
+    let mut held = Ok(());
+    for (_, report) in reports {
+        held = held.and(report.finish(None).map(|_| ()).map_err(Into::into));
+    }
+    held
+}
+
+/// The report of [`write_loss_report`], which has yet to take its name
+/// ([`finish_loss_reports`]).
+fn loss_report(
+    target: &str,
+    losses: &LossLedger,
+    path: Option<&Path>,
+    overrides: &[serde_json::Value],
+    policy: Option<&serde_json::Value>,
+    input: &crate::output::OutputGuard,
+) -> Result<Option<(PathBuf, crate::output::NewFile)>> {
     if let Some(p) = path {
         let kinds: Vec<serde_json::Value> = losses
             .iter()
@@ -1055,14 +1084,12 @@ pub(crate) fn write_loss_report(
         }
         let mut text = serde_json::to_string_pretty(&doc)?;
         text.push('\n');
-        crate::output::NewFile::create(p, input.clone())
-            .and_then(|mut file| {
-                file.write_all(text.as_bytes())?;
-                file.finish(None)
-            })
+        let file = crate::output::NewFile::create(p, input.clone())
+            .and_then(|mut file| file.write_all(text.as_bytes()).map(|()| file))
             .with_context(|| format!("writing {}", p.display()))?;
+        return Ok(Some((p.to_path_buf(), file)));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn bed_channel(label: ChannelLabel) -> Result<BedChannel> {
@@ -1877,18 +1904,19 @@ impl Written {
     /// When the file cannot be written.
     pub fn write_loss_report(&self) -> Result<()> {
         let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);
+        let mut reports = Vec::new();
         for (k, losses) in ledgers.enumerate() {
             let path = self.opts.loss_report.as_deref().map(|p| set_path(p, k + 1));
-            write_loss_report(
+            reports.extend(loss_report(
                 self.target(),
                 losses,
                 path.as_deref(),
                 &[],
                 None,
                 &self.input,
-            )?;
+            )?);
         }
-        Ok(())
+        finish_loss_reports(reports)
     }
 
     /// Waits for the checks of `verify` and gives everything that was found

@@ -2145,9 +2145,13 @@ pub fn run_every(
             return Err(carrying(e, lines));
         }
     };
-    // a close is a write, and one that fails takes back every presentation
+    // a close is a write, and so is the way to the disk of a file that is to
+    // replace another: one that fails takes back every presentation
     for w in &mut every {
-        if let Err(e) = w.file.seal() {
+        if w.stopped.is_some() {
+            w.file.ends_early(crate::output::Cut::Layout);
+        }
+        if let Err(e) = w.file.ready() {
             member_failed(w.presentation, &e);
             let lines =
                 end_failed_pass(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
@@ -2158,9 +2162,6 @@ pub fn run_every(
     // from theirs
     let mut held = None;
     for w in &mut every {
-        if w.stopped.is_some() {
-            w.file.ends_early(crate::output::Cut::Layout);
-        }
         if let Err(e) = PcmSink::finish(&mut w.file) {
             member_failed(w.presentation, &e);
             held.get_or_insert(e);

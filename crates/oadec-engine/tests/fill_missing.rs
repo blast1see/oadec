@@ -339,6 +339,8 @@ enum Part {
     Two(u16, u16),
     /// One whose payload ends after its counter, under a checksum that holds.
     Broken(u16),
+    /// One with two payloads, of which the second ends after its counter.
+    Half(u16),
     /// One whose payload has a reserved extension, of which a decode takes
     /// the header and not the counter.
     Extended(u16),
@@ -350,11 +352,12 @@ enum Part {
 
 #[test]
 fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
-    use Part::{Bare, Broken, Damaged, Extended, Group, Junk, Other, Two};
+    use Part::{Bare, Broken, Damaged, Extended, Group, Half, Junk, Other, Two};
     let fixture = carrier::fixture(FIXTURE_512);
     let at = bounds(&fixture);
     // the frame group `n` with a payload for each counter, of so many
-    // objects, with this `joc_ext_config_idx` and no longer than `len`
+    // objects, with this `joc_ext_config_idx`, and the last no longer than
+    // `len`
     let made = |n: usize, counters: &[u16], objects: usize, ext_config: u8, len: usize| {
         let mut joc = PayloadSpec::selection(4, Quant::Coarse, 0, 0);
         joc.ext_config = ext_config;
@@ -362,12 +365,15 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
         let oamd = oamd(joc.objects.len());
         let payloads: Vec<_> = counters
             .iter()
-            .map(|&seq_count| {
+            .enumerate()
+            .map(|(k, &seq_count)| {
                 let mut payload = write_joc(&PayloadSpec {
                     seq_count,
                     ..joc.clone()
                 });
-                payload.truncate(len);
+                if k + 1 == counters.len() {
+                    payload.truncate(len);
+                }
                 payload
             })
             .collect();
@@ -450,6 +456,10 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
             &[Group(5), Group(6), Broken(9), Group(10)],
             &[Err(not_known)],
         ),
+        (
+            &[Group(5), Group(6), Half(9), Group(10), Group(11)],
+            &[Err(not_known)],
+        ),
         // nor where a counter counts payloads and not groups
         (
             &[Two(1, 2), Two(3, 4), Two(7, 8), Two(9, 10)],
@@ -478,6 +488,10 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
             &[Err(not_borne_out)],
         ),
         (
+            &[Group(5), Group(6), Group(9), Half(10), Group(11)],
+            &[Err(not_borne_out)],
+        ),
+        (
             &[Group(1), Group(2), Group(5), Two(6, 7), Group(8)],
             &[Err(not_borne_out)],
         ),
@@ -502,6 +516,7 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
                 Group(seq) | Damaged(seq) => group(groups, &[seq]),
                 Broken(seq) => made(groups, &[seq], all, 0, 5),
                 Other(seq) => made(groups, &[seq], 3, 0, all),
+                Half(seq) => made(groups, &[seq, seq + 1], all, 0, 5),
                 Two(first, last) => group(groups, &[first, last]),
                 Extended(seq) => made(groups, &[seq], all, 1, all),
                 Bare => group(groups, &[]),

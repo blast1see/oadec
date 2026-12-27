@@ -87,7 +87,7 @@ pub(crate) enum Fill {
 struct Place {
     /// The counters of its JOC payloads, as [`joc_place_at_a_glance`] has
     /// them.
-    seq: Option<JocSeq>,
+    seq: JocSeq,
     /// The skip fields they are in.
     payloads: Vec<Vec<u8>>,
     /// Its checksums hold, and its channels are those of the group before.
@@ -155,7 +155,7 @@ impl Filler {
     fn place(&mut self, frame: ProgramFrame, place: Place) -> impl Iterator<Item = Placed> + use<> {
         let lack = self.counter.frame(&frame, place.seq);
         let held = self.held.take().map(|(held, samples)| {
-            let follows = lack.is_none() && place.seq.is_some_and(JocSeq::goes_on);
+            let follows = lack.is_none() && place.seq.goes_on();
             if follows && place.sound && place.reads() {
                 filled(held, samples)
             } else {
@@ -171,7 +171,7 @@ impl Filler {
             (Some(Some(_)), Some(before)) if !(before.reads() && place.reads()) => Some(UNREAD),
             (Some(Some(_)), _) => None,
         };
-        if place.seq.is_some() {
+        if place.seq.counts() {
             self.steady = lack.is_none();
             self.before = Some(place);
         }

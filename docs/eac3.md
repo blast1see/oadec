@@ -1798,9 +1798,11 @@ not known (`null`):
   `--on-crc-error decode`, hold a syncframe to the sync word after it and skip
   a sound one right before bytes of no frame, so that a group among those
   bytes may not be missing at all.
-- A group without a payload that reads, or a concealed one, lies between
+- A group without a payload that reads, one whose carrier does not decode, or
+  a concealed one, lies between
   them. It is there and is counted, and nothing says what its counter was.
-- A group has two payloads, so that a step of the counter is no group.
+- A group has two payloads, whether both read or not, so that a step of the
+  counter is no group.
 - The counter moves on by more than half a turn, which is as well a step back:
   a group that came twice, or a stream laid behind a part of itself.
 

@@ -343,7 +343,11 @@ output and of `--render`, `verify --trace-fifo`, and the event log of
   power. An output under a new name is not forced there: the system writes it
   out in its own time, and one finished seconds before the power goes can be
   short or empty under its full name. Forcing it costs time and saves no
-  earlier file.
+  earlier file. Outputs that are moved one by one are all on the disk before
+  the first of them is moved: the presentations of `-p all` without a report,
+  the two streams of `thd-demux`, and the loss reports of the sets of
+  `--on-layout-change split`. One that cannot be forced there is a failed
+  write (below), and every earlier file stays.
 - **A run stopped from outside** leaves its `.oadec-*.tmp` file. Nothing reads
   it, and it can be deleted once no oadec runs in the folder.
 - **Files that belong together**, the mono files of `--split-mono`, the files
@@ -429,8 +433,10 @@ whole.
 
 On Windows, oadec checks a named input without blocking other writers.
 A different destination that shares its creation time and is already
-open for reading can also be refused. Keep destination paths stable
-during the identity check. For DAMF, ADM and render, the
+open for reading can also be refused. So can two destinations of one creation
+time that other programs keep to themselves, so that neither can be opened to
+be told from the other: they can be two names of one file. Keep destination
+paths stable during the identity check. For DAMF, ADM and render, the
 destination names are checked before the writers open them. Keep those
 paths stable between the check and the open.
 

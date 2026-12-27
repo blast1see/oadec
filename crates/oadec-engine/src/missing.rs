@@ -149,36 +149,31 @@ pub(crate) fn print(places: &[Missing], count: u64, out: &mut dyn Write) -> io::
     Ok(())
 }
 
-/// The sequence counters of the JOC payloads of one frame group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The JOC payloads of one frame group, and their sequence counters.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct JocSeq {
-    first: u16,
-    last: u16,
-    payloads: u32,
+    /// Every payload with the id of JOC, those that do not read among them.
+    pub(crate) payloads: u32,
+    /// The counters of the first payload that reads and of the last one.
+    counters: Option<(u16, u16)>,
 }
 
 impl JocSeq {
-    /// Adds the counter of the next payload of the group to `group`.
-    pub(crate) fn add(group: &mut Option<Self>, count: u16) {
-        let seq = group.get_or_insert(Self {
-            first: count,
-            last: count,
-            payloads: 0,
-        });
-        seq.last = count;
-        seq.payloads += 1;
+    /// Takes the counter of the next payload that reads.
+    pub(crate) fn add(&mut self, count: u16) {
+        let first = self.counters.map_or(count, |(first, _)| first);
+        self.counters = Some((first, count));
+    }
+
+    /// Whether a payload reads.
+    pub(crate) const fn counts(self) -> bool {
+        self.counters.is_some()
     }
 
     /// One payload that does not begin a stream, so that it bears out what
     /// came before it.
     pub(crate) const fn goes_on(self) -> bool {
-        self.payloads == 1 && self.first != 0
-    }
-
-    /// Values of the counter the group took.
-    fn steps(self) -> u64 {
-        let turn = JocCounter::TURN;
-        (u64::from(self.last) + turn - u64::from(self.first)) % turn + 1
+        self.payloads == 1 && matches!(self.counters, Some((1.., _)))
     }
 }
 
@@ -214,16 +209,13 @@ impl JocCounter {
     /// Takes `frame`, with the counters of its JOC payloads, and gives the
     /// samples missing before it: `Some(None)` where something does not
     /// follow on and how much is missing is not known. The counter of a
-    /// carrier whose checksum fails is no evidence, and is not read.
+    /// carrier whose checksum fails is no evidence, and is not read; nor is
+    /// that of the frame that stands in for a carrier that did not decode.
     #[allow(
         clippy::option_option,
         reason = "nothing missing, or an unknown length"
     )]
-    pub(crate) fn frame(
-        &mut self,
-        frame: &ProgramFrame,
-        seq: Option<JocSeq>,
-    ) -> Option<Option<u64>> {
+    pub(crate) fn frame(&mut self, frame: &ProgramFrame, seq: JocSeq) -> Option<Option<u64>> {
         let parts = frame.parts.iter();
         let bytes = parts.map(|part| part.decoded.header.frame_bytes as u64);
         let extent = Extent {
@@ -231,7 +223,8 @@ impl JocCounter {
             bytes: bytes.sum(),
             samples: frame.samples() as u64,
         };
-        self.group(extent, seq.filter(|_| frame.metadata_part().decoded.crc_ok))
+        let sound = frame.undecoded_carrier_crc.is_none() && frame.metadata_part().decoded.crc_ok;
+        self.group(extent, if sound { seq } else { JocSeq::default() })
     }
 
     /// [`Self::frame`] of a group that lies at `extent`.
@@ -243,15 +236,16 @@ impl JocCounter {
     /// they are as long as each other; and the counter goes on by no more
     /// than half a turn, as more is as well a step back.
     #[allow(clippy::option_option, reason = "as in `Self::frame`")]
-    fn group(&mut self, extent: Extent, seq: Option<JocSeq>) -> Option<Option<u64>> {
+    fn group(&mut self, extent: Extent, seq: JocSeq) -> Option<Option<u64>> {
         self.since += 1;
-        let seq = seq?;
+        let (first, _) = seq.counters?;
         let since = std::mem::take(&mut self.since);
         let (extent_before, seq_before) = self.last.replace((extent, seq))?;
-        let first = u64::from(seq.first);
-        let before = u64::from(seq_before.last);
+        let (start, before) = seq_before.counters?;
+        let [first, start, before] = [first, start, before].map(u64::from);
         // a group without a payload that reads is taken for one like the last
-        let on = 1 + (since - 1).saturating_mul(seq_before.steps());
+        let steps = (before + Self::TURN - start) % Self::TURN + 1;
+        let on = 1 + (since - 1).saturating_mul(steps);
         // 0 opens a stream: what comes before it is another one, and a frame
         // after some that hold 0 may be the first that counts
         if first == 0 || (before == 0 && first <= on) {
@@ -343,10 +337,11 @@ mod tests {
     use oadec_truehd::timing::{BranchConditions, TimingShortfall};
     use serde_json::json;
 
-    fn payloads(counts: &[u16]) -> Option<JocSeq> {
-        let mut seq = None;
+    fn payloads(counts: &[u16]) -> JocSeq {
+        let mut seq = JocSeq::default();
         for &count in counts {
-            JocSeq::add(&mut seq, count);
+            seq.payloads += 1;
+            seq.add(count);
         }
         seq
     }
