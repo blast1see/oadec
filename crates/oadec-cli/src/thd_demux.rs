@@ -122,9 +122,10 @@ fn units_follow(units: &[u8], left: &[u8], at: usize) -> bool {
     let Ok((found, 0)) = extractor.finish() else {
         return false;
     };
+    // none of them is passed over: without a major sync, which the caller has
+    // looked for, nothing is found behind a unit whose check fails
     let from = found.partition_point(|unit| unit.offset < units.len() as u64);
-    let behind = &found[from..];
-    behind.len() > 1 && behind[1..].iter().all(|unit| unit.gap_before.is_none())
+    found[from..].len() > 1
 }
 
 /// Splits `path` into `truehd` and, when asked for, `core`. Each takes its
