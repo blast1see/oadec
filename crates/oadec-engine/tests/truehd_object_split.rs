@@ -743,7 +743,7 @@ fn a_later_set_that_cannot_be_made_takes_the_sets_before_it_back() {
 }
 
 /// Without split the output ends at the change, as it always did: one set,
-/// the first part's, and the change is a fault (exit 7).
+/// the first part's, partial, and the change is a fault (exit 7).
 #[test]
 fn without_split_the_output_ends_at_the_change() {
     let dir = temp("stop");
@@ -757,8 +757,10 @@ fn without_split_the_output_ends_at_the_change() {
         "{said}"
     );
     assert!(!said.contains("split at"), "{said}");
-    assert_eq!(set_bytes(&dir, "both"), set_bytes(&dir, "a"));
-    assert!(!dir.join("both.002.atmos").exists());
+    assert_eq!(set_bytes(&dir, "both.partial"), set_bytes(&dir, "a"));
+    assert_eq!(header(&dir, "both.partial"), header(&dir, "a"));
+    assert!(!dir.join("both.atmos").exists());
+    assert!(!dir.join("both.002.partial.atmos").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -861,8 +863,15 @@ fn a_change_to_a_programme_no_set_can_be_laid_out_by_ends_the_output() {
             "{name}: {said}"
         );
         assert!(!said.contains("split at"), "{name}: {said}");
-        assert_eq!(set_bytes(&dir, name), set_bytes(&dir, "a"), "{name}");
-        assert!(!dir.join(format!("{name}.002.atmos")).exists(), "{name}");
+        assert_eq!(
+            set_bytes(&dir, &format!("{name}.partial")),
+            set_bytes(&dir, "a"),
+            "{name}"
+        );
+        assert!(
+            !dir.join(format!("{name}.002.partial.atmos")).exists(),
+            "{name}"
+        );
     }
     std::fs::remove_dir_all(&dir).ok();
 }
