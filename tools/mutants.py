@@ -9445,10 +9445,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '                let first = out.joc.is_none() && out.joc_reserved.is_none();',
      '                let first = out.joc.is_none();'),
-    # The default of a TrueHD render is `player` since round 19. Killers:
-    # truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock and
-    # render_timing_requires_a_render_and_defaults_to_the_player, which alone
-    # catches the other two.
+    # The default of a TrueHD render is `player` since round 19. Killer:
+    # render_timing_requires_a_render_and_defaults_to_the_player.
     ('r19-p10-default-to-stream-timing',
      'crates/oadec-engine/src/render.rs',
      '    const DEFAULT: Self = Self::Player;',
