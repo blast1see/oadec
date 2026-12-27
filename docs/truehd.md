@@ -71,6 +71,25 @@ bits from the sync word to just before the CRC).
 how many restart headers of each substream carry an update of it (`Heavy
 DRC:`; `heavy_drc_announced` and `heavy_drc_updates` in `--json`).
 
+`max_bits` is the width of the samples behind the matrices and the output
+shift, as two's complement numbers: `n` bits hold `-2^(n-1)` to `2^(n-1) - 1`,
+and 0 bits hold nothing but 0. The description names the field and does not
+say so; it was measured, in December 2026, on 210 876 sections of streams (43
+whole ones, the first 250 MB of two more, 63 cuts of 21 titles and the
+fixtures, each presentation counted by itself). Not one sample needs more bits
+than that reading gives, 95 % of the sections of the 43 streams need every bit
+stated and the rest all but one, and the 1 782 sections that state 0 bits hold
+zeros alone. `verify --decode` and every decode count the access units that go
+past it (`decode.max_bits`); a unit that is silence is not looked at. The
+samples in front of a restart header that comes in a later block of an access
+unit are held to the header before it.
+
+The description lets a restart header stand only in the first block of a
+segment that opens with one, and no stream met here has it elsewhere. `oadec`
+reads one in a later block all the same: from that block on the noise comes
+from the seed it states, and the samples before it keep what the header before
+it says.
+
 A restart header is therefore an entry point. Applying one re-initialises the
 substream: the channel assignment, the dither, the matrices and the FIR and IIR
 histories of every channel, which is what carries audio state from one access
@@ -360,11 +379,11 @@ little better: it locks on at each major sync, loses framing at the next core
 frame and hunts for the next one, so it resynchronises tens of thousands of
 times and throws away most of the stream.
 
-They separate without guessing, because each stream declares its own length:
-an AC-3 syncframe in its header, a TrueHD access unit in its first two bytes.
-Walking the file and taking whichever parses recovers both. `oadec thd-demux`
-does it. Measured on a 4,99 GB dump of a 2:51:47 film: 12 368 306 access
-units and 322 092 core frames, **no byte left over**, 23 seconds.
+They separate because each stream declares its own length: an AC-3 syncframe
+in its header, a TrueHD access unit in its first two bytes. Walking the file
+and taking whichever parses recovers both. `oadec thd-demux` does it. Measured
+on a 4,99 GB dump of a 2:51:47 film: 12 368 306 access units and 322 092 core
+frames, **no byte left over**, 23 seconds.
 
 Two traps worth naming:
 
@@ -372,9 +391,32 @@ Two traps worth naming:
   frame comes first in such a dump, so sniffing two bytes routes the file to
   the wrong decoder. `is_eac3` now looks for a TrueHD major sync with an
   access-unit chain behind it before it answers.
-- **Take a core frame only when something parses after it.** A four-byte
-  pattern turns up in audio data eventually; the one-unit lookahead is what
-  keeps an access unit that happens to open `0B 77` from being eaten.
+- **Take a core frame only when it proves itself.** A four-byte pattern turns
+  up in audio data eventually: its CRC, or what follows it, is what keeps an
+  access unit that happens to open `0B 77` from being eaten.
+
+Almost any two bytes state a length, so a length alone does not make an access
+unit. What does, and what tells one that is damaged from bytes that are none:
+
+| Bytes | Where | Taken for |
+|---|---|---|
+| the header passes its check nibble and the major sync, if any, its CRC | behind a unit, and a unit follows, or neither stream begins inside | an access unit |
+| the same, and it has a major sync, or every segment holds its parity and CRC | anywhere | an access unit: the stream begins here, or begins again |
+| a check of the header or the major sync fails | behind a unit, and the length, or that of up to three more such units, leads to where the stream goes on, with neither stream beginning inside | a damaged access unit: **kept**, and counted as damaged |
+| anything else | | neither stream: **left out**, and its bytes counted |
+
+What the segments hold is not asked of a unit whose header passes: damage
+there is for the decoder to find. The stream goes on where a core frame, a
+major sync, eight access units whose headers pass, or the end of the file is.
+Until its first major sync a stream is read with what that major sync says; a
+file in which none passes its CRC holds no access unit (exit 2).
+
+Two cases follow from the lengths and cannot be otherwise. An access unit
+whose length is damaged has no end: it is left out with its bytes counted, and
+takes none of its neighbours along. And stray bytes between two units, whose
+first two happen to state the exact distance to the next one, look like a
+damaged unit in every respect: they are kept, and the count of damaged units
+says so.
 
 ## Bit-exact against Dolby
 
@@ -1082,6 +1124,13 @@ why` -- and exits 7. `decode --on-error stop` is the behaviour before: the
 decode ends at the first access unit it cannot read (exit 2), and a gap leaves
 the output shorter. `compare` and `verify --decode` always stop, because both
 are about the stream as it is.
+
+Near the end of a file an access unit may state more bytes than are left. If
+a whole unit with a sound major sync lies behind it, its length is damaged:
+the stream is taken up again there, with a loss of sync and a gap as anywhere
+else in the file. If none does, the file was cut inside that unit, and what is
+left of it is trailing bytes. A major sync that states no substreams or more
+than four is not one to begin at, whatever its CRC says.
 
 Dolby's own decoder -- the `dlbtruehddec` GStreamer element of the Dolby
 Reference Player -- conceals differently. On a real stretch of 19 damaged
