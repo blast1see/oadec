@@ -19,6 +19,7 @@ use oadec_engine::object_stream::{
     ObjectEnd, ObjectEvent, ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult,
     decode_object_reader,
 };
+use oadec_engine::stream::{PcmFrame, StreamEvent, StreamOptions, StreamSink, decode_reader};
 use serde_json::{Value, json};
 use support::carrier::{self, FIXTURE_512};
 use support::joc_writer::{PayloadSpec, Quant, write_joc};
@@ -93,8 +94,20 @@ fn junk(n: usize) -> Vec<u8> {
     vec![0x55; n]
 }
 
+/// The text of a report has a line for each of `places`.
+fn check_text(text: &[u8], places: &[Value]) {
+    let text = std::str::from_utf8(text).unwrap();
+    let lines = text.lines().filter_map(|l| l.strip_prefix("missing: "));
+    let lines: Vec<_> = lines.collect();
+    assert_eq!(lines.len(), places.len().min(21), "{text}");
+    for (line, place) in lines.iter().zip(places).take(20) {
+        let before = format!(" before byte {} ", place["byte_offset"]);
+        assert!(line.contains(&before), "{line}: {place}");
+    }
+}
+
 /// What `verify` says is missing from `bytes`, the same whether it makes the
-/// samples or not.
+/// samples or not, and in its text.
 fn verified(bytes: &[u8]) -> Vec<Value> {
     let told = |decode| {
         let options = VerifyOptions {
@@ -102,7 +115,11 @@ fn verified(bytes: &[u8]) -> Vec<Value> {
             ..VerifyOptions::default()
         };
         let report = verify(&Source::memory("stream", bytes.to_vec()), &options).unwrap();
-        places(&report.json().unwrap().unwrap())
+        let places = places(&report.json().unwrap().unwrap());
+        let mut text = Vec::new();
+        report.print(false, &mut text, &mut io::sink()).unwrap();
+        check_text(&text, &places);
+        places
     };
     let places = told(false);
     assert_eq!(told(true), places, "with samples");
@@ -135,7 +152,7 @@ impl PcmSink for Counted {
     }
 
     fn begin(&mut self, spec: WavSpec) -> io::Result<()> {
-        self.row = usize::from(spec.channels) * 4;
+        self.row = usize::from(spec.channels) * spec.sample.bytes();
         Ok(())
     }
 
@@ -151,15 +168,38 @@ impl PcmSink for Counted {
     fn nothing(&mut self) {}
 }
 
+/// A decode of a stream as it arrives, for its end alone.
+struct Unheard;
+
+impl StreamSink for Unheard {
+    fn event(&mut self, _: &StreamEvent) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn pcm(&mut self, _: PcmFrame<'_>) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
 /// What a decode of the channels of `bytes` finds missing, and how many
-/// samples it gives.
+/// samples it gives, the same from a source and as the bytes arrive.
 fn decoded(bytes: &[u8]) -> (Vec<Value>, usize) {
     let mut sink = Counted::default();
     let source = Source::memory("stream", bytes.to_vec());
     let pcm = decode_pcm(&source, &PcmOptions::default(), &mut sink, &mut io::sink()).unwrap();
     let missing = pcm.findings().unwrap().missing().to_vec();
-    let places = missing.iter().map(Missing::to_json).collect();
-    (places, sink.bytes / sink.row)
+    let places: Vec<_> = missing.iter().map(Missing::to_json).collect();
+    let samples = sink.bytes / sink.row;
+
+    let from = Box::new(io::Cursor::new(bytes.to_vec()));
+    let end = decode_reader(from, StreamOptions::new("stream"), &mut Unheard).unwrap();
+    let arrived = end.findings.missing().iter().map(Missing::to_json);
+    assert_eq!(arrived.collect::<Vec<_>>(), places, "as the bytes arrive");
+    assert_eq!(end.samples, samples as u64, "as the bytes arrive");
+    let mut text = Vec::new();
+    end.report_findings(&mut text).unwrap();
+    check_text(&text, &places);
+    (places, samples)
 }
 
 /// The access units of a TrueHD stream.
@@ -403,6 +443,15 @@ fn a_group_that_only_verify_skips_is_of_no_known_length() {
     let half = at[20] + 700;
     let cut_off = [&sound[..half], &sound[at[21]..]].concat();
     assert_eq!(told(cut_off), [place(half, 20, Some(GROUP))]);
+
+    // with bytes of no frame in the place of a group the decode, which skips
+    // no whole one, knows that one is missing
+    let gone = junk.repeat(20);
+    assert!(gone.len() > at[21] - at[20]);
+    let replaced = [&sound[..at[20]], &gone, &sound[at[21]..]].concat();
+    let next = at[20] + gone.len();
+    assert_eq!(told(replaced.clone()), [place(next, 19, None)]);
+    assert_eq!(decoded(&replaced).0, [place(next, 20, Some(GROUP))]);
 }
 
 /// Without a JOC payload nothing counts the frames: bytes skipped between
@@ -443,6 +492,14 @@ fn an_access_unit_that_only_the_clock_misses_is_told_as_a_gap() {
     let offset: usize = units[..next - 1].iter().map(|unit| unit.len()).sum();
     let left = read(&units.concat());
     assert_eq!(left.gaps, [(next as u64 - 1, offset as u64, 0, Some(40))]);
+
+    // and where bytes were put in, that nothing is missing
+    let mut units = self::units(&sound);
+    let offset: usize = units[..next].iter().map(|unit| unit.len()).sum();
+    let junk = junk(90);
+    units.insert(next, &junk);
+    let put_in = read(&units.concat());
+    assert_eq!(put_in.gaps, [(next as u64, offset as u64, 90, Some(0))]);
 }
 
 /// Bytes skipped elsewhere say nothing of how long a frame group is: the

@@ -1520,6 +1520,23 @@ fn a_start_behind_repeated_units_is_named_where_the_whole_decode_has_it() {
         let line = format!("starting at sample {sample} (");
         assert!(err.contains(&line), "-p {presentation}: {err}");
     }
+    // nor is one that begins no restart interval of the presentation, though
+    // the directory gives one to another substream
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let (unit, _) = AccessUnit::parse(&units[16], None).unwrap();
+    let config = oadec_truehd::StreamConfig::from_major_sync(&unit.major_sync.unwrap()).unwrap();
+    let (unit, _) = AccessUnit::parse(&units[20], Some(&config)).unwrap();
+    assert!(unit.directory.iter().all(|entry| entry.restart_nonexistent));
+    units[20][4] ^= 0x40;
+    units[20][0] ^= 0x40;
+    units.insert(20, units[20].clone());
+    std::fs::write(&path, units.concat()).unwrap();
+    let args = ["-p", "2", "--start", "0.0195", "--format", "pcm"];
+    let args = [&args[..], &["-o", target.to_str().unwrap()]].concat();
+    let out = run("decode", &path, None, &args);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let line = format!("starting at sample {} (", 25 * 40);
+    assert!(err.contains(&line), "{err}");
     std::fs::write(&path, &bytes).unwrap();
     // a start past the end tells how long the output is
     let (code, err) = {

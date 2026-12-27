@@ -826,6 +826,11 @@ mod tests {
         m.begin_unit(1000 + 5000, 1);
         let b = m.restart_header(0, 1160 + 5000).branch.expect("a jump");
         assert!(b.input_jump && !b.stopped_before, "{b:?}");
+        // and neither has the one after it
+        m.end_unit();
+        m.begin_unit(1000 + 5040, 1);
+        let b = m.restart_header(0, 1160 + 5080).branch.expect("a jump");
+        assert!(!b.stopped_before, "{b:?}");
     }
 
     #[test]

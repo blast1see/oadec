@@ -447,6 +447,31 @@ fn joc_bytes_behind_a_group_are_told_apart_from_its_lost_core() {
             .collect()
     };
     let (cores, carriers) = (of(&cores, 0), of(&carriers, 1));
+    // with the group before the lost core gone, that is a gap of its own
+    let mut bytes = Vec::new();
+    let mut lost = 0;
+    for (i, (core, carrier)) in cores.iter().zip(&carriers).enumerate() {
+        if i == 10 {
+            lost = bytes.len();
+        }
+        if i != 9 {
+            bytes.extend(core);
+            bytes.extend(carrier);
+        }
+    }
+    bytes[lost + 2] |= 0xC0;
+    let (_, out) = read(&bytes, &[4 << 20]);
+    let gaps = out.events.iter().filter(|e| e.starts_with("Finding(Gap"));
+    let gaps: Vec<_> = gaps.collect();
+    let ends = [
+        format!("bytes: {}, samples: None }})", cores[10].len()),
+        "bytes: 0, samples: Some(1536) })".to_string(),
+    ];
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    for (gap, end) in gaps.iter().zip(ends) {
+        assert!(gap.contains(&format!("offset: {lost}, {end}")), "{gaps:?}");
+    }
+
     let mut bytes = Vec::new();
     let mut at = Vec::new();
     for (i, (core, carrier)) in cores.iter().zip(&carriers).enumerate() {
@@ -562,16 +587,23 @@ fn joc_names_the_damage_of_a_core_beside_a_carrier_that_would_not_decode() {
             enhanced.extend_from_slice(&bytes[*at..*at + header.frame_bytes]);
         }
     }
-    for (label, stream, policy) in [
-        ("AC-3 core", &clean, OnCrcError::Decode),
-        ("E-AC-3 core", &enhanced, OnCrcError::Decode),
-        ("E-AC-3 core", &enhanced, OnCrcError::Conceal),
+    for (label, stream, policy, sound_crc) in [
+        ("AC-3 core", &clean, OnCrcError::Decode, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Decode, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Conceal, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Conceal, true),
     ] {
-        let label = format!("{label} {policy:?}");
+        let label = format!("{label} {policy:?} {sound_crc}");
         let groups = carrier::groups(stream).unwrap();
         let mut bytes = stream.clone();
         let (at, header) = groups[3][0].clone();
-        bytes[at + header.frame_bytes - 1] ^= 1;
+        if sound_crc {
+            let frame = &mut bytes[at..at + header.frame_bytes];
+            frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+            oadec_eac3::repair::fix_crcs(frame).unwrap();
+        } else {
+            bytes[at + header.frame_bytes - 1] ^= 1;
+        }
         let (at, header) = groups[3][1].clone();
         let frame = &mut bytes[at..at + header.frame_bytes];
         frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
