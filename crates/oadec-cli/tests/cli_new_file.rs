@@ -1391,6 +1391,43 @@ fn r19_p1_a_presentation_that_cannot_be_written_takes_back_the_others() {
     }
 }
 
+/// A report that is a second name of a file of the output is refused where
+/// another program keeps the file to itself too, before anything is written.
+#[cfg(windows)]
+#[test]
+fn r19_p2_a_second_name_of_a_held_file_is_refused() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    for (k, (name, file, options)) in [
+        ("o", "o.atmos", &["--format", "damf"][..]),
+        ("o.wav", "o.wav", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for share in [0x0, 0x2 | 0x4] {
+            let dir = temp(&format!("held-second{k}-{share}"));
+            let report = dir.join("r.json");
+            std::fs::write(dir.join(file), OLD).unwrap();
+            std::fs::hard_link(dir.join(file), &report).unwrap();
+            let hold = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(&report)
+                .unwrap();
+            let options = [options, &["--report", s(&report)]].concat();
+            let input = fixture("authored-scene.mlp");
+            let o = decode(&input, false, &dir.join(name), &options);
+            drop(hold);
+            let said = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(o.status.code(), Some(2), "{file} {share}: {said}");
+            assert!(said.contains("r.json"), "{file} {share}: {said}");
+            assert_eq!(names(&dir), [file, "r.json"], "{share}: {said}");
+            assert!(files(&dir).values().all(|b| b == OLD), "{file} {share}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}
+
 /// The report of what an object output lost, whose name is held, is not kept
 /// under the name of the input.
 #[cfg(windows)]

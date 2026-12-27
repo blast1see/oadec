@@ -429,8 +429,10 @@ whole.
 
 On Windows, oadec checks a named input without blocking other writers.
 A different destination that shares its creation time and is already
-open for reading can also be refused. Keep destination paths stable
-during the identity check. For DAMF, ADM and render, the
+open for reading can also be refused. So can two destinations of one creation
+time that other programs keep to themselves, so that neither can be opened to
+be told from the other: they can be two names of one file. Keep destination
+paths stable during the identity check. For DAMF, ADM and render, the
 destination names are checked before the writers open them. Keep those
 paths stable between the check and the open.
 

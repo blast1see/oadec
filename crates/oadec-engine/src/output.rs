@@ -1100,14 +1100,24 @@ fn same_existing_file(
             return Ok(true);
         }
         // The files of a set can be made in one moment. One that another
-        // program holds for itself alone cannot be opened to be told from
-        // the others; it is not one the run could write over either.
+        // program holds for itself alone cannot be opened: where the other
+        // name is open meanwhile, it leads to another file. Where neither can
+        // be opened, both can lead to the one file that is held.
         let held = |e: &io::Error| matches!(e.raw_os_error(), Some(32 | 33));
-        match (File::open(a), File::open(b)) {
-            (Ok(a), Ok(b)) => OutputGuard::same_open_file(&a, &b),
-            (Err(e), _) | (_, Err(e)) if held(&e) => Ok(false),
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        }
+        let (open, other) = match File::open(a) {
+            Err(e) if held(&e) => (b, a),
+            _ => (a, b),
+        };
+        File::open(open)
+            .and_then(|open| match File::open(other) {
+                Ok(other) => OutputGuard::same_open_file(&open, &other),
+                Err(e) if held(&e) => Ok(false),
+                Err(e) => Err(e),
+            })
+            .map_err(|e| {
+                let (a, b) = (a.display(), b.display());
+                io::Error::new(e.kind(), format!("{a} cannot be told from {b}: {e}"))
+            })
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -2961,6 +2971,47 @@ mod tests {
         assert!(a.given_up().is_empty() && b.given_up().is_empty());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         drop(parts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two names of one file are not taken for two files where another
+    /// program keeps the file to itself, so that it cannot be told; nor are
+    /// two files of one time that are both kept so. One that is, beside one
+    /// that is not, is another file, whichever comes first.
+    #[cfg(windows)]
+    #[test]
+    fn r19_p2_two_names_of_a_held_file_are_not_told_apart() {
+        use std::os::windows::fs::{FileTimesExt as _, OpenOptionsExt as _};
+        let dir = temp("held-alias");
+        let [a, link, b] = ["a.json", "link.json", "b.json"].map(|name| dir.join(name));
+        std::fs::write(&a, b"old").unwrap();
+        std::fs::hard_link(&a, &link).unwrap();
+        std::fs::write(&b, b"old").unwrap();
+        let made = std::fs::FileTimes::new()
+            .set_created(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30));
+        for path in [&a, &b] {
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_times(made).unwrap();
+        }
+        OutputGuard::check_distinct(&a, &link).unwrap_err();
+        OutputGuard::check_distinct(&a, &b).unwrap();
+        for share in [0x0, 0x4, 0x2 | 0x4] {
+            let hold = |path: &Path| {
+                let mut options = File::options();
+                options.read(true).share_mode(share).open(path).unwrap()
+            };
+            let one = hold(&a);
+            for (x, y) in [(&a, &link), (&link, &a)] {
+                let e = OutputGuard::check_distinct(x, y).unwrap_err().to_string();
+                assert!(e.contains("a.json") && e.contains("link.json"), "{e}");
+            }
+            for (x, y) in [(&a, &b), (&b, &a), (&link, &b)] {
+                OutputGuard::check_distinct(x, y).unwrap();
+            }
+            let both = hold(&b);
+            OutputGuard::check_distinct(&a, &b).unwrap_err();
+            drop((one, both));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
