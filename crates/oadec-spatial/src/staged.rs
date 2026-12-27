@@ -453,14 +453,9 @@ pub fn publish_all(mut files: Vec<Staged>) -> Result<Vec<String>, Box<NotPublish
 pub fn open_to_write(path: &Path) -> io::Result<Metadata> {
     match OpenOptions::new().write(true).open(path) {
         Ok(file) => file.metadata(),
-        // a sharing or a lock violation
-        Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) => {
-            let there = path.metadata()?;
-            if there.permissions().readonly() {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            Ok(there)
-        }
+        // a sharing or a lock violation; a file that is read-only is refused
+        // as such before it is looked at who holds it
+        Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) => path.metadata(),
         Err(e) => Err(e),
     }
 }
