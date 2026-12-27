@@ -226,7 +226,7 @@ core itself are others, the samples end, damage or not.
 
 An AC-3 family stream whose sampling frequency changes ends any output there,
 to a file too and under `fixed`, exit 7 (`program.rate_change`,
-[`eac3.md`](eac3.md)), and the file or the set is then partial
+[`eac3.md`](eac3.md)), and the file, a render too, or the set is then partial
 ([`output.md`](output.md)); `split` begins a part, and follows it as below. A damaged first frame that is
 decoded all the same says the rate of the output, which then ends at the next
 sound frame of another. An object output counts nothing behind the point it
