@@ -10061,6 +10061,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/output.rs',
      '(Err(e), _) | (_, Err(e)) if held(&e) => Ok(false),',
      '(Err(e), _) | (_, Err(e)) if held(&e) && false => Ok(false),'),
+    ('r19-p2-a-file-without-a-header-has-a-size',
+     'crates/oadec-spatial/src/lib.rs',
+     'total_len.checked_sub(8).ok_or_else(',
+     'Some(total_len.wrapping_sub(8)).ok_or_else('),
 ]
 
 

@@ -60,6 +60,10 @@ pub const DS64_LEN: u32 = 28;
 /// `0xFFFFFFFF`, `ds64` over the placeholder carrying the real sizes and
 /// `frames` as the sample count, and a `data` size of `0xFFFFFFFF`. Returns
 /// whether it promoted. The writer is left inside the header.
+///
+/// # Errors
+/// When the header cannot be written, and when `total_len` has no room for
+/// one: nothing is written then.
 pub fn patch_riff_sizes<W: std::io::Write + std::io::Seek>(
     out: &mut W,
     total_len: u64,
@@ -68,7 +72,13 @@ pub fn patch_riff_sizes<W: std::io::Write + std::io::Seek>(
     frames: u64,
 ) -> std::io::Result<bool> {
     use std::io::SeekFrom;
-    let riff_size = total_len - 8;
+    // a pipe or a device, which keeps nothing, says it has no length
+    let riff_size = total_len.checked_sub(8).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file is shorter than its header",
+        )
+    })?;
     let long_form = riff_size > u64::from(u32::MAX) || data_len > u64::from(u32::MAX);
     if long_form {
         out.seek(SeekFrom::Start(0))?;
@@ -246,6 +256,13 @@ mod tests {
         assert_eq!(b[12..16], *b"JUNK");
         assert_eq!(b[20..48], [0; 28], "the placeholder is left as it was");
         assert_eq!(u32_at(&b, data_size_pos as usize), 1000);
+
+        for total in 0..8 {
+            let mut none = header();
+            let e = patch_riff_sizes(&mut none, total, data_size_pos, 0, 0).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(none.into_inner(), header().into_inner());
+        }
 
         // five gibibytes of 8-channel 24-bit samples, which no test writes out
         let data: u64 = 5 << 30;
