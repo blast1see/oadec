@@ -137,6 +137,23 @@ Semantic Versioning.
   the frames of the other programmes.
 - An object output no longer panics where the system gives no thread to write it
   on.
+- TrueHD: `max_bits` counts the sign. A stream whose samples need one bit more
+  than it states, or that holds -1 where it states no bits, was passed as
+  clean; `verify --decode` and `decode` now report it (exit 7). None of the
+  206 621 sections of real streams measured is over it.
+- TrueHD: a length damaged in the last 8 KiB of a stream no longer hides the
+  whole units behind it, and a major sync that states no substreams, or more
+  than four, is not locked onto: a stream behind one is decoded (exit 7) where
+  `decode` stopped (exit 2).
+- TrueHD: a restart header in a later block of an access unit draws the dither
+  from its own seed. Blocks past the end of the access unit, and matrix deltas
+  that do not fit 32 bits, are refused; an output shifted past 32 bits is held
+  to the nearest value and counted against `max_bits`.
+- `thd-demux` no longer writes bytes of neither stream into the `.thd` or the
+  core: they are left out and counted. A damaged access unit is kept, and the
+  number of them is said. A file in which no major sync holds is refused (exit
+  2). Every access unit is checked now, in fewer cycles than the split took
+  without it.
 - `tools/bench.py` reports a reference decoder that fails after its first run.
 - `decode --start` named its first sample 40 samples late (at 48 kHz) for every
   repeated access unit before it. The samples it wrote were right.
