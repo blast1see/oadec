@@ -10107,8 +10107,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        if ready.is_ok() {'),
     ('r19-p2-a-loss-report-takes-its-name-before-the-next-is-on-the-disk',
      'crates/oadec-engine/src/damf.rs',
-     '        report.ready(None).with_context(|| writing(p))?;',
-     '        let _ = (&report, p);'),
+     '        report.ready(None)?;',
+     '        let _ = &report;'),
 ]
 
 
