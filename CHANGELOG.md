@@ -24,15 +24,20 @@ Semantic Versioning.
   information, met them in every window of all eight. See
   [`docs/render.md`](docs/render.md#the-sealed-films-of-round-19).
 - **Output files are replaced only when they are whole.** Samples, renders,
-  reports and rewritten streams are written to a new file beside the output and
-  moved onto its name at the end. A run that fails or is killed leaves the
+  DAMF sets, ADM files, reports and rewritten streams are written to a new file
+  beside the output and moved onto its name at the end. A run that fails or is killed leaves the
   earlier file as it was. Output that lacks a part of the programme (the decode
   could not go on, it stopped where the channels or the sampling frequency
-  changed, or the input was cut) is kept as `film.partial.wav`, with the exit
-  code it had before. The disk holds the old file and the new one until the
+  changed, or the input was cut) is kept as `film.partial.wav`, or as
+  the DAMF set `film.partial`, with the exit code it had before. The disk holds the old file and the new one until the
   move. While a set of files is moved, the earlier ones are kept as
   `<name>.oadec-old-<process>-<n>`; a run killed at that moment leaves them
-  there ([`docs/output.md`](docs/output.md)).
+  there ([`docs/output.md`](docs/output.md)), and
+  never a DAMF set of old and new files together. An output that takes the place
+  of an earlier one is forced to the disk first, which takes longer: 0.07 s for
+  69 MB of samples and 0.19 s for a DAMF set of 199 MB on the disk measured.
+- A `--metadata-only` decode that fails leaves no file. It could take away an
+  earlier set.
 - An output whose name another output of the command could take for its partial
   file is refused, exit 2. So is one that standard output is redirected to.
 - `eac3-joc-config`, `eac3-joc-offset` and `repair` exit 2, and leave the
@@ -66,6 +71,9 @@ Semantic Versioning.
   programme compared has no sample, or when the sampling frequency changes part
   way. It says how many and where, and exits 7. A `--reference-skip` past the
   end of the reference exits 2 for either family.
+- A DAMF header writes a file name in quotes where YAML would read it as
+  something else: `film #1` was read as `film`.
+- `split` refuses a `--loss-report` that is one of its own outputs.
 - `emdf` places the first problem: where a checksum fails, "First problem" and
   `first_error` name the frame, as `verify` does, instead of the number of
   failed checksums.
