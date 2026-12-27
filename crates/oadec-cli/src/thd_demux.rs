@@ -23,12 +23,18 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use oadec_eac3::FrameHeader;
-use oadec_engine::output::{Cut, NewFile, OutputGuard};
-use oadec_truehd::AuHeader;
+use oadec_engine::output::{Cut, NewFile, OutputGuard, access_units_end_short};
+use oadec_truehd::{AuHeader, MajorSync};
 
 /// Read window. Large enough for any access unit or syncframe with room to
 /// look one unit ahead.
 const WINDOW: usize = 1 << 20;
+
+/// The sync word of an AC-3 or E-AC-3 frame.
+const SYNC: [u8; 2] = [0x0B, 0x77];
+/// Bytes of access units after a major sync past which a stream has none for
+/// longer than any does.
+const LONGEST_INTERVAL: usize = 4 << 20;
 
 /// What the walk found at one position.
 enum Unit {
@@ -81,12 +87,20 @@ pub struct Split {
     pub stray_bytes: u64,
 }
 
-/// Whether the bytes left after a whole unit begin another one the file does
-/// not hold the end of, rather than padding.
-fn begins_a_unit(left: &[u8]) -> bool {
-    match unit_at(left, 0, true) {
-        Some(Unit::Core(len) | Unit::TrueHd(len)) => len > left.len(),
-        None => left.len() < 8 && left.iter().any(|&b| b != 0),
+/// Whether the bytes left of the file after a whole unit begin another one
+/// that it does not hold the end of, rather than padding, a tag or a damaged
+/// unit with whole ones behind it. `units` are the access units before them,
+/// from a major sync on.
+fn begins_a_unit(units: &[u8], left: &[u8]) -> bool {
+    let whole = |at| {
+        core_len(left, at).is_some_and(|len| at + len <= left.len())
+            || MajorSync::pattern_at(&left[at..]).is_some()
+    };
+    match core_len(left, 0) {
+        Some(len) => len > left.len() && !(1..left.len()).any(whole),
+        // the sync word, or its first byte, and not the header it opens
+        None if left.len() < 8 && SYNC.starts_with(&left[..left.len().min(2)]) => true,
+        None => access_units_end_short(&[units, left].concat()),
     }
 }
 
@@ -123,6 +137,8 @@ fn demux(
     let mut unread = None;
     // the last bytes taken were a whole unit
     let mut after_unit = false;
+    // the access units since the last major sync
+    let mut units = Vec::new();
     loop {
         if !eof && buf.len() - pos < WINDOW {
             buf.drain(..pos);
@@ -141,10 +157,6 @@ fn demux(
         if pos >= buf.len() {
             break;
         }
-        if eof && after_unit && begins_a_unit(&buf[pos..]) {
-            cut = Some(Cut::Input);
-        }
-        after_unit = false;
         match unit_at(&buf, pos, eof) {
             Some(Unit::Core(len)) if pos + len <= buf.len() => {
                 if let Some(w) = ac3.as_mut() {
@@ -156,7 +168,12 @@ fn demux(
                 after_unit = true;
             }
             Some(Unit::TrueHd(len)) if pos + len <= buf.len() => {
-                thd.write_all(&buf[pos..pos + len])?;
+                let unit = &buf[pos..pos + len];
+                thd.write_all(unit)?;
+                if MajorSync::pattern_at(&unit[4..]).is_some() || units.len() > LONGEST_INTERVAL {
+                    units.clear();
+                }
+                units.extend_from_slice(unit);
                 s.access_units += 1;
                 s.truehd_bytes += len as u64;
                 pos += len;
@@ -166,6 +183,10 @@ fn demux(
             // more to read, in which case the tail is short
             Some(_) if !eof => continue,
             _ => {
+                if eof && after_unit && begins_a_unit(&units, &buf[pos..]) {
+                    cut = Some(Cut::Input);
+                }
+                after_unit = false;
                 s.stray_bytes += 1;
                 pos += 1;
             }
@@ -263,6 +284,52 @@ mod tests {
         assert_eq!(std::fs::read(&out).expect("read the output"), expect_thd);
         let _ = std::fs::remove_file(&src);
         let _ = std::fs::remove_file(&out);
+    }
+
+    /// What is left behind a whole unit is a cut one where it begins as a
+    /// frame or an access unit does and the rest of it is not there: not
+    /// where the size alone is damaged, and not where it is no unit.
+    #[test]
+    fn r19_p1_what_is_left_of_a_dump_is_told_from_a_cut_unit() {
+        let fixture = |name: &str| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            std::fs::read(dir.join(name)).unwrap()
+        };
+        let units = fixture("truehd-51-88k.thd");
+        let ec3 = fixture("authored-scene.ec3");
+        let n = core_len(&ec3, 0).unwrap();
+        for left in [&ec3[..n - 5], &ec3[..100], &ec3[..7], &ec3[..2], &ec3[..1]] {
+            assert!(
+                begins_a_unit(&units, left),
+                "{} bytes of a frame",
+                left.len()
+            );
+        }
+        let next = truehd_len(&units, 0).unwrap();
+        for len in [next - 2, 40, 5] {
+            assert!(begins_a_unit(&units, &units[..len]), "{len} of a unit");
+        }
+        // a frame whose size is damaged, with a whole one or a unit behind it
+        let mut damaged = ec3[..n].to_vec();
+        damaged[2] |= 7;
+        damaged[3] = 0xFF;
+        assert!(
+            begins_a_unit(&units, &damaged),
+            "a cut frame for all it says"
+        );
+        for behind in [&ec3[..n], &units[..next]] {
+            let left = [&damaged, behind].concat();
+            assert!(core_len(&left, 0).unwrap() > left.len());
+            assert!(!begins_a_unit(&units, &left));
+        }
+        for left in [
+            &[0; 1][..],
+            &[0; 30],
+            &[1; 64],
+            b"TAG a tag behind the last unit",
+        ] {
+            assert!(!begins_a_unit(&units, left), "{left:?}");
+        }
     }
 
     /// Bytes, and then a read that fails.

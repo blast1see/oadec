@@ -663,7 +663,7 @@ pub(crate) fn check_reports(
         .chain(stats)
     {
         input
-            .check_sidecar(path)
+            .check_new_file(path)
             .with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(())

@@ -172,11 +172,14 @@ impl Members<'_> {
 
 impl EverySink for Members<'_> {
     fn open(&mut self, id: u8) -> Result<()> {
-        let out = PcmFile::deferred(
+        let mut out = PcmFile::deferred(
             &file_of(self.asked, id),
             self.asked.form,
             self.input.clone(),
         );
+        if self.asked.output.extension().is_none() {
+            out.ends_in_a_label();
+        }
         self.by_id.insert(
             id,
             Member {
@@ -259,16 +262,23 @@ fn say_not_taken_back(lines: Vec<String>, stderr: &mut dyn Write) -> io::Result<
     Ok(())
 }
 
+/// How the output of a member ended.
+struct Ending {
+    end: io::Result<()>,
+    /// The lines to say of its files at once.
+    lines: Vec<String>,
+    /// What its summary says, but for what is in `lines`.
+    said: Vec<String>,
+}
+
 /// Ends the output of a member. Where it was `undecoded` past some sample,
-/// what came before is kept as partial. Gives the lines to say of its files.
-fn end_of(out: &mut PcmFile, undecoded: bool) -> (io::Result<()>, Vec<String>) {
+/// what came before is kept as partial.
+fn end_of(out: &mut PcmFile, undecoded: bool) -> Ending {
     let end = if undecoded { Ok(()) } else { out.finish() };
-    let lines = if undecoded || end.is_err() {
-        out.given_up()
-    } else {
-        Vec::new()
-    };
-    (end, lines)
+    let lines = out.given_up();
+    let mut said = out.said();
+    said.retain(|line| !lines.contains(line));
+    Ending { end, lines, said }
 }
 
 /// Runs the decode of every member, says what it says, and returns the
@@ -326,7 +336,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             .members
             .iter()
             .any(|(of, end)| *of == id && matches!(end, MemberEnd::Failed { .. }));
-        let (end, lines) = end_of(&mut member.out, undecoded);
+        let Ending { end, lines, said } = end_of(&mut member.out, undecoded);
         say_not_taken_back(lines, &mut io::stderr())?;
         finished.insert(id, end);
         written.insert(
@@ -334,7 +344,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             Written {
                 events: member.events,
                 files: member.out.paths().to_vec(),
-                said: member.out.said(),
+                said,
                 clipped: member.out.clipping(),
             },
         );
@@ -565,8 +575,9 @@ mod tests {
             };
             out.begin(spec).unwrap();
             out.write(&[1, 2, 3]).unwrap();
-            let (end, lines) = end_of(&mut out, undecoded);
+            let Ending { end, lines, said } = end_of(&mut out, undecoded);
             assert!(end.is_ok());
+            assert!(said.is_empty(), "said twice: {said:?}");
             assert_eq!(lines.len(), usize::from(undecoded), "{lines:?}");
             let mut said = Vec::new();
             say_not_taken_back(lines, &mut said).unwrap();

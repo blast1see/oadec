@@ -205,7 +205,7 @@ what the format is.
 | `decode --render` | as `decode`; what the programme model does not carry is in its loss lines and is no declared loss (`docs/render.md`) | as `decode`, and an E-AC-3 stream whose sampling frequency changes part way: the render ends at the change | as `decode`, and a sample of the render that is not a finite number, or a TrueHD stream whose first Object Audio Metadata places its elements in other columns than its major sync (`docs/render.md`) |
 | `decode -o -` | as `decode` | as `decode`, and a change of the channels or the sampling frequency (below) | as `decode`, and an object format, `--format caf` or `w64`, `--split-mono`, a terminal on standard output, or `--report -` (below) |
 | `compare` | matches and clean | differs, or a fault above | could not be read, holds no stream, or an option that does not apply (below) |
-| `thd-demux`, `repair`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-ecpl-inject` | the stream was written; one that ends inside a unit as a partial file with a warning (`repair` copies the cut unit, and its file is whole) | — | could not be read or written, or holds nothing the command works on; the file that was there stays |
+| `thd-demux`, `repair`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-ecpl-inject` | the stream was written; one that ends inside a unit as a partial file with a warning (`repair` copies the cut unit, and its file is whole) | — | could not be read or written, or holds nothing the command works on: no TrueHD access unit, no whole syncframe, no frame with coupling to inject into; the file that was there stays |
 
 ## A decode to standard output
 

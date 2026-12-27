@@ -90,7 +90,7 @@ pub fn run(path: &Path, out: &Path, offset: u8) -> Result<()> {
         sink.write_all(&frame)?;
         Ok(())
     })?;
-    end_rewrite(sink, path)?;
+    end_rewrite(sink, path, frames)?;
     println!(
         "joc_offset_ts_bits set to {offset} (joc_offset_ts {}) in {fields} fields of \
          {frames_touched} of {frames} frames ({sync_errors} sync errors, {skipped} bytes skipped)",

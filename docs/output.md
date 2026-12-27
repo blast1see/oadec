@@ -312,39 +312,57 @@ results. A destination that refers to the named input file is refused,
 including through a link.
 
 **The file that is there stays until the new one is whole.** Samples, renders,
-reports and the streams of `repair`, `thd-demux` and the `eac3-*` commands are
-written to a new file in the folder of the output, `.oadec-<process>-<n>.tmp`.
+the reports of a decode to samples, `--pipeline-stats`, `--loss-report` and the
+streams of `repair`, `thd-demux` and the `eac3-*` commands are written to a new
+file in the folder of the output, `.oadec-<process>-<n>.tmp`.
 Once the last byte and the sizes in the header are written and on the disk,
 the file is moved onto its name. A run that fails, or that is stopped from
 outside (Ctrl+C, a process killed, the power gone), leaves the earlier file
-byte for byte as it was. The DAMF and ADM writers, and the event log of
-`--events`, which is read while it is written, still write in place.
+byte for byte as it was. Still written in place are the DAMF and ADM files,
+the `--report` of an object output and of `--render`, `verify --trace-fifo`,
+and the event log of `--events`, which is read while it is written.
 
 - **Space.** Until the move the disk holds the old file and the new one: an
   output that replaces one of its size needs its size free.
 - **A run stopped from outside** leaves its `.oadec-*.tmp` file. Nothing reads
-  it, and it can be deleted.
+  it, and it can be deleted once no oadec runs in the folder.
 - **Files that belong together**, the mono files of `--split-mono` and the
   parts of `--on-layout-change split`, are moved together once all of them
-  are whole; where one cannot be moved, those moved before it are put back. A
-  run killed between two of the moves can leave names of both sets. Members
-  of `-p all` and `--programme all` are moved each on its own.
+  are whole; where one cannot be moved, those moved before it are put back.
+  Until all have moved, the old files are kept as
+  `<name>.oadec-old-<process>-<n>`. Members of `-p all` and `--programme all`
+  are moved each on its own, once every one of a run without a report is
+  whole.
+- **A file named `*.oadec-old-*` is an earlier output**, and can be the only
+  copy of it. A run killed between two of the moves can leave names of both
+  sets, and the old files of those it moved under such names: moved back to
+  `<name>`, they are the old set again. A run that could not put a file back
+  itself says which name has the new file and where the old one is.
 - **Links.** A symbolic link is followed: the file it leads to is replaced,
   and the link stays. Of a file with several hard links only the name given
   gets the new file; the others keep the old one.
-- **Devices, named pipes and data streams of a Windows file** have no name a
-  file can be moved onto, and are written as they are opened.
+- **Devices, named pipes and named data streams of a Windows file** have no
+  name a file can be moved onto, and are written as they are opened; what a
+  failed run wrote there stays. `film.wav::$DATA` is the file `film.wav`.
+- **A name that ends in a separator** is that of a folder, and is refused.
 - **A file closed to writing** is refused before the decode, as is a folder in
   which no file can be made. On Unix the new file has the mode of the one it
   replaces; on Windows it has the permissions the folder gives a new file.
-- **A file another program holds** cannot be replaced on Windows. The move is
-  tried again for a little over a second; then the whole output is kept beside
+- **A file another program holds**, however it shares it, cannot be replaced
+  on Windows, unless it lets the file be deleted. The decode runs, and the move
+  is tried again for a little over a second; then the whole output is kept beside
   its name as below, the error says where, and the run exits 2.
 
 **Partial output has a name of its own**: `.partial` before the extension,
 `film.partial.wav` (`film.partial` for a name without one), and
-`film.partial-2.wav` where that name is taken by the input or by what is no
-file. An earlier partial file is replaced. `film.wav` is not touched. A warning
+`film.partial-2.wav` (up to `-9`) where that name is taken by the input, by a
+file closed to writing or by what is no file. The number of a part and the
+label of a channel or a member are no extension: `film.002.partial`,
+`film.p0.partial`. An earlier partial file is replaced. No other file of the
+command may have a name partial output of one of its files can take: `-o
+film.wav --report film.partial.wav` is refused before anything is opened, and
+so are such names of an HRIR, of an `eac3-ecpl-inject` plan and of a file
+standard output is redirected to. `film.wav` is not touched. A warning
 says where the output is and why:
 
 ```text
@@ -364,7 +382,9 @@ concealed a damaged frame (exit 7) takes the name asked for. An output
 without a sample leaves no file. The end of the input is told from its last
 bytes, of a pipe as of a file, so an input cut exactly between two units reads
 as whole, and so does one cut between an E-AC-3 independent frame and its
-dependent one. A repair copies the cut unit with the rest, and its output is
+dependent one, or a TrueHD one cut after a damaged unit with no major sync
+between. Padding and tags behind the last unit cut nothing off, but for a tag
+of less than 20 bytes behind a TrueHD stream. A repair copies the cut unit with the rest, and its output is
 whole.
 
 On Windows, oadec checks a named input without blocking other writers.
@@ -407,7 +427,7 @@ container (`pcm`, `wav` and the RF64 a `wav` becomes, `caf`, `w64`), with
 | one file | the file |
 | `--split-mono` | the file of every channel |
 | `--on-layout-change split` | every part, the ones closed before too |
-| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation |
+| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation; one that is whole and cannot have its name is no failed write, is kept beside it, and leaves the others theirs |
 | `-p all` with `--json` or `--report`, of a file or a pipe, and `--programme all` (read as they arrive) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
 | DAMF | the three files of the set |
 | ADM | the file |

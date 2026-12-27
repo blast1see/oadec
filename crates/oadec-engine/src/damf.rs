@@ -165,7 +165,9 @@ pub(crate) fn note_no_trim(why: &str, remarks: &mut dyn Write) -> io::Result<()>
 /// Opens the output for a stream whose first payload is `first` (`None`
 /// when the output opens before it reads one), with the warp mode and the
 /// trim configurations the options ask for, and tells the timeline what the
-/// output will read as.
+/// output will read as. `input` is what the output is a decode of: a render
+/// of one that ends inside a unit is partial, and no output takes its name.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_sink_for(
     dir: &Path,
     name: &str,
@@ -174,8 +176,9 @@ pub(crate) fn open_sink_for(
     opts: &Options,
     first: Option<&Oamd>,
     timeline: &mut Timeline,
+    input: &crate::output::OutputGuard,
 ) -> Result<Sink> {
-    let sink = open(
+    let mut sink = open(
         dir,
         name,
         program,
@@ -185,6 +188,7 @@ pub(crate) fn open_sink_for(
         first.and_then(declared_trim),
         timeline,
     )?;
+    sink.of_input(input);
     if opts.trim_mode == Some(TrimMode::Stream)
         && first.is_some()
         && timeline.signalled_trim.is_none()
@@ -267,7 +271,7 @@ pub fn object_paths(base: &Path, adm: bool, metadata_only: bool) -> Result<Vec<P
 fn check_loss_report(input: &crate::output::OutputGuard, report: Option<&Path>) -> Result<()> {
     if let Some(path) = report {
         input
-            .check_sidecar(path)
+            .check_new_file(path)
             .with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(())
@@ -281,6 +285,7 @@ fn check_loss_report(input: &crate::output::OutputGuard, report: Option<&Path>) 
 /// TrueHD stream's configurations through a DAMF set and the encoder again
 /// (`docs/oamd.md`, *Trim configurations on request*). A stream without a
 /// whole payload opens as one whose first payload declares nothing.
+#[allow(clippy::too_many_arguments)]
 fn open_truehd_sink(
     dir: &Path,
     name: &str,
@@ -289,9 +294,10 @@ fn open_truehd_sink(
     opts: &Options,
     first: Option<&Oamd>,
     timeline: &mut Timeline,
+    input: &crate::output::OutputGuard,
 ) -> Result<Sink> {
     timeline.set_truehd_rate(rate);
-    open_sink_for(dir, name, program, rate, opts, first, timeline)
+    open_sink_for(dir, name, program, rate, opts, first, timeline, input)
 }
 
 /// The first sample of `oamd`, a payload whose container is at `at` with
@@ -995,18 +1001,9 @@ pub(crate) fn print_profile(sink: &SinkSummary, err: &mut dyn Write) -> io::Resu
 /// `overrides` are the measurement overrides the run was given (see
 /// `eac3_objects::JocOverrides`); the report always carries the list, empty
 /// when there were none. `policy` is written only when given
-/// (`--joc-compat dolby`).
+/// (`--joc-compat dolby`). `input` is what the output is a decode of, which
+/// the report is not written over.
 pub(crate) fn write_loss_report(
-    target: &str,
-    losses: &LossLedger,
-    path: Option<&Path>,
-    overrides: &[serde_json::Value],
-    policy: Option<&serde_json::Value>,
-) -> Result<()> {
-    write_loss_report_guarded(target, losses, path, overrides, policy, &Default::default())
-}
-
-fn write_loss_report_guarded(
     target: &str,
     losses: &LossLedger,
     path: Option<&Path>,
@@ -1366,11 +1363,10 @@ impl Sink {
 
     /// The input the sink is a decode of: a render of one that ends inside a
     /// unit is partial.
-    pub(crate) fn of_input(mut self, input: &crate::output::OutputGuard) -> Self {
+    fn of_input(&mut self, input: &crate::output::OutputGuard) {
         if let Some(Writer::Render(w)) = &mut self.writer {
             w.of_input(input);
         }
-        self
     }
 
     /// The decode ends before the stream does, and `why`: a render is
@@ -1824,7 +1820,7 @@ impl Written {
         let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);
         for (k, losses) in ledgers.enumerate() {
             let path = self.opts.loss_report.as_deref().map(|p| set_path(p, k + 1));
-            write_loss_report_guarded(
+            write_loss_report(
                 self.target(),
                 losses,
                 path.as_deref(),
@@ -2210,10 +2206,16 @@ fn open_set(
     // a set whose files cannot be made fails the write, which takes back
     // the sets before it
     let sink = open_truehd_sink(
-        place.dir, &set_name, program, place.rate, opts, first, timeline,
+        place.dir,
+        &set_name,
+        program,
+        place.rate,
+        opts,
+        first,
+        timeline,
+        place.input,
     )
-    .inspect_err(|e| sets.failed |= is_failed_write(e))?
-    .of_input(place.input);
+    .inspect_err(|e| sets.failed |= is_failed_write(e))?;
     // written on a thread of its own, a batch of units at a time
     Ok(Behind::start(sink, UNITS_PER_BATCH))
 }
@@ -3304,8 +3306,17 @@ mod tests {
             ..sink_options(false)
         };
         let mut timeline = Timeline::new(false);
-        let mut sink =
-            open_truehd_sink(&dir, "s", &program, 48_000, &opts, None, &mut timeline).unwrap();
+        let mut sink = open_truehd_sink(
+            &dir,
+            "s",
+            &program,
+            48_000,
+            &opts,
+            None,
+            &mut timeline,
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(timeline.signalled_warp, None);
         for at in [0, 1536] {
             timeline
@@ -3428,6 +3439,7 @@ mod tests {
                 &opts,
                 Some(&whole),
                 &mut timeline,
+                &Default::default(),
             )
             .unwrap();
             assert_eq!(timeline.signalled_warp, Some(WarpMode::LoRo));
@@ -3511,7 +3523,16 @@ mod tests {
         ] {
             let mut timeline = Timeline::new(false);
             let first = Some(payloads[0]);
-            let _sink = open_sink_for(&dir, "s", &program, 48_000, &opts, first, &mut timeline);
+            let _sink = open_sink_for(
+                &dir,
+                "s",
+                &program,
+                48_000,
+                &opts,
+                first,
+                &mut timeline,
+                &Default::default(),
+            );
             for (i, oamd) in payloads.iter().enumerate() {
                 timeline.push(oamd, 1536 * i as u64, 0, |_| {}).unwrap();
             }
@@ -3662,6 +3683,7 @@ mod tests {
                 &opts,
                 Some(&oamd),
                 &mut timeline,
+                &Default::default(),
             )
             .unwrap();
             for at in [0, 1536] {
@@ -3837,6 +3859,7 @@ mod tests {
             &opts,
             Some(&oamd),
             &mut timeline,
+            &Default::default(),
         )
         .err()
         .expect("refused");

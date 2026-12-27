@@ -112,6 +112,14 @@ impl Ending {
     }
 }
 
+/// Whether the access units of a TrueHD or MLP stream whose end is `tail`,
+/// from a major sync on, end inside one. Where that cannot be told they do
+/// not.
+#[must_use]
+pub fn access_units_end_short(tail: &[u8]) -> bool {
+    units_end_short(tail).unwrap_or(false)
+}
+
 /// Whether a stream whose last bytes `last` gives ends inside a unit.
 fn ends_short(mut last: impl FnMut(u64) -> io::Result<Vec<u8>>) -> io::Result<bool> {
     if let Some(cut) = frames_end_short(&last(FRAMES)?) {
@@ -195,12 +203,16 @@ fn units_end_short(tail: &[u8]) -> Option<bool> {
         return Some(false);
     }
     let left = &tail[tail.len() - left as usize..];
+    if left.iter().all(|&b| b == 0) {
+        return Some(false);
+    }
     if left.len() < DIRECTORY || MajorSync::pattern_at(&left[4..]).is_some() {
         return Some(true);
     }
     // the header and the directory are all there, and their check tells a
     // unit from a tag, once there are as many bytes as the header says
-    let missing = AuHeader::parse(left).ok()?.length_bytes() - left.len();
+    let says = AuHeader::parse(left).ok()?.length_bytes();
+    let missing = says.saturating_sub(left.len());
     extractor.push(&vec![0; missing]);
     Some(extractor.next_unit().ok()?.is_some())
 }
@@ -248,7 +260,7 @@ mod tests {
             for off in [1, 2, 7, last / 2, last - 9, last - 3, last - 2, last - 1] {
                 assert!(cut(name, &stream[..end - off]), "{name} cut by {off}");
             }
-            for (byte, count) in [(0, 512), (1, 23), (1, 512)] {
+            for (byte, count) in [(0, 1), (0, 2), (0, 3), (0, 512), (1, 23), (1, 512)] {
                 let mut padded = stream.clone();
                 padded.extend(vec![byte; count]);
                 assert!(!cut(name, &padded), "{name} and {count} of {byte}");

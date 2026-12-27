@@ -1888,7 +1888,10 @@ pub fn run_every(
                 let mut shaper = Shaper::new(order, OnError::Conceal);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
-                let file = PcmFile::deferred(&path, form, input_guard.clone());
+                let mut file = PcmFile::deferred(&path, form, input_guard.clone());
+                if output.extension().is_none() {
+                    file.ends_in_a_label();
+                }
                 every.push(Written {
                     presentation: p,
                     file,
@@ -2003,23 +2006,29 @@ pub fn run_every(
             return Err(carrying(e, lines));
         }
     };
-    // each is a decode of its own: one that cannot be finished does not keep
-    // the others from their names
-    let mut failed = None;
-    let mut lines = Vec::new();
+    // a close is a write, and one that fails takes back every presentation
+    for w in &mut every {
+        if let Err(e) = w.file.seal() {
+            member_failed(w.presentation, &e);
+            let lines =
+                end_failed_pass(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
+            return Err(carrying(e.into(), lines));
+        }
+    }
+    // all are whole: one that cannot have its name does not keep the others
+    // from theirs
+    let mut held = None;
     for w in &mut every {
         if w.stopped.is_some() {
             w.file.ends_early(crate::output::Cut::Layout);
         }
         if let Err(e) = PcmSink::finish(&mut w.file) {
             member_failed(w.presentation, &e);
-            failed.get_or_insert(e);
+            held.get_or_insert(e);
         }
-        lines.extend(w.file.given_up());
-    }
-    if let Some(e) = failed {
-        lines.extend(every.iter().filter_map(|w| w.file.partial_said()));
-        return Err(carrying(e.into(), lines));
+        for line in w.file.given_up() {
+            writeln!(err, "{line}")?;
+        }
     }
     let Some((multi, _)) = decoder else {
         return Err(crate::info::no_stream(source));
@@ -2071,7 +2080,7 @@ pub fn run_every(
             _ => Verdict::Clean,
         };
     }
-    Ok(worst)
+    held.map_or(Ok(worst), |e| Err(e.into()))
 }
 
 #[cfg(test)]

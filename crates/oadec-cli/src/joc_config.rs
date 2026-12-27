@@ -48,9 +48,13 @@ pub(crate) fn begin_rewrite(path: &Path, out: &Path) -> Result<NewFile> {
     NewFile::create(out, input).with_context(|| out.display().to_string())
 }
 
-/// Every frame of the stream at `path` is in `sink`. The rewrite of a stream
-/// that ends inside a frame lacks that frame, and is kept as partial.
-pub(crate) fn end_rewrite(sink: NewFile, path: &Path) -> Result<()> {
+/// Every frame of the stream at `path`, `frames` of them, is in `sink`. The
+/// rewrite of a stream that ends inside a frame lacks that frame, and is kept
+/// as partial; that of a file without a frame is refused.
+pub(crate) fn end_rewrite(sink: NewFile, path: &Path, frames: u64) -> Result<()> {
+    if frames == 0 {
+        bail!("no whole syncframe in {}", path.display());
+    }
     let cut = ends_inside_a_unit(path)?.then_some(Cut::Input);
     if let Some(line) = sink.finish(cut)?.said() {
         eprintln!("{line}");
@@ -166,7 +170,7 @@ pub fn run(path: &Path, out: &Path, config: u8) -> Result<()> {
         sink.write_all(&frame)?;
         Ok(())
     })?;
-    end_rewrite(sink, path)?;
+    end_rewrite(sink, path, frames)?;
     println!(
         "downmix configuration set to {config} in {changed} of {frames} frames \
          ({untouched} left alone, {sync_errors} sync errors, {skipped} bytes skipped)"

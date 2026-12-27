@@ -41,6 +41,23 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// Gives every file of `dir` a time of its own at which it was made: of two
+/// made in one moment, one that is held can be taken for the other
+/// (docs/output.md).
+#[cfg(windows)]
+fn made_apart(dir: &Path) {
+    use std::os::windows::fs::FileTimesExt as _;
+    for (k, name) in (0..).zip(names(dir)) {
+        let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs((1 << 30) + k);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(name))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_created(made))
+            .unwrap();
+    }
+}
+
 /// The commands that write a stream of the AC-3 family, and their options.
 const REWRITES: [&[&str]; 3] = [
     &["repair"],
@@ -70,9 +87,9 @@ fn r19_p1_a_rewrite_that_fails_leaves_the_old_file() {
             std::fs::write(&out, OLD).unwrap();
             let o = rewrite(command, &input, &out);
             let said = String::from_utf8_lossy(&o.stderr).into_owned();
-            let kept = std::fs::read(&out).unwrap() == OLD;
-            // a file of no frame is rewritten by some of them to one of none
-            assert!(kept || o.status.success(), "{command:?} {input:?}: {said}");
+            assert_eq!(o.status.code(), Some(2), "{command:?} {input:?}: {said}");
+            assert!(std::fs::read(&out).unwrap() == OLD, "{command:?}: {said}");
+            assert!(o.stdout.is_empty(), "{command:?}: a summary of nothing");
             assert_eq!(names(&dir), ["out.ec3", "zeros.bin"], "{command:?}");
         }
     }
@@ -157,15 +174,32 @@ fn r19_p1_a_demux_replaces_its_files_only_with_whole_ones() {
     let (thd, core) = (dir.join("out.thd"), dir.join("core.ac3"));
     let input = dir.join("dump.bin");
     let stream = std::fs::read(fixture("truehd-51-88k.thd")).unwrap();
-    let mut padded = stream.clone();
-    padded.extend([0; 64]);
-    for (bytes, code, whole, partial) in [
+    // what is no unit behind the last one: padding and tags
+    let mut tag = b"TAG".to_vec();
+    tag.resize(128, b' ');
+    let mut ape = b"APETAGEX".to_vec();
+    ape.resize(32, 0);
+    let followed =
+        [&[0; 1][..], &[0; 3], &[0; 64], &tag, &ape, &[1; 64]].map(|tail| [&stream, tail].concat());
+    // the third unit from the end says it is longer than all that is left
+    let mut at = 0;
+    let mut starts = Vec::new();
+    while at < stream.len() {
+        starts.push(at);
+        at += usize::from(u16::from_be_bytes([stream[at], stream[at + 1]]) & 0xFFF) * 2;
+    }
+    let mut damaged = stream.clone();
+    let third = starts[starts.len() - 3];
+    damaged[third..third + 4].copy_from_slice(&[0x3F, 0xFF, 0x11, 0x22]);
+    let mut cases = vec![
         (&[1, 2, 3][..], 2, false, false),
         (&stream, 0, true, false),
-        (&padded, 0, true, false),
         (&stream[..stream.len() - 5], 0, false, true),
         (&stream[..stream.len() - 40], 0, false, true),
-    ] {
+        (&damaged, 0, true, false),
+    ];
+    cases.extend(followed.iter().map(|bytes| (&bytes[..], 0, true, false)));
+    for (bytes, code, whole, partial) in cases {
         std::fs::write(&input, bytes).unwrap();
         std::fs::write(&thd, OLD).unwrap();
         std::fs::write(&core, OLD).unwrap();
@@ -188,35 +222,9 @@ fn r19_p1_a_demux_replaces_its_files_only_with_whole_ones() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A report whose name is held open without being let go of leaves the old
-/// report as it was and keeps the new one beside it.
-#[cfg(windows)]
-#[test]
-fn r19_p1_a_report_held_open_keeps_its_bytes() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let dir = temp("held-report");
-    let report = dir.join("report.json");
-    std::fs::write(&report, OLD).unwrap();
-    let hold = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0x1 | 0x2)
-        .open(&report)
-        .unwrap();
-    let input = fixture("truehd-51-88k.thd");
-    let o = oadec(&["decode", s(&input), "-o", "NUL", "--report", s(&report)]);
-    drop(hold);
-    let said = String::from_utf8_lossy(&o.stderr);
-    assert_eq!(o.status.code(), Some(2), "{said}");
-    assert!(said.contains("report.partial.json"), "{said}");
-    assert_eq!(std::fs::read(&report).unwrap(), OLD);
-    let kept = std::fs::read_to_string(dir.join("report.partial.json")).unwrap();
-    assert!(kept.contains("\"exit_code\""), "{kept}");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// The ways a decode writes samples: the stream, the output's name and the
 /// options. Between them they go through every writer of samples.
-const ROUTES: [(&str, &str, &[&str]); 15] = [
+const ROUTES: [(&str, &str, &[&str]); 19] = [
     ("truehd-51-88k.thd", "o.wav", &[]),
     ("truehd-51-88k.thd", "o.caf", &["--format", "caf"]),
     ("truehd-51-88k.thd", "o.w64", &["--format", "w64"]),
@@ -244,7 +252,17 @@ const ROUTES: [(&str, &str, &[&str]); 15] = [
         "o.wav",
         &["--render", "5.1", "--split-mono"],
     ),
+    ("authored-scene.ec3", "o.wav", &["--render", "2.0"]),
+    (
+        "authored-scene.ec3",
+        "o",
+        &["--render", "2.0", "--split-mono"],
+    ),
+    ("truehd-51-88k.thd", "o", &["-p", "all"]),
+    ("authored-scene.ec3", "o", &["--programme", "all", "--json"]),
 ];
+/// The routes that read a pipe to its end before they open an output.
+const READS_FIRST: [usize; 2] = [8, 17];
 
 /// `oadec decode` of `input`, from its file or through a pipe.
 fn decode(input: &Path, piped: bool, out: &Path, options: &[&str]) -> Output {
@@ -348,7 +366,13 @@ fn r19_p1_a_cut_input_gives_partial_files_from_a_file_and_from_a_pipe() {
                         let partial = partial(name, old);
                         assert!(there[&partial].len() > 1000, "{at}: {partial}");
                         assert!(said.contains(&partial), "{at}: {said}");
+                        let warned = |l: &&str| l.contains(&partial) && l.contains("warning: ");
+                        assert_eq!(said.lines().filter(warned).count(), 1, "{at}: {said}");
                     }
+                    // and the summary gives no name that is not there
+                    let out = String::from_utf8_lossy(&o.stdout);
+                    assert!(!said.contains("o.partial.*") || name != "o", "{at}: {said}");
+                    assert!(!out.contains("o.partial.*") || name != "o", "{at}: {out}");
                 }
                 let got = (o.status.code(), there);
                 match &first {
@@ -367,6 +391,10 @@ fn r19_p1_a_cut_input_gives_partial_files_from_a_file_and_from_a_pipe() {
 #[test]
 fn r19_p1_a_run_that_is_killed_leaves_the_old_files() {
     every_route(|k, route| {
+        if READS_FIRST.contains(&k) {
+            // killed as it writes in `r19_p1_a_writer_that_is_killed…`
+            return;
+        }
         let (stream, name, options) = route;
         let made = whole(&format!("kill{k}"), route);
         let dir = temp(&format!("kill{k}"));
@@ -384,13 +412,13 @@ fn r19_p1_a_run_that_is_killed_leaves_the_old_files() {
         let bytes = std::fs::read(fixture(stream)).unwrap();
         let mut stdin = child.stdin.take().unwrap();
         // more than is held of the head of a stream, and then nothing: the
-        // run waits for the rest with its files open. A route that reads a
-        // pipe whole first has none open yet, and is killed as it reads.
+        // run waits for the rest with its files open.
         for _ in 0..(3 << 20) / bytes.len() + 1 {
             stdin.write_all(&bytes).unwrap();
         }
         let began = std::time::Instant::now();
-        while names(&dir).len() == made.len() && began.elapsed().as_secs() < 3 {
+        while names(&dir).len() == made.len() {
+            assert!(began.elapsed().as_secs() < 100, "{route:?}: opens no file");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         child.kill().unwrap();
@@ -439,6 +467,15 @@ fn r19_p1_a_write_that_fails_leaves_the_old_files() {
 #[cfg(windows)]
 #[test]
 fn r19_p1_a_name_that_is_held_keeps_its_file_and_the_decode_is_beside_it() {
+    // for reading alone, as players and scanners hold a file, for writing
+    // too, and for nothing else at all
+    for share in [0x1, 0x3, 0x0] {
+        held_name(share);
+    }
+}
+
+#[cfg(windows)]
+fn held_name(share: u32) {
     use std::os::windows::fs::OpenOptionsExt as _;
     every_route(|k, route| {
         let (stream, name, options) = route;
@@ -447,10 +484,11 @@ fn r19_p1_a_name_that_is_held_keeps_its_file_and_the_decode_is_beside_it() {
         for old in made.keys() {
             std::fs::write(dir.join(old), OLD).unwrap();
         }
+        made_apart(&dir);
         let held = made.keys().next_back().unwrap();
         let hold = std::fs::OpenOptions::new()
             .read(true)
-            .share_mode(0x1 | 0x2)
+            .share_mode(share)
             .open(dir.join(held))
             .unwrap();
         let o = decode(&fixture(stream), false, &dir.join(name), options);
@@ -465,6 +503,9 @@ fn r19_p1_a_name_that_is_held_keeps_its_file_and_the_decode_is_beside_it() {
             if members && old != held {
                 assert!(there[old] == *bytes, "{route:?}: {old}");
                 assert!(!there.contains_key(&partial), "{route:?}: {old}");
+                // its summary, or its report, is as of a run where all is well
+                let told = |out: &[u8]| String::from_utf8_lossy(out).contains(old.as_str());
+                assert!(told(&o.stderr) || told(&o.stdout), "{route:?}: {said}");
             } else {
                 assert_eq!(there[old], OLD, "{route:?}: {old}");
                 assert!(there[&partial] == *bytes, "{route:?}: {partial}");
@@ -653,6 +694,14 @@ fn writes(writer: Writer, input: &Path, dir: &Path, name: impl Fn(&str) -> Strin
     run
 }
 
+/// The route of a decode that reads a pipe whole first, from a file.
+const PRESENTATIONS: Writer = (
+    "decode",
+    &["-p", "all"],
+    "truehd-51-88k.thd",
+    &[("-o", "o.wav")],
+);
+
 /// Of the other writers too, a write that fails leaves the old files and
 /// nothing beside them.
 #[test]
@@ -681,9 +730,12 @@ fn r19_p1_a_writer_whose_write_fails_leaves_the_old_files() {
 fn r19_p1_a_writer_whose_name_is_held_writes_beside_it() {
     use std::os::windows::fs::OpenOptionsExt as _;
     std::thread::scope(|scope| {
-        for writer in WRITERS {
+        for (writer, share) in WRITERS
+            .into_iter()
+            .flat_map(|w| [(w, 0x1), (w, 0x3), (w, 0x0)])
+        {
             scope.spawn(move || {
-                let dir = temp(&format!("writer-held-{}", writer.0));
+                let dir = temp(&format!("writer-held-{share}-{}", writer.0));
                 let name = writer.3[0].1;
                 let run = || {
                     writes(writer, &fixture(writer.2), &dir, str::to_string)
@@ -693,9 +745,10 @@ fn r19_p1_a_writer_whose_name_is_held_writes_beside_it() {
                 assert_eq!(run().status.code(), Some(0), "{}", writer.0);
                 let whole = std::fs::read(dir.join(name)).unwrap();
                 std::fs::write(dir.join(name), OLD).unwrap();
+                made_apart(&dir);
                 let hold = std::fs::OpenOptions::new()
                     .read(true)
-                    .share_mode(0x1 | 0x2)
+                    .share_mode(share)
                     .open(dir.join(name))
                     .unwrap();
                 let o = run();
@@ -724,14 +777,14 @@ fn r19_p1_a_writer_whose_name_is_held_writes_beside_it() {
 #[test]
 fn r19_p1_a_writer_that_is_killed_leaves_the_old_files() {
     std::thread::scope(|scope| {
-        for writer in WRITERS {
+        for writer in WRITERS.into_iter().chain([PRESENTATIONS]) {
             // how long a run writes depends on the machine: the input grows
             // until one is killed as it writes, but for the report, which is
             // written in one piece
             scope.spawn(move || {
                 let stopped = [4, 16, 64, 256]
                     .into_iter()
-                    .any(|mib| killed_as_it_wrote(writer, mib) || writer.0 == "decode");
+                    .any(|mib| killed_as_it_wrote(writer, mib) || writer.3[0].0 == "--report");
                 assert!(stopped, "{}: never stopped as it wrote", writer.0);
             });
         }
@@ -741,8 +794,9 @@ fn r19_p1_a_writer_that_is_killed_leaves_the_old_files() {
 /// Kills runs of `writer` on `mib` MiB, a while after each has its file open,
 /// and holds what they leave to the rule. Whether one had not ended yet.
 fn killed_as_it_wrote(writer: Writer, mib: usize) -> bool {
-    let dir = temp(&format!("writer-killed-{}", writer.0));
-    let from = temp(&format!("writer-killed-{}-in", writer.0));
+    let tag = format!("writer-killed-{}{}", writer.0, writer.3[0].0);
+    let dir = temp(&tag);
+    let from = temp(&format!("{tag}-in"));
     let input = from.join("in.bin");
     let bytes = std::fs::read(fixture(writer.2)).unwrap();
     std::fs::write(&input, bytes.repeat((mib << 20) / bytes.len() + 1)).unwrap();
@@ -783,4 +837,342 @@ fn killed_as_it_wrote(writer: Writer, mib: usize) -> bool {
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&from).unwrap();
     stopped
+}
+
+/// The input of a decode is not what its partial output takes the name of,
+/// for every route: a cut stream named as the partial file of the output, and
+/// on Windows one that is whole with the name of the output held.
+#[test]
+fn r19_p1_an_input_named_as_partial_output_keeps_its_bytes() {
+    every_route(|k, route| {
+        let (stream, name, options) = route;
+        let made = whole(&format!("partial-in{k}"), route);
+        let first = made.keys().next().unwrap();
+        let bytes = std::fs::read(fixture(stream)).unwrap();
+        for cut in [7, 0] {
+            if cut == 0 && !cfg!(windows) {
+                continue;
+            }
+            let dir = temp(&format!("partial-in{k}"));
+            let input = dir.join(partial(name, first));
+            std::fs::write(&input, &bytes[..bytes.len() - cut]).unwrap();
+            std::fs::write(dir.join(first), OLD).unwrap();
+            #[cfg(windows)]
+            let hold = (cut == 0).then(|| {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                made_apart(&dir);
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0x1 | 0x2)
+                    .open(dir.join(first))
+                    .unwrap()
+            });
+            let o = decode(&input, false, &dir.join(name), options);
+            #[cfg(windows)]
+            drop(hold);
+            let said = String::from_utf8_lossy(&o.stderr);
+            let at = format!("{route:?} cut by {cut}: {said}");
+            assert!(
+                std::fs::read(&input).unwrap() == bytes[..bytes.len() - cut],
+                "{at}"
+            );
+            assert_eq!(std::fs::read(dir.join(first)).unwrap(), OLD, "{at}");
+            let second = partial(name, first).replace(".partial", ".partial-2");
+            assert!(dir.join(second).exists(), "{at}: {:?}", names(&dir));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    });
+}
+
+/// No file of a command is named as partial output of another can be: that is
+/// refused before anything is opened, and every file stays.
+#[test]
+fn r19_p1_a_target_named_as_partial_output_of_another_is_refused() {
+    let dir = temp("clash");
+    let thd = fixture("truehd-51-88k.thd");
+    let ec3 = fixture("authored-scene.ec3");
+    let mlp = fixture("authored-scene.mlp");
+    let coupled = fixture("../../../oadec-eac3/tests/fixtures/eac3-20-coupled.ec3");
+    let scene: &[&str] = &["--render", "2.0"];
+    for (command, input, options, out, option, other) in [
+        (
+            "decode",
+            &thd,
+            &[][..],
+            "o.wav",
+            "--report",
+            "o.partial.wav",
+        ),
+        ("decode", &thd, &[], "o.wav", "--report", "o.partial-2.wav"),
+        ("decode", &thd, &[], "o.wav", "--events", "o.partial.wav"),
+        (
+            "decode",
+            &thd,
+            &[],
+            "o.wav",
+            "--pipeline-stats",
+            "o.partial.wav",
+        ),
+        (
+            "decode",
+            &thd,
+            &["--format", "pcm"],
+            "o",
+            "--report",
+            "o.partial",
+        ),
+        (
+            "decode",
+            &thd,
+            &["--split-mono"],
+            "o.wav",
+            "--report",
+            "o.L.partial.wav",
+        ),
+        (
+            "decode",
+            &thd,
+            &["--split-mono"],
+            "o",
+            "--report",
+            "o.L.partial",
+        ),
+        (
+            "decode",
+            &thd,
+            &["--on-layout-change", "split"],
+            "o.wav",
+            "--report",
+            "o.002.partial.wav",
+        ),
+        (
+            "decode",
+            &thd,
+            &["-p", "all"],
+            "o.wav",
+            "--report",
+            "o.p1.partial.wav",
+        ),
+        (
+            "decode",
+            &ec3,
+            &["--programme", "all"],
+            "o",
+            "--report",
+            "o.g0.partial",
+        ),
+        ("decode", &ec3, scene, "o.wav", "--report", "o.partial.wav"),
+        (
+            "decode",
+            &ec3,
+            &["--format", "damf"],
+            "o",
+            "--loss-report",
+            "o.partial.atmos",
+        ),
+        (
+            "decode",
+            &mlp,
+            &["--format", "damf"],
+            "o",
+            "--loss-report",
+            "o.partial.atmos",
+        ),
+        // the report has a partial name too
+        ("decode", &thd, &[], "r.partial.json", "--report", "r.json"),
+        ("thd-demux", &thd, &[], "o.thd", "--core", "o.partial.thd"),
+        ("thd-demux", &thd, &[], "o.partial.ac3", "--core", "o.ac3"),
+        // what is read beside the input is no less a file of the user
+        (
+            "eac3-ecpl-inject",
+            &coupled,
+            &[],
+            "o.ec3",
+            "--plan",
+            "o.partial.ec3",
+        ),
+    ] {
+        for (name, bytes) in [(out, OLD), (other, b"# the other\n")] {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        let before = files(&dir);
+        let mut args = vec![command, s(input)];
+        args.extend(options);
+        let (out, other) = (dir.join(out), dir.join(other));
+        args.extend(["-o", s(&out), option, s(&other)]);
+        let o = oadec(&args);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {said}");
+        assert!(said.contains("partial output of"), "{args:?}: {said}");
+        assert!(files(&dir) == before, "{args:?}: {:?}", names(&dir));
+        for name in before.keys() {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+    }
+    // standard output, redirected to a partial name
+    let clash = std::fs::File::create(dir.join("o.partial.wav")).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(["decode", s(&thd), "-o", s(&dir.join("o.wav")), "--json"])
+        .stdout(clash)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
+    assert_eq!(names(&dir), ["o.partial.wav"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Each part of a decode that is partial has the mark where a user looks for
+/// it: a number after a name without an extension is no extension.
+#[test]
+fn r19_p1_the_parts_of_a_name_without_an_extension_are_marked_at_the_end() {
+    let dir = temp("parts");
+    let mut bytes = std::fs::read(fixture("truehd-20-44k.thd")).unwrap();
+    bytes.extend(std::fs::read(fixture("truehd-51-88k.thd")).unwrap());
+    bytes.truncate(bytes.len() - 7);
+    let input = dir.join("both.thd");
+    std::fs::write(&input, &bytes).unwrap();
+    for (name, options, want) in [
+        (
+            "o",
+            &["--format", "pcm"][..],
+            &["o.002.partial", "o.partial"][..],
+        ),
+        ("o.wav", &[], &["o.002.partial.wav", "o.partial.wav"]),
+        (
+            "o",
+            &["--split-mono"],
+            &["o.002.L.partial", "o.L.partial", "o.R.partial"],
+        ),
+    ] {
+        let to = dir.join("to");
+        std::fs::create_dir(&to).unwrap();
+        let mut all = vec!["--on-layout-change", "split"];
+        all.extend(options);
+        let o = decode(&input, false, &to.join(name), &all);
+        let said = String::from_utf8_lossy(&o.stderr);
+        let there = names(&to);
+        for want in want {
+            assert!(there.iter().any(|n| n == want), "{there:?}: {said}");
+        }
+        assert!(
+            there
+                .iter()
+                .all(|n| partial(name, &n.replace(".partial", "")) == *n)
+        );
+        std::fs::remove_dir_all(&to).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The name of a folder is no name for an output, and the file a user names
+/// with its unnamed stream is that file.
+#[test]
+fn r19_p1_a_folder_makes_no_output_and_an_unnamed_stream_is_the_file() {
+    let dir = temp("odd-names");
+    let thd = fixture("truehd-51-88k.thd");
+    let mut ends = vec!["gone/", "gone/."];
+    if cfg!(windows) {
+        ends.push("gone\\");
+    }
+    for end in ends {
+        let out = format!("{}/{end}", dir.display());
+        for args in [
+            &["decode", s(&thd), "-o", &out][..],
+            &["thd-demux", s(&thd), "-o", &out],
+            &["decode", s(&thd), "-o", NOWHERE, "--report", &out],
+        ] {
+            let o = oadec(args);
+            assert_eq!(o.status.code(), Some(2), "{args:?}");
+            assert!(names(&dir).is_empty(), "{args:?}: {:?}", names(&dir));
+        }
+    }
+    if cfg!(windows) {
+        let bytes = std::fs::read(&thd).unwrap();
+        let cut = dir.join("cut.thd");
+        std::fs::write(&cut, &bytes[..bytes.len() - 7]).unwrap();
+        std::fs::write(dir.join("o.wav"), OLD).unwrap();
+        let o = decode(&cut, false, &dir.join("o.wav::$DATA"), &[]);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(names(&dir), ["cut.thd", "o.partial.wav", "o.wav"], "{said}");
+        assert_eq!(std::fs::read(dir.join("o.wav")).unwrap(), OLD);
+        let o = decode(&thd, false, &dir.join("o.wav::$DATA"), &[]);
+        assert_eq!(o.status.code(), Some(0));
+        assert_ne!(std::fs::read(dir.join("o.wav")).unwrap(), OLD);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Of the presentations of a decode without a report, one that cannot be
+/// written takes back the others; with one, each is a decode of its own.
+#[test]
+fn r19_p1_a_presentation_that_cannot_be_written_takes_back_the_others() {
+    let thd = fixture("truehd-51-88k.thd");
+    let member = |p: usize| format!("o.fails-to-write.p1-only.p{p}.wav");
+    for (options, alone) in [
+        (&["-p", "all"][..], false),
+        (&["-p", "all", "--json"], true),
+    ] {
+        let dir = temp("one-fails");
+        for p in 0..2 {
+            std::fs::write(dir.join(member(p)), OLD).unwrap();
+        }
+        let out = dir.join("o.fails-to-write.p1-only.wav");
+        let o = decode(&thd, false, &out, options);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{options:?}: {said}");
+        let there = files(&dir);
+        assert_eq!(there.len(), 2, "{options:?}: {:?}", there.keys());
+        assert_eq!(there[&member(0)] != OLD, alone, "{options:?}: {said}");
+        assert_eq!(there[&member(1)], OLD, "{options:?}: {said}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The report of what an object output lost, whose name is held, is not kept
+/// under the name of the input.
+#[cfg(windows)]
+#[test]
+fn r19_p1_a_loss_report_is_not_written_over_the_input() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    for stream in ["authored-scene.ec3", "authored-scene.mlp"] {
+        let dir = temp("loss-report");
+        let bytes = std::fs::read(fixture(stream)).unwrap();
+        let input = dir.join("loss.partial.json");
+        std::fs::write(&input, &bytes).unwrap();
+        let loss = dir.join("loss.json");
+        std::fs::write(&loss, OLD).unwrap();
+        made_apart(&dir);
+        let hold = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(&loss)
+            .unwrap();
+        let options = ["--format", "damf", "--loss-report", s(&loss)];
+        let o = decode(&input, false, &dir.join("o"), &options);
+        drop(hold);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{stream}: {said}");
+        assert!(std::fs::read(&input).unwrap() == bytes, "{stream}: {said}");
+        assert_eq!(std::fs::read(&loss).unwrap(), OLD, "{stream}: {said}");
+        assert!(said.contains("loss.partial-2.json"), "{stream}: {said}");
+        assert!(dir.join("loss.partial-2.json").exists(), "{stream}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// A target that leads to a partial name through a link is refused as well.
+#[cfg(unix)]
+#[test]
+fn r19_p1_a_link_to_partial_output_of_another_is_refused() {
+    let dir = temp("clash-link");
+    let report = dir.join("report.json");
+    std::fs::write(dir.join("o.partial.wav"), OLD).unwrap();
+    std::os::unix::fs::symlink("o.partial.wav", &report).unwrap();
+    let thd = fixture("truehd-51-88k.thd");
+    let o = decode(&thd, false, &dir.join("o.wav"), &["--report", s(&report)]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(names(&dir), ["o.partial.wav", "report.json"]);
+    assert_eq!(std::fs::read(dir.join("o.partial.wav")).unwrap(), OLD);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -857,7 +857,9 @@ impl RenderWriter {
         self.path = match self.out.delivered() {
             [file] if !self.out.form().split => file.path.clone(),
             [file, ..] if file.partial.is_some() => {
-                oadec_spatial::staged::partial_name(&self.path, false)
+                // `film.*.wav`, or `film.*` of a name without an extension
+                let at_the_end = self.path.extension().is_some_and(|e| e == "*");
+                oadec_spatial::staged::partial_name(&self.path, at_the_end)
             }
             _ => std::mem::take(&mut self.path),
         };

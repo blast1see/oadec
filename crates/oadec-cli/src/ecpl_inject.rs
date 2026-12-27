@@ -903,13 +903,13 @@ pub fn run_with_plan(path: &Path, out: &Path, shape: Shape, plan: Option<&Path>)
         }
         Ok(())
     })?;
-    println!(
-        "enhanced coupling injected into {converted} of {frames} frames ({copied} copied unchanged, {sync_errors} sync errors, {skipped} bytes skipped)"
-    );
     if converted == 0 {
         bail!("no frame used coupling, so there was nothing to convert");
     }
-    end_rewrite(sink, path)?;
+    end_rewrite(sink, path, frames)?;
+    println!(
+        "enhanced coupling injected into {converted} of {frames} frames ({copied} copied unchanged, {sync_errors} sync errors, {skipped} bytes skipped)"
+    );
     Ok(())
 }
 

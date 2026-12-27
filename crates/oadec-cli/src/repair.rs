@@ -143,8 +143,14 @@ pub fn run(path: &Path, out: &Path, json: bool) -> Result<()> {
     let ac3_family = oadec_engine::eac3::is_eac3(&crate::progress::watched(
         oadec_engine::source::Source::file(path),
     ))?;
+    let what = if ac3_family {
+        "syncframes"
+    } else {
+        "access units"
+    };
     // it takes its name when every byte of the stream is in it, a last unit
-    // that is cut included; a repair that fails leaves nothing
+    // that is cut included; a repair that fails, or that finds no unit to
+    // repair, leaves nothing
     let summary = crate::joc_config::begin_rewrite(path, out)
         .and_then(|mut writer| {
             let summary = if ac3_family {
@@ -152,15 +158,13 @@ pub fn run(path: &Path, out: &Path, json: bool) -> Result<()> {
             } else {
                 truehd(path, &mut writer)
             }?;
+            if summary.units == 0 {
+                bail!("it holds no {what}");
+            }
             writer.finish(None)?;
             Ok(summary)
         })
         .with_context(|| format!("repairing {} into {}", path.display(), out.display()))?;
-    let what = if ac3_family {
-        "syncframes"
-    } else {
-        "access units"
-    };
     if json {
         let changed: serde_json::Map<String, serde_json::Value> = summary
             .changed
