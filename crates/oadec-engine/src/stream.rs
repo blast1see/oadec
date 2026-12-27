@@ -1768,6 +1768,7 @@ impl Groups {
             }
         }
         if self.stopped.is_some() {
+            frame.end_output();
             return Ok(());
         }
         if chans != self.channels && self.silence.len() < frame.samples() {

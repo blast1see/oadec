@@ -710,6 +710,9 @@ PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
+A gap of zero bytes is one that the clocks of a TrueHD stream or the JOC
+sequence counter show, with the samples it lost where they are known: the same
+lengths `verify` gives, each the shortest its count allows.
 Other E-AC-3 byte gaps are delivered with the first frame group starting after them,
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them. A configuration change completes pending audio
@@ -724,8 +727,11 @@ or the final result. Its `first_sample` marks delivery when the report was
 made, and the shortfall identifies the late unit.
 
 `Complete` with `errors: 0` is not a conformance verdict. Use `oadec verify`
-for conformance checks. Decoder counters are reported separately in
-`ObjectStats`.
+for conformance checks. `errors` counts every `Gap`, those of zero bytes among
+them, and every frame said to be damaged, a dependent E-AC-3 frame that would
+not decode among them: a stream with frames cut out of it cleanly can pass
+`oadec verify` and still end with `errors` above 0. Decoder counters are
+reported separately in `ObjectStats`.
 
 The reader sniffs up to 64 KiB before choosing the codec and bounds each
 subsequent read to 64 KiB. It can deliver data before EOF once the framer and

@@ -12,6 +12,23 @@ Semantic Versioning.
   `timing` to `RenderTiming::Player`**, `Stream` before. A caller that wants
   the earlier samples of a TrueHD render sets `timing` to `Stream`.
 
+### Added
+
+- **Every report says where frames or access units are missing from a stream**,
+  by the sequence counter of the JOC payloads or the output timing of a TrueHD
+  stream: the byte, the output sample, and the length, or that the length is
+  not known. A length is the shortest the counter or the clock allows. `decode
+  --metadata-only` of a TrueHD stream names them too, and `verify --json` has
+  them in `missing` and `missing_count`. No sample, verdict or exit code
+  changes.
+- `object_stream` tells a dependent E-AC-3 frame that would not decode, and the
+  gaps that only the counter or the clocks show, with a byte count of 0. Both
+  count in `ObjectStats::errors`, so a stream that `verify` finds clean may
+  have errors there.
+- `timing::Branch::stopped_before` says that the access units before the
+  restart header of a jump stopped arriving, or that one of them came after its
+  output time at an unchanged peak data rate.
+
 ### Changed
 
 - **`decode --render` of a TrueHD stream uses the timing measured on Dolby
@@ -36,10 +53,16 @@ Semantic Versioning.
   never a DAMF set of old and new files together. An output that takes the place
   of an earlier one is forced to the disk first, which takes longer: 0.07 s for
   69 MB of samples and 0.19 s for a DAMF set of 199 MB on the disk measured.
+  Where one run writes several files that replace earlier ones (`-p all`,
+  `thd-demux --core`, `split --loss-report`), all of them are on the disk before
+  the first is moved, so that one that cannot be written leaves every earlier
+  file.
 - A `--metadata-only` decode that fails leaves no file. It could take away an
   earlier set.
 - An output whose name another output of the command could take for its partial
   file is refused, exit 2. So is one that standard output is redirected to.
+  Two names that other programs keep to themselves, so that neither can be opened
+  to tell whether they are one file, are refused as well.
 - `eac3-joc-config`, `eac3-joc-offset` and `repair` exit 2, and leave the
   earlier file, where the input holds nothing they work on.
 - **An AC-3 or E-AC-3 stream whose sampling frequency changes part way no
@@ -83,6 +106,13 @@ Semantic Versioning.
 - An object output no longer panics where the system gives no thread to write it
   on.
 - `tools/bench.py` reports a reference decoder that fails after its first run.
+- `decode --start` named its first sample 40 samples late (at 48 kHz) for every
+  repeated access unit before it. The samples it wrote were right.
+- `object_stream` gave a group whose metadata carrier failed its checksum and
+  did not decode the status `Valid` under `OnCrcError::Decode`, and did not
+  tell the damage of its core.
+- `object_stream` gave a TrueHD gap a length where the clocks do not settle
+  one.
 
 ## [0.21.0] - 2026-12-26
 

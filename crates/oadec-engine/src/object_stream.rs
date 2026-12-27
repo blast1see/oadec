@@ -10,7 +10,7 @@ use oadec_truehd::{
 };
 
 use crate::{
-    damf, decode,
+    damf,
     eac3_objects::JocStream,
     pipeline::{Ac3Gap, Codec, Framed, Head, LostFrame, Once, Pass, PassEnd, Stage, UnitRef},
 };
@@ -194,7 +194,8 @@ pub enum ObjectFinding<'a> {
         shortfall: TimingShortfall,
     },
     /// Skipped bytes and the known duration of the gap, if available. Zero
-    /// bytes denotes a discontinuity reported by the TrueHD clocks.
+    /// bytes denotes a discontinuity that the TrueHD clocks or the sequence
+    /// counter of the JOC payloads show.
     Gap {
         unit: u64,
         first_sample: u64,
@@ -311,14 +312,7 @@ pub fn decode_object_reader<R: Read>(
     };
     let mut stage = ObjectStage {
         decoder,
-        delivery: Delivery {
-            sink,
-            config: None,
-            programme: None,
-            timeline: Timeline::default(),
-            stats: ObjectStats::default(),
-            change: None,
-        },
+        delivery: Delivery::new(sink),
     };
     match Pass::run(input, "object stream", None, &mut [&mut stage]) {
         Ok(_) => Ok(ObjectEnd::Complete(stage.delivery.stats)),
@@ -355,7 +349,18 @@ pub(crate) struct Payload {
     pub(crate) offset: u32,
 }
 
-impl Delivery<'_> {
+impl<'a> Delivery<'a> {
+    pub(crate) fn new(sink: &'a mut dyn ObjectSink) -> Self {
+        Self {
+            sink,
+            config: None,
+            programme: None,
+            timeline: Timeline::default(),
+            stats: ObjectStats::default(),
+            change: None,
+        }
+    }
+
     pub(crate) fn samples(&self) -> u64 {
         self.stats.samples
     }
@@ -677,6 +682,7 @@ impl TrueHdStream {
         let damaged = decoded.concealed || following.fault.is_some() || parsed.is_err();
         let duplicate = decoded.duplicate;
         let delta = decoded.output_delta;
+        let judged = decoded.branch;
         let programme = sync_program.and_then(Result::ok);
         let active = out
             .programme
@@ -770,16 +776,19 @@ impl TrueHdStream {
             })?;
         }
         let clock_gap = timing.unit_gap().filter(|_| parsed.is_ok());
+        let lack = crate::missing::before_unit(
+            unit.gap_before.map(|gap| gap.bytes),
+            delta,
+            judged,
+            self.good_bytes as f64 / self.good_units as f64,
+            samples_per_unit,
+        );
+        let samples = lack.map(|(samples, _)| samples.map(|n| n as u32));
         if let Some(gap) = unit.gap_before {
-            let average = self.good_bytes as f64 / self.good_units as f64;
-            let samples = clock_gap.or_else(|| {
-                delta
-                    .and_then(|d| decode::gap_samples(d, gap.bytes, average, samples_per_unit))
-                    .map(|n| n as u32)
-            });
-            out.gap(index, gap.offset, gap.bytes, samples)?;
-        } else if let Some(samples) = clock_gap {
-            out.gap(index, unit.offset, 0, Some(samples))?;
+            // the clock follows on where the bytes held nothing
+            out.gap(index, gap.offset, gap.bytes, samples.unwrap_or(Some(0)))?;
+        } else if samples.is_some() || clock_gap.is_some() {
+            out.gap(index, unit.offset, 0, samples.flatten())?;
         }
         if !damaged {
             self.good_units += 1;

@@ -273,10 +273,7 @@ impl Staged {
             astray: false,
         };
         #[cfg(feature = "fails-to-write")]
-        let file = if staged.asked.file_name().is_some_and(|n| {
-            let n = n.to_string_lossy();
-            n.contains("fails-to-write") && (!n.contains("p1-only") || n.contains(".p1."))
-        }) {
+        let file = if staged.is_to_fail("fails-to-write") {
             drop(file);
             File::open(staged.temp.as_deref().expect("made above"))?
         } else {
@@ -284,6 +281,16 @@ impl Staged {
         };
         staged.file = Some(file.try_clone()?);
         Ok((staged, file))
+    }
+
+    /// In the tests, whether the file name asked for holds `what`: of the
+    /// presentations of a decode only `.p1.`, where it holds `p1-only` too.
+    #[cfg(feature = "fails-to-write")]
+    fn is_to_fail(&self, what: &str) -> bool {
+        self.asked.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy();
+            n.contains(what) && (!n.contains("p1-only") || n.contains(".p1."))
+        })
     }
 
     /// The name asked for.
@@ -327,6 +334,10 @@ impl Staged {
             return Ok(());
         };
         step("sync", temp, &self.target)?;
+        #[cfg(feature = "fails-to-write")]
+        if self.is_to_fail("fails-to-sync") {
+            return Err(io::Error::other("the test has no disk"));
+        }
         let file = match self.file.take() {
             Some(file) => file,
             None => OpenOptions::new().write(true).open(temp)?,
@@ -520,15 +531,34 @@ pub struct NotPublished {
     pub lines: Vec<String>,
 }
 
+/// Puts the bytes of every file of a set on the disk where something is at one
+/// of the names, and says whether something is: the power can go at any moment
+/// of the moves without costing the old set and the new one both. Names that
+/// are new have nothing to lose, and the system writes their files out in its
+/// own time.
+///
+/// [`publish_all`] does it before it moves anything. Whoever moves several
+/// outputs one by one, of which none may be written over where another fails,
+/// does it for all of them first; what is on the disk is not put there again.
+///
+/// # Errors
+/// The number of the file that is not known to be whole, and why.
+pub fn put_on_disk(files: &mut [Staged]) -> Result<bool, (usize, io::Error)> {
+    let replaces = files.iter().any(Staged::replaces);
+    if replaces {
+        for (k, file) in files.iter_mut().enumerate() {
+            file.sync().map_err(|e| (k, e))?;
+        }
+    }
+    Ok(replaces)
+}
+
 /// Moves the files of a set onto their names, in their order. Where one
 /// cannot be moved, those moved before it are taken back: the names hold the
 /// old set or the new one.
 ///
 /// Where something is at one of the names, the bytes of every file of the set
-/// are put on the disk before anything is moved: the power can go at any
-/// moment without costing the old set and the new one both. Names that are
-/// new have nothing to lose, and the system writes their files out in its own
-/// time.
+/// are put on the disk before anything is moved ([`put_on_disk`]).
 ///
 /// A run killed between two moves can leave some of each; the old files
 /// are then still beside them, as `<name>.oadec-old-<process>-<n>`. Gives a
@@ -541,20 +571,18 @@ pub struct NotPublished {
 /// # Errors
 /// [`NotPublished`], with the files.
 pub fn publish_all(mut files: Vec<Staged>) -> Result<Vec<String>, Box<NotPublished>> {
-    let replaces = files.iter().any(Staged::replaces);
-    if replaces {
-        for k in 0..files.len() {
-            if let Err(error) = files[k].sync() {
-                return Err(Box::new(NotPublished {
-                    asked: files[k].asked.clone(),
-                    error,
-                    whole: false,
-                    files,
-                    lines: Vec::new(),
-                }));
-            }
+    let replaces = match put_on_disk(&mut files) {
+        Ok(replaces) => replaces,
+        Err((k, error)) => {
+            return Err(Box::new(NotPublished {
+                asked: files[k].asked.clone(),
+                error,
+                whole: false,
+                files,
+                lines: Vec::new(),
+            }));
         }
-    }
+    };
     for file in &mut files {
         file.file = None;
     }

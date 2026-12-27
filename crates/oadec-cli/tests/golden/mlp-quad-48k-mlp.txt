@@ -474,6 +474,8 @@ exit 0
   "max_major_sync_interval": 16,
   "max_unit_bytes": 248,
   "min_unit_bytes": 60,
+  "missing": [],
+  "missing_count": 0,
   "realtime_factor": "<masked>",
   "seconds": "<masked>",
   "substreams": [
@@ -784,6 +786,8 @@ exit 0
   "max_major_sync_interval": 16,
   "max_unit_bytes": 248,
   "min_unit_bytes": 60,
+  "missing": [],
+  "missing_count": 0,
   "realtime_factor": "<masked>",
   "seconds": "<masked>",
   "substreams": [
