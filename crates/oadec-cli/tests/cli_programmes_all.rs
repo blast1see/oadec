@@ -430,6 +430,7 @@ fn the_report_of_every_programme_is_the_report_of_each_and_the_same_every_run() 
         [
             "bytes",
             "combined_exit_code",
+            "delivery",
             "format",
             "programmes",
             "stream"
@@ -450,7 +451,12 @@ fn the_report_of_every_programme_is_the_report_of_each_and_the_same_every_run() 
             "-o",
             dir.join("one.wav").to_str().unwrap(),
         ]);
-        let alone = json_of(&one);
+        let mut alone = json_of(&one);
+        // the two are files of different names
+        for name in ["asked", "path"] {
+            alone["delivery"]["files"][0][name] = entry["delivery"]["files"][0][name].clone();
+        }
+        assert_eq!(entry["delivery"]["files"][0]["path"], entry["file"]);
         for (key, value) in alone.as_object().unwrap() {
             if key == "parts" {
                 continue;

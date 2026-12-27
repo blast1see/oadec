@@ -30,6 +30,8 @@ pub(super) struct Clock {
     position: u64,
     /// Where access units are missing.
     pub(super) missing: MissingList,
+    /// The invalid branches of the configurations before this one.
+    invalid_before: u64,
 }
 
 pub(super) struct Span {
@@ -39,7 +41,18 @@ pub(super) struct Span {
 }
 
 impl Clock {
+    /// The jumps of the timing that are no valid seamless branch, which the
+    /// checks of `verify` count beside a decode that has audio.
+    pub(super) fn invalid_branches(&self) -> u64 {
+        let here = self
+            .timing
+            .as_ref()
+            .map_or(0, TimingModel::invalid_branches);
+        self.invalid_before + here as u64
+    }
+
     pub(super) fn begin_again(&mut self) {
+        self.invalid_before = self.invalid_branches();
         self.timing = None;
         self.channels = None;
         self.replay.reset();

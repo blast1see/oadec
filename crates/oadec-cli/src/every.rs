@@ -21,6 +21,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink};
 use oadec_engine::decode::{presentation_file, programme_file};
+use oadec_engine::integrity::Record;
 use oadec_engine::output::{Clipping, Cut, PcmForm};
 use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
 use oadec_engine::stream::{
@@ -65,8 +66,8 @@ pub(crate) const PROGRAMMES_ARE_FILES: &str = "--programme all writes every prog
 
 /// The refusal of the options of the decode of a TrueHD stream.
 pub(crate) const PROGRAMMES_TAKE_LITTLE: &str = "--programme all decodes an AC-3 or E-AC-3 \
-     stream to samples: it takes --format, --order, --core-only, --no-dither, --no-tpnp, \
-     --ecpl-spec, --decorrelate, --json and --report, and none of the options of an object \
+     stream to samples: it takes --format, --order, --drop-decoder-delay, --core-only, \
+     --no-dither, --no-tpnp, --ecpl-spec, --decorrelate, --json and --report, and none of the options of an object \
      output or of a TrueHD decode";
 
 /// The refusal of every programme and every presentation at once.
@@ -180,6 +181,8 @@ impl EverySink for Members<'_> {
         if self.asked.output.extension().is_none() {
             out.ends_in_a_label();
         }
+        out.of_member(id);
+        self.input.record().member(id);
         self.by_id.insert(
             id,
             Member {
@@ -243,6 +246,9 @@ impl EverySink for Members<'_> {
 
     fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> Result<()> {
         let member = self.member(id)?;
+        if frame.bytes.is_empty() {
+            member.out.left_out();
+        }
         if let Err(e) = member.out.write(frame.bytes) {
             say_not_taken_back(member.out.given_up(), &mut io::stderr())?;
             return Err(e.into());
@@ -317,6 +323,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         watcher: Some(watcher),
         size,
     };
+    crate::outcome::recorded_in(input.record());
     let reader = input.follow(reader);
     let mut members = Members {
         asked,
@@ -364,6 +371,15 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             (member, _) => (id, member),
         })
         .collect();
+    for (id, member) in &members {
+        match member {
+            MemberEnd::Ended(end) => {
+                input.record().found(Some(*id), &end.findings);
+                input.record().dropped_delay(Some(*id), end.dropped_delay());
+            }
+            MemberEnd::Failed { .. } => input.record().member(*id),
+        }
+    }
     if let Some(path) = &asked.pipeline_stats {
         let stats = json!({
             "queue_bound": end.queue.bound,
@@ -404,9 +420,13 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             crate::events::clipping(count, packed, Some(event_member(asked.every, *id)));
         }
     }
+    if unassigned_crc > 0 {
+        input.record().fault();
+    }
     let mut report = report(
         &name,
         asked,
+        input.record(),
         end.format.name(),
         end.bytes,
         &members,
@@ -420,10 +440,14 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             "integrity: {unassigned_crc} E-AC-3 syncframes concealed without a programme report"
         )?;
     }
+    let printed = asked
+        .report
+        .as_ref()
+        .is_some_and(|path| path.as_os_str() == crate::pipe::STDOUT);
     if let Some(path) = &asked.report {
         let text = format!("{report:#}\n");
-        if path.as_os_str() == crate::pipe::STDOUT {
-            io::stdout().write_all(text.as_bytes())?;
+        if printed {
+            crate::outcome::document(text);
         } else {
             crate::samples::write_report(&input, path, text.as_bytes())?;
         }
@@ -441,13 +465,13 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
                 writeln!(err, "{line}")?;
             }
         }
-        io::stdout().write_all(format!("{report}\n").as_bytes())?;
+        crate::outcome::document(format!("{report}\n"));
         return Ok(ExitCode::from(combined));
     }
     let noun = noun(asked.every);
     let mut stdout = io::stdout();
     let mut summary_err = io::stderr();
-    let out: &mut dyn Write = if crate::events::stdout() {
+    let out: &mut dyn Write = if printed || crate::events::stdout() {
         &mut summary_err
     } else {
         &mut stdout
@@ -494,9 +518,14 @@ struct Written {
 /// `file`; a member whose decode could not go on has its `id`, `file`,
 /// `error`, the samples it wrote, the verdict `failed` and exit code 2. It
 /// holds no time, so the report of a stream is the same on every run.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the stream, what was asked of it and what every member came to"
+)]
 fn report(
     name: &str,
     asked: &Asked,
+    record: &Record,
     format: &str,
     bytes: u64,
     members: &[(u8, MemberEnd)],
@@ -533,6 +562,7 @@ fn report(
             };
             entry["id"] = json!(id);
             entry["file"] = json!(file.display().to_string());
+            entry["delivery"] = record.delivery_of(*id).to_json();
             entry
         })
         .collect();
@@ -545,6 +575,7 @@ fn report(
         "format": format,
         "bytes": bytes,
         "combined_exit_code": combined,
+        "delivery": record.delivery().to_json(),
     });
     report[key] = Value::Array(entries);
     report

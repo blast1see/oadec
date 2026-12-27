@@ -29,7 +29,7 @@ use serde_json::json;
 use crate::behind::{Behind, Joined};
 use crate::decode::{ConfigStop, Format, Order, Session, format_duration, print_summary};
 use crate::input;
-use crate::integrity::Verdict;
+use crate::integrity::{Reason, Verdict, WrittenOutput};
 use crate::source::Source;
 use crate::threads::Sections;
 
@@ -1425,6 +1425,7 @@ impl Sink {
             Some(Writer::Render(w)) => w.given_up(),
             Some(w) => match Self::close(w, 0, None) {
                 Ok(mut summary) => {
+                    summary.rate = self.rate;
                     let why = self.cut.unwrap_or(crate::output::Cut::Decode);
                     give_up(&mut [&mut summary], why, &input)
                 }
@@ -1590,18 +1591,30 @@ fn deliver(
         }
         return Ok(());
     }
+    // what is written in place, as a data stream is, has no other name to take
+    let why = cut.or_else(|| input.input_is_cut().then_some(crate::output::Cut::Input));
     let settled = input.settle(closed, cut);
-    if let Some(e) = settled.error {
-        return Err(crate::output::carrying(e.into(), settled.lines));
-    }
-    sets[0].said.extend(settled.lines);
     let mut delivered = settled.delivered.into_iter();
-    for set in sets {
+    for set in sets.iter_mut() {
         let files: Vec<_> = delivered.by_ref().take(set.files.len()).collect();
+        // what is left of a run that fails is in its report too
+        input.record().written(
+            None,
+            WrittenOutput {
+                files: files.iter().map(Into::into).collect(),
+                samples: set.frames,
+                rate: set.rate,
+                cut: why.map(Reason::Cut),
+            },
+        );
         set.said.extend(crate::output::partial_said(&files));
         set.files = files.into_iter().map(|file| file.path).collect();
         set.shown = set.files.last().cloned().unwrap_or_default();
     }
+    if let Some(e) = settled.error {
+        return Err(crate::output::carrying(e.into(), settled.lines));
+    }
+    sets[0].said.extend(settled.lines);
     Ok(())
 }
 
@@ -1642,6 +1655,8 @@ pub struct Written {
     pass: input::PassSummary,
     check: Result<crate::verify::TimingVerdict>,
     segment_checksum_faults: u64,
+    /// Those of an output without audio, which no other pass checks.
+    invalid_branches: u64,
     /// Under `--on-layout-change split`, the sets before the last, whose
     /// summary is `sink` and whose losses are `losses`; and where each
     /// ended.
@@ -1925,6 +1940,7 @@ impl Written {
             self.segment_checksum_faults,
             "segment parity or CRC failures",
         );
+        f.note(self.invalid_branches, "invalid seamless branches");
         crate::decode::note_concealment(&self.session.concealment, &mut f);
         if let Some(stop) = &self.stopped {
             stop.note(&mut f);
@@ -3082,6 +3098,7 @@ pub fn write(
     }
     let earlier = std::mem::take(&mut sets.done);
     let total = |f: fn(&SetDone) -> u64| earlier.iter().map(f).sum::<u64>() + f(&last);
+    let invalid_branches = metadata_clock.invalid_branches();
     if opts.metadata_only {
         let mut header_summary = session.summary();
         header_summary.sampling_frequency = metadata_rate;
@@ -3111,6 +3128,7 @@ pub fn write(
         pass,
         check: check.verdict(),
         segment_checksum_faults: metadata_clock.checksum_faults,
+        invalid_branches,
         earlier,
         splits: sets.splits,
     })
@@ -4643,6 +4661,18 @@ mod tests {
             }
             want.sort_unstable();
             assert_eq!(new_files(&dir), want, "{at}: {e:#}");
+            // and the record of the run has them, with their length in seconds
+            let told = source.record().delivery();
+            let status = if want.is_empty() {
+                crate::integrity::DeliveryStatus::Failed
+            } else {
+                crate::integrity::DeliveryStatus::Partial
+            };
+            assert_eq!(told.status, status, "{at}");
+            assert_eq!(told.files.len(), want.len(), "{at}");
+            assert_eq!(told.samples > 0, !want.is_empty(), "{at}");
+            let seconds = told.samples as f64 / 48_000.0;
+            assert!((told.seconds - seconds).abs() < 1e-9, "{at}: {told:?}");
             for name in old {
                 assert_eq!(
                     std::fs::read(dir.join(name)).unwrap(),

@@ -31,6 +31,7 @@ mod files;
 mod joc_config;
 mod joc_offset;
 mod object_report;
+mod outcome;
 mod pipe;
 mod progress;
 mod render;
@@ -184,7 +185,7 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// The catalog as the Markdown of docs/conformance-rules.md.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "json")]
         markdown: bool,
     },
     /// Walk an AC-3, E-AC-3 or TrueHD stream, find the EMDF containers and report the metadata timing.
@@ -195,8 +196,8 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the first N metadata-carrying frames.
-        #[arg(long)]
+        /// Print the first N metadata-carrying frames (text; not with --json).
+        #[arg(long, conflicts_with = "json")]
         dump: Option<usize>,
     },
     /// Parse every Object Audio Metadata payload and report what it carries.
@@ -207,8 +208,8 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the first N payloads in full.
-        #[arg(long)]
+        /// Print the first N payloads in full (text; not with --json).
+        #[arg(long, conflicts_with = "json")]
         dump: Option<usize>,
     },
     /// Decode a TrueHD presentation (24-bit PCM) or an E-AC-3 stream (32-bit float), or
@@ -416,6 +417,17 @@ enum Command {
         /// is the output of 0.12.0). See docs/oamd.md.
         #[arg(long, value_enum, value_name = "MODE")]
         trim_mode: Option<TrimModeArg>,
+        /// AC-3/E-AC-3 to samples: leave out the first 256 samples, the
+        /// decoder's delay, so that the output lines up with the object
+        /// outputs and --render of the same stream, which never have it. The
+        /// output is that much shorter, and the report gives the count
+        /// (dropped_delay_samples). With --on-layout-change split a part that
+        /// begins where the sampling frequency or the channels of the core
+        /// change loses its first 256 too, since the decoder begins anew
+        /// there. Off when absent; a TrueHD stream, an object output and
+        /// --render refuse it.
+        #[arg(long)]
+        drop_decoder_delay: bool,
         /// E-AC-3: write only the 5.1-compatible channels of the independent
         /// substream instead of the whole programme, which is what a decoder
         /// limited to 5.1 produces (clause E.2.8.2).
@@ -794,7 +806,13 @@ const EXIT_NONCONFORMANT: u8 = 7;
 /// The stream a command line names: a file, or standard input for `-`, which
 /// is read to its end here, before the command starts.
 fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
-    Ok(progress::watched(Source::named(file)?))
+    Ok(recorded(progress::watched(Source::named(file)?)))
+}
+
+/// `source`, whose outputs are those of the run.
+fn recorded(source: Source) -> Source {
+    outcome::recorded_in(source.record());
+    source
 }
 
 /// The stream a command line names, where the command reads it in one
@@ -802,7 +820,9 @@ fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
 /// ([`Source::once`]).
 fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
     if file.as_os_str() == oadec_engine::source::STDIN {
-        Ok(Source::stdin_once()?.watched(progress::unmeasured()))
+        Ok(recorded(
+            Source::stdin_once()?.watched(progress::unmeasured()),
+        ))
     } else {
         stream_named(file)
     }
@@ -993,19 +1013,33 @@ where
 {
     let cli = Cli::parse_from(args);
     let mut event_paths = Vec::new();
+    outcome::start(&cli.command);
     let result = files::check(&cli.command, &mut event_paths)
         .and_then(|_| events::start(&cli.command, &event_paths))
+        .inspect_err(|_| outcome::refused())
         .and_then(|_| execute(cli.command));
-    let code = match result {
-        Ok(code) => code,
-        Err(err) => {
-            for line in oadec_engine::output::not_taken_back(&err) {
-                eprintln!("{line}");
-            }
-            eprintln!("error: {err:#}");
-            events::error(err);
-            ExitCode::from(2)
+    let failed = |err: anyhow::Error| {
+        for line in oadec_engine::output::not_taken_back(&err) {
+            eprintln!("{line}");
         }
+        eprintln!("error: {err:#}");
+        let chain = outcome::chain(&err);
+        let kind = outcome::kind(&oadec_engine::Error::from(err));
+        events::error(kind, &chain);
+        outcome::failed(kind, &chain, 2);
+        ExitCode::from(2)
+    };
+    let code = match result {
+        Ok(code) => {
+            outcome::ended(events::number_of(code));
+            code
+        }
+        Err(err) => failed(err),
+    };
+    // a report that cannot be written fails the run it is of
+    let code = match outcome::write() {
+        Ok(()) => code,
+        Err(err) => failed(err),
     };
     events::finish(code, &mut std::io::stderr())
 }
@@ -1016,7 +1050,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
     // stderr. Neither is held locked while the command runs, so each line
     // goes out as it did when it was printed.
     let (mut stdout, mut summary_err, err) =
-        (std::io::stdout(), std::io::stderr(), &mut std::io::stderr());
+        (outcome::Out, std::io::stderr(), &mut std::io::stderr());
     let out: &mut dyn std::io::Write = if events::stdout() {
         &mut summary_err
     } else {
@@ -1154,6 +1188,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             adm_interpolation,
             warp_mode,
             trim_mode,
+            drop_decoder_delay,
             core_only,
             no_dither,
             no_tpnp,
@@ -1181,15 +1216,10 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 json,
                 path: report.as_deref(),
             };
-            if (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
-                && json
-                && report
-                    .as_deref()
-                    .is_some_and(|p| p.as_os_str() == pipe::STDOUT)
+            if drop_decoder_delay
+                && (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
             {
-                break 'decode Err(anyhow::anyhow!(
-                    "--json and --report - both use standard output"
-                ));
+                break 'decode Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES));
             }
             if metadata_only {
                 let conflict = [
@@ -1406,6 +1436,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     form: form.expect("an object output is refused above"),
                     pcm: api::PcmOptions {
                         order: order.map_or(Order::Interchange, Order::from),
+                        drop_decoder_delay,
                         core_only,
                         dither: !no_dither,
                         tpnp: !no_tpnp,
@@ -1455,6 +1486,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // and every presentation is told as its decode alone
                     // tells it; the decode tells the codec apart.
                     if given_beyond_samples
+                        || drop_decoder_delay
                         || core_only
                         || no_dither
                         || no_tpnp
@@ -1490,6 +1522,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         if eac3::is_eac3(&source).unwrap_or(false) {
                             Err(anyhow::anyhow!(api::PRESENTATION_IS_TRUEHD))
                         } else if given_beyond_samples
+                            || drop_decoder_delay
                             || core_only
                             || no_dither
                             || no_tpnp
@@ -1513,6 +1546,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         }
                     })
                     .map(|verdict| {
+                        outcome::record().judged(verdict);
                         if matches!(verdict, Verdict::Clean) {
                             eprintln!("done");
                         }
@@ -1601,6 +1635,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         start,
                         on_error,
                         on_crc_error,
+                        drop_decoder_delay,
                         core_only,
                         dither: !no_dither,
                         tpnp: !no_tpnp,
@@ -1704,6 +1739,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // The objects are made from the channels as the standard
                     // has them, and a TrueHD stream has no coupling.
                     Err(anyhow::anyhow!(api::DECORRELATE_IS_AC3_SAMPLES))
+                } else if drop_decoder_delay && !eac3::is_eac3(&source).unwrap_or(false) {
+                    // an object output is refused above
+                    Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES))
                 } else if (core_only || no_dither || no_tpnp || ecpl_spec)
                     && !eac3::is_eac3(&source).unwrap_or(false)
                 {
@@ -1830,6 +1868,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             &eac3::DecodeOptions {
                                 format,
                                 order,
+                                drop_decoder_delay,
                                 core_only,
                                 dither: !no_dither,
                                 tpnp: !no_tpnp,
@@ -1915,6 +1954,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 }
             });
             verdict.map(|verdict| {
+                outcome::record().judged(verdict);
                 // Said once, here, where every decode path's verdict becomes an
                 // exit code -- TrueHD and E-AC-3, samples and objects -- and only
                 // for a run that ended clean. A decode that wrote its output and

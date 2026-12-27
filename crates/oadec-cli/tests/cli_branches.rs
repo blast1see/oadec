@@ -992,6 +992,17 @@ fn missed_units_and_unannounced_splices_get_the_p1_verdict() {
                 .collect();
             assert_eq!(findings.len(), 1, "{}: {report}", input.label);
             assert_eq!(findings[0]["severity"], severity, "{}", input.label);
+            // a set without audio is judged as one with it
+            for more in [&[][..], &["--metadata-only"][..]] {
+                let set = dir.join("set");
+                let asked = ["--format", "damf", "-o", set.to_str().unwrap()];
+                let args = [&asked[..], more].concat();
+                let made = run("decode", &input.path, None, &args);
+                assert_eq!(made.status.code(), Some(code), "{} {more:?}", input.label);
+                let said = String::from_utf8_lossy(&made.stderr).into_owned();
+                let told = said.contains("invalid seamless branches");
+                assert_eq!(told, code == 7, "{} {more:?}: {said}", input.label);
+            }
             if severity == "warning" {
                 let strict = run("verify", &input.path, None, &["--fail-on", "warning"]);
                 assert_eq!(strict.status.code(), Some(7), "{}", input.label);

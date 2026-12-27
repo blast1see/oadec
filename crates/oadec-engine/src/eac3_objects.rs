@@ -2745,6 +2745,11 @@ pub fn write_as(
         }
         rows_written += remaining as u64;
     }
+    if !opts.metadata_only && opts.joc.low_fir.is_none() {
+        // before the files take their names: an output that cannot have its
+        // name has the samples too
+        source.record().flushed_tail(crate::integrity::JOC_TAIL);
+    }
     let (summary, frames, splices, seq_gaps) = if let Some(pl) = pipeline {
         (
             sink.finish(timeline.events)?,

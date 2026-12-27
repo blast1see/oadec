@@ -24,7 +24,8 @@ read no integrity flag at all.
 
 TrueHD DAMF with `--metadata-only` checks the parity and CRC of every
 segment that carries a trailer, including substreams outside the selected
-presentation. It exits 7 for those failures and for concealed units.
+presentation. It exits 7 for those failures, for concealed units and for an
+invalid seamless branch.
 Concealed units count at their full length in the metadata clock. Segments
 without a trailer have no segment checksum to test. A malformed audio header
 with a valid segment checksum, a missing unit or a repeated unit can escape
@@ -143,6 +144,106 @@ A clean decode prints none of this. There is no flag to turn the verdict off:
 if a permissive mode is ever wanted it should be asked for explicitly, and
 until then a script that wants the audio regardless can ignore the status.
 
+## The state of a delivery
+
+An exit code says whether something was found wrong; what the output can be
+used as is a second question, and a program that reads the JSON of a decode
+has one field for it. `decode --json`, `--report` and the `finish` record of
+`--events` carry the same `delivery`:
+
+```json
+{"status": "partial", "reason": "input_cut",
+ "files": [{"asked": "film.wav", "path": "film.partial.wav", "partial": "input_cut"}],
+ "length": {"samples": 1234560, "seconds": 25.72, "exact": false,
+            "missing_count": 0, "missing": []}}
+```
+
+| `status` | the output | goes with exit |
+|---|---|---|
+| `complete` | goes to the end of the programme, and nothing was found wrong with it | 0, 4, and 2 where something after the output failed |
+| `damaged` | goes to the end of the programme; a part of it is concealed, damaged or missing | 7, and 0 where a missing part is all there is |
+| `partial` | is a part of what was asked for, or does not have the name asked for | 7, 2, 141, and 0 or 4 where only the end of the stream is cut |
+| `failed` | there is none | 2 as a rule |
+
+A declared loss (exit 4) leaves a delivery `complete`: its `verdict` is
+`lossy`. The exit code is decided as it was before this field, and does not
+follow from it.
+
+- `reason` says why an output is partial, and is null for the other states:
+  `input_cut` (the input ends inside its last unit), `layout_change` (the
+  channels or the sampling frequency changed and the output ends there),
+  `decode_stopped` (the decode could not go on), `name_held` (the output is
+  whole, but the file at its name could not be replaced), `receiver_closed`
+  (the receiver closed standard output) and, of a run with several members,
+  `member_failed` (one of them has no output).
+- `files` has every file of the output with the name asked for and the name it
+  has; `partial` is the reason where the two differ. Standard output is `-`.
+  It and a device have one name, so theirs is null, and `reason` alone says
+  that what they were given is partial.
+  Reports, logs and the other files beside an output are not in it.
+- `length.exact` says that the output is as long as the programme, or as the
+  part of it that was asked for: from the unit `--start` begins at, and with
+  the repeated access units that `--keep-duplicates` keeps. **It is false
+  wherever that is in doubt**: for a partial output, an invalid seamless
+  branch, bytes that are no access unit or frame at the start or the end of the
+  stream or between units, a frame that was dropped, a gap or a missing part
+  that was left unfilled, a TrueHD gap that was filled (the timing of the
+  stream gives its length only modulo 65,536 samples), a failed lossless check
+  (it can come of a unit that is not there) and a concealed TrueHD access unit
+  at the end (it can be shorter than the silence for it). Units concealed before
+  the end keep it true, except in an output without audio, and so do AC-3 and
+  E-AC-3 frames concealed after a failed CRC and damaged metadata.
+- `length.missing` lists the first 256 parts of the programme that the stream
+  does not hold, and `missing_count` counts them all. `byte_offset` is the
+  first byte of the unit after the part, `sample` the first sample after it in
+  the output (null where no output says it), `samples` its length, **null
+  where the stream does not settle it**, `filled` whether silence of that
+  length stands in its place, and `basis` what says that it is missing. A
+  missing part alone is `damaged`, and changes no exit code.
+- `length.flushed_tail_samples` is on the outputs of JOC objects: their last
+  1,217 samples are reconstructed with silence after the end of the stream
+  ([`joc.md`](joc.md)).
+- `length.dropped_delay_samples` is there where `--drop-decoder-delay` left
+  samples out, and is how many, per channel; `length.samples` does not count
+  them. They are no missing part and change neither `status` nor `exact`. The
+  `sample` of a missing part counts them: take them off for its place in the
+  file. A decode that could not go on to its end does not have the field.
+
+With `-p all` or `--programme all` each member has a `delivery` of its own,
+and the run has one with the heaviest state among them (`failed`, `partial`,
+`damaged`, `complete`), all their files and the length of the longest. A
+member without an output makes the run `failed` only where no other has one:
+beside others it is `partial`, `member_failed`, so that `failed` always means
+that there are no files. The missing parts are with the members, one member or
+several, and only their number is with the run.
+
+### A run that fails
+
+A command given `--json` writes one document to standard output at every exit
+code, and `decode --report -` does too. Where the run has no report, the
+document says why:
+
+```json
+{"stream": "film.ec3", "error": "...", "error_kind": "no_stream",
+ "error_chain": ["..."], "verdict": "failed", "exit_code": 2,
+ "delivery": {"status": "failed", "reason": null, "files": [], "length": {}}}
+```
+
+(`length` is shortened here.) `error_kind` is the kind of the `error` record of
+`--events`, and only a decode has a `delivery`. An output that was finished
+before the failure is in it: a report that cannot be written does not take
+back the audio. A file named with `--report` is written by a run that has a
+report, and is left as it was by one that has none.
+
+**Exit 2 with nothing on standard output is a command line that was refused
+before any work was done**, and the reason is on standard error alone. That is
+the case for arguments that do not parse (an unknown option, a missing value,
+or `--json` with an option that prints text: `--dump` of `emdf` and `oamd`,
+`--markdown` of `rules`), where no log is opened either, for `--json` together
+with `--events -`, which both ask for standard output, and, while standard
+output is redirected to a file, for files that are not apart or cannot be
+opened, since that file may be one of them.
+
 ## What the object outputs cannot carry
 
 `decode --format damf|adm` maps the programme into formats that cannot hold all
@@ -256,14 +357,18 @@ raises `timing.same_rate_jump`. `timing.missed_output` reports a late unit
 whose restart interval did not fail the timing check. These warnings give
 exit 7 under `verify --fail-on warning`. Default `verify` and decode report
 the warnings and keep their verdict. `decode --metadata-only` of a TrueHD
-stream reports neither the warnings nor `timing.invalid_branch`; run
-`oadec verify` for them.
+stream exits 7 for an invalid branch as the other outputs do, and does not
+report the warnings; run `oadec verify` for them.
 
 `decode -p all` writes every presentation to a file of its own, and
 `decode --programme all` every programme; each run exits with the code of
 [every member](#every-programme-and-every-presentation) below. A programme
 that `--programme` names and the stream does not carry is exit 2, and no
 file is left.
+So is a stream that carries other programmes but not programme 0, the one
+`decode`, `info` and `verify` take where none is named: the error
+names the ones it does carry. Up to 0.21.0 `info` and `verify` printed nothing
+about such a stream and exited 0.
 
 What cannot go to standard output is refused before the stream is read, exit
 2: `--format damf`, `adm`, `caf` or `w64`, whose files are gone back over when
@@ -324,6 +429,7 @@ for a measurement that is a wrong number under a right name.
 | Option | Applies to | Refused on |
 |---|---|---|
 | `--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec` (`decode`, `compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream |
+| `--drop-decoder-delay` (`decode`) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output and `--render` |
 | `--no-clip-gain`, `--flat-quadrature`, `--sparse-as-printed`, `--steep-as-printed`, and the hidden `--joc-lag`, `--joc-low-band`, `--joc-low-fir`, `--joc-phase`, `--joc-tap` | the object decode of an E-AC-3 stream (`--format damf` or `adm`) | a TrueHD stream, and the sample outputs of an E-AC-3 one |
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has one programme (`--core-only` writes the channels of its independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
