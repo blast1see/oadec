@@ -33,7 +33,9 @@ that YAML reads as something else is written in quotes: one with ` #` in it,
 which would begin a comment, or `: `, one that begins with `- `, a blank, a
 quote or another character of the syntax, and one with a control character.
 Any other name is written as it is, as before; `film#1`, `it's` and Turkish
-letters need no quotes. Dolby's tools were not tried with a quoted name.
+letters need no quotes. Dolby Media Encoder 4.0.1 read a set named `film #1` and
+encoded its three objects to TrueHD, each with its own samples to within the
+dither; the other names in quotes were not tried with Dolby's tools.
 
 ## DAMF metadata only
 
