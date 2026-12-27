@@ -357,8 +357,11 @@ pub struct AdmWriter<E: Events = MemoryEvents> {
     /// The last state seen per bed channel id: a DirectSpeakers block has no
     /// time, so every later change is a loss to count.
     bed_last: BTreeMap<u32, BedState>,
-    /// The state of the last event kept per object id.
-    object_last: BTreeMap<u32, ElementState>,
+    /// Per object id, for each of its events: whether it is one only for the
+    /// state it differs from, so that it is left out where the file holds
+    /// what it says ([`Event::unasked`]). What the file holds is known once
+    /// the events are in the order of time and end with the audio.
+    unasked: BTreeMap<u32, Vec<bool>>,
     losses: LossLedger,
 }
 
@@ -488,7 +491,7 @@ impl<E: Events> AdmWriter<E> {
             options: options.clone(),
             frame: Vec::with_capacity(channels * 3 * 160),
             bed_last: BTreeMap::new(),
-            object_last: BTreeMap::new(),
+            unasked: BTreeMap::new(),
             losses,
         })
     }
@@ -533,16 +536,10 @@ impl<E: Events> AdmWriter<E> {
     pub fn push_event(&mut self, event: &Event) {
         match &event.state {
             ElementState::Object(s) => {
-                if event.says_again(self.object_last.get(&event.id)) {
-                    return;
-                }
-                self.object_last.insert(event.id, event.state.clone());
-                // Counted per event, not per block: an event that only changed
-                // the depth or height never becomes a block, and is a loss.
-                if s.size_axes_differ() {
-                    self.losses
-                        .note(LossKind::SizeAxesCollapsed, event.id, event.sample_pos);
-                }
+                self.unasked
+                    .entry(event.id)
+                    .or_default()
+                    .push(event.unasked());
                 if let Err(e) = self.events.push(event.id, event.sample_pos, s)
                     && self.events_error.is_none()
                 {
@@ -817,6 +814,7 @@ impl<E: Events> AdmWriter<E> {
         }
         // channel formats: objects, one block per event
         let mut blocks_total = 0u64;
+        let mut collapsed: Vec<(u64, u32)> = Vec::new();
         let real = self.options.interpolation == Interpolation::Real;
         let interpolation_text = |n: usize, s: &ObjectState| -> String {
             match self.options.interpolation {
@@ -844,19 +842,35 @@ impl<E: Events> AdmWriter<E> {
             x.push_str(&format!(
                 "\t\t\t\t<audioChannelFormat audioChannelFormatID=\"AC_{id:08x}\" audioChannelFormatName=\"Atmos_Obj_{k}\" typeDefinition=\"Objects\" typeLabel=\"0003\">\n"
             ));
-            let mut events: Vec<(u64, ObjectState)> = self.events.of(element_id)?;
+            let unasked = self.unasked.get(&element_id).into_iter().flatten();
+            let mut events: Vec<((u64, ObjectState), bool)> = self
+                .events
+                .of(element_id)?
+                .into_iter()
+                .zip(unasked.copied())
+                .collect();
             // Blocks tile in time; the events may not have arrived in it. The
             // sort is stable, so two events at one sample keep their order.
-            events.sort_by_key(|(pos, _)| *pos);
+            events.sort_by_key(|((pos, _), _)| *pos);
             // Nothing can start at or after the end, and the last block ends at
             // `frames` (Dolby's converters drop such events the same way).
-            let in_range = events.partition_point(|(pos, _)| *pos < self.frames);
-            for (pos, _) in events.drain(in_range..) {
+            let in_range = events.partition_point(|((pos, _), _)| *pos < self.frames);
+            for ((pos, _), _) in events.drain(in_range..) {
                 ledger.note(LossKind::EventBeyondEndDropped, element_id, pos);
             }
+            // One that says what the event before it said is none here.
+            events.dedup_by(|(event, unasked), (before, _)| *unasked && event.1 == before.1);
+            // Counted per event, not per block: an event that only changed
+            // the depth or height never becomes a block, and is a loss.
+            collapsed.extend(
+                events
+                    .iter()
+                    .filter(|((_, s), _)| s.size_axes_differ())
+                    .map(|((pos, _), _)| (*pos, element_id)),
+            );
             // Two events at one sample: the last one is the block.
             let mut deduped: Vec<(u64, ObjectState)> = Vec::with_capacity(events.len());
-            for e in events {
+            for (e, _) in events {
                 if deduped.last().is_some_and(|(p, _)| *p == e.0) {
                     ledger.note(LossKind::SamePositionSuperseded, element_id, e.0);
                     deduped.pop();
@@ -1029,6 +1043,10 @@ impl<E: Events> AdmWriter<E> {
         x.push_str(
             "\t\t\t</audioFormatExtended>\n\t\t</format>\n\t</coreMetadata>\n</ebuCoreMain>\n",
         );
+        collapsed.sort_unstable();
+        for (pos, id) in collapsed {
+            ledger.note(LossKind::SizeAxesCollapsed, id, pos);
+        }
         Ok((x, blocks_total, ledger))
     }
 }

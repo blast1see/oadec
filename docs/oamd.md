@@ -143,11 +143,12 @@ is known to have any of them.
 * **`zone_constraints_idx` 6 and 7** (table 20) are read as given and written
   as all zones, as before, and now counted with the other reserved codes.
 * `Oamd::reserved_values` counts all of them beside the two of round 6
-  (`trim_codes`, `global_trim_modes`, `divergence_codes`, `zones`). The
+  (`trim_codes`, `global_trim_modes`, `divergence_codes`, `zones`) and, since
+  round 19, the updates of position code 63 (`positions`, above). The
   `verify` warning that says the reserved values (`evo.oamd_reserved_value`,
   `oamd.reserved_value`) fires on a payload with any of them, once per
   payload. Its text keeps the two counts of round 6 and adds each count of
-  round 7 that is not 0, for example "0 updates of object_size_idx 3 (table
+  round 7 and later that is not 0, for example "0 updates of object_size_idx 3 (table
   17), 0 blocks of object_div_mode 3 (table 40), 1 trim values of a reserved
   code (tables 36 and 37)".
 * **The trim element's two `reserved` bits** (clause 5.5.12) are read and kept
@@ -173,7 +174,7 @@ fix it (each a run of payloads counted by hand):
 
 | Rule | Kinds | Vector |
 |---|---|---|
-| Once per change of a payload-wide value or set, at the payload's first sample, under element 0; a payload without it is a change to "none" (for the trim configurations and the reserved trim codes and `global_trim_mode` 3, a payload without a trim element changes nothing) | `trim-config-dropped`, `warp-mode-dropped`, `unknown-element-dropped`, `alternate-object-data-dropped`, `reserved-data-dropped`, `bed-distribute-dropped` | KA-2, KA-3, KA-4, KA-8, KA-8b, KA-8c |
+| Once per change of a payload-wide value or set, at the payload's first sample, under element 0; a payload without it is a change to "none" (for the trim configurations, the reserved trim codes, `global_trim_mode` 3 and the trim element's two `reserved` bits, a payload without a trim element changes nothing) | `trim-config-dropped`, `warp-mode-dropped`, `unknown-element-dropped`, `alternate-object-data-dropped`, `reserved-data-dropped`, `bed-distribute-dropped` | KA-2, KA-3, KA-4, KA-8, KA-8b, KA-8c |
 | On every event, and on an update that is no event when the value appears or changes | `distance-dropped`, `divergence-dropped`, `additional-table-data-dropped` | KA-1 |
 | On every event only | `reserved-zone-read-as-all`; in each writer `size-axes-collapsed`, also of an event the DAMF writer has no field for (below) | KA-7, KA-6 |
 | On every event at or after the end of the audio, which is not written | `event-beyond-end-dropped`, in a DAMF set and in an ADM file | `r19_events.rs` |
@@ -201,15 +202,18 @@ and the renderer are as they were:
   that repeats the values in force is no event, and sets the ramp in force to 0.
   The next update with the values and the ramp the output holds differed from
   that 0 alone and was written: in DAMF as an event with a `rampLength` already
-  in force, in ADM as one more block. Each writer now compares it with the last
-  event it wrote.
+  in force, in ADM as one more block. Each writer now compares it with what its
+  file holds: the DAMF writer with the last event it took, in the order they
+  come, the ADM writer with the event before it in time.
 * **A change DAMF has no field for.** DAMF has one `size`, so a change of the
   depth or the height alone left an event of an `ID` and a `samplePos`. It is not
   written, and `size-axes-collapsed` counts it as before. `--all-events` still
   writes an update that repeats the state before it, and not this one.
 * **An event at or after the end of the audio** is dropped and counted in a DAMF
-  set as in an ADM file. A DAMF set without audio drops them where the writer
-  is told the end (`DamfWriter::ends_at`).
+  set as in an ADM file, and `--metadata-only` drops the ones the set with
+  audio does. An event waits until the audio is past it, so the writer of a set
+  without audio is told its frames as they pass (`DamfWriter::write_frames`,
+  rows of no elements) and its end (`DamfWriter::ends_at`).
 
 What the loss ledger says of the two elements kept as their bytes: the one after
 a second object element is `alternate-object-data-dropped`, the one before any

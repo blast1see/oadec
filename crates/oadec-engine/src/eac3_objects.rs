@@ -2643,10 +2643,14 @@ pub fn write_as(
                 payload: o,
                 sample: base + offset,
             };
-            if payload.push(&mut timeline, w).is_ok() {
-                w.note_payload(o, crate::damf::payload_start(base, offset, o));
-            } else {
-                tally.payload_errors += 1;
+            match payload.push(&mut timeline, w) {
+                Ok(_) => w.note_payload(o, crate::damf::payload_start(base, offset, o)),
+                Err(e) => {
+                    tally.payload_errors += 1;
+                    tally
+                        .first_error
+                        .get_or_insert_with(|| format!("frame {frame_index}: OAMD payload: {e}"));
+                }
             }
         }
         core_samples += frame.samples() as u64;
@@ -2660,6 +2664,10 @@ pub fn write_as(
                 rows_written += n as u64;
             }
         } else {
+            // as far as the audio is written once this frame is in
+            let reached = core_samples.saturating_sub(DECODER_DELAY as u64);
+            w.pass_frames(reached - rows_written);
+            rows_written = reached;
             metadata_frames += 1;
         }
         w.end_unit(remarks)
@@ -2753,7 +2761,6 @@ pub fn write_as(
             pl.seq_gaps,
         )
     } else {
-        rows_written = target;
         (
             sink.finish_metadata(timeline.events, target)?,
             metadata_frames + leading_frames,

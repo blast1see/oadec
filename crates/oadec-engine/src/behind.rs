@@ -226,6 +226,16 @@ impl<S: Target> Behind<S> {
         });
     }
 
+    /// Says that `frames` pass in an output without audio: the events before
+    /// them are before its end.
+    pub(crate) fn pass_frames(&mut self, frames: u64) {
+        self.batch.ops.push(Op::Frames {
+            elements: 0,
+            rows: frames as usize,
+            end: self.batch.samples.len(),
+        });
+    }
+
     /// Writes an event on the original PCM clock.
     pub(crate) fn push_event(&mut self, event: &Event) {
         self.push_event_at(event, None);

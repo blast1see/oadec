@@ -1455,7 +1455,12 @@ impl Sink {
     /// those of a render, which has no set after it, are. Files that cannot be
     /// closed are taken back.
     fn seal(mut self, events: u64, frames: Option<u64>) -> Result<SinkSummary> {
-        let w = self.writer.take().expect("a sink is finished once");
+        let mut w = self.writer.take().expect("a sink is finished once");
+        // A set without audio does not see its end: told it, it drops and
+        // counts the events the set with audio does.
+        if let (Writer::Damf(w), Some(frames)) = (&mut w, frames) {
+            w.ends_at(frames);
+        }
         let left_out = (self.left_out > 0).then(|| {
             let ids: Vec<String> = self.left_out_ids.iter().map(u32::to_string).collect();
             (
@@ -2934,6 +2939,7 @@ pub fn write(
         }
         emitted += samples;
         if opts.metadata_only {
+            w.pass_frames(before + samples);
             sets.metadata_frames = Some(emitted);
         }
         w.end_unit(remarks)

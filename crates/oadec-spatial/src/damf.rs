@@ -29,10 +29,6 @@ pub const DAMF_VERSION: &str = "0.5.1";
 /// samples and does not depend on it.
 pub const DAMF_FRAME_RATES: [&str; 5] = ["23.976", "24", "25", "29.97", "30"];
 
-/// How far an event of a set without audio is held behind the latest one, in
-/// samples: more than the metadata of a frame can reach past the frame.
-const HELD: u64 = 1 << 16;
-
 /// Options of the writer.
 #[derive(Debug, Clone)]
 pub struct DamfOptions {
@@ -574,12 +570,17 @@ impl DamfWriter {
     }
 
     /// Writes many frames: `rows` holds the element samples of each frame in
-    /// stream order, `elements` of them per row.
+    /// stream order, `elements` of them per row. A set without audio takes
+    /// rows of no elements: they say how far its audio would be, which is what
+    /// the events wait for.
     pub fn write_frames<'a>(
         &mut self,
         rows: impl Iterator<Item = &'a [i32]>,
         elements: usize,
     ) -> io::Result<()> {
+        if elements == 0 && matches!(self.audio, Audio::Omitted) {
+            return self.reach(self.reached + rows.count() as u64);
+        }
         // the channels of every row in one buffer, which is kept from call
         // to call; a channel no element is written to is silence
         self.rows.clear();
@@ -603,11 +604,9 @@ impl DamfWriter {
     /// Takes one event. It is written once the audio is past it, in the order
     /// the events came, and [`DamfWriter::seal`] drops and counts the ones at or
     /// after the end. A set without audio writes them all unless it is told
-    /// its end ([`DamfWriter::ends_at`]).
+    /// its end ([`DamfWriter::ends_at`]), and holds them until it is closed
+    /// unless it is told its frames as they pass ([`DamfWriter::write_frames`]).
     pub fn push_event(&mut self, event: &Event) -> io::Result<()> {
-        if matches!(self.audio, Audio::Omitted) {
-            self.reach(event.sample_pos.saturating_sub(HELD))?;
-        }
         if self.held.is_empty() && event.sample_pos < self.reached {
             return self.write_event(event);
         }
@@ -1159,6 +1158,38 @@ mod tests {
 
     /// DAMF has no ISF element either: refused by default, dropped and counted
     /// on request.
+    /// The events of a set without audio do not wait for its end where it is
+    /// told its frames as they pass, but for those past the frames told.
+    #[test]
+    fn events_without_audio_wait_for_the_frames_told_only() {
+        let dir = temp("told");
+        let program = one_object();
+        let mut w =
+            DamfWriter::create_metadata(&dir, "t", &program, 48_000, &DamfOptions::default())
+                .unwrap();
+        let mut previous = None;
+        let mut event = |sample_pos| {
+            let state = ElementState::Object(object([sample_pos as f32, 0.0, 0.0], Gain::Db(0)));
+            Event {
+                id: 10,
+                sample_pos,
+                previous: previous.replace(state.clone()),
+                state,
+            }
+        };
+        for frame in 0..1000 {
+            for offset in [0, 40, 80] {
+                w.push_event(&event(frame * 40 + offset)).unwrap();
+            }
+            w.write_frames(std::iter::repeat_n(&[][..], 40), 0).unwrap();
+            assert_eq!(w.held.len(), if frame == 0 { 2 } else { 4 }, "{frame}");
+        }
+        w.ends_at(40_000);
+        let summary = w.finish().unwrap();
+        assert_eq!(summary.losses.count(LossKind::EventBeyondEndDropped), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn isf_elements_are_refused_by_default_and_dropped_on_request() {
         use crate::loss::LossKind;

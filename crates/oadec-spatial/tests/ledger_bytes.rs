@@ -358,11 +358,11 @@ fn another_version_and_the_reserved_trim_bits_are_counted_once_per_change() {
         version: v,
         ..lfe_and_object()
     };
-    let t = run(&[version(0), version(1), version(1), version(4), version(0)]);
-    assert_eq!(kinds(&t.losses), [("reserved-data-dropped", 2)]);
+    let t = run(&[0, 1, 1, 4, 0, 4].map(version));
+    assert_eq!(kinds(&t.losses), [("reserved-data-dropped", 3)]);
     assert_eq!(
         t.losses.examples(LossKind::ReservedDataDropped),
-        [(0, 1536), (0, 4608)]
+        [(0, 1536), (0, 4608), (0, 7680)]
     );
     let bits = |reserved| {
         let mut p = lfe_and_object();

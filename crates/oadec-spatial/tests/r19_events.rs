@@ -28,6 +28,17 @@ fn at(x: u8, ramp: Ramp) -> Payload {
     p
 }
 
+/// The same with the three axes of the object's size.
+fn sized(axes: [u8; 3], x: u8, ramp: Ramp) -> Payload {
+    let mut p = at(x, ramp);
+    block(&mut p, 1, 0).render.size = Some(Size::Separate {
+        width: axes[0],
+        depth: axes[1],
+        height: axes[2],
+    });
+    p
+}
+
 const RAMP: Ramp = Ramp::Code(2);
 const AT_ONCE: Ramp = Ramp::Code(0);
 
@@ -157,21 +168,12 @@ fn every_update_is_written_when_all_are_asked_for() {
 /// file says.
 #[test]
 fn a_change_without_a_field_is_said_and_writes_no_event() {
-    let size = |axes: [u8; 3], x| {
-        let mut p = at(x, RAMP);
-        block(&mut p, 1, 0).render.size = Some(Size::Separate {
-            width: axes[0],
-            depth: axes[1],
-            height: axes[2],
-        });
-        p
-    };
     let w = written(
         "axes",
         &in_step(&[
-            size([4, 8, 12], 10),
-            size([4, 9, 12], 10),
-            size([4, 9, 12], 20),
+            sized([4, 8, 12], 10, RAMP),
+            sized([4, 9, 12], 10, RAMP),
+            sized([4, 9, 12], 20, RAMP),
         ]),
         false,
     );
@@ -181,6 +183,45 @@ fn a_change_without_a_field_is_said_and_writes_no_event() {
     let last = w.events.last().unwrap();
     assert_eq!(last.lines().count(), 3, "the position alone: {last}");
     assert!(last.contains("    pos: ["), "{last}");
+}
+
+/// An update left out for want of a field is still what the file stands for:
+/// what says it again is no event and no second loss.
+#[test]
+fn an_update_left_out_is_what_a_later_one_is_held_to() {
+    let w = written(
+        "axes-again",
+        &in_step(&[
+            sized([4, 8, 12], 10, RAMP),
+            sized([4, 9, 12], 10, RAMP),
+            sized([4, 9, 12], 10, AT_ONCE),
+            sized([4, 9, 12], 10, RAMP),
+        ]),
+        false,
+    );
+    assert_eq!(w.positions(10), [0], "{:?}", w.events);
+    for (name, losses) in [("damf", &w.damf.losses), ("adm", &w.adm.losses)] {
+        assert_eq!(
+            losses.examples(LossKind::SizeAxesCollapsed),
+            [(10, 0), (10, 1536)],
+            "{name}"
+        );
+        assert_eq!(losses.count(LossKind::SizeAxesCollapsed), 2, "{name}");
+    }
+}
+
+/// It has no place in the file, so an event before it in time is not out of
+/// order there.
+#[test]
+fn an_event_before_an_update_left_out_is_in_order() {
+    let payloads = [
+        (parsed(&sized([4, 8, 12], 10, RAMP)), 0, 1536),
+        (parsed(&sized([4, 9, 12], 10, RAMP)), 3000, 0),
+        (parsed(&sized([4, 9, 12], 20, RAMP)), 2000, 1536),
+    ];
+    let w = written("axes-before", &payloads, false);
+    assert_eq!(w.positions(10), [0, 2000], "{:?}", w.events);
+    assert_eq!(w.damf.losses.count(LossKind::OutOfOrderWrittenAsIs), 0);
 }
 
 /// An event at or after the end of the audio is not written and is counted,
@@ -229,18 +270,62 @@ fn an_event_behind_one_past_the_end_is_written_whole() {
     assert_eq!(w.damf.losses.count(LossKind::OutOfOrderWrittenAsIs), 0);
 }
 
+/// The same payloads with the ramp of the one past the end after the
+/// restatement: what is past the end is no state of the output, so it cannot
+/// make the event before the end a repetition, in either output.
+#[test]
+fn an_event_that_says_what_one_past_the_end_said_is_written() {
+    let payloads = [
+        (parsed(&at(10, RAMP)), 0, 1536),
+        // past the end of the 3072 frames
+        (parsed(&at(20, RAMP)), 5000, 1536),
+        // a restatement of it without timing, and what it said, in time
+        (parsed(&at(20, AT_ONCE)), 2000, 0),
+        (parsed(&at(20, RAMP)), 2500, 0),
+    ];
+    let w = written("past-the-end-again", &payloads, false);
+    assert_eq!(w.positions(10), [0, 2500], "{:?}", w.events);
+    assert_eq!(w.blocks(), 2, "{}", w.axml);
+    for losses in [&w.damf.losses, &w.adm.losses] {
+        assert_eq!(losses.count(LossKind::EventBeyondEndDropped), 1);
+    }
+}
+
+/// An ADM file is in time order whatever order its events came in, so what
+/// an event repeats is the one before it in time: here the one that came
+/// before it is after it, and without it the object would stand at 10 until
+/// 2000.
+#[test]
+fn an_event_is_a_repetition_of_the_one_before_it_in_time() {
+    let payloads = [
+        (parsed(&at(10, RAMP)), 0, 1536),
+        (parsed(&at(20, RAMP)), 2000, 0),
+        (parsed(&at(20, AT_ONCE)), 1000, 0),
+        (parsed(&at(20, RAMP)), 1000, 1536),
+    ];
+    let w = written("again-in-time", &payloads, false);
+    assert_eq!(w.adm.losses.count(LossKind::SamePositionSuperseded), 0);
+    assert!(
+        w.axml.contains("rtime=\"00:00:00.02083\""),
+        "a block from sample 1000: {}",
+        w.axml
+    );
+    assert_eq!(w.blocks(), 2, "{}", w.axml);
+}
+
 /// A set without audio does not see its end: told it, it drops and counts
-/// what a set with audio does, however long before the end the event came,
-/// and otherwise it writes every event, in the order they came.
+/// what a set with audio does, however long before the end the event came
+/// and however far past it, and otherwise it writes every event, in the order
+/// they came.
 #[test]
 fn a_set_without_audio_drops_events_at_the_end_it_is_told() {
     let dir = std::env::temp_dir().join(format!("oadec-r19-events-told-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     const END: u64 = 400_000;
-    // the third is behind the second, and the fourth is a frame past the end
-    let at_samples = [0, 200_000, 100_000, END + 1536, END - 1, END];
-    let set = |end: Option<u64>| {
+    // the third is behind the second, and the fourth is far past the end
+    let at_samples = [0, 200_000, 100_000, END + 200_000, END - 1, END];
+    let set = |end: Option<u64>, told_as_they_pass: bool| {
         let payloads: Vec<Oamd> = (0..at_samples.len())
             .map(|k| parsed(&at(10 + k as u8, RAMP)))
             .collect();
@@ -253,6 +338,10 @@ fn a_set_without_audio_drops_events_at_the_end_it_is_told() {
             timeline
                 .push(p, sample, 0, |e| w.push_event(e).unwrap())
                 .unwrap();
+            if told_as_they_pass {
+                let rows = std::iter::repeat_n(&[][..], END as usize / at_samples.len());
+                w.write_frames(rows, 0).unwrap();
+            }
         }
         if let Some(end) = end {
             w.ends_at(end);
@@ -266,15 +355,18 @@ fn a_set_without_audio_drops_events_at_the_end_it_is_told() {
             .collect();
         (summary, positions)
     };
-    let (all, positions) = set(None);
+    let (all, positions) = set(None, false);
     assert_eq!(positions, at_samples);
     assert_eq!(all.losses.count(LossKind::EventBeyondEndDropped), 0);
-    let (told, positions) = set(Some(END));
-    assert_eq!(positions, [0, 200_000, 100_000, END - 1]);
-    assert_eq!(told.events, 5);
-    assert_eq!(
-        told.losses.examples(LossKind::EventBeyondEndDropped),
-        [(10, END + 1536), (10, END)]
-    );
+    for told_as_they_pass in [false, true] {
+        let (told, positions) = set(Some(END), told_as_they_pass);
+        assert_eq!(positions, [0, 200_000, 100_000, END - 1]);
+        assert_eq!(told.events, 5);
+        assert_eq!(told.frames, 0);
+        assert_eq!(
+            told.losses.examples(LossKind::EventBeyondEndDropped),
+            [(10, END + 200_000), (10, END)]
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
