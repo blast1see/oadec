@@ -10057,6 +10057,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/staged.rs',
      '                None => file.asked.clone(),',
      '                None => asked.clone(),'),
+    ('r19-p2-a-held-file-of-a-set-ends-the-run-before-the-decode',
+     'crates/oadec-engine/src/output.rs',
+     '(Err(e), _) | (_, Err(e)) if held(&e) => Ok(false),',
+     '(Err(e), _) | (_, Err(e)) if held(&e) && false => Ok(false),'),
 ]
 
 

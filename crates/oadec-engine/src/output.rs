@@ -1099,7 +1099,15 @@ fn same_existing_file(
         if a == b || a.canonicalize()? == b.canonicalize()? {
             return Ok(true);
         }
-        OutputGuard::same_open_file(&File::open(a)?, &File::open(b)?)
+        // The files of a set can be made in one moment. One that another
+        // program holds for itself alone cannot be opened to be told from
+        // the others; it is not one the run could write over either.
+        let held = |e: &io::Error| matches!(e.raw_os_error(), Some(32 | 33));
+        match (File::open(a), File::open(b)) {
+            (Ok(a), Ok(b)) => OutputGuard::same_open_file(&a, &b),
+            (Err(e), _) | (_, Err(e)) if held(&e) => Ok(false),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        }
     }
     #[cfg(not(any(unix, windows)))]
     {

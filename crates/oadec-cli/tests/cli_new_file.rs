@@ -61,14 +61,15 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Gives every file of `dir` a time of its own at which it was made: of two
-/// made in one moment, one that is held can be taken for the other
-/// (docs/output.md).
+/// Gives every file of `dir` a time at which it was made, `apart` seconds from
+/// the one before: the files a run makes can have one time, and none may be
+/// taken for another that a program holds; but one of the time of the input
+/// can be taken for it (docs/output.md).
 #[cfg(windows)]
-fn made_apart(dir: &Path) {
+fn made_at(dir: &Path, apart: u64) {
     use std::os::windows::fs::FileTimesExt as _;
     for (k, name) in (0..).zip(names(dir)) {
-        let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs((1 << 30) + k);
+        let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs((1 << 30) + k * apart);
         std::fs::OpenOptions::new()
             .write(true)
             .open(dir.join(name))
@@ -530,7 +531,7 @@ fn r19_p2_a_run_killed_between_the_moves_leaves_no_mixed_set() {
                         let old = format!("old{end}");
                         std::fs::write(dir.join(format!("o.atmos{end}")), old).unwrap();
                     }
-                    made_apart(&dir);
+                    made_at(&dir, 0);
                     let hold = std::fs::OpenOptions::new()
                         .read(true)
                         .share_mode(0x1)
@@ -610,6 +611,8 @@ fn r19_p1_a_name_that_is_held_keeps_its_file_and_the_decode_is_beside_it() {
     // each file of a set is one the others wait for
     held_name(0x1, 1);
     held_name(0x1, 2);
+    held_name(0x0, 1);
+    held_name(0x0, 2);
 }
 
 #[cfg(windows)]
@@ -622,7 +625,7 @@ fn held_name(share: u32, from_last: usize) {
         for old in made.keys() {
             std::fs::write(dir.join(old), OLD).unwrap();
         }
-        made_apart(&dir);
+        made_at(&dir, 0);
         let Some(held) = made.keys().rev().nth(from_last) else {
             return;
         };
@@ -967,7 +970,7 @@ fn r19_p1_a_writer_whose_name_is_held_writes_beside_it() {
                 assert_eq!(run().status.code(), Some(0), "{}", writer.0);
                 let whole = std::fs::read(dir.join(name)).unwrap();
                 std::fs::write(dir.join(name), OLD).unwrap();
-                made_apart(&dir);
+                made_at(&dir, 1);
                 let hold = std::fs::OpenOptions::new()
                     .read(true)
                     .share_mode(share)
@@ -1082,7 +1085,7 @@ fn r19_p1_an_input_named_as_partial_output_keeps_its_bytes() {
             #[cfg(windows)]
             let hold = (cut == 0).then(|| {
                 use std::os::windows::fs::OpenOptionsExt as _;
-                made_apart(&dir);
+                made_at(&dir, 1);
                 std::fs::OpenOptions::new()
                     .read(true)
                     .share_mode(0x1 | 0x2)
@@ -1401,7 +1404,7 @@ fn r19_p1_a_loss_report_is_not_written_over_the_input() {
         std::fs::write(&input, &bytes).unwrap();
         let loss = dir.join("loss.json");
         std::fs::write(&loss, OLD).unwrap();
-        made_apart(&dir);
+        made_at(&dir, 1);
         let hold = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0x1)
