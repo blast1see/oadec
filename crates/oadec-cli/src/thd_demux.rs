@@ -642,6 +642,56 @@ mod tests {
         }
     }
 
+    /// A damaged length that leads to where a unit begins, over whole ones,
+    /// takes none of them along either.
+    #[test]
+    fn r19_p11_a_damaged_length_does_not_step_over_units() {
+        for name in STREAMS {
+            let mut units = units_of(name);
+            units.truncate(300);
+            let dump = dump_of(&units);
+            let mut hit = 0;
+            for at in 12..18 {
+                let words = joined(&dump[at..at + 3]).len() / 2;
+                let mut damaged = dump.clone();
+                let head = &mut damaged[at].0;
+                let was = u16::from_be_bytes([head[0], head[1]]);
+                let now = was & 0xF000 | words as u16;
+                // where the check of the header does not see it, nothing does
+                if oadec_bits::fold_nibble(xor_bytes(&(was ^ now).to_be_bytes())) == 0 {
+                    continue;
+                }
+                hit += 1;
+                head[..2].copy_from_slice(&now.to_be_bytes());
+                let (split, thd, core) = split("over", &joined(&damaged)).unwrap();
+                let bytes = damaged.remove(at).0.len();
+                let (want_thd, want_core) = streams(&damaged);
+                assert!(thd == want_thd && core == want_core, "{name}: {at}");
+                assert_eq!(split.stray_bytes as usize, bytes, "{name}: {at}");
+            }
+            assert!(hit > 0, "{name}");
+        }
+    }
+
+    /// Behind bytes of neither stream the check of a header is not enough:
+    /// the stream begins again at the first unit whose segments hold.
+    #[test]
+    fn r19_p11_a_stream_begins_again_where_the_segments_hold() {
+        for name in STREAMS {
+            let mut units = units_of(name);
+            units.truncate(300);
+            let mut dump = dump_of(&units);
+            let last = dump[25].0.len() - 1;
+            dump[25].0[last] ^= 0x01;
+            let bytes = [&joined(&dump[..25]), &b"a tag"[..], &joined(&dump[25..])].concat();
+            let (split, thd, core) = split("again", &bytes).unwrap();
+            let left_out = 5 + dump.remove(25).0.len();
+            let (want_thd, want_core) = streams(&dump);
+            assert!(thd == want_thd && core == want_core, "{name}");
+            assert_eq!(split.stray_bytes as usize, left_out, "{name}");
+        }
+    }
+
     /// A file in which no major sync holds is no TrueHD stream, however many
     /// lengths there are in it.
     #[test]

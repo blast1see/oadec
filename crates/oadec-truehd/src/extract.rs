@@ -841,6 +841,26 @@ mod tests {
         }
     }
 
+    /// Only the end of the stream says that the bytes a length asks for never
+    /// come: how much of it has been read so far does not. A damaged length
+    /// that passes the check of its header takes the bytes it states.
+    #[test]
+    fn r19_p11_a_long_length_waits_for_its_bytes_however_the_reads_fall() {
+        let (bytes, units) = long_stream();
+        let mut data = bytes.repeat(8200 / bytes.len() + 3);
+        let at = units[0].len();
+        let nibble = data[at] & 0x0F ^ 0x0F;
+        data[at] ^= nibble;
+        data[at + 2] ^= nibble;
+        let len = AuHeader::parse(&data[at..]).unwrap().length_bytes();
+        assert!(len > 2 * bytes.len() && at + len < data.len());
+        let whole = extract(&data, data.len());
+        assert_eq!(whole.0[1].bytes.len(), len);
+        for chunk in [1, 64, 1000] {
+            assert_eq!(extract(&data, chunk), whole, "in reads of {chunk} bytes");
+        }
+    }
+
     /// Where no whole unit follows, what is left of a stream is the unit it
     /// was cut in: trailing bytes, all of them, and no loss of sync.
     #[test]
