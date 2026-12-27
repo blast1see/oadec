@@ -372,7 +372,8 @@ processor time.
 
 The channels or the sampling frequency of a stream can change in the middle
 of it: a TrueHD stream at a major sync, an E-AC-3 programme when a dependent
-substream comes or goes. A receiver of headerless samples cannot be told that
+substream comes or goes, and an AC-3 or E-AC-3 stream where a sound frame of its
+independent substream says another sampling frequency. A receiver of headerless samples cannot be told that
 the width of a sample changed, so a decode to standard output never changes it
 silently. `--on-layout-change` says what is done:
 
@@ -383,7 +384,9 @@ silently. `--on-layout-change` says what is done:
 - `fixed`: the output keeps the layout of the first unit where the codec
   offers it. An E-AC-3 programme writes silence in the channels a frame group
   does not carry, as a decode to a file always has. The change is still a
-  fault and the run exits 7. A TrueHD decoder has no such layout, and a TrueHD
+  fault and the run exits 7. No layout holds two sampling frequencies: where
+  that of an AC-3 family stream changes, the output ends as under `stop`,
+  exit 7. A TrueHD decoder has no such layout, and a TrueHD
   stream refuses `fixed` (exit 2).
 - `split`, to a file only (`-o -` refuses it, exit 2): the decoder follows
   the change, and the samples after it go on in a file of their own with a
@@ -403,7 +406,9 @@ silently. `--on-layout-change` says what is done:
 
 A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
-layout. An object output takes `split` alone, and of a TrueHD stream alone
+layout. Since round 19 an AC-3 family stream ends its output, of samples or of
+objects, where its sampling frequency changes, exit 7 ([`eac3.md`](eac3.md)).
+An object output takes `split` alone, and of a TrueHD stream alone
 (below); `stop` and `fixed` with it, and `split` with the object output of an
 E-AC-3 programme or with `--render`, are refused (exit 2).
 
@@ -473,7 +478,10 @@ not one stream whose layout changes: the decoder of the dependent substream
 holds a frame of the first stream back, and at the join a frame group can
 come out with a layout neither stream has and a frame that never comes out,
 which is a fault. A programme whose dependent substream comes and goes inside
-one stream splits clean.
+one stream splits clean, and so do two streams of different sampling
+frequencies: at a change of it the decoders are finished and new ones begin, so
+that no frame is held across the join and each part is what its stream alone
+decodes to.
 
 The change is told at the unit the decoder marks. The decoder of an E-AC-3
 substream holds a frame back, and the frame group that comes out of it once
