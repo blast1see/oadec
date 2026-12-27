@@ -61,7 +61,7 @@ use crate::api::{
 };
 use crate::calls::{Format, refusal};
 use crate::decode::{self, ConfigStop, Delivery, Taken, WavSample, WavSpec};
-use crate::eac3::{self, Split, Splitter, Walk};
+use crate::eac3::{self, RateStop, Split, Splitter, Walk};
 use crate::input::PassSummary;
 use crate::integrity::{Findings, Verdict};
 use crate::scan::Scan;
@@ -119,6 +119,8 @@ pub enum LayoutChange {
     /// it: an E-AC-3 programme writes silence in the channels a frame group
     /// does not carry, as a decode to a file always has. A TrueHD stream has
     /// no such layout and refuses it. The change is still a fault (exit 7).
+    /// No output holds two sampling frequencies, so that at a change of it an
+    /// AC-3 family stream ends as under `Stop`.
     Fixed,
     /// The samples go on in the layout the stream changed to, and the sink
     /// is told so by [`StreamEvent::ConfigChange`] with the new layout, so
@@ -391,9 +393,16 @@ enum Told {
     },
     Ac3 {
         report: Box<eac3::Report>,
-        /// The frame group and the byte the output ended at.
-        stopped: Option<(u64, u64)>,
+        stopped: Option<Ended>,
     },
+}
+
+/// Where the output of an AC-3 family stream ended before the stream did.
+#[derive(Debug, Clone, Copy)]
+enum Ended {
+    /// The channels changed at a frame group, at a byte.
+    Channels(u64, u64),
+    Rate(RateStop),
 }
 
 impl StreamEnd {
@@ -467,13 +476,15 @@ impl StreamEnd {
                 decode::print_summary(summary, *elapsed, err)
             }
             Told::Ac3 { report, stopped } => {
-                if let Some((group, offset)) = stopped {
-                    writeln!(
+                match stopped {
+                    Some(Ended::Channels(group, offset)) => writeln!(
                         err,
                         "stopped at frame group {group} (byte {offset}): the channels of the \
                          programme changed; {} samples written",
                         self.samples
-                    )?;
+                    )?,
+                    Some(Ended::Rate(stop)) => stop.print(self.samples, err)?,
+                    None => {}
                 }
                 report.print(false, out, err)
             }
@@ -1589,7 +1600,7 @@ struct Groups {
     /// its own header, for a stream that ends at a change of the layout: that
     /// one of them lacks a dependent, or has one more, is none.
     damaged: VecDeque<u64>,
-    stopped: Option<(u64, u64)>,
+    stopped: Option<Ended>,
     samples: u64,
     groups: u64,
     /// What the groups of the frame being taken came to.
@@ -1628,8 +1639,11 @@ impl Groups {
         self.told.push(Out::Event(event));
     }
 
-    fn group(&mut self, frame: &oadec_eac3::ProgramFrame) -> Result<()> {
+    fn group(&mut self, frame: &eac3::Group<'_>) -> Result<()> {
         self.groups = self.groups.max(frame.index + 1);
+        if matches!(self.stopped, Some(Ended::Rate(_))) {
+            return Ok(());
+        }
         let start = frame.offset;
         while self.damaged.pop_front_if(|at| *at < start).is_some() {}
         let core = &frame.core().header;
@@ -1669,10 +1683,23 @@ impl Groups {
             });
             (layout, rate)
         };
+        // where the core alone is written, its channels are what may change
+        let layout_changed = if self.core_only {
+            chans != self.channels
+        } else {
+            frame.layout_changed
+        };
+        let rate_stop = RateStop::at(frame);
         if self.policy == LayoutChange::Split {
             // each group has its own channels: a group whose channels differ
-            // from the group before it begins the output anew
-            if frame.layout_changed {
+            // from the group before it begins the output anew, and so does
+            // one of another sampling frequency
+            if layout_changed || rate_stop.is_some() {
+                let what = match (rate_stop, chans != self.channels) {
+                    (None, _) => "the channels of the programme",
+                    (Some(_), false) => "the sampling frequency",
+                    (Some(_), true) => "the channels of the programme and the sampling frequency",
+                };
                 self.order = eac3::output_order(&chans, self.order_kind);
                 let ordered: Vec<_> = self.order.iter().map(|&i| chans[i]).collect();
                 let (mask, warning) = eac3::channel_mask(&ordered);
@@ -1688,7 +1715,7 @@ impl Groups {
                 self.event(StreamEvent::ConfigChange {
                     unit: frame.index,
                     byte_offset: start,
-                    what: "the channels of the programme".to_string(),
+                    what: what.to_string(),
                     policy: LayoutChange::Split,
                     old,
                     old_rate,
@@ -1700,8 +1727,25 @@ impl Groups {
                 self.opened = Some((layout, rate));
                 self.channels.clone_from(&chans);
             }
-        } else if !self.core_only {
-            if frame.layout_changed && !self.changed && !damaged {
+        } else if let Some(stop) = rate_stop {
+            // no layout to keep holds two sampling frequencies
+            if self.stopped.is_none() {
+                self.event(StreamEvent::ConfigChange {
+                    unit: frame.index,
+                    byte_offset: start,
+                    what: "the sampling frequency".to_string(),
+                    policy: LayoutChange::Stop,
+                    old,
+                    old_rate,
+                    new: None,
+                    new_rate: Some(rate),
+                    new_names: Vec::new(),
+                    new_masks: Vec::new(),
+                });
+                self.stopped = Some(Ended::Rate(stop));
+            }
+        } else {
+            if layout_changed && !self.changed && !damaged {
                 self.changed = true;
                 let byte_offset = start;
                 self.event(StreamEvent::ConfigChange {
@@ -1717,9 +1761,9 @@ impl Groups {
                     new_masks: Vec::new(),
                 });
                 if self.policy == LayoutChange::Stop && self.stopped.is_none() {
-                    self.stopped = Some((frame.index, byte_offset));
+                    self.stopped = Some(Ended::Channels(frame.index, byte_offset));
                 }
-            } else if !frame.layout_changed {
+            } else if !layout_changed {
                 self.changed = false;
             }
         }
@@ -1806,7 +1850,8 @@ impl Ac3Lane {
                 },
                 pcm.on_crc_error.unwrap_or_default(),
                 Tally::<oadec_eac3::RuleId>::DEFAULT_MAX_PER_RULE,
-            ),
+            )
+            .core_only(pcm.core_only),
             groups: Groups {
                 core_only: pcm.core_only,
                 order_kind: pcm.order,

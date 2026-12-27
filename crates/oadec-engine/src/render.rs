@@ -894,7 +894,7 @@ impl RenderWriter {
         }
         if self.isf_objects > 0 {
             said.push(format!(
-                "render: {} intermediate-spatial-format objects are not rendered: no public source gives their positions",
+                "render: {} intermediate-spatial-format objects are not rendered: the matrices ETSI publishes for AC-4 are not applied (docs/oamd.md)",
                 self.isf_objects
             ));
         }
@@ -1648,6 +1648,34 @@ mod tests {
         // from frame 64 is three quarters through, with no restart.
         let i = 160 * 8;
         assert_eq!(f32::from_le_bytes(pcm[i..i + 4].try_into().unwrap()), 0.375);
+    }
+
+    /// ETSI publishes matrices that render intermediate spatial format for
+    /// AC-4; the notice says why they are not applied, and not that there
+    /// are none.
+    #[test]
+    fn r19_the_notice_of_silent_isf_objects_gives_the_reason_that_holds() {
+        let path =
+            std::env::temp_dir().join(format!("oadec-render-isf-{}.pcm", std::process::id()));
+        let program = Program {
+            beds: Vec::new(),
+            isf_index: Some(0),
+            isf_objects: 4,
+            dynamic_objects: 0,
+        };
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        writer
+            .write_frames([&[1 << 20; 4][..]].into_iter(), 4)
+            .unwrap();
+        let said = writer.finish().unwrap().said;
+        let pcm = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(pcm.iter().all(|&b| b == 0));
+        let line = "render: 4 intermediate-spatial-format objects are not rendered: \
+                    the matrices ETSI publishes for AC-4 are not applied (docs/oamd.md)";
+        assert!(said.iter().any(|s| s == line), "{said:?}");
     }
 
     #[test]

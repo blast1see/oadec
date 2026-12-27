@@ -376,7 +376,7 @@ warning: the output is partial (the input ends inside its last unit): film.parti
 | The output is partial where | Exit code |
 |---|---|
 | the decode could not go on after samples were written | 2 |
-| it ends where the layout of the stream changed | 7 |
+| it ends where the channels or the sampling frequency of the stream changed | 7 |
 | the input ends inside its last frame or access unit: a copy or a download that was cut | as without it |
 | it is whole and its name could not be had (above) | 2 |
 

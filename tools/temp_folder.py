@@ -9,6 +9,9 @@ import shutil
 import tempfile
 from pathlib import Path
 
+# the folders `own` made that are still there
+_made = set()
+
 
 @contextlib.contextmanager
 def own(prefix, given=None):
@@ -18,7 +21,11 @@ def own(prefix, given=None):
         os.makedirs(given, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=prefix, dir=given or None,
                                      ignore_cleanup_errors=True) as folder:
-        yield Path(folder)
+        _made.add(Path(folder))
+        try:
+            yield Path(folder)
+        finally:
+            _made.discard(Path(folder))
 
 
 @contextlib.contextmanager
@@ -26,7 +33,11 @@ def fresh(cmd, folder):
     """`cmd` with what it writes to `folder` put in a new folder inside it.
 
     A new one for every run: a file of the last run that another program still
-    holds open cannot be removed, and would be in the way of the next."""
+    holds open cannot be removed, and would be in the way of the next. `folder`
+    is one `own` made: any other may be the user's, and is refused."""
+    folder = Path(os.path.normpath(folder))
+    if folder not in _made:
+        raise ValueError(f'{folder} is not a folder this tool made')
     run = tempfile.mkdtemp(dir=folder)
     start = str(folder) + os.sep
     try:

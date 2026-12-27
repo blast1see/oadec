@@ -224,13 +224,22 @@ carry. It is counted as a change of the layout (`program.layout_change`) all
 the same, and `split`, below, begins a part at it. Where the channels of the
 core itself are others, the samples end, damage or not.
 
+An AC-3 family stream whose sampling frequency changes ends any output there,
+to a file too and under `fixed`, exit 7 (`program.rate_change`,
+[`eac3.md`](eac3.md)), and a file of samples is then partial
+([`output.md`](output.md)); `split` begins a part, and follows it as below. A damaged first frame that is
+decoded all the same says the rate of the output, which then ends at the next
+sound frame of another. An object output counts nothing behind the point it
+ended at.
+
 `--on-layout-change split` (a file output only; `-o -` refuses it, exit 2)
 follows the change instead: the samples after it go on in the next part,
 `NAME.002.wav` and on, each with its own header. A change the stream signals
 and the decode followed is not a fault by itself, because nothing of what was
 delivered is wrong: every sample is in a part shaped as it was coded. So it
 leaves the verdict alone. For E-AC-3 the programme decoder counts it in
-`layout_follows`, which no verdict reads; for TrueHD the checks of `verify`
+`layout_follows`, which no verdict reads, and a change of the sampling
+frequency of an AC-3 family stream is not counted at all; for TrueHD the checks of `verify`
 count it under `config.changed`, which the delivery leaves out of its
 verdict when it followed the change, and every other rule still counts: a
 join of two streams at one sampling rate that breaks the timing
