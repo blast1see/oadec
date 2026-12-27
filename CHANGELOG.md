@@ -12,6 +12,23 @@ Semantic Versioning.
   `timing` to `RenderTiming::Player`**, `Stream` before. A caller that wants
   the earlier samples of a TrueHD render sets `timing` to `Stream`.
 
+### Added
+
+- **Every report says where frames or access units are missing from a stream**,
+  by the sequence counter of the JOC payloads or the output timing of a TrueHD
+  stream: the byte, the output sample, and the length, or that the length is
+  not known. A length is the shortest the counter or the clock allows. `decode
+  --metadata-only` of a TrueHD stream names them too, and `verify --json` has
+  them in `missing` and `missing_count`. No sample, verdict or exit code
+  changes.
+- `object_stream` tells a dependent E-AC-3 frame that would not decode, and the
+  gaps that only the counter or the clocks show, with a byte count of 0. Both
+  count in `ObjectStats::errors`, so a stream that `verify` finds clean may
+  have errors there.
+- `timing::Branch::stopped_before` says that the access units before the
+  restart header of a jump stopped arriving, or that one of them came after its
+  output time at an unchanged peak data rate.
+
 ### Changed
 
 - **`decode --render` of a TrueHD stream uses the timing measured on Dolby
@@ -89,6 +106,13 @@ Semantic Versioning.
 - An object output no longer panics where the system gives no thread to write it
   on.
 - `tools/bench.py` reports a reference decoder that fails after its first run.
+- `decode --start` named its first sample 40 samples late (at 48 kHz) for every
+  repeated access unit before it. The samples it wrote were right.
+- `object_stream` gave a group whose metadata carrier failed its checksum and
+  did not decode the status `Valid` under `OnCrcError::Decode`, and did not
+  tell the damage of its core.
+- `object_stream` gave a TrueHD gap a length where the clocks do not settle
+  one.
 
 ## [0.21.0] - 2026-12-26
 
