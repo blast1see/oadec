@@ -1822,8 +1822,11 @@ as a place of unknown length (`skipped_bytes`). At a change of the sampling
 frequency another stream begins, with a counter of its own; a decode that ends
 there tells nothing of what is behind it.
 
-An output is never filled there. The groups after the place follow the ones
-before it, and their object metadata stays on their samples.
+The groups after the place follow the ones before it, and their object
+metadata stays on their samples. `decode --fill-missing` puts silence there
+where the counters beside the place bear the length out, and nowhere in a
+stream without JOC
+([`truehd.md`](truehd.md#filling-what-is-missing)).
 
 ### The same container in a TrueHD access unit
 

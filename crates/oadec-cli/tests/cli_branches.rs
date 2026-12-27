@@ -184,6 +184,8 @@ enum Edit {
     Splice(bool),
     ShortWaitSplice,
     LateCancelled,
+    /// A branch at the fourth restart header that no new peak rate announces.
+    LaterSplice,
     /// Two units cut out, and a new peak data rate at the next restart.
     PeakCut,
     Cut {
@@ -221,6 +223,7 @@ impl Edit {
             let (input_bias, output_bias) = match self {
                 Self::Splice(_) | Self::ShortWaitSplice if k >= RESTART => (8, 8),
                 Self::LateCancelled if k >= 2 * RESTART => (-2, -2),
+                Self::LaterSplice if k >= 3 * RESTART => (8, 8),
                 Self::Cut {
                     resume,
                     input_units,
@@ -469,6 +472,8 @@ struct Input<'a> {
     path: PathBuf,
     bytes: &'a [u8],
     label: String,
+    /// Whether the decodes are given `--fill-missing`.
+    fill: bool,
 }
 
 impl Input<'_> {
@@ -495,6 +500,7 @@ impl Input<'_> {
     fn decode(&self, target: &Path, pipe: bool, args: &[&str]) -> i32 {
         let mut options = args.to_vec();
         options.extend(["-o", target.to_str().unwrap()]);
+        options.extend(self.fill.then_some("--fill-missing"));
         let out = run("decode", &self.path, pipe.then_some(self.bytes), &options);
         let code = out.status.code().unwrap();
         assert!(
@@ -535,7 +541,7 @@ fn verify_edit(edit: Edit, input: &Input<'_>, scene: &Scene) {
         Edit::Repeat => (Some(32), Some(true), 0),
         Edit::ToolJoin => (Some(11), Some(true), 0),
         Edit::Wrap | Edit::Part | Edit::ByteJoin => (None, None, 0),
-        Edit::ShortWaitSplice | Edit::LateCancelled | Edit::PeakCut => {
+        Edit::ShortWaitSplice | Edit::LateCancelled | Edit::LaterSplice | Edit::PeakCut => {
             unreachable!("tested separately")
         }
     };
@@ -785,11 +791,15 @@ fn check_objects(
                 threads,
             ],
         );
-        let meta = input.decode(
-            &dir.join("meta"),
-            pipe,
-            &["--format", "damf", "--all-events", "--metadata-only"],
-        );
+        // the metadata alone is not written with silence in it
+        let alone = !input.fill;
+        let meta = alone.then(|| {
+            input.decode(
+                &dir.join("meta"),
+                pipe,
+                &["--format", "damf", "--all-events", "--metadata-only"],
+            )
+        });
         let statuses = (damf, adm, meta);
         assert_eq!(
             *previous.get_or_insert(statuses),
@@ -811,9 +821,11 @@ fn check_objects(
         );
         assert!(!written("meta", ".atmos.audio").exists());
         let metadata = std::fs::read_to_string(written("objects", ".atmos.metadata")).unwrap();
-        let metadata_only = std::fs::read_to_string(written("meta", ".atmos.metadata")).unwrap();
         check_damf_events(&metadata, &events);
-        check_damf_events(&metadata_only, &events);
+        if alone {
+            let alone = std::fs::read_to_string(written("meta", ".atmos.metadata")).unwrap();
+            check_damf_events(&alone, &events);
+        }
         check_adm_events(&wav, &events, rate);
     }
 }
@@ -906,6 +918,7 @@ fn check_rate(rate: u32) {
             path: dir.join("input.thd"),
             bytes: &bytes,
             label: format!("{rate} {name}"),
+            fill: false,
         };
         std::fs::write(&input.path, &bytes).unwrap();
         let order = edit.retained(units);
@@ -940,6 +953,7 @@ fn a_rate_change_leaves_the_prefix_on_its_own_sample_clock() {
         path: dir.join("change.thd"),
         bytes: &bytes,
         label: "rate change".into(),
+        fill: false,
     };
     std::fs::write(&input.path, &bytes).unwrap();
     let (code, report) = input.verify();
@@ -980,6 +994,7 @@ fn missed_units_and_unannounced_splices_get_the_p1_verdict() {
                 path: dir.join("input.thd"),
                 bytes: &bytes,
                 label: format!("{rate} {name}"),
+                fill: false,
             };
             std::fs::write(&input.path, &bytes).unwrap();
             let (actual, report) = input.verify();
@@ -1039,6 +1054,7 @@ fn a_short_wait_can_splice_and_a_missed_output_can_warn_without_a_jump_or_restar
                 path: dir.join("input.thd"),
                 bytes: &bytes,
                 label: rate.to_string(),
+                fill: false,
             };
             std::fs::write(&input.path, &bytes).unwrap();
             let (code, report) = input.verify();
@@ -1201,6 +1217,7 @@ fn a_late_unit_is_told_at_a_new_sampling_rate_and_not_at_a_new_peak_rate() {
             path: dir.join("input.thd"),
             bytes: &bytes,
             label: label.into(),
+            fill: false,
         };
         std::fs::write(&input.path, &bytes).unwrap();
         let (_, report) = input.verify();
@@ -1224,6 +1241,7 @@ fn a_jump_back_is_read_both_ways() {
         path: dir.join("input.thd"),
         bytes: &bytes,
         label: "repeat".into(),
+        fill: false,
     };
     std::fs::write(&input.path, &bytes).unwrap();
     let (_, report) = input.verify();
@@ -1345,6 +1363,7 @@ fn units_missing_beside_a_seamless_branch_keep_samples_and_events_together() {
                 path: dir.join("input.thd"),
                 bytes: &bytes,
                 label: format!("announced={announced} {harm:?} at {at}"),
+                fill: false,
             };
             std::fs::write(&input.path, &bytes).unwrap();
             let (_, report) = input.verify();
@@ -1369,6 +1388,194 @@ fn units_missing_beside_a_seamless_branch_keep_samples_and_events_together() {
             }
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--fill-missing` writes silence for the units the clock misses where the
+/// distance between the restart headers bears their number out, so that every
+/// unit after them, its samples and its metadata, is where the sound stream
+/// has it. Where a restart header may have gone with them, and a branch with
+/// it, nothing is filled and the decode says so.
+#[test]
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "a list of the ranges taken out, often of one"
+)]
+fn units_are_filled_in_where_no_restart_header_went_with_them() {
+    let dir = temp("fill");
+    let scene = Scene::new(48_000, SHORT);
+    let sound = units_of(&Edit::ByteJoin.bytes(&scene));
+    let branch = units_of(&Edit::LaterSplice.bytes(&scene));
+    let at = 3 * RESTART;
+    let why = "a restart header may be missing with it";
+    // the units taken out, the places filled (the unit after each, and the
+    // units of silence), and the place that is left with its length
+    type Case<'a> = (
+        &'a [Vec<u8>],
+        &'a [std::ops::Range<usize>],
+        &'a [(usize, usize)],
+        Option<(usize, usize)>,
+    );
+    let cases: &[Case<'_>] = &[
+        (&sound, &[at - 5..at - 4], &[(at, 1)], None),
+        (&sound, &[at - 6..at - 1], &[(at, 5)], None),
+        // right before a restart header the clocks fit, as at a branch
+        (&sound, &[at - 1..at], &[], None),
+        // right after one, and in two distances one after the other
+        (&sound, &[at + 1..at + 2], &[(at + RESTART, 1)], None),
+        (
+            &sound,
+            &[at - 3..at - 1, at + 3..at + 4],
+            &[(at, 2), (at + RESTART, 1)],
+            None,
+        ),
+        // no distance came before the first
+        (&sound, &[3..4], &[], Some((RESTART, 1))),
+        // a restart header went as well
+        (&sound, &[at..at + 1], &[], Some((at + RESTART, 1))),
+        (&sound, &[at - 2..at + 2], &[], Some((at + RESTART, 4))),
+        // a branch is nothing missing
+        (&branch, &[], &[], None),
+        (&branch, &[at - 1..at], &[], None),
+        // with the unit that opened it gone, the eight units it moved the
+        // clock on read as missing with the one that is
+        (&branch, &[at..at + 1], &[], Some((at + RESTART, 9))),
+        (&branch, &[at + 1..at + 2], &[(at + RESTART, 1)], None),
+    ];
+    std::thread::scope(|scope| {
+        for (n, (units, gone, filled, left)) in cases.iter().enumerate() {
+            let (dir, scene) = (dir.join(n.to_string()), &scene);
+            scope.spawn(move || {
+                std::fs::create_dir(&dir).unwrap();
+                let kept = |unit: &usize| !gone.iter().any(|range| range.contains(unit));
+                let bytes: Vec<u8> = (0..SHORT)
+                    .filter(kept)
+                    .flat_map(|unit| units[unit].iter().copied())
+                    .collect();
+                let order: Vec<usize> = (0..SHORT)
+                    .flat_map(|unit| {
+                        let silence = filled.iter().find(|place| place.0 == unit);
+                        let silence = silence.map_or(0, |place| place.1);
+                        let unit = Some(unit).filter(kept);
+                        std::iter::repeat_n(SILENT, silence).chain(unit)
+                    })
+                    .collect();
+                let input = Input {
+                    path: dir.join("input.thd"),
+                    bytes: &bytes,
+                    label: format!("case {n}: {gone:?}"),
+                    fill: true,
+                };
+                std::fs::write(&input.path, &bytes).unwrap();
+                check_pcm(&dir, &input, scene, &order, false);
+                check_objects(&dir, &input, scene, &order, 48_000, false);
+                check_render(&dir, &input, scene, &order, false);
+
+                let out = dir.join("said.pcm");
+                let args = ["-p", "2", "--fill-missing", "-o", out.to_str().unwrap()];
+                let said = run("decode", &input.path, None, &args).stderr;
+                let said = String::from_utf8_lossy(&said);
+                let label = &input.label;
+                let places: Vec<&str> = said
+                    .lines()
+                    .filter(|l| l.starts_with("missing: "))
+                    .collect();
+                assert_eq!(
+                    places.len(),
+                    filled.len() + left.iter().count(),
+                    "{label}: {said}"
+                );
+                for (line, (unit, count)) in places.iter().zip(filled.iter().chain(left)) {
+                    let sample = order.iter().position(|u| u == unit).unwrap() * scene.spa;
+                    let samples = count * scene.spa;
+                    assert!(
+                        line.contains(&format!("missing: {samples} samples")),
+                        "{label}: {line}"
+                    );
+                    assert!(
+                        line.contains(&format!("(output sample {sample})")),
+                        "{label}: {line}"
+                    );
+                    let end = if left.is_some() {
+                        why
+                    } else {
+                        "; filled with silence"
+                    };
+                    assert!(line.contains(end), "{label}: {line}");
+                }
+                let gaps = format!("{} gaps filled with silence", filled.len());
+                assert_eq!(said.contains(&gaps), !filled.is_empty(), "{label}: {said}");
+            });
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The distance between restart headers is one of a configuration: after a
+/// change the first is not there to hold a place to.
+#[test]
+fn the_first_restart_after_a_change_has_no_distance_before_it() {
+    let dir = temp("fill-change");
+    let before = Scene::new(48_000, 16);
+    let after = Scene::new(96_000, 24);
+    let mut units = units_of(&Edit::ByteJoin.bytes(&after));
+    let spa = after.spa;
+    for (gone, filled) in [(3, false), (RESTART + 3, true)] {
+        let one = units.remove(gone);
+        let path = dir.join("change.thd");
+        let bytes = [Edit::ByteJoin.bytes(&before), units.concat()].concat();
+        std::fs::write(&path, bytes).unwrap();
+        let out = dir.join("split.pcm");
+        let args = ["-p", "3", "--on-layout-change", "split", "--format", "pcm"];
+        let args = [&args[..], &["--fill-missing", "-o", out.to_str().unwrap()]].concat();
+        let said = run("decode", &path, None, &args).stderr;
+        let said = String::from_utf8_lossy(&said);
+        let mut order: Vec<usize> = (0..24).filter(|&unit| unit != gone).collect();
+        if filled {
+            order.insert(2 * RESTART - 1, SILENT);
+        }
+        assert!(said.contains(&format!("missing: {spa} samples")), "{said}");
+        let pcm = std::fs::read(dir.join("split.002.pcm")).unwrap();
+        assert!(pcm == after.expected_pcm(&order, 3), "{gone}: {said}");
+        units.insert(gone, one);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What bytes were skipped for is filled as it always was, and once.
+#[test]
+fn a_gap_in_the_bytes_is_not_filled_twice() {
+    let dir = temp("fill-once");
+    let scene = Scene::new(48_000, SHORT);
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let gap = 2 * RESTART + 3..3 * RESTART;
+    for unit in &mut units[gap.clone()] {
+        unit.fill(0);
+    }
+    let bytes = units.concat();
+    let mut order: Vec<usize> = (0..SHORT).collect();
+    order[gap].fill(SILENT);
+    let mut said = Vec::new();
+    for fill in [false, true] {
+        let input = Input {
+            path: dir.join("input.thd"),
+            bytes: &bytes,
+            label: format!("fill={fill}"),
+            fill,
+        };
+        std::fs::write(&input.path, &bytes).unwrap();
+        check_pcm(&dir, &input, &scene, &order, false);
+        check_objects(&dir, &input, &scene, &order, 48_000, false);
+        let target = dir.join("said.wav");
+        let mut options = vec!["-o", target.to_str().unwrap()];
+        options.extend(fill.then_some("--fill-missing"));
+        let out = run("decode", &input.path, None, &options);
+        let told = String::from_utf8(out.stderr).unwrap();
+        let line = told.lines().find(|line| line.starts_with("filled "));
+        said.push(line.expect("the gap is told").to_string());
+    }
+    assert!(said[0].starts_with("filled 1 gap with"), "{}", said[0]);
+    assert_eq!(said[0], said[1]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -72,6 +72,14 @@ struct Cli {
     command: Command,
 }
 
+/// A length `--expected-seconds` takes.
+fn length_in_seconds(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
+        _ => Err("a length is a number of seconds, 0 or more".to_string()),
+    }
+}
+
 #[derive(Debug, Subcommand)]
 #[allow(
     clippy::large_enum_variant,
@@ -160,6 +168,13 @@ enum Command {
         /// names the ones it does (exit 2). A TrueHD stream refuses it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=7))]
         programme: Option<u8>,
+        /// AC-3/E-AC-3: how long the programme should be, in seconds, such
+        /// as the length of the picture it belongs to. The report has the
+        /// difference: a stream whose frames nothing counts does not show
+        /// itself that some are missing. The exit code does not change with
+        /// it. A TrueHD stream refuses it.
+        #[arg(long, value_name = "SECONDS", value_parser = length_in_seconds)]
+        expected_seconds: Option<f64>,
     },
     /// Print one access unit of a TrueHD stream, or one frame of an AC-3 or
     /// E-AC-3 stream, field by field, with where each part sits in the file:
@@ -330,6 +345,15 @@ enum Command {
         /// leaves the output that much shorter.
         #[arg(long, value_enum, value_name = "MODE")]
         on_error: Option<OnErrorArg>,
+        /// Write silence where access units or frames are missing from the
+        /// stream, so that what follows stays where it belongs in time. Only
+        /// a part whose length the stream proves is filled: by the output
+        /// timing and the distance of the restart headers of a TrueHD stream,
+        /// or by the JOC sequence counter of an E-AC-3 one. Each part that
+        /// is missing is told, filled or not, and a run that fills one exits
+        /// 7. Off when absent. docs/truehd.md says what proves a length.
+        #[arg(long)]
+        fill_missing: bool,
         /// Conceal an E-AC-3 frame with a failed checksum, and one whose
         /// header does not read where the stream proves its place (default);
         /// or decode the body of the first and drop the second. Both modes
@@ -1080,6 +1104,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             require_profile,
             census,
             programme,
+            expected_seconds,
             events: _,
         } => {
             let asked = api::VerifyOptions {
@@ -1097,6 +1122,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     .iter()
                     .filter_map(|p| api::Profile::from_id(p))
                     .collect(),
+                expected_seconds,
             };
             match piped(&file) {
                 Some(stdin) => stdin.and_then(|stdin| {
@@ -1174,6 +1200,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             binaural_lfe,
             keep_duplicates,
             on_error,
+            fill_missing,
             on_crc_error,
             start,
             threads,
@@ -1220,6 +1247,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 && (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
             {
                 break 'decode Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES));
+            }
+            if fill_missing
+                && (start.is_some() || metadata_only || on_error == Some(OnErrorArg::Stop))
+            {
+                break 'decode Err(anyhow::anyhow!(api::FILL_KEEPS_THE_TIME));
             }
             if metadata_only {
                 let conflict = [
@@ -1370,6 +1402,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     channel_options: core_only || decorrelate || programme.is_some(),
                     keep_duplicates,
                     on_error,
+                    fill_missing,
                     on_crc_error,
                     threads,
                     no_dither,
@@ -1444,6 +1477,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         decorrelate,
                         aht_coupling_fill,
                         on_crc_error,
+                        fill_missing,
                         ..api::PcmOptions::default()
                     },
                     fill_given,
@@ -1503,6 +1537,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         pcm: api::PcmOptions {
                             order,
                             keep_duplicates,
+                            fill_missing,
                             // a TrueHD stream: said to change nothing
                             aht_coupling_fill,
                             ..api::PcmOptions::default()
@@ -1540,6 +1575,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                     form.expect("an object output is refused above"),
                                     order,
                                     keep_duplicates,
+                                    fill_missing,
                                     err,
                                 )
                             })
@@ -1634,6 +1670,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         keep_duplicates,
                         start,
                         on_error,
+                        fill_missing,
                         on_crc_error,
                         drop_decoder_delay,
                         core_only,
@@ -1816,6 +1853,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             aht_coupling_fill,
                             // refused above for E-AC-3
                             on_error: None,
+                            fill_missing,
                             render: None,
                             // refused below for E-AC-3
                             split: false,
@@ -1877,6 +1915,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                 decorrelate,
                                 aht_coupling_fill,
                                 on_crc_error,
+                                fill_missing,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
                                 bext,
@@ -1917,6 +1956,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         },
                         joc: JocOverrides::default(),
                         on_error,
+                        fill_missing,
                         render: None,
                         split: on_layout_change == Some(LayoutChange::Split),
                         threads,
@@ -1942,6 +1982,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                 keep_duplicates,
                                 start,
                                 on_error: on_error.unwrap_or(OnError::Conceal),
+                                fill_missing,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
                                 bext,

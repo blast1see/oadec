@@ -72,6 +72,7 @@ impl Clock {
                 sample: Some(self.position),
                 samples: None,
                 filled: false,
+                unfilled: None,
                 basis: MissingBasis::SkippedBytes,
             });
         }
@@ -228,6 +229,7 @@ impl Clock {
                 sample: Some(self.position + before),
                 samples,
                 filled: before > 0 && samples.is_some(),
+                unfilled: None,
                 basis,
             });
         }

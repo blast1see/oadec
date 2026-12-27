@@ -35,6 +35,14 @@ Semantic Versioning.
   ([`docs/output.md`](docs/output.md)). In the library:
   `PcmOptions::drop_decoder_delay`, and `dropped_delay` in
   `StreamEvent::ConfigChange`.
+- `decode --fill-missing` writes silence where access units or frames are
+  missing from a TrueHD or E-AC-3 JOC stream, so that sound, objects and
+  renders after the place stay in time with the picture. Only a length the
+  stream proves is filled. Any other place is left as it is and told with the
+  reason. Off by default; a run that fills a place exits 7.
+- `verify --expected-seconds SECONDS` tells how far an AC-3 or E-AC-3 programme
+  is from the length it should have, for streams in which nothing counts the
+  frames.
 - **Every report says where frames or access units are missing from a stream**,
   by the sequence counter of the JOC payloads or the output timing of a TrueHD
   stream: the byte, the output sample, and the length, or that the length is

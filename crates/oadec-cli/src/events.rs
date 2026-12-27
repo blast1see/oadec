@@ -552,6 +552,7 @@ fn r19_p4_missing_parts_are_in_the_log() {
                 sample: (k > 0).then_some(1_536 * k),
                 samples: (k > 0).then_some(1_536),
                 filled: k % 2 == 1,
+                unfilled: None,
                 basis: MissingBasis::JocSequence,
             });
         }

@@ -1178,6 +1178,7 @@ fn a_change_of_one_presentation_s_channels_stops_it_alone() {
         oadec_engine::output::PcmForm::of(oadec_engine::output::Container::Pcm),
         oadec_engine::decode::Order::Stream,
         false,
+        false,
         &mut said,
     )
     .expect("decoded");
