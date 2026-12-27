@@ -360,6 +360,7 @@ fn partial(asked: &str, name: &str) -> String {
 /// What the partial file of `name` holds where the output is whole: the bytes
 /// it has under its name, but for the header of a DAMF set, which names its
 /// own files.
+#[cfg(windows)]
 fn as_partial(name: &str, bytes: &[u8]) -> Vec<u8> {
     let Some(stem) = name.strip_suffix(".atmos") else {
         return bytes.to_vec();
