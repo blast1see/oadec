@@ -654,7 +654,9 @@ fn r19_p4_standard_output_is_delivered_as_a_file_is() {
         (stereo.clone(), &[][..], 0, "complete", Value::Null),
         (damaged(stereo.clone()), &[], 7, "damaged", Value::Null),
         (cut(stereo.clone()), &[], 7, "partial", json!("input_cut")),
-        (change, &[], 7, "partial", json!("layout_change")),
+        (change.clone(), &[], 7, "partial", json!("layout_change")),
+        // the output ends at the change, wherever the input does
+        (cut(change), &[], 7, "partial", json!("layout_change")),
         (
             broken(stereo.clone()),
             &["--on-error", "stop"],
