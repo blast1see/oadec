@@ -420,4 +420,8 @@ stream of that family whose sampling frequency changes matches no reference
 (exit 7), though every sample may agree: the run says where it changes first. A
 `--reference-skip` past the end of the reference is an error (exit 2) for either
 family. The reference has no header that `compare` reads: its channels and
-sampling frequency are not checked, only its samples and its length.
+sampling frequency are not checked, only its samples and its length. Under
+`--core-only` the decode judged is that of the core, as with `decode --core-only`:
+a dependent substream that ends around an unchanged core is no fault there, a
+change of the core's own channels is, and `verify`, which reads the programme,
+may answer otherwise ([`eac3.md`](eac3.md)).
