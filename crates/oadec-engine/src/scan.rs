@@ -180,6 +180,10 @@ pub(crate) fn reserved_text(r: oadec_emdf::oamd::ReservedValues) -> String {
         ),
         (r.divergence_codes, "blocks of object_div_code 0 (table 42)"),
         (r.zones, "updates of zone_constraints_idx 6 or 7 (table 20)"),
+        (
+            r.positions,
+            "updates of position code 63, read as the wall (clauses 5.6.1.1.8 and 5.6.1.1.9)",
+        ),
     ] {
         if n > 0 {
             text.push_str(&format!(", {n} {what}"));

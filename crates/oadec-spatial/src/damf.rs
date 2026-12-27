@@ -6,7 +6,7 @@
 //! them (Apache-2.0, read for facts), with a full first event per element and
 //! only the changed fields in later events.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -314,17 +314,21 @@ pub struct DamfWriter {
     slots: Vec<Slot>,
     channels: usize,
     events: u64,
-    /// The `rampLength` last written per element, which a reader holds until
-    /// the next one. An element is here from its first event on.
-    ramps: BTreeMap<u32, u32>,
+    /// Per element, from its first event on: the sample position last written
+    /// (the metadata is streamed, so an earlier event cannot be moved, only
+    /// declared) and the state a reader of the file holds.
+    in_file: BTreeMap<u32, (u64, ElementState)>,
+    /// Events not known to be before the end of the audio yet, as they came.
+    held: VecDeque<Event>,
+    /// Every event before this sample is before the end.
+    reached: u64,
+    /// The end, of a set without audio that was told it.
+    end: Option<u64>,
     frame: Vec<i32>,
     /// The channels of the rows of one call of `write_frames`.
     rows: Vec<i32>,
     paths: [PathBuf; 3],
     losses: LossLedger,
-    /// Last sample position written per element: the metadata is streamed,
-    /// so an earlier event cannot be moved, only declared.
-    last_pos: BTreeMap<u32, u64>,
 }
 
 #[derive(Debug)]
@@ -521,12 +525,14 @@ impl DamfWriter {
             slots,
             channels,
             events: 0,
-            ramps: BTreeMap::new(),
+            in_file: BTreeMap::new(),
+            held: VecDeque::new(),
+            reached: 0,
+            end: None,
             frame: vec![0; channels],
             rows: Vec::new(),
             paths: [atmos_path, metadata_path, audio_path],
             losses,
-            last_pos: BTreeMap::new(),
         })
     }
 
@@ -559,20 +565,28 @@ impl DamfWriter {
         }
         self.audio
             .write_samples(&self.frame)
-            .map_err(|e| crate::writing(&self.paths[2], e))
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
+        self.reach(self.reached + 1)
     }
 
     /// Writes many frames: `rows` holds the element samples of each frame in
-    /// stream order, `elements` of them per row.
+    /// stream order, `elements` of them per row. A set without audio takes
+    /// rows of no elements: they say how far its audio would be, which is what
+    /// the events wait for.
     pub fn write_frames<'a>(
         &mut self,
         rows: impl Iterator<Item = &'a [i32]>,
         elements: usize,
     ) -> io::Result<()> {
+        if elements == 0 && matches!(self.audio, Audio::Omitted) {
+            return self.reach(self.reached + rows.count() as u64);
+        }
         // the channels of every row in one buffer, which is kept from call
         // to call; a channel no element is written to is silence
         self.rows.clear();
+        let mut frames = 0;
         for row in rows {
+            frames += 1;
             let start = self.rows.len();
             self.rows.resize(start + self.channels, 0);
             for (i, &slot) in self.slots.iter().enumerate().take(elements) {
@@ -583,48 +597,100 @@ impl DamfWriter {
         }
         self.audio
             .write_samples(&self.rows)
-            .map_err(|e| crate::writing(&self.paths[2], e))
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
+        self.reach(self.reached + frames)
     }
 
-    /// Writes one event (full on the first occurrence of an element, changed
-    /// fields only afterwards).
+    /// Takes one event. It is written once the audio is past it, in the order
+    /// the events came, and [`DamfWriter::seal`] drops and counts the ones at or
+    /// after the end. A set without audio writes them all unless it is told
+    /// its end ([`DamfWriter::ends_at`]), and holds them until it is closed
+    /// unless it is told its frames as they pass ([`DamfWriter::write_frames`]).
     pub fn push_event(&mut self, event: &Event) -> io::Result<()> {
-        let ramp = match &event.state {
-            ElementState::Bed(s) => s.ramp,
-            ElementState::Object(s) => s.ramp,
+        if self.held.is_empty() && event.sample_pos < self.reached {
+            return self.write_event(event);
+        }
+        self.held.push_back(event.clone());
+        Ok(())
+    }
+
+    /// Says where a set without audio ends, in samples, before it is closed.
+    pub fn ends_at(&mut self, frames: u64) {
+        self.end = Some(frames);
+    }
+
+    /// Writes the events held that are before `sample`, which is before the
+    /// end, up to the first that is not.
+    fn reach(&mut self, sample: u64) -> io::Result<()> {
+        self.reached = self.reached.max(sample);
+        while let Some(event) = self.held.pop_front_if(|e| e.sample_pos < self.reached) {
+            self.write_event(&event)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the events still held, but for those at or after the end.
+    fn write_held(&mut self) -> io::Result<()> {
+        let end = match self.audio {
+            Audio::Caf(_) => self.reached,
+            Audio::Omitted => self.end.unwrap_or(u64::MAX),
         };
-        let in_file = self.ramps.insert(event.id, ramp);
-        let first = in_file.is_none();
-        if let Some(&last) = self.last_pos.get(&event.id)
-            && event.sample_pos < last
+        for event in std::mem::take(&mut self.held) {
+            if event.sample_pos < end {
+                self.write_event(&event)?;
+            } else {
+                self.losses
+                    .note(LossKind::EventBeyondEndDropped, event.id, event.sample_pos);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes one event: full on the first occurrence of an element, the
+    /// fields that are not what the file says afterwards. An update the file
+    /// has no field for is not written, but for one that repeats the state
+    /// before it, which comes only where every update is asked for.
+    fn write_event(&mut self, event: &Event) -> io::Result<()> {
+        let held = self
+            .in_file
+            .get(&event.id)
+            .filter(|_| event.previous.is_some());
+        if event.says_again(held.map(|(_, state)| state)) {
+            return Ok(());
+        }
+        let mut text = format!(
+            "  - ID: {}\n    samplePos: {}\n",
+            event.id, event.sample_pos
+        );
+        let head = text.len();
+        match (&event.state, held) {
+            (ElementState::Bed(s), Some((_, ElementState::Bed(p)))) => {
+                bed_fields(&mut text, s, Some(p));
+            }
+            (ElementState::Bed(s), _) => bed_fields(&mut text, s, None),
+            (ElementState::Object(s), Some((_, ElementState::Object(p)))) => {
+                object_fields(&mut text, s, Some(p));
+            }
+            (ElementState::Object(s), _) => object_fields(&mut text, s, None),
+        }
+        if let ElementState::Object(s) = &event.state
+            && s.size_axes_differ()
         {
+            self.losses
+                .note(LossKind::SizeAxesCollapsed, event.id, event.sample_pos);
+        }
+        let last = self.in_file.get(&event.id).map(|(at, _)| *at);
+        if text.len() == head && event.previous.as_ref() != Some(&event.state) {
+            let at = last.unwrap_or(event.sample_pos);
+            self.in_file.insert(event.id, (at, event.state.clone()));
+            return Ok(());
+        }
+        if last.is_some_and(|last| event.sample_pos < last) {
             self.losses
                 .note(LossKind::OutOfOrderWrittenAsIs, event.id, event.sample_pos);
         }
-        self.last_pos.insert(event.id, event.sample_pos);
-        let mut text = String::new();
-        text.push_str(&format!("  - ID: {}\n", event.id));
-        text.push_str(&format!("    samplePos: {}\n", event.sample_pos));
-        match (&event.state, &event.previous) {
-            (ElementState::Bed(s), prev) => {
-                let p = match prev {
-                    Some(ElementState::Bed(p)) if !first => Some(p),
-                    _ => None,
-                };
-                bed_fields(&mut text, s, p, in_file);
-            }
-            (ElementState::Object(s), prev) => {
-                if s.size_axes_differ() {
-                    self.losses
-                        .note(LossKind::SizeAxesCollapsed, event.id, event.sample_pos);
-                }
-                let p = match prev {
-                    Some(ElementState::Object(p)) if !first => Some(p),
-                    _ => None,
-                };
-                object_fields(&mut text, s, p, in_file);
-            }
-        }
+        self.in_file
+            .insert(event.id, (event.sample_pos, event.state.clone()));
         self.metadata
             .write_all(text.as_bytes())
             .map_err(|e| crate::writing(&self.paths[1], e))?;
@@ -638,7 +704,8 @@ impl DamfWriter {
     ///
     /// # Errors
     /// When a file cannot be written or closed: every file made is taken back.
-    pub fn seal(self) -> Result<(DamfSummary, Closed), DamfError> {
+    pub fn seal(mut self) -> Result<(DamfSummary, Closed), DamfError> {
+        let events = self.write_held();
         let Self {
             staged,
             header,
@@ -655,6 +722,7 @@ impl DamfWriter {
         // each file is closed before the set is taken back or moved, which
         // Windows needs
         let closed = (|| {
+            events?;
             let frames = audio.finish().map_err(named(2))?;
             let flushed = metadata.flush();
             drop(metadata);
@@ -740,22 +808,12 @@ macro_rules! field {
     };
 }
 
-/// Writes `rampLength` where the ramp is not the one of the state before, or
-/// not the one the file last gave the element. The two differ after a
-/// restatement without timing, which sets the ramp of the state to 0 and is
-/// no event, so nothing is written of it.
-fn ramp_field(text: &mut String, ramp: u32, prev: Option<u32>, in_file: Option<u32>) {
-    if prev != Some(ramp) || in_file != Some(ramp) {
-        text.push_str(&format!("    rampLength: {ramp}\n"));
-    }
-}
-
-fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>, in_file: Option<u32>) {
+fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>) {
     let p = prev.cloned().unwrap_or_else(|| s.clone());
     field!(text, prev, "active", s.active, p.active, |v: bool| v);
     field!(text, prev, "importance", s.importance, p.importance, num);
     field!(text, prev, "gain", s.gain, p.gain, gain_text);
-    ramp_field(text, s.ramp, prev.map(|p| p.ramp), in_file);
+    field!(text, prev, "rampLength", s.ramp, p.ramp, |v: u32| v);
     field!(
         text,
         prev,
@@ -770,12 +828,7 @@ fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>, in_file:
     }
 }
 
-fn object_fields(
-    text: &mut String,
-    s: &ObjectState,
-    prev: Option<&ObjectState>,
-    in_file: Option<u32>,
-) {
+fn object_fields(text: &mut String, s: &ObjectState, prev: Option<&ObjectState>) {
     let p = prev.cloned().unwrap_or_else(|| s.clone());
     field!(text, prev, "active", s.active, p.active, |v: bool| v);
     field!(text, prev, "pos", s.pos, p.pos, pos_text);
@@ -792,7 +845,7 @@ fn object_fields(
     field!(text, prev, "size", s.uniform_size(), p.uniform_size(), num);
     field!(text, prev, "importance", s.importance, p.importance, num);
     field!(text, prev, "gain", s.gain, p.gain, gain_text);
-    ramp_field(text, s.ramp, prev.map(|p| p.ramp), in_file);
+    field!(text, prev, "rampLength", s.ramp, p.ramp, |v: u32| v);
     field!(
         text,
         prev,
@@ -906,7 +959,7 @@ mod tests {
     }
 
     /// DAMF has one `size`: the width is written, axes that differ are
-    /// counted, and a depth- or height-only change writes no line.
+    /// counted, and a depth- or height-only change is counted and is no event.
     #[test]
     fn size_is_written_from_the_width_and_axes_that_differ_are_counted() {
         use crate::loss::LossKind;
@@ -919,7 +972,8 @@ mod tests {
             dynamic_objects: 1,
         };
         let mut w =
-            DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default()).unwrap();
+            DamfWriter::create_metadata(&dir, "t", &program, 48000, &DamfOptions::default())
+                .unwrap();
         let mut first = object([-1.0, 1.0, 0.0], Gain::Db(0));
         first.size = [0.2, 0.5, 0.8];
         let mut second = first.clone();
@@ -942,11 +996,8 @@ mod tests {
         assert_eq!(summary.losses.count(LossKind::SizeAxesCollapsed), 2);
         let md = std::fs::read_to_string(dir.join("t.atmos.metadata")).unwrap();
         assert!(md.contains("    size: 0.2\n"), "{md}");
-        let delta = md.rsplit("  - ID: 10\n").next().unwrap();
-        assert_eq!(
-            delta, "    samplePos: 1536\n",
-            "a depth-only change writes nothing"
-        );
+        assert_eq!(summary.events, 1);
+        assert!(!md.contains("samplePos: 1536"), "{md}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1078,7 +1129,8 @@ mod tests {
             dynamic_objects: 1,
         };
         let mut w =
-            DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default()).unwrap();
+            DamfWriter::create_metadata(&dir, "t", &program, 48000, &DamfOptions::default())
+                .unwrap();
         for pos in [0u64, 48_000, 24_000] {
             w.push_event(&Event {
                 id: 10,
@@ -1101,6 +1153,38 @@ mod tests {
             .filter_map(|l| l.strip_prefix("    samplePos: "))
             .collect();
         assert_eq!(order, ["0", "48000", "24000"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The events of a set without audio do not wait for its end where it is
+    /// told its frames as they pass, but for those past the frames told.
+    #[test]
+    fn events_without_audio_wait_for_the_frames_told_only() {
+        let dir = temp("told");
+        let program = one_object();
+        let mut w =
+            DamfWriter::create_metadata(&dir, "t", &program, 48_000, &DamfOptions::default())
+                .unwrap();
+        let mut previous = None;
+        let mut event = |sample_pos| {
+            let state = ElementState::Object(object([sample_pos as f32, 0.0, 0.0], Gain::Db(0)));
+            Event {
+                id: 10,
+                sample_pos,
+                previous: previous.replace(state.clone()),
+                state,
+            }
+        };
+        for frame in 0..1000 {
+            for offset in [0, 40, 80] {
+                w.push_event(&event(frame * 40 + offset)).unwrap();
+            }
+            w.write_frames(std::iter::repeat_n(&[][..], 40), 0).unwrap();
+            assert_eq!(w.held.len(), if frame == 0 { 2 } else { 4 }, "{frame}");
+        }
+        w.ends_at(40_000);
+        let summary = w.finish().unwrap();
+        assert_eq!(summary.losses.count(LossKind::EventBeyondEndDropped), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1179,7 +1263,7 @@ mod tests {
         let second = object([0.5, 1.0, 0.0], Gain::Db(-3));
         w.push_event(&Event {
             id: 10,
-            sample_pos: 1536,
+            sample_pos: 2,
             state: ElementState::Object(second),
             previous: Some(ElementState::Object(first)),
         })
@@ -1211,7 +1295,7 @@ mod tests {
         let diff = md.rsplit("  - ID: 10\n").next().unwrap();
         assert_eq!(
             diff,
-            "    samplePos: 1536\n    pos: [0.5, 1, 0]\n    gain: -3\n"
+            "    samplePos: 2\n    pos: [0.5, 1, 0]\n    gain: -3\n"
         );
 
         let audio = std::fs::read(dir.join("t.atmos.audio")).unwrap();

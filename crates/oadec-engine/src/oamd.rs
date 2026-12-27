@@ -111,6 +111,7 @@ pub struct OamdSummary {
     pub payloads_with_extended: u64,
     pub payloads_with_unknown_elements: u64,
     pub program: Option<ProgramSummary>,
+    /// Payloads whose programme does not have the elements of the first.
     pub program_changes: u64,
     /// What the text calls a unit: "access unit" in TrueHD, "frame" in
     /// E-AC-3. The JSON has the same shape for both.
@@ -132,6 +133,17 @@ pub struct ProgramSummary {
     pub dynamic_objects: usize,
     pub objects: usize,
     pub bed_chan_distribute: bool,
+}
+
+impl ProgramSummary {
+    /// Whether the two have the same elements, which is what the outputs
+    /// take a programme by (`oadec_spatial::Program`): the bed distribution
+    /// flag and the way the programme is coded are not among them.
+    fn same_elements(&self, other: &Self) -> bool {
+        self.beds == other.beds
+            && self.isf_index == other.isf_index
+            && self.dynamic_objects == other.dynamic_objects
+    }
 }
 
 /// The ISF objects of a programme.
@@ -278,7 +290,7 @@ impl OamdSummary {
         }
         match &self.program {
             None => self.program = Some(program),
-            Some(p) if *p != program => self.program_changes += 1,
+            Some(p) if !p.same_elements(&program) => self.program_changes += 1,
             _ => {}
         }
         let counts = oamd.gain_and_size_counts();
@@ -1102,6 +1114,61 @@ mod tests {
         let json = serde_json::to_value(&none).unwrap();
         assert!(json.get("isf").is_none(), "{json}");
         assert!(json.get("isf_index").is_some());
+    }
+
+    /// A programme is its beds, its ISF objects and its dynamic objects, as the
+    /// outputs hold it: the bed distribution flag and the way an LFE before
+    /// dynamic objects is said (`b_dyn_object_only_program`) change no element
+    /// of it, and are no change of programme.
+    #[test]
+    fn r19_a_flag_of_the_programme_is_no_change_of_programme() {
+        use oadec_emdf::oamd::{Bed, BedChannel};
+        let lfe = Bed {
+            lfe_only: true,
+            standard: true,
+            channels: vec![BedChannel::LFE],
+        };
+        let plain = TrimElement {
+            warp_mode: 0,
+            reserved: 0,
+            global_trim_mode: 0,
+            configs: Vec::new(),
+            disable_per_object: None,
+        };
+        let with = |program: ProgramAssignment| Oamd {
+            program,
+            elements: Vec::new(),
+            ..payload(plain.clone(), false, false)
+        };
+        let base = ProgramAssignment {
+            dyn_object_only: true,
+            beds: vec![lfe.clone()],
+            dynamic_objects: 3,
+            ..ProgramAssignment::default()
+        };
+        let changes = |next: ProgramAssignment| {
+            let mut s = OamdSummary::new("access unit");
+            s.take(0, None, &with(base.clone()));
+            s.take(1, None, &with(next));
+            s.program_changes
+        };
+        assert_eq!(changes(base.clone()), 0);
+        let flags = ProgramAssignment {
+            dyn_object_only: false,
+            bed_chan_distribute: true,
+            content_description: 0b0101,
+            ..base.clone()
+        };
+        assert_eq!(changes(flags), 0);
+        let mut another = base.clone();
+        another.dynamic_objects = 4;
+        assert_eq!(changes(another), 1);
+        let mut another = base.clone();
+        another.beds.clear();
+        assert_eq!(changes(another), 1);
+        let mut another = base.clone();
+        another.isf_index = Some(0);
+        assert_eq!(changes(another), 1);
     }
 
     fn payload(trim: TrimElement, alternate: bool, distribute: bool) -> Oamd {

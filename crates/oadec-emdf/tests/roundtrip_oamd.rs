@@ -237,8 +237,9 @@ fn apply_render(prev: Render, r: &RenderInfo) -> Render {
                 z_positive,
                 z,
             } => [
-                i32::from(x).min(62),
-                i32::from(y).min(62),
+                // the code as sent: clauses 5.6.1.1.8 and 9 limit the value
+                i32::from(x),
+                i32::from(y),
                 if z_positive {
                     i32::from(z)
                 } else {

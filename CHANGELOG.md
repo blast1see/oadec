@@ -108,6 +108,20 @@ Semantic Versioning.
 - The notice of a render with intermediate spatial format objects says that the
   matrices ETSI publishes for AC-4 are not applied, and no longer that no public
   source exists.
+- A DAMF set no longer holds events at or after the end of its audio. They are
+  dropped and counted as `event-beyond-end-dropped`, as in an ADM file, also
+  with `--metadata-only`.
+- DAMF and ADM no longer hold an event that only says again what the output
+  already says, after an update without timing. A DAMF set no longer holds an
+  event without a field, for a change of an object's depth or height alone.
+- `verify` warns of position code 63 (`oamd.reserved_value`,
+  `evo.oamd_reserved_value`), and the step of the extended object element is
+  applied before the position is limited to the wall.
+- The loss ledger counts an `oa_md_version_bits` other than 0 and the reserved
+  bits of the trim element as `reserved-data-dropped`.
+- `oamd` counts a change of programme only where the elements change.
+- An E-AC-3 object decode names a metadata payload it refuses as the first
+  problem.
 
 ### Fixed
 

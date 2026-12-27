@@ -250,8 +250,8 @@ oadec_diag::catalog! {
         id: "oamd.reserved_value",
         severity: Warning,
         legacy: None,
-        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked",
-        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42")],
+        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked; position code 63, past the last value, as the wall",
+        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42; 5.6.1.1.8, 5.6.1.1.9")],
     },
     /// An Object Audio Metadata element of a reserved id (round 7).
     OamdUnknownElement {

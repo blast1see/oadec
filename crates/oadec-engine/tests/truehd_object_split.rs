@@ -122,6 +122,9 @@ enum Kind {
     Trim,
     /// A first access unit with an update in each of two blocks.
     Later,
+    /// As Timed, but 50 samples after the unit, and in the third unit far past
+    /// the end of the stream where `far`.
+    Ending { far: bool },
     /// An LFE before its objects, where the major sync declares objects
     /// alone: the first column moves to another element.
     Lfe,
@@ -139,7 +142,7 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
             ..InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)
         }];
     }
-    let timing = if matches!(kind, Kind::Timed | Kind::Trim) {
+    let timing = if matches!(kind, Kind::Timed | Kind::Trim | Kind::Ending { .. }) {
         blocks[0] = vec![InfoBlock::full(
             BasicInfo::UNITY,
             RenderInfo {
@@ -294,6 +297,65 @@ fn truehd_object_outputs_place_events_at_the_stream_rate() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A set without audio is the set with audio without it: it drops and counts
+/// the events at and after the end of the stream, whether or not one that
+/// came long before the end is held in front of them.
+#[test]
+fn metadata_only_drops_the_events_past_the_end_of_the_stream() {
+    for far in [false, true] {
+        check_the_end(far);
+    }
+}
+
+fn check_the_end(far: bool) {
+    let dir = temp(&format!("past-the-end-{far}"));
+    let audio = with_objects(4, 1, PART).stream().expect("it writes");
+    let source = with_payloads_of(&units(&audio), |_| None, Kind::Ending { far }).concat();
+    let sets = [false, true].map(|metadata_only| {
+        let name = format!("set-{metadata_only}");
+        let opts = Options {
+            all_events: true,
+            metadata_only,
+            ..Options::default()
+        };
+        let (said, _) = write(&dir, &name, &source, &opts, false);
+        assert!(
+            said.contains(&format!("{} frames x ", PART * SPA)),
+            "{said}"
+        );
+        let dropped = said
+            .lines()
+            .find(|l| l.contains("at or after the programme end"));
+        let dropped = dropped.expect("the events past the end are counted");
+        let metadata = std::fs::read_to_string(dir.join(format!("{name}.atmos.metadata"))).unwrap();
+        (metadata, String::from(dropped))
+    });
+    assert!(sets[0] == sets[1], "{sets:?}");
+    let [(metadata, dropped), _] = sets;
+    // the last unit takes effect past the end, and the third where `far`
+    let end = (PART * SPA) as u64;
+    let first_object = |text: &str| {
+        text.split("  - ID: ")
+            .filter_map(|e| e.strip_prefix("10\n    samplePos: "))
+            .map(|e| e.lines().next().unwrap().parse::<u64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let expected: Vec<u64> = (0..PART as u64)
+        .filter(|k| !far || *k != 2)
+        .map(|k| k * SPA as u64 + 50)
+        .filter(|at| *at < end)
+        .collect();
+    assert_eq!(first_object(&metadata), expected);
+    // twelve elements a unit
+    let (count, first) = if far { (24, 100_129) } else { (12, 1290) };
+    assert!(
+        dropped.contains(&format!("{count} events"))
+            && dropped.contains(&format!("element 10 at {first}")),
+        "{dropped}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock() {
     let dir = temp("trim-clock");
@@ -434,7 +496,13 @@ fn with_payloads_of(
             } else {
                 kind
             };
-            let offset = matches!(kind, Kind::Timed | Kind::Trim).then_some(7);
+            let offset = match kind {
+                Kind::Timed | Kind::Trim => Some(7),
+                // 49 samples are the payload's own
+                Kind::Ending { far: true } if k == 2 => Some(100_000),
+                Kind::Ending { .. } => Some(1),
+                _ => None,
+            };
             unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind), offset)));
             let words = (unit.len() / 2) as u16;
             assert!(words < 0x1000, "unit {k} is too long");

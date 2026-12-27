@@ -25,7 +25,9 @@ use oadec_synth::oamd::{
     ExtendedObjectElement, GainCode, InfoBlock, Position, PriorityCode, RawBits, RenderInfo,
     SampleOffset, Screen, Size, SizedBlock, TrimConfig, TrimElement, Zone,
 };
-use support::{Ledgers, Outputs, block, count, kinds, lfe_and_object, mixed, objects, outputs};
+use support::{
+    Ledgers, Outputs, block, count, kinds, lfe_and_object, mixed, objects, outputs, run,
+};
 
 /// Which output a kind is counted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,7 +241,7 @@ fn scenario(kind: LossKind) -> (Ledgers, Target) {
         // A payload at sample 9216, past the 6144 frames written.
         LossKind::EventBeyondEndDropped => (
             outputs(tag, &[(p(), 0), (moved(40), 9216)], &Outputs::default()),
-            Target::Adm,
+            Target::Both,
         ),
         // Table 20: zone index 6 is reserved.
         LossKind::ReservedZoneReadAsAll => {
@@ -344,6 +346,43 @@ fn the_plain_payload_loses_nothing() {
     let l = support::plain("plain", &[lfe_and_object()]);
     assert!(l.damf.is_empty(), "{:?}", kinds(&l.damf));
     assert!(l.adm.is_empty(), "{:?}", kinds(&l.adm));
+}
+
+/// `oa_md_version_bits` other than 0 (clause 5.6.0.1) and the two reserved
+/// bits of the trim element (clause 5.5.12) are reserved data, each a source of
+/// its own, once per change; a payload without a trim element leaves the
+/// second as it was.
+#[test]
+fn another_version_and_the_reserved_trim_bits_are_counted_once_per_change() {
+    let version = |v| oadec_synth::oamd::Payload {
+        version: v,
+        ..lfe_and_object()
+    };
+    let t = run(&[0, 1, 1, 4, 0, 4].map(version));
+    assert_eq!(kinds(&t.losses), [("reserved-data-dropped", 3)]);
+    assert_eq!(
+        t.losses.examples(LossKind::ReservedDataDropped),
+        [(0, 1536), (0, 4608), (0, 7680)]
+    );
+    let bits = |reserved| {
+        let mut p = lfe_and_object();
+        p.elements
+            .push(ElementMd::new(ElementBody::Trim(TrimElement {
+                warp_mode: 1,
+                reserved,
+                global_trim_mode: 0,
+                configs: Vec::new(),
+                disable_per_object: None,
+            })));
+        p
+    };
+    let none = lfe_and_object();
+    let t = run(&[bits(0), bits(1), none, bits(1), bits(2), bits(0), bits(2)]);
+    assert_eq!(kinds(&t.losses), [("reserved-data-dropped", 3)]);
+    assert_eq!(
+        t.losses.examples(LossKind::ReservedDataDropped),
+        [(0, 1536), (0, 6144), (0, 9216)]
+    );
 }
 
 // ---------------------------------------------------------------------------

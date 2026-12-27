@@ -916,8 +916,8 @@ MUTANTS = [
     ('the rows of a call of the DAMF writer written again with the next',
      'crates/oadec-spatial/src/damf.rs',
      """        self.rows.clear();
-        for row in rows {""",
-     """        for row in rows {"""),
+        let mut frames = 0;""",
+     """        let mut frames = 0;"""),
     ('the DAMF y coordinate, front and back swapped',
      'crates/oadec-spatial/src/program.rs',
      '    [(p[0] - 0.5) * 2.0, (0.5 - p[1]) * 2.0, p[2]]',
@@ -3455,8 +3455,10 @@ MUTANTS = [
                     (prev.position_code[2] + dz).clamp(-15, 15),
                 ];
             } else {
-                let x = (reader.read(6)? as i8).min(62);
-                let y = (reader.read(6)? as i8).min(62);
+                // 63 is past the wall. Clauses 5.6.1.1.8 and 5.6.1.1.9 limit
+                // the position with its extended step, not the code.
+                let x = reader.read(6)? as i8;
+                let y = reader.read(6)? as i8;
                 let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
                 let z = reader.read(4)? as i8;
                 r.position_code = [x, y, sign * z];
@@ -3512,8 +3514,10 @@ MUTANTS = [
                     (prev.position_code[2] + dz).clamp(-15, 15),
                 ];
             } else {
-                let x = (reader.read(6)? as i8).min(62);
-                let y = (reader.read(6)? as i8).min(62);
+                // 63 is past the wall. Clauses 5.6.1.1.8 and 5.6.1.1.9 limit
+                // the position with its extended step, not the code.
+                let x = reader.read(6)? as i8;
+                let y = reader.read(6)? as i8;
                 let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
                 let z = reader.read(4)? as i8;
                 r.position_code = [x, y, sign * z];
@@ -3916,13 +3920,13 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # caught by KA-6 DAMF: 2 -> 0
     ('round 7: P3 the DAMF writer not counting collapsed size axes',
      'crates/oadec-spatial/src/damf.rs',
-     'if s.size_axes_differ() {',
-     'if false {'),
+     '            && s.size_axes_differ()\n',
+     '            && false\n'),
     # caught by KA-6 ADM: 2 -> 0
     ('round 7: P3 the ADM writer not counting collapsed size axes',
      'crates/oadec-spatial/src/adm.rs',
-     'if s.size_axes_differ() {',
-     'if false {'),
+     '.filter(|((_, s), _)| s.size_axes_differ())',
+     '.filter(|_| false)'),
     # caught by reserved_trim_surround_codes_give_no_value
     ('round 7: P3 a reserved surround trim code given table 35 value',
      'crates/oadec-emdf/src/oamd.rs',
@@ -6098,8 +6102,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # a_change_of_trims_starts_where_its_payload_places_the_objects.
     ('r10-p13-eac3-render-trims-a-delay-off-their-events',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '                w.note_payload(o, crate::damf::payload_start(base, offset, o));',
-     '                w.note_payload(o, crate::damf::payload_start(base, offset, o) + 256);'),
+     'Ok(_) => w.note_payload(o, crate::damf::payload_start(base, offset, o)),',
+     'Ok(_) => w.note_payload(o, crate::damf::payload_start(base, offset, o) + 256),'),
     # round 10, P13 (2b, G8c B1): a render refused after it opened its files
     # takes every one of them away, the mono files of --split-mono as well,
     # not the pattern the summary names them by. Killer: cli_object_columns'
@@ -6321,8 +6325,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        if false {'),
     ('r10-p8t-eac3-payload-unnoted',
      'crates/oadec-engine/src/eac3_objects.rs',
-     '                w.note_payload(o, crate::damf::payload_start(base, offset, o));\n',
-     ''),
+     'Ok(_) => w.note_payload(o, crate::damf::payload_start(base, offset, o)),',
+     'Ok(_) => {}'),
     # round 10, P11: the outputs of a decode to samples (--format caf|w64,
     # --sample-format, --split-mono): the rule from floats to integers, the
     # clip report, the containers, the names and masks of the mono files,
@@ -8625,14 +8629,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      ''),
 
     # Round 18 P6: the ramp of a DAMF event against the file, not only the state.
-    ('r18-p6-ramp-against-the-state-alone',
-     'crates/oadec-spatial/src/damf.rs',
-     'if prev != Some(ramp) || in_file != Some(ramp) {',
-     'if prev != Some(ramp) {'),
-    ('r18-p6-ramp-against-the-file-alone',
-     'crates/oadec-spatial/src/damf.rs',
-     'if prev != Some(ramp) || in_file != Some(ramp) {',
-     'if in_file != Some(ramp) {'),
     # Round 18 P6: the full reading of enhanced coupling reads its channel unheard.
     ('r18-p6-full-reading-unheard-skips-the-coefficients',
      'crates/oadec-eac3/src/frame.rs',
@@ -11027,6 +11023,111 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/lib.rs',
      "                break 'decode Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES));\n",
      '                if let Some(path) = &report {\n                    std::fs::write(path, "")?;\n                }\n                break \'decode Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES));\n'),
+    # Round 19, P13: updates that are no event of an output.
+    ('r19-p13-an-update-is-against-the-state-before-it',
+     'crates/oadec-spatial/src/program.rs',
+     'held == Some(&self.state) && self.unasked()',
+     'false && self.unasked()'),
+    ('r19-p13-a-repetition-asked-for-is-left-out',
+     'crates/oadec-spatial/src/program.rs',
+     '.is_some_and(|p| *p != self.state)',
+     '.is_some()'),
+    ('r19-p13-adm-keeps-an-update-it-holds',
+     'crates/oadec-spatial/src/adm.rs',
+     'events.dedup_by(|(event, unasked), (before, _)| *unasked && event.1 == before.1);',
+     ''),
+    ('r19-p13-adm-leaves-out-a-repetition-asked-for',
+     'crates/oadec-spatial/src/adm.rs',
+     '*unasked && event.1 == before.1',
+     'event.1 == before.1'),
+    ('r19-p13-adm-size-axes-in-the-order-of-the-objects',
+     'crates/oadec-spatial/src/adm.rs',
+     '        collapsed.sort_unstable();\n',
+     ''),
+    ('r19-p13-an-event-without-a-field-is-written',
+     'crates/oadec-spatial/src/damf.rs',
+     'if text.len() == head && event.previous.as_ref() != Some(&event.state) {',
+     'if false {'),
+    ('r19-p13-an-event-at-the-end-is-written',
+     'crates/oadec-spatial/src/damf.rs',
+     '            if event.sample_pos < end {',
+     '            if event.sample_pos <= end {'),
+    ('r19-p13-an-event-overtakes-one-that-waits',
+     'crates/oadec-spatial/src/damf.rs',
+     'if self.held.is_empty() && event.sample_pos < self.reached {',
+     'if event.sample_pos < self.reached {'),
+    ('r19-p13-a-set-without-audio-is-not-told-its-end',
+     'crates/oadec-spatial/src/damf.rs',
+     '        self.end = Some(frames);',
+     '        let _ = frames;'),
+    ('r19-p13-a-set-without-audio-holds-every-event',
+     'crates/oadec-spatial/src/damf.rs',
+     'return self.reach(self.reached + rows.count() as u64);',
+     'return self.reach(self.reached);'),
+    ('r19-p13-an-update-left-out-has-a-place',
+     'crates/oadec-spatial/src/damf.rs',
+     'let at = last.unwrap_or(event.sample_pos);',
+     'let at = event.sample_pos;'),
+    ('r19-p13-an-update-left-out-is-forgotten',
+     'crates/oadec-spatial/src/damf.rs',
+     '            self.in_file.insert(event.id, (at, event.state.clone()));\n            return Ok(());',
+     '            let _ = at;\n            return Ok(());'),
+    ('r19-p13-metadata-only-does-not-end',
+     'crates/oadec-engine/src/damf.rs',
+     '            w.ends_at(frames);',
+     '            let _ = (w, frames);'),
+    ('r19-p13-metadata-only-truehd-frames-told-again',
+     'crates/oadec-engine/src/damf.rs',
+     'w.pass_frames(before + samples);',
+     'w.pass_frames(emitted);'),
+    ('r19-p13-metadata-only-eac3-frames-told-again',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'w.pass_frames(reached - rows_written);',
+     'w.pass_frames(reached);'),
+    ('r19-p13-metadata-only-eac3-with-the-delay',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     'let reached = core_samples.saturating_sub(DECODER_DELAY as u64);',
+     'let reached = core_samples;'),
+    ('r19-p13-a-refused-payload-is-not-named',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                        .get_or_insert_with(|| format!("frame {frame_index}: OAMD payload: {e}"));',
+     '                        .get_or_insert_with(|| format!("frame {frame_index}: {}", { let _ = &e; "" }));'),
+    ('r19-p13-position-code-63-is-not-named',
+     'crates/oadec-engine/src/scan.rs',
+     '            r.positions,\n',
+     '            0usize,\n'),
+    ('r19-p13-a-version-after-none-is-not-counted',
+     'crates/oadec-spatial/src/program.rs',
+     '        self.last_version = oamd.version;',
+     '        if oamd.version != 0 { self.last_version = oamd.version; }'),
+    ('r19-p13-another-version-is-not-counted',
+     'crates/oadec-spatial/src/program.rs',
+     'if !oamd.version_is_known() && oamd.version != self.last_version {',
+     'if false {'),
+    ('r19-p13-another-version-is-counted-every-time',
+     'crates/oadec-spatial/src/program.rs',
+     'if !oamd.version_is_known() && oamd.version != self.last_version {',
+     'if !oamd.version_is_known() {'),
+    ('r19-p13-the-reserved-trim-bits-are-not-counted',
+     'crates/oadec-spatial/src/program.rs',
+     'if trim.reserved != 0 && trim.reserved != self.last_reserved_trim_bits {',
+     'if false {'),
+    ('r19-p13-the-reserved-trim-bits-are-counted-every-time',
+     'crates/oadec-spatial/src/program.rs',
+     'if trim.reserved != 0 && trim.reserved != self.last_reserved_trim_bits {',
+     'if trim.reserved != 0 {'),
+    ('r19-p13-a-position-code-is-limited-before-its-step',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                let x = reader.read(6)? as i8;\n',
+     '                let x = (reader.read(6)? as i8).min(62);\n'),
+    ('r19-p13-a-position-code-past-the-wall-is-not-said',
+     'crates/oadec-emdf/src/oamd.rs',
+     '            && self.positions == 0\n',
+     ''),
+    ('r19-p13-a-flag-is-a-change-of-programme',
+     'crates/oadec-engine/src/oamd.rs',
+     'if !p.same_elements(&program) =>',
+     'if *p != program =>'),
 ]
 
 
@@ -11034,6 +11135,17 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
 # written so the record of what the suite was held to is not lost; the run
 # never applies them, and a name here may not come back in MUTANTS.
 RETIRED = [
+    # Round 19 writes the ramp of an event against what the file holds alone:
+    # an update that says it again is no event, so the state before it no
+    # longer has a say.
+    ('r18-p6-ramp-against-the-state-alone',
+     'crates/oadec-spatial/src/damf.rs',
+     'if prev != Some(ramp) || in_file != Some(ramp) {',
+     'if prev != Some(ramp) {'),
+    ('r18-p6-ramp-against-the-file-alone',
+     'crates/oadec-spatial/src/damf.rs',
+     'if prev != Some(ramp) || in_file != Some(ramp) {',
+     'if in_file != Some(ramp) {'),
     # Round 19 writes a DAMF set and an ADM file beside their names: one closure
     # makes the three files (r11-p7-atmos-file-unnamed), a file that is dropped
     # removes itself, a writer takes its own files away, and a set is handed on
