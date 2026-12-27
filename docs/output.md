@@ -372,7 +372,10 @@ output and of `--render`, `verify --trace-fifo`, and the event log of
 - **Devices, named pipes and named data streams of a Windows file** have no
   name a file can be moved onto, and are written as they are opened; what a
   failed run wrote there stays. `film.wav::$DATA` is the file `film.wav`.
-- **A name that ends in a separator** is that of a folder, and is refused.
+- **A name that ends in a separator** is that of a folder, and is refused. The
+  base name of a DAMF set or an ADM file has its extension added instead and
+  loses the separator: `-o film/` writes `film.atmos` and its two files, or
+  `film.wav`, beside a folder `film` and not in it.
 - **A file closed to writing** is refused before the decode, as is a folder in
   which no file can be made. On Unix the new file has the mode of the one it
   replaces; on Windows it has the permissions the folder gives a new file.
@@ -389,7 +392,10 @@ label of a channel or a member are no extension: `film.002.partial`,
 `film.p0.partial`. The partial set of `film` is the DAMF set `film.partial`:
 `film.partial.atmos`, `film.partial.atmos.metadata` and
 `film.partial.atmos.audio`, whose header names the files as they are, so that
-it opens as any other. Its three files have one number, the first that is free
+it opens as any other. To rename the set by hand, change the names after
+`metadata:` and `audio:` in its `.atmos` file with those of the files: left as
+they are, they lead to files that are gone, or to those of a later partial
+set. Its three files have one number, the first that is free
 for all of them. An earlier partial file is replaced. No other file of the
 command may have a name partial output of one of its files can take: `-o
 film.wav --report film.partial.wav` is refused before anything is opened, and
