@@ -5,6 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use oadec_engine::object_stream::{
+    ObjectEvent, ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, decode_object_reader,
+};
 use oadec_synth::bits::BitWriter;
 use oadec_synth::oamd::{
     BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
@@ -309,6 +312,30 @@ fn missing(report: &Value) -> Vec<(u64, Option<u64>, &str)> {
         .collect()
 }
 
+/// The gaps the object reader names after the first unit: the samples lost,
+/// where it says how many.
+#[derive(Default)]
+struct Gaps(Vec<Option<u64>>);
+
+impl ObjectSink for Gaps {
+    fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+        if let ObjectEvent::Finding(ObjectFinding::Gap { unit, samples, .. }) = event
+            && unit > 0
+        {
+            self.0.push(samples.map(u64::from));
+        }
+        Ok(())
+    }
+}
+
+/// Holds the gaps of the object reader to the places `verify` names.
+fn check_gaps(input: &Input<'_>, report: &Value) {
+    let mut gaps = Gaps::default();
+    decode_object_reader(input.bytes, &ObjectStreamOptions::default(), &mut gaps).unwrap();
+    let places: Vec<_> = missing(report).iter().map(|place| place.1).collect();
+    assert_eq!(gaps.0, places, "{}: the object reader", input.label);
+}
+
 fn run(command: &str, input: &Path, pipe: Option<&[u8]>, args: &[&str]) -> Output {
     let mut process = Command::new(env!("CARGO_BIN_EXE_oadec"));
     process.arg(command).arg(if pipe.is_some() {
@@ -568,6 +595,7 @@ fn verify_edit(edit: Edit, input: &Input<'_>, scene: &Scene) {
         .into_iter()
         .collect();
     assert_eq!(missing(&report), places, "{}", input.label);
+    check_gaps(input, &report);
     let skipped = findings(&report, "sync.skipped_bytes");
     assert_eq!(
         skipped.len(),
@@ -1306,6 +1334,7 @@ fn units_missing_beside_a_seamless_branch_keep_samples_and_events_together() {
                 .into_iter()
                 .collect();
             assert_eq!(missing(&report), expected, "{}: {report}", input.label);
+            check_gaps(&input, &report);
             check_pcm(&dir, &input, &scene, &order, false);
             check_objects(&dir, &input, &scene, &order, 48_000);
             check_render(&dir, &input, &scene, &order, false);
@@ -1420,6 +1449,16 @@ fn a_unit_that_does_not_read_is_not_missing() {
     let byte: usize = units[..23].iter().map(Vec::len).sum();
     let place = (byte as u64, Some(40), "output_timing");
     assert_eq!(missing(&verify(&units)), [place]);
+
+    // nor does it stand for one that is missing at another sampling rate
+    units.truncate(15);
+    let before = units.len();
+    let mut after = units_of(&Edit::ByteJoin.bytes(&Scene::new(96_000, SHORT)));
+    after.remove(3);
+    units.extend(after);
+    let byte: usize = units[..before + 7].iter().map(Vec::len).sum();
+    let place = (byte as u64, Some(80), "output_timing");
+    assert_eq!(missing(&verify(&units)), [place]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1464,6 +1503,24 @@ fn a_start_behind_repeated_units_is_named_where_the_whole_decode_has_it() {
             assert!(whole[sample * frame..] == tail, "{more:?} pipe={pipe}");
         }
     }
+    // a repeated unit that is damaged is silence, and not dropped
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let (unit, _) = AccessUnit::parse(&units[16], None).unwrap();
+    let segment = unit.segment_range(2);
+    units[16][segment.start + segment.len() / 2] ^= 0x55;
+    units.insert(16, units[16].clone());
+    std::fs::write(&path, units.concat()).unwrap();
+    for (presentation, sample) in [("2", 25 * 40), ("1", 24 * 40)] {
+        let (_, err) = {
+            let args = ["-p", presentation, "--start", "0.0195", "--format", "pcm"];
+            let args = [&args[..], &["-o", target.to_str().unwrap()]].concat();
+            let out = run("decode", &path, None, &args);
+            (0, String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let line = format!("starting at sample {sample} (");
+        assert!(err.contains(&line), "-p {presentation}: {err}");
+    }
+    std::fs::write(&path, &bytes).unwrap();
     // a start past the end tells how long the output is
     let (code, err) = {
         let args = ["-p", "2", "--start", "9", "-o", target.to_str().unwrap()];

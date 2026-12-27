@@ -106,6 +106,12 @@ pub struct Branch {
     pub conditions: BranchConditions,
     /// Delivery evidence that makes this same-rate jump invalid.
     pub delivery_shortfall: Option<TimingShortfall>,
+    /// The access units stopped arriving for more than 75 ms at one between
+    /// the last restart header and this one, where no branch can be. It says
+    /// that units are missing there and is no part of the verdict: a wait of
+    /// half the range of the clock and more leaves the conditions above
+    /// nothing to judge this jump by.
+    pub stopped_before: bool,
 }
 
 /// The first suspect access unit of a restart interval and its sample shortfall.
@@ -164,6 +170,8 @@ pub struct TimingModel {
     prev_advance: Option<u32>,
     first_late: Option<TimingShortfall>,
     first_short_wait: Option<u64>,
+    /// See [`Branch::stopped_before`].
+    stopped: bool,
     input_jump: bool,
     /// Implied output timing of the current access unit per substream.
     implied: [Option<u16>; MAX_PRESENTATIONS],
@@ -232,6 +240,7 @@ impl TimingModel {
             prev_advance: None,
             first_late: None,
             first_short_wait: None,
+            stopped: false,
             input_jump: false,
             implied: [None; MAX_PRESENTATIONS],
             last_output_timing: [None; MAX_PRESENTATIONS],
@@ -390,6 +399,7 @@ impl TimingModel {
             self.advance = Some(advance);
             let late = self.first_late.take();
             let short_wait = self.first_short_wait.take();
+            let stopped_before = std::mem::take(&mut self.stopped);
             let mut delivery_shortfall = None;
             if !self.rate_changed_this_unit {
                 if r.output_delta.is_some_and(|delta| {
@@ -451,6 +461,7 @@ impl TimingModel {
                     advance,
                     conditions,
                     delivery_shortfall,
+                    stopped_before,
                 };
                 self.valid_branch_this_unit = branch.is_valid();
                 if branch.is_valid() {
@@ -515,6 +526,7 @@ impl TimingModel {
         self.prev_length_words = self.length_words;
         self.prev_fifo = self.fifo;
         self.prev_peak_data_rate = self.config.peak_data_rate;
+        self.stopped |= !self.judged_this_unit && self.interval > self.config.samples_per_75ms();
         if let Some(current) = self.advance {
             // A wait shorter than one unit makes advance negative. With an
             // input interval below half a turn, it wraps into the upper half.
@@ -665,7 +677,7 @@ mod tests {
             m.restart_header(substream, 1000 + spa + advance);
         }
         m.end_unit();
-        m.begin_unit(1000 + interval, 1);
+        m.begin_unit(1000u16.wrapping_add(interval), 1);
         m.end_unit();
         m
     }
@@ -778,6 +790,42 @@ mod tests {
         again.begin_unit(1000 + 240, 1);
         again.end_unit();
         assert_eq!(again.pending_missed_output().map(|late| late.unit), Some(1));
+    }
+
+    #[test]
+    fn a_jump_behind_units_that_stopped_arriving_says_so() {
+        for (interval, stopped, valid) in [
+            (3600, false, false),
+            (3601, true, true),
+            (32_760, true, false),
+            // the wait has wrapped, and the conditions see a branch
+            (32_800, true, true),
+            (65_480, true, true),
+        ] {
+            let mut m = before_restart(cfg(), 120, interval);
+            let input = 1000u16.wrapping_add(interval);
+            m.begin_unit(input.wrapping_add(40), 1);
+            // as much of the output is gone as of the input
+            let output = input.wrapping_add(40 + 160);
+            let b = m.restart_header(0, output).branch.expect("output jump");
+            assert_eq!(b.output_delta, interval - 40);
+            assert_eq!(b.stopped_before, stopped, "{interval}: {b:?}");
+            assert_eq!(b.is_valid(), valid, "{interval}: {b:?}");
+            m.end_unit();
+            // told at one restart header, and not at the one after it
+            m.begin_unit(input.wrapping_add(80), 1);
+            let b = m
+                .restart_header(0, output.wrapping_add(80))
+                .branch
+                .expect("output jump");
+            assert!(!b.stopped_before, "{interval}: {b:?}");
+        }
+        // a branch that opens behind a pause has stopped at none before it
+        let mut m = TimingModel::new(cfg());
+        run_continuous(&mut m, 1000, 1160, 8);
+        m.begin_unit(1000 + 5000, 1);
+        let b = m.restart_header(0, 1160 + 5000).branch.expect("a jump");
+        assert!(b.input_jump && !b.stopped_before, "{b:?}");
     }
 
     #[test]

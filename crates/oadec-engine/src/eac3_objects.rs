@@ -1688,6 +1688,7 @@ impl JocStream {
             self.groups_before = self.last_group.map_or(0, |unit| unit + 1);
             self.decoder = Self::new_decoder(self.policy);
             self.rate_changed = true;
+            self.joc_counter = JocCounter::default();
         }
         self.decoder.push_input(input)?;
         self.groups(out)
@@ -1751,7 +1752,7 @@ impl JocStream {
 
     /// Tells the bytes skipped before the group that begins at `start`, and
     /// those of its own frames. `lack` is what the sequence counter shows is
-    /// missing before the group, in samples ([`JocCounter::group`]).
+    /// missing before the group, in samples ([`JocCounter::frame`]).
     fn tell_gaps(
         &mut self,
         unit: u64,
@@ -1777,9 +1778,11 @@ impl JocStream {
         let unit = frame.index;
         let rate = frame.core().header.sample_rate;
         let carrier = &frame.metadata_part().decoded;
-        let crc = if carrier.crc_concealed {
+        // where the carrier would not decode, `carrier` is another frame
+        let undecoded = frame.undecoded_carrier_crc;
+        let crc = if undecoded.is_none() && carrier.crc_concealed {
             CarrierCrc::Concealed
-        } else if frame.undecoded_carrier_crc.unwrap_or(carrier.crc_ok) {
+        } else if undecoded.unwrap_or(carrier.crc_ok) {
             CarrierCrc::Valid
         } else {
             CarrierCrc::Failed
@@ -1787,8 +1790,8 @@ impl JocStream {
         let payloads = programme_payloads(frame, SparseReading::Measured);
         let lack = self
             .joc_counter
-            .group(frame.offset, payloads.joc_seq)
-            .map(|groups| groups.map(|n| (n * frame.samples() as u64) as u32));
+            .frame(frame, payloads.joc_seq)
+            .map(|samples| samples.map(|n| n as u32));
         let header = payloads.joc_header();
         let metadata = if self.programme.is_some() {
             payloads
@@ -1871,7 +1874,8 @@ impl JocStream {
             .iter()
             .filter(|part| {
                 let decoded = &part.decoded;
-                !std::ptr::eq(decoded, carrier) && (!decoded.crc_ok || decoded.concealed)
+                let other = undecoded.is_some() || !std::ptr::eq(decoded, carrier);
+                other && (!decoded.crc_ok || decoded.concealed)
             })
             .count();
         out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
@@ -1887,7 +1891,7 @@ impl JocStream {
         )?;
         out.damaged(
             unit,
-            u64::from(carrier.concealed && !carrier.crc_concealed),
+            u64::from(undecoded.is_none() && carrier.concealed && !carrier.crc_concealed),
             "E-AC-3 carrier concealed",
         )?;
         out.damaged(
@@ -2506,11 +2510,11 @@ pub fn write_as(
             frames_without_oamd += 1;
         }
         let frame_start = core_samples;
-        if let Some(groups) = joc_counter.group(frame.offset, joc_seq) {
+        if let Some(samples) = joc_counter.frame(frame, joc_seq) {
             tally.missing.push(Missing {
                 byte_offset: frame.offset,
                 sample: Some(frame_start),
-                samples: groups.map(|n| n * frame.samples() as u64),
+                samples,
                 filled: false,
                 basis: MissingBasis::JocSequence,
             });

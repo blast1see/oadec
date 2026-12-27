@@ -1787,20 +1787,27 @@ the report of a core decode in `missing` and `missing_count`, with
 `joc_sequence_counter` as the `basis`. `verify` gives the sample a decode of
 the core would write at. No sample, verdict or exit code changes with it.
 
-`verify` holds a syncframe to the sync word after it, so that a whole one
-right before other bytes is among the bytes it skips, where a decode reads it.
-The counter then does not follow on in `verify`, and the length it gives is
-not known.
+`verify`, with `--decode` or without, holds a syncframe to the sync word
+after it, so that a whole one right before other bytes is among the bytes it
+skips, where a decode reads it. The counter then does not follow on in
+`verify`, and the length is not known where the bytes skipped since the last
+payload had room for the shortest frame group so far. A decode under
+`--on-crc-error decode` reads the stream the same way.
 
-A length is the shortest the counter allows, modulo 1 023 groups. It is not
+A length is the shortest the counter allows, modulo 1 023 groups: a cut may be
+any number of turns longer. It is not
 known (`null`) where the counter moves on by more than half a turn, which is
 as well a step back (a group that came twice, or a stream laid behind a part
-of itself), and where the bytes since the last payload would hold more than
-half a turn. A counter of 0 begins another stream, so what is missing before
+of itself), where the bytes between the groups since the last payload would
+hold more than half a turn, and where a group had more than one JOC payload,
+so that a step of the counter is no group. Groups that changed places are told
+as places of their own, though none is missing. A counter of 0 begins another stream, so what is missing before
 it is not told, and neither is what is missing at the end. A group whose
 payload does not read, or that is concealed, is there and is counted. In a
 stream without JOC nothing counts the frames: skipped bytes are told as a
-place of unknown length (`skipped_bytes`).
+place of unknown length (`skipped_bytes`). At a change of the sampling
+frequency another stream begins, with a counter of its own; a decode that ends
+there tells nothing of what is behind it.
 
 An output is never filled there. The groups after the place follow the ones
 before it, and their object metadata stays on their samples.

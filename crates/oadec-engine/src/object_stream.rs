@@ -10,7 +10,7 @@ use oadec_truehd::{
 };
 
 use crate::{
-    damf, decode,
+    damf,
     eac3_objects::JocStream,
     pipeline::{Ac3Gap, Codec, Framed, Head, LostFrame, Once, Pass, PassEnd, Stage, UnitRef},
 };
@@ -776,20 +776,19 @@ impl TrueHdStream {
             })?;
         }
         let clock_gap = timing.unit_gap().filter(|_| parsed.is_ok());
+        let lack = crate::missing::before_unit(
+            unit.gap_before.map(|gap| gap.bytes),
+            delta,
+            judged,
+            self.good_bytes as f64 / self.good_units as f64,
+            samples_per_unit,
+        );
+        let samples = lack.map(|(samples, _)| samples.map(|n| n as u32));
         if let Some(gap) = unit.gap_before {
-            let average = self.good_bytes as f64 / self.good_units as f64;
-            let samples = clock_gap.or_else(|| {
-                delta
-                    .and_then(|d| decode::gap_samples(d, gap.bytes, average, samples_per_unit))
-                    .map(|n| n as u32)
-            });
-            out.gap(index, gap.offset, gap.bytes, samples)?;
-        } else if let Some(samples) = clock_gap {
-            out.gap(index, unit.offset, 0, Some(samples))?;
-        } else if let Some((samples, _)) =
-            crate::missing::before_unit(None, delta, judged, 0.0, samples_per_unit)
-        {
-            out.gap(index, unit.offset, 0, samples.map(|n| n as u32))?;
+            // the clock follows on where the bytes held nothing
+            out.gap(index, gap.offset, gap.bytes, samples.unwrap_or(Some(0)))?;
+        } else if samples.is_some() || clock_gap.is_some() {
+            out.gap(index, unit.offset, 0, samples.flatten())?;
         }
         if !damaged {
             self.good_units += 1;

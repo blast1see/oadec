@@ -10,11 +10,13 @@
 //! verdict and no exit code. Both counts wrap, the counter after 1023 frames
 //! and the clock after 65 536 samples, so a length is the shortest that fits
 //! them. The clock is read at a restart header alone: what it shows is
-//! missing between the one before and that one. Where what is beside it contradicts that length, or the count reads
-//! as gone back, the length is `None`: not known, and not guessed.
+//! missing between the one before and that one. Where what is beside it
+//! contradicts that length, or the count reads as gone back, the length is
+//! `None`: not known, and not guessed.
 
 use std::io::{self, Write};
 
+use oadec_eac3::ProgramFrame;
 use oadec_truehd::timing::Branch;
 use serde_json::Value;
 
@@ -128,9 +130,10 @@ pub(crate) fn print(places: &[Missing], count: u64, out: &mut dyn Write) -> io::
     for missing in places.iter().take(SAID) {
         writeln!(out, "missing: {missing}")?;
     }
-    let more = count - places.len().min(SAID) as u64;
+    let more = count.saturating_sub(places.len().min(SAID) as u64);
     if more > 0 {
-        writeln!(out, "missing: {more} more places")?;
+        let s = if more == 1 { "" } else { "s" };
+        writeln!(out, "missing: {more} more place{s}")?;
     }
     Ok(())
 }
@@ -144,14 +147,21 @@ pub(crate) fn print(places: &[Missing], count: u64, out: &mut dyn Write) -> io::
 /// and is counted.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct JocCounter {
-    /// The counter of the last payload.
+    /// The counter of the last payload, and how many values of it the frame
+    /// group of that one took.
     last: Option<u16>,
-    /// Frame groups since the one it was in.
+    steps: u64,
+    /// Since that group: the frame groups, the bytes between them, and those
+    /// of [`Self::skip`].
     since: u64,
-    /// Where the first group and the last began, and how many there were.
-    first_offset: u64,
-    last_offset: u64,
+    between: u64,
+    skipped: u64,
+    /// Where the last group ended.
+    end: u64,
+    /// The groups so far, their own bytes, and those of the shortest.
     groups: u64,
+    bytes: u64,
+    shortest: u64,
 }
 
 impl JocCounter {
@@ -159,37 +169,57 @@ impl JocCounter {
     /// for the first frame of a stream (TS 103 420 clause 6.3.3.3).
     const TURN: u64 = 1023;
 
-    /// Takes the frame group that begins at byte `offset`, with the counters
-    /// of its first and last JOC payload, and gives the frame groups missing
-    /// before it: `Some(None)` where something does not follow on and how
-    /// much is missing is not known.
+    /// Takes `frame`, with the counters of its first and last JOC payload,
+    /// and gives the samples missing before it: `Some(None)` where something
+    /// does not follow on and how much is missing is not known.
     #[allow(
         clippy::option_option,
         reason = "nothing missing, or an unknown length"
     )]
-    pub(crate) fn group(
+    pub(crate) fn frame(
         &mut self,
-        offset: u64,
+        frame: &ProgramFrame,
         payloads: Option<(u16, u16)>,
     ) -> Option<Option<u64>> {
-        let stride = offset.saturating_sub(self.last_offset);
-        let covered = self.last_offset - self.first_offset;
-        let between = self.groups.saturating_sub(1);
-        if self.groups == 0 {
-            self.first_offset = offset;
+        let own = frame.parts.iter();
+        let own = own.map(|part| part.decoded.header.frame_bytes as u64).sum();
+        let groups = self.group(frame.offset, own, payloads)?;
+        Some(groups.map(|n| n * frame.samples() as u64))
+    }
+
+    /// [`Self::frame`] of the group that begins at byte `offset` and has
+    /// `own` bytes, in frame groups.
+    #[allow(clippy::option_option, reason = "as in `Self::frame`")]
+    fn group(
+        &mut self,
+        offset: u64,
+        own: u64,
+        payloads: Option<(u16, u16)>,
+    ) -> Option<Option<u64>> {
+        let (groups, bytes, shortest) = (self.groups, self.bytes, self.shortest);
+        if groups > 0 {
+            self.between = self.between.saturating_add(offset.saturating_sub(self.end));
         }
-        self.last_offset = offset;
+        self.end = offset.saturating_add(own);
         self.groups += 1;
+        self.bytes = bytes.saturating_add(own);
+        self.shortest = if groups == 0 { own } else { shortest.min(own) };
         self.since += 1;
         let (first, last) = payloads?;
         let since = std::mem::take(&mut self.since);
+        let between = std::mem::take(&mut self.between);
+        let skipped = std::mem::take(&mut self.skipped);
+        let steps = (u64::from(last) + Self::TURN - u64::from(first)) % Self::TURN + 1;
+        let steps_before = std::mem::replace(&mut self.steps, steps);
         let before = u64::from(self.last.replace(last)?);
+        // a group without a payload that reads is taken for one like the last
+        let on = 1 + (since - 1) * steps_before;
         // 0 opens a stream: what comes before it is another one, and a frame
         // after some that hold 0 may be the first that counts
-        if first == 0 || (before == 0 && u64::from(first) <= since) {
+        if first == 0 || (before == 0 && u64::from(first) <= on) {
             return None;
         }
-        let expected = (before + Self::TURN - 1 + since) % Self::TURN + 1;
+        let expected = (before + Self::TURN - 1 + on) % Self::TURN + 1;
         let missing = (u64::from(first) + Self::TURN - expected) % Self::TURN;
         if missing == 0 {
             return None;
@@ -197,22 +227,20 @@ impl JocCounter {
         // more than half a turn on is as well a step back, and bytes for
         // more than half a turn say that the counter may have come round
         let half = Self::TURN / 2;
-        let skipped_a_turn = between > 0 && stride * between > covered * half;
-        Some((missing <= half && !skipped_a_turn).then_some(missing))
+        let room_for_a_turn =
+            u128::from(between) * u128::from(groups) > u128::from(bytes) * u128::from(half);
+        let one_a_group = steps == 1 && steps_before == 1;
+        // and a group that was skipped is not missing
+        let skipped_a_group = skipped > 0 && skipped >= shortest;
+        let known = missing <= half && one_a_group && !room_for_a_turn && !skipped_a_group;
+        Some(known.then_some(missing))
     }
 
-    /// The bytes a frame group takes, those skipped before one among them; 0
-    /// before two were taken.
-    pub(crate) const fn group_bytes(&self) -> u64 {
-        match self.groups {
-            0 | 1 => 0,
-            n => (self.last_offset - self.first_offset) / (n - 1),
-        }
-    }
-
-    /// Whether no frame group was taken yet.
-    pub(crate) const fn is_new(&self) -> bool {
-        self.groups == 0
+    /// Tells it of `bytes` skipped before the group taken next, among which
+    /// there may be a whole one: a reader that holds a syncframe to the sync
+    /// word after it skips one right before bytes of no frame.
+    pub(crate) fn skip(&mut self, bytes: u64) {
+        self.skipped = self.skipped.saturating_add(bytes);
     }
 
     /// Whether a payload with a counter was met.
@@ -227,8 +255,11 @@ impl JocCounter {
 /// is from the one the units before it imply, and `branch` how the timing
 /// model judged the unit.
 ///
-/// A valid seamless branch is never one: its clocks move because two streams
-/// meet there, and units lost right before it read the same.
+/// A valid seamless branch is none by itself: its clocks move because two
+/// streams meet there, and units lost right before it read the same. Where
+/// the units stopped arriving at one before it that began no branch, units
+/// are missing there, and with enough of them the clock behind them reads as
+/// a valid branch.
 pub(crate) fn before_unit(
     skipped: Option<u64>,
     delta: Option<u16>,
@@ -248,12 +279,23 @@ pub(crate) fn before_unit(
             Some(None) | None => Some((None, MissingBasis::SkippedBytes)),
         };
     }
-    let branch = branch.filter(|b| !b.is_valid() && !b.rate_change)?;
+    let branch = branch?;
     let delta = u32::from(delta?);
+    let whole = delta.is_multiple_of(samples_per_unit);
+    if branch.stopped_before && delta != 0 {
+        // the clocks of a branch at this header may have moved as well
+        let here = branch.input_jump || branch.rate_change;
+        let known = whole && delta < 0x8000 && !here;
+        let length = known.then_some(u64::from(delta));
+        return Some((length, MissingBasis::OutputTiming));
+    }
+    if branch.is_valid() || branch.rate_change {
+        return None;
+    }
     // Two timelines that meet do not meet a whole number of units apart. Nor
     // is a clock that went back by whole units, as at a unit that comes twice,
     // a whole number of units forward: its range is no multiple of one.
-    if delta == 0 || !delta.is_multiple_of(samples_per_unit) {
+    if delta == 0 || !whole {
         return None;
     }
     // units lost between two restart headers leave the output timing behind
@@ -279,7 +321,7 @@ mod tests {
         let mut counter = JocCounter::default();
         seqs.iter()
             .enumerate()
-            .map(|(i, seq)| counter.group(i as u64 * 100, seq.map(|s| (s, s))))
+            .map(|(i, seq)| counter.group(i as u64 * 100, 100, seq.map(|s| (s, s))))
             .collect()
     }
 
@@ -328,25 +370,85 @@ mod tests {
 
     #[test]
     fn bytes_for_more_than_half_a_turn_leave_the_length_open() {
+        // groups of 100 bytes in a row, up to byte 400
         let mut counter = JocCounter::default();
         for i in 0..4u16 {
-            assert_eq!(
-                counter.group(u64::from(i) * 100, Some((i + 1, i + 1))),
-                None
-            );
+            let taken = counter.group(u64::from(i) * 100, 100, Some((i + 1, i + 1)));
+            assert_eq!(taken, None);
         }
-        let mut near = counter.clone();
-        assert_eq!(near.group(300 + 100 * 511, Some((6, 6))), Some(Some(1)));
-        assert_eq!(counter.group(300 + 100 * 512, Some((6, 6))), Some(None));
+        let room = 400 + 100 * 511;
+        assert_eq!(
+            counter.clone().group(room, 100, Some((6, 6))),
+            Some(Some(1))
+        );
+        assert_eq!(
+            counter.clone().group(room + 1, 100, Some((6, 6))),
+            Some(None)
+        );
+        // the bytes before a group without a payload count as well, and only
+        // up to the next payload
+        assert_eq!(counter.group(room + 1, 100, None), None);
+        assert_eq!(counter.group(room + 101, 100, Some((7, 7))), Some(None));
+        assert_eq!(counter.group(room + 201, 100, Some((9, 9))), Some(Some(1)));
+        // one group says how long a group is
+        let mut first = JocCounter::default();
+        assert_eq!(first.group(0, 100, Some((1, 1))), None);
+        assert_eq!(first.group(60_000, 100, Some((3, 3))), Some(None));
     }
 
     #[test]
-    fn a_group_of_two_payloads_is_followed_by_the_one_after_the_second() {
+    fn no_bytes_are_too_many_to_count() {
         let mut counter = JocCounter::default();
-        assert_eq!(counter.group(0, Some((1, 2))), None);
-        assert_eq!(counter.group(100, Some((3, 4))), None);
-        assert_eq!(counter.group_bytes(), 100);
-        assert_eq!(counter.group(200, Some((6, 6))), Some(Some(1)));
+        assert_eq!(counter.group(5, 1, Some((1, 1))), None);
+        assert_eq!(counter.group(u64::MAX, 1, None), None);
+        // offsets that go back leave no bytes between the groups
+        assert_eq!(counter.group(0, u64::MAX, None), None);
+        assert_eq!(counter.group(9, u64::MAX, Some((5, 5))), Some(Some(1)));
+        counter.skip(u64::MAX);
+        counter.skip(u64::MAX);
+        assert_eq!(counter.group(9, 1, Some((7, 7))), Some(None));
+    }
+
+    #[test]
+    fn a_whole_group_among_skipped_bytes_is_not_missing() {
+        let after = |skipped: &[u64], held: bool| {
+            let mut counter = JocCounter::default();
+            assert_eq!(counter.group(0, 120, Some((1, 1))), None);
+            assert_eq!(counter.group(120, 80, Some((2, 2))), None);
+            let mut seq = 4;
+            for (i, bytes) in skipped.iter().enumerate() {
+                counter.skip(*bytes);
+                if held && i == 0 {
+                    assert_eq!(counter.group(300, 100, None), None);
+                    seq += 1;
+                }
+            }
+            counter.group(500, 100, Some((seq, seq))).unwrap()
+        };
+        // the shortest group had 80 bytes
+        assert_eq!(after(&[], false), Some(1));
+        assert_eq!(after(&[79], false), Some(1));
+        assert_eq!(after(&[80], false), None);
+        assert_eq!(after(&[40, 40], false), None);
+        assert_eq!(after(&[80], true), None);
+    }
+
+    #[test]
+    fn a_group_of_two_payloads_is_two_steps_of_the_counter() {
+        let mut counter = JocCounter::default();
+        let mut at = 0;
+        let mut take = |payloads| {
+            at += 100;
+            counter.group(at, 100, payloads)
+        };
+        assert_eq!(take(Some((1022, 1023))), None);
+        assert_eq!(take(Some((1, 2))), None);
+        assert_eq!(take(None), None);
+        assert_eq!(take(Some((5, 6))), None);
+        assert_eq!(take(Some((9, 10))), Some(None));
+        assert_eq!(take(Some((12, 12))), Some(None));
+        assert_eq!(take(Some((14, 14))), Some(Some(1)));
+        assert_eq!(take(Some((16, 17))), Some(None));
     }
 
     fn branch(input_jump: bool, delta: u16) -> Branch {
@@ -360,6 +462,7 @@ mod tests {
             advance: 0,
             conditions: BranchConditions::default(),
             delivery_shortfall: None,
+            stopped_before: false,
         }
     }
 
@@ -386,6 +489,37 @@ mod tests {
             ..branch(true, 6_200)
         };
         assert_eq!(clock(short), Some((Some(6_200), timing)));
+    }
+
+    #[test]
+    fn units_that_stopped_arriving_before_a_jump_are_gone_whatever_it_reads_as() {
+        let timing = MissingBasis::OutputTiming;
+        let sound = BranchConditions {
+            advance_step: true,
+            fifo_duration: true,
+            within_75ms: true,
+            data_rate: true,
+        };
+        for (delta, input_jump, rate_change, samples) in [
+            (32_760, false, false, Some(32_760)),
+            (32_800, false, false, None),
+            (6_224, false, false, None),
+            (32_760, true, false, None),
+            (32_760, false, true, None),
+        ] {
+            let stopped = Branch {
+                conditions: sound,
+                rate_change,
+                stopped_before: true,
+                ..branch(input_jump, delta)
+            };
+            assert_eq!(clock(stopped), Some((samples, timing)), "{delta}");
+        }
+        let still = Branch {
+            stopped_before: true,
+            ..branch(true, 0)
+        };
+        assert_eq!(clock(still), None);
     }
 
     #[test]
@@ -460,6 +594,9 @@ mod tests {
             "missing: 1536 samples before byte 1 (output sample 2), by the JOC sequence counter, modulo 1023 frames"
         );
         assert_eq!((lines.len(), lines[20]), (21, "missing: 280 more places"));
+        let mut one_more = Vec::new();
+        print(&list.kept()[..21], 21, &mut one_more).unwrap();
+        assert!(one_more.ends_with(b"\nmissing: 1 more place\n"));
         let mut findings = Findings::default();
         findings.miss(place(900));
         list.tell(&mut findings);

@@ -1,14 +1,13 @@
 //! The TrueHD object clock, with bounded segment replay for ambiguous headers.
 
 use anyhow::{Result, bail};
-use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, xor_bytes};
-use oadec_truehd::segment::{PARITY_XOR, TERMINATOR};
+use oadec_truehd::segment::TERMINATOR;
 use oadec_truehd::{
     AccessUnit, ParserState, RestartHeader, SampleBuffer, Segment, StreamConfig, StreamTiming,
     TimingModel, Unit,
 };
 
-use crate::decode::{gap_samples, source_of};
+use crate::decode::{gap_samples, segment_checks, source_of};
 
 #[derive(Default)]
 pub(super) struct Clock {
@@ -202,17 +201,6 @@ impl Clock {
             late_channel_change,
         }))
     }
-}
-
-fn segment_checks(segment: &[u8], crc_present: bool) -> bool {
-    if !crc_present {
-        return true;
-    }
-    let Some((body, &[parity, crc])) = segment.split_last_chunk::<2>() else {
-        return false;
-    };
-    (xor_bytes(body) ^ PARITY_XOR == parity)
-        && CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, body) == crc
 }
 
 fn looks_like_trim(segment: &[u8], crc_present: bool) -> bool {
