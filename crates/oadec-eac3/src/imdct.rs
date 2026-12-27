@@ -251,6 +251,13 @@ impl Imdct {
     ) {
         let mut x = [0.0f64; 512];
         self.windowed(coeffs, blksw, &mut x);
+        Self::overlap(&x, delay, out);
+    }
+
+    /// Overlap-adds the windowed block `x` with the one before it, held in
+    /// `delay`: the second half of [`Self::process`].
+    #[inline]
+    pub(crate) fn overlap(x: &[f64; 512], delay: &mut [f64; N2], out: &mut [f64; N2]) {
         for n in 0..N2 {
             out[n] = 2.0 * (x[n] + delay[n]);
             delay[n] = x[N2 + n];

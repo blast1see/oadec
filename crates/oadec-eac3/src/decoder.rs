@@ -686,9 +686,11 @@ impl Decoder {
                             before: self.delay[ch].map(|v| (2.0 * v) as f32),
                             own: std::array::from_fn(|n| (2.0 * x[n]) as f32),
                         });
+                        Imdct::overlap(&x, &mut self.delay[ch], &mut out);
+                    } else {
+                        self.imdct
+                            .process(&block.coeffs[ch], blksw, &mut self.delay[ch], &mut out);
                     }
-                    self.imdct
-                        .process(&block.coeffs[ch], blksw, &mut self.delay[ch], &mut out);
                     pcm_ch.extend(out.iter().map(|&v| v as f32));
                 }
             }

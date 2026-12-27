@@ -339,7 +339,7 @@ enum Part {
     Two(u16, u16),
     /// One whose payload ends after its counter, under a checksum that holds.
     Broken(u16),
-    /// One with two payloads, of which the second ends after its counter.
+    /// One with two payloads, of which the second ends before its counter.
     Half(u16),
     /// One whose payload has a reserved extension, of which a decode takes
     /// the header and not the counter.
@@ -460,6 +460,10 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
             &[Group(5), Group(6), Half(9), Group(10), Group(11)],
             &[Err(not_known)],
         ),
+        (
+            &[Group(4), Group(5), Broken(6), Group(9), Group(10)],
+            &[Err("a payload beside it does not read")],
+        ),
         // nor where a counter counts payloads and not groups
         (
             &[Two(1, 2), Two(3, 4), Two(7, 8), Two(9, 10)],
@@ -516,7 +520,7 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
                 Group(seq) | Damaged(seq) => group(groups, &[seq]),
                 Broken(seq) => made(groups, &[seq], all, 0, 5),
                 Other(seq) => made(groups, &[seq], 3, 0, all),
-                Half(seq) => made(groups, &[seq, seq + 1], all, 0, 5),
+                Half(seq) => made(groups, &[seq, seq + 1], all, 0, 1),
                 Two(first, last) => group(groups, &[first, last]),
                 Extended(seq) => made(groups, &[seq], all, 1, all),
                 Bare => group(groups, &[]),
@@ -612,11 +616,18 @@ fn both_substreams_are_parted_at_a_place() {
     // whose counter the report takes.
     let damaged = "a frame beside it fails its checksum";
     let not_known = "its length is not known";
-    for (group, reason) in [(gone.start - 1, damaged), (gone.start, not_known)] {
+    // A decode that takes the damaged core all the same reads it there.
+    let decode = Some(OnCrcError::Decode);
+    for (group, policy, reason) in [
+        (gone.start - 1, None, damaged),
+        (gone.start, None, not_known),
+        (gone.start - 1, decode, damaged),
+        (gone.start, decode, damaged),
+    ] {
         let mut bytes = cut.clone();
         let core_ends = carrier::groups(&cut).unwrap()[group][1].0;
         bytes[core_ends - 3] ^= 1;
-        let left = core(&bytes, true, None);
+        let left = core(&bytes, true, policy);
         let why: Vec<_> = left.missing.iter().map(|m| m.unfilled).collect();
         assert_eq!(why, [Some(reason)], "{group}: {:?}", left.missing);
         assert_eq!(left.len(), (groups - gone.len()) * GROUP, "{group}");
