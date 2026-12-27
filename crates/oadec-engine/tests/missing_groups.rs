@@ -169,6 +169,7 @@ fn objects_after_missing_groups_stay_on_their_samples() {
             sample: Some((keep * GROUP) as u64),
             samples: Some(samples as u64),
             filled: false,
+            unfilled: None,
             basis: MissingBasis::JocSequence,
         };
         let set = |bytes: &[u8], from: usize, back: usize, which: &str| -> Vec<_> {

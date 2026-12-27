@@ -58,6 +58,7 @@ pub mod eac3;
 pub mod eac3_objects;
 pub mod emdf;
 mod erasure;
+mod fill;
 pub mod hrir;
 pub mod info;
 pub mod input;

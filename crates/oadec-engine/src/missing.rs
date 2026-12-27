@@ -51,6 +51,9 @@ impl std::fmt::Display for Missing {
         if self.filled {
             write!(f, "; filled with silence")?;
         }
+        if let Some(why) = self.unfilled {
+            write!(f, "; not filled: {why}")?;
+        }
         Ok(())
     }
 }
@@ -62,6 +65,7 @@ impl std::fmt::Display for Missing {
 pub struct MissingList {
     kept: Vec<Missing>,
     count: u64,
+    filled: u64,
     /// One that was not kept is not filled.
     others_unfilled: bool,
 }
@@ -70,6 +74,7 @@ impl MissingList {
     /// Counts a place, and keeps it if there is room.
     pub fn push(&mut self, missing: Missing) {
         self.count += 1;
+        self.filled += u64::from(missing.filled);
         if self.kept.len() < MISSING_LISTED {
             self.kept.push(missing);
         } else {
@@ -102,6 +107,12 @@ impl MissingList {
     #[must_use]
     pub const fn count(&self) -> u64 {
         self.count
+    }
+
+    /// How many of them were filled with silence.
+    #[must_use]
+    pub const fn filled(&self) -> u64 {
+        self.filled
     }
 
     /// The kept places as a report has them.
@@ -442,6 +453,7 @@ mod tests {
             sample: Some(n * 2),
             samples: Some(1536),
             filled: false,
+            unfilled: None,
             basis: MissingBasis::JocSequence,
         };
         let mut list = MissingList::default();

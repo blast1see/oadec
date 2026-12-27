@@ -84,6 +84,8 @@ pub struct Missing {
     pub samples: Option<u64>,
     /// The output holds silence of that length in its place.
     pub filled: bool,
+    /// Why a decode that was asked to fill it left it as it is.
+    pub unfilled: Option<&'static str>,
     pub basis: MissingBasis,
 }
 

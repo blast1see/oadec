@@ -1,0 +1,581 @@
+//! `--fill-missing` on an E-AC-3 stream: the frame groups the JOC sequence
+//! counter shows are missing are silence in every output, and what comes
+//! after them is where the sound stream has it. A place whose length the
+//! counters beside it do not bear out is left as it is, and why is said.
+//!
+//! What is expected comes from the sound stream and from the list of the
+//! groups that are left, never from the decode under test.
+
+mod support;
+
+use std::io;
+use std::ops::Range;
+
+use oadec_eac3::OnCrcError;
+use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
+use oadec_engine::api::{ObjectOptions, PcmBytes, PcmOptions, Source, decode_objects, decode_pcm};
+use oadec_engine::integrity::{Missing, Verdict};
+use oadec_synth::oamd::{
+    BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Ramp, SampleOffset,
+    Timing,
+};
+use support::carrier::{self, FIXTURE_512};
+use support::joc_writer::{PayloadSpec, Quant, write_joc};
+
+const SCENE: &str = "../oadec-cli/tests/fixtures/authored-scene.ec3";
+/// Samples in a frame group.
+const GROUP: usize = 1536;
+/// Frame groups after a cut in which the output still holds something of
+/// what was before it: the overlap of the core and the filter banks.
+const SETTLED: usize = 1;
+
+/// What a decode wrote and said.
+struct Written {
+    /// The bytes of the samples, and how many of them a sample frame has.
+    pcm: Vec<u8>,
+    width: usize,
+    /// The DAMF events, each with its sample.
+    events: Vec<(usize, String)>,
+    missing: Vec<Missing>,
+    verdict: Verdict,
+}
+
+impl Written {
+    fn len(&self) -> usize {
+        assert!(self.pcm.len().is_multiple_of(self.width));
+        self.pcm.len() / self.width
+    }
+
+    fn groups(&self, groups: Range<usize>) -> &[u8] {
+        &self.pcm[groups.start * GROUP * self.width..groups.end * GROUP * self.width]
+    }
+}
+
+/// The byte each frame group of `stream` begins at, and its end.
+fn bounds(stream: &[u8]) -> Vec<usize> {
+    let starts = carrier::groups(stream).unwrap();
+    let starts = starts.iter().map(|group| group[0].0);
+    starts.chain([stream.len()]).collect()
+}
+
+/// The channels of the core, without the dither, whose sequence would run on
+/// over a cut.
+fn core(bytes: &[u8], fill_missing: bool, on_crc_error: Option<OnCrcError>) -> Written {
+    let options = PcmOptions {
+        fill_missing,
+        on_crc_error,
+        dither: false,
+        ..PcmOptions::default()
+    };
+    let source = Source::memory("core", bytes.to_vec());
+    let mut sink = PcmBytes::default();
+    let decoded = decode_pcm(&source, &options, &mut sink, &mut io::sink()).unwrap();
+    let findings = decoded.findings().unwrap();
+    Written {
+        pcm: sink.bytes,
+        width: usize::from(sink.spec.unwrap().channels) * 4,
+        events: Vec::new(),
+        missing: findings.missing().to_vec(),
+        verdict: findings.verdict(),
+    }
+}
+
+/// The DAMF set.
+fn objects(bytes: &[u8], fill_missing: bool, tag: &str) -> Written {
+    let dir = std::env::temp_dir().join(format!("fill-{tag}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let base = dir.join("set");
+    let mut options = ObjectOptions {
+        all_events: true,
+        fill_missing,
+        ..ObjectOptions::default()
+    };
+    options.core.dither = false;
+    let source = Source::memory(tag, bytes.to_vec());
+    let written = decode_objects(&source, &base, &options, &mut io::sink()).unwrap();
+    let findings = written.findings().unwrap();
+    let text = std::fs::read_to_string(base.with_extension("atmos.metadata")).unwrap();
+    let audio = std::fs::read(base.with_extension("atmos.audio")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let mut chunks = std::collections::HashMap::new();
+    let mut rest = &audio[8..];
+    while let Some((head, after)) = rest.split_first_chunk::<12>() {
+        let size = u64::from_be_bytes(*head[4..].as_array().unwrap()) as usize;
+        chunks.insert(head[..4].to_vec(), &after[..size]);
+        rest = &after[size..];
+    }
+    let columns = u32::from_be_bytes(*chunks[&b"desc"[..]][24..28].as_array().unwrap());
+    let events = text
+        .split("  - ID: ")
+        .skip(1)
+        .map(|event| {
+            let (id, rest) = event.split_once("samplePos: ").unwrap();
+            let (sample, rest) = rest.split_once('\n').unwrap();
+            (sample.trim().parse().unwrap(), format!("{id}{rest}"))
+        })
+        .collect();
+    Written {
+        pcm: chunks[&b"data"[..]][4..].to_vec(),
+        width: columns as usize * 3,
+        events,
+        missing: findings.missing().to_vec(),
+        verdict: findings.verdict(),
+    }
+}
+
+/// A metadata payload of `objects` objects.
+fn oamd(objects: usize) -> Vec<u8> {
+    let mut payload = Payload::dynamic(objects);
+    payload
+        .elements
+        .push(ElementMd::new(ElementBody::Object(ObjectElement {
+            timing: Timing {
+                sample_offset: SampleOffset::Bits(0),
+                blocks: vec![BlockTiming {
+                    offset_factor: 0,
+                    ramp: Ramp::Bits(0),
+                }],
+            },
+            reserved: None,
+            objects: vec![vec![InfoBlock::inactive()]; objects],
+        })));
+    payload.write().unwrap()
+}
+
+/// `sound` without the groups `gone`.
+fn without(sound: &[u8], gone: &[Range<usize>]) -> Vec<u8> {
+    let at = bounds(sound);
+    (0..at.len() - 1)
+        .filter(|group| !gone.iter().any(|range| range.contains(group)))
+        .flat_map(|group| &sound[at[group]..at[group + 1]])
+        .copied()
+        .collect()
+}
+
+#[test]
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "a list of the ranges taken out, often of one"
+)]
+fn what_follows_missing_groups_is_where_the_sound_stream_has_it() {
+    let scene = carrier::fixture(SCENE);
+    let fixture = carrier::fixture(FIXTURE_512);
+    let cases: &[(&[u8], &[Range<usize>])] = &[
+        (&scene, &[10..11]),
+        (&scene, &[21..28]),
+        // one group is enough before a place, and two between two places
+        (&scene, &[1..4]),
+        (&scene, &[10..12, 14..19, 40..41]),
+        (&fixture, &[9..11]),
+    ];
+    for (n, &(sound, gone)) in cases.iter().enumerate() {
+        let cut = without(sound, gone);
+        let at = bounds(&cut);
+        let mut before = 0;
+        let places: Vec<_> = gone
+            .iter()
+            .map(|range| {
+                let byte = at[range.start - before] as u64;
+                before += range.len();
+                (
+                    byte,
+                    (range.end * GROUP) as u64,
+                    (range.len() * GROUP) as u64,
+                )
+            })
+            .collect();
+        for (kind, whole, left) in [
+            ("core", core(sound, true, None), core(&cut, true, None)),
+            (
+                "objects",
+                objects(sound, true, &format!("{n}-sound")),
+                objects(&cut, true, &format!("{n}-cut")),
+            ),
+        ] {
+            let label = format!("{kind}, {gone:?}");
+            assert_eq!(
+                (whole.verdict, whole.missing.len()),
+                (Verdict::Clean, 0),
+                "{label}"
+            );
+            assert_eq!(left.verdict, Verdict::Faulty, "{label}");
+            assert_eq!(left.len(), whole.len(), "{label}");
+            // every sample but those of the silence and of the group in
+            // which the decoder settles after it
+            let mut from = 0;
+            for range in gone {
+                // what the first group that is gone overlapped with is not
+                // whole either
+                let sound = from..range.start - 1;
+                assert!(left.groups(sound.clone()) == whole.groups(sound), "{label}");
+                // the filter banks of the objects are centred, so the first
+                // group after the silence reaches into the last of it
+                let reach = usize::from(kind == "objects" && range.len() > 1);
+                let silence = range.start + SETTLED..range.end - reach;
+                assert!(
+                    left.groups(silence).iter().all(|&byte| byte == 0),
+                    "{label}"
+                );
+                from = range.end + SETTLED;
+            }
+            let end = whole.len() / GROUP;
+            assert!(left.groups(from..end) == whole.groups(from..end), "{label}");
+            assert!(
+                left.groups(from..end).iter().any(|&byte| byte != 0),
+                "{label}"
+            );
+
+            // the metadata of the groups that are there, and no other
+            let within = |sample: usize| {
+                gone.iter().any(|range| {
+                    (range.start * GROUP..(range.end + SETTLED) * GROUP).contains(&sample)
+                })
+            };
+            let outside = |events: &[(usize, String)]| -> Vec<_> {
+                events
+                    .iter()
+                    .filter(|event| !within(event.0))
+                    .cloned()
+                    .collect()
+            };
+            assert_eq!(outside(&left.events), outside(&whole.events), "{label}");
+            let invented = left.events.iter().find(|event| {
+                gone.iter()
+                    .any(|range| (range.start * GROUP..range.end * GROUP).contains(&event.0))
+            });
+            assert_eq!(invented, None, "{label}");
+
+            let told: Vec<_> = left
+                .missing
+                .iter()
+                .map(|m| (m.byte_offset, m.sample.unwrap(), m.samples.unwrap()))
+                .collect();
+            assert_eq!(told, places, "{label}");
+            let filled = |m: &Missing| m.filled && m.unfilled.is_none();
+            assert!(left.missing.iter().all(filled), "{label}");
+        }
+        // without the option they are told and left
+        let left = core(&cut, false, None);
+        assert_eq!(left.len(), (at.len() - 1) * GROUP);
+        assert!(
+            left.missing
+                .iter()
+                .all(|m| !m.filled && m.unfilled.is_none())
+        );
+        assert_eq!(left.verdict, Verdict::Clean);
+    }
+}
+
+/// What a stream made for the table below has.
+#[derive(Clone, Copy)]
+enum Part {
+    /// A frame group whose payload has this counter.
+    Group(u16),
+    /// One of a payload with fewer objects.
+    Other(u16),
+    /// One that fails its checksum.
+    Damaged(u16),
+    /// One with two payloads, each with its counter.
+    Two(u16, u16),
+    /// One without a payload.
+    Bare,
+    /// Bytes of no frame, as many as this many tenths of a frame group.
+    Junk(usize),
+}
+
+#[test]
+fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
+    use Part::{Bare, Damaged, Group, Junk, Other, Two};
+    let fixture = carrier::fixture(FIXTURE_512);
+    let at = bounds(&fixture);
+    let group = |n: usize, counters: &[u16], objects: usize| {
+        let mut joc = PayloadSpec::selection(4, Quant::Coarse, 0, 0);
+        joc.objects.truncate(objects);
+        let oamd = oamd(joc.objects.len());
+        let payloads: Vec<_> = counters
+            .iter()
+            .map(|&seq_count| {
+                write_joc(&PayloadSpec {
+                    seq_count,
+                    ..joc.clone()
+                })
+            })
+            .collect();
+        let mut all = vec![(PAYLOAD_ID_OAMD, &oamd[..])];
+        all.extend(payloads.iter().map(|joc| (PAYLOAD_ID_JOC, &joc[..])));
+        let container = carrier::emdf_container(&all);
+        carrier::with_containers(&fixture[at[n]..at[n + 1]], |_| Some(container.clone())).unwrap()
+    };
+    let a_group = group(0, &[0], usize::MAX).len();
+    let not_known = "its length is not known";
+    let not_borne_out = "no frame right after it bears the counter out";
+    let unsteady = "the counter did not follow on right before it either";
+    let damaged = "a frame beside it fails its checksum";
+    let another = "the programme is not the same on either side";
+    let several = "a frame beside it has more than one count";
+    let too_many = "the bytes skipped there held more frames than the counter misses";
+    // the parts, and what is made of each place: the groups filled, or why
+    // none are
+    type Case<'a> = (&'a [Part], &'a [Result<u64, &'a str>]);
+    let cases: &[Case<'_>] = &[
+        (&[Group(5), Group(6), Group(7), Group(8)], &[]),
+        (&[Group(5), Group(6), Group(9), Group(10)], &[Ok(2)]),
+        // over the turn of the counter, which leaves 0 out
+        (&[Group(1021), Group(1022), Group(2), Group(3)], &[Ok(2)]),
+        // half a turn, and one more, which could be a step back
+        (&[Group(5), Group(6), Group(518), Group(519)], &[Ok(511)]),
+        (
+            &[Group(5), Group(6), Group(519), Group(520)],
+            &[Err(not_known)],
+        ),
+        // a stream that begins, and one that was joined to it
+        (&[Group(5), Group(6), Group(0), Group(1)], &[]),
+        (&[Group(5), Group(6), Group(2), Group(3)], &[Err(not_known)]),
+        // nothing after the place, or not the next
+        (&[Group(5), Group(6), Group(9)], &[Err(not_borne_out)]),
+        (
+            &[Group(5), Group(6), Group(9), Group(0), Group(1)],
+            &[Err(not_borne_out)],
+        ),
+        (
+            &[Group(5), Group(6), Group(9), Group(12), Group(13)],
+            &[Err(not_borne_out), Err(unsteady)],
+        ),
+        // one group out of its order moves nothing
+        (
+            &[Group(5), Group(6), Group(9), Group(7), Group(8)],
+            &[Err(not_borne_out), Err(not_known)],
+        ),
+        (
+            &[Group(5), Group(6), Group(3), Group(7), Group(8)],
+            &[Err(not_known), Err(unsteady)],
+        ),
+        // a counter in a frame that is not sound
+        (
+            &[Group(5), Damaged(6), Group(9), Group(10)],
+            &[Err(damaged)],
+        ),
+        (
+            &[Group(5), Group(6), Damaged(9), Group(10)],
+            &[Err(damaged)],
+        ),
+        (
+            &[Group(5), Group(6), Group(9), Damaged(10), Group(11)],
+            &[Err(not_borne_out)],
+        ),
+        (&[Group(5), Group(6), Other(9), Other(10)], &[Err(another)]),
+        // bytes that are skipped can be what is left of the groups missing,
+        // and no more than that
+        (&[Group(5), Group(6), Junk(5), Group(8), Group(9)], &[Ok(1)]),
+        (
+            &[Group(5), Group(6), Junk(11), Group(9), Group(10)],
+            &[Ok(2)],
+        ),
+        (
+            &[Group(5), Group(6), Junk(15), Group(8), Group(9)],
+            &[Ok(1)],
+        ),
+        (
+            &[Group(5), Group(6), Junk(21), Group(8), Group(9)],
+            &[Err(too_many)],
+        ),
+        // bytes at another place have no part in it
+        (
+            &[
+                Group(5),
+                Group(6),
+                Junk(50),
+                Group(7),
+                Group(8),
+                Group(10),
+                Group(11),
+            ],
+            &[Ok(1)],
+        ),
+        // a turn of the counter and one more in the bytes: before a group
+        // without a payload, and where bytes skipped before have made the
+        // groups look further apart than they are
+        (
+            &[Group(5), Group(6), Junk(10_240), Bare, Group(9), Group(10)],
+            &[Err(too_many)],
+        ),
+        (
+            &[
+                Group(1),
+                Group(2),
+                Junk(20_000),
+                Group(3),
+                Group(4),
+                Junk(10_240),
+                Group(6),
+                Group(7),
+            ],
+            &[Err(too_many)],
+        ),
+        // a group without a payload is there, and is none of those missing
+        (&[Group(5), Group(6), Bare, Group(9), Group(10)], &[Ok(1)]),
+        // two that came in the wrong order are both there
+        (
+            &[Group(1), Group(2), Group(4), Group(3), Group(5), Group(6)],
+            &[Err(not_borne_out), Err(not_known), Err(unsteady)],
+        ),
+        // a counter that counts payloads and not groups
+        (
+            &[Two(1, 2), Two(3, 4), Two(7, 8), Two(9, 10)],
+            &[Err(several)],
+        ),
+        (
+            &[Group(1), Group(2), Two(5, 6), Group(7), Group(8)],
+            &[Err(several)],
+        ),
+        (
+            &[Group(1), Group(2), Group(5), Two(6, 7), Group(8)],
+            &[Err(not_borne_out)],
+        ),
+        // two parts of one programme, neither of them from its beginning:
+        // nothing in the stream tells this from a loss
+        (
+            &[Group(105), Group(106), Group(305), Group(306)],
+            &[Ok(198)],
+        ),
+    ];
+    for (n, (parts, places)) in cases.iter().enumerate() {
+        let mut bytes = Vec::new();
+        let mut groups = 0;
+        for part in *parts {
+            let mut one = match *part {
+                Junk(tenths) => {
+                    let len = tenths * a_group / 10;
+                    bytes.extend(std::iter::repeat_n(0x55, len));
+                    continue;
+                }
+                Group(seq) | Damaged(seq) => group(groups, &[seq], usize::MAX),
+                Other(seq) => group(groups, &[seq], 3),
+                Two(first, last) => group(groups, &[first, last], usize::MAX),
+                Bare => group(groups, &[], usize::MAX),
+            };
+            if matches!(part, Damaged(_)) {
+                // in the padding before the checksum
+                let len = one.len();
+                one[len - 3] ^= 1;
+            }
+            bytes.extend(one);
+            groups += 1;
+        }
+        // a frame that fails its checksum has a counter only where it is read
+        let damaged = parts.iter().any(|part| matches!(part, Damaged(_)));
+        let left = core(&bytes, true, damaged.then_some(OnCrcError::Decode));
+        let made: Vec<_> = left
+            .missing
+            .iter()
+            .map(|m| match m.unfilled {
+                Some(why) => {
+                    assert!(!m.filled, "case {n}: {m}");
+                    Err(why)
+                }
+                None => Ok(m.samples.filter(|_| m.filled).unwrap() / GROUP as u64),
+            })
+            .collect();
+        assert_eq!(made, *places, "case {n}");
+        let filled: u64 = places.iter().flatten().sum();
+        assert_eq!(left.len(), (groups + filled as usize) * GROUP, "case {n}");
+        if parts
+            .iter()
+            .any(|part| matches!(part, Damaged(_) | Other(_)))
+        {
+            continue;
+        }
+        let objects = objects(&bytes, true, &format!("case-{n}"));
+        assert_eq!(objects.missing, left.missing, "case {n}");
+        // the end of the last group is held by the filter banks
+        assert_eq!(objects.len(), left.len() - 256, "case {n}");
+    }
+}
+
+/// The library refuses beside the option what the command does.
+#[test]
+fn options_that_break_the_time_are_refused() {
+    use oadec_engine::api::{FILL_KEEPS_THE_TIME, OnError};
+    let source = Source::memory("sound", carrier::fixture(SCENE));
+    let pcm = |options: PcmOptions| {
+        let mut sink = PcmBytes::default();
+        let error = decode_pcm(&source, &options, &mut sink, &mut io::sink()).unwrap_err();
+        assert_eq!(error.to_string(), FILL_KEEPS_THE_TIME);
+        assert!(sink.bytes.is_empty());
+    };
+    pcm(PcmOptions {
+        fill_missing: true,
+        start: Some(0.5),
+        ..PcmOptions::default()
+    });
+    pcm(PcmOptions {
+        fill_missing: true,
+        on_error: Some(OnError::Stop),
+        ..PcmOptions::default()
+    });
+    let base = std::env::temp_dir().join(format!("fill-refused-{}", std::process::id()));
+    for (metadata_only, on_error) in [(true, None), (false, Some(OnError::Stop))] {
+        let options = ObjectOptions {
+            fill_missing: true,
+            metadata_only,
+            on_error,
+            ..ObjectOptions::default()
+        };
+        let error = decode_objects(&source, &base, &options, &mut io::sink()).unwrap_err();
+        assert_eq!(error.to_string(), FILL_KEEPS_THE_TIME);
+    }
+}
+
+/// Nothing counts the frames of a stream without JOC.
+#[test]
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "a list of the ranges taken out, often of one"
+)]
+fn a_stream_without_a_counter_is_never_filled() {
+    let sound = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3");
+    let at = bounds(&sound);
+    let cut = without(&sound, &[2..3]);
+    let left = core(&cut, true, None);
+    assert_eq!(
+        (left.missing.len(), left.len()),
+        (0, (at.len() - 2) * GROUP)
+    );
+    let junk = [&sound[..at[3]], &[0x55; 90], &sound[at[4]..]].concat();
+    let left = core(&junk, true, None);
+    assert_eq!(left.len(), (at.len() - 2) * GROUP);
+    let why: Vec<_> = left
+        .missing
+        .iter()
+        .map(|m| (m.filled, m.unfilled))
+        .collect();
+    assert_eq!(why, [(false, Some("its length is not known"))]);
+}
+
+/// Where the sampling frequency changes the output ends, with the last group
+/// before the change in it, and the counter of what follows says nothing of
+/// what came before.
+#[test]
+fn a_place_at_the_end_of_a_sampling_frequency_is_left() {
+    let fixture = carrier::fixture(FIXTURE_512);
+    let at = bounds(&fixture);
+    let other = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-44100.ec3");
+    let counted = |stream: &[u8], counters: &[u16]| {
+        carrier::with_containers(stream, |n| {
+            let joc = write_joc(&PayloadSpec::selection(4, Quant::Coarse, 0, counters[n]));
+            Some(carrier::emdf_container(&[(PAYLOAD_ID_JOC, &joc)]))
+        })
+        .unwrap()
+    };
+    let later = &other[..bounds(&other)[3]];
+    let bytes = [
+        counted(&fixture[..at[3]], &[5, 6, 9]),
+        counted(later, &[10, 11, 12]),
+    ]
+    .concat();
+    let left = core(&bytes, true, None);
+    assert_eq!(left.len(), 3 * GROUP);
+    assert_eq!(left.missing[0].sample, Some(2 * GROUP as u64));
+    assert!(left.missing.iter().all(|m| !m.filled));
+    assert!(left.missing.iter().all(|m| m.unfilled.is_some()));
+}

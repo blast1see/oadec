@@ -1320,6 +1320,7 @@ impl Scan {
                     sample: None,
                     samples,
                     filled: false,
+                    unfilled: None,
                     basis,
                 });
             }

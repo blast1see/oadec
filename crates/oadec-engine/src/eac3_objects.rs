@@ -35,6 +35,7 @@ use crate::behind::{Behind, Joined};
 use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
 use crate::eac3::{Cut, Rate, RateStop, for_each_cut, for_each_cut_read};
+use crate::fill::{self, Fill, Filler};
 use crate::integrity::{Findings, Missing, MissingBasis, Verdict};
 use crate::missing::{JocCounter, MissingList};
 use crate::object_stream::{
@@ -1281,6 +1282,14 @@ impl Pipeline {
         self.frame(&channels, joc);
     }
 
+    /// A frame group of `samples` that is missing, of silence: the matrices
+    /// hold and the counter moves on, as at a concealed one.
+    fn feed_silence(&mut self, channels: usize, samples: usize) {
+        self.advance_concealed_sequence();
+        let zeros = vec![0.0; samples];
+        self.frame(&vec![zeros.as_slice(); channels], None);
+    }
+
     fn flush_rows(&mut self, core_samples: u64, rows_written: u64) -> usize {
         self.flush();
         let remaining = core_samples
@@ -1342,6 +1351,13 @@ fn programme_payloads(frame: &ProgramFrame, sparse: SparseReading) -> FramePaylo
         sparse,
         !frame.unresolved_crc && declares_joc(&frame.metadata_part().decoded),
     )
+}
+
+/// The sequence counters of the first and the last JOC payload of a frame
+/// group, and the header of the one that is used.
+pub(crate) fn joc_place(frame: &ProgramFrame) -> (Option<(u16, u16)>, Option<JocHeader>) {
+    let payloads = programme_payloads(frame, SparseReading::Measured);
+    (payloads.joc_seq, payloads.joc_header())
 }
 
 /// Extracts the OAMD and JOC payloads of one substream's skip fields.
@@ -1510,6 +1526,7 @@ impl Tally {
                 "mid-stream configuration change (the sampling frequency); the output ends there",
             );
         }
+        f.note(self.missing.filled(), "gaps filled with silence");
         f.first_problem(self.first_error.as_deref().or(stats.first_error.as_deref()));
         self.missing.tell(&mut f);
         f
@@ -2432,7 +2449,7 @@ pub fn write_as(
     // the rows of a frame, in a buffer every frame of the delivery uses
     let mut rows: Vec<i32> = Vec::new();
 
-    let mut handle = |frame: &ProgramFrame| -> Result<()> {
+    let mut handle = |frame: &ProgramFrame, asked: Option<Option<Fill>>| -> Result<()> {
         core_samples += frame.leading_silence;
         let frame_index = frame.index;
         if program.is_none() {
@@ -2507,13 +2524,28 @@ pub fn write_as(
         }
         let frame_start = core_samples;
         if let Some(groups) = joc_counter.group(frame.offset, joc_seq) {
-            tally.missing.push(Missing {
+            let missing = Missing {
                 byte_offset: frame.offset,
                 sample: Some(frame_start),
                 samples: groups.map(|n| n * frame.samples() as u64),
                 filled: false,
+                unfilled: None,
                 basis: MissingBasis::JocSequence,
-            });
+            };
+            tally.missing.push(fill::settled(missing, asked));
+        }
+        if let Some(Some(Fill::Filled(groups))) = asked
+            && let Some((pl, w)) = pipeline.as_mut().zip(sink.as_mut())
+        {
+            for _ in 0..groups {
+                pl.feed_silence(frame.channels(), frame.samples());
+                let n = pl.ready_rows();
+                let elements = pl.take_rows(n, &mut rows);
+                fade_object_start(&mut rows, elements, rows_written, fade_start);
+                w.write_frames(rows.chunks_exact(elements), elements);
+                rows_written += n as u64;
+                w.end_unit(remarks)?;
+            }
         }
         if program.is_none() {
             if wait {
@@ -2663,13 +2695,25 @@ pub fn write_as(
     };
 
     let mut frame_bytes = 0;
+    let mut filler = opts.fill_missing.then(Filler::default);
     let pass = decode_groups(
         source,
         policy,
         &mut decoder,
         &mut frame_bytes,
-        &mut |frame| handle(&frame),
-    );
+        &mut |frame| match &mut filler {
+            Some(filler) => filler
+                .take(frame)
+                .try_for_each(|(frame, fill)| handle(&frame, Some(fill))),
+            None => handle(&frame, None),
+        },
+    )
+    .and_then(|ended| {
+        if let Some((frame, fill)) = filler.as_mut().and_then(Filler::finish) {
+            handle(&frame, Some(fill))?;
+        }
+        Ok(ended)
+    });
     // `handle` borrows the pipeline, the sink and the tally; end that borrow.
     let _ = &mut handle;
     // the writes the writer still holds come before whatever the pass

@@ -787,6 +787,9 @@ impl StreamDecoder {
     /// of a file refuses it in.
     fn begin(&self, head: &[u8]) -> Result<Codec> {
         let pcm = &self.options.pcm;
+        if pcm.fills_and_shifts() {
+            return Err(refusal(crate::api::FILL_KEEPS_THE_TIME));
+        }
         Ok(if eac3::is_eac3_head(head) {
             if self.every == Some(Every::Presentations) {
                 return Err(refusal(PRESENTATION_IS_TRUEHD));
@@ -1248,6 +1251,7 @@ impl TrueHd {
                 keep_duplicates: pcm.keep_duplicates,
                 start: pcm.start,
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
+                fill_missing: pcm.fill_missing,
                 sample_format: None,
                 split_mono: false,
                 bext: false,
@@ -1851,7 +1855,8 @@ impl Ac3Lane {
                 pcm.on_crc_error.unwrap_or_default(),
                 Tally::<oadec_eac3::RuleId>::DEFAULT_MAX_PER_RULE,
             )
-            .core_only(pcm.core_only),
+            .core_only(pcm.core_only)
+            .fill_missing(pcm.fill_missing),
             groups: Groups {
                 core_only: pcm.core_only,
                 order_kind: pcm.order,
@@ -3277,6 +3282,7 @@ mod tests {
                     decorrelate: false,
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                     on_crc_error: None,
+                    fill_missing: false,
                     sample_format: None,
                     split_mono: false,
                     bext: false,

@@ -65,7 +65,7 @@ handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-fram
 | `--on-crc-error conceal\|decode` | E-AC-3 only. Concealment is the default |
 | ADM, other sample formats, `--render`, `--render-timing`, `--split-mono`, `--start` | Refused |
 | `--report`, `--json`, `--events` | Accepted. The report says `"audio_written": false` |
-| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |
+| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--fill-missing`, `--threads` | Refused |
 | `--joc-compat`, `--no-clip-gain`, `--flat-quadrature`, `--steep-as-printed`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--aht-coupling-fill` | Refused |
 | `--joc-lag`, `--joc-low-band`, `--joc-phase`, `--joc-low-fir` | Refused |
 

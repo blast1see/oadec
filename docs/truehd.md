@@ -990,7 +990,8 @@ says so, with the place and the length: the text of a decode and of `verify`
 has a `missing:` line for each of the first 20 places, and `verify --json`
 has the first 256 in `missing` and the number of all of them in
 `missing_count`. It is a report. No sample, verdict or exit code changes with
-it. A place has:
+it, unless a decode is asked to fill (*Filling what is missing*, below). A
+place has:
 
 | Field | |
 |---|---|
@@ -1125,6 +1126,10 @@ decode ends at the first access unit it cannot read (exit 2), and a gap leaves
 the output shorter. `compare` and `verify --decode` always stop, because both
 are about the stream as it is.
 
+`decode --fill-missing` also fills units that no bytes were skipped for
+(*Filling what is missing*, below). A place where bytes were skipped is filled
+by the rule above alone, with that option or without it.
+
 Dolby's own decoder -- the `dlbtruehddec` GStreamer element of the Dolby
 Reference Player -- conceals differently. On a real stretch of 19 damaged
 units it repeated the last good access unit 18 times, so what follows came
@@ -1132,6 +1137,88 @@ out one unit early, and its `plc` property changed nothing on TrueHD
 (`docs/audit/evidence/verification-upgrade-2026-11/08-concealment.json`).
 Repeating a 40-sample unit is a buzz at 1.2 kHz; silence is a gap the ear
 reads as one.
+
+## Filling what is missing
+
+`decode --fill-missing` writes silence where access units, or the frame groups
+of an E-AC-3 JOC stream, are not in the stream, so that the sound after the
+place and its object metadata are where they were in time. It is off by
+default, and a decode without it is the decode it was. It works for every
+output of `decode`: samples, `-p all`, DAMF, ADM and `--render`, from a file
+and from a pipe. The idea of an option that does this is truehdd's
+(`--fill-gaps`, up to 75 ms); the rule here is another one.
+
+The length a report gives is the shortest reading of a clock that turns
+(*What is missing from the stream*, above). That is enough to tell of a place
+and not to move everything after it. So a place is filled only where something
+else in the stream bears the length out.
+
+**In a TrueHD stream** that is the distance between the restart headers. A
+place is filled where
+
+* the output timing gives its length, and
+* the access units read since the last restart header and the missing ones
+  together are as many as the last undisturbed interval between two headers
+  had.
+
+Then no restart header went with the missing units, and a seamless branch,
+which is at a restart header and nowhere else, has no part in the jump of the
+clock. In the 127 reference streams 30 085 of 30 831 intervals are as long as
+the one before, and the longest is 128 units, 107 ms at 48 kHz. So that is the
+most that is filled in one place. A longer loss takes a restart header with it,
+and a loss and a branch then look alike: it is told and not filled.
+
+**In an E-AC-3 stream** it is the JOC payloads beside the place. Nothing
+branches there, but the counter is the only clock, so it has to bear itself
+out. A place is filled where
+
+* the counter moves on by no more than half a turn, 511 groups;
+* it followed on in the group before the place, and does in the group after
+  it, so that one group out of its order moves nothing;
+* the frames on both sides pass their checksums and carry one JOC payload
+  each;
+* both sides are of one programme: the same sampling frequency, channels,
+  `dialnorm` and JOC header;
+* the bytes skipped at the place, if any, had no room for more groups than the
+  counter misses.
+
+In a stream without JOC nothing counts the frames, and nothing is filled.
+`verify --expected-seconds SECONDS` holds the length of an AC-3 or E-AC-3
+stream against one that is known from elsewhere, such as the picture's: the
+report has the difference (`expected_length` in `--json`, with
+`short_by_samples`), and the exit code does not change with it.
+
+Each place is told in its `missing:` line, which ends in `filled with silence`
+or in `not filled:` and the reason. A run that fills a place says how many
+(`N gaps filled with silence`) and exits 7, as with every other silence a
+decode puts in. A place that is left changes no exit code.
+
+What the output holds there:
+
+* The silence goes where the lack shows: before the frame group after the
+  place, or before the next restart header. Between a missing access unit and
+  that header nothing says that one is missing, so the units there, 107 ms at
+  the most, stay as early as they are without the option. From the header on
+  every sample is that of the whole stream.
+* No metadata is made up. The last position, gain and size hold through the
+  silence, a ramp that has begun runs on, and the next event is on the sample
+  it is on in the whole stream. The matrices of a JOC decode hold as they do
+  at a concealed frame.
+* CLICK
+
+What can still be filled wrongly, because the stream reads the same either way:
+
+* Two parts of one JOC programme joined, both cut in their middle, with their
+  counters less than half a turn apart. Of one film the difference is what was
+  cut out between them, and filling undoes the cut: a stream that was cut
+  together with its picture is not to be decoded with this option.
+* A loss of a whole number of turns and a little more, without a trace in the
+  bytes: 1 023 groups (32.7 s) of a JOC stream, 8 192 units (6.8 s at 48 kHz)
+  of a TrueHD one. The little more is filled and the turns are not seen.
+
+`--fill-missing` is refused (exit 2) with `--on-error stop`, which ends at a
+fault, with `--start`, and with `--metadata-only`, which does not read the
+clock.
 
 ## A change of configuration
 

@@ -10,6 +10,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
 
+use crate::fill::{NOT_KNOWN, Restarts};
 use crate::input;
 use crate::integrity::{Findings, Missing, Verdict};
 use crate::missing::{self, MissingList};
@@ -222,6 +223,9 @@ pub struct Shaper {
     on_error: OnError,
     /// What concealment did.
     pub concealment: Concealment,
+    /// Told to fill what the clock alone shows is missing
+    /// ([`Session::fill_missing`]), and what says that it may.
+    fill: Option<Restarts>,
     /// Samples handed out so far, silence included: where the next unit
     /// begins in the output.
     position: u64,
@@ -248,10 +252,16 @@ impl Shaper {
             clipped: 0,
             on_error,
             concealment: Concealment::default(),
+            fill: None,
             position: 0,
             bytes_seen: 0,
             units_seen: 0,
         }
+    }
+
+    /// See [`Session::fill_missing`].
+    pub fn fill_missing(&mut self, on: bool) {
+        self.fill = on.then(Restarts::default);
     }
 
     /// The frame of access unit `unit`, the `index`-th the decoder decoded,
@@ -304,20 +314,49 @@ impl Shaper {
                 )),
             }
         }
-        if index > 0
-            && let Some((samples, basis)) = missing::before_unit(
-                unit.gap_before.map(|gap| gap.bytes),
+        let lack = (index > 0)
+            .then(|| {
+                missing::before_unit(
+                    unit.gap_before.map(|gap| gap.bytes),
+                    decoded.output_delta,
+                    decoded.branch,
+                    average,
+                    samples_per_unit,
+                )
+            })
+            .flatten();
+        let mut unfilled = None;
+        if let Some(restarts) = &mut self.fill {
+            if changed {
+                *restarts = Restarts::default();
+            }
+            // what bytes were skipped for is filled above, or is not
+            let samples = lack
+                .and_then(|(samples, _)| samples)
+                .filter(|_| unit.gap_before.is_none());
+            let borne_out = restarts.unit(
                 decoded.output_delta,
-                decoded.branch,
-                average,
-                samples_per_unit,
-            )
-        {
+                decoded.concealed,
+                samples.map(|n| n / u64::from(samples_per_unit)),
+            );
+            match (samples, borne_out) {
+                (Some(n), Ok(())) => {
+                    lead_silence = n as usize;
+                    self.concealment.gaps_filled += 1;
+                    self.concealment.gap_samples += n;
+                }
+                (Some(_), Err(why)) => unfilled = Some(why),
+                (None, _) if lead_silence == 0 => unfilled = Some(NOT_KNOWN),
+                (None, _) => {}
+            }
+        }
+        if let Some((samples, basis)) = lack {
             self.concealment.missing.push(Missing {
                 byte_offset: unit.offset,
                 sample: Some(self.position + lead_silence as u64),
                 samples,
                 filled: lead_silence > 0 && samples.is_some(),
+                unfilled,
                 basis,
             });
         }
@@ -482,6 +521,14 @@ impl Session {
     /// stops at one unless told to conceal it.
     pub fn on_error(&mut self, mode: OnError) {
         self.shaper.on_error = mode;
+    }
+
+    /// Fills with silence what the clock of the stream shows is missing
+    /// where no bytes were skipped, as well, if the distance between restart
+    /// headers bears its length out (`docs/truehd.md`, *Filling what is
+    /// missing*). For a session that conceals.
+    pub fn fill_missing(&mut self, on: bool) {
+        self.shaper.fill_missing(on);
     }
 
     /// Asks the decode to begin `seconds` into the stream, at the first access
@@ -1002,6 +1049,9 @@ pub struct Options {
     pub start: Option<f64>,
     /// What to do with an access unit that cannot be read.
     pub on_error: OnError,
+    /// Fill what the clock alone shows is missing
+    /// ([`Session::fill_missing`]).
+    pub fill_missing: bool,
     /// The sample format written (`--sample-format`); `None` for the 24-bit
     /// integers the decode makes.
     pub sample_format: Option<WavSample>,
@@ -1593,6 +1643,7 @@ impl Delivery {
     pub(crate) fn new(opts: &Options, presentation: usize) -> Result<Self> {
         let mut session = Session::new(presentation, opts.keep_duplicates, opts.order);
         session.on_error(opts.on_error);
+        session.fill_missing(opts.fill_missing);
         if let Some(seconds) = opts.start {
             if seconds < 0.0 {
                 bail!("--start takes a time in seconds, not {seconds}");
@@ -1897,6 +1948,7 @@ pub fn run_every(
     form: crate::output::PcmForm,
     order: Order,
     keep_duplicates: bool,
+    fill_missing: bool,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
     let started = Instant::now();
@@ -1938,6 +1990,7 @@ pub fn run_every(
                         .inspect_err(|error| member_failed(p, error))?;
                 }
                 let mut shaper = Shaper::new(order, OnError::Conceal);
+                shaper.fill_missing(fill_missing);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
                 let mut file = PcmFile::deferred(&path, form, input_guard.clone());
@@ -2187,6 +2240,7 @@ mod tests {
             keep_duplicates: false,
             start: None,
             on_error: OnError::Conceal,
+            fill_missing: false,
             sample_format: None,
             split_mono: false,
             bext: false,
@@ -2576,6 +2630,7 @@ mod tests {
                 keep_duplicates: false,
                 start: None,
                 on_error: OnError::Conceal,
+                fill_missing: false,
                 sample_format: None,
                 split_mono: false,
                 bext: false,
@@ -2594,6 +2649,7 @@ mod tests {
             &dir.join("f.wav"),
             form,
             Order::Interchange,
+            false,
             false,
             &mut io::sink(),
         )

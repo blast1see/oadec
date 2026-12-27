@@ -114,6 +114,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) channel_options: bool,
     pub(crate) keep_duplicates: bool,
     pub(crate) on_error: Option<OnErrorArg>,
+    pub(crate) fill_missing: bool,
     pub(crate) on_crc_error: Option<oadec_eac3::OnCrcError>,
     /// `--threads`.
     pub(crate) threads: Option<usize>,
@@ -298,6 +299,7 @@ pub(crate) fn decode(
             oadec_eac3::frame::AhtCouplingFill::None
         },
         on_error: asked.on_error.map(OnError::from),
+        fill_missing: asked.fill_missing,
         threads: asked.threads,
         render: Some(to),
         ..damf::Options::default()
