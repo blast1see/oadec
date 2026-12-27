@@ -587,8 +587,15 @@ extend it. Four clauses settle everything a decoder needs.
   without waiting for the pending window. On the command line
   `decode --on-layout-change split` decodes with `Follow` and writes each
   layout to a file of its own (`docs/streaming.md`); `fixed`, and a decode to
-  a file without the option, decode with `Fixed`. `--core-only` keeps the
-  channels of the first frame's independent substream by the same rule.
+  a file without the option, decode with `Fixed`. Under `--core-only` it is
+  the core whose channels are kept, followed or end the output: a programme
+  that gains or loses a dependent substream around the same core changes
+  nothing there, and a core that hands channels to a dependent is a change,
+  though the programme keeps them all. The verdict, the findings and the
+  events of the run are of the core in this too (`program.layout_change`);
+  `verify`, which reads the programme, may find a change where the core has
+  none, and none where it has one. A dependent frame that is damaged or does
+  not decode is a fault of the stream under `--core-only` as without it.
 
 **Two maps occur in the wild, and the file name does not say which.** Sweeping
 the 40 eight-channel E-AC-3 tracks in one library, ten seconds from ten minutes
@@ -1196,6 +1203,56 @@ stream is repaired, and nothing of the frame is decoded. `decode
 --on-crc-error decode`, `verify`, `info`, `oamd`, `emdf` and `compare` cut the
 stream as they always did.
 
+## A change of the sampling frequency
+
+A stream may be two streams laid end to end, and the second may have another
+sampling frequency. The two have no sample in common, and no output of one
+rate holds both, so the first ends where the second begins:
+
+- the decoder is finished there as at the end of the stream, and a new one
+  takes what follows. Neither the overlap, the dither, the frame a tool looks
+  ahead to nor the matrices of the objects reach across; the frame groups are
+  numbered through.
+- a decode to samples ends there with exit 7, to a file and to standard output,
+  under `--on-layout-change stop` and `fixed` and without the option. An object
+  output (DAMF, ADM, `--render`) ends there, exit 7.
+- `split` goes on in the next part, at the new rate. As with a change of the
+  channels that it follows, nothing of what it wrote is wrong: the change is an
+  event of the run (`config_change`) and no finding, and the run exits 0 where
+  nothing else is wrong.
+- `verify` files `program.rate_change`, an error, at the byte the new rate
+  begins, and the duration `verify` and `info` give is that of each part at
+  its own rate.
+
+Only a frame of the independent substream that is whole and whose checksum
+holds changes the rate. A frame whose CRC fails or whose header does not read
+may say another one because the damage is there, and it changes nothing; the
+frames that follow say what is so. The price is paid at a change whose first
+frame is damaged: that frame belongs to the part before, and the change is at
+the next.
+
+The first frame of a stream is the exception, because the output begins with
+it. Where its checksum fails and it is decoded all the same (AC-3 under either
+policy, E-AC-3 under `--on-crc-error decode`, and `verify`, which decodes every
+frame), the output has the rate that frame says, and the first sound frame that
+says another ends it. So where nothing but the damage made the rate wrong, a
+stream of one rate is written as that one frame, at the wrong rate, and the run
+stops there with exit 7; `split` leaves the frame a part of its own and writes
+the rest at its rate. Under the default policy a damaged first frame of E-AC-3
+is concealed at the rate of the stream, and nothing changes. A stream of which
+no frame of the new rate is sound has no change of rate: its damaged frames
+stay in the part they are in, and the run exits 7 for them.
+
+Measured (round 19) on streams made for it: tones encoded with FFmpeg at 48,
+44.1 and 32 kHz as AC-3, E-AC-3 stereo and 5.1, and E-AC-3 with JOC payloads
+put in, joined in the six orders two rates have. Decoded from a file and from a
+pipe, under every value of the option and without it, with `--core-only` and
+`--decorrelate` too, each part is byte for byte what its frames alone decode
+to, and so are the DAMF set, the ADM file and the 5.1 render of the part before
+the change. Before, all of these but the render, which did end there, wrote one
+file at the first rate, every sample of the second part at the wrong speed, and
+exited 0. The tests are `crates/oadec-cli/tests/cli_rate_change.rs`.
+
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
@@ -1306,7 +1363,7 @@ a rule of its own, at the frame and substream it is in:
 | `frame.five_eighths` | AC-3: the syncinfo, the bsi and blocks 0 and 1 past the first five eighths of the frame, or the mantissas of block 5, the auxiliary data the frame declares and the error check over the last three eighths | 4.5, items 1 and 2; 6.10.1, Table 6.34 |
 | `substream.order` | a stream that does not begin with independent substream 0, an independent or a dependent substream out of the order of its ids, a dependent substream after one converted from AC-3 | E.1.3.1.1, E.1.3.1.2 |
 | `substream.alignment` | an independent substream after 0 with another block count or sample rate | E.1.3.1.2 |
-| `emdf.payload_frequency` | more than one Object Audio Metadata or JOC payload in a frame | TS 103 420, 8.2 and Table 55 |
+| `emdf.payload_frequency` | more than one Object Audio Metadata or JOC payload in a frame; of two JOC payloads a decode uses the first | TS 103 420, 8.2 and Table 55 |
 | `disc.bd_primary` (an error, under `--require-disc bd` alone) | a stream no Blu-ray Disc takes as primary audio: Dolby Digital over 640 kbit/s or 5.1, Dolby Digital Plus over 4.736 Mbit/s or 7.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.1, Figure 3-4 |
 | `disc.bd_secondary` (an error, under `--require-profile bd-secondary` alone) | a stream no Blu-ray Disc takes as secondary audio: Dolby Digital, or Dolby Digital Plus over 256 kbit/s or 5.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.2, Figure 3-5 |
 | `profile.atsc` (an error, under `--require-profile atsc` alone) | an access unit without six blocks of every substream, counted, in frames of fewer than six blocks, from the first frame with `convsync` set, or one that opens at a syncframe of stream type 2 | A/52:2018, Annex G, 3.3 |
