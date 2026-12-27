@@ -1,7 +1,8 @@
 //! E-AC-3 / AC-3 commands: `info`, `verify`, `decode` and `compare` for
 //! streams that start with the `0x0B77` sync word.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -23,7 +24,7 @@ use crate::decode::{Format, Order, format_duration};
 use crate::erasure::{Lost, Units, Verdict, View};
 use crate::fill::{self, Fill, Filler};
 use crate::integrity::{Findings, Missing, MissingBasis};
-use crate::missing::{JocCounter, MissingList};
+use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::source::Source;
 
 /// The findings of a pass over an AC-3 family stream, by rule.
@@ -1129,9 +1130,9 @@ struct EmdfStats {
     /// the one before them (TS 103 420 clause 6.3.3.3).
     joc_seq_first: Option<u16>,
     joc_seq_last: Option<u16>,
-    /// The counters of the first and the last JOC payload since they were
-    /// taken: those of one frame group.
-    joc_seq_group: Option<(u16, u16)>,
+    /// The counters of the JOC payloads since they were taken: those of one
+    /// frame group.
+    joc_seq_group: Option<JocSeq>,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
     /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
@@ -1560,9 +1561,7 @@ impl EmdfStats {
                                         Some(_) => {}
                                     }
                                     self.joc_seq_last = Some(j.seq_count);
-                                    let first =
-                                        self.joc_seq_group.map_or(j.seq_count, |(first, _)| first);
-                                    self.joc_seq_group = Some((first, j.seq_count));
+                                    JocSeq::add(&mut self.joc_seq_group, j.seq_count);
                                     for o in &j.objects {
                                         match o {
                                             None => self.joc_absent_objects += 1,
@@ -2004,9 +2003,11 @@ pub(crate) struct Pass {
     /// missing.
     joc_counter: JocCounter,
     missing: MissingList,
-    /// Where bytes were last skipped that no frame group came after yet, and
-    /// how many since the last group.
-    skipped_at: Option<(u64, u64)>,
+    /// Where bytes were skipped that no frame group came after yet, and how
+    /// many: one entry for those between two groups.
+    skipped_at: VecDeque<(u64, u64)>,
+    /// The output has ended before the stream ([`Group::end_output`]).
+    ended: bool,
 }
 
 /// What the frames of a stream say of its downmix to two channels, and how
@@ -2934,6 +2935,15 @@ pub(crate) struct Group<'a> {
     frame: &'a ProgramFrame,
     /// The sampling frequency before this group, where it begins another.
     pub(crate) rate_before: Option<u32>,
+    ended: Cell<bool>,
+}
+
+impl Group<'_> {
+    /// Says that the output ends before this group, so that nothing is
+    /// missing from it here or later.
+    pub(crate) fn end_output(&self) {
+        self.ended.set(true);
+    }
 }
 
 impl std::ops::Deref for Group<'_> {
@@ -3232,7 +3242,7 @@ impl Walk {
         let sample = self.p.samples + frame.leading_silence;
         account(&mut self.p, frame, on_pcm, &mut self.diag)?;
         let asked = self.filler.is_some().then_some(fill);
-        self.p.note_missing(frame, sample, self.opts.samples, asked);
+        self.p.note_missing(frame, sample, asked);
         Ok(())
     }
 
@@ -3259,6 +3269,7 @@ impl Walk {
         if let Some(core) = &mut self.p.core {
             core.clear();
         }
+        self.p.joc_counter = JocCounter::default();
         let rates = &mut self.p.rates;
         let (seconds, samples) = rates.before;
         rates.before = (
@@ -3401,8 +3412,10 @@ impl Walk {
             });
         }
         if bytes > 0 {
-            let before = self.p.skipped_at.map_or(0, |(_, bytes)| bytes);
-            self.p.skipped_at = Some((offset, before + bytes));
+            match self.p.skipped_at.back_mut() {
+                Some((at, before)) if !self.dec.buffered_group_after(*at) => *before += bytes,
+                _ => self.p.skipped_at.push_back((offset, bytes)),
+            }
             diag.add(RuleId::FrameSkipped, Location::byte(offset), bytes, || {
                 let s = if bytes == 1 { "" } else { "s" };
                 format!("{bytes} byte{s} that belong to no syncframe")
@@ -3478,44 +3491,32 @@ impl Walk {
 
 impl Pass {
     /// Notes what is missing before `frame`, whose first sample is `sample`
-    /// of the output. A pass that `delivers` none, which holds a frame to the
-    /// sync word after it, can have skipped a group that a decode reads: how
-    /// much is missing is not known there where the bytes had room for one.
-    /// `asked` is what a decode that fills made of the place.
-    fn note_missing(
-        &mut self,
-        frame: &ProgramFrame,
-        sample: u64,
-        delivers: bool,
-        asked: Option<Option<Fill>>,
-    ) {
-        let begins = self.joc_counter.is_new();
-        let a_group = self.joc_counter.group_bytes();
+    /// of the output. `asked` is what a decode that fills made of the place.
+    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64, asked: Option<Option<Fill>>) {
         let payloads = self.emdf.joc_seq_group.take();
-        let mut lack = self
-            .joc_counter
-            .group(frame.offset, payloads)
-            .map(|groups| (groups, MissingBasis::JocSequence));
-        if let Some((_, bytes)) = self.skipped_at.take_if(|(at, _)| *at < frame.offset) {
-            if !begins && !self.joc_counter.counts() {
-                // where nothing counts the frames, the bytes are all there is
-                lack = Some((None, MissingBasis::SkippedBytes));
-            } else if let Some((groups, _)) = &mut lack
-                && !delivers
-                && bytes >= a_group
-            {
-                *groups = None;
-            }
+        let mut skipped = 0;
+        while let Some(&(at, bytes)) = self.skipped_at.front()
+            && at < frame.offset
+        {
+            self.skipped_at.pop_front();
+            skipped += bytes;
         }
-        if let Some(Some(Fill::Filled(groups))) = asked {
-            // what was filled is told, whatever else is made of the place
-            lack = Some((Some(groups), MissingBasis::JocSequence));
+        if self.ended {
+            return;
         }
-        if let Some((groups, basis)) = lack {
+        let counted = self.joc_counter.counts();
+        let lack = self.joc_counter.frame(frame, payloads);
+        let lack = if !counted && skipped > 0 && self.frames > 1 {
+            // where nothing counts the frames, the bytes are all there is
+            Some((None, MissingBasis::SkippedBytes))
+        } else {
+            lack.map(|samples| (samples, MissingBasis::JocSequence))
+        };
+        if let Some((samples, basis)) = lack {
             let missing = Missing {
                 byte_offset: frame.offset,
                 sample: Some(sample),
-                samples: groups.map(|n| n * frame.samples() as u64),
+                samples,
                 filled: false,
                 unfilled: None,
                 basis,
@@ -3786,6 +3787,7 @@ fn account(
     let group = Group {
         frame,
         rate_before: p.rates.left.take(),
+        ended: Cell::new(false),
     };
     if let Some(stop) = RateStop::at(&group).filter(|_| !p.follows) {
         p.rates.changes += 1;
@@ -3850,7 +3852,9 @@ fn account(
         }
         p.heard += u64::from(d.pcm.first().is_some_and(|channel| !channel.is_empty()));
         p.samples += d.header.samples() as u64;
-        return on_pcm(&group);
+        on_pcm(&group)?;
+        p.ended |= group.ended.get();
+        return Ok(());
     }
     if p.first.is_none() {
         p.first = Some((d.header.clone(), d.bsi.clone()));
@@ -3964,7 +3968,9 @@ fn account(
         }
     }
     p.samples += d.header.samples() as u64;
-    on_pcm(&group)
+    on_pcm(&group)?;
+    p.ended |= group.ended.get();
+    Ok(())
 }
 
 /// Counts and files a frame of the independent substream whose checksum
@@ -5646,6 +5652,7 @@ pub fn decode_into(
             stopped = RateStop::at(frame).map(|stop| (stop, written));
         }
         if stopped.is_some() {
+            frame.end_output();
             return Ok(());
         }
         let (chans, pcm) = output_channels(frame, opts.core_only);

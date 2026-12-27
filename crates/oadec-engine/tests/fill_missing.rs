@@ -322,11 +322,7 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
     let not_known = "its length is not known";
     let not_borne_out = "no frame right after it bears the counter out";
     let unsteady = "the counter did not follow on right before it either";
-    let damaged = "a frame beside it fails its checksum";
     let another = "the programme is not the same on either side";
-    let several = "a frame beside it has more than one count";
-    let unread = "a payload beside it does not read";
-    let too_many = "the bytes skipped there held more frames than the counter misses";
     // the parts, and what is made of each place: the groups filled, or why
     // none are
     type Case<'a> = (&'a [Part], &'a [Result<u64, &'a str>]);
@@ -363,34 +359,41 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
             &[Group(5), Group(6), Group(3), Group(7), Group(8)],
             &[Err(not_known), Err(unsteady)],
         ),
-        // a counter in a frame that is not sound
+        // two that came in the wrong order are both there
+        (
+            &[Group(1), Group(2), Group(4), Group(3), Group(5), Group(6)],
+            &[Err(not_borne_out), Err(not_known), Err(unsteady)],
+        ),
+        // the length is not known where the two groups do not touch, or one
+        // of them does not vouch for its counter, and none is guessed
+        (
+            &[Group(5), Group(6), Junk(5), Group(8), Group(9)],
+            &[Err(not_known)],
+        ),
+        (
+            &[Group(5), Group(6), Bare, Group(9), Group(10)],
+            &[Err(not_known)],
+        ),
         (
             &[Group(5), Damaged(6), Group(9), Group(10)],
-            &[Err(damaged)],
+            &[Err(not_known)],
         ),
         (
             &[Group(5), Group(6), Damaged(9), Group(10)],
-            &[Err(damaged)],
+            &[Err(not_known)],
         ),
         (
-            &[Group(5), Group(6), Group(9), Damaged(10), Group(11)],
-            &[Err(not_borne_out)],
-        ),
-        (&[Group(5), Group(6), Other(9), Other(10)], &[Err(another)]),
-        // bytes that are skipped can be what is left of the groups missing,
-        // and no more than that
-        (&[Group(5), Group(6), Junk(5), Group(8), Group(9)], &[Ok(1)]),
-        (
-            &[Group(5), Group(6), Junk(11), Group(9), Group(10)],
-            &[Ok(2)],
+            &[Group(5), Group(6), Extended(9), Group(10), Group(11)],
+            &[Err(not_known)],
         ),
         (
-            &[Group(5), Group(6), Junk(15), Group(8), Group(9)],
-            &[Ok(1)],
+            &[Group(5), Group(6), Broken(9), Group(10)],
+            &[Err(not_known)],
         ),
+        // nor where a counter counts payloads and not groups
         (
-            &[Group(5), Group(6), Junk(21), Group(8), Group(9)],
-            &[Err(too_many)],
+            &[Two(1, 2), Two(3, 4), Two(7, 8), Two(9, 10)],
+            &[Err(not_known)],
         ),
         // bytes at another place have no part in it
         (
@@ -405,62 +408,20 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
             ],
             &[Ok(1)],
         ),
-        // a turn of the counter and one more in the bytes: before a group
-        // without a payload, and where bytes skipped before have made the
-        // groups look further apart than they are
+        // the group after the place does not vouch for its own
         (
-            &[Group(5), Group(6), Junk(10_240), Bare, Group(9), Group(10)],
-            &[Err(too_many)],
-        ),
-        (
-            &[
-                Group(1),
-                Group(2),
-                Junk(20_000),
-                Group(3),
-                Group(4),
-                Junk(10_240),
-                Group(6),
-                Group(7),
-            ],
-            &[Err(too_many)],
-        ),
-        // a group without a payload is there, and is none of those missing
-        (&[Group(5), Group(6), Bare, Group(9), Group(10)], &[Ok(1)]),
-        // two that came in the wrong order are both there
-        (
-            &[Group(1), Group(2), Group(4), Group(3), Group(5), Group(6)],
-            &[Err(not_borne_out), Err(not_known), Err(unsteady)],
-        ),
-        // a counter that counts payloads and not groups
-        (
-            &[Two(1, 2), Two(3, 4), Two(7, 8), Two(9, 10)],
-            &[Err(several)],
-        ),
-        (
-            &[Group(1), Group(2), Two(5, 6), Group(7), Group(8)],
-            &[Err(several)],
-        ),
-        (
-            &[Group(1), Group(2), Group(5), Two(6, 7), Group(8)],
+            &[Group(5), Group(6), Group(9), Damaged(10), Group(11)],
             &[Err(not_borne_out)],
-        ),
-        (&[Two(1, 2), Two(3, 4), Group(7), Group(8)], &[Err(several)]),
-        // a payload that has its counter and does not read to its end
-        // counts for nothing in the report
-        (&[Group(5), Broken(6), Group(9), Group(10)], &[Err(unread)]),
-        (
-            &[Group(5), Group(6), Broken(9), Group(10)],
-            &[Err(not_known)],
         ),
         (
             &[Group(5), Group(6), Group(9), Broken(10), Group(11)],
             &[Err(not_borne_out)],
         ),
         (
-            &[Group(5), Group(6), Extended(9), Group(10), Group(11)],
-            &[Ok(2)],
+            &[Group(1), Group(2), Group(5), Two(6, 7), Group(8)],
+            &[Err(not_borne_out)],
         ),
+        (&[Group(5), Group(6), Other(9), Other(10)], &[Err(another)]),
         // two parts of one programme, neither of them from its beginning:
         // nothing in the stream tells this from a loss
         (

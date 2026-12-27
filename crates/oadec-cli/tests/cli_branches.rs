@@ -5,6 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use oadec_engine::object_stream::{
+    ObjectEvent, ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, decode_object_reader,
+};
 use oadec_synth::bits::BitWriter;
 use oadec_synth::oamd::{
     BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
@@ -312,6 +315,30 @@ fn missing(report: &Value) -> Vec<(u64, Option<u64>, &str)> {
         .collect()
 }
 
+/// The gaps the object reader names after the first unit: the samples lost,
+/// where it says how many.
+#[derive(Default)]
+struct Gaps(Vec<Option<u64>>);
+
+impl ObjectSink for Gaps {
+    fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+        if let ObjectEvent::Finding(ObjectFinding::Gap { unit, samples, .. }) = event
+            && unit > 0
+        {
+            self.0.push(samples.map(u64::from));
+        }
+        Ok(())
+    }
+}
+
+/// Holds the gaps of the object reader to the places `verify` names.
+fn check_gaps(input: &Input<'_>, report: &Value) {
+    let mut gaps = Gaps::default();
+    decode_object_reader(input.bytes, &ObjectStreamOptions::default(), &mut gaps).unwrap();
+    let places: Vec<_> = missing(report).iter().map(|place| place.1).collect();
+    assert_eq!(gaps.0, places, "{}: the object reader", input.label);
+}
+
 fn run(command: &str, input: &Path, pipe: Option<&[u8]>, args: &[&str]) -> Output {
     let mut process = Command::new(env!("CARGO_BIN_EXE_oadec"));
     process.arg(command).arg(if pipe.is_some() {
@@ -574,6 +601,7 @@ fn verify_edit(edit: Edit, input: &Input<'_>, scene: &Scene) {
         .into_iter()
         .collect();
     assert_eq!(missing(&report), places, "{}", input.label);
+    check_gaps(input, &report);
     let skipped = findings(&report, "sync.skipped_bytes");
     assert_eq!(
         skipped.len(),
@@ -730,7 +758,16 @@ fn check_adm_events(wav: &[u8], expected: &[(usize, bool)], rate: u32) {
     }
 }
 
-fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], rate: u32) {
+fn check_objects(
+    dir: &Path,
+    input: &Input<'_>,
+    scene: &Scene,
+    order: &[usize],
+    rate: u32,
+    stops: bool,
+) {
+    let mark = if stops { ".partial" } else { "" };
+    let written = |base: &str, end: &str| dir.join(format!("{base}{mark}{end}"));
     let expected_pcm = scene.expected_pcm(order, 3);
     let events = object_events(order, scene.spa);
     let mut previous = None;
@@ -770,8 +807,8 @@ fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], 
             "{}",
             input.label
         );
-        let caf = std::fs::read(dir.join("objects.atmos.audio")).unwrap();
-        let wav = std::fs::read(dir.join("adm.wav")).unwrap();
+        let caf = std::fs::read(written("objects", ".atmos.audio")).unwrap();
+        let wav = std::fs::read(written("adm", ".wav")).unwrap();
         assert!(
             object_pcm(&caf, true) == expected_pcm,
             "{} DAMF",
@@ -782,11 +819,11 @@ fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], 
             "{} ADM",
             input.label
         );
-        assert!(!dir.join("meta.atmos.audio").exists());
-        let metadata = std::fs::read_to_string(dir.join("objects.atmos.metadata")).unwrap();
+        assert!(!written("meta", ".atmos.audio").exists());
+        let metadata = std::fs::read_to_string(written("objects", ".atmos.metadata")).unwrap();
         check_damf_events(&metadata, &events);
         if alone {
-            let alone = std::fs::read_to_string(dir.join("meta.atmos.metadata")).unwrap();
+            let alone = std::fs::read_to_string(written("meta", ".atmos.metadata")).unwrap();
             check_damf_events(&alone, &events);
         }
         check_adm_events(&wav, &events, rate);
@@ -887,7 +924,7 @@ fn check_rate(rate: u32) {
         let order = edit.retained(units);
         verify_edit(edit, &input, scene);
         check_pcm(&dir, &input, scene, &order, false);
-        check_objects(&dir, &input, scene, &order, rate);
+        check_objects(&dir, &input, scene, &order, rate, false);
         check_render(&dir, &input, scene, &order, false);
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -924,7 +961,7 @@ fn a_rate_change_leaves_the_prefix_on_its_own_sample_clock() {
     assert_eq!(findings(&report, "config.changed"), [(16, 2)], "{report}");
     let order: Vec<_> = (0..16).collect();
     check_pcm(&dir, &input, &before, &order, true);
-    check_objects(&dir, &input, &before, &order, 48_000);
+    check_objects(&dir, &input, &before, &order, 48_000, true);
     check_render(&dir, &input, &before, &order, true);
     let split = input.decode(
         &dir.join("split.pcm"),
@@ -1325,8 +1362,9 @@ fn units_missing_beside_a_seamless_branch_keep_samples_and_events_together() {
                 .into_iter()
                 .collect();
             assert_eq!(missing(&report), expected, "{}: {report}", input.label);
+            check_gaps(&input, &report);
             check_pcm(&dir, &input, &scene, &order, false);
-            check_objects(&dir, &input, &scene, &order, 48_000);
+            check_objects(&dir, &input, &scene, &order, 48_000, false);
             check_render(&dir, &input, &scene, &order, false);
             if announced && harm == Some(Harm::Unframed) && at == RESTART {
                 let out = dir.join("said.pcm");
@@ -1419,7 +1457,7 @@ fn units_are_filled_in_where_no_restart_header_went_with_them() {
                 };
                 std::fs::write(&input.path, &bytes).unwrap();
                 check_pcm(&dir, &input, scene, &order, false);
-                check_objects(&dir, &input, scene, &order, 48_000);
+                check_objects(&dir, &input, scene, &order, 48_000, false);
                 check_render(&dir, &input, scene, &order, false);
 
                 let out = dir.join("said.pcm");
@@ -1516,7 +1554,7 @@ fn a_gap_in_the_bytes_is_not_filled_twice() {
         };
         std::fs::write(&input.path, &bytes).unwrap();
         check_pcm(&dir, &input, &scene, &order, false);
-        check_objects(&dir, &input, &scene, &order, 48_000);
+        check_objects(&dir, &input, &scene, &order, 48_000, false);
         let target = dir.join("said.wav");
         let mut options = vec!["-o", target.to_str().unwrap()];
         options.extend(fill.then_some("--fill-missing"));
@@ -1563,6 +1601,12 @@ fn every_delivery_says_what_is_missing() {
             assert_eq!(said, times, "{args:?}: {err}");
         }
     }
+    for pipe in [None, Some(bytes.as_slice())] {
+        let args = ["--format", "damf", "--metadata-only", "-o", target];
+        let err = run("decode", &path, pipe, &args).stderr;
+        let err = String::from_utf8_lossy(&err);
+        assert_eq!(err.matches(&line).count(), 1, "metadata only: {err}");
+    }
     let verify = run("verify", &path, None, &[]);
     let text = String::from_utf8_lossy(&verify.stdout);
     assert!(
@@ -1597,6 +1641,20 @@ fn a_gap_filled_with_silence_is_said_where_the_sound_goes_on() {
     let verify = run("verify", &path, None, &[]);
     let text = String::from_utf8_lossy(&verify.stdout);
     assert!(text.contains(&format!("{place}, {how}\n")), "{text}");
+
+    // and so without the samples, the silence counted for a place after it
+    for unit in &mut units[20..24] {
+        unit.fill(0);
+    }
+    std::fs::write(&path, units.concat()).unwrap();
+    let damf = ["--format", "damf", "-o", target.to_str().unwrap()];
+    for more in [&[][..], &["--metadata-only"]] {
+        let out = run("decode", &path, None, &[&damf, more].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&line), "{more:?}: {err}");
+        let next = "(output sample 960), by the output timing, modulo 65536 samples; filled";
+        assert!(err.contains(next), "{more:?}: {err}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1627,6 +1685,81 @@ fn a_unit_that_does_not_read_is_not_missing() {
     let byte: usize = units[..23].iter().map(Vec::len).sum();
     let place = (byte as u64, Some(40), "output_timing");
     assert_eq!(missing(&verify(&units)), [place]);
+
+    // nor does it stand for one that is missing at another sampling rate
+    units.truncate(15);
+    let before = units.len();
+    let mut after = units_of(&Edit::ByteJoin.bytes(&Scene::new(96_000, SHORT)));
+    after.remove(3);
+    units.extend(after);
+    let byte: usize = units[..before + 7].iter().map(Vec::len).sum();
+    let place = (byte as u64, Some(80), "output_timing");
+    assert_eq!(missing(&verify(&units)), [place]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The jump of a unit is judged at the first substream that restarts in it,
+/// and `verify` takes the length from there: one behind it whose clock is
+/// off says nothing of what is missing.
+#[test]
+fn the_first_substream_that_restarts_says_what_is_missing() {
+    let dir = temp("missing-substream");
+    let scene = Scene::new(48_000, SHORT);
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let (unit, _) = AccessUnit::parse(&units[16], None).unwrap();
+    // the output timing is behind two flags and a sync word of 14 bits
+    let at = unit.segment_range(unit.directory.len() - 1).start + 2;
+    let timing = &mut units[16][at..at + 2];
+    let late = u16::from_be_bytes([timing[0], timing[1]]).wrapping_add(80);
+    timing.copy_from_slice(&late.to_be_bytes());
+    units.remove(10);
+    let mut bytes = units.concat();
+    oadec_truehd::repair::repair_stream(&mut bytes);
+    let path = dir.join("input.thd");
+    std::fs::write(&path, &bytes).unwrap();
+    let out = run("verify", &path, None, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let byte: usize = units[..15].iter().map(Vec::len).sum();
+    assert_eq!(missing(&report), [(byte as u64, Some(40), "output_timing")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bytes skipped right before a unit whose directory does not read are a
+/// place of no known length, with the samples and without.
+#[test]
+fn skipped_bytes_before_a_unit_that_does_not_read_are_told_without_samples() {
+    let dir = temp("missing-lost");
+    let scene = Scene::new(48_000, SHORT);
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    for unit in &mut units[9..16] {
+        unit.fill(0);
+    }
+    // segments that end past the unit, behind a sound major sync
+    let unit = &mut units[16];
+    let au = AccessUnit::parse(unit, None).unwrap().0;
+    let directory = au.segments_start - 2 * au.directory.len()..au.segments_start;
+    for entry in unit[directory.clone()].as_chunks_mut::<2>().0 {
+        *entry = [entry[0] | 0x0F, 0xFF];
+    }
+    unit[0] &= 0x0F;
+    let fold = unit[..4].iter().chain(&unit[directory]);
+    let fold = fold.fold(0, |x, b| x ^ (b >> 4) ^ (b & 0x0F));
+    unit[0] |= (fold ^ 0x0F) << 4;
+    let path = dir.join("input.thd");
+    std::fs::write(&path, units.concat()).unwrap();
+    let byte: usize = units[..16].iter().map(Vec::len).sum();
+    let target = dir.join("out");
+    let said = |more: &[&str]| -> Vec<String> {
+        let args = ["--format", "damf", "-o", target.to_str().unwrap()];
+        let out = run("decode", &path, None, &[&args, more].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let lines = err.lines().filter(|l| l.starts_with("missing: "));
+        lines.map(str::to_string).collect()
+    };
+    let with_samples = said(&[]);
+    let place = format!("missing: an unknown length before byte {byte} (output sample 360): bytes");
+    assert!(with_samples[0].starts_with(&place), "{with_samples:?}");
+    assert_eq!(said(&["--metadata-only"]), with_samples);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1671,6 +1804,41 @@ fn a_start_behind_repeated_units_is_named_where_the_whole_decode_has_it() {
             assert!(whole[sample * frame..] == tail, "{more:?} pipe={pipe}");
         }
     }
+    // a repeated unit that is damaged is silence, and not dropped
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let (unit, _) = AccessUnit::parse(&units[16], None).unwrap();
+    let segment = unit.segment_range(2);
+    units[16][segment.start + segment.len() / 2] ^= 0x55;
+    units.insert(16, units[16].clone());
+    std::fs::write(&path, units.concat()).unwrap();
+    for (presentation, sample) in [("2", 25 * 40), ("1", 24 * 40)] {
+        let (_, err) = {
+            let args = ["-p", presentation, "--start", "0.0195", "--format", "pcm"];
+            let args = [&args[..], &["-o", target.to_str().unwrap()]].concat();
+            let out = run("decode", &path, None, &args);
+            (0, String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let line = format!("starting at sample {sample} (");
+        assert!(err.contains(&line), "-p {presentation}: {err}");
+    }
+    // nor is one that begins no restart interval of the presentation, though
+    // the directory gives one to another substream
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let (unit, _) = AccessUnit::parse(&units[16], None).unwrap();
+    let config = oadec_truehd::StreamConfig::from_major_sync(&unit.major_sync.unwrap()).unwrap();
+    let (unit, _) = AccessUnit::parse(&units[20], Some(&config)).unwrap();
+    assert!(unit.directory.iter().all(|entry| entry.restart_nonexistent));
+    units[20][4] ^= 0x40;
+    units[20][0] ^= 0x40;
+    units.insert(20, units[20].clone());
+    std::fs::write(&path, units.concat()).unwrap();
+    let args = ["-p", "2", "--start", "0.0195", "--format", "pcm"];
+    let args = [&args[..], &["-o", target.to_str().unwrap()]].concat();
+    let out = run("decode", &path, None, &args);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let line = format!("starting at sample {} (", 25 * 40);
+    assert!(err.contains(&line), "{err}");
+    std::fs::write(&path, &bytes).unwrap();
     // a start past the end tells how long the output is
     let (code, err) = {
         let args = ["-p", "2", "--start", "9", "-o", target.to_str().unwrap()];

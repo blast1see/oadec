@@ -447,6 +447,31 @@ fn joc_bytes_behind_a_group_are_told_apart_from_its_lost_core() {
             .collect()
     };
     let (cores, carriers) = (of(&cores, 0), of(&carriers, 1));
+    // with the group before the lost core gone, that is a gap of its own
+    let mut bytes = Vec::new();
+    let mut lost = 0;
+    for (i, (core, carrier)) in cores.iter().zip(&carriers).enumerate() {
+        if i == 10 {
+            lost = bytes.len();
+        }
+        if i != 9 {
+            bytes.extend(core);
+            bytes.extend(carrier);
+        }
+    }
+    bytes[lost + 2] |= 0xC0;
+    let (_, out) = read(&bytes, &[4 << 20]);
+    let gaps = out.events.iter().filter(|e| e.starts_with("Finding(Gap"));
+    let gaps: Vec<_> = gaps.collect();
+    let ends = [
+        format!("bytes: {}, samples: None }})", cores[10].len()),
+        "bytes: 0, samples: Some(1536) })".to_string(),
+    ];
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    for (gap, end) in gaps.iter().zip(ends) {
+        assert!(gap.contains(&format!("offset: {lost}, {end}")), "{gaps:?}");
+    }
+
     let mut bytes = Vec::new();
     let mut at = Vec::new();
     for (i, (core, carrier)) in cores.iter().zip(&carriers).enumerate() {
@@ -544,6 +569,60 @@ fn joc_names_a_dependent_frame_that_would_not_decode() {
             let expected = if unit == 3 { status } else { CarrierCrc::Valid };
             assert_eq!(told, expected, "{label}: group {unit}");
         }
+    }
+}
+
+/// The core of a group whose carrier would not decode is not the carrier: its
+/// own damage is said beside, and does not pass for the carrier's.
+#[test]
+fn joc_names_the_damage_of_a_core_beside_a_carrier_that_would_not_decode() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let scene = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    // the same dependent frames behind cores of E-AC-3 without metadata
+    let scene = carrier::with_containers(&scene, |_| Some(carrier::emdf_container(&[]))).unwrap();
+    let cores = carrier::groups(&scene).unwrap();
+    let mut enhanced = Vec::new();
+    for (group, core) in carrier::groups(&clean).unwrap().iter().zip(&cores) {
+        for (bytes, (at, header)) in [(&scene, &core[0]), (&clean, &group[1])] {
+            enhanced.extend_from_slice(&bytes[*at..*at + header.frame_bytes]);
+        }
+    }
+    for (label, stream, policy, sound_crc) in [
+        ("AC-3 core", &clean, OnCrcError::Decode, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Decode, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Conceal, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Conceal, true),
+    ] {
+        let label = format!("{label} {policy:?} {sound_crc}");
+        let groups = carrier::groups(stream).unwrap();
+        let mut bytes = stream.clone();
+        let (at, header) = groups[3][0].clone();
+        if sound_crc {
+            let frame = &mut bytes[at..at + header.frame_bytes];
+            frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+            oadec_eac3::repair::fix_crcs(frame).unwrap();
+        } else {
+            bytes[at + header.frame_bytes - 1] ^= 1;
+        }
+        let (at, header) = groups[3][1].clone();
+        let frame = &mut bytes[at..at + header.frame_bytes];
+        frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+        oadec_eac3::repair::fix_crcs(frame).unwrap();
+        let mut options = ObjectStreamOptions::default();
+        options.on_crc_error = Some(policy);
+        let mut out = Capture::default();
+        decode_object_reader(&bytes[..], &options, &mut out).unwrap();
+        let said = |reason: &str| {
+            let event = format!("Finding(Damaged {{ unit: 3, count: 1, reason: \"{reason}\" }})");
+            out.events.iter().filter(|e| **e == event).count()
+        };
+        let events = out.events.iter().filter(|e| e.contains("unit: 3,"));
+        let events: Vec<_> = events.collect();
+        assert_eq!(said("damaged E-AC-3 substream"), 1, "{label}: {events:?}");
+        let undecoded = "E-AC-3 dependent frame could not be decoded";
+        assert_eq!(said(undecoded), 1, "{label}");
+        assert_eq!(said("E-AC-3 carrier concealed"), 0, "{label}");
+        assert_eq!(out.groups[3], (3, CarrierCrc::Valid), "{label}");
     }
 }
 

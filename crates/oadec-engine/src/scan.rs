@@ -897,7 +897,21 @@ impl Scan {
             Ok(x) => x,
             Err(e) => {
                 self.note_error(index, unit.offset, &e.to_string());
-                self.unread_units = self.unread_units.wrapping_add(1);
+                // before the first major sync there is no clock to hold it to
+                if self.timing.is_some() {
+                    self.unread_units = self.unread_units.wrapping_add(1);
+                }
+                if index > 0 && unit.gap_before.is_some() {
+                    // it has no restart header that says what was in the bytes
+                    self.missing.push(crate::integrity::Missing {
+                        byte_offset: unit.offset,
+                        sample: None,
+                        samples: None,
+                        filled: false,
+                        unfilled: None,
+                        basis: crate::integrity::MissingBasis::SkippedBytes,
+                    });
+                }
                 return;
             }
         };
@@ -1226,7 +1240,8 @@ impl Scan {
                     if let Some(late) = model.pending_missed_output() {
                         note_missed_output(&mut self.diag.tally, late);
                     }
-                    model.begin_again(timing)
+                    model.begin_again(timing);
+                    self.unread_units = 0;
                 }
                 Some(model) => model.update_config(timing),
                 None => self.timing = Some(TimingModel::new(timing)),
@@ -1528,7 +1543,8 @@ impl Scan {
                 seg.blocks.first().and_then(|b| b.restart.as_ref()),
             ) {
                 let r = model.restart_header(i, rh.output_timing);
-                self.output_delta = r.output_delta;
+                // the first is the one the jump of the unit is judged at
+                self.output_delta = self.output_delta.or(r.output_delta);
                 if let Some(late) = r.missed_output {
                     note_missed_output(&mut self.diag.tally, late);
                 }

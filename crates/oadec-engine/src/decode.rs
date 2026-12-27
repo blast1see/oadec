@@ -8,7 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
+use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, xor_bytes};
+use oadec_truehd::segment::PARITY_XOR;
+use oadec_truehd::{
+    AccessUnit, ChannelLabel, DecodeStats, Decoder, DirectoryEntry, OnConfigChange, StreamConfig,
+    Unit,
+};
 
 use crate::fill::{NOT_KNOWN, Restarts};
 use crate::input;
@@ -475,6 +480,19 @@ pub(crate) fn source_of(config: &oadec_truehd::StreamConfig, p: usize) -> usize 
     }
 }
 
+/// Whether the parity and the checksum of a substream segment hold, where it
+/// has them.
+pub(crate) fn segment_checks(segment: &[u8], crc_present: bool) -> bool {
+    if !crc_present {
+        return true;
+    }
+    let Some((body, &[parity, crc])) = segment.split_last_chunk::<2>() else {
+        return false;
+    };
+    (xor_bytes(body) ^ PARITY_XOR == parity)
+        && CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, body) == crc
+}
+
 impl Session {
     /// Creates a session for `presentation`.
     #[must_use]
@@ -572,13 +590,28 @@ impl Session {
 
     /// Whether a unit before the start is the one before it again, which a
     /// decode from the first unit drops: the segments are the same byte for
-    /// byte, and with them the output timing of a restart header.
-    fn repeats_a_skipped_unit(&mut self, unit: &Unit, au: &AccessUnit) -> bool {
+    /// byte, and with them the output timing of the presentation's restart
+    /// header. One the presentation cannot read is silence and is kept.
+    fn repeats_a_skipped_unit(
+        &mut self,
+        unit: &Unit,
+        au: &AccessUnit,
+        config: &StreamConfig,
+    ) -> bool {
         let segments: Vec<Vec<u8>> = (0..au.directory.len())
             .map(|i| unit.bytes[au.segment_range(i)].to_vec())
             .collect();
-        let restarts = au.directory.iter().any(|entry| !entry.restart_nonexistent);
-        let repeats = !self.keep_duplicates && restarts && segments == self.skipped_segments;
+        let top = source_of(config, self.presentation);
+        let mask = config.presentations.mask(top);
+        let entries = || au.directory.iter().enumerate();
+        let restarts = entries().any(|(i, entry)| i == top && !entry.restart_nonexistent);
+        let reads = |(i, entry): (usize, &DirectoryEntry)| {
+            mask & (1 << i) == 0 || segment_checks(&segments[i], entry.crc_present)
+        };
+        let repeats = !self.keep_duplicates
+            && restarts
+            && segments == self.skipped_segments
+            && entries().all(reads);
         self.skipped_segments = segments;
         repeats
     }
@@ -591,12 +624,13 @@ impl Session {
     pub fn decode(&mut self, unit: &Unit, remarks: &mut dyn Write) -> Result<Option<Frame<'_>>> {
         if self.decoder.is_none() {
             let (au, cfg) = AccessUnit::parse(&unit.bytes, self.skip_config.as_ref())?;
-            self.skip_config = Some(cfg);
-            if self.start_seconds.is_some() && self.repeats_a_skipped_unit(unit, &au) {
+            if self.start_seconds.is_some() && self.repeats_a_skipped_unit(unit, &au, &cfg) {
+                self.skip_config = Some(cfg);
                 self.skipped_units += 1;
                 self.skipped_repeats += 1;
                 return Ok(None);
             }
+            self.skip_config = Some(cfg);
             let Some(ms) = &au.major_sync else {
                 // Before the start there is nothing to complain about: a stream
                 // is entered at a major sync, and the ones before it are
@@ -2617,8 +2651,9 @@ mod tests {
             #[cfg(windows)]
             let hold = crate::output::held(path);
             std::fs::write(path, b"old").unwrap();
-            #[cfg(windows)]
-            return hold;
+            #[cfg(not(windows))]
+            let hold = std::fs::File::open(path).unwrap();
+            hold
         };
         for threads in [1, 2] {
             let out = dir.join(format!("a{threads}.{}.wav", crate::output::FAILS_TO_WRITE));

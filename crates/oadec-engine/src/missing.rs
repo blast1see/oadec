@@ -10,11 +10,13 @@
 //! verdict and no exit code. Both counts wrap, the counter after 1023 frames
 //! and the clock after 65 536 samples, so a length is the shortest that fits
 //! them. The clock is read at a restart header alone: what it shows is
-//! missing between the one before and that one. Where what is beside it contradicts that length, or the count reads
-//! as gone back, the length is `None`: not known, and not guessed.
+//! missing between the one before and that one. Where what is beside it
+//! contradicts that length, or the count reads as gone back, the length is
+//! `None`: not known, and not guessed.
 
 use std::io::{self, Write};
 
+use oadec_eac3::ProgramFrame;
 use oadec_truehd::timing::Branch;
 use serde_json::Value;
 
@@ -139,11 +141,54 @@ pub(crate) fn print(places: &[Missing], count: u64, out: &mut dyn Write) -> io::
     for missing in places.iter().take(SAID) {
         writeln!(out, "missing: {missing}")?;
     }
-    let more = count - places.len().min(SAID) as u64;
+    let more = count.saturating_sub(places.len().min(SAID) as u64);
     if more > 0 {
-        writeln!(out, "missing: {more} more places")?;
+        let s = if more == 1 { "" } else { "s" };
+        writeln!(out, "missing: {more} more place{s}")?;
     }
     Ok(())
+}
+
+/// The sequence counters of the JOC payloads of one frame group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct JocSeq {
+    first: u16,
+    last: u16,
+    payloads: u32,
+}
+
+impl JocSeq {
+    /// Adds the counter of the next payload of the group to `group`.
+    pub(crate) fn add(group: &mut Option<Self>, count: u16) {
+        let seq = group.get_or_insert(Self {
+            first: count,
+            last: count,
+            payloads: 0,
+        });
+        seq.last = count;
+        seq.payloads += 1;
+    }
+
+    /// One payload that does not begin a stream, so that it bears out what
+    /// came before it.
+    pub(crate) const fn goes_on(self) -> bool {
+        self.payloads == 1 && self.first != 0
+    }
+
+    /// Values of the counter the group took.
+    fn steps(self) -> u64 {
+        let turn = JocCounter::TURN;
+        (u64::from(self.last) + turn - u64::from(self.first)) % turn + 1
+    }
+}
+
+/// Where a frame group lies in the stream, and how long it plays.
+#[derive(Debug, Clone, Copy)]
+struct Extent {
+    offset: u64,
+    /// Bytes of its syncframes.
+    bytes: u64,
+    samples: u64,
 }
 
 /// The sequence counter of the JOC payloads, followed one frame group at a
@@ -155,14 +200,10 @@ pub(crate) fn print(places: &[Missing], count: u64, out: &mut dyn Write) -> io::
 /// and is counted.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct JocCounter {
-    /// The counter of the last payload.
-    last: Option<u16>,
-    /// Frame groups since the one it was in.
+    /// The last group with a payload.
+    last: Option<(Extent, JocSeq)>,
+    /// The frame groups since that one.
     since: u64,
-    /// Where the first group and the last began, and how many there were.
-    first_offset: u64,
-    last_offset: u64,
-    groups: u64,
 }
 
 impl JocCounter {
@@ -170,60 +211,64 @@ impl JocCounter {
     /// for the first frame of a stream (TS 103 420 clause 6.3.3.3).
     const TURN: u64 = 1023;
 
-    /// Takes the frame group that begins at byte `offset`, with the counters
-    /// of its first and last JOC payload, and gives the frame groups missing
-    /// before it: `Some(None)` where something does not follow on and how
-    /// much is missing is not known.
+    /// Takes `frame`, with the counters of its JOC payloads, and gives the
+    /// samples missing before it: `Some(None)` where something does not
+    /// follow on and how much is missing is not known. The counter of a
+    /// carrier whose checksum fails is no evidence, and is not read.
     #[allow(
         clippy::option_option,
         reason = "nothing missing, or an unknown length"
     )]
-    pub(crate) fn group(
+    pub(crate) fn frame(
         &mut self,
-        offset: u64,
-        payloads: Option<(u16, u16)>,
+        frame: &ProgramFrame,
+        seq: Option<JocSeq>,
     ) -> Option<Option<u64>> {
-        let stride = offset.saturating_sub(self.last_offset);
-        let covered = self.last_offset - self.first_offset;
-        let between = self.groups.saturating_sub(1);
-        if self.groups == 0 {
-            self.first_offset = offset;
-        }
-        self.last_offset = offset;
-        self.groups += 1;
+        let parts = frame.parts.iter();
+        let bytes = parts.map(|part| part.decoded.header.frame_bytes as u64);
+        let extent = Extent {
+            offset: frame.offset,
+            bytes: bytes.sum(),
+            samples: frame.samples() as u64,
+        };
+        self.group(extent, seq.filter(|_| frame.metadata_part().decoded.crc_ok))
+    }
+
+    /// [`Self::frame`] of a group that lies at `extent`.
+    ///
+    /// A length is given where everything it rests on is seen, and in no
+    /// other case: the two groups the counter does not follow on between
+    /// touch, byte to byte, so that nothing was read or skipped between
+    /// them; each has one payload, so that a step of the counter is a group;
+    /// they are as long as each other; and the counter goes on by no more
+    /// than half a turn, as more is as well a step back.
+    #[allow(clippy::option_option, reason = "as in `Self::frame`")]
+    fn group(&mut self, extent: Extent, seq: Option<JocSeq>) -> Option<Option<u64>> {
         self.since += 1;
-        let (first, last) = payloads?;
+        let seq = seq?;
         let since = std::mem::take(&mut self.since);
-        let before = u64::from(self.last.replace(last)?);
+        let (extent_before, seq_before) = self.last.replace((extent, seq))?;
+        let first = u64::from(seq.first);
+        let before = u64::from(seq_before.last);
+        // a group without a payload that reads is taken for one like the last
+        let on = 1 + (since - 1).saturating_mul(seq_before.steps());
         // 0 opens a stream: what comes before it is another one, and a frame
         // after some that hold 0 may be the first that counts
-        if first == 0 || (before == 0 && u64::from(first) <= since) {
+        if first == 0 || (before == 0 && first <= on) {
             return None;
         }
-        let expected = (before + Self::TURN - 1 + since) % Self::TURN + 1;
-        let missing = (u64::from(first) + Self::TURN - expected) % Self::TURN;
+        let expected = (before + Self::TURN - 1 + on % Self::TURN) % Self::TURN + 1;
+        let missing = (first + Self::TURN - expected) % Self::TURN;
         if missing == 0 {
             return None;
         }
-        // more than half a turn on is as well a step back, and bytes for
-        // more than half a turn say that the counter may have come round
-        let half = Self::TURN / 2;
-        let skipped_a_turn = between > 0 && stride * between > covered * half;
-        Some((missing <= half && !skipped_a_turn).then_some(missing))
-    }
-
-    /// The bytes a frame group takes, those skipped before one among them; 0
-    /// before two were taken.
-    pub(crate) const fn group_bytes(&self) -> u64 {
-        match self.groups {
-            0 | 1 => 0,
-            n => (self.last_offset - self.first_offset) / (n - 1),
-        }
-    }
-
-    /// Whether no frame group was taken yet.
-    pub(crate) const fn is_new(&self) -> bool {
-        self.groups == 0
+        let end = extent_before.offset.checked_add(extent_before.bytes);
+        let known = missing <= Self::TURN / 2
+            && end == Some(extent.offset)
+            && seq_before.payloads == 1
+            && seq.payloads == 1
+            && extent_before.samples == extent.samples;
+        Some(known.then_some(missing * extent.samples))
     }
 
     /// Whether a payload with a counter was met.
@@ -238,8 +283,11 @@ impl JocCounter {
 /// is from the one the units before it imply, and `branch` how the timing
 /// model judged the unit.
 ///
-/// A valid seamless branch is never one: its clocks move because two streams
-/// meet there, and units lost right before it read the same.
+/// A valid seamless branch is none by itself: its clocks move because two
+/// streams meet there, and units lost right before it read the same. Where
+/// the units stopped arriving at one before it that began no branch, units
+/// are missing there, and with enough of them the clock behind them reads as
+/// a valid branch.
 pub(crate) fn before_unit(
     skipped: Option<u64>,
     delta: Option<u16>,
@@ -259,12 +307,23 @@ pub(crate) fn before_unit(
             Some(None) | None => Some((None, MissingBasis::SkippedBytes)),
         };
     }
-    let branch = branch.filter(|b| !b.is_valid() && !b.rate_change)?;
+    let branch = branch?;
     let delta = u32::from(delta?);
+    let whole = delta.is_multiple_of(samples_per_unit);
+    if branch.stopped_before && delta != 0 {
+        // the clocks of a branch at this header may have moved as well
+        let here = branch.input_jump || branch.rate_change;
+        let known = whole && delta < 0x8000 && !here;
+        let length = known.then_some(u64::from(delta));
+        return Some((length, MissingBasis::OutputTiming));
+    }
+    if branch.is_valid() || branch.rate_change {
+        return None;
+    }
     // Two timelines that meet do not meet a whole number of units apart. Nor
     // is a clock that went back by whole units, as at a unit that comes twice,
     // a whole number of units forward: its range is no multiple of one.
-    if delta == 0 || !delta.is_multiple_of(samples_per_unit) {
+    if delta == 0 || !whole {
         return None;
     }
     // units lost between two restart headers leave the output timing behind
@@ -284,14 +343,39 @@ mod tests {
     use oadec_truehd::timing::{BranchConditions, TimingShortfall};
     use serde_json::json;
 
-    /// The counter told `seqs` one group each, of 100 bytes; `None` is a
-    /// group without a payload.
-    fn follow(seqs: &[Option<u16>]) -> Vec<Option<Option<u64>>> {
+    fn payloads(counts: &[u16]) -> Option<JocSeq> {
+        let mut seq = None;
+        for &count in counts {
+            JocSeq::add(&mut seq, count);
+        }
+        seq
+    }
+
+    /// The counter told `groups`, each with its place, its bytes, its
+    /// samples and the counters of its payloads.
+    fn told(groups: &[(u64, u64, u64, &[u16])]) -> Vec<Option<Option<u64>>> {
         let mut counter = JocCounter::default();
-        seqs.iter()
-            .enumerate()
-            .map(|(i, seq)| counter.group(i as u64 * 100, seq.map(|s| (s, s))))
+        let groups = groups.iter();
+        groups
+            .map(|&(offset, bytes, samples, counts)| {
+                let extent = Extent {
+                    offset,
+                    bytes,
+                    samples,
+                };
+                counter.group(extent, payloads(counts))
+            })
             .collect()
+    }
+
+    /// The counter told `seqs` one group each, of 100 bytes and one sample;
+    /// `None` is a group without a payload.
+    fn follow(seqs: &[Option<u16>]) -> Vec<Option<Option<u64>>> {
+        let seqs = seqs.iter().enumerate();
+        let groups: Vec<_> = seqs
+            .map(|(i, seq)| (i as u64 * 100, 100, 1, seq.as_slice()))
+            .collect();
+        told(&groups)
     }
 
     #[test]
@@ -325,8 +409,8 @@ mod tests {
         assert_eq!(follow(&[Some(0), Some(3)])[1], Some(Some(2)));
         assert_eq!(follow(&[Some(1023), Some(4)])[1], Some(Some(3)));
         assert_eq!(follow(&[Some(1020), Some(2)])[1], Some(Some(4)));
-        // the concealed group is there, the one after it is not
-        assert_eq!(follow(&[Some(5), None, Some(8)])[2], Some(Some(1)));
+        // a group without a counter is there, and says nothing of another
+        assert_eq!(follow(&[Some(5), None, Some(8)])[2], Some(None));
         assert_eq!(follow(&[Some(1), Some(513)])[1], Some(Some(511)));
     }
 
@@ -338,26 +422,43 @@ mod tests {
     }
 
     #[test]
-    fn bytes_for_more_than_half_a_turn_leave_the_length_open() {
-        let mut counter = JocCounter::default();
-        for i in 0..4u16 {
-            assert_eq!(
-                counter.group(u64::from(i) * 100, Some((i + 1, i + 1))),
-                None
-            );
+    fn a_length_needs_two_groups_that_touch_and_are_alike() {
+        let next = |group| told(&[(40, 100, 1536, &[5]), group])[1];
+        assert_eq!(next((140, 100, 1536, &[8])), Some(Some(2 * 1536)));
+        // the bytes of a group say nothing
+        assert_eq!(next((140, 7, 1536, &[8])), Some(Some(2 * 1536)));
+        for apart in [139, 141, 0, u64::MAX] {
+            assert_eq!(next((apart, 100, 1536, &[8])), Some(None), "{apart}");
         }
-        let mut near = counter.clone();
-        assert_eq!(near.group(300 + 100 * 511, Some((6, 6))), Some(Some(1)));
-        assert_eq!(counter.group(300 + 100 * 512, Some((6, 6))), Some(None));
+        assert_eq!(next((140, 100, 256, &[8])), Some(None));
+        // two payloads, with a counter each or one for both
+        assert_eq!(next((140, 100, 1536, &[8, 9])), Some(None));
+        assert_eq!(next((140, 100, 1536, &[8, 8])), Some(None));
+        // no offset is too far on
+        let far = told(&[(u64::MAX, 2, 1, &[5]), (1, 1, 1, &[7])]);
+        assert_eq!(far[1], Some(None));
     }
 
     #[test]
-    fn a_group_of_two_payloads_is_followed_by_the_one_after_the_second() {
-        let mut counter = JocCounter::default();
-        assert_eq!(counter.group(0, Some((1, 2))), None);
-        assert_eq!(counter.group(100, Some((3, 4))), None);
-        assert_eq!(counter.group_bytes(), 100);
-        assert_eq!(counter.group(200, Some((6, 6))), Some(Some(1)));
+    fn a_group_of_two_payloads_is_two_steps_of_the_counter() {
+        let at = |i: u64, counts| (100 * i, 100, 1, counts);
+        let groups: [&[u16]; 8] = [
+            &[1022, 1023],
+            &[1, 2],
+            &[],
+            &[5, 6],
+            &[9, 10],
+            &[12],
+            &[14],
+            &[16, 17],
+        ];
+        let groups: Vec<_> = (0..).zip(groups).map(|(i, c)| at(i, c)).collect();
+        let open = Some(None);
+        let one = Some(Some(1));
+        assert_eq!(
+            told(&groups),
+            [None, None, None, None, open, open, one, open]
+        );
     }
 
     fn branch(input_jump: bool, delta: u16) -> Branch {
@@ -371,6 +472,7 @@ mod tests {
             advance: 0,
             conditions: BranchConditions::default(),
             delivery_shortfall: None,
+            stopped_before: false,
         }
     }
 
@@ -397,6 +499,37 @@ mod tests {
             ..branch(true, 6_200)
         };
         assert_eq!(clock(short), Some((Some(6_200), timing)));
+    }
+
+    #[test]
+    fn units_that_stopped_arriving_before_a_jump_are_gone_whatever_it_reads_as() {
+        let timing = MissingBasis::OutputTiming;
+        let sound = BranchConditions {
+            advance_step: true,
+            fifo_duration: true,
+            within_75ms: true,
+            data_rate: true,
+        };
+        for (delta, input_jump, rate_change, samples) in [
+            (32_760, false, false, Some(32_760)),
+            (32_800, false, false, None),
+            (6_224, false, false, None),
+            (32_760, true, false, None),
+            (32_760, false, true, None),
+        ] {
+            let stopped = Branch {
+                conditions: sound,
+                rate_change,
+                stopped_before: true,
+                ..branch(input_jump, delta)
+            };
+            assert_eq!(clock(stopped), Some((samples, timing)), "{delta}");
+        }
+        let still = Branch {
+            stopped_before: true,
+            ..branch(true, 0)
+        };
+        assert_eq!(clock(still), None);
     }
 
     #[test]
@@ -472,6 +605,9 @@ mod tests {
             "missing: 1536 samples before byte 1 (output sample 2), by the JOC sequence counter, modulo 1023 frames"
         );
         assert_eq!((lines.len(), lines[20]), (21, "missing: 280 more places"));
+        let mut one_more = Vec::new();
+        print(&list.kept()[..21], 21, &mut one_more).unwrap();
+        assert!(one_more.ends_with(b"\nmissing: 1 more place\n"));
         let mut findings = Findings::default();
         findings.miss(place(900));
         list.tell(&mut findings);

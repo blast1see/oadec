@@ -244,6 +244,17 @@ class AuditTests(unittest.TestCase):
                 self.meta.write_text(header, encoding="utf-8")
                 self.audit(self.atmos, 2)
 
+    def test_quoted_names_in_the_header(self):
+        header = self.atmos.read_text(encoding="utf-8")
+        for quote in ("'x{}'", '"\\u0078{}"'):
+            quoted = header
+            for end in (".atmos.metadata", ".atmos.audio"):
+                quoted = quoted.replace(f"x{end}", quote.format(end))
+            self.assertNotEqual(quoted, header)
+            self.atmos.write_text(quoted, encoding="utf-8")
+            self.audit(self.atmos)
+        self.assertEqual(object_audit.unquoted("'it''s #1'"), "it's #1")
+
     def test_nonobject_dump_record(self):
         rows = self.dump.read_text(encoding="utf-8").splitlines()
         for i in (0, 1):

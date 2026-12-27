@@ -494,8 +494,9 @@ const OBJECTS: [&[&str]; 4] = [
 ];
 
 /// The files an object output or a render of `bytes` writes, its exit code
-/// and what it says. A render that stopped before the end of the stream has
-/// the name of partial output, and no other file has it; it is given without.
+/// and what it says. What stopped before the end of the stream has the name of
+/// partial output, and no other file has it; it is given without, also in the
+/// header of a DAMF set, which names the files.
 #[allow(clippy::type_complexity)]
 fn objects(
     dir: &Path,
@@ -515,8 +516,16 @@ fn objects(
     );
     let text = said(&ran);
     let mut written = files(&to);
-    let stopped = text.contains("stopped at frame group") && args.contains(&"--render");
-    for (name, _) in &mut written {
+    let stopped = text.contains("stopped at frame group");
+    for (name, held) in &mut written {
+        if name.ends_with(".atmos") {
+            let header = String::from_utf8(std::mem::take(held)).unwrap();
+            assert_eq!(
+                header.matches(".partial.").count(),
+                2 * usize::from(stopped)
+            );
+            *held = header.replace(".partial", "").into_bytes();
+        }
         let whole = name.replace(".partial", "");
         assert_eq!(*name != whole, stopped, "{name}: {text}");
         *name = whole;

@@ -1419,7 +1419,12 @@ fn compare_damf_paths(
             })
             .collect();
         let mut output = Vec::new();
-        for name in ["scene", "scene.002"].into_iter().take(lengths.len()) {
+        // a decode that stops before the end of the stream is partial
+        let mut names = ["scene", "scene.002"];
+        if !dir.join("scene.atmos").exists() {
+            names = ["scene.partial", "scene.002.partial"];
+        }
+        for name in names.into_iter().take(lengths.len()) {
             for suffix in ["atmos", "atmos.metadata"] {
                 let path = dir.join(format!("{name}.{suffix}"));
                 output.push(std::fs::read(&path).unwrap());
@@ -1592,7 +1597,7 @@ fn metadata_keeps_bounded_replay_past_a_missing_major_sync() {
 }
 
 #[test]
-fn metadata_takes_back_its_outputs_after_a_read_error() {
+fn metadata_leaves_the_old_set_after_a_read_error() {
     use io::Read;
     let dir =
         std::env::temp_dir().join(format!("oadec-metadata-read-error-{}", std::process::id()));
@@ -1605,7 +1610,7 @@ fn metadata_takes_back_its_outputs_after_a_read_error() {
         std::fs::write(path, b"existing").unwrap();
     }
     let bytes = with_objects(BEFORE - 8, 1, 1440).stream().unwrap().bytes;
-    let reader = io::Cursor::new(bytes).chain(ReadFailure(header.clone()));
+    let reader = io::Cursor::new(bytes).chain(ReadFailure(dir.clone()));
     let source = Source::once("metadata-read-error", reader).unwrap();
     let error = api::decode_objects(
         &source,
@@ -1620,8 +1625,10 @@ fn metadata_takes_back_its_outputs_after_a_read_error() {
     )
     .expect_err("the read failed after opening the set");
     assert!(format!("{error:#}").contains("injected read failure"));
-    assert!(!header.exists() && !metadata.exists());
-    assert_eq!(std::fs::read(&audio).unwrap(), b"existing");
+    for path in [&header, &metadata, &audio] {
+        assert_eq!(std::fs::read(path).unwrap(), b"existing");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1629,7 +1636,8 @@ struct ReadFailure(std::path::PathBuf);
 
 impl io::Read for ReadFailure {
     fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-        assert_ne!(std::fs::read(&self.0)?, b"existing", "the set was opened");
+        let there = std::fs::read_dir(&self.0)?.count();
+        assert_eq!(there, 3 + 2, "the set was opened, beside the old one");
         Err(io::Error::other("injected read failure"))
     }
 }
