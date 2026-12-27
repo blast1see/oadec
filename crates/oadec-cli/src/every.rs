@@ -66,8 +66,8 @@ pub(crate) const PROGRAMMES_ARE_FILES: &str = "--programme all writes every prog
 
 /// The refusal of the options of the decode of a TrueHD stream.
 pub(crate) const PROGRAMMES_TAKE_LITTLE: &str = "--programme all decodes an AC-3 or E-AC-3 \
-     stream to samples: it takes --format, --order, --core-only, --no-dither, --no-tpnp, \
-     --ecpl-spec, --decorrelate, --json and --report, and none of the options of an object \
+     stream to samples: it takes --format, --order, --drop-decoder-delay, --core-only, \
+     --no-dither, --no-tpnp, --ecpl-spec, --decorrelate, --json and --report, and none of the options of an object \
      output or of a TrueHD decode";
 
 /// The refusal of every programme and every presentation at once.
@@ -246,6 +246,9 @@ impl EverySink for Members<'_> {
 
     fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> Result<()> {
         let member = self.member(id)?;
+        if frame.bytes.is_empty() {
+            member.out.left_out();
+        }
         if let Err(e) = member.out.write(frame.bytes) {
             say_not_taken_back(member.out.given_up(), &mut io::stderr())?;
             return Err(e.into());
@@ -370,7 +373,10 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         .collect();
     for (id, member) in &members {
         match member {
-            MemberEnd::Ended(end) => input.record().found(Some(*id), &end.findings),
+            MemberEnd::Ended(end) => {
+                input.record().found(Some(*id), &end.findings);
+                input.record().dropped_delay(Some(*id), end.dropped_delay());
+            }
             MemberEnd::Failed { .. } => input.record().member(*id),
         }
     }

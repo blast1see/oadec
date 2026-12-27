@@ -50,6 +50,11 @@
               "description": "The last samples of an output of JOC objects, reconstructed with silence after the end of the stream",
               "type": "integer",
               "minimum": 1
+            },
+            "dropped_delay_samples": {
+              "description": "The samples of the decoder's delay that --drop-decoder-delay left out of the output, per channel; samples does not count them",
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false

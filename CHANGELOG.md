@@ -25,6 +25,16 @@ Semantic Versioning.
 - The reports of JOC objects give the 1,217 samples at the end that are made
   with silence after the stream (`flushed_tail_samples`). The samples are
   unchanged.
+- `decode --drop-decoder-delay` leaves the first 256 samples, the decoder's
+  delay, out of a decode of AC-3 or E-AC-3 to samples, so that it lines up with
+  the object outputs and `--render` of the same stream. With
+  `--on-layout-change split` it does so again where the decoder begins anew:
+  where the sampling frequency or the channels of the core change. The reports
+  count what was left out in `delivery.length.dropped_delay_samples`. Off by
+  default; a TrueHD stream, an object output and `--render` refuse it
+  ([`docs/output.md`](docs/output.md)). In the library:
+  `PcmOptions::drop_decoder_delay`, and `dropped_delay` in
+  `StreamEvent::ConfigChange`.
 - **Every report says where frames or access units are missing from a stream**,
   by the sequence counter of the JOC payloads or the output timing of a TrueHD
   stream: the byte, the output sample, and the length, or that the length is

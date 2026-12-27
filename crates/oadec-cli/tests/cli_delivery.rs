@@ -887,6 +887,7 @@ fn r19_p4_an_output_that_is_not_on_the_disk_has_no_length() {
         ("authored-scene.mlp", &["--format", "adm"], ".wav"),
         ("authored-scene.mlp", &["--render", "7.1.4"], ""),
         ("authored-scene.ec3", &["--format", "damf"], ".atmos"),
+        ("authored-scene.ec3", &["--drop-decoder-delay"], ""),
     ] {
         let dir = Dir::new();
         let input = dir.input(&fixture(stream));
@@ -906,6 +907,7 @@ fn r19_p4_an_output_that_is_not_on_the_disk_has_no_length() {
         assert_eq!(length["samples"], 0, "{case}{said}");
         assert_eq!(length["seconds"], 0.0, "{case}{said}");
         assert!(length["flushed_tail_samples"].is_null(), "{case}{said}");
+        assert!(length["dropped_delay_samples"].is_null(), "{case}{said}");
         assert_eq!(*delivery, finished(&log), "{case}");
     }
 }

@@ -4469,6 +4469,7 @@ pub(crate) fn report_concealment(
 fn print_pass(
     name: &str,
     p: &Pass,
+    dropped_delay: u64,
     sync_errors: u64,
     skipped: u64,
     elapsed: f64,
@@ -4483,7 +4484,7 @@ fn print_pass(
                 err,
                 "{name}: {} E-AC-3 syncframes concealed after CRC failure; {} samples written",
                 p.crc_concealed + p.headers_lost,
-                p.samples
+                p.samples - dropped_delay
             )?;
         } else {
             writeln!(err, "{}", no_frames(name))?;
@@ -5033,6 +5034,10 @@ pub struct Report {
     /// Where the output of a decode to a file ended because the sampling
     /// frequency changed, and the samples written.
     stopped: Option<(RateStop, u64)>,
+    /// Samples of the decoder's delay left out of the output, per channel.
+    pub(crate) dropped_delay: u64,
+    /// Samples a decode wrote, per channel.
+    pub(crate) written: u64,
 }
 
 /// What `verify` may be told about the rules of an AC-3 family stream.
@@ -5201,6 +5206,8 @@ fn report_of(
         elapsed: started.elapsed().as_secs_f64(),
         fail_on: options.fail_on,
         stopped: None,
+        dropped_delay: 0,
+        written: 0,
     })
 }
 
@@ -5328,6 +5335,8 @@ impl Report {
             // one `verify` has when it is given none
             fail_on: Severity::Error,
             stopped: None,
+            dropped_delay: 0,
+            written: 0,
         })
     }
 
@@ -5368,9 +5377,17 @@ impl Report {
         if let Some((stop, written)) = self.stopped {
             stop.print(written, err)?;
         }
+        if self.dropped_delay > 0 && !json {
+            writeln!(
+                err,
+                "decoder delay: {} samples left out of the output",
+                self.dropped_delay
+            )?;
+        }
         print_pass(
             &self.name,
             &self.pass,
+            self.dropped_delay,
             self.sync_errors,
             self.skipped,
             self.elapsed,
@@ -5386,6 +5403,13 @@ impl Report {
     #[must_use]
     pub fn findings(&self) -> Findings {
         findings(&self.pass, self.sync_errors, self.skipped)
+    }
+
+    /// The samples of the decoder's delay left out of the output, per
+    /// channel; 0 where none were.
+    #[must_use]
+    pub const fn dropped_delay(&self) -> u64 {
+        self.dropped_delay
     }
 
     pub(crate) fn crc_concealed_syncframes(&self) -> u64 {
@@ -5474,6 +5498,9 @@ fn check_pass(source: &Source, go_on: &dyn Fn() -> bool) -> Result<(Pass, u64, u
 pub struct DecodeOptions {
     pub format: Format,
     pub order: Order,
+    /// Leave out the samples of the decoder's delay
+    /// ([`crate::api::PcmOptions::drop_decoder_delay`]).
+    pub drop_decoder_delay: bool,
     pub dither: bool,
     pub tpnp: bool,
     pub ecpl_full: bool,
@@ -5551,9 +5578,10 @@ pub fn decode(
     }
     let findings = report.findings();
     source.record().found(None, &findings);
+    source.record().dropped_delay(None, report.dropped_delay);
     if report.conceals() {
         Ok(
-            report_concealment(&findings, report.pass.samples > 0, false, err)?
+            report_concealment(&findings, report.written > 0, false, err)?
                 == crate::integrity::Verdict::Clean,
         )
     } else {
@@ -5569,6 +5597,50 @@ fn program_config(opts: &DecodeOptions) -> ProgramConfig {
         decorrelation: decorrelation(opts.decorrelate),
         aht_coupling_fill: opts.aht_coupling_fill,
         ..programme(opts.programme)
+    }
+}
+
+/// The samples of the decoder's delay at the start of an output, per channel:
+/// the first block of a decoder that has decoded nothing yet, half a window
+/// over silence, whatever the sampling frequency.
+const DECODER_DELAY: u64 = 256;
+
+/// Leaves the decoder's delay out of an output, where that is asked for.
+#[derive(Debug)]
+pub(crate) struct Delay {
+    drops: bool,
+    /// Samples still to be left out.
+    left: u64,
+    /// Samples left out so far.
+    pub(crate) dropped: u64,
+}
+
+impl Delay {
+    /// The delay of a decoder that begins.
+    pub(crate) const fn new(drops: bool) -> Self {
+        Self {
+            drops,
+            left: if drops { DECODER_DELAY } else { 0 },
+            dropped: 0,
+        }
+    }
+
+    /// The decoder begins anew, and the output with it.
+    pub(crate) const fn restart(&mut self) {
+        self.left = Self::new(self.drops).left;
+    }
+
+    /// The samples still to be left out.
+    pub(crate) const fn left(&self) -> u64 {
+        self.left
+    }
+
+    /// What is left out of the next `samples` samples.
+    pub(crate) fn take(&mut self, samples: u64) -> u64 {
+        let cut = self.left.min(samples);
+        self.left -= cut;
+        self.dropped += cut;
+        cut
     }
 }
 
@@ -5591,6 +5663,7 @@ pub fn decode_into(
     // the bytes of a frame, in a buffer every frame of the delivery uses
     let mut bytes: Vec<u8> = Vec::new();
     let mut written = 0;
+    let mut delay = Delay::new(opts.drop_decoder_delay);
     let mut stopped = None;
     let walk = Walk::new(
         Options {
@@ -5643,11 +5716,14 @@ pub fn decode_into(
         }
         let pcm = fit_channels(&opened, &chans, pcm, &silence);
         interleave(&mut bytes, &pcm, &order, frame.samples());
-        pcm_silence(frame.leading_silence, opened.len(), |chunk| {
-            sink.write(chunk)
-        })?;
-        sink.write(&bytes)?;
-        written += frame.leading_silence + frame.samples() as u64;
+        let silent = frame.leading_silence - delay.take(frame.leading_silence);
+        pcm_silence(silent, opened.len(), |chunk| sink.write(chunk))?;
+        let cut = delay.take(frame.samples() as u64);
+        if cut == frame.samples() as u64 {
+            sink.left_out();
+        }
+        sink.write(&bytes[cut as usize * opened.len() * size_of::<f32>()..])?;
+        written += silent + frame.samples() as u64 - cut;
         Ok(())
     })?;
     if p.syncframes() == 0 {
@@ -5675,6 +5751,8 @@ pub fn decode_into(
         // one `verify` has when it is given none
         fail_on: Severity::Error,
         stopped,
+        dropped_delay: delay.dropped,
+        written,
     })
 }
 
@@ -6032,6 +6110,7 @@ pub fn compare(
     print_pass(
         source.name(),
         &p,
+        0,
         sync_errors,
         skipped,
         elapsed,
@@ -9293,6 +9372,7 @@ mod r7_core_only {
         DecodeOptions {
             format: Format::Pcm,
             order: Order::Interchange,
+            drop_decoder_delay: false,
             core_only,
             dither: false,
             tpnp: true,
@@ -9417,6 +9497,7 @@ mod r8_aht_coupling_fill {
         DecodeOptions {
             format: Format::Pcm,
             order: Order::Interchange,
+            drop_decoder_delay: false,
             core_only: false,
             dither: true,
             tpnp: true,

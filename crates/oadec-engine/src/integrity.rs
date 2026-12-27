@@ -434,6 +434,7 @@ struct Kept {
     /// What the decode found, once it came to its end.
     findings: Option<Findings>,
     flushed_tail: Option<u64>,
+    dropped_delay: u64,
 }
 
 #[derive(Debug, Default)]
@@ -513,6 +514,15 @@ impl Record {
         records.members.entry(None).or_default().flushed_tail = Some(samples);
     }
 
+    /// `samples` samples of the decoder's delay were left out of the output of
+    /// `member`, as was asked.
+    pub fn dropped_delay(&self, member: Option<u8>, samples: u64) {
+        if samples > 0 {
+            let mut records = self.records();
+            records.members.entry(member).or_default().dropped_delay = samples;
+        }
+    }
+
     /// What is missing from each member: the first parts, and how many there
     /// are.
     #[must_use]
@@ -578,6 +588,9 @@ pub struct Delivery {
     /// their own.
     pub missing: Vec<Missing>,
     pub flushed_tail: Option<u64>,
+    /// The samples of the decoder's delay left out, per channel, which
+    /// `samples` does not count.
+    pub dropped_delay: u64,
 }
 
 impl Delivery {
@@ -629,6 +642,11 @@ impl Delivery {
             flushed_tail: kept
                 .flushed_tail
                 .filter(|_| status != DeliveryStatus::Failed),
+            dropped_delay: if status == DeliveryStatus::Failed {
+                0
+            } else {
+                kept.dropped_delay
+            },
         }
     }
 
@@ -639,6 +657,7 @@ impl Delivery {
         }
         if other.seconds > self.seconds {
             (self.samples, self.seconds) = (other.samples, other.seconds);
+            self.dropped_delay = other.dropped_delay;
         }
         self.files.extend(other.files);
         self.exact &= other.exact;
@@ -670,6 +689,9 @@ impl Delivery {
         });
         if let Some(samples) = self.flushed_tail {
             length["flushed_tail_samples"] = json!(samples);
+        }
+        if self.dropped_delay > 0 {
+            length["dropped_delay_samples"] = json!(self.dropped_delay);
         }
         json!({
             "status": self.status.name(),
@@ -869,6 +891,22 @@ mod tests {
         assert!(length["missing"][1]["samples"].is_null());
         assert!(part(None, false).words().contains("unknown length"));
         assert!(part(Some(7), true).words().contains("7 samples"));
+    }
+
+    #[test]
+    fn r19_p8_a_run_says_what_its_longest_member_left_out() {
+        let of = |lengths: [(u64, u64); 2]| {
+            let members = lengths.map(|(samples, dropped)| {
+                let mut member = delivery(Some(output(samples, None)), Some(&noted(&[])));
+                member.dropped_delay = dropped;
+                member
+            });
+            let [first, second] = members;
+            let run = first.beside(second);
+            (run.samples, run.dropped_delay)
+        };
+        assert_eq!(of([(1, 0), (2, 256)]), (2, 256));
+        assert_eq!(of([(2, 0), (1, 256)]), (2, 0));
     }
 
     #[test]

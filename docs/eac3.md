@@ -457,7 +457,8 @@ four are the same specification, and for enhanced coupling they disagree.
   record; the rule above replaces the fitted weight.
 - **Decoder delay.** The first 256 output samples are the first block's
   half window over silence. The Dolby decoder drops them; FFmpeg and oadec
-  keep them. Object metadata counts time from the first frame's first
+  keep them, and `decode --drop-decoder-delay` leaves them out
+  ([`output.md`](output.md#--drop-decoder-delay)). Object metadata counts time from the first frame's first
   sample, so the object output drops them too; with them dropped, output
   sample `n·1536` is the first sample of frame `n` on the encoder's
   timeline, and an event is placed there plus its `smploffst` with nothing
@@ -1226,7 +1227,9 @@ rate holds both, so the first ends where the second begins:
 - `split` goes on in the next part, at the new rate. As with a change of the
   channels that it follows, nothing of what it wrote is wrong: the change is an
   event of the run (`config_change`) and no finding, and the run exits 0 where
-  nothing else is wrong.
+  nothing else is wrong. The new decoder begins with its own delay, so
+  `--drop-decoder-delay` leaves 256 samples out of the new part too, as it does
+  where the channels of the core change, at which the overlap is given up.
 - `verify` files `program.rate_change`, an error, at the byte the new rate
   begins, and the duration `verify` and `info` give is that of each part at
   its own rate.

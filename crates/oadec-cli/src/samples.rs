@@ -174,7 +174,11 @@ impl Parts {
 
     /// Writes samples of the part being written.
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.file()?.write(bytes)?;
+        let file = self.file()?;
+        if bytes.is_empty() {
+            file.left_out();
+        }
+        file.write(bytes)?;
         self.written += (bytes.len() / self.frame_bytes.max(1)) as u64;
         Ok(())
     }
@@ -229,24 +233,26 @@ impl Parts {
     }
 
     /// The next part begins, shaped as `spec`, its channels named `names`
-    /// and marked `masks`: what the files of a split part are named by.
+    /// and marked `masks`: what the files of a split part are named by. The
+    /// decode left out `dropped` samples between the two.
     fn next(
         &mut self,
         spec: oadec_engine::api::WavSpec,
         names: &[String],
         masks: &[u32],
+        dropped: u64,
     ) -> Result<()> {
         self.close()?;
         self.opened += 1;
         let name = part_name(&self.name, self.opened);
         // where the samples before it end, at its rate: exact where the
         // rate stays, rounded to the nearest sample where it changes
-        let end = u128::from(self.first + self.written);
+        let end = self.first + self.written + dropped;
         let first = if self.rate == 0 || self.rate == spec.rate {
-            self.first + self.written
+            end
         } else {
             let (old, new) = (u128::from(self.rate), u128::from(spec.rate));
-            ((end * new + old / 2) / old) as u64
+            ((u128::from(end) * new + old / 2) / old) as u64
         };
         (self.first, self.rate, self.frame_bytes, self.written) =
             (first, spec.rate, frame_bytes(spec), 0);
@@ -332,6 +338,8 @@ struct Streamed {
     frame_bytes: u64,
     /// Bytes of the samples, as the decode handed them over.
     taken: u64,
+    /// Whether the decode came to samples, written or left out as was asked.
+    sampled: bool,
     cut: Option<Reason>,
 }
 
@@ -339,7 +347,7 @@ impl Streamed {
     /// Records the output as that of a file is: one that did not open, or was
     /// cut before its first sample, is none.
     fn record(&self, record: &Record) {
-        if self.rate == 0 || (self.taken == 0 && self.cut.is_some()) {
+        if self.rate == 0 || (!self.sampled && self.cut.is_some()) {
             return;
         }
         let file = OutputFile {
@@ -463,13 +471,15 @@ impl StreamSink for Sink<'_> {
                 new_rate,
                 new_names,
                 new_masks,
+                dropped_delay,
                 ..
             } => {
                 crate::events::warning("layout_change", what, None);
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
                         (Some(layout), Some(rate)) => {
-                            parts.next(layout.spec(*rate), new_names, new_masks)?;
+                            let spec = layout.spec(*rate);
+                            parts.next(spec, new_names, new_masks, *dropped_delay)?;
                         }
                         _ => parts.close()?,
                     }
@@ -507,6 +517,7 @@ impl StreamSink for Sink<'_> {
                 out.write_all(bytes).map_err(Self::stdout_error)?;
                 self.written += bytes.len() as u64;
                 self.streamed.taken += frame.bytes.len() as u64;
+                self.streamed.sampled = true;
             }
         }
         Ok(())
@@ -640,6 +651,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         }
     };
     input.record().found(None, &end.findings);
+    input.record().dropped_delay(None, end.dropped_delay());
     let parts = match &sink.target {
         Target::File(parts) => parts.made.clone(),
         Target::Stdout(..) => Vec::new(),
@@ -898,7 +910,7 @@ mod tests {
             // the parts after the first are named by it
             parts.name = dir.join("out.fails-to-write.wav");
         }
-        parts.next(spec, &names, &[0x4]).unwrap();
+        parts.next(spec, &names, &[0x4], 0).unwrap();
         parts.write(&[4, 5, 6]).unwrap();
         parts
     }

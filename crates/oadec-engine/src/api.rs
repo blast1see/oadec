@@ -144,6 +144,13 @@ pub const DECORRELATE_IS_AC3_SAMPLES: &str = "--decorrelate turns on the experim
      (--format pcm, wav, caf or w64); an object output and a TrueHD stream are never \
      decorrelated";
 
+/// What `--drop-decoder-delay` on a TrueHD stream, with an object output or
+/// with a render, is told.
+pub const DROP_DELAY_IS_AC3_SAMPLES: &str = "--drop-decoder-delay leaves the first 256 samples, \
+     the decoder's delay, out of the decode of an AC-3 or E-AC-3 stream to samples (--format pcm, \
+     wav, caf or w64); a TrueHD decode has no such delay, and the object outputs and --render \
+     never have it";
+
 /// What `--programme` on a TrueHD stream, or with an object output, is told.
 pub const PROGRAMME_IS_AC3: &str = "--programme names a programme of an AC-3 or E-AC-3 \
      stream by the substream id of its independent substream, 0 to 7, and applies to its samples \
@@ -567,6 +574,13 @@ pub struct PcmOptions {
     pub on_error: Option<OnError>,
     /// How to handle a failed E-AC-3 frame checksum. `None` conceals it.
     pub on_crc_error: Option<OnCrcError>,
+    /// AC-3 family: leave out the first 256 samples of the output, the delay
+    /// of the decoder, and again where [`LayoutChange::Split`] follows a
+    /// change of the sampling frequency or of the channels of the core, at
+    /// which the decoder begins anew. A TrueHD stream refuses it.
+    ///
+    /// [`LayoutChange::Split`]: crate::stream::LayoutChange::Split
+    pub drop_decoder_delay: bool,
     /// AC-3 family: only the channels of the independent substream.
     pub core_only: bool,
     /// AC-3 family: dither for mantissas without bits.
@@ -609,6 +623,7 @@ impl Default for PcmOptions {
             start: None,
             on_error: None,
             on_crc_error: None,
+            drop_decoder_delay: false,
             core_only: false,
             dither: true,
             tpnp: true,
@@ -664,6 +679,7 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         // the sink is what decides the container
         format: crate::decode::Format::Pcm,
         order: options.order,
+        drop_decoder_delay: options.drop_decoder_delay,
         core_only: options.core_only,
         dither: options.dither,
         tpnp: options.tpnp,
@@ -726,6 +742,9 @@ pub fn decode_pcm(
     }
     if options.decorrelate {
         return Err(refusal(DECORRELATE_IS_AC3_SAMPLES));
+    }
+    if options.drop_decoder_delay {
+        return Err(refusal(DROP_DELAY_IS_AC3_SAMPLES));
     }
     Ok(Pcm::TrueHd(Box::new(crate::decode::decode(
         source,

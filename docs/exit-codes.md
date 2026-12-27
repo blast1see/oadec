@@ -203,6 +203,11 @@ follow from it.
 - `length.flushed_tail_samples` is on the outputs of JOC objects: their last
   1,217 samples are reconstructed with silence after the end of the stream
   ([`joc.md`](joc.md)).
+- `length.dropped_delay_samples` is there where `--drop-decoder-delay` left
+  samples out, and is how many, per channel; `length.samples` does not count
+  them. They are no missing part and change neither `status` nor `exact`. The
+  `sample` of a missing part counts them: take them off for its place in the
+  file. A decode that could not go on to its end does not have the field.
 
 With `-p all` or `--programme all` each member has a `delivery` of its own,
 and the run has one with the heaviest state among them (`failed`, `partial`,
@@ -424,6 +429,7 @@ for a measurement that is a wrong number under a right name.
 | Option | Applies to | Refused on |
 |---|---|---|
 | `--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec` (`decode`, `compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream |
+| `--drop-decoder-delay` (`decode`) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output and `--render` |
 | `--no-clip-gain`, `--flat-quadrature`, `--sparse-as-printed`, `--steep-as-printed`, and the hidden `--joc-lag`, `--joc-low-band`, `--joc-low-fir`, `--joc-phase`, `--joc-tap` | the object decode of an E-AC-3 stream (`--format damf` or `adm`) | a TrueHD stream, and the sample outputs of an E-AC-3 one |
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has one programme (`--core-only` writes the channels of its independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
