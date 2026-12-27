@@ -74,21 +74,22 @@ DRC:`; `heavy_drc_announced` and `heavy_drc_updates` in `--json`).
 `max_bits` is the width of the samples behind the matrices and the output
 shift, as two's complement numbers: `n` bits hold `-2^(n-1)` to `2^(n-1) - 1`,
 and 0 bits hold nothing but 0. The description names the field and does not
-say so; it was measured, in December 2026, on 210 876 sections of streams (43
-whole ones, the first 250 MB of two more, 63 cuts of 21 titles and the
-fixtures, each presentation counted by itself). Not one sample needs more bits
-than that reading gives, 95 % of the sections of the 43 streams need every bit
-stated and the rest all but one, and the 1 782 sections that state 0 bits hold
-zeros alone. `verify --decode` and every decode count the access units that go
-past it (`decode.max_bits`); a unit that is silence is not looked at. The
-samples in front of a restart header that comes in a later block of an access
-unit are held to the header before it.
+say so; it was measured, in December 2026, on 206 621 sections of streams (44
+whole ones, the first 250 MB of two more and 63 cuts of 21 titles, each
+presentation counted by itself) and 251 of the fixtures. Not one sample needs
+more bits than that reading gives, 95 % of the sections of the 44 streams need
+every bit stated and the rest all but one, and the 1 782 sections that state 0
+bits hold zeros alone. `verify --decode` and every decode count the access
+units that go past it (`decode.max_bits`); a unit concealed with silence for a
+damaged substream is not looked at. The samples in front of a restart header
+that comes in a later block of an access unit are held to the header before
+it.
 
-The description lets a restart header stand only in the first block of a
-segment that opens with one, and no stream met here has it elsewhere. `oadec`
-reads one in a later block all the same: from that block on the noise comes
-from the seed it states, and the samples before it keep what the header before
-it says.
+The syntax of a block has room for a restart header in every one, and the
+description asks for one in the first block of a segment whose directory entry
+announces it. No stream met here has one in a later block. `oadec` reads it
+there all the same: from that block on the noise comes from the seed it
+states, and the samples before it keep what the header before it says.
 
 A restart header is therefore an entry point. Applying one re-initialises the
 substream: the channel assignment, the dither, the matrices and the FIR and IIR
@@ -384,7 +385,7 @@ They separate because each stream declares its own length: an AC-3 syncframe
 in its header, a TrueHD access unit in its first two bytes. Walking the file
 and taking whichever parses recovers both. `oadec thd-demux` does it. Measured
 on a 4,99 GB dump of a 2:51:47 film: 12 368 306 access units and 322 092 core
-frames, **no byte left over**, 23 seconds.
+frames, **no byte left over**.
 
 Two traps worth naming:
 
@@ -392,9 +393,13 @@ Two traps worth naming:
   frame comes first in such a dump, so sniffing two bytes routes the file to
   the wrong decoder. `is_eac3` now looks for a TrueHD major sync with an
   access-unit chain behind it before it answers.
-- **Take a core frame only when it proves itself.** A four-byte pattern turns
-  up in audio data eventually: its CRC, or what follows it, is what keeps an
-  access unit that happens to open `0B 77` from being eaten.
+- **An access unit can open like a core frame.** `0B 77` states a length of
+  5 870 bytes, and a directory behind it can read as the rest of an AC-3
+  header. Which of the two such bytes are is settled by what proves itself: a
+  core frame by its CRC, an access unit by its header and its segments, and
+  either by the stream going on behind it with neither beginning inside. The
+  CRC of a frame as long as the one before it is not computed where the stream
+  goes on behind it and its bytes are no header of an access unit.
 
 Almost any two bytes state a length, so a length alone does not make an access
 unit. What does, and what tells one that is damaged from bytes that are none:
@@ -404,6 +409,8 @@ unit. What does, and what tells one that is damaged from bytes that are none:
 | the header passes its check nibble and the major sync, if any, its CRC | behind a unit, and a unit follows, or neither stream begins inside | an access unit |
 | the same, and it has a major sync, or every segment holds its parity and CRC | anywhere | an access unit: the stream begins here, or begins again |
 | a check of the header or the major sync fails | behind a unit, and the length, or that of up to three more such units, leads to where the stream goes on, with neither stream beginning inside | a damaged access unit: **kept**, and counted as damaged |
+| the header of a core frame, and its CRC words hold | anywhere | a core frame |
+| the same, and they do not | the stream goes on behind it, at once or, behind a unit, after up to four damaged ones, with neither stream beginning inside | a damaged core frame: **kept** |
 | anything else | | neither stream: **left out**, and its bytes counted |
 
 What the segments hold is not asked of a unit whose header passes: damage

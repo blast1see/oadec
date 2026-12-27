@@ -1155,6 +1155,9 @@ impl Lane {
         let mut output_bits = self.output_bits;
         let mut matrix_bypass_outputs = 0;
         let pairs = pairs && sd.sync_word != SYNC_A && sd.sync_word != SYNC_B;
+        // A delta may take all of its 32 bits, and the sum of samples by such
+        // ones 64 and more: it wraps, and so does what it is added to. A
+        // coefficient takes 26, and no sum of samples by those comes near.
         let w = mmc + 1;
         let mut n = n0;
         while pairs && n + 1 < n1 {
@@ -1172,8 +1175,8 @@ impl Lane {
                         let (a, b) = (i64::from(row_a[ch]), i64::from(row_b[ch]));
                         acc_a += a * i64::from(m[ch]);
                         acc_b += b * i64::from(m[ch]);
-                        delta_a += a * i64::from(d[ch]);
-                        delta_b += b * i64::from(d[ch]);
+                        delta_a = delta_a.wrapping_add(a * i64::from(d[ch]));
+                        delta_b = delta_b.wrapping_add(b * i64::from(d[ch]));
                     }
                 } else {
                     for ch in 0..w {
@@ -1187,8 +1190,9 @@ impl Lane {
                     acc_a += i64::from(dither_table[at(n) & table_mask]) << (11 + scale);
                     acc_b += i64::from(dither_table[at(n + 1) & table_mask]) << (11 + scale);
                 }
-                acc_a += (delta_a >> MATRIX_FRAC) * n as i64 * (recip << 2);
-                acc_b += (delta_b >> MATRIX_FRAC) * (n + 1) as i64 * (recip << 2);
+                acc_a = acc_a.wrapping_add((delta_a >> MATRIX_FRAC) * n as i64 * (recip << 2));
+                acc_b =
+                    acc_b.wrapping_add((delta_b >> MATRIX_FRAC) * (n + 1) as i64 * (recip << 2));
                 let qss = ss.quant_step_size[out_ch];
                 let uncut = ss.lsb_bypass_bit_count[pmi] != 0;
                 row_a[out_ch] =
@@ -1255,7 +1259,7 @@ impl Lane {
                             for ch in 0..=mmc {
                                 let v = i64::from(row[ch]);
                                 acc += v * i64::from(sd.m[pmi][ch]);
-                                acc_delta += v * i64::from(sd.d[pmi][ch]);
+                                acc_delta = acc_delta.wrapping_add(v * i64::from(sd.d[pmi][ch]));
                             }
                         } else {
                             for ch in 0..=mmc {
@@ -1267,7 +1271,8 @@ impl Lane {
                             let index = (matrices - pmi) * (2 * n + 1) + n;
                             acc += i64::from(dither_table[index & table_mask]) << (11 + scale);
                         }
-                        acc += (acc_delta >> MATRIX_FRAC) * n as i64 * (recip << 2);
+                        let moved = (acc_delta >> MATRIX_FRAC) * n as i64 * (recip << 2);
+                        acc = acc.wrapping_add(moved);
                         row[out_ch] = object_matrix_output(
                             acc,
                             ss.quant_step_size[out_ch],
@@ -3308,6 +3313,58 @@ mod tests {
             assert_eq!(run(&mut lane, 16, 24, true), new[16..24], "{sync_word:#x}");
             assert_eq!(run(&mut lane, 24, 40, false), new[24..], "{sync_word:#x}");
             assert_eq!(run(&mut lane, 0, 40, false), after, "{sync_word:#x}");
+        }
+    }
+
+    /// The widest delta that is taken, on the widest samples there are, sums
+    /// past 64 bits from the second channel on. No stream means that, and what
+    /// it comes to is the low 64 bits, however the decoder was built.
+    #[test]
+    fn r19_p11_the_widest_sums_of_a_matrix_wrap() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let major_sync = first.major_sync.as_ref().unwrap();
+        let low = |v: i128| v as i64;
+        for channels in 1..=MAX_CHANNELS {
+            let mut state = ParserState::new(&config);
+            let ss = &mut state.substream[0];
+            ss.sync_word = SYNC_C;
+            ss.max_matrix_chan = channels - 1;
+            ss.primitive_matrices = 1;
+            ss.cf_shift_code[0] = 6;
+            ss.delta_bits[0] = 8;
+            ss.delta_cf[0][..channels].fill(-128);
+            let mut sub: [SubstreamDecoder; 4] = Default::default();
+            sub[0].sync_word = SYNC_C;
+            sub[0].max_chan = channels - 1;
+            sub[0].max_matrix_chan = channels - 1;
+            let m = Matrixing {
+                interpolation_used: true,
+                new_delta: true,
+                ..Matrixing::default()
+            };
+            sub[0].update_matrices(ss, m).unwrap();
+            assert_eq!(sub[0].d[0][0], i32::MIN);
+            for coefficient in [0, -1 << 25] {
+                sub[0].m[0][..channels].fill(coefficient);
+                for row in sub[0].recorrelated.iter_mut() {
+                    row[..channels].fill(i32::MIN);
+                }
+                let sum = |by: i32| i128::from(i32::MIN) * i128::from(by) * channels as i128;
+                let buf = SampleBuffer::default();
+                for pairs in [true, false] {
+                    let timing = StreamTiming::new(major_sync, &config);
+                    let mut lane = Lane::new(0, &config, timing).unwrap();
+                    lane.top = 0;
+                    lane.rematrix_block(&sub, 0, &state, &buf, 0, 40, 40, false, pairs);
+                    for n in 0..40 {
+                        let step = i128::from(low(sum(i32::MIN)) >> MATRIX_FRAC);
+                        let moved = step * n as i128 * ((1 << 16) / 40 << 2);
+                        let want = (low(sum(coefficient) + moved) >> MATRIX_FRAC) as i32;
+                        assert_eq!(lane.output[n][0], want, "{channels} channels, {n}");
+                    }
+                }
+            }
         }
     }
 

@@ -889,6 +889,25 @@ mod tests {
         assert_eq!(trailing as usize, data.len() - units[0].len());
     }
 
+    /// Nor does a whole unit of the other format make it a loss of sync: the
+    /// stream is locked on one, and goes on with none of the other.
+    #[test]
+    fn r19_p11_a_unit_of_the_other_format_is_none_of_the_stream() {
+        let (bytes, units) = long_stream();
+        let segment = [0x5A; 60];
+        let sync = fbb_major_sync();
+        let substreams = usize::from(MajorSync::parse(&sync).unwrap().substreams);
+        let other = build_au(Some(&sync), &vec![&segment[..]; substreams], &[], 0x0100);
+        // it is one to lock onto by itself
+        assert_eq!(extract(&other, 64).0.len(), 1);
+        let mut data = [&bytes[..], &other[..]].concat();
+        let at = units[0].len();
+        data[at] |= 0x0F;
+        let (got, trailing, stats) = extract(&data, 64);
+        assert_eq!((got.len(), stats.resyncs, stats.foreign_syncs), (1, 0, 0));
+        assert_eq!(trailing as usize, data.len() - at);
+    }
+
     /// A major sync that states no substreams, or more than there are
     /// presentations, is none to lock onto, whatever its CRC says; it is no
     /// CRC failure either.
