@@ -312,14 +312,14 @@ results. A destination that refers to the named input file is refused,
 including through a link.
 
 **The file that is there stays until the new one is whole.** Samples, renders,
-the reports of a decode to samples, `--pipeline-stats`, `--loss-report` and the
+the reports of a decode, `--pipeline-stats`, `--loss-report` and the
 streams of `repair`, `thd-demux` and the `eac3-*` commands are written to a new
 file in the folder of the output, `.oadec-<process>-<n>.tmp`.
 Once the last byte and the sizes in the header are written and on the disk,
 the file is moved onto its name. A run that fails, or that is stopped from
 outside (Ctrl+C, a process killed, the power gone), leaves the earlier file
 byte for byte as it was. Still written in place are the DAMF and ADM files,
-the `--report` of an object output and of `--render`, `verify --trace-fifo`,
+`verify --trace-fifo`,
 and the event log of `--events`, which is read while it is written.
 
 - **Space.** Until the move the disk holds the old file and the new one: an

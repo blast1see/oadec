@@ -607,25 +607,31 @@ fn r19_p4_a_receiver_that_goes_away_leaves_a_partial_delivery() {
     assert_eq!(last["delivery"], finished(&log));
 }
 
+/// Gives a file a time of its own at which it was made: of two made in one
+/// moment, one that is held can be taken for the other (docs/output.md).
+#[cfg(windows)]
+fn made_long_ago(path: &str) {
+    use std::os::windows::fs::FileTimesExt as _;
+    let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_created(made))
+        .unwrap();
+}
+
 /// A whole output whose name another program holds says where it is.
 #[cfg(windows)]
 #[test]
 fn r19_p4_an_output_that_cannot_have_its_name_is_partial() {
-    use std::os::windows::fs::{FileTimesExt as _, OpenOptionsExt as _};
+    use std::os::windows::fs::OpenOptionsExt as _;
     for args in [&[][..], &["-p", "all"]] {
         let dir = Dir::new();
         let input = dir.input(&fixture("truehd-20-44k.thd"));
         let held = dir.at(if args.is_empty() { "o.wav" } else { "o.p0.wav" });
         fs::write(&held, b"old").unwrap();
-        // of two files made in one moment, one that is held can be taken for
-        // the other (docs/output.md)
-        let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
-        fs::File::options()
-            .write(true)
-            .open(&held)
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_created(made))
-            .unwrap();
+        made_long_ago(&held);
         // read and write are shared, and the name is not given up
         let hold = fs::OpenOptions::new()
             .read(true)
@@ -649,6 +655,33 @@ fn r19_p4_an_output_that_cannot_have_its_name_is_partial() {
             assert_eq!(member["delivery"]["reason"], "name_held", "{said}");
         }
         drop(hold);
+    }
+}
+
+/// The report of an object output takes its name once it is whole, as that of
+/// samples does: one that cannot have it leaves the report that was there.
+#[cfg(windows)]
+#[test]
+fn r19_p4_an_object_report_does_not_write_over_an_old_one() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    for asked in [&["--format", "damf"][..], &["--render", "5.1"]] {
+        let dir = Dir::new();
+        let input = dir.input(&fixture("authored-scene.mlp"));
+        let (output, report) = (dir.at("o.wav"), dir.at("r.json"));
+        fs::write(&report, b"old").unwrap();
+        made_long_ago(&report);
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&report)
+            .unwrap();
+        let line = ["decode", &input, "-o", &output, "--report", &report];
+        let ran = run(&[&line[..], asked].concat(), None);
+        drop(hold);
+        assert_eq!(ran.status.code(), Some(2), "{}", text(&ran.stderr));
+        assert_eq!(fs::read(&report).unwrap(), b"old", "{asked:?}");
+        let kept = document(&fs::read(dir.at("r.partial.json")).unwrap());
+        assert_eq!(kept["delivery"]["status"], "complete", "{kept}");
     }
 }
 
