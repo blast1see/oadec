@@ -986,12 +986,13 @@ which it goes back. On the 127 reference streams the rule names nothing.
 
 ### What is missing from the stream
 
-Where the output timing shows that access units are not there, every report
-says so, with the place and the length: the text of a decode and of `verify`
+Where the output timing shows that access units are not there, the reports
+of `verify` and `decode` say so, with the place and the length: the text of a decode and of `verify`
 has a `missing:` line for each of the first 20 places, and `verify --json`
 has the first 256 in `missing` and the number of all of them in
 `missing_count`. The JSON report of a decode has both in
-[`delivery.length`](exit-codes.md#the-state-of-a-delivery). It is a report. No sample, verdict or exit code changes with
+[`delivery.length`](exit-codes.md#the-state-of-a-delivery). The
+reports of `emdf` and `oamd` do not have them. It is a report. No sample, verdict or exit code changes with
 it. A place has:
 
 | Field | |

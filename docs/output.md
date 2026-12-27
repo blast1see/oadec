@@ -408,7 +408,8 @@ which is read while it is written.
   `.oadec-old-<process>-<n>` alone. A run that could not put a file back
   itself says which name has the new file and where the old one is.
 - **Links.** A symbolic link is followed: the file it leads to is replaced,
-  and the link stays. Of a file with several hard links only the name given
+  and the link stays. Only `--metadata-only` replaces the link itself
+  ([above](#damf-metadata-only)). Of a file with several hard links only the name given
   gets the new file; the others keep the old one.
 - **Devices, named pipes and named data streams of a Windows file** have no
   name a file can be moved onto, and are written as they are opened; what a

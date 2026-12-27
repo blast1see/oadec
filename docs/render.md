@@ -67,8 +67,8 @@ measured](#what-was-measured), including where it is only approximate.
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
   E-AC-3, and `--on-crc-error` too; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4
   (below); `--render-timing`; and those of a sample file and its reports:
-  `--sample-format`, `--split-mono`, `--bext`, `--json`, `--report` and
-  `--events`. `-p` may be given only as 3.
+  `--sample-format`, `--split-mono`, `--bext` (with `--format wav`), `--json`,
+  `--report` and `--events`. `-p` may be given only as 3.
 - **Refused**: `--format damf` or `adm`, `-o -`, `-p all` and
   `--programme all`, the options of an object file (`--no-bed-conform`,
   `--all-events`, `--dolby-origin-tag`, `--loss-report`, `--isf`,
@@ -207,7 +207,7 @@ Player at its default 32-sample processing block size. The 32 samples are a
 setting of that player and not a value the stream carries. The grid begins at
 the first sample of the decode. To compare the render of a cut with the render
 of the whole stream, begin the cut a multiple of 160 samples into it, which is
-4 access units at 48 kHz: elsewhere the cut has another grid. For TrueHD it rounds
+4 access units at 48 kHz and 2 at 96 kHz: elsewhere the cut has another grid. For TrueHD it rounds
 the access unit start down to a multiple of 32 PCM
 samples and adds the rounded offset within that unit. The offset and ramp
 length round to the nearest multiple of 32, with ties rounded down, after
@@ -541,10 +541,11 @@ time-stamped OAMD flag directly.
 - **TrueHD's own 2.0, 5.1 and 7.1.** A TrueHD Atmos stream carries channel
   presentations beside its objects, made by the encoder. They are not
   `--render 5.1` or `--render 2.0`, which render the objects. In 72 of the 103
-  Atmos tracks of one library the 5.1 is a downmix of the stream's own 7.1 and
-  the 2.0 one of that 5.1. In 28 the stream codes the 5.1 apart, so it need not
-  be a fold of the 7.1: it can be another mix, or lie some samples off it. In
-  the other 3 it is the 7.1 that is coded apart from the objects. `-p 0`,
+  Atmos tracks of one library the 7.1 is a downmix of the objects, the 5.1 one of
+  that 7.1 and the 2.0 one of that 5.1. In 28 the stream codes the 5.1 apart (in
+  one of them the 2.0 too), so it need not be a fold of the 7.1: it can be another
+  mix, or lie some samples off it. In the other 3 the 7.1 is coded apart from the
+  objects, and the 5.1 and 2.0 are still folds of it. `-p 0`,
   `-p 1` and `-p 2` decode those presentations as they are, to the bit.
 - **E-AC-3 JOC.** `--render 2.0` renders the objects. A player can make its
   2.0 from the coded 5.1 core of the stream instead, by its own downmix, and

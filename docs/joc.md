@@ -648,7 +648,7 @@ that the decoder relies on. Clause numbers refer to that document.
   the lowest subband (640) hold the objects back by 1,217 samples together,
   so the last 1,217 samples of the programme would come out of the subbands
   of a frame that does not exist. The objects are flushed with silence after
-  the end, and so are as long as the core. Dolby's decoder ends its objects
+  the end, and so are as long as the core less those 256 samples. Dolby's decoder ends its objects
   that much earlier. Against the lossless source of one encode the flushed
   samples are 31 dB nearer than the silence of an output that is cut there;
   over about the last 130 samples, objects of low frequency content end up to

@@ -170,12 +170,12 @@ the same file on every run:
 | `samples` | samples written, per channel |
 | `units`, `bytes` | access units or frame groups framed, and bytes read |
 | `parts` | the files written, in order: one, or more with `--on-layout-change split`; empty to standard output |
-| `events` | in the order of the units: `opened`, `config_change` (`unit`, `byte_offset`, `what`, `policy`, `old`, `old_rate`, `new`, `new_rate`), `finding` (`unit`, `byte_offset`, `rule`, `message`), `remark` (a line the decode says) |
+| `events` | in the order of the units: `opened`, `config_change` (`unit`, `byte_offset`, `what`, `policy`, `old`, `old_rate`, `new`, `new_rate`), `finding` (`unit`, `byte_offset`, `rule`, `message`) |
 | `findings` | what the verdict rests on, as `integrity:` says it on standard error |
 | `first_problem` | the first problem the decode met, or `null` |
-| `verdict` | `clean`, `lossy` or `faulty` |
-| `exit_code` | 0 or 7; 4 only for an object output with a declared loss, and 2 for a run that failed |
-| `clipped` | only where `--sample-format` clipped samples |
+| `verdict` | `clean`, `lossy` or `faulty`; `failed` for a run or a member that failed |
+| `exit_code` | 0 or 7; 4 only for an object output with a declared loss; 2 for a failure, and 141 where the receiver closed standard output. A run that failed has [a document of its own](exit-codes.md#a-run-that-fails), without most of these fields |
+| `clipped` | only in a channel decode whose `--sample-format` makes integers of floats, also where nothing was clipped ([its fields](output.md#sample-formats---sample-format)) |
 | `delivery` | the [state of the output](exit-codes.md#the-state-of-a-delivery) |
 
 A `finding` is one of the findings the checks of `verify` list in full: the
@@ -878,8 +878,8 @@ for each set. At the top level, `output.rate` and `output.channels` are
 null when their values differ between sets. Use
 `--report -` for a report on standard output; the summary in text then goes
 to standard error. A named report also works with split object sets and with
-`--joc-tap`, as long as it is none of the files the run writes and not inside
-the tap directory. Standard output holds one JSON document, written when the run
+`--joc-tap`, as long as it is none of the files the run reads or writes and
+not inside the tap directory. Standard output holds one JSON document, written when the run
 has ended, also where the two are given together and where the run fails
 ([`exit-codes.md`](exit-codes.md#a-run-that-fails)).
 

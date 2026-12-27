@@ -440,28 +440,29 @@ report, `decode --fps 25` with an ADM file put the rate in no file, and
 reads as having applied an option is taken for the run of that option, and
 for a measurement that is a wrong number under a right name.
 
-Two options are the exception. `--joc-compat` and `--aht-coupling-fill` are
-taken by a decode they have nothing to act on in, so that one command line
-serves a batch, and the run says that they change nothing there. A render of
-E-AC-3 JOC takes `--render-timing` for the same reason.
+Three options are the exception, so that one command line serves a batch.
+`--joc-compat` and `--aht-coupling-fill` are taken by a decode they have nothing
+to act on in, but not with `--metadata-only`. The run says that `dolby` or
+`dolby-unmuted` changes nothing there; of `standard` and `none` it says nothing.
+A render of E-AC-3 JOC takes `--render-timing` and says nothing of it.
 
 `decode --metadata-only` takes fewer options than the table says of an object
 output; [`output.md`](output.md#damf-metadata-only) has its list.
 
 | Option | Applies to | Refused on |
 |---|---|---|
-| `--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec` (`decode`, `compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream |
+| `--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec` (`decode`, `compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream; `--core-only` also with an object output and `--render` |
 | `--drop-decoder-delay` (`decode`) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output and `--render` |
 | `--no-clip-gain`, `--flat-quadrature`, `--sparse-as-printed`, `--steep-as-printed`, and the hidden `--joc-lag`, `--joc-low-band`, `--joc-low-fir`, `--joc-phase` | the object decode of an E-AC-3 stream: `--format damf` or `adm`, and `--render` | a TrueHD stream, and the channel decode of an E-AC-3 one |
 | `--joc-tap` (hidden) | the object decode of an E-AC-3 stream to `--format damf` or `adm` | a TrueHD stream, a sample output, `--render` and `--metadata-only` |
-| `--joc-compat` (`decode`) | the object decode of an E-AC-3 stream, `--render` too; elsewhere it changes nothing and the run says so | `--metadata-only`, of either codec |
-| `--aht-coupling-fill` (`decode`) | an AC-3 or E-AC-3 stream; on a TrueHD stream it changes nothing and the run says so | `--metadata-only`, of either codec |
+| `--joc-compat` (`decode`) | the object decode of an E-AC-3 stream, `--render` too; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
+| `--aht-coupling-fill` (`decode`) | an AC-3 or E-AC-3 stream decoded with dither; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has programmes (`--programme`) and no presentations (`--core-only` writes the channels of an independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 | `--on-error` | a TrueHD stream | an AC-3 or E-AC-3 stream, and `--metadata-only` |
 | `--on-crc-error` | decode of an AC-3 or E-AC-3 stream, including object outputs and renders. AC-3 retains its checksum handling | a TrueHD stream, and `-p all` |
 | `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, `-p all` and `--metadata-only` |
-| `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, and an object output |
+| `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, an object output and `--render` |
 | `--order` (`decode`) | a sample output | an object output, which has the order of its format, and `--render` |
 | `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf` | an object output (`--format damf` or `adm`) | a sample output and `--render`; `--metadata-only` refuses `--loss-report` |
 | `--metadata-only` | `--format damf` with a named output | every other output, `-o -` and `--render` |
@@ -471,14 +472,14 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--trim-mode` | `--format damf` | `--format adm`, sample outputs and `--render` |
 | `--dolby-origin-tag`, `--adm-allow-non-profile-rate`, `--adm-interpolation` | `--format adm` | `--format damf`, a sample output and `--render` |
 | `--fps` | `--format damf` | `--format adm`, a sample output and `--render` |
-| `--json`, `--report` (`decode`) | every output | a `--report` that names a file the run writes, or one inside the `--joc-tap` directory |
-| `--events` (`decode`, `verify`) | every output | `--events -` with `--json`, `-o -` or `--report -`; a file the run also writes or reads. A log that cannot be written makes a successful run exit 2 |
-| `--on-layout-change stop`, `fixed` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output |
+| `--json`, `--report` (`decode`) | every output | `--report -` with `-o -`; `--json` or `--report -` with `--events -`; a `--report` that names a file the run reads or writes, or one inside the `--joc-tap` directory |
+| `--events` (`decode`, `verify`) | every output | `--events -` with `--json`, `-o -` or `--report -`; a file the run also reads or writes, or one inside the `--joc-tap` directory. A log that cannot be written makes a successful run exit 2 |
+| `--on-layout-change stop`, `fixed` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output and `--render` |
 | `--on-layout-change fixed` | an AC-3 or E-AC-3 stream | a TrueHD stream, whose decoder has no layout to keep |
 | `--on-layout-change split` | a sample output to a file, with `--split-mono` too, and the object output of a TrueHD stream | `-o -`, `--render`, and the object output of an E-AC-3 programme |
 | `--sample-format`, `--split-mono` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`), and `--render` | an object output |
 | `--split-mono` | a sample output to a file, with `--on-layout-change split` too | `-o -` |
-| `--bext` (`decode`) | a WAVE file (`--format wav`, the default), and `--render` | `--format pcm`, `caf` or `w64`, an object output, and `-o -` |
+| `--bext` (`decode`) | a WAVE file (`--format wav`, the default), of `--render` too | `--format pcm`, `caf` or `w64`, an object output, and `-o -` |
 | `--programme N` | an AC-3 or E-AC-3 stream, in `decode`, `compare`, `info` and `verify` | a TrueHD stream, an object output, `--render`, and `-p all` |
 | `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output, `--render`, and `-p all` |
 | `-p all` (`decode`) | a TrueHD stream to sample files, with `--json` and `--report` | an object output, `--render`, `-o -`, `--on-layout-change`, `--start`, `--on-error stop`, `--threads`, `--programme`, the options of an AC-3 family decode (`--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--decorrelate`, `--drop-decoder-delay`, `--on-crc-error`), `--pipeline-stats` without a report, and an AC-3 or E-AC-3 stream |
