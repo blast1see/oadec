@@ -839,6 +839,22 @@ mod tests {
     }
 
     #[test]
+    fn r19_p8_a_run_says_what_its_longest_member_left_out() {
+        let of = |lengths: [(u64, u64); 2]| {
+            let members = lengths.map(|(samples, dropped)| {
+                let mut member = delivery(Some(output(samples, None)), Some(&noted(&[])));
+                member.dropped_delay = dropped;
+                member
+            });
+            let [first, second] = members;
+            let run = first.beside(second);
+            (run.samples, run.dropped_delay)
+        };
+        assert_eq!(of([(1, 0), (2, 256)]), (2, 256));
+        assert_eq!(of([(2, 0), (1, 256)]), (2, 0));
+    }
+
+    #[test]
     fn r19_p4_the_heaviest_member_speaks_for_a_run() {
         let record = Record::default();
         for id in [0, 1, 2] {

@@ -220,13 +220,21 @@ fn loses_its_first_256(what: &str, stream: &[u8], channels: usize) {
 }
 
 /// Silence in the place of lost frames at the beginning is part of the output:
-/// its first 256 samples go, and what follows is where it was.
+/// its first 256 samples go, and what follows is where it was. Of 66 lost
+/// frames the decoder keeps the count of the samples alone.
 #[test]
 fn r19_p8_the_samples_go_from_silence_too() {
-    let groups = programmes::groups(&fixture("eac3-20-48000.ec3"));
-    let stream = programmes::joined(&programmes::damaged(&groups, 0..2));
+    for lost in [2, 66] {
+        loses_its_first_256_of_silence(lost);
+    }
+}
+
+fn loses_its_first_256_of_silence(lost: usize) {
+    let groups = programmes::groups(&fixture("eac3-20-48000.ec3").repeat(9));
+    let stream = programmes::joined(&programmes::damaged(&groups, 0..lost));
     let ((whole, a), (got, b)) = (pcm(&stream, &[]), pcm(&stream, &[DROP]));
     assert_eq!((a, b), (Some(7), Some(7)));
+    assert!(whole[..DELAY * 8].iter().all(|&byte| byte == 0));
     assert!(got == whole[DELAY * 8..], "from a pipe");
     let dir = Dir::new();
     let (input, out) = (dir.input(&stream), dir.at("o.pcm"));
@@ -330,6 +338,23 @@ fn r19_p8_a_part_loses_the_delay_where_the_decoder_begins_anew() {
         assert_eq!(told["dropped_delay_samples"], dropped, "{what}");
         let written: usize = on.iter().map(|p| p.2.len() / 4 / usize::from(p.0)).sum();
         assert_eq!(told["samples"], written, "{what}");
+        // where the output ends at the change, what is said of its length is
+        // the length it has
+        if what == "rate" {
+            let out = dir.at("stopped.wav");
+            let to_file = run(&["decode", &input, "-o", &out, DROP], None);
+            let line = ["decode", "-", "--format", "pcm", "-o", "-", DROP];
+            let to_pipe = run(&line, Some(&stream));
+            assert_eq!(to_pipe.stdout.len(), (8 * 1536 - DELAY) * 8);
+            for ran in [to_file, to_pipe] {
+                assert_eq!(ran.status.code(), Some(7), "{}", said(&ran));
+                assert!(
+                    said(&ran).contains("; 12032 samples written"),
+                    "{}",
+                    said(&ran)
+                );
+            }
+        }
         // one file that keeps its channels has one beginning
         if what != "rate" {
             let ((on, _), (off, _)) = (
