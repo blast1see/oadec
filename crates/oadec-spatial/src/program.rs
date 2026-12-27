@@ -375,6 +375,17 @@ pub struct Event {
     pub previous: Option<ElementState>,
 }
 
+impl Event {
+    /// Whether the event says what an output that holds `held` of the element
+    /// already says. After a restatement without timing, which is no event
+    /// and sets the ramp in force to 0, the next update differs from the state
+    /// before it by that ramp alone. A repetition of the state before it comes
+    /// only where every update is asked for ([`Timeline::keep_all`]).
+    pub(crate) fn says_again(&self, held: Option<&ElementState>) -> bool {
+        held == Some(&self.state) && self.previous.as_ref().is_some_and(|p| *p != self.state)
+    }
+}
+
 /// Converts an OAMD room position to DAMF coordinates.
 #[must_use]
 pub fn damf_position(p: [f32; 3]) -> [f32; 3] {

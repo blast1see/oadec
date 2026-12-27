@@ -357,6 +357,8 @@ pub struct AdmWriter<E: Events = MemoryEvents> {
     /// The last state seen per bed channel id: a DirectSpeakers block has no
     /// time, so every later change is a loss to count.
     bed_last: BTreeMap<u32, BedState>,
+    /// The state of the last event kept per object id.
+    object_last: BTreeMap<u32, ElementState>,
     losses: LossLedger,
 }
 
@@ -486,6 +488,7 @@ impl<E: Events> AdmWriter<E> {
             options: options.clone(),
             frame: Vec::with_capacity(channels * 3 * 160),
             bed_last: BTreeMap::new(),
+            object_last: BTreeMap::new(),
             losses,
         })
     }
@@ -530,6 +533,10 @@ impl<E: Events> AdmWriter<E> {
     pub fn push_event(&mut self, event: &Event) {
         match &event.state {
             ElementState::Object(s) => {
+                if event.says_again(self.object_last.get(&event.id)) {
+                    return;
+                }
+                self.object_last.insert(event.id, event.state.clone());
                 // Counted per event, not per block: an event that only changed
                 // the depth or height never becomes a block, and is a loss.
                 if s.size_axes_differ() {

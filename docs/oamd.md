@@ -175,7 +175,7 @@ fix it (each a run of payloads counted by hand):
 |---|---|---|
 | Once per change of a payload-wide value or set, at the payload's first sample, under element 0; a payload without it is a change to "none" (for the trim configurations and the reserved trim codes and `global_trim_mode` 3, a payload without a trim element changes nothing) | `trim-config-dropped`, `warp-mode-dropped`, `unknown-element-dropped`, `alternate-object-data-dropped`, `reserved-data-dropped`, `bed-distribute-dropped` | KA-2, KA-3, KA-4, KA-8, KA-8b, KA-8c |
 | On every event, and on an update that is no event when the value appears or changes | `distance-dropped`, `divergence-dropped`, `additional-table-data-dropped` | KA-1 |
-| On every event only | `reserved-zone-read-as-all`; in each writer `size-axes-collapsed` | KA-7, KA-6 |
+| On every event only | `reserved-zone-read-as-all`; in each writer `size-axes-collapsed`, also of an event the DAMF writer has no field for (below) | KA-7, KA-6 |
 | On every ADM profile block after an object's first whose ramp is not 250, and on each omitted trailing event that changes the ramp to a length other than 250 | `ramp-replaced`, with a histogram by source length | KA-5 and `trailing_ramp_losses_count_only_changes_away_from_250` |
 
 Two counts are decisions (round 7):
@@ -192,6 +192,20 @@ Two counts are decisions (round 7):
   says what the outputs lose, and an update that is no event is written to
   neither. How often a stream carries the zone is what
   `ReservedValues::zones` and the reserved-value warning count.
+
+What the two writers make no event of (round 19, `r19_events.rs`). The timeline
+and the renderer are as they were:
+
+* **An update that says again what the output holds.** An update without timing
+  that repeats the values in force is no event, and sets the ramp in force to 0.
+  The next update with the values and the ramp the output holds differed from
+  that 0 alone and was written: in DAMF as an event with a `rampLength` already
+  in force, in ADM as one more block. Each writer now compares it with the last
+  event it wrote.
+* **A change DAMF has no field for.** DAMF has one `size`, so a change of the
+  depth or the height alone left an event of an `ID` and a `samplePos`. It is not
+  written, and `size-axes-collapsed` counts it as before. `--all-events` still
+  writes an update that repeats the state before it, and not this one.
 
 What the loss ledger says of the two elements kept as their bytes: the one after
 a second object element is `alternate-object-data-dropped`, the one before any

@@ -37,7 +37,7 @@ fn an_event_after_an_unwritten_restatement_has_its_own_ramp() {
         update(GainCode::Bits(30), AT_ONCE),
         update(GainCode::Bits(20), RAMP_1536),
         update(GainCode::Bits(20), AT_ONCE),
-        // said again, though the set last said it: as it always was
+        // the set last said 1536, so it is not said again
         update(GainCode::Bits(30), RAMP_1536),
     ];
     let dir = std::env::temp_dir().join(format!("oadec-damf-ramp-{}", std::process::id()));
@@ -92,7 +92,7 @@ fn an_event_after_an_unwritten_restatement_has_its_own_ramp() {
         assert_eq!(read, sent, "element {id}: {text}");
         assert_eq!(
             said,
-            [Some(1536), Some(0), None, Some(1536), Some(1536)],
+            [Some(1536), Some(0), None, Some(1536), None],
             "element {id}: {text}"
         );
     }
