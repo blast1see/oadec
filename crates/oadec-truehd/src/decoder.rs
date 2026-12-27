@@ -417,7 +417,12 @@ impl SubstreamDecoder {
     }
 
     /// Loads the scaled matrix and delta coefficients after a `matrixing()` block.
-    fn update_matrices(&mut self, ss: &SubstreamState, m: Matrixing) {
+    ///
+    /// A matrix coefficient of `frac_bits + 2` bits always fits: scaled, it is
+    /// at most `2^(19 + cf_shift_code)`. A delta has its own size, and one
+    /// that does not fit the 32 bits it is kept in is refused: what is left
+    /// of it would move the matrix somewhere else.
+    fn update_matrices(&mut self, ss: &SubstreamState, m: Matrixing) -> Result<()> {
         let mmc = ss.max_matrix_chan;
         match ss.sync_word {
             SYNC_A | SYNC_B => {
@@ -446,7 +451,13 @@ impl SubstreamDecoder {
                                 - i32::from(ss.frac_bits[pmi])
                                 - i32::from(ss.delta_precision[pmi]);
                             for ch in 0..=mmc {
-                                self.d[pmi][ch] = shift_left(ss.delta_cf[pmi][ch], shift);
+                                let delta = i64::from(ss.delta_cf[pmi][ch]) << shift;
+                                self.d[pmi][ch] = i32::try_from(delta).map_err(|_| {
+                                    Error::malformed(format!(
+                                        "matrix {pmi} channel {ch}: delta {} out of range",
+                                        ss.delta_cf[pmi][ch]
+                                    ))
+                                })?;
                             }
                         }
                     }
@@ -455,6 +466,7 @@ impl SubstreamDecoder {
                 }
             }
         }
+        Ok(())
     }
 
     /// Recorrelates channel `ch` for samples `n0..n1` of `buf`.
@@ -640,6 +652,12 @@ fn shifted_in(hist: &[i32; FILTER_ORDER], value: i32) -> [i32; FILTER_ORDER] {
 /// Remaps the first `w` channels of a rematrixed `row` to `out` by their
 /// output shifts and assignment; returns the row's lossless check word and
 /// the bits it uses.
+///
+/// An output is folded to `2v`, or `-2v - 1` below nought, before the bits are
+/// gathered: it fits a two's complement number of `n` bits, the sign one of
+/// them, exactly where nothing is left of the fold above bit `n`, and with
+/// `n = 0` nought alone does. This is what `max_bits` counts
+/// (`docs/truehd.md`, *Restart header*).
 #[inline(always)]
 fn remap(
     row: &[i32; REMATRIX_COLUMNS],
@@ -654,9 +672,33 @@ fn remap(
         let v = shift_left(row[chi], i32::from(output_shift[chi]));
         out[usize::from(ch_assign[chi])] = v;
         check ^= (v as u32 & 0xFF_FFFF) << (chi & 7);
-        bits |= (v ^ (v >> 31)) as u32;
+        bits |= ((v << 1) ^ (v >> 31)) as u32;
     }
     (check, bits)
+}
+
+/// Writes the outputs of channel `chi` of `rows` again, in column `ch` of
+/// `out`, where its shift, which is above nought, took one past 32 bits, and
+/// returns whether there was one: it is the nearest value there is, as every
+/// writer makes of one past 24, and not the low bits left of it, which may be
+/// any value.
+fn hold_to_32_bits(
+    rows: &[[i32; REMATRIX_COLUMNS]],
+    out: &mut [[i32; MAX_CHANNELS]],
+    (chi, ch): (usize, usize),
+    shift: i8,
+) -> bool {
+    let high = rows
+        .iter()
+        .fold(0, |high, row| high | (row[chi] ^ (row[chi] >> 31)));
+    if high >> (31 - shift) == 0 {
+        return false;
+    }
+    for (row, out) in rows.iter().zip(out) {
+        let wide = i64::from(row[chi]) << shift;
+        out[ch] = wide.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    }
+    true
 }
 
 /// Shifts left by a possibly negative amount (a negative amount shifts right).
@@ -816,7 +858,8 @@ struct Lane {
     lossless_accum: u32,
     /// Lossless check word of the previous access unit.
     lossless_prev: u32,
-    /// Sign-folded OR of every output of the access unit.
+    /// OR of every output of the access unit, each folded so that the bits
+    /// left are those a two's complement number needs ([`remap`]).
     output_bits: u32,
     /// Part of the section since the restart header of `top` was concealed,
     /// so its lossless check word cannot hold.
@@ -1007,16 +1050,24 @@ impl Lane {
         self.spoiled = false;
     }
 
-    /// The end of the access unit in `top`: the `max_bits` check and
-    /// duplicate detection.
-    fn end_of_top(&mut self, i: usize, max_bits: u8) {
-        if self.output_bits >> max_bits != 0 {
-            self.stats.max_bits_violations += 1;
+    /// Whether the outputs of the access unit so far need more than
+    /// `max_bits` bits, which is noted. A unit that is silent for the damage
+    /// of a substream under `top` has no outputs of its own to hold to it.
+    fn exceeds(&mut self, i: usize, max_bits: u8) -> bool {
+        let over = !self.silent && self.output_bits >> max_bits != 0;
+        if over {
             let unit = self.unit_index;
             self.stats.note(|| {
                 format!("access unit {unit}: substream {i}: outputs exceed max_bits {max_bits}")
             });
         }
+        over
+    }
+
+    /// The end of the access unit in `top`: the `max_bits` check and
+    /// duplicate detection.
+    fn end_of_top(&mut self, i: usize, max_bits: u8) {
+        self.stats.max_bits_violations += u64::from(self.exceeds(i, max_bits));
         if self.duplicate_timing && self.lossless_au == self.lossless_prev {
             self.duplicate_samples = true;
         }
@@ -1034,6 +1085,10 @@ impl Lane {
     /// index, and the check words fold by exclusive or and the bits by or,
     /// so the result is the one of a sample at a time (round 10). Without it
     /// every sample goes alone, which the tests hold the pairs to.
+    ///
+    /// The table of dither is drawn at the start of the unit, and again where
+    /// the block opens with a restart header (`restarted`), whose seed it is
+    /// drawn from.
     #[allow(
         clippy::needless_range_loop,
         reason = "matrix rows, coefficients and bypassed bits share one index"
@@ -1048,6 +1103,7 @@ impl Lane {
         n0: usize,
         n1: usize,
         spa: usize,
+        restarted: bool,
         pairs: bool,
     ) {
         // Union of the recorrelated channels of every substream in the presentation.
@@ -1073,9 +1129,9 @@ impl Lane {
         if n0 == 0 {
             self.lossless_au = 0;
             self.output_bits = 0;
-            if sd.sync_word != SYNC_A {
-                fill_table_bc(&mut self.dither_seed, &mut self.dither_table[..table_len]);
-            }
+        }
+        if (n0 == 0 || restarted) && sd.sync_word != SYNC_A {
+            fill_table_bc(&mut self.dither_seed, &mut self.dither_table[..table_len]);
         }
         let recip = (1i64 << 16) / spa as i64;
         // A `0x31EC` matrix is interpolated over the access unit by a delta
@@ -1225,6 +1281,14 @@ impl Lane {
             lossless_accum ^= check;
             output_bits |= bits;
         }
+        for chi in (0..w).filter(|&chi| ss.output_shift[chi] > 0) {
+            let at = (chi, usize::from(sd.ch_assign[chi]));
+            let (rows, out) = (&rematrix[n0..n1], &mut output[n0..n1]);
+            if hold_to_32_bits(rows, out, at, ss.output_shift[chi]) {
+                // more bits than any `max_bits` states
+                output_bits = u32::MAX;
+            }
+        }
         self.dither_seed = dither_seed;
         self.lossless_au = lossless_au;
         self.lossless_accum = lossless_accum;
@@ -1301,7 +1365,13 @@ fn on_block(
     if let Some(rh) = &block.restart {
         for (k, lane) in lanes.iter_mut().enumerate() {
             if (reading >> k) & 1 == 1 {
+                // samples of this unit before the header are held to the
+                // `max_bits` in force up to it
+                let over = lane.top == i && sub[i].decoded > 0 && lane.exceeds(i, sub[i].max_bits);
                 lane.restart_header(i, rh);
+                if over {
+                    lane.output_bits = u32::MAX;
+                }
             }
         }
         sub[i].restart(ss, rh.output_timing);
@@ -1314,7 +1384,7 @@ fn on_block(
     }
     if let Some(header) = &block.header {
         if let Some(m) = header.matrixing {
-            sd.update_matrices(ss, m);
+            sd.update_matrices(ss, m)?;
         }
         for ch in ss.min_chan..=ss.max_chan {
             if let Some(cp) = header.channel[ch]
@@ -1335,7 +1405,8 @@ fn on_block(
     sd.recorrelate_block(ss, n0, n1, buf)?;
     for (k, lane) in lanes.iter_mut().enumerate() {
         if (reading >> k) & 1 == 1 && lane.top == i {
-            lane.rematrix_block(sub, i, state, buf, n0, n1, spa, true);
+            let restarted = block.restart.is_some();
+            lane.rematrix_block(sub, i, state, buf, n0, n1, spa, restarted, true);
         }
     }
     let sd = &mut sub[i];
@@ -2775,7 +2846,8 @@ mod tests {
                 new_matrix_config: true,
                 ..Matrixing::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(sd.m[0][0], 3 << 16);
         assert_eq!(sd.m[0][1], -1 << 16);
 
@@ -2793,7 +2865,8 @@ mod tests {
                 new_delta: true,
                 new_delta_config: true,
             },
-        );
+        )
+        .unwrap();
         assert_eq!(sd.m[0][0], 3 << 18);
         assert_eq!(sd.d[0][1], 5 << 17);
         // interpolation switched off clears the deltas but keeps the matrix
@@ -2803,9 +2876,42 @@ mod tests {
                 new_matrix: false,
                 ..Matrixing::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(sd.d[0][1], 0);
         assert_eq!(sd.m[0][0], 3 << 18);
+    }
+
+    /// A delta that does not fit the 32 bits it is kept in once scaled is
+    /// refused, and the largest that fits is taken as it is.
+    #[test]
+    fn r19_p11_a_delta_that_does_not_fit_is_refused() {
+        let mut ss = SubstreamState {
+            sync_word: SYNC_C,
+            restart_seen: true,
+            max_matrix_chan: 1,
+            primitive_matrices: 1,
+            ..SubstreamState::default()
+        };
+        ss.cf_shift_code[0] = 6;
+        ss.delta_bits[0] = 15;
+        for (delta, fits) in [
+            (127, true),
+            (-128, true),
+            (128, false),
+            (-129, false),
+            (256, false),
+        ] {
+            ss.delta_cf[0][1] = delta;
+            let mut sd = SubstreamDecoder::default();
+            let m = Matrixing {
+                interpolation_used: true,
+                new_delta: true,
+                ..Matrixing::default()
+            };
+            assert_eq!(sd.update_matrices(&ss, m).is_ok(), fits, "{delta}");
+            assert_eq!(sd.d[0][1], if fits { delta << 24 } else { 0 }, "{delta}");
+        }
     }
 
     /// A small generator for the tests that hold a faster path to the plain
@@ -2992,8 +3098,8 @@ mod tests {
             let mut n0 = 0;
             while n0 < spa {
                 let n1 = (n0 + 1 + draw.below(41)).min(spa);
-                pairs.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, true);
-                alone.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, false);
+                pairs.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, false, true);
+                alone.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, false, false);
                 assert!(
                     pairs.rematrix == alone.rematrix,
                     "trial {trial}, {n0}..{n1}"
@@ -3017,6 +3123,247 @@ mod tests {
                     "trial {trial}, {n0}..{n1}"
                 );
                 n0 = n1;
+            }
+        }
+    }
+
+    /// `units` with every restart header of `substream` that opens a segment
+    /// stating `max_bits`, its checks made good.
+    fn stating_max_bits(units: &[Vec<u8>], substream: usize, max_bits: u8) -> Vec<Vec<u8>> {
+        let mut config = None;
+        let mut repairer = crate::repair::Repairer::new();
+        units
+            .iter()
+            .map(|unit| {
+                let mut unit = unit.clone();
+                let (au, now) = AccessUnit::parse(&unit, config.as_ref()).unwrap();
+                let range = au.segment_range(substream);
+                if RestartHeader::peek(&unit[range.clone()], &now, substream).is_some() {
+                    // the ten bits of `max_bits` and its repeat, behind two
+                    // flags and 78 bits of the header
+                    let at = range.start + 10;
+                    let word = u16::from_be_bytes([unit[at], unit[at + 1]]);
+                    let stated = u16::from(max_bits) << 11 | u16::from(max_bits) << 6;
+                    unit[at..at + 2].copy_from_slice(&(word & 0x3F | stated).to_be_bytes());
+                }
+                repairer.repair(&mut unit);
+                config = Some(now);
+                unit
+            })
+            .collect()
+    }
+
+    /// Units over their `max_bits` in `units`, and the bits a two's
+    /// complement number needs for every sample.
+    fn over_max_bits(units: &[Vec<u8>], presentation: usize) -> (u64, u8) {
+        let (first, _) = AccessUnit::parse(&units[0], None).unwrap();
+        let mut decoder = Decoder::new(first.major_sync.as_ref().unwrap(), presentation).unwrap();
+        let mut needs = 0;
+        for unit in units {
+            let decoded = decoder.decode(unit).unwrap();
+            for &v in decoded.pcm.iter().flat_map(|row| &row[..decoded.channels]) {
+                let fits =
+                    |n: u8| n > 0 && (-(1i64 << (n - 1))..1 << (n - 1)).contains(&i64::from(v));
+                while v != 0 && !fits(needs) {
+                    needs += 1;
+                }
+            }
+        }
+        assert_eq!(decoder.stats().segment_problems, 0);
+        (decoder.stats().max_bits_violations, needs)
+    }
+
+    /// `max_bits` counts the sign: a stream that states the bits its samples
+    /// need as two's complement numbers passes, and one bit less does not.
+    #[test]
+    fn r19_p11_max_bits_counts_the_sign() {
+        for (name, presentation) in [
+            ("truehd-51-88k.thd", 0),
+            ("truehd-51-88k.thd", 1),
+            ("truehd-20-44k.thd", 0),
+            ("mlp-stereo-44k.mlp", 0),
+        ] {
+            let units = fixture_units(name);
+            let (over, needs) = over_max_bits(&units, presentation);
+            assert_eq!(over, 0, "{name}");
+            let exact = stating_max_bits(&units, presentation, needs);
+            assert_eq!(over_max_bits(&exact, presentation), (0, needs), "{name}");
+            let short = stating_max_bits(&units, presentation, needs - 1);
+            assert!(over_max_bits(&short, presentation).0 > 0, "{name}: {needs}");
+        }
+    }
+
+    /// Two channels, and a unit for each entry of `units`: for each block
+    /// of it whether a restart header opens it, and the four-bit samples of
+    /// both channels.
+    fn small_units(units: &[&[(bool, &[u64])]]) -> Vec<Vec<u8>> {
+        use crate::block::tests::push_plain_block_header;
+        use crate::restart::tests::push_restart_header_saying;
+        use crate::testutil::{BitWriter, build_au, fbb_major_sync};
+        let sync = fbb_major_sync();
+        let mut out = Vec::new();
+        for (k, blocks) in units.iter().enumerate() {
+            let mut w = BitWriter::default();
+            for (b, (restart, samples)) in blocks.iter().enumerate() {
+                if b > 0 {
+                    w.push(1, 0); // not the last block
+                }
+                w.push(2, if *restart { 0b11 } else { 0b10 });
+                if *restart {
+                    push_restart_header_saying(&mut w, SYNC_A, [0, 1, 1], false, 1000, 0);
+                }
+                push_plain_block_header(&mut w, samples.len() as u16, 0, 1, 4);
+                for &v in *samples {
+                    w.push(4, v);
+                    w.push(4, v);
+                }
+            }
+            w.push(1, 1);
+            while !w.len.is_multiple_of(16) {
+                w.push(1, 0);
+            }
+            let sync = (k == 0).then_some(&sync[..]);
+            out.push(build_au(sync, &[&w.bytes], &[], 40 * k as u16));
+        }
+        out
+    }
+
+    /// No bits at all leave a sample no value but nought. Plain samples of
+    /// four bits: 8 is nought, 7 is -1.
+    #[test]
+    fn r19_p11_no_bits_leave_no_sample_but_nought() {
+        let silent = small_units(&[&[(true, &[8; 40])]]);
+        assert_eq!(over_max_bits(&stating_max_bits(&silent, 0, 0), 0), (0, 0));
+        let mut one = [8; 40];
+        one[39] = 7;
+        let minus = small_units(&[&[(true, &one)]]);
+        assert_eq!(over_max_bits(&stating_max_bits(&minus, 0, 0), 0), (1, 1));
+        assert_eq!(over_max_bits(&stating_max_bits(&minus, 0, 1), 0), (0, 1));
+    }
+
+    /// A restart header behind the first block of a unit does not make the
+    /// samples before it forgotten: they are held to the `max_bits` before
+    /// it, and the unit counts once.
+    #[test]
+    fn r19_p11_the_samples_before_a_late_restart_are_held_to_max_bits() {
+        let (loud, still) = ([0u64; 16], [8u64; 24]);
+        for (first, second, over) in [
+            (&loud[..], &still[..], 1),
+            (&still[..16], &still[..], 0),
+            (&loud[..], &[0; 24][..], 1),
+        ] {
+            let units = small_units(&[&[(true, &[8; 40])], &[(false, first), (true, second)]]);
+            let units = stating_max_bits(&units, 0, 3);
+            let (first, _) = AccessUnit::parse(&units[0], None).unwrap();
+            let mut decoder = Decoder::new(first.major_sync.as_ref().unwrap(), 0).unwrap();
+            for unit in &units {
+                decoder.decode(unit).unwrap();
+            }
+            assert_eq!(decoder.stats().max_bits_violations, over);
+        }
+    }
+
+    /// The dither of a `0x31EB` or `0x31EC` substream after a restart header
+    /// is drawn from the seed the header states, in whatever block of the
+    /// unit it stands; the samples before it keep the dither they had.
+    #[test]
+    fn r19_p11_a_late_restart_draws_its_dither_from_its_seed() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let sync = first.major_sync.as_ref().unwrap();
+        let mut header =
+            RestartHeader::peek(&units[0][first.segment_range(0)], &config, 0).unwrap();
+        for sync_word in [SYNC_B, SYNC_C] {
+            let mut sub: [SubstreamDecoder; 4] = Default::default();
+            sub[0].sync_word = sync_word;
+            let mut state = ParserState::new(&config);
+            state.substream[0].sync_word = sync_word;
+            state.substream[0].primitive_matrices = 1;
+            state.substream[0].dither_scale[0] = 7;
+            let buf = SampleBuffer::default();
+            let mut lane = Lane::new(0, &config, StreamTiming::new(sync, &config)).unwrap();
+            let run = |lane: &mut Lane, n0, n1, restarted| {
+                lane.rematrix_block(&sub, 0, &state, &buf, n0, n1, 40, restarted, true);
+                lane.output[n0..n1]
+                    .iter()
+                    .map(|row| row[0])
+                    .collect::<Vec<_>>()
+            };
+            header.dither_seed = 0x2A_BCDE;
+            lane.restart_header(0, &header);
+            let old = run(&mut lane, 0, 40, true);
+            header.dither_seed = 0x13_5791;
+            lane.restart_header(0, &header);
+            let new = run(&mut lane, 0, 40, true);
+            let after = run(&mut lane, 0, 40, false);
+            assert!(old != new && old[16..] != new[16..]);
+            header.dither_seed = 0x2A_BCDE;
+            lane.restart_header(0, &header);
+            assert_eq!(run(&mut lane, 0, 16, true), old[..16]);
+            header.dither_seed = 0x13_5791;
+            lane.restart_header(0, &header);
+            assert_eq!(run(&mut lane, 16, 24, true), new[16..24], "{sync_word:#x}");
+            assert_eq!(run(&mut lane, 24, 40, false), new[24..], "{sync_word:#x}");
+            assert_eq!(run(&mut lane, 0, 40, false), after, "{sync_word:#x}");
+        }
+    }
+
+    /// An output shifted past 32 bits is an output past every `max_bits`, not
+    /// the low bits that are left of it; its check word is taken as it was.
+    #[test]
+    fn r19_p11_an_output_shifted_past_32_bits_is_not_a_small_one() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let major_sync = first.major_sync.as_ref().unwrap();
+        for (value, shift, want, lost) in [
+            (1 << 26, 7, i32::MAX, true),
+            (-(1 << 26), 7, i32::MIN, true),
+            (1 << 24, 7, i32::MAX, true),
+            ((1 << 24) - 1, 7, i32::MAX - 127, false),
+            (-(1 << 24), 7, i32::MIN, false),
+            (-(1 << 24) - 1, 7, i32::MIN, true),
+            (1 << 30, 1, i32::MAX, true),
+            ((1 << 30) - 1, 1, i32::MAX - 1, false),
+            (i32::MIN, 0, i32::MIN, false),
+            (i32::MIN, -7, -(1 << 24), false),
+        ] {
+            let mut sub: [SubstreamDecoder; 4] = Default::default();
+            sub[0] = SubstreamDecoder {
+                active: true,
+                sync_word: SYNC_C,
+                max_chan: 2,
+                max_matrix_chan: 2,
+                ch_assign: [0, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+                ..SubstreamDecoder::default()
+            };
+            // in the second of two blocks, beside a small sample
+            sub[0].recorrelated[26][1] = value;
+            sub[0].recorrelated[27][1] = -3;
+            let mut state = ParserState::new(&config);
+            let ss = &mut state.substream[0];
+            ss.sync_word = SYNC_C;
+            ss.max_matrix_chan = 2;
+            ss.output_shift[1] = shift;
+            let buf = SampleBuffer::default();
+            for pairs in [true, false] {
+                let timing = StreamTiming::new(major_sync, &config);
+                let mut lane = Lane::new(0, &config, timing).unwrap();
+                lane.top = 0;
+                lane.rematrix_block(&sub, 0, &state, &buf, 0, 24, 40, false, pairs);
+                assert_eq!(lane.output_bits, 0);
+                lane.rematrix_block(&sub, 0, &state, &buf, 24, 40, 40, false, pairs);
+                let scaled = |v: i32| (i128::from(v) << 7 >> (7 - shift)) as i64;
+                assert_eq!(lane.output[26][2], want, "{value} by {shift}");
+                assert_eq!(i64::from(lane.output[27][2]), scaled(-3), "{shift}");
+                let fold = |v: i64| ((v << 1) ^ (v >> 63)) as u32;
+                let bits = if lost {
+                    u32::MAX
+                } else {
+                    fold(want.into()) | fold(scaled(-3))
+                };
+                assert_eq!(lane.output_bits, bits, "{value} by {shift}");
+                let check = (scaled(value) ^ scaled(-3)) as u32 & 0xFF_FFFF;
+                assert_eq!(lane.lossless_au, check << 1, "{value} by {shift}");
             }
         }
     }

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use oadec_truehd::{AccessUnit, ExtraKind, Extractor, Unit};
+use oadec_truehd::{AccessUnit, Decoder, ExtraKind, Extractor, Repairer, RestartHeader, Unit};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -310,6 +310,59 @@ fn verify_decode_reports_the_lossless_checks_of_every_presentation() {
         "{}",
         report["lossless_checks"]
     );
+}
+
+/// `max_bits` is held to what it states, the sign counted: a copy that states
+/// as many bits as its samples need is clean, one that states a bit less or
+/// none at all is not, by `verify --decode` and by a decode alike.
+#[test]
+fn r19_p11_a_stream_over_its_max_bits_by_one_bit_is_a_finding() {
+    let units = units(&fixture("truehd-20-44k.thd"));
+    let sync = units[0].1.major_sync.as_ref().unwrap();
+    let mut decoder = Decoder::new(sync, 0).unwrap();
+    let mut needs = 0;
+    for (unit, _) in &units {
+        let decoded = decoder.decode(&unit.bytes).unwrap();
+        for &v in decoded.pcm.iter().flat_map(|row| &row[..decoded.channels]) {
+            needs = needs.max(33 - (v ^ (v >> 31)).leading_zeros() as u8);
+        }
+    }
+    let dir = temp("max-bits");
+    let path = dir.join("stated.thd");
+    let out = dir.join("out.wav");
+    let (path_s, out_s) = (path.to_str().unwrap(), out.to_str().unwrap());
+    for (stated, exit) in [(needs, 0), (needs - 1, 7), (0, 7)] {
+        let mut repairer = Repairer::new();
+        let mut config = None;
+        let mut stream = Vec::new();
+        for (unit, au) in &units {
+            let mut bytes = unit.bytes.clone();
+            let (_, now) = AccessUnit::parse(&bytes, config.as_ref()).unwrap();
+            for i in 0..au.directory.len() {
+                let range = au.segment_range(i);
+                if RestartHeader::peek(&bytes[range.clone()], &now, i).is_some() {
+                    // `max_bits` and its repeat, 80 bits into the segment
+                    let word = &mut bytes[range.start + 10..][..2];
+                    let bits = u16::from(stated) << 11 | u16::from(stated) << 6;
+                    let kept = u16::from(word[1] & 0x3F);
+                    word.copy_from_slice(&(bits | kept).to_be_bytes());
+                }
+            }
+            repairer.repair(&mut bytes);
+            stream.extend_from_slice(&bytes);
+            config = Some(now);
+        }
+        std::fs::write(&path, stream).unwrap();
+        let run = oadec(&["verify", "--decode", "--json", path_s]);
+        assert_eq!(run.status.code(), Some(exit), "{stated}: {}", stderr(&run));
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(report["clean"], exit == 0, "{stated}");
+        let said = String::from_utf8_lossy(&run.stdout).contains("decode.max_bits");
+        assert_eq!(said, exit != 0, "{stated}");
+        let run = oadec(&["decode", path_s, "-o", out_s]);
+        assert_eq!(run.status.code(), Some(exit), "{stated}: {}", stderr(&run));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A decode of a file that holds no TrueHD stream has nothing to deliver and
