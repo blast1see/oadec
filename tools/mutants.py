@@ -3451,8 +3451,10 @@ MUTANTS = [
                     (prev.position_code[2] + dz).clamp(-15, 15),
                 ];
             } else {
-                let x = (reader.read(6)? as i8).min(62);
-                let y = (reader.read(6)? as i8).min(62);
+                // 63 is past the wall. Clauses 5.6.1.1.8 and 5.6.1.1.9 limit
+                // the position with its extended step, not the code.
+                let x = reader.read(6)? as i8;
+                let y = reader.read(6)? as i8;
                 let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
                 let z = reader.read(4)? as i8;
                 r.position_code = [x, y, sign * z];
@@ -3508,8 +3510,10 @@ MUTANTS = [
                     (prev.position_code[2] + dz).clamp(-15, 15),
                 ];
             } else {
-                let x = (reader.read(6)? as i8).min(62);
-                let y = (reader.read(6)? as i8).min(62);
+                // 63 is past the wall. Clauses 5.6.1.1.8 and 5.6.1.1.9 limit
+                // the position with its extended step, not the code.
+                let x = reader.read(6)? as i8;
+                let y = reader.read(6)? as i8;
                 let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
                 let z = reader.read(4)? as i8;
                 r.position_code = [x, y, sign * z];
@@ -10069,6 +10073,35 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/files.rs',
      '                    ends.extend(audio.iter().cloned());\n',
      ''),
+    # Round 19, P13: updates that are no event of an output.
+    ('r19-p13-another-version-is-not-counted',
+     'crates/oadec-spatial/src/program.rs',
+     'if !oamd.version_is_known() && oamd.version != self.last_version {',
+     'if false {'),
+    ('r19-p13-another-version-is-counted-every-time',
+     'crates/oadec-spatial/src/program.rs',
+     'if !oamd.version_is_known() && oamd.version != self.last_version {',
+     'if !oamd.version_is_known() {'),
+    ('r19-p13-the-reserved-trim-bits-are-not-counted',
+     'crates/oadec-spatial/src/program.rs',
+     'if trim.reserved != 0 && trim.reserved != self.last_reserved_trim_bits {',
+     'if false {'),
+    ('r19-p13-the-reserved-trim-bits-are-counted-every-time',
+     'crates/oadec-spatial/src/program.rs',
+     'if trim.reserved != 0 && trim.reserved != self.last_reserved_trim_bits {',
+     'if trim.reserved != 0 {'),
+    ('r19-p13-a-position-code-is-limited-before-its-step',
+     'crates/oadec-emdf/src/oamd.rs',
+     '                let x = reader.read(6)? as i8;\n',
+     '                let x = (reader.read(6)? as i8).min(62);\n'),
+    ('r19-p13-a-position-code-past-the-wall-is-not-said',
+     'crates/oadec-emdf/src/oamd.rs',
+     '            && self.positions == 0\n',
+     ''),
+    ('r19-p13-a-flag-is-a-change-of-programme',
+     'crates/oadec-engine/src/oamd.rs',
+     'if !p.same_elements(&program) =>',
+     'if *p != program =>'),
 ]
 
 

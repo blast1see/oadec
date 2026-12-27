@@ -110,6 +110,15 @@ any of them.
   that carries either: `evo.oamd_reserved_value` on TrueHD and
   `oamd.reserved_value` on the AC-3 family. It fails a stream only at
   `--fail-on warning` or below.
+* **Position code 63** is not reserved: 63 / 62 is past the wall, and clauses
+  5.6.1.1.8 and 5.6.1.1.9 limit the position to 1. What they limit is the sum of
+  the code and the step of the extended object element, so 63 with a step back
+  can still be the wall, and a differential position (clause 5.6.1.1.12)
+  starts from the code as it was sent. Up to 0.21.0 the code itself was limited
+  to 62 and nothing said so. `ReservedValues::positions` counts the updates that
+  carry it, and the reserved-value warning fires on them. The value is the
+  standard's, so the loss ledger has no line for it. None of the 380 object
+  streams the outputs are compared on has it (round 19).
 
 Decided in round 7, each with a payload built by hand from the standard
 (the tests of `crates/oadec-emdf/src/oamd.rs` and
@@ -176,7 +185,8 @@ Two counts are decisions (round 7):
   each field is lost apart, and one count per payload would hide which field a
   change came from. The sources are `reserved_data` with the object element's
   `reserved` bits, `object_div_mode` 3, `object_size_idx` 3, the reserved trim
-  codes, `global_trim_mode` 3 and `object_div_code` 0.
+  codes, `global_trim_mode` 3, `object_div_code` 0, and since round 19
+  `oa_md_version_bits` other than 0 and the trim element's two `reserved` bits.
 * **A reserved zone is counted on events only** (KA-7: 1). Three updates
   with zone 6 and nothing else changing make one event and add 1: the ledger
   says what the outputs lose, and an update that is no event is written to

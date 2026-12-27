@@ -498,6 +498,10 @@ pub struct Timeline {
     last_table_data: BTreeMap<usize, Vec<u8>>,
     last_unknown: Vec<u8>,
     last_reserved: (Vec<u8>, Option<u8>),
+    /// `oa_md_version_bits` of the last payload, and the two reserved bits of
+    /// the last trim element (clauses 5.6.0.1 and 5.5.12).
+    last_version: u8,
+    last_reserved_trim_bits: u8,
     /// The (object, block) pairs of the last payload whose divergence was
     /// coded with the reserved `object_div_mode` 3, and those whose size was
     /// the reserved `object_size_idx` 3: each set counted once per change.
@@ -963,6 +967,12 @@ impl Timeline {
             self.losses.note(LossKind::ReservedDataDropped, 0, at);
         }
         self.last_reserved = reserved;
+        // A version other than 0 is read with the syntax of version 0
+        // (`Oamd::version_is_known`): what it would have said is not known.
+        if !oamd.version_is_known() && oamd.version != self.last_version {
+            self.losses.note(LossKind::ReservedDataDropped, 0, at);
+        }
+        self.last_version = oamd.version;
         // Reserved codes the parser read on past (TS 103 420 V1.2.1 table 40,
         // `object_div_mode` 3, and table 17, `object_size_idx` 3): it applies
         // no value for them and marks them. What they would have said has no
@@ -1030,6 +1040,10 @@ impl Timeline {
                 self.losses.note(LossKind::ReservedDataDropped, 0, at);
             }
             self.last_reserved_trim_mode = trim_mode;
+            if trim.reserved != 0 && trim.reserved != self.last_reserved_trim_bits {
+                self.losses.note(LossKind::ReservedDataDropped, 0, at);
+            }
+            self.last_reserved_trim_bits = trim.reserved;
         }
         let divergence_code: Vec<(usize, usize)> = oamd
             .extended_object_element()
