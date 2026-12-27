@@ -2677,6 +2677,9 @@ pub fn write_as(
         };
         return Err(crate::output::carrying(e, lines));
     };
+    if tally.rate_stop.is_some() {
+        sink.ends_early(crate::output::Cut::Layout);
+    }
     // the output is as long as the core minus the decoder delay
     let target = core_samples.saturating_sub(DECODER_DELAY as u64);
     let remaining = if let Some(pl) = &mut pipeline {

@@ -486,14 +486,16 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     all
 }
 
-const OBJECTS: [&[&str]; 3] = [
+const OBJECTS: [&[&str]; 4] = [
     &["--format", "damf"],
     &["--format", "adm"],
     &["--render", "5.1"],
+    &["--render", "2.0", "--split-mono"],
 ];
 
 /// The files an object output or a render of `bytes` writes, its exit code
-/// and what it says.
+/// and what it says. A render that stopped before the end of the stream has
+/// the name of partial output, and no other file has it; it is given without.
 #[allow(clippy::type_complexity)]
 fn objects(
     dir: &Path,
@@ -512,7 +514,14 @@ fn objects(
         pipe.then_some(bytes),
     );
     let text = said(&ran);
-    (files(&to), ran.status.code(), text)
+    let mut written = files(&to);
+    let stopped = text.contains("stopped at frame group") && args.contains(&"--render");
+    for (name, _) in &mut written {
+        let whole = name.replace(".partial", "");
+        assert_eq!(*name != whole, stopped, "{name}: {text}");
+        *name = whole;
+    }
+    (written, ran.status.code(), text)
 }
 
 /// An object output ends at the change with what the frames before it alone

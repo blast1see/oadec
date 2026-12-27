@@ -533,19 +533,67 @@ fn r19_p1_a_decode_that_stops_before_the_end_is_partial() {
         *b ^= 0x5A;
     }
     std::fs::write(&damaged, &bytes).unwrap();
+    // objects and their core, at another rate from the middle on
+    let rates = dir.join("rates.ec3");
+    let mut bytes = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    let size = oadec_eac3::FrameHeader::parse(&bytes).unwrap().frame_bytes;
+    let half = bytes.len() / size / 2 * size;
+    for frame in bytes[half..].chunks_mut(size) {
+        assert_eq!(frame[4] >> 6, 0, "48 kHz");
+        frame[4] |= 0x40;
+        oadec_eac3::repair::fix_crcs(frame).unwrap();
+    }
+    std::fs::write(&rates, &bytes).unwrap();
     let to = dir.join("to");
     for (input, options, code, kept, why) in [
-        (&both, &[][..], 7, "o.partial.wav", "layout"),
-        (&both, &["--json"], 7, "o.partial.wav", "layout"),
-        (&both, &["-p", "all"], 7, "o.p0.partial.wav", "layout"),
+        (&both, &[][..], 7, "o.partial.wav", "sampling frequency"),
+        (&both, &["--json"], 7, "o.partial.wav", "sampling frequency"),
+        (
+            &both,
+            &["-p", "all"],
+            7,
+            "o.p0.partial.wav",
+            "sampling frequency",
+        ),
         (
             &both,
             &["-p", "all", "--json"],
             7,
             "o.p0.partial.wav",
-            "layout",
+            "sampling frequency",
         ),
         (&both, &["--on-layout-change", "split"], 0, "", ""),
+        (&rates, &[], 7, "o.partial.wav", "sampling frequency"),
+        (
+            &rates,
+            &["--on-layout-change", "fixed", "--json"],
+            7,
+            "o.partial.wav",
+            "sampling frequency",
+        ),
+        (
+            &rates,
+            &["--programme", "all"],
+            7,
+            "o.g0.partial.wav",
+            "sampling frequency",
+        ),
+        (
+            &rates,
+            &["--render", "2.0"],
+            7,
+            "o.partial.wav",
+            "sampling frequency",
+        ),
+        (
+            &rates,
+            &["--render", "2.0", "--split-mono"],
+            7,
+            "o.L.partial.wav",
+            "sampling frequency",
+        ),
+        // frames of the one rate that say the other do not all decode
+        (&rates, &["--on-layout-change", "split"], 7, "", ""),
         (
             &damaged,
             &["--on-error", "stop"],
@@ -577,7 +625,11 @@ fn r19_p1_a_decode_that_stops_before_the_end_is_partial() {
         } else {
             assert_eq!(there["o.wav"], OLD, "{at}");
             assert_eq!(there["o.p0.wav"], OLD, "{at}");
-            assert!(there[kept].len() > 1000, "{at}");
+            let found: Vec<_> = there.keys().collect();
+            assert!(
+                there.get(kept).is_some_and(|b| b.len() > 1000),
+                "{found:?} {at}"
+            );
             let warned = |l: &str| l.starts_with("warning: ") && l.contains(why);
             assert!(said.lines().any(|l| warned(l) && l.contains(kept)), "{at}");
         }

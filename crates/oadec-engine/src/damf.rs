@@ -1371,7 +1371,7 @@ impl Sink {
 
     /// The decode ends before the stream does, and `why`: a render is
     /// partial.
-    fn ends_early(&mut self, why: crate::output::Cut) {
+    pub(crate) fn ends_early(&mut self, why: crate::output::Cut) {
         if let Some(Writer::Render(w)) = &mut self.writer {
             w.ends_early(why);
         }
@@ -4266,7 +4266,8 @@ mod tests {
     }
 
     /// A render of a stream read as it arrives that cannot be read further is
-    /// kept as partial, and the file that was there stays.
+    /// kept as partial, and the file that was there stays, whichever codec the
+    /// objects come in.
     #[test]
     fn r19_p1_a_render_of_input_that_breaks_off_is_partial() {
         struct Breaks(std::io::Cursor<Vec<u8>>);
@@ -4278,31 +4279,43 @@ mod tests {
                 }
             }
         }
-        let dir = std::env::temp_dir().join(format!("oadec-render-breaks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let scene = std::fs::read(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../oadec-cli/tests/fixtures/authored-scene.mlp"),
-        )
-        .unwrap();
-        // more than the head of a stream, which is read before the output is
-        // opened
-        let input = Breaks(std::io::Cursor::new(scene.repeat(4)));
-        let source = Source::once("a pipe", input).unwrap();
-        let out = dir.join("r.wav");
-        std::fs::write(&out, b"old").unwrap();
-        let mut opts = sink_options(false);
-        opts.render = Some(crate::render::RenderTo::speakers(
-            crate::render::layout_named("2.0").unwrap(),
-            crate::output::PcmForm::of(crate::output::Container::Wav),
-        ));
-        let e = write(&source, &out, &opts, &mut io::sink()).unwrap_err();
-        assert!(format!("{e:#}").contains("the line is gone"), "{e:#}");
-        assert_eq!(std::fs::read(&out).unwrap(), b"old");
-        assert!(dir.join("r.partial.wav").metadata().unwrap().len() > 100_000);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-        std::fs::remove_dir_all(&dir).unwrap();
+        for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+            let dir = std::env::temp_dir().join(format!("oadec-breaks-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let scene = std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../oadec-cli/tests/fixtures")
+                    .join(name),
+            )
+            .unwrap();
+            // more than the head of a stream, which is read before the output
+            // is opened
+            let input = Breaks(std::io::Cursor::new(scene));
+            let source = Source::once("a pipe", input).unwrap();
+            let out = dir.join("r.wav");
+            std::fs::write(&out, b"old").unwrap();
+            let mut opts = sink_options(false);
+            opts.render = Some(crate::render::RenderTo::speakers(
+                crate::render::layout_named("2.0").unwrap(),
+                crate::output::PcmForm::of(crate::output::Container::Wav),
+            ));
+            let e = if name.ends_with("ec3") {
+                crate::eac3_objects::write(&source, &out, &opts, &mut io::sink()).err()
+            } else {
+                write(&source, &out, &opts, &mut io::sink()).err()
+            };
+            let e = e.unwrap_or_else(|| panic!("{name}: it ended well"));
+            assert!(
+                format!("{e:#}").contains("the line is gone"),
+                "{name}: {e:#}"
+            );
+            assert_eq!(std::fs::read(&out).unwrap(), b"old", "{name}");
+            let kept = dir.join("r.partial.wav").metadata();
+            assert!(kept.unwrap().len() > 100_000, "{name}");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{name}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// A sink dropped before `finish` -- an error, or a decode that stopped

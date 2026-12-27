@@ -23,7 +23,8 @@ use std::time::Duration;
 pub enum Cut {
     /// The input ends inside its last frame or access unit.
     Input,
-    /// The output ends where the layout of the stream changed.
+    /// The output ends where the channels or the sampling frequency of the
+    /// stream changed.
     Layout,
     /// The decode could not go on.
     Decode,
@@ -37,7 +38,9 @@ impl Cut {
     pub const fn words(self) -> &'static str {
         match self {
             Self::Input => "the input ends inside its last unit",
-            Self::Layout => "it ends where the layout of the stream changed",
+            Self::Layout => {
+                "it ends where the channels or the sampling frequency of the stream changed"
+            }
             Self::Decode => "the decode could not go on",
             Self::Held => "it is whole and could not be moved onto its name",
         }
