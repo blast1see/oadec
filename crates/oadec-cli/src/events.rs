@@ -394,6 +394,20 @@ fn missing() {
     }
 }
 
+/// Tells what the decode found wrong, where nothing in the log says yet why
+/// the run ends with `code`.
+fn faults(code: ExitCode) {
+    if number_of(code) != 7 || with_log(|log| log.explained_fault) != Some(false) {
+        return;
+    }
+    for (id, found) in crate::outcome::record().wrong() {
+        let member = id.map(crate::outcome::member);
+        for message in found {
+            warning_at("integrity", Severity::Error, &message, member, true, false);
+        }
+    }
+}
+
 /// The number of an exit code, one of those oadec has.
 pub(crate) fn number_of(code: ExitCode) -> u8 {
     [0, 2, 4, 7, pipe::EXIT_RECEIVER_CLOSED]
@@ -404,6 +418,7 @@ pub(crate) fn number_of(code: ExitCode) -> u8 {
 
 pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
     missing();
+    faults(code);
     let Some(mut log) = LOG.with_borrow_mut(Option::take) else {
         return code;
     };

@@ -1440,7 +1440,15 @@ fn units_are_filled_in_where_no_restart_header_went_with_them() {
         // with the unit that opened it gone, the eight units it moved the
         // clock on read as missing with the one that is
         (&branch, &[at..at + 1], &[], Some((at + RESTART, 9))),
-        (&branch, &[at + 1..at + 2], &[(at + RESTART, 1)], None),
+        // the distance is that of the stream before it, and is not known
+        // until the next header
+        (&branch, &[at + 1..at + 2], &[], Some((at + RESTART, 1))),
+        (
+            &branch,
+            &[at + RESTART + 1..at + RESTART + 2],
+            &[(at + 2 * RESTART, 1)],
+            None,
+        ),
     ];
     std::thread::scope(|scope| {
         for (n, (units, gone, filled, left)) in cases.iter().enumerate() {
@@ -1508,6 +1516,111 @@ fn units_are_filled_in_where_no_restart_header_went_with_them() {
             });
         }
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A restart header alone says how much is missing before it, so a stream of
+/// little else could ask for any length of silence. Units further apart than
+/// restart headers are fill nothing, and all the silence together is held to
+/// the sound that was read.
+#[test]
+fn a_few_bytes_do_not_make_hours_of_silence() {
+    let dir = temp("fill-bomb");
+    let scene = Scene::new(48_000, 2 * RESTART);
+    let units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let mut repairer = Repairer::new();
+    for (apart, filled, why) in [
+        (819, 0, "a restart header may be missing with it"),
+        (128, 2, "there would be more silence than sound"),
+    ] {
+        let headers = 20;
+        // an interval that is whole, and then its headers alone
+        let mut bytes = Vec::new();
+        for n in 0..apart + headers {
+            let time = |n: usize| (n as u16).wrapping_mul(scene.spa as u16);
+            let header = n == 0 || n >= apart;
+            let from = match n {
+                0 => 0,
+                _ if header => RESTART,
+                _ => 1 + (n - 1) % (RESTART - 1),
+            };
+            let mut unit = units[from].clone();
+            let input = time(n).wrapping_sub(time(1)).wrapping_sub(scene.advance);
+            unit[2..4].copy_from_slice(&input.to_be_bytes());
+            if header {
+                let output = if n == 0 { 0 } else { (n - apart + 1) * apart };
+                let (au, _) = AccessUnit::parse(scene.au(from), None).unwrap();
+                for sub in 0..au.directory.len() {
+                    set_restart_time(&mut unit, au.segment_range(sub).start, time(output));
+                }
+            }
+            repairer.repair(&mut unit);
+            bytes.extend(unit);
+        }
+        let path = dir.join("bomb.thd");
+        std::fs::write(&path, bytes).unwrap();
+        let out = dir.join("out.pcm");
+        let args = ["-p", "2", "--format", "pcm", "--fill-missing"];
+        let args = [&args[..], &["-o", out.to_str().unwrap()]].concat();
+        let ran = run("decode", &path, None, &args);
+        let said = String::from_utf8_lossy(&ran.stderr);
+        let lines = said.lines().filter(|line| line.starts_with("missing: "));
+        let places: Vec<bool> = lines
+            .map(|line| {
+                let samples = (apart - 1) * scene.spa;
+                assert!(line.contains(&format!("{samples} samples")), "{line}");
+                let left = line.contains("; not filled: ");
+                assert_ne!(left, line.contains("; filled with silence"), "{line}");
+                !left
+            })
+            .collect();
+        // the first header behind the interval lacks nothing, and where the
+        // clock has turned one may read as a branch
+        assert!(places.len() >= headers - 2, "{apart}: {said}");
+        assert!(said.contains(&format!("; not filled: {why}")), "{said}");
+        let first = places.iter().take_while(|&&filled| filled).count();
+        let all = places.iter().filter(|&&filled| filled).count();
+        assert_eq!((first, all), (filled, filled), "{apart}: {said}");
+        let decoded = scene.expected_pcm(&[0], 2).len();
+        let units = apart + headers + filled * (apart - 1);
+        let written = std::fs::metadata(&out).unwrap().len();
+        assert_eq!(written, (units * decoded) as u64, "{apart}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every presentation of a decode that reports is filled as in one that does
+/// not, and the report says of each what was made of a place.
+#[test]
+fn every_presentation_is_filled_beside_a_report() {
+    let dir = temp("fill-every-report");
+    let scene = Scene::new(48_000, SHORT);
+    let units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let at = 3 * RESTART;
+    for (gone, filled) in [(at - 5, true), (3, false)] {
+        let mut order: Vec<usize> = (0..SHORT).filter(|&unit| unit != gone).collect();
+        let bytes: Vec<u8> = order.iter().flat_map(|&u| units[u].clone()).collect();
+        let path = dir.join("input.thd");
+        std::fs::write(&path, &bytes).unwrap();
+        if filled {
+            order.insert(at - 1, SILENT);
+        }
+        let out = dir.join("all.pcm");
+        let args = ["-p", "all", "--format", "pcm", "--order", "stream"];
+        let more = ["--fill-missing", "--json", "-o", out.to_str().unwrap()];
+        let ran = run("decode", &path, None, &[&args[..], &more].concat());
+        let report: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        for p in 0..4 {
+            let pcm = std::fs::read(dir.join(format!("all.p{p}.pcm"))).unwrap();
+            assert!(pcm == scene.expected_pcm(&order, p), "p{p}, {gone} gone");
+            let place = &report["presentations"][p]["delivery"]["length"]["missing"][0];
+            assert_eq!(place["filled"], filled, "{report}");
+            let why = place.get("unfilled").map(|why| why.as_str().unwrap());
+            let left = "a restart header may be missing with it";
+            assert_eq!(why.is_none(), filled, "{report}");
+            assert!(why.is_none_or(|why| why.starts_with(left)), "{why:?}");
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

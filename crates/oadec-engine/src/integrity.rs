@@ -101,27 +101,32 @@ impl Missing {
             || "a part of unknown length".to_owned(),
             |n| format!("{n} samples"),
         );
-        let filled = if self.filled {
-            ", with silence in its place"
-        } else {
-            ""
+        let made = match self.unfilled {
+            _ if self.filled => ", with silence in its place".to_owned(),
+            Some(why) => format!(", not filled: {why}"),
+            None => String::new(),
         };
         format!(
-            "{length} of the programme missing before byte {}{filled}",
+            "{length} of the programme missing before byte {}{made}",
             self.byte_offset
         )
     }
 
-    /// The entry of a report.
+    /// The entry of a report. `unfilled` is there where a decode was asked to
+    /// fill the part and did not.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut entry = json!({
             "byte_offset": self.byte_offset,
             "sample": self.sample,
             "samples": self.samples,
             "filled": self.filled,
             "basis": self.basis.name(),
-        })
+        });
+        if let Some(why) = self.unfilled {
+            entry["unfilled"] = json!(why);
+        }
+        entry
     }
 }
 
@@ -534,6 +539,18 @@ impl Record {
             let findings = kept.findings.as_ref()?;
             let count = findings.missing_count();
             (count > 0).then(|| (*id, findings.missing().to_vec(), count))
+        });
+        members.collect()
+    }
+
+    /// What the decode of each member found wrong with it, as
+    /// [`Findings::entries`] has it.
+    #[must_use]
+    pub fn wrong(&self) -> Vec<(Option<u8>, Vec<String>)> {
+        let records = self.records();
+        let members = records.members.iter().filter_map(|(id, kept)| {
+            let entries = kept.findings.as_ref()?.entries();
+            (!entries.is_empty()).then(|| (*id, entries.to_vec()))
         });
         members.collect()
     }

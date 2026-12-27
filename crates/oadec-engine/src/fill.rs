@@ -16,15 +16,47 @@ use crate::eac3_objects::{joc_place, joc_place_at_a_glance};
 use crate::integrity::Missing;
 use crate::missing::{JocCounter, JocSeq};
 
+/// The most frame groups the counter of an E-AC-3 stream says are missing in
+/// one place, half a turn of it.
+const GROUPS: u64 = 511;
+/// The most access units there are from one restart header to the next.
+const UNITS: u64 = 128;
+
 /// Why a place is left as it is: its length is not known to begin with.
 pub(crate) const NOT_KNOWN: &str = "its length is not known";
 const PAST_A_RESTART: &str =
     "a restart header may be missing with it, and a seamless branch may have been there";
 const NOT_BORNE_OUT: &str = "no frame right after it bears the counter out";
 const UNSTEADY: &str = "the counter did not follow on right before it either";
-const DAMAGED: &str = "a frame beside it fails its checksum";
-const ANOTHER: &str = "the programme is not the same on either side";
+const DAMAGED: &str = "a frame beside it fails its checksum or does not decode";
+const ANOTHER: &str = "the programme changes beside it";
 const UNREAD: &str = "a payload beside it does not read";
+const APART: &str = "frames of another programme or other bytes lie there";
+const TOO_MUCH: &str = "there would be more silence than sound";
+
+/// The silence put into a decode, held to what was read of the stream.
+///
+/// What says how much is missing is a number in the stream, so that a few
+/// bytes could ask for hours. All the silence together is never longer than
+/// what was read before it and the longest place there can be.
+#[derive(Debug, Default, Clone, Copy)]
+struct Budget {
+    read: u64,
+    silence: u64,
+}
+
+impl Budget {
+    /// Takes `length` more of silence if there is room, where one place has
+    /// `most` at the most.
+    fn take(&mut self, length: u64, most: u64) -> bool {
+        let silence = self.silence.saturating_add(length);
+        let room = silence <= self.read.saturating_add(most);
+        if room {
+            self.silence = silence;
+        }
+        room
+    }
+}
 
 /// The distance between the restart headers of a TrueHD presentation, which
 /// says whether another one was lost between two of them.
@@ -40,11 +72,22 @@ pub(crate) struct Restarts {
     /// One of them was concealed.
     damaged: bool,
     /// The access units from one header to the next, where they were last
-    /// all there.
+    /// all there; none where a branch came after them, or more than there
+    /// can be.
     distance: Option<u64>,
+    /// In access units.
+    budget: Budget,
 }
 
 impl Restarts {
+    /// The configuration changes, and the distance with it.
+    pub(crate) fn change(&mut self) {
+        *self = Self {
+            budget: self.budget,
+            ..Self::default()
+        };
+    }
+
     /// Takes an access unit; `restart` is how far the output timing of its
     /// restart header is from the one expected, if it has one, `missing` the
     /// units that are missing before it, if any are. Says why those are not
@@ -57,15 +100,22 @@ impl Restarts {
     ) -> Result<(), &'static str> {
         let mut borne_out = Ok(());
         if let Some(delta) = restart {
-            if missing.is_some_and(|n| damaged || self.distance != Some(self.units + n)) {
-                borne_out = Err(PAST_A_RESTART);
-            }
-            if delta == 0 && !self.damaged {
-                self.distance = Some(self.units);
+            if let Some(n) = missing {
+                if damaged || self.distance != Some(self.units + n) {
+                    borne_out = Err(PAST_A_RESTART);
+                } else if !self.budget.take(n, UNITS) {
+                    borne_out = Err(TOO_MUCH);
+                }
+            } else if delta != 0 {
+                // a branch, whose stream has distances of its own
+                self.distance = None;
+            } else if !self.damaged {
+                self.distance = Some(self.units).filter(|&units| units <= UNITS);
             }
             self.units = 0;
             self.damaged = false;
         }
+        self.budget.read += 1;
         self.units += 1;
         self.damaged |= damaged;
         borne_out
@@ -85,13 +135,19 @@ pub(crate) enum Fill {
 /// What a frame group says of its place in its programme.
 #[derive(Debug, Clone, PartialEq)]
 struct Place {
+    /// The bytes it lies between; where it ends is not known of a group with
+    /// a frame that did not decode.
+    start: u64,
+    end: Option<u64>,
     /// The counters of its JOC payloads, as [`joc_place_at_a_glance`] has
     /// them.
     seq: JocSeq,
     /// The skip fields they are in.
     payloads: Vec<Vec<u8>>,
-    /// Its checksums hold, and its channels are those of the group before.
+    /// Its checksums hold, and every frame of it decodes.
     sound: bool,
+    /// Its channels are not those of the programme.
+    changed: bool,
     /// What is the same all through one programme.
     programme: (Option<JocHeader>, u32, usize, usize, u8),
 }
@@ -106,12 +162,16 @@ impl Place {
         let payloads = frame.metadata_skip_fields().to_vec();
         let (seq, header) = joc_place_at_a_glance(&payloads);
         let core = frame.core();
+        let whole = frame.undecoded_dependents == 0;
+        let parts = frame.parts.iter();
+        let bytes: usize = parts.map(|part| part.decoded.header.frame_bytes).sum();
         Self {
+            start: frame.offset,
+            end: whole.then(|| frame.offset + bytes as u64),
             seq,
             payloads,
-            sound: frame.parts.iter().all(|part| part.decoded.crc_ok)
-                && frame.undecoded_dependents == 0
-                && !frame.layout_changed,
+            sound: whole && frame.parts.iter().all(|part| part.decoded.crc_ok),
+            changed: frame.layout_changed,
             programme: (
                 header,
                 core.header.sample_rate,
@@ -136,10 +196,14 @@ pub(crate) struct Filler {
     counter: JocCounter,
     /// The last group with a payload.
     before: Option<Place>,
+    /// Where the last group ends, with a payload or without.
+    end: Option<u64>,
     /// The counter followed on in it.
     steady: bool,
     /// The group behind a place, and the samples missing there.
     held: Option<(ProgramFrame, u64)>,
+    /// In samples.
+    budget: Budget,
 }
 
 /// A frame group on its way out.
@@ -154,20 +218,34 @@ impl Filler {
 
     fn place(&mut self, frame: ProgramFrame, place: Place) -> impl Iterator<Item = Placed> + use<> {
         let lack = self.counter.frame(&frame, place.seq);
+        self.budget.read += frame.samples() as u64;
+        let touches = self.end == Some(place.start);
+        let apart = self.end.is_some() && !touches;
+        self.end = place.end;
         let held = self.held.take().map(|(held, samples)| {
-            let follows = lack.is_none() && place.seq.goes_on();
-            if follows && place.sound && place.reads() {
+            // the last group is the one that is held
+            let same = |held: &Place| held.programme == place.programme && !place.changed;
+            let goes_on = touches && self.before.as_ref().is_some_and(same);
+            let follows = goes_on && lack.is_none() && place.seq.goes_on();
+            if !(follows && place.sound && place.reads()) {
+                (held, Some(Fill::Left(NOT_BORNE_OUT)))
+            } else if self.budget.take(samples, GROUPS * held.samples() as u64) {
                 filled(held, samples)
             } else {
-                (held, Some(Fill::Left(NOT_BORNE_OUT)))
+                (held, Some(Fill::Left(TOO_MUCH)))
             }
         });
         let left = match (lack, &self.before) {
             (None, _) => None,
+            (Some(None), _) if apart => Some(APART),
             (Some(None), _) => Some(NOT_KNOWN),
             (Some(Some(_)), _) if !self.steady => Some(UNSTEADY),
             (Some(Some(_)), Some(before)) if !(before.sound && place.sound) => Some(DAMAGED),
-            (Some(Some(_)), Some(before)) if before.programme != place.programme => Some(ANOTHER),
+            (Some(Some(_)), Some(before))
+                if before.programme != place.programme || before.changed || place.changed =>
+            {
+                Some(ANOTHER)
+            }
             (Some(Some(_)), Some(before)) if !(before.reads() && place.reads()) => Some(UNREAD),
             (Some(Some(_)), _) => None,
         };
@@ -188,7 +266,15 @@ impl Filler {
     /// The stream has ended, or goes on at another sampling frequency, which
     /// is another stream: the group that is held, if one is.
     pub(crate) fn finish(&mut self) -> Option<Placed> {
-        let (frame, _) = std::mem::take(self).held?;
+        let budget = self.budget;
+        let (frame, _) = std::mem::replace(
+            self,
+            Self {
+                budget,
+                ..Self::default()
+            },
+        )
+        .held?;
         Some((frame, Some(Fill::Left(NOT_BORNE_OUT))))
     }
 }
@@ -258,6 +344,65 @@ mod tests {
         let mut restarts = Restarts::default();
         interval(&mut restarts, 7, 0, None).unwrap();
         assert_eq!(interval(&mut restarts, 8, 40, Some(1)), Err(PAST_A_RESTART));
+    }
+
+    #[test]
+    fn a_distance_holds_for_the_stream_it_was_read_in_and_up_to_the_longest() {
+        // 128 units are the most there are between two headers
+        for (units, filled) in [(128, true), (129, false)] {
+            let mut restarts = Restarts::default();
+            interval(&mut restarts, units, 0, None).unwrap();
+            interval(&mut restarts, units - 1, 0, None).unwrap();
+            let said = interval(&mut restarts, 8, 40, Some(1));
+            assert_eq!(said.is_ok(), filled, "{units}");
+        }
+        // behind a branch the headers may be another distance apart
+        let mut restarts = Restarts::default();
+        interval(&mut restarts, 8, 0, None).unwrap();
+        interval(&mut restarts, 6, 13, None).unwrap();
+        let said = interval(&mut restarts, 8, 80, Some(2));
+        assert_eq!(said, Err(PAST_A_RESTART));
+        // the interval after it is whole, and holds the next
+        interval(&mut restarts, 6, 0, None).unwrap();
+        assert_eq!(interval(&mut restarts, 8, 80, Some(2)), Ok(()));
+    }
+
+    /// One unit an interval is what is left of 128, over and over: the
+    /// silence stops at the units read and one place more, a change of the
+    /// configuration or not, and goes on once there is sound for it.
+    #[test]
+    fn the_silence_is_held_to_the_sound() {
+        for change in [false, true] {
+            let mut restarts = Restarts::default();
+            interval(&mut restarts, 128, 0, None).unwrap();
+            let mut said = Vec::new();
+            for place in 0..5 {
+                said.push(interval(&mut restarts, 1, 0, (place > 0).then_some(127)));
+            }
+            let over = Err(TOO_MUCH);
+            assert_eq!(said, [Ok(()), Ok(()), Ok(()), over, over]);
+            if change {
+                restarts.change();
+                assert_eq!(restarts.distance, None);
+            }
+            // 133 units were read and 254 put in: room for 7 and one a unit
+            interval(&mut restarts, 120, 0, None).unwrap();
+            interval(&mut restarts, 1, 0, None).unwrap();
+            let read = 128 + 5 + 120 + 1;
+            assert_eq!(restarts.budget.read, read);
+            assert_eq!(restarts.budget.silence, 254);
+            assert_eq!(interval(&mut restarts, 1, 0, Some(119)), Ok(()));
+        }
+    }
+
+    #[test]
+    fn the_budget_outlives_a_change_of_the_sampling_frequency() {
+        let mut filler = Filler::default();
+        assert!(filler.budget.take(511, GROUPS));
+        filler.budget.read = 5;
+        assert!(filler.finish().is_none());
+        assert!(!filler.budget.take(6, GROUPS));
+        assert!(filler.budget.take(5, GROUPS));
     }
 
     #[test]

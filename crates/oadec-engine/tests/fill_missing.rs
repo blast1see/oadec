@@ -11,19 +11,30 @@ mod support;
 use std::io;
 use std::ops::Range;
 
-use oadec_eac3::OnCrcError;
+use oadec_eac3::bsi::Bsi;
+use oadec_eac3::repair::fix_crcs;
+use oadec_eac3::{FrameHeader, OnCrcError};
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::api::{ObjectOptions, PcmBytes, PcmOptions, Source, decode_objects, decode_pcm};
 use oadec_engine::integrity::{Missing, Verdict};
+use oadec_engine::stream::{PcmFrame, StreamEvent, StreamOptions, StreamSink, decode_reader};
 use oadec_synth::oamd::{
     BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Ramp, SampleOffset,
     Timing,
 };
+use support::bits::overwrite;
 use support::carrier::{self, FIXTURE_512};
 use support::joc_writer::{PayloadSpec, Quant, write_joc};
 
 const SCENE: &str = "../oadec-cli/tests/fixtures/authored-scene.ec3";
 const TONES_71: &str = "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3";
+const PLAIN: &str = "../oadec-eac3/tests/fixtures/eac3-20-48000.ec3";
+/// Why a place is left.
+const NOT_KNOWN: &str = "its length is not known";
+const APART: &str = "frames of another programme or other bytes lie there";
+const NOT_BORNE_OUT: &str = "no frame right after it bears the counter out";
+const DAMAGED: &str = "a frame beside it fails its checksum or does not decode";
+const ANOTHER: &str = "the programme changes beside it";
 /// Samples in a frame group.
 const GROUP: usize = 1536;
 /// Samples a group shares with the one after it.
@@ -109,6 +120,24 @@ fn core(bytes: &[u8], fill_missing: bool, on_crc_error: Option<OnCrcError>) -> W
         events: Vec::new(),
         missing: findings.missing().to_vec(),
         verdict: findings.verdict(),
+    }
+}
+
+/// [`core`] of a decode that fills.
+fn core_of(bytes: &[u8]) -> Written {
+    core(bytes, true, None)
+}
+
+/// Takes what a decode of a stream as it arrives gives, which is nothing.
+struct Unheard;
+
+impl StreamSink for Unheard {
+    fn event(&mut self, event: &StreamEvent) -> anyhow::Result<()> {
+        panic!("{event:?}");
+    }
+
+    fn pcm(&mut self, _: PcmFrame<'_>) -> anyhow::Result<()> {
+        panic!("samples of a decode that is refused");
     }
 }
 
@@ -311,9 +340,10 @@ fn what_follows_missing_groups_is_where_the_sound_stream_has_it() {
         assert_eq!(left.verdict, Verdict::Clean);
         // and every sample is what it is where the groups came and would not
         // decode: what the last one before them had yet to give is where it
-        // belongs, at the start of the silence, and not behind it. In a
-        // programme of two substreams a concealed dependent one gives its
-        // channels back to the core, so nothing is held to that there.
+        // belongs, at the start of the silence, and not behind it. The core
+        // of the programme of two substreams is AC-3, which is decoded and
+        // not concealed where its checksum fails, so nothing is held to that
+        // there.
         if carrier::groups(sound).unwrap()[0].len() > 1 {
             continue;
         }
@@ -333,6 +363,8 @@ enum Part {
     Group(u16),
     /// One of a payload with fewer objects.
     Other(u16),
+    /// One whose core has another `dialnorm`.
+    Quiet(u16),
     /// One that fails its checksum.
     Damaged(u16),
     /// One with two payloads, each with its counter.
@@ -352,7 +384,7 @@ enum Part {
 
 #[test]
 fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
-    use Part::{Bare, Broken, Damaged, Extended, Group, Half, Junk, Other, Two};
+    use Part::{Bare, Broken, Damaged, Extended, Group, Half, Junk, Other, Quiet, Two};
     let fixture = carrier::fixture(FIXTURE_512);
     let at = bounds(&fixture);
     // the frame group `n` with a payload for each counter, of so many
@@ -385,10 +417,9 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
     let all = usize::MAX;
     let group = |n: usize, counters: &[u16]| made(n, counters, all, 0, all);
     let a_group = group(0, &[0]).len();
-    let not_known = "its length is not known";
-    let not_borne_out = "no frame right after it bears the counter out";
+    let (not_known, not_borne_out, another) = (NOT_KNOWN, NOT_BORNE_OUT, ANOTHER);
     let unsteady = "the counter did not follow on right before it either";
-    let another = "the programme is not the same on either side";
+    let too_much = "there would be more silence than sound";
     // the parts, and what is made of each place: the groups filled, or why
     // none are
     type Case<'a> = (&'a [Part], &'a [Result<u64, &'a str>]);
@@ -434,7 +465,7 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
         // of them does not vouch for its counter, and none is guessed
         (
             &[Group(5), Group(6), Junk(5), Group(8), Group(9)],
-            &[Err(not_known)],
+            &[Err(APART)],
         ),
         (
             &[Group(5), Group(6), Bare, Group(9), Group(10)],
@@ -500,6 +531,57 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
             &[Err(not_borne_out)],
         ),
         (&[Group(5), Group(6), Other(9), Other(10)], &[Err(another)]),
+        (&[Group(5), Group(6), Quiet(9), Quiet(10)], &[Err(another)]),
+        // the group that bears it out is of the same programme and touches
+        (
+            &[Group(5), Group(6), Group(9), Other(10)],
+            &[Err(not_borne_out)],
+        ),
+        (
+            &[Group(5), Group(6), Group(9), Quiet(10)],
+            &[Err(not_borne_out)],
+        ),
+        (
+            &[Group(5), Group(6), Group(9), Junk(5), Group(10)],
+            &[Err(not_borne_out)],
+        ),
+        // a few groups do not ask for more silence than was read and the
+        // longest place: the first takes that, and what is read makes room
+        (
+            &[
+                Group(1),
+                Group(2),
+                Group(514),
+                Group(515),
+                Group(4),
+                Group(5),
+                Group(517),
+                Group(518),
+            ],
+            &[Ok(511), Err(too_much), Err(too_much)],
+        ),
+        (
+            &[
+                Group(1),
+                Group(2),
+                Group(514),
+                Group(515),
+                Group(522),
+                Group(523),
+            ],
+            &[Ok(511), Ok(6)],
+        ),
+        (
+            &[
+                Group(1),
+                Group(2),
+                Group(514),
+                Group(515),
+                Group(523),
+                Group(524),
+            ],
+            &[Ok(511), Err(too_much)],
+        ),
         // two parts of one programme, neither of them from its beginning:
         // nothing in the stream tells this from a loss
         (
@@ -517,7 +599,7 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
                     bytes.extend(std::iter::repeat_n(0x55, len));
                     continue;
                 }
-                Group(seq) | Damaged(seq) => group(groups, &[seq]),
+                Group(seq) | Damaged(seq) | Quiet(seq) => group(groups, &[seq]),
                 Broken(seq) => made(groups, &[seq], all, 0, 5),
                 Other(seq) => made(groups, &[seq], 3, 0, all),
                 Half(seq) => made(groups, &[seq, seq + 1], all, 0, 1),
@@ -529,6 +611,12 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
                 // in the padding before the checksum
                 let len = one.len();
                 one[len - 3] ^= 1;
+            }
+            if matches!(part, Quiet(_)) {
+                let header = FrameHeader::parse(&one).unwrap();
+                let (at, _) = Bsi::parse(&one, &header).unwrap().dialnorm_bits;
+                overwrite(&mut one, at, 5, 3);
+                fix_crcs(&mut one).unwrap();
             }
             bytes.extend(one);
             groups += 1;
@@ -552,7 +640,7 @@ fn a_place_is_filled_only_where_the_groups_beside_it_bear_it_out() {
         assert_eq!(left.len(), (groups + filled as usize) * GROUP, "case {n}");
         if parts
             .iter()
-            .any(|part| matches!(part, Damaged(_) | Other(_)))
+            .any(|part| matches!(part, Damaged(_) | Other(_) | Quiet(_)))
         {
             continue;
         }
@@ -614,15 +702,13 @@ fn both_substreams_are_parted_at_a_place() {
     // The core of a group beside the place is damaged, and its counter is not.
     // Behind the place it is told at the group after that one, the first
     // whose counter the report takes.
-    let damaged = "a frame beside it fails its checksum";
-    let not_known = "its length is not known";
     // A decode that takes the damaged core all the same reads it there.
     let decode = Some(OnCrcError::Decode);
     for (group, policy, reason) in [
-        (gone.start - 1, None, damaged),
-        (gone.start, None, not_known),
-        (gone.start - 1, decode, damaged),
-        (gone.start, decode, damaged),
+        (gone.start - 1, None, DAMAGED),
+        (gone.start, None, NOT_KNOWN),
+        (gone.start - 1, decode, DAMAGED),
+        (gone.start, decode, DAMAGED),
     ] {
         let mut bytes = cut.clone();
         let core_ends = carrier::groups(&cut).unwrap()[group][1].0;
@@ -631,6 +717,93 @@ fn both_substreams_are_parted_at_a_place() {
         let why: Vec<_> = left.missing.iter().map(|m| m.unfilled).collect();
         assert_eq!(why, [Some(reason)], "{group}: {:?}", left.missing);
         assert_eq!(left.len(), (groups - gone.len()) * GROUP, "{group}");
+    }
+}
+
+/// A place is left where the channels change in a group beside it, and so is
+/// one beside a dependent frame that does not decode though its checksum
+/// holds: neither is a failed checksum, and why is said as it is.
+#[test]
+fn a_change_of_channels_and_a_frame_that_does_not_decode_are_told_apart() {
+    let tones = carrier::fixture(TONES_71);
+    let groups = carrier::groups(&tones).unwrap();
+    let joc = PayloadSpec::selection(4, Quant::Coarse, 0, 0);
+    let oamd = oamd(joc.objects.len());
+    let counted = |bytes: &[u8], seq_count: u16| {
+        let payload = write_joc(&PayloadSpec {
+            seq_count,
+            ..joc.clone()
+        });
+        let container = carrier::emdf_container(&[
+            (PAYLOAD_ID_OAMD, &oamd[..]),
+            (PAYLOAD_ID_JOC, &payload[..]),
+        ]);
+        carrier::with_containers(bytes, |_| Some(container.clone())).unwrap()
+    };
+    // the dependent frame of group `n`, numbered `id`
+    let dependent = |n: usize, id: u8| {
+        let (at, header) = &groups[n][1];
+        let mut frame = tones[*at..at + header.frame_bytes].to_vec();
+        frame[2] = frame[2] & !0x38 | id << 3;
+        fix_crcs(&mut frame).unwrap();
+        frame
+    };
+    let core = |n: usize| tones[groups[n][0].0..groups[n][1].0].to_vec();
+    let reasons = |parts: &[Vec<u8>]| -> Vec<Option<&str>> {
+        let left = core_of(&parts.concat());
+        left.missing.iter().map(|m| m.unfilled).collect()
+    };
+    // `false` is a group of the core alone
+    let of = |parts: &[(u16, bool)]| -> Vec<Vec<u8>> {
+        let parts = parts.iter().enumerate();
+        parts
+            .map(|(n, &(seq, whole))| {
+                let dependent = if whole { dependent(n, 0) } else { Vec::new() };
+                counted(&[core(n), dependent].concat(), seq)
+            })
+            .collect()
+    };
+    for (parts, reason) in [
+        (&[(5, true), (6, true), (9, true), (10, true)], None),
+        (
+            &[(5, true), (6, true), (9, false), (10, false)],
+            Some(ANOTHER),
+        ),
+        (
+            &[(5, true), (6, false), (9, true), (10, true)],
+            Some(ANOTHER),
+        ),
+        (
+            &[(5, true), (6, true), (9, true), (10, false)],
+            Some(NOT_BORNE_OUT),
+        ),
+    ] {
+        assert_eq!(reasons(&of(parts)), [reason], "{parts:?}");
+    }
+
+    // two dependent frames a group, and the first of one of them is a frame
+    // of ones under a checksum that holds
+    for (broken, reason) in [
+        (None, None),
+        (Some(2), Some(DAMAGED)),
+        (Some(3), Some(NOT_BORNE_OUT)),
+        // where this one ends is not known, and so not whether the two touch
+        (Some(1), Some(NOT_KNOWN)),
+    ] {
+        let parts: Vec<_> = [5, 6, 9, 10]
+            .into_iter()
+            .enumerate()
+            .map(|(n, seq)| {
+                let mut first = dependent(n, 0);
+                if broken == Some(n) {
+                    let end = first.len() - 4;
+                    first[40..end].fill(0xFF);
+                    fix_crcs(&mut first).unwrap();
+                }
+                counted(&[core(n), first, dependent(n, 1)].concat(), seq)
+            })
+            .collect();
+        assert_eq!(reasons(&parts), [reason], "{broken:?}");
     }
 }
 
@@ -645,16 +818,27 @@ fn options_that_break_the_time_are_refused() {
         assert_eq!(error.to_string(), FILL_KEEPS_THE_TIME);
         assert!(sink.bytes.is_empty());
     };
-    pcm(PcmOptions {
-        fill_missing: true,
-        start: Some(0.5),
-        ..PcmOptions::default()
-    });
-    pcm(PcmOptions {
-        fill_missing: true,
-        on_error: Some(OnError::Stop),
-        ..PcmOptions::default()
-    });
+    for options in [
+        PcmOptions {
+            fill_missing: true,
+            start: Some(0.5),
+            ..PcmOptions::default()
+        },
+        PcmOptions {
+            fill_missing: true,
+            on_error: Some(OnError::Stop),
+            ..PcmOptions::default()
+        },
+    ] {
+        // and as the bytes arrive, of a stream those options apply to
+        let mut arriving = StreamOptions::new("sound");
+        arriving.pcm = options.clone();
+        let truehd = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.mlp");
+        let from = Box::new(io::Cursor::new(truehd));
+        let error = decode_reader(from, arriving, &mut Unheard).unwrap_err();
+        assert_eq!(error.to_string(), FILL_KEEPS_THE_TIME);
+        pcm(options);
+    }
     let base = std::env::temp_dir().join(format!("fill-refused-{}", std::process::id()));
     for (metadata_only, on_error) in [(true, None), (false, Some(OnError::Stop))] {
         let options = ObjectOptions {
@@ -675,7 +859,7 @@ fn options_that_break_the_time_are_refused() {
     reason = "a list of the ranges taken out, often of one"
 )]
 fn a_stream_without_a_counter_is_never_filled() {
-    let sound = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3");
+    let sound = carrier::fixture(PLAIN);
     let at = bounds(&sound);
     let cut = without(&sound, &[2..3]);
     let left = core(&cut, true, None);
@@ -691,7 +875,7 @@ fn a_stream_without_a_counter_is_never_filled() {
         .iter()
         .map(|m| (m.filled, m.unfilled))
         .collect();
-    assert_eq!(why, [(false, Some("its length is not known"))]);
+    assert_eq!(why, [(false, Some(NOT_KNOWN))]);
 }
 
 /// Where the sampling frequency changes the output ends, with the last group

@@ -38,8 +38,11 @@ Semantic Versioning.
 - `decode --fill-missing` writes silence where access units or frames are
   missing from a TrueHD or E-AC-3 JOC stream, so that sound, objects and
   renders after the place stay in time with the picture. Only a length the
-  stream proves is filled. Any other place is left as it is and told with the
-  reason. Off by default; a run that fills a place exits 7.
+  stream proves is filled, and all the silence together is never longer than
+  the sound before it and one place more. Any other place is left as it is and
+  told with the reason, in the reports as `unfilled`; so is every place in a
+  stream of several programmes. Off by default; a run that fills a place
+  exits 7.
 - `verify --expected-seconds SECONDS` tells how far an AC-3 or E-AC-3 programme
   is from the length it should have, for streams in which nothing counts the
   frames.

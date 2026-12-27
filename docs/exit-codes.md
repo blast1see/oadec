@@ -200,8 +200,9 @@ follow from it.
   first byte of the unit after the part, `sample` the first sample after it in
   the output (null where no output says it), `samples` its length, **null
   where the stream does not settle it**, `filled` whether silence of that
-  length stands in its place, and `basis` what says that it is missing. A
-  missing part alone is `damaged`, and changes no exit code.
+  length stands in its place, and `basis` what says that it is missing. Where
+  `--fill-missing` was asked for and left the part as it is, `unfilled` says
+  why. A missing part alone is `damaged`, and changes no exit code.
 - `length.flushed_tail_samples` is on the outputs of JOC objects: their last
   1,217 samples are reconstructed with silence after the end of the stream
   ([`joc.md`](joc.md)).
@@ -436,8 +437,8 @@ for a measurement that is a wrong number under a right name.
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has one programme (`--core-only` writes the channels of its independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 | `--on-error` | a TrueHD stream | an AC-3 or E-AC-3 stream |
-| `--fill-missing` (`decode`) | every stream and output; an AC-3 or E-AC-3 stream without JOC has nothing it could fill | `--on-error stop`, `--start` and `--metadata-only` |
-| `--expected-seconds` (`verify`) | an AC-3 or E-AC-3 stream | a TrueHD stream |
+| `--fill-missing` (`decode`) | every stream and output; an AC-3 or E-AC-3 stream without JOC has nothing it could fill | `--on-error stop`, `--start`, `--metadata-only` and `--joc-tap` |
+| `--expected-seconds` (`verify`) | an AC-3 or E-AC-3 stream | a TrueHD stream; a length that is not from 0 to 1000000000 |
 | `--on-crc-error` | decode of an AC-3 or E-AC-3 stream, including object outputs and renders. AC-3 retains its checksum handling | a TrueHD stream |
 | `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, and `-p all` |
 | `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, and an object output |

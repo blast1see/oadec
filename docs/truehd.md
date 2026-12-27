@@ -1182,14 +1182,16 @@ place is filled where
 * the output timing gives its length, and
 * the access units read since the last restart header and the missing ones
   together are as many as the last undisturbed interval between two headers
-  had.
+  had, and that is 128 at the most.
 
 Then no restart header went with the missing units, and a seamless branch,
 which is at a restart header and nowhere else, has no part in the jump of the
 clock. In the 127 reference streams 30 085 of 30 831 intervals are as long as
-the one before, and the longest is 128 units, 107 ms at 48 kHz. So that is the
-most that is filled in one place. A longer loss takes a restart header with it,
-and a loss and a branch then look alike: it is told and not filled.
+the one before, and the longest is 128 units, 107 ms at 48 kHz. So less than
+that is filled in one place. A longer loss takes a restart header with it, and
+a loss and a branch then look alike: it is told and not filled. Behind a branch
+the first whole interval counts anew: the stream it leads to may have headers
+at another distance.
 
 **In an E-AC-3 stream** it is the JOC payloads beside the place. Nothing
 branches there, but the counter is the only clock, so it has to bear itself
@@ -1207,16 +1209,27 @@ out. A place is filled where
   `dialnorm` and JOC header.
 
 A length that is not known is not guessed: where other bytes lie at the place,
-or a group whose counter does not read, nothing is filled.
+or a group whose counter does not read, nothing is filled. A stream of several
+programmes is not filled either, whichever of them is decoded: between two
+groups of one lie those of the others, so that they do not touch.
+
+**All the silence together** is never longer than what was read of the stream
+before it and the longest place there can be, 128 units or 511 groups. Both
+lengths are numbers in the stream, and a few bytes could ask for hours. A place
+that would go over that is left (`there would be more silence than sound`), and
+a shorter one after it is filled again where there is room.
 
 In a stream without JOC nothing counts the frames, and nothing is filled.
 `verify --expected-seconds SECONDS` holds the length of an AC-3 or E-AC-3
 stream against one that is known from elsewhere, such as the picture's: the
 report has the difference (`expected_length` in `--json`, with
-`short_by_samples`), and the exit code does not change with it.
+`short_by_samples`, at the last sampling frequency of a stream of several), and
+the exit code does not change with it.
 
 Each place is told in its `missing:` line, which ends in `filled with silence`
-or in `not filled:` and the reason. A run that fills a place says how many
+or in `not filled:` and the reason. The reports of a decode and its log have
+the place in `missing`, with `filled`, and with the reason in `unfilled` where
+it was left. A run that fills a place says how many
 (`N gaps filled with silence`) and exits 7, as with every other silence a
 decode puts in. A place that is left changes no exit code.
 
@@ -1249,10 +1262,19 @@ What the output holds there:
   missing groups are there and their checksums fail. The first 256 samples
   after the silence are not the whole stream's, which has the end of a missing
   group in them; all after them are. The filter banks of the objects of a JOC
-  stream span 1 217 samples more, less than a group, so that they have run
-  empty before the sound comes back, and the objects are the whole stream's
-  from one group after the silence on. A TrueHD unit overlaps nothing, and
-  every sample after the silence is the whole stream's.
+  stream span 1 217 samples more. In a group of six blocks (1 536 samples),
+  which every JOC stream of the reference set has, they run empty before the
+  sound comes back, and the objects are the whole stream's from one group after
+  the silence on. A TrueHD unit overlaps nothing, and every sample after the
+  silence is the whole stream's.
+* Where fewer samples than those 1 217 are missing, which takes groups of fewer
+  blocks, the objects behind the silence hold the last of the sound before it,
+  as they do behind a concealed group of that length. Measured with one group
+  missing, full scale before it and nothing after it: with one block
+  (256 samples) -37.8 dBFS over 699 samples, with two -61.3 dBFS over 443,
+  with three -102.6 dBFS over 187, for a payload whose `dmx_config` is 3 or
+  4; for 0 to 2, -73.1 dBFS over 240 samples with one block and nothing with
+  more.
 * The one thing that can reach over the silence is the correction of
   transient pre-noise, which copies from up to 1 536 samples before; none of
   134 reference streams uses it.
@@ -1263,6 +1285,14 @@ What can still be filled wrongly, because the stream reads the same either way:
   counters less than half a turn apart. Of one film the difference is what was
   cut out between them, and filling undoes the cut: a stream that was cut
   together with its picture is not to be decoded with this option.
+* In a TrueHD stream whose headers are not evenly apart, a loss that took a
+  header with it, where what is left and what is gone of the intervals together
+  come to the interval before them: 16 units, and then two of 8. The silence is
+  as long as the clock says, and that is wrong only where a branch was at the
+  header that is gone. In 242 reference streams the intervals behind 12 of
+  30 215 headers add up so, none of them beside a branch. To ask for two equal
+  intervals before the place instead of one would leave two of the 12, and not
+  fill 2.7 % of the places that are filled now: every one, in some streams.
 * A loss of a whole number of turns and a little more, without a trace in the
   bytes: 1 023 groups (32.7 s) of a JOC stream, 8 192 units (6.8 s at 48 kHz)
   of a TrueHD one. The little more is filled and the turns are not seen.

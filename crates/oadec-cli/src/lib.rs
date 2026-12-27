@@ -72,11 +72,17 @@ struct Cli {
     command: Command,
 }
 
+/// The longest length `--expected-seconds` takes, some 31 years.
+const MOST_SECONDS: f64 = 1e9;
+
 /// A length `--expected-seconds` takes.
 fn length_in_seconds(text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
-        Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
-        _ => Err("a length is a number of seconds, 0 or more".to_string()),
+        // -0 is 0
+        Ok(seconds) if (0.0..=MOST_SECONDS).contains(&seconds) => Ok(seconds + 0.0),
+        _ => Err(format!(
+            "a length is a number of seconds from 0 to {MOST_SECONDS}"
+        )),
     }
 }
 
@@ -824,6 +830,11 @@ const WARP_IS_OBJECTS: &str = "--warp-mode applies to --format damf or adm, and 
 const JOC_TAP_IS_EAC3_OBJECTS: &str = "--joc-tap reads the JOC object decode: it applies to an \
      E-AC-3 stream with --format damf or adm";
 
+/// What `--joc-tap` beside `--fill-missing` is told: the tap is a decode of its
+/// own, of the frames that are there.
+const TAP_IS_NOT_FILLED: &str = "--joc-tap writes what the frames of the stream give, without \
+     silence for those that are missing, so it cannot be combined with --fill-missing";
+
 /// Exit code when a verification finds non-conformance.
 const EXIT_NONCONFORMANT: u8 = 7;
 
@@ -1252,6 +1263,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 && (start.is_some() || metadata_only || on_error == Some(OnErrorArg::Stop))
             {
                 break 'decode Err(anyhow::anyhow!(api::FILL_KEEPS_THE_TIME));
+            }
+            if fill_missing && joc_tap.is_some() {
+                break 'decode Err(anyhow::anyhow!(TAP_IS_NOT_FILLED));
             }
             if metadata_only {
                 let conflict = [

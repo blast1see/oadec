@@ -75,6 +75,7 @@
         "sample": {"description": "The first sample after it, per channel, in the output; null where no output says it", "type": ["integer", "null"], "minimum": 0},
         "samples": {"description": "Its length per channel; null where the stream does not settle it", "type": ["integer", "null"], "minimum": 1},
         "filled": {"description": "The output holds silence of that length in its place", "type": "boolean"},
+        "unfilled": {"description": "Why --fill-missing left it as it is; only there where it did", "type": "string"},
         "basis": {"enum": ["joc_sequence_counter", "output_timing", "skipped_bytes"]}
       },
       "additionalProperties": false

@@ -8,7 +8,19 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use programmes::{Lane, as_programme, eac3_fixture, groups, interleaved, joined};
 use serde_json::Value;
+
+#[path = "../../oadec-engine/tests/support/bits.rs"]
+#[allow(dead_code, reason = "shared by tests that use other parts of it")]
+mod bits;
+#[path = "../../oadec-engine/tests/support/carrier.rs"]
+#[allow(dead_code, reason = "shared by tests that use other parts of it")]
+mod carrier;
+#[path = "support/programmes.rs"]
+mod programmes;
+#[path = "support/schema.rs"]
+mod schema;
 
 const SCENE: &str = "tests/fixtures/authored-scene.ec3";
 const TRUEHD: &str = "tests/fixtures/authored-scene.mlp";
@@ -185,7 +197,7 @@ fn a_filled_stream_loses_the_delay_at_its_beginning_alone() {
 }
 
 /// What moves or drops a part of the time the option keeps is refused beside
-/// it, before anything is written.
+/// it, and so is a tap, which would not be filled, before anything is written.
 #[test]
 fn options_that_break_the_time_are_refused_beside_the_fill() {
     let dir = temp("refused");
@@ -195,6 +207,7 @@ fn options_that_break_the_time_are_refused_beside_the_fill() {
         &["--on-error", "stop", "--format", "wav"],
         &["--on-error", "stop", "--format", "damf"],
         &["--metadata-only", "--format", "damf"],
+        &["--joc-tap", "tap", "--format", "damf"],
     ] {
         for from in [TRUEHD, "-"] {
             let mut all = vec![
@@ -208,11 +221,229 @@ fn options_that_break_the_time_are_refused_beside_the_fill() {
             let bytes = std::fs::read(TRUEHD).unwrap();
             let out = oadec(&all, (from == "-").then_some(&bytes));
             assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
-            let said = "--fill-missing keeps what follows a missing part in its place in time";
+            let said = if args[0] == "--joc-tap" {
+                "so it cannot be combined with --fill-missing"
+            } else {
+                "--fill-missing keeps what follows a missing part in its place in time"
+            };
             assert!(stderr(&out).contains(said), "{args:?}: {}", stderr(&out));
         }
     }
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn check_schema(document: &str, value: &Value) {
+    let root: Value = serde_json::from_str(document).unwrap();
+    let mut errors = Vec::new();
+    schema::validate(&root, &root, value, "$", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}: {value}");
+}
+
+/// A place that is left stands in the report and in the log of every output,
+/// with why, and one that is filled is what the log says of the exit code.
+/// A decode that is not asked to fill says nothing of it, nor does `verify`.
+#[test]
+fn reports_and_logs_say_why_a_place_is_left() {
+    const REPORT: &str = include_str!("../../../docs/schemas/decode-report.schema.json");
+    const EVENTS: &str = include_str!("../../../docs/schemas/events.schema.json");
+    let dir = temp("reports");
+    let scene = std::fs::read(SCENE).unwrap();
+    let frames = groups(&scene).len();
+    let why = "no frame right after it bears the counter out";
+    let outputs: &[&[&str]] = &[
+        &["--format", "wav"],
+        &["--programme", "all", "--format", "wav"],
+        &["--format", "damf"],
+        &["--format", "adm"],
+        &["--render", "7.1.4", "--format", "wav"],
+    ];
+    let log_of = |path: &Path| -> Vec<Value> {
+        let log = std::fs::read_to_string(path).unwrap();
+        log.lines()
+            .map(|line| {
+                let row = serde_json::from_str(line).unwrap();
+                check_schema(EVENTS, &row);
+                row
+            })
+            .collect()
+    };
+    std::thread::scope(|scope| {
+        for (n, output) in outputs.iter().enumerate() {
+            let (dir, scene) = (dir.join(n.to_string()), &scene);
+            scope.spawn(move || {
+                std::fs::create_dir(&dir).unwrap();
+                for (gone, code, fill) in [
+                    (15..18, 7, true),
+                    (frames - 3..frames - 1, 0, true),
+                    (15..18, 0, false),
+                ] {
+                    let case = format!("{output:?}, {gone:?}, {fill}");
+                    let unfilled = (fill && code == 0).then_some(why);
+                    let judge = |place: &Value| {
+                        assert_eq!(place["filled"], code == 7, "{case}: {place}");
+                        let said = place.get("unfilled").map(|why| why.as_str().unwrap());
+                        assert_eq!(said, unfilled, "{case}: {place}");
+                    };
+                    let path = dir.join("cut.ec3");
+                    std::fs::write(&path, without(scene, gone)).unwrap();
+                    let (target, log) = (dir.join("out"), dir.join("log.jsonl"));
+                    for way in ["--json", "--report", "log"] {
+                        let report = dir.join("report.json");
+                        let mut args = vec!["decode", path.to_str().unwrap()];
+                        args.extend(["-o", target.to_str().unwrap()]);
+                        args.extend(["--events", log.to_str().unwrap()]);
+                        args.extend(*output);
+                        args.extend(fill.then_some("--fill-missing"));
+                        match way {
+                            "--json" => args.push(way),
+                            "--report" => args.extend([way, report.to_str().unwrap()]),
+                            _ => {}
+                        }
+                        let out = oadec(&args, None);
+                        assert_eq!(out.status.code(), Some(code), "{case}: {}", stderr(&out));
+                        let rows = log_of(&log);
+                        let place = |row: &&Value| row["kind"] == "missing_samples";
+                        let told: Vec<&Value> = rows.iter().filter(place).collect();
+                        assert_eq!(told.len(), 1, "{case}, {way}");
+                        judge(&told[0]["missing"]);
+                        let words = told[0]["message"].as_str().unwrap();
+                        let end = unfilled.map(|why| format!(", not filled: {why}"));
+                        assert_eq!(
+                            words.split_once(", not filled").is_some(),
+                            end.is_some(),
+                            "{case}: {words}"
+                        );
+                        assert!(words.ends_with(&end.unwrap_or_default()), "{case}: {words}");
+                        // why it exits 7, and no other line that says less
+                        let faults = rows.iter().filter(|row| row["kind"] == "integrity");
+                        let faults: Vec<&str> =
+                            faults.map(|row| row["message"].as_str().unwrap()).collect();
+                        let expected: &[&str] = match code {
+                            7 => &["1 gaps filled with silence"],
+                            _ => &[],
+                        };
+                        assert_eq!(faults, expected, "{case}, {way}");
+                        let report: Value = match way {
+                            "--json" => serde_json::from_slice(&out.stdout).unwrap(),
+                            "--report" => {
+                                serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap()
+                            }
+                            _ => continue,
+                        };
+                        check_schema(REPORT, &report);
+                        // of several members, each has its own
+                        let of = report.get("programmes").map_or(&report, |all| &all[0]);
+                        let length = &of["delivery"]["length"];
+                        assert_eq!(length["missing_count"], 1, "{case}: {report}");
+                        judge(&length["missing"][0]);
+                    }
+                    let out = oadec(&["verify", path.to_str().unwrap(), "--json"], None);
+                    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                    assert_eq!(report["missing"][0]["filled"], false, "{report}");
+                    assert!(report["missing"][0].get("unfilled").is_none(), "{report}");
+                }
+            });
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Between two groups of a programme lie those of the others, so that they
+/// never touch: nothing is filled in a stream of several, and that is said to
+/// be why. Each programme alone, taken out of it, is filled.
+#[test]
+fn a_stream_of_several_programmes_is_not_filled() {
+    let dir = temp("programmes");
+    let scene = std::fs::read(SCENE).unwrap();
+    let cut = groups(&without(&scene, 10..12));
+    let other = as_programme(&groups(&eac3_fixture("eac3-20-48000.ec3")), 1);
+    let other = other.iter().cycle().take(cut.len()).cloned().collect();
+    let both = interleaved(&[Lane::from_start(cut.clone()), Lane::from_start(other)]);
+    let why = "; not filled: frames of another programme or other bytes lie there";
+    for (bytes, more, filled) in [
+        (&both, &[][..], false),
+        (&both, &["--programme", "all"][..], false),
+        (&joined(&cut), &[][..], true),
+    ] {
+        let path = dir.join("in.ec3");
+        std::fs::write(&path, bytes).unwrap();
+        let target = dir.join("out.pcm");
+        let mut args = vec!["decode", path.to_str().unwrap(), "--fill-missing"];
+        args.extend(["--format", "pcm", "-o", target.to_str().unwrap()]);
+        args.extend(more);
+        let out = oadec(&args, None);
+        let said = stderr(&out);
+        assert_eq!(
+            out.status.code(),
+            Some(if filled { 7 } else { 0 }),
+            "{said}"
+        );
+        let lines: Vec<&str> = said.lines().filter(|l| l.starts_with("missing:")).collect();
+        assert_eq!(lines.len(), 1, "{said}");
+        assert_eq!(lines[0].ends_with(why), !filled, "{said}");
+        assert_eq!(
+            lines[0].ends_with("; filled with silence"),
+            filled,
+            "{said}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Behind a change of the sampling frequency a stream is filled as it is
+/// alone, the end of the group before the place with it.
+#[test]
+fn what_follows_a_change_of_rate_is_filled_as_it_is_alone() {
+    let dir = temp("rate");
+    let scene = std::fs::read(SCENE).unwrap();
+    // the counters of the scene in a stream of another rate
+    let counters = carrier::joc_payloads(&scene);
+    let plain = groups(&eac3_fixture("eac3-20-44100.ec3"));
+    let plain = joined(&plain.iter().cycle().take(20).cloned().collect::<Vec<_>>());
+    let later = carrier::with_containers(&plain, |group| {
+        let joc = counters[group].as_deref().unwrap();
+        Some(carrier::emdf_container(&[(
+            oadec_emdf::PAYLOAD_ID_JOC,
+            joc,
+        )]))
+    });
+    let later = without(&later.unwrap(), 8..11);
+    let first = joined(&groups(&scene)[..20]);
+    let decode = |name: &str, bytes: &[u8]| {
+        let path = dir.join(format!("{name}.ec3"));
+        std::fs::write(&path, bytes).unwrap();
+        let target = dir.join(format!("{name}.pcm"));
+        let mut args = vec!["decode", path.to_str().unwrap(), "--fill-missing"];
+        args.extend(["--on-layout-change", "split", "--format", "pcm"]);
+        args.extend(["-o", target.to_str().unwrap()]);
+        let out = oadec(&args, None);
+        assert_eq!(out.status.code(), Some(7), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("; filled with silence"),
+            "{}",
+            stderr(&out)
+        );
+    };
+    decode("both", &[&first[..], &later].concat());
+    decode("alone", &later);
+    let part = std::fs::read(dir.join("both.002.pcm")).unwrap();
+    assert!(!part.is_empty());
+    assert!(part == std::fs::read(dir.join("alone.pcm")).unwrap());
+
+    // a length that is expected of both is short in samples of the last
+    let path = dir.join("both.ec3");
+    let verify = |more: &[&str]| -> Value {
+        let out = oadec(
+            &[&["verify", path.to_str().unwrap(), "--json"], more].concat(),
+            None,
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let samples = verify(&[])["samples"].as_u64().unwrap() - 20 * 1536;
+    let seconds = f64::from(20 * 1536) / 48_000.0 + samples as f64 / 44_100.0 + 1.0;
+    let report = verify(&["--expected-seconds", &seconds.to_string()]);
+    assert_eq!(report["expected_length"]["short_by_samples"], 44_100);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -268,7 +499,15 @@ fn a_length_that_is_expected_is_held_against_the_stream() {
     let out = oadec(&["verify", "-", "--expected-seconds", "2"], Some(&bytes));
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("--expected-seconds is for an AC-3 or E-AC-3 stream"));
-    for wrong in ["-1", "nan", "inf", "long"] {
+    // below the seconds of the stream by its own zero, and by the most
+    for (seconds, said) in [("-0.0", 0.0), ("1e9", 1e9)] {
+        let report = json(&sound, &[&format!("--expected-seconds={seconds}")]);
+        let length = &report["expected_length"];
+        assert_eq!(length["seconds"].to_string(), format!("{said:?}"));
+        let short = (said * 48_000.0) as i64 - samples as i64;
+        assert_eq!(length["short_by_samples"], short);
+    }
+    for wrong in ["-1", "nan", "inf", "long", "1.1e9", "1e300"] {
         let option = format!("--expected-seconds={wrong}");
         assert_eq!(
             oadec(&["verify", PLAIN, &option], None).status.code(),

@@ -337,7 +337,7 @@ impl Shaper {
         let mut unfilled = None;
         if let Some(restarts) = &mut self.fill {
             if changed {
-                *restarts = Restarts::default();
+                restarts.change();
             }
             // what bytes were skipped for is filled above, or is not
             let samples = lack
