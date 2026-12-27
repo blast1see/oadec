@@ -1777,6 +1777,47 @@ is more than information yet.
 
 Measured: `audit/evidence/engine-round-2026-11/31-ac3-census-rules.json`.
 
+### What is missing from the stream
+
+The counter says more than that it does not follow on: it says how many frame
+groups are not there. Every report names the place and the length, in the
+fields of the [TrueHD section](truehd.md#what-is-missing-from-the-stream):
+the text of a decode and of `verify` in a `missing:` line, `verify --json` and
+the report of a core decode in `missing` and `missing_count`, with
+`joc_sequence_counter` as the `basis`. `verify` gives the sample a decode of
+the core would write at. No sample, verdict or exit code changes with it.
+
+A length is given where everything it rests on is seen: the two groups the
+counter does not follow on between touch, byte to byte; each has one JOC
+payload, in a carrier whose checksum holds; both are as long; and the counter
+moves on by no more than half a turn. That is what a stream has where groups
+were cut out of it. In every other case the place is told and the length is
+not known (`null`):
+
+- Other bytes lie between the two groups. `verify`, and a decode under
+  `--on-crc-error decode`, hold a syncframe to the sync word after it and skip
+  a sound one right before bytes of no frame, so that a group among those
+  bytes may not be missing at all.
+- A group without a payload that reads, one whose carrier does not decode, or
+  a concealed one, lies between
+  them. It is there and is counted, and nothing says what its counter was.
+- A group has two payloads, whether both read or not, so that a step of the
+  counter is no group.
+- The counter moves on by more than half a turn, which is as well a step back:
+  a group that came twice, or a stream laid behind a part of itself.
+
+A length is the shortest the counter allows, modulo 1 023 groups: a cut may be
+any number of turns longer. Groups that changed places are told as places of
+their own, though none is missing. A counter of 0 begins another stream, so
+what is missing before it is not told, and neither is what is missing at the
+end. In a stream without JOC nothing counts the frames: skipped bytes are told
+as a place of unknown length (`skipped_bytes`). At a change of the sampling
+frequency another stream begins, with a counter of its own; a decode that ends
+there tells nothing of what is behind it.
+
+An output is never filled there. The groups after the place follow the ones
+before it, and their object metadata stays on their samples.
+
 ### The same container in a TrueHD access unit
 
 The Evolution frame of a TrueHD access unit is this container without the

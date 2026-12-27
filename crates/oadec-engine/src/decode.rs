@@ -8,10 +8,16 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
+use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, xor_bytes};
+use oadec_truehd::segment::PARITY_XOR;
+use oadec_truehd::{
+    AccessUnit, ChannelLabel, DecodeStats, Decoder, DirectoryEntry, OnConfigChange, StreamConfig,
+    Unit,
+};
 
 use crate::input;
-use crate::integrity::{Findings, Verdict};
+use crate::integrity::{Findings, Missing, Verdict};
+use crate::missing::{self, MissingList};
 use crate::output::carrying;
 use crate::source::Source;
 use crate::threads::{self, Ahead, Sections};
@@ -88,6 +94,9 @@ pub struct Concealment {
     pub gap_samples: u64,
     /// Gaps left as they were: byte offset, bytes, and why.
     pub gaps_unfilled: Vec<(u64, u64, &'static str)>,
+    /// Where the clocks or the skipped bytes show that access units are
+    /// missing, filled or not.
+    pub missing: MissingList,
     in_region: bool,
 }
 
@@ -300,6 +309,23 @@ impl Shaper {
                 )),
             }
         }
+        if index > 0
+            && let Some((samples, basis)) = missing::before_unit(
+                unit.gap_before.map(|gap| gap.bytes),
+                decoded.output_delta,
+                decoded.branch,
+                average,
+                samples_per_unit,
+            )
+        {
+            self.concealment.missing.push(Missing {
+                byte_offset: unit.offset,
+                sample: Some(self.position + lead_silence as u64),
+                samples,
+                filled: lead_silence > 0 && samples.is_some(),
+                basis,
+            });
+        }
         if fault.is_none() && !decoded.concealed {
             self.bytes_seen += unit.bytes.len() as u64;
             self.units_seen += 1;
@@ -374,6 +400,10 @@ pub struct Session {
     /// Access units swallowed before the start, and the sample they cover.
     skipped_units: u64,
     skipped_samples: u64,
+    /// The units among them that a decode from the first drops as repeated,
+    /// and the segments of the last unit, which tell the next one.
+    skipped_repeats: u64,
+    skipped_segments: Vec<Vec<u8>>,
     /// Where the decode actually began, once it has.
     pub started_at_sample: Option<u64>,
     /// The stream's own rate, read from the first major sync. A start that is
@@ -411,6 +441,19 @@ pub(crate) fn source_of(config: &oadec_truehd::StreamConfig, p: usize) -> usize 
     }
 }
 
+/// Whether the parity and the checksum of a substream segment hold, where it
+/// has them.
+pub(crate) fn segment_checks(segment: &[u8], crc_present: bool) -> bool {
+    if !crc_present {
+        return true;
+    }
+    let Some((body, &[parity, crc])) = segment.split_last_chunk::<2>() else {
+        return false;
+    };
+    (xor_bytes(body) ^ PARITY_XOR == parity)
+        && CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, body) == crc
+}
+
 impl Session {
     /// Creates a session for `presentation`.
     #[must_use]
@@ -422,6 +465,8 @@ impl Session {
             skip_config: None,
             skipped_units: 0,
             skipped_samples: 0,
+            skipped_repeats: 0,
+            skipped_segments: Vec::new(),
             started_at_sample: None,
             skip_per_unit: 0,
             skip_rate: 0,
@@ -482,12 +527,46 @@ impl Session {
                  swallowed and nothing was decoded"
             ));
         }
-        let samples = units * self.skip_per_unit;
+        let samples = self.samples_skipped(self.skip_per_unit);
         let length = samples as f64 / f64::from(self.skip_rate);
         Some(format!(
             "--start {seconds} s is past the end of the stream, which is {length:.3} s long \
              ({units} access units, {samples} samples)"
         ))
+    }
+
+    /// The samples of the units swallowed before the start, in the output of
+    /// a decode from the first unit.
+    fn samples_skipped(&self, per_unit: u64) -> u64 {
+        (self.skipped_units - self.skipped_repeats) * per_unit
+    }
+
+    /// Whether a unit before the start is the one before it again, which a
+    /// decode from the first unit drops: the segments are the same byte for
+    /// byte, and with them the output timing of the presentation's restart
+    /// header. One the presentation cannot read is silence and is kept.
+    fn repeats_a_skipped_unit(
+        &mut self,
+        unit: &Unit,
+        au: &AccessUnit,
+        config: &StreamConfig,
+    ) -> bool {
+        let segments: Vec<Vec<u8>> = (0..au.directory.len())
+            .map(|i| unit.bytes[au.segment_range(i)].to_vec())
+            .collect();
+        let top = source_of(config, self.presentation);
+        let mask = config.presentations.mask(top);
+        let entries = || au.directory.iter().enumerate();
+        let restarts = entries().any(|(i, entry)| i == top && !entry.restart_nonexistent);
+        let reads = |(i, entry): (usize, &DirectoryEntry)| {
+            mask & (1 << i) == 0 || segment_checks(&segments[i], entry.crc_present)
+        };
+        let repeats = !self.keep_duplicates
+            && restarts
+            && segments == self.skipped_segments
+            && entries().all(reads);
+        self.skipped_segments = segments;
+        repeats
     }
 
     /// Decodes one access unit; `None` for a dropped duplicate or one before the
@@ -498,6 +577,12 @@ impl Session {
     pub fn decode(&mut self, unit: &Unit, remarks: &mut dyn Write) -> Result<Option<Frame<'_>>> {
         if self.decoder.is_none() {
             let (au, cfg) = AccessUnit::parse(&unit.bytes, self.skip_config.as_ref())?;
+            if self.start_seconds.is_some() && self.repeats_a_skipped_unit(unit, &au, &cfg) {
+                self.skip_config = Some(cfg);
+                self.skipped_units += 1;
+                self.skipped_repeats += 1;
+                return Ok(None);
+            }
             self.skip_config = Some(cfg);
             let Some(ms) = &au.major_sync else {
                 // Before the start there is nothing to complain about: a stream
@@ -518,7 +603,7 @@ impl Session {
                 let target = (seconds * f64::from(config.sampling_frequency)).max(0.0) as u64;
                 self.skip_per_unit = per_unit;
                 self.skip_rate = config.sampling_frequency;
-                self.skipped_samples = self.skipped_units * per_unit;
+                self.skipped_samples = self.samples_skipped(per_unit);
                 if self.skipped_samples + per_unit <= target {
                     self.skipped_units += 1;
                     return Ok(None);
@@ -895,6 +980,7 @@ pub fn note_concealment(c: &Concealment, f: &mut Findings) {
     f.note(c.units, "access units concealed with silence");
     f.note(c.gaps_filled, "gaps filled with silence");
     f.note(c.gaps_unfilled.len() as u64, "gaps left unfilled");
+    c.missing.tell(f);
 }
 
 /// Prints the decoder summary to stderr.
@@ -2006,9 +2092,13 @@ pub fn run_every(
             return Err(carrying(e, lines));
         }
     };
-    // a close is a write, and one that fails takes back every presentation
+    // a close is a write, and so is the way to the disk of a file that is to
+    // replace another: one that fails takes back every presentation
     for w in &mut every {
-        if let Err(e) = w.file.seal() {
+        if w.stopped.is_some() {
+            w.file.ends_early(crate::output::Cut::Layout);
+        }
+        if let Err(e) = w.file.ready() {
             member_failed(w.presentation, &e);
             let lines =
                 end_failed_pass(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
@@ -2019,9 +2109,6 @@ pub fn run_every(
     // from theirs
     let mut held = None;
     for w in &mut every {
-        if w.stopped.is_some() {
-            w.file.ends_early(crate::output::Cut::Layout);
-        }
         if let Err(e) = PcmSink::finish(&mut w.file) {
             member_failed(w.presentation, &e);
             held.get_or_insert(e);

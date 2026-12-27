@@ -98,7 +98,8 @@ and restart headers is thus not an approximation of a full decode from byte 0 --
 it is the same samples. `oadec decode --start <seconds>` uses that: it swallows
 access units until the requested time, begins at the first major sync at or
 after it, and says which sample that was, because the snap forward can be as
-long as one major sync interval. A test in
+long as one major sync interval. The sample is counted in the output of a
+decode from the first unit, which drops a repeated unit. A test in
 `crates/oadec-cli/tests/cli_truehd.rs`,
 `a_decode_that_starts_inside_the_stream_is_the_tail_of_a_full_one`, holds it by
 comparing the bytes. A start the stream never reaches is refused with the length
@@ -1023,6 +1024,70 @@ output clock that goes back, or forward by half its range or more, is no gap
 (an overlap, which branches where only the output time jumps are, or a jump
 read the other way round); nor is a jump of the input clock alone, or one in
 which it goes back. On the 127 reference streams the rule names nothing.
+
+### What is missing from the stream
+
+Where the output timing shows that access units are not there, every report
+says so, with the place and the length: the text of a decode and of `verify`
+has a `missing:` line for each of the first 20 places, and `verify --json`
+has the first 256 in `missing` and the number of all of them in
+`missing_count`. It is a report. No sample, verdict or exit code changes with
+it. A place has:
+
+| Field | |
+|---|---|
+| `byte_offset` | the first byte of the access unit after it |
+| `sample` | the first output sample after it, per channel, counted from the start of the run: under `--on-layout-change split` the files count on, one after the other; `null` in `verify`, which writes no output for a TrueHD stream |
+| `samples` | how many samples per channel are missing: the shortest length the count allows, modulo 65 536 samples of the clock or 1 023 frame groups of the JOC counter; `null` where the stream does not settle it |
+| `filled` | whether silence of that length was written in its place |
+| `basis` | `output_timing`, `skipped_bytes`, or `joc_sequence_counter` in an [E-AC-3 stream](eac3.md#what-is-missing-from-the-stream) |
+
+The output timing is in the restart headers alone, so units are missing
+somewhere between the restart header before the place and the one at it. A
+length is known where the output timing jumps forward by whole access units,
+by less than half its range, at a jump that is not a valid seamless branch,
+and the input timing does not jump with it or units arrive too late for it.
+A long cut can leave a jump that passes for a valid branch: at 48 kHz one of
+819 access units and more does. Where the units stopped arriving for more than
+75 ms at one that has no restart header, or one there came after its output
+time (`timing.missed_output`) and the peak data rate stays, no branch can be
+there, and the place is told all the same; the verdict stays that of the jump.
+Where both clocks jump, or the output timing jumps by half its range or more,
+the length is not known: the clocks may as well have gone back. Where bytes
+were skipped, the length is the one *Damaged access units* fills, below; it is
+not known where nothing is filled, where the unit after them does not read,
+or where the peak data rate changes there,
+so that a branch was in those bytes whose own jump is in what was filled. A
+branch at the same rate in them does not show, and its jump is in the length.
+
+A length is the shortest reading. The clock counts modulo 65 536 samples, so a
+cut may be any number of turns longer, and nothing in the stream says so.
+
+Not told are units lost right before a restart header where the jump there
+passes for a valid seamless branch, as it does where both clocks go on
+together: by every condition there is it is one. A whole major sync interval
+that is gone is such a loss. `timing.same_rate_jump` names the place with a
+warning. Where the stream's data rate varies, a short cut there often breaks a
+condition of a branch, and is told. A cut there that is longer than a turn of
+the clock leaves a jump of no whole number of access units, which is taken for
+two timelines that meet: it is not told either, though
+`timing.invalid_branch` may name it.
+
+Not told either are units lost right before a branch of the stream's own or a
+change of the peak data rate, where the jump of the clock is the branch's,
+units lost before the first or after the last restart header, and a loss that
+the clocks do not show: one within a few access units of a whole number of
+turns, so that the units seem to arrive in time. Any other cut of about a turn
+is told, and with no length where the jump it leaves is no whole number of
+units. A unit that was repeated is not missing. Where
+two streams were joined with no valid branch, and their clocks happen to lie
+whole access units apart, the difference is told as missing.
+
+After a place that is not filled, the output goes on with the next unit, and
+the object metadata of that unit stays on its samples: the sound after it is
+the sound of the whole stream, that much earlier. A render with
+`--render-timing player` updates its gains on a grid of 64 output samples, on
+which the units after the place then lie elsewhere.
 
 A decode gives every access unit its frame at a jump, valid or not, the unit
 the jump is in included, and the output moves on one frame for each unit. The

@@ -395,6 +395,10 @@ fn demux(
         }
         bail!("no TrueHD access unit in {}", path.display());
     }
+    thd.ready(cut)?;
+    if let Some(ac3) = &mut ac3 {
+        ac3.ready(cut)?;
+    }
     // the two are streams of their own: one that cannot have its name does
     // not keep the other from its own
     let thd = thd.finish(cut);

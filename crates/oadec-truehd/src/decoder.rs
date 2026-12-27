@@ -33,7 +33,7 @@ use crate::state::{
     SubstreamState,
 };
 use crate::sync::MajorSync;
-use crate::timing::{StreamTiming, TimingModel};
+use crate::timing::{Branch, StreamTiming, TimingModel};
 
 mod section;
 pub use section::Section;
@@ -247,6 +247,8 @@ pub struct Decoded<'a> {
     pub concealed: bool,
     /// See [`Decoder::output_delta`].
     pub output_delta: Option<u16>,
+    /// The timing jump judged at a restart header of the unit, if any.
+    pub branch: Option<Branch>,
 }
 
 /// What a decoder does at a major sync that changes the configuration it was
@@ -2108,6 +2110,7 @@ impl Engine {
             duplicate: out.duplicate,
             concealed: out.concealed,
             output_delta: lane.output_delta,
+            branch: lane.timing.unit_branch(),
         }
     }
 

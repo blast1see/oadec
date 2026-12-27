@@ -440,6 +440,17 @@ pub struct Scan {
     buffer: Box<SampleBuffer>,
     #[serde(skip)]
     timing: Option<TimingModel>,
+    /// How far the output timing of the last restart header of the unit
+    /// being read is from the one the units before it imply.
+    #[serde(skip)]
+    output_delta: Option<u16>,
+    /// Access units since the last restart header that could not be read,
+    /// which the timing model was not given.
+    #[serde(skip)]
+    unread_units: u16,
+    /// Where access units are missing.
+    #[serde(skip)]
+    pub missing: crate::missing::MissingList,
     pub timing_stats: TimingStats,
     pub crc_present_units: [u64; 4],
     pub drc_updates: [u64; 4],
@@ -742,6 +753,9 @@ impl Scan {
             parser: None,
             buffer: Box::default(),
             timing: None,
+            output_delta: None,
+            unread_units: 0,
+            missing: crate::missing::MissingList::default(),
             timing_stats: TimingStats::default(),
             crc_present_units: [0; 4],
             drc_updates: [0; 4],
@@ -837,6 +851,7 @@ impl Scan {
         }
         self.min_unit_bytes = self.min_unit_bytes.min(unit.bytes.len());
         self.max_unit_bytes = self.max_unit_bytes.max(unit.bytes.len());
+        let average_unit_bytes = self.total_unit_bytes as f64 / index as f64;
         self.total_unit_bytes += unit.bytes.len() as u64;
         if self.first_unit_offset.is_none() {
             self.first_unit_offset = Some(unit.offset);
@@ -882,6 +897,20 @@ impl Scan {
             Ok(x) => x,
             Err(e) => {
                 self.note_error(index, unit.offset, &e.to_string());
+                // before the first major sync there is no clock to hold it to
+                if self.timing.is_some() {
+                    self.unread_units = self.unread_units.wrapping_add(1);
+                }
+                if index > 0 && unit.gap_before.is_some() {
+                    // it has no restart header that says what was in the bytes
+                    self.missing.push(crate::integrity::Missing {
+                        byte_offset: unit.offset,
+                        sample: None,
+                        samples: None,
+                        filled: false,
+                        basis: crate::integrity::MissingBasis::SkippedBytes,
+                    });
+                }
                 return;
             }
         };
@@ -1210,12 +1239,14 @@ impl Scan {
                     if let Some(late) = model.pending_missed_output() {
                         note_missed_output(&mut self.diag.tally, late);
                     }
-                    model.begin_again(timing)
+                    model.begin_again(timing);
+                    self.unread_units = 0;
                 }
                 Some(model) => model.update_config(timing),
                 None => self.timing = Some(TimingModel::new(timing)),
             }
         }
+        self.output_delta = None;
         if let Some(model) = &mut self.timing {
             model.begin_unit(au.header.input_timing, u32::from(au.header.length_words));
         }
@@ -1282,6 +1313,30 @@ impl Scan {
             // rest, so a jump past those it keeps is named all the same
             // (round 8, P2).
             let branch = model.unit_branch();
+            let samples_per_unit = model.config().samples_per_au;
+            // the units that could not be read are there all the same
+            let unread = self.unread_units.wrapping_mul(samples_per_unit as u16);
+            let delta = self.output_delta.map(|d| d.wrapping_sub(unread));
+            if delta.is_some() {
+                self.unread_units = 0;
+            }
+            if index > 0
+                && let Some((samples, basis)) = crate::missing::before_unit(
+                    unit.gap_before.map(|gap| gap.bytes),
+                    delta,
+                    branch,
+                    average_unit_bytes,
+                    samples_per_unit,
+                )
+            {
+                self.missing.push(crate::integrity::Missing {
+                    byte_offset: unit.offset,
+                    sample: None,
+                    samples,
+                    filled: false,
+                    basis,
+                });
+            }
             if let Some(b) = branch
                 && !b.is_valid()
             {
@@ -1486,6 +1541,8 @@ impl Scan {
                 seg.blocks.first().and_then(|b| b.restart.as_ref()),
             ) {
                 let r = model.restart_header(i, rh.output_timing);
+                // the first is the one the jump of the unit is judged at
+                self.output_delta = self.output_delta.or(r.output_delta);
                 if let Some(late) = r.missed_output {
                     note_missed_output(&mut self.diag.tally, late);
                 }
