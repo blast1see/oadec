@@ -3022,7 +3022,8 @@ mod tests {
     /// An output whose bytes do not get to the disk is taken back and says so,
     /// alone, split and of parts that end together; what was there stays, and
     /// it is not finished as written after that. Under new names nothing is
-    /// put on the disk, and nothing fails.
+    /// put on the disk, and nothing fails. One that is whole and cannot have
+    /// its name has not failed either.
     #[test]
     fn r19_p2_an_output_that_does_not_reach_the_disk_has_failed() {
         let dir = temp("no-disk");
@@ -3067,6 +3068,14 @@ mod tests {
                 std::fs::remove_file(path).unwrap();
             }
         }
+        let path = dir.join("a.wav");
+        let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+        file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+        file.write(&[1, 2, 3]).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        file.finish().unwrap_err();
+        assert!(!file.failed());
+        assert_eq!(file.paths(), [dir.join("a.partial.wav")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
