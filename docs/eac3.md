@@ -593,6 +593,7 @@ extend it. Four clauses settle everything a decoder needs.
   nothing there, and a core that hands channels to a dependent is a change,
   though the programme keeps them all. The verdict, the findings and the
   events of the run are of the core in this too (`program.layout_change`);
+  `compare --core-only` judges its decode by the same rule;
   `verify`, which reads the programme, may find a change where the core has
   none, and none where it has one. A dependent frame that is damaged or does
   not decode is a fault of the stream under `--core-only` as without it.
