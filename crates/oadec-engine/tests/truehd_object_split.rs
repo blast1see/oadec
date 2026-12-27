@@ -331,7 +331,7 @@ fn truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock() {
         )),
         ..Options::default()
     };
-    assert_eq!(opts.render.as_ref().unwrap().timing, RenderTiming::Stream);
+    assert_eq!(opts.render.as_ref().unwrap().timing, RenderTiming::Player);
     for (timing, trim_start) in [
         (RenderTiming::Stream, pcm_sample),
         (RenderTiming::Player, 4 * 80 + 32),

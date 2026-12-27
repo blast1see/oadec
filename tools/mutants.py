@@ -55,10 +55,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MUTANTS = [
-    ('r15-p6-default-to-player-timing',
-     'crates/oadec-engine/src/render.rs',
-     '    const DEFAULT: Self = Self::Stream;',
-     '    const DEFAULT: Self = Self::Player;'),
     ('r15-p6-treat-every-payload-block-as-first',
      'crates/oadec-engine/src/damf.rs',
      '                                        first_block: block == 0,',
@@ -9449,6 +9445,22 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '                let first = out.joc.is_none() && out.joc_reserved.is_none();',
      '                let first = out.joc.is_none();'),
+    # The default of a TrueHD render is `player` since round 19. Killers:
+    # truehd_trim_uses_the_render_grid_and_adm_keeps_the_pcm_clock and
+    # render_timing_requires_a_render_and_defaults_to_the_player, which alone
+    # catches the other two.
+    ('r19-p10-default-to-stream-timing',
+     'crates/oadec-engine/src/render.rs',
+     '    const DEFAULT: Self = Self::Player;',
+     '    const DEFAULT: Self = Self::Stream;'),
+    ('r19-p10-binaural-keeps-the-stream-timing',
+     'crates/oadec-engine/src/render.rs',
+     '            binaural: Some(Arc::new(Headphones { hrir, lfe_db })),\n            timing: RenderTiming::DEFAULT,',
+     '            binaural: Some(Arc::new(Headphones { hrir, lfe_db })),\n            timing: RenderTiming::Stream,'),
+    ('r19-p10-the-timing-asked-for-is-not-taken',
+     'crates/oadec-cli/src/render.rs',
+     '        to.timing = timing;',
+     '        let _ = timing;'),
 ]
 
 

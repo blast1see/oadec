@@ -174,15 +174,22 @@ Wave64 and mono files carry them too.
 
 ### Render timing
 
-`--render-timing stream` is the default. TrueHD uses the exact sample
-positions and ramp lengths from the stream, on its PCM clock. Trims and
-bed distribution changes use the exact payload sample. Each element still
-ramps in from silence on its first target. A batch can pass the same timing
-option to its TrueHD and E-AC-3 JOC renders. JOC uses stream timing with
-either setting. `--render-timing` requires `--render`.
+`--render-timing player` is the default since round 19
+([why](#the-sealed-films-of-round-19)); before, `stream` was, and the TrueHD
+exams of rounds 12 to 14 were taken with the stream's positions, before there
+was an option. A batch can pass the same timing option to its TrueHD and
+E-AC-3 JOC renders. JOC uses stream timing with either setting.
+`--render-timing` requires `--render`.
+
+With `--render-timing stream` TrueHD uses the exact sample positions and ramp
+lengths from the stream, on its PCM clock. Trims and bed distribution changes
+use the exact payload sample. Each element still ramps in from silence on its
+first target. The output is byte for byte that of oadec 0.21.0 without the
+option.
 
 `--render-timing player` reproduces the timing measured on Dolby Reference
-Player at its default 32-sample processing block size. For TrueHD it rounds
+Player at its default 32-sample processing block size. The 32 samples are a
+setting of that player and nothing the stream carries. For TrueHD it rounds
 the access unit start down to a multiple of 32 PCM
 samples and adds the rounded offset within that unit. The offset and ramp
 length round to the nearest multiple of 32, with ties rounded down, after
@@ -197,12 +204,20 @@ AU start plus that length is off the 32-sample grid, the first block starts
 at its grid sample. If its rounded ramp is longer than the extra delay,
 it ramps again at that delay from the gains it has reached, over the full
 rounded length. Later blocks of the payload start once, at their grid
-sample plus the delay. This later-block delay was measured at 96 kHz and
-is inferred for 48 kHz. If the AU end is on the grid, the delay is zero.
+sample plus the delay. If the AU end is on the grid, the delay is zero. The
+later-block delay was measured at 96 kHz, and in round 19 at 48 kHz too: of
+40 later blocks of synthetic payloads there, 30 started 32 samples after
+their grid sample and the 10 whose AU ends on the grid without a delay.
 A superseding update can replace a restart that is still pending. An
-explicitly timed repetition can retarget a ramp still in progress. The
-effect of an untimed restatement during an active ramp was outside the
-player measurements. The clock includes samples of concealed gaps.
+explicitly timed repetition can retarget a ramp still in progress. The clock
+includes samples of concealed gaps.
+
+An untimed restatement of the target during an active ramp (every offset and
+the duration zero) differs, as measured in round 19 on synthetic streams at
+48 and 96 kHz: Dolby's renderer cuts the ramp there and is at the target at
+once, and `player` lets the ramp run on, for 8 to 8.7 ms more in the streams
+measured. None of 39 real TrueHD streams searched has one, and oadec does
+not copy the cut.
 
 When a payload is scheduled before a previous payload's still-pending
 settings, those settings move to the new payload's sample. Settings at
@@ -210,12 +225,13 @@ the same sample are applied in arrival order, so the latest distribution
 flag and latest supplied trims hold. This ordering was outside the
 player measurements.
 
-With a 40-sample processing block, the measured render component used a
-40-sample grid and a single ramp start. The `player` mode represents the
-default configuration. Other devices were outside the measurements. The
-44.1 and 88.2 kHz families follow the corresponding 48 and 96 kHz sample
-counts by inference. At 176.4 and 192 kHz, `player` uses only the 32-sample
-grid.
+With a 40-sample processing block, asked for explicitly, the measured render
+component used a 40-sample grid and a single ramp start, at 96 kHz and, since
+round 19, at 48 kHz (60 of 60 blocks). Without the setting it used 32 samples
+at both rates. The `player` mode represents the default configuration.
+Other devices were outside the measurements. The 44.1 and 88.2 kHz families
+follow the corresponding 48 and 96 kHz sample counts by inference. At 176.4
+and 192 kHz, `player` uses only the 32-sample grid.
 
 The timing was put to an exam sealed before Dolby's render was seen: 18
 synthetic streams of six moving objects at 48 and 96 kHz, 66 renders of 2.0
@@ -229,9 +245,12 @@ met it, among them all 36 at 48 kHz, and 9 at 96 kHz did not.
   more player runs, after the exam, gave the same bytes again and the same
   loss in access unit 1 and 3, with or without a payload before it. In each
   case the payload's grid sample is before the start of its access unit.
-  Such payloads later in a stream are applied, and so were those tried at
-  48 kHz. Why, and up to which access unit, is not known. oadec does not
-  copy the loss.
+  Such payloads later in those streams were applied, and so were those tried
+  at 48 kHz. In round 19 the loss did recur later in other streams, and it
+  depends on how the audio is handed to the renderer: at 96 kHz, 12 of 12
+  moves lost with buffers of 80 samples were back with buffers of 40. In 15
+  real clips whose first payloads are timed alike, the estimated effect is at
+  most -125 dBFS. oadec does not copy the loss.
 - One is a 9.1.6 render with a single window 0.0105 dB off, at -53 dBFS. Its
   error over the whole file is below -75 dB of every loudspeaker judged.
 
@@ -247,6 +266,30 @@ and as E-AC-3 JOC, passed a second sealed exam on 5.1, 7.1.4 and 9.1.6. The
 error of the TrueHD renders is -69 to -86 dB with `player`, -42 to -47 dB
 with `stream` and about -28 dB with oadec 0.17.0. The first ramp of the JOC
 renders is within -58 dB, against -6 dB before.
+
+#### The sealed films of round 19
+
+Eight TrueHD Atmos films not seen before were rendered to 7.1.4 by oadec
+0.21.0 and by Dolby's renderer: 120 s of seven of them and the whole of the
+eighth. The criteria were sealed first, for the default of that version,
+`stream`: every window of 5 s in which both sides sound at or above 25 dB of
+signal to error on every loudspeaker, nine in ten of them higher still (30 dB
+on the worst loudspeaker, 35 dB on the others), an error at or below
+-100 dBFS always good enough, the same alignment and gain. **The exam did not
+pass**: seven films met every criterion, and the film measured from end to
+end did not. 1598 of its 1608 windows met the window criterion and six were
+below 25 dB; the largest error on a loudspeaker in any window was -68.4 dBFS.
+
+`player` was measured in the same run for information only and had no part in
+the verdict. With it every window of all eight films was within the criteria,
+and the largest error was -102.5 dBFS. That is why it became the default; it
+was not the subject of the exam, and the exam stays failed.
+
+Three films, the whole one among them, were decoded and rendered by the
+Reference Player. For the other five, objects and metadata taken from the
+stream by oadec were fed straight to the same Dolby renderer, so they test the
+render and not the decode. The 32-sample block is that player's default; no
+other device was measured.
 
 ### Warp mode
 
