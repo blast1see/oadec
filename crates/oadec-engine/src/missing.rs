@@ -58,7 +58,7 @@ impl std::fmt::Display for Missing {
 }
 
 /// The places of a stream at which something is missing: every one counted,
-/// the first [`MISSING_LISTED`] kept, so that what it takes does not grow
+/// the first `MISSING_LISTED` kept, so that what it takes does not grow
 /// with the stream.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MissingList {
