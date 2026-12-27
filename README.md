@@ -80,14 +80,20 @@ stream. Exit code 7 means that a check failed; `--json` lists the findings
 with their locations and damage regions. See [exit codes](docs/exit-codes.md).
 
 A damaged TrueHD stream still decodes, with silence in place of the audio that
-cannot be read. See [damaged access units](docs/truehd.md#damaged-access-units)
-for the one case that shortens the output.
+cannot be read. Where part of the file is missing, or a gap cannot be measured,
+the output is shorter. See [damaged access
+units](docs/truehd.md#damaged-access-units).
 
 A damaged E-AC-3 stream decodes too. A damaged frame fades to silence and keeps
 its place, so the sound after it stays in time. Where the stream does not prove
 that a frame was there, its bytes are skipped and the output is shorter. See
 [frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames
 whose header does not read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
+
+The report names the places where frames or access units are missing. A decode
+that could not go on to the end keeps what it has under a name with `.partial`
+in it, such as `film.partial.wav`. See [when output files
+open](docs/output.md#when-output-files-open).
 
 **3. Write an output.**
 
@@ -146,14 +152,16 @@ reports](docs/streaming.md#machine-readable-progress-and-delivery-reports).
 | TrueHD and DVD-Audio MLP | Done. TrueHD decodes all four presentations, including the 16-channel object presentation. DVD-Audio needs one sample rate for all channels. |
 | AC-3 and E-AC-3 core | Done, including enhanced coupling and transient pre-noise processing. One known difference: Dolby's decoders decorrelate coupled channels when they decode E-AC-3 to channels. oadec does this only for standard coupling, with the [experimental `--decorrelate`](docs/status.md#experimental-coupling-decorrelation). |
 | Object audio and metadata | TrueHD Atmos and E-AC-3 JOC export to DAMF and ADM BWF. |
-| Object rendering | Both codecs passed exams against Dolby's renderer in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural is a virtual 7.1.4 through the HRIR set you give; it is not a copy of Dolby's headphone sound. |
+| Object rendering | Both codecs passed exams against Dolby's renderer in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. A later TrueHD exam in 7.1.4 [did not pass](docs/render.md#the-sealed-films-of-round-19); the default render timing has changed since. Binaural is a virtual 7.1.4 through the HRIR set you give; it is not a copy of Dolby's headphone sound. |
 
 ## How it is verified
 
 TrueHD presentations 0–2 match FFmpeg bit for bit on six whole films. The
 object presentation is bit-exact with Dolby's object decoder, apart from a
 gain and dither that Dolby adds on some titles. On the titles that Dolby's
-decoder refuses, it is byte-identical to truehdd.
+decoder refuses, it is byte-identical to truehdd. At some seamless branches
+truehdd 0.7.1 leaves out an access unit that oadec
+[keeps](docs/truehd.md#seamless-branches), as Dolby's decoder does.
 
 E-AC-3 is lossy, and decoders of it do not agree bit for bit, so the measure
 is the size of the difference. In November 2026 the JOC objects of forty
@@ -168,6 +176,14 @@ worst loudspeaker and 35 dB on the others. No 9.1.6
 exam title had a bed with more channels than the LFE. With such a bed, 9.1.6
 is [known to differ](docs/render.md#the-916-targets-round-14) from Dolby's
 renderer.
+
+The TrueHD exams were taken with the render timing that was the default up to
+0.21.0. In a later exam that timing met the criteria on seven of eight unseen
+TrueHD films and failed on the one measured from end to end, in 10 of its 1608
+windows. The default is now the timing measured on Dolby Reference Player. It
+met the criteria on all eight films, but was measured there for information
+only. See [the sealed films of round
+19](docs/render.md#the-sealed-films-of-round-19).
 
 See the [full status table](docs/status.md#status), the [verification
 suite](docs/status.md#how-it-is-verified) and the [rendering
