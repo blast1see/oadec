@@ -44,8 +44,8 @@ Semantic Versioning.
   earlier set.
 - An output whose name another output of the command could take for its partial
   file is refused, exit 2. So is one that standard output is redirected to.
-  Two outputs that both exist, where the system does not tell whether they are
-  one file, are refused as well.
+  Two names that other programs keep to themselves, so that neither can be opened
+  to tell whether they are one file, are refused as well.
 - `eac3-joc-config`, `eac3-joc-offset` and `repair` exit 2, and leave the
   earlier file, where the input holds nothing they work on.
 - **An AC-3 or E-AC-3 stream whose sampling frequency changes part way no
