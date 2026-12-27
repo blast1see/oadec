@@ -193,6 +193,12 @@ pub struct TimingModel {
     /// The input timing interval of the access unit being read, from the
     /// one before it (0 at the first unit).
     interval: u32,
+    /// See [`TimingModel::late_arrival`].
+    late_arrival: Option<u32>,
+    /// The access unit being read could not be parsed, and so the one before
+    /// it: nothing but four bits of parity holds the input timing.
+    unread: bool,
+    prev_unread: bool,
     /// The gap judged in the access unit being read ([`TimingModel::unit_gap`]).
     unit_gap: Option<u32>,
     /// The peak data rate the previous access unit's bytes were carried at,
@@ -253,6 +259,9 @@ impl TimingModel {
             rate_changed: false,
             rate_changed_this_unit: false,
             interval: 0,
+            late_arrival: None,
+            unread: false,
+            prev_unread: false,
             unit_gap: None,
             branches: Vec::new(),
             valid: 0,
@@ -326,6 +335,7 @@ impl TimingModel {
         self.unit_branch = None;
         self.unit_missed_output = None;
         self.unit_gap = None;
+        self.late_arrival = None;
         self.interval = 0;
         // The major sync of this access unit, if it carried one, was read
         // before the unit began.
@@ -334,6 +344,10 @@ impl TimingModel {
         if self.has_prev {
             let interval = u32::from(input_timing.wrapping_sub(self.prev_input_timing));
             self.interval = interval;
+            if !self.prev_unread {
+                let latest = spa.max(self.prev_fifo);
+                self.late_arrival = interval.checked_sub(latest).filter(|&late| late > 0);
+            }
             let too_short = interval < spa >> 2;
             let under_fifo = interval < self.prev_fifo;
             // The previous access unit had to arrive during this interval, and
@@ -360,6 +374,30 @@ impl TimingModel {
             *implied = implied.wrapping_add(spa as u16);
         }
         self.input_jump
+    }
+
+    /// Starts an access unit whose header reads and the rest of it does not.
+    /// Its input timing keeps the clock going and is no evidence of a loss.
+    pub fn begin_unread_unit(&mut self, input_timing: u16, length_words: u32) -> bool {
+        let jumped = self.begin_unit(input_timing, length_words);
+        self.late_arrival = None;
+        self.unread = true;
+        jumped
+    }
+
+    /// The samples by which the access unit being read began to arrive too
+    /// late to be the one after the unit before it. A unit begins to arrive
+    /// no later than the longer of an access unit's samples and the time the
+    /// one before it takes at the peak data rate; one that does, or that goes
+    /// back, does not follow it.
+    ///
+    /// Two streams may meet at a restart header, where this says nothing. At
+    /// a unit without one, access units are missing right before it. How many
+    /// is not known from this: units arrive ahead of their time by no fixed
+    /// amount.
+    #[must_use]
+    pub fn late_arrival(&self) -> Option<u32> {
+        self.late_arrival
     }
 
     /// Whether the current access unit's input timing jumped.
@@ -539,6 +577,7 @@ impl TimingModel {
             self.prev_advance = Some(current);
         }
         self.has_prev = true;
+        self.prev_unread = std::mem::take(&mut self.unread);
         self.units += 1;
     }
 
@@ -668,6 +707,45 @@ mod tests {
         assert!(m.pending_missed_output().is_none());
         assert_eq!((m.input_jumps, m.output_jumps), (0, 0));
         assert!(m.branches.is_empty());
+    }
+
+    #[test]
+    fn a_unit_arrives_no_later_than_the_one_before_it_lets_it() {
+        // `words` take ceil(words * 256 / 0x0800) = words / 8 samples
+        for (words, latest) in [(1, 40), (320, 40), (321, 41), (800, 100)] {
+            let late = |interval: u16| {
+                let mut m = TimingModel::new(cfg());
+                assert!(!m.begin_unit(65_500, words));
+                assert_eq!(m.late_arrival(), None, "the first unit");
+                m.end_unit();
+                m.begin_unit(65_500u16.wrapping_add(interval), 1);
+                let late = m.late_arrival();
+                m.end_unit();
+                m.begin_unit(65_500u16.wrapping_add(interval + 40), 1);
+                assert_eq!(m.late_arrival(), None, "said of one unit");
+                late
+            };
+            assert_eq!(late(10), None);
+            assert_eq!(late(latest), None, "{words} words");
+            assert_eq!(late(latest + 1), Some(1), "{words} words");
+            // the clock counts modulo 65 536: one that goes back is late
+            assert_eq!(late(65_000), Some(65_000 - u32::from(latest)));
+        }
+    }
+
+    #[test]
+    fn a_unit_that_does_not_read_is_no_evidence_of_a_loss() {
+        let mut m = TimingModel::new(cfg());
+        run_continuous(&mut m, 0, 40, 8);
+        m.begin_unread_unit(9_000, 1);
+        assert_eq!(m.late_arrival(), None);
+        m.end_unit();
+        // nor is what its header makes of the unit after it
+        m.begin_unit(360, 1);
+        assert_eq!(m.late_arrival(), None);
+        m.end_unit();
+        m.begin_unit(440, 1);
+        assert_eq!(m.late_arrival(), Some(40));
     }
 
     // Stop after a unit with no restart, just before the restart that can

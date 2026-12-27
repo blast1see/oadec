@@ -1213,6 +1213,9 @@ else in the file. If none does, the file was cut inside that unit, and what is
 left of it is trailing bytes. A major sync that states no substreams or more
 than four is not one to begin at, whatever its CRC says.
 
+What follows access units that are missing without a trace in the bytes is
+found and guarded on its own (*After a loss*, below).
+
 `decode --fill-missing` also fills units that no bytes were skipped for
 (*Filling what is missing*, below). A place where bytes were skipped is filled
 by the rule above alone, with that option or without it.
@@ -1363,6 +1366,58 @@ What can still be filled wrongly, because the stream reads the same either way:
 
 `--fill-missing` is refused (exit 2) with `--on-error stop`, which ends at a
 fault, with `--start`, and with `--metadata-only`, which writes no samples.
+
+## After a loss
+
+Access units can be gone from a file with every check of the units around them
+passing. The next restart header shows it in the output timing. Between the
+place and that header, 107 ms at the most, the decoder predicts each unit from
+units it never had, and the result is often wrong and sometimes a burst at
+full scale, or over it in a render.
+
+**Where the units are gone.** The input timing says it earlier. A unit stays
+in the decoder's buffer no longer than the unit's own duration in the stream,
+so the next one arrives within the length of a unit, or within the time the
+unit before it took to arrive at the peak rate where that is longer. A unit
+without a restart header that arrives later than both follows units that are
+missing. The report names it: the first byte of that unit, its sample in the
+output, and how many samples there are to the next restart header. A valid
+seamless branch and a splice carry a restart header and are not such places,
+and a unit whose bytes do not read is no evidence for the one after it. The
+text calls it the place of the loss and says nothing of its length; that is
+the restart header's to say, in the `missing` part it reports.
+
+Over 45 TrueHD streams of the reference set and two whole films, 15.9 million
+units, no place was found that is not one. One unit taken out at every place
+where the next has no restart header was found in 99.997 % of the reference
+set and in 99.996 % of the films; five and twenty in all of the reference set.
+A loss that is not found is one whose units arrived early enough to hide it.
+
+**What is muted.** `decode --on-burst mute`, the default, listens from such a
+place to the restart header and nowhere else. Where the peak of an access unit
+rises 6 dB over the peak of the half second before the loss (taken as -60 dBFS
+where it was quieter), or reaches -1 dBFS, the output is silent from that unit
+to the restart header. It fades out over 32 samples at 48 kHz, holding the
+last sample before the unit, and in over 32 at the header; at other rates the
+fade is as long in time. What rises less is left as it was decoded: most of
+what follows a loss is close to the programme, and silence would be the larger
+fault. Where less than half a second came before the loss, what there was of
+it counts, and where there was none, only -1 dBFS does. Silence that stood in
+for damage does not count as sound, nor does an earlier stretch of this kind.
+
+A decode of a channel presentation mutes all its channels: they come from
+common matrices, and a burst is in most of them. An object output and a render
+mute the object or bed channel the burst is in, before the render. Measured
+over losses made in object streams, muting every object in place of the ones
+with a burst took ten times as much sound that was not damaged and left more
+of the bursts, not less, and so did muting after the render. Object Audio Metadata is written through the stretch as it was read.
+
+The run says each place on stderr, `verify` too, and in `delivery.suspect`
+([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)). Muted samples are
+a finding, and the run exits 7. A place where nothing was muted changes no exit
+code. A stream without such a place is written as before, byte for byte.
+
+`--on-burst keep` writes what was decoded, and says the places all the same.
 
 ## A change of configuration
 

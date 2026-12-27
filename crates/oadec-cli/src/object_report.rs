@@ -74,6 +74,16 @@ impl Asked<'_> {
                     false,
                 );
             }
+            let level = |field: &str| data.as_ref().map(|report| &report[field]);
+            let count = |of: &Value| of["samples"].as_u64().unwrap_or(0);
+            crate::events::clipping(level("clipped").map_or(0, count), 0, None);
+            if let Some(over) = level("above_full_scale").filter(|of| count(of) > 0) {
+                crate::events::warning(
+                    "above_full_scale",
+                    &format!("{} samples above full scale, kept", count(over)),
+                    None,
+                );
+            }
             if let Some(losses) = data
                 .as_ref()
                 .and_then(|value| value["object_output"]["losses"].as_object())

@@ -1178,6 +1178,7 @@ fn a_change_of_one_presentation_s_channels_stops_it_alone() {
         oadec_engine::output::PcmForm::of(oadec_engine::output::Container::Pcm),
         oadec_engine::decode::Order::Stream,
         false,
+        oadec_engine::burst::OnBurst::Mute,
         false,
         &mut said,
     )
@@ -1365,6 +1366,66 @@ fn a_channel_count_changed_in_a_later_block_is_met() {
         .get(RuleId::ConfigChanged)
         .expect("config.changed");
     assert_eq!((changed.count, changed.first.at.unit), (1, Some(at as u64)));
+}
+
+/// The clock of a substream is read from its restart header in whichever
+/// block that stands: a scan of the units above has the jumps of a stream
+/// with every header in the first block.
+#[test]
+fn the_timing_of_a_restart_in_a_later_block_is_read() {
+    let (late, at) = restart_in_the_second_block(BEFORE);
+    let twelve = units(&objects_in_two_blocks(BEFORE - 8, 1, 16));
+    let first = [
+        &twelve[..],
+        &units(&objects_in_two_blocks(BEFORE - 8, 101, 16)),
+    ]
+    .concat();
+    assert_eq!((late.len(), at), (first.len(), twelve.len()));
+    let timing = |units: &[Vec<u8>]| {
+        let scan = scan::scan_with(&Source::memory("late", units.concat()), 0).expect("scanned");
+        let t = scan.timing_stats;
+        (t.output_jumps, t.duplicate_candidates, t.invalid_branches)
+    };
+    assert_eq!(timing(&first).0, 4, "one of each substream");
+    assert_eq!(timing(&late), timing(&first));
+}
+
+/// A segment whose check fails says nothing of the clock to the
+/// metadata-only decode, as it says nothing to a decode of the audio:
+/// whatever its restart header has become, both find the same parts missing.
+#[test]
+fn metadata_takes_no_clock_from_a_damaged_header() {
+    let sound = units_of(&with_objects(BEFORE - 8, 1, 32));
+    let mut lost = sound.clone();
+    lost.drain(12..15);
+    let missing = |units: &[Vec<u8>], metadata_only| {
+        let source = Source::memory("header", units.concat());
+        let dir = std::env::temp_dir().join(format!("oadec-header-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = api::ObjectOptions {
+            metadata_only,
+            ..api::ObjectOptions::default()
+        };
+        let base = dir.join("scene");
+        let done = api::decode_objects(&source, &base, &options, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let parts = done.findings().unwrap().missing().to_vec();
+        parts
+            .iter()
+            .map(|m| (m.byte_offset, m.sample, m.samples))
+            .collect::<Vec<_>>()
+    };
+    for (units, at) in [(&sound, 16), (&lost, 13)] {
+        let config = StreamConfig::from_major_sync(&first_sync(units)).unwrap();
+        let (au, _) = AccessUnit::parse(&units[at], Some(&config)).unwrap();
+        assert!(!au.directory[0].restart_nonexistent, "a restart header");
+        for bit in 0..16 {
+            // two flags and the sync word before it
+            let mut units = units.clone();
+            units[at][au.segment_range(0).start + 2 + bit / 8] ^= 0x80 >> (bit % 8);
+            assert_eq!(missing(&units, true), missing(&units, false), "bit {bit}");
+        }
+    }
 }
 
 fn compare_damf_metadata(tag: &str, units: &[Vec<u8>], split: bool, sets: usize, frames: u64) {

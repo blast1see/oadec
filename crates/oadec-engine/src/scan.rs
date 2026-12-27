@@ -455,6 +455,13 @@ pub struct Scan {
     /// Where access units are missing.
     #[serde(skip)]
     pub missing: crate::missing::MissingList,
+    /// The places at which access units are missing right before one that has
+    /// no restart header, and what rests on them.
+    #[serde(skip)]
+    pub(crate) suspect: crate::burst::Places,
+    /// The unit before could not be read: the clock says nothing of the next.
+    #[serde(skip)]
+    unread_before: bool,
     pub timing_stats: TimingStats,
     pub crc_present_units: [u64; 4],
     pub drc_updates: [u64; 4],
@@ -760,6 +767,8 @@ impl Scan {
             output_delta: None,
             unread_units: 0,
             missing: crate::missing::MissingList::default(),
+            suspect: crate::burst::Places::default(),
+            unread_before: false,
             timing_stats: TimingStats::default(),
             crc_present_units: [0; 4],
             drc_updates: [0; 4],
@@ -905,6 +914,9 @@ impl Scan {
                 if self.timing.is_some() {
                     self.unread_units = self.unread_units.wrapping_add(1);
                 }
+                self.unread_before = true;
+                self.suspect
+                    .pass(self.config.as_ref().map_or(0, |c| c.samples_per_au as u64));
                 if index > 0 && unit.gap_before.is_some() {
                     // it has no restart header that says what was in the bytes
                     self.missing.push(crate::integrity::Missing {
@@ -1254,6 +1266,14 @@ impl Scan {
         self.output_delta = None;
         if let Some(model) = &mut self.timing {
             model.begin_unit(au.header.input_timing, u32::from(au.header.length_words));
+            let unread = std::mem::take(&mut self.unread_before);
+            self.suspect.take(
+                !unread && model.late_arrival().is_some(),
+                crate::burst::restarts_of(&au),
+                !(u8::MAX << au.directory.len()),
+                (unit.offset, None),
+                u64::from(model.config().samples_per_au),
+            );
         }
         let mut layout = oadec_truehd::buffer::UnitLayout {
             index,
@@ -1272,24 +1292,19 @@ impl Scan {
         self.take_segments(&au, unit, index, &mut layout);
         if let Some(ms) = &au.major_sync {
             let peak = ms.peak_bit_rate().unwrap_or(0);
-            match &mut self.fifo {
-                Some(model) => model.set_declared_peak(peak),
-                None => {
-                    // a copied presentation has a decoder too: it reads the
-                    // substreams of the presentation it copies, as the
-                    // verification report of Dolby's encoder counts it
-                    let masks = core::array::from_fn(|p| match config.presentations.kind(p) {
-                        oadec_truehd::presentation::PresentationKind::Invalid => 0,
-                        _ => config.presentations.mask(p),
-                    });
-                    self.fifo = Some(oadec_truehd::buffer::BufferModel::new(
-                        config.sampling_frequency,
-                        config.samples_per_au,
-                        peak,
-                        masks,
-                    ));
-                }
-            }
+            // a copied presentation has a decoder too: it reads the
+            // substreams of the presentation it copies, as the
+            // verification report of Dolby's encoder counts it
+            let masks = core::array::from_fn(|p| match config.presentations.kind(p) {
+                oadec_truehd::presentation::PresentationKind::Invalid => 0,
+                _ => config.presentations.mask(p),
+            });
+            let (rate, samples) = (config.sampling_frequency, config.samples_per_au);
+            self.fifo
+                .get_or_insert_with(|| {
+                    oadec_truehd::buffer::BufferModel::new(rate, samples, peak, masks)
+                })
+                .follow(rate, samples, peak, masks);
         }
         if let Some(model) = &mut self.fifo {
             if let Some(ms) = &au.major_sync {
@@ -1542,17 +1557,20 @@ impl Scan {
                     continue;
                 }
             };
-            if let (Some(model), Some(rh)) = (
-                self.timing.as_mut(),
-                seg.blocks.first().and_then(|b| b.restart.as_ref()),
-            ) {
+            // in whichever block of the segment each stands
+            let restarts = || seg.blocks.iter().filter_map(|b| b.restart.as_ref());
+            for (n, rh) in restarts().enumerate() {
+                let Some(model) = self.timing.as_mut() else {
+                    break;
+                };
                 let r = model.restart_header(i, rh.output_timing);
                 // the first is the one the jump of the unit is judged at
                 self.output_delta = self.output_delta.or(r.output_delta);
                 if let Some(late) = r.missed_output {
                     note_missed_output(&mut self.diag.tally, late);
                 }
-                if r.duplicate_timing {
+                // a second one of the unit repeats the time the first gave
+                if r.duplicate_timing && n == 0 {
                     self.timing_stats.duplicate_candidates += 1;
                 }
             }
@@ -1564,7 +1582,7 @@ impl Scan {
             // which are those of the presentation it tops, under one
             // configuration (round 8, K10), in whichever block of the
             // segment it stands.
-            for rh in seg.blocks.iter().filter_map(|b| b.restart.as_ref()) {
+            for rh in restarts() {
                 let before = self.matrix_chans[i].replace(rh.max_matrix_chan);
                 if let Some(before) = before
                     && before != rh.max_matrix_chan
@@ -1579,7 +1597,7 @@ impl Scan {
                     self.changed_at = Some(index);
                 }
             }
-            if let Some(rh) = seg.blocks.first().and_then(|b| b.restart.as_ref()) {
+            if let Some(rh) = restarts().next() {
                 layout.output_timing[i] = Some(rh.output_timing);
                 layout.restart_channels[i] = Some(rh.coded_channels());
                 match unit_output_timing {

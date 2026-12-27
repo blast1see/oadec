@@ -158,6 +158,20 @@
                 "null"
               ]
             },
+            "render_timing": {
+              "description": "The timing of the metadata of a render, or null; that of E-AC-3 JOC is stream",
+              "enum": ["stream", "player", null]
+            },
+            "dialogue_level": {
+              "description": "The dialogue level in dB that the rendered presentation states, which a render does not apply; only there where it is not -31",
+              "type": "object",
+              "required": ["db", "applied"],
+              "properties": {
+                "db": {"type": "integer"},
+                "applied": {"const": false}
+              },
+              "additionalProperties": false
+            },
             "audio_written": {
               "type": "boolean"
             },
@@ -211,6 +225,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "clipped": {
+          "description": "What a conversion of floats to integers clipped, or would have: of a decode to channels and of a render",
+          "$ref": "#/$defs/level"
+        },
+        "above_full_scale": {
+          "description": "A render to floats: its samples above full scale, which are kept",
+          "$ref": "#/$defs/level"
         },
         "hrir_directions": {
           "description": "A binaural render: the measured direction each loudspeaker but the LFE took, in degrees",
@@ -349,6 +371,17 @@
             "additionalProperties": false
           }
         },
+        "suspect": {
+          "description": "Where access units are missing and what rests on them; only there where some are; of a run of several members, each member has its own",
+          "type": "object",
+          "required": ["count", "muted_samples", "places"],
+          "properties": {
+            "count": {"type": "integer", "minimum": 1},
+            "muted_samples": {"description": "Samples per channel", "type": "integer", "minimum": 0},
+            "places": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/suspect"}}
+          },
+          "additionalProperties": false
+        },
         "length": {
           "type": "object",
           "required": ["samples", "seconds", "exact", "missing_count", "missing"],
@@ -382,6 +415,39 @@
     "cut": {
       "description": "Why an output is partial, or null",
       "enum": ["input_cut", "layout_change", "decode_stopped", "name_held", "receiver_closed", "member_failed", null]
+    },
+    "suspect": {
+      "description": "A stretch of the output that rests on access units which are missing: the unit it begins with is where that was found, the first one after them",
+      "type": "object",
+      "required": ["byte_offset", "sample", "samples"],
+      "properties": {
+        "byte_offset": {"description": "The first byte of that unit, in the input", "type": "integer", "minimum": 0},
+        "sample": {"description": "Its first sample per channel, in the output; null where no output says it", "type": ["integer", "null"], "minimum": 0},
+        "samples": {"description": "The samples per channel up to the restart header that ends the stretch, the next such place or the end", "type": "integer", "minimum": 0},
+        "peak_dbfs": {"description": "The peak of what was decoded there, muted or not; null for silence; not there where no samples were decoded", "type": ["number", "null"]},
+        "muted": {
+          "description": "What was muted of it, or null; not there where no samples were decoded",
+          "type": ["object", "null"],
+          "required": ["sample", "samples", "channels"],
+          "properties": {
+            "sample": {"description": "The first sample muted, in the output", "type": "integer", "minimum": 0},
+            "samples": {"description": "The samples per channel from there to the end of the stretch", "type": "integer", "minimum": 1},
+            "channels": {"description": "The channels muted", "type": "integer", "minimum": 1}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "level": {
+      "type": "object",
+      "required": ["samples", "peak_dbfs", "gain_db"],
+      "properties": {
+        "samples": {"type": "integer", "minimum": 0},
+        "peak_dbfs": {"description": "null for silence", "type": ["number", "null"]},
+        "gain_db": {"description": "The gain that would have kept every sample; null where every one was", "type": ["number", "null"]}
+      },
+      "additionalProperties": false
     },
     "missing": {
       "description": "A part of the programme the stream does not hold",

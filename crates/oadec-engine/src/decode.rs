@@ -15,6 +15,7 @@ use oadec_truehd::{
     Unit,
 };
 
+use crate::burst::{Guard, Heard, OnBurst, Reach, SuspectList};
 use crate::fill::{NOT_KNOWN, Restarts};
 use crate::input;
 use crate::integrity::{Findings, Missing, Verdict};
@@ -98,6 +99,9 @@ pub struct Concealment {
     /// Where the clocks or the skipped bytes show that access units are
     /// missing, filled or not.
     pub missing: MissingList,
+    /// The stretches that rest on access units which are missing, and what
+    /// was muted of them.
+    pub suspect: SuspectList,
     in_region: bool,
     /// The clock does not run on from a region to the unit after it: the last
     /// unit concealed can be the last of a stream, which can be shorter than
@@ -242,6 +246,8 @@ pub struct Shaper {
     /// measured with.
     bytes_seen: u64,
     units_seen: u64,
+    /// Finds what follows access units that are missing, and mutes it.
+    guard: Guard,
 }
 
 impl Shaper {
@@ -265,7 +271,13 @@ impl Shaper {
             position: 0,
             bytes_seen: 0,
             units_seen: 0,
+            guard: Guard::new(OnBurst::Keep),
         }
+    }
+
+    /// See [`Session::on_burst`].
+    pub fn on_burst(&mut self, mode: OnBurst) {
+        self.guard.on = mode;
     }
 
     /// See [`Session::fill_missing`].
@@ -403,6 +415,20 @@ impl Shaper {
         } else {
             decoded.pcm
         };
+        let heard = Heard {
+            lost_before: decoded.lost_before,
+            suspect: decoded.suspect,
+            concealed: decoded.concealed,
+            byte_offset: unit.offset,
+            sample: self.position + lead_silence as u64,
+            rate: sampling_frequency,
+        };
+        if changed {
+            self.guard.change();
+        }
+        self.guard.reach = Reach::of(decoded.channels, self.labels.len());
+        let suspect = &mut self.concealment.suspect;
+        let pcm = self.guard.take(pcm, decoded.channels, heard, suspect);
         self.position += (lead_silence + pcm.len()) as u64;
         if self.order.len() != decoded.channels {
             self.order = match self.order_kind {
@@ -552,6 +578,12 @@ impl Session {
     /// missing*). For a session that conceals.
     pub fn fill_missing(&mut self, on: bool) {
         self.shaper.fill_missing(on);
+    }
+
+    /// Sets what to do with a burst after access units that are missing; a
+    /// session keeps it unless told to mute it.
+    pub fn on_burst(&mut self, mode: OnBurst) {
+        self.shaper.on_burst(mode);
     }
 
     /// Asks the decode to begin `seconds` into the stream, at the first access
@@ -808,13 +840,17 @@ impl Shaper {
     /// decoded it, for the summary a command prints.
     #[must_use]
     pub fn summary(&self, stats: Option<&DecodeStats>) -> Summary {
+        let mut concealment = self.concealment.clone();
+        if let Some(place) = self.guard.still_open() {
+            concealment.suspect.push(place);
+        }
         Summary {
             stats: stats.cloned(),
             sampling_frequency: self.sampling_frequency,
             channels: self.order.len(),
             duplicates_dropped: self.duplicates_dropped,
             clipped: self.clipped,
-            concealment: self.concealment.clone(),
+            concealment,
             labels: self
                 .order
                 .iter()
@@ -1039,6 +1075,7 @@ pub fn note_concealment(c: &Concealment, f: &mut Findings) {
     f.note(c.gaps_filled, "gaps filled with silence");
     f.note(c.gaps_unfilled.len() as u64, "gaps left unfilled");
     c.missing.tell(f);
+    f.suspect(&c.suspect);
 }
 
 /// Prints the decoder summary to stderr.
@@ -1059,9 +1096,13 @@ pub fn print_summary(session: &Summary, elapsed: f64, err: &mut dyn Write) -> io
     )?;
     writeln!(
         err,
-        "lossless checks: {} performed, {} failed; max_bits violations: {}; segment problems: {}",
+        "lossless checks: {} performed, {} failed{}; max_bits violations: {}; segment problems: {}",
         stats.lossless_checks,
         stats.lossless_mismatches,
+        match stats.lossless_checks_skipped {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        },
         stats.max_bits_violations,
         stats.segment_problems
     )?;
@@ -1094,6 +1135,8 @@ pub struct Options {
     pub start: Option<f64>,
     /// What to do with an access unit that cannot be read.
     pub on_error: OnError,
+    /// What to do with a burst after access units that are missing.
+    pub on_burst: OnBurst,
     /// Fill what the clock alone shows is missing
     /// ([`Session::fill_missing`]).
     pub fill_missing: bool,
@@ -1694,6 +1737,7 @@ impl Delivery {
     pub(crate) fn new(opts: &Options, presentation: usize) -> Result<Self> {
         let mut session = Session::new(presentation, opts.keep_duplicates, opts.order);
         session.on_error(opts.on_error);
+        session.on_burst(opts.on_burst);
         session.fill_missing(opts.fill_missing);
         if let Some(seconds) = opts.start {
             if seconds < 0.0 {
@@ -1994,12 +2038,17 @@ fn end_failed_pass(files: &mut [&mut PcmFile]) -> Vec<String> {
 /// # Errors
 /// When the stream cannot be read or holds no stream, when a file cannot be
 /// written, and when a decode cannot go on.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an option of the command line"
+)]
 pub fn run_every(
     source: &Source,
     output: &Path,
     form: crate::output::PcmForm,
     order: Order,
     keep_duplicates: bool,
+    on_burst: OnBurst,
     fill_missing: bool,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
@@ -2042,6 +2091,7 @@ pub fn run_every(
                         .inspect_err(|error| member_failed(p, error))?;
                 }
                 let mut shaper = Shaper::new(order, OnError::Conceal);
+                shaper.on_burst(on_burst);
                 shaper.fill_missing(fill_missing);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
@@ -2298,6 +2348,7 @@ mod tests {
             keep_duplicates: false,
             start: None,
             on_error: OnError::Conceal,
+            on_burst: OnBurst::Mute,
             fill_missing: false,
             sample_format: None,
             split_mono: false,
@@ -2689,6 +2740,7 @@ mod tests {
                 keep_duplicates: false,
                 start: None,
                 on_error: OnError::Conceal,
+                on_burst: OnBurst::Mute,
                 fill_missing: false,
                 sample_format: None,
                 split_mono: false,
@@ -2709,6 +2761,7 @@ mod tests {
             form,
             Order::Interchange,
             false,
+            OnBurst::Mute,
             false,
             &mut io::sink(),
         )

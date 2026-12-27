@@ -811,6 +811,9 @@ impl StreamDecoder {
             if pcm.on_error.is_some() {
                 return Err(refusal(ON_ERROR_IS_TRUEHD));
             }
+            if pcm.on_burst.is_some() {
+                return Err(refusal(crate::api::ON_BURST_IS_TRUEHD));
+            }
             if pcm.start.is_some() {
                 return Err(refusal(START_IS_TRUEHD_SAMPLES));
             }
@@ -1270,6 +1273,7 @@ impl TrueHd {
                 keep_duplicates: pcm.keep_duplicates,
                 start: pcm.start,
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
+                on_burst: pcm.on_burst.unwrap_or_default(),
                 fill_missing: pcm.fill_missing,
                 sample_format: None,
                 split_mono: false,

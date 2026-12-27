@@ -125,7 +125,10 @@ not decode is written too, as silence in its place, so the programme keeps its
 length; `decode --on-error stop` ends the decode there instead (exit 2), as it
 did before. With `--fill-missing`, silence that stands in for access units or
 frame groups that are not in the stream is such a finding too (exit 7)
-([`truehd.md`](truehd.md#filling-what-is-missing)). An independent AC-3 or E-AC-3 frame that does not decode is
+([`truehd.md`](truehd.md#filling-what-is-missing)), and so are samples of a
+TrueHD stream that were muted because they were a burst after missing access
+units (`--on-burst mute`, the default; [`truehd.md`](truehd.md#after-a-loss)).
+An independent AC-3 or E-AC-3 frame that does not decode is
 replaced with overlapping silence. A complete E-AC-3 syncframe that fails its CRC
 is concealed by default, and so is one whose header does not read, where the
 stream proves that it is one
@@ -202,7 +205,20 @@ follow from it.
   where the stream does not settle it**, `filled` whether silence of that
   length stands in its place, and `basis` what says that it is missing. Where
   `--fill-missing` was asked for and left the part as it is, `unfilled` says
-  why. A missing part alone is `damaged`, and changes no exit code.
+  why. A missing part alone is `damaged`, and changes no exit code. The place
+  is the one that shows the loss, in a TrueHD stream the next restart header:
+  the sound right before it can be damaged too, and `suspect` says from where
+  on.
+- `suspect` is there where access units of a TrueHD stream are missing right
+  before a unit without a restart header
+  ([`truehd.md`](truehd.md#after-a-loss)): `count`, `muted_samples`, and in
+  `places` the first 256 of them. `byte_offset` is the first byte of the unit
+  after the missing ones, `sample` its first sample in the output, and
+  `samples` the length to the next restart header, which rests on the missing
+  units. `peak_dbfs` is the peak decoded there, and `muted` what was muted of
+  it (`sample`, `samples`, `channels`), or null; the two are not there where no
+  audio was decoded. The output is `damaged` and its length not `exact`.
+  Muted samples exit 7; a place where nothing was muted changes no exit code.
 - `length.flushed_tail_samples` is on the outputs of JOC objects: their last
   1,217 samples are reconstructed with silence after the end of the stream
   ([`joc.md`](joc.md)).
@@ -463,6 +479,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has programmes (`--programme`) and no presentations (`--core-only` writes the channels of an independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 | `--on-error` | a TrueHD stream | an AC-3 or E-AC-3 stream, and `--metadata-only` |
+| `--on-burst` (`decode`) | a TrueHD stream | an AC-3 or E-AC-3 stream, and `--metadata-only` |
 | `--fill-missing` (`decode`) | every stream and output; an AC-3 or E-AC-3 stream without JOC has nothing it could fill | `--on-error stop`, `--start`, `--metadata-only` and `--joc-tap` |
 | `--expected-seconds` (`verify`) | an AC-3 or E-AC-3 stream | a TrueHD stream; a length that is not from 0 to 1000000000 |
 | `--on-crc-error` | decode of an AC-3 or E-AC-3 stream, including object outputs and renders. AC-3 retains its checksum handling | a TrueHD stream, and `-p all` |

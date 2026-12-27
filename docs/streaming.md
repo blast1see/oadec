@@ -175,7 +175,8 @@ the same file on every run:
 | `first_problem` | the first problem the decode met, or `null` |
 | `verdict` | `clean`, `lossy` or `faulty`; `failed` for a run or a member that failed |
 | `exit_code` | 0 or 7; 4 only for an object output with a declared loss; 2 for a failure, and 141 where the receiver closed standard output. A run that failed has [a document of its own](exit-codes.md#a-run-that-fails), without most of these fields |
-| `clipped` | only in a channel decode whose `--sample-format` makes integers of floats, also where nothing was clipped ([its fields](output.md#sample-formats---sample-format)) |
+| `clipped` | only where `--sample-format` makes integers of floats, in a channel decode or a render, also where nothing was clipped ([its fields](output.md#sample-formats---sample-format)) |
+| `above_full_scale` | only in a render to floats: the samples above full scale, which are kept, with the fields of `clipped`; `gain_db` is the gain that brings the peak under full scale |
 | `delivery` | the [state of the output](exit-codes.md#the-state-of-a-delivery) |
 
 A `finding` is one of the findings the checks of `verify` list in full: the
@@ -852,10 +853,12 @@ Diagnostics use the IDs in the [conformance rules](conformance-rules.md)
 and the names in the [loss report schema](schemas/loss-report.schema.json).
 Render's `object_output.losses` can also contain `render-*` keys for
 [unapplied render metadata](render.md#what-the-renderer-does-and-from-which-document).
-The other warning kinds are `clipping`, `layout_change`, `declared_loss`,
-`integrity`, `missing_samples` and `warnings_omitted`. A `missing_samples`
+The other warning kinds are `clipping`, `above_full_scale`, `layout_change`,
+`declared_loss`, `integrity`, `missing_samples`, `suspect_samples` and
+`warnings_omitted`. A `missing_samples`
 warning says where a part of the programme is missing in `missing`, as the
-`delivery` lists it. An `integrity` warning has what the decode found wrong
+`delivery` lists it, and a `suspect_samples` warning says in `suspect` which
+samples rest on missing access units and what was muted of them. An `integrity` warning has what the decode found wrong
 where no other says why the run exits 7. Error kinds are `io`, `no_stream`,
 `refused`, `error`, `member_failed` and `receiver_closed`. Error records
 carry a message chain. The `finish` record carries
@@ -872,7 +875,9 @@ the receiving program to standard output.
 `decode --json` and `decode --report FILE` also describe DAMF, ADM and
 `--render` deliveries. These reports include the files written, whether
 they carry audio, the input bed channel counts for each set, the bed
-conformance setting, the ADM profile status,
+conformance setting, the timing of a render (`render_timing`), the dialogue
+level of a TrueHD render where it is not -31 dB (`dialogue_level`: `db`, and
+`applied`, which is false), the ADM profile status,
 the render layout, the duration and counts keyed by loss kind.
 `object_output.sets` lists the files, rate, channel count and samples
 for each set. At the top level, `output.rate` and `output.channels` are
