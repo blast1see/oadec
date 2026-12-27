@@ -295,13 +295,20 @@ fn eac3_fixture(name: &str) -> Vec<u8> {
 }
 
 /// `stream` in `dir`, and the samples and the exit code `decode` with `args`
-/// gives of it.
+/// gives of it. What stops at a change of sampling frequency is under its
+/// partial name, and there alone.
 fn decoded(dir: &Path, stream: &[u8], args: &[&str]) -> (PathBuf, Vec<u8>, Option<i32>) {
     let (input, pcm) = (dir.join("in.bin"), dir.join("out.pcm"));
+    let partial = dir.join("out.partial.pcm");
+    for old in [&pcm, &partial] {
+        let _ = std::fs::remove_file(old);
+    }
     std::fs::write(&input, stream).unwrap();
     let ends = ["--format", "pcm", "-o", pcm.to_str().unwrap()];
     let run = oadec(&[&["decode", input.to_str().unwrap()], args, &ends].concat());
-    (input, std::fs::read(&pcm).unwrap(), run.status.code())
+    assert!(pcm.exists() != partial.exists(), "{}", text(&run.stderr));
+    let written = if pcm.exists() { pcm } else { partial };
+    (input, std::fs::read(written).unwrap(), run.status.code())
 }
 
 /// No reference holds two sampling frequencies. Where the stream changes to
