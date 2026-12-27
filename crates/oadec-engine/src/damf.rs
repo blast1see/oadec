@@ -1020,14 +1020,13 @@ pub(crate) fn write_loss_report(
 /// written: where one cannot be, the files that were there all stay. One that
 /// cannot have its name does not keep the others from theirs.
 fn finish_loss_reports(mut reports: Vec<(PathBuf, crate::output::NewFile)>) -> Result<()> {
-    let writing = |p: &Path| format!("writing {}", p.display());
-    for (p, report) in &mut reports {
-        report.ready(None).with_context(|| writing(p))?;
+    // the errors of a report name its file already
+    for (_, report) in &mut reports {
+        report.ready(None)?;
     }
     let mut held = Ok(());
-    for (p, report) in reports {
-        let finished = report.finish(None).with_context(|| writing(&p));
-        held = held.and(finished.map(|_| ()));
+    for (_, report) in reports {
+        held = held.and(report.finish(None).map(|_| ()).map_err(Into::into));
     }
     held
 }

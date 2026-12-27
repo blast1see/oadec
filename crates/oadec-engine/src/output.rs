@@ -1200,8 +1200,9 @@ pub(crate) fn partial_said(delivered: &[Delivered]) -> Option<String> {
 /// as it was.
 #[derive(Debug)]
 pub struct NewFile {
-    staged: Staged,
+    // closed before `staged` removes the file
     out: BufWriter<File>,
+    staged: Staged,
     input: OutputGuard,
 }
 
