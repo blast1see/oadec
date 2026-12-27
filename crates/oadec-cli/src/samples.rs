@@ -229,24 +229,26 @@ impl Parts {
     }
 
     /// The next part begins, shaped as `spec`, its channels named `names`
-    /// and marked `masks`: what the files of a split part are named by.
+    /// and marked `masks`: what the files of a split part are named by. The
+    /// decode left out `dropped` samples between the two.
     fn next(
         &mut self,
         spec: oadec_engine::api::WavSpec,
         names: &[String],
         masks: &[u32],
+        dropped: u64,
     ) -> Result<()> {
         self.close()?;
         self.opened += 1;
         let name = part_name(&self.name, self.opened);
         // where the samples before it end, at its rate: exact where the
         // rate stays, rounded to the nearest sample where it changes
-        let end = u128::from(self.first + self.written);
+        let end = self.first + self.written + dropped;
         let first = if self.rate == 0 || self.rate == spec.rate {
-            self.first + self.written
+            end
         } else {
             let (old, new) = (u128::from(self.rate), u128::from(spec.rate));
-            ((end * new + old / 2) / old) as u64
+            ((u128::from(end) * new + old / 2) / old) as u64
         };
         (self.first, self.rate, self.frame_bytes, self.written) =
             (first, spec.rate, frame_bytes(spec), 0);
@@ -463,13 +465,15 @@ impl StreamSink for Sink<'_> {
                 new_rate,
                 new_names,
                 new_masks,
+                dropped_delay,
                 ..
             } => {
                 crate::events::warning("layout_change", what, None);
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
                         (Some(layout), Some(rate)) => {
-                            parts.next(layout.spec(*rate), new_names, new_masks)?;
+                            let spec = layout.spec(*rate);
+                            parts.next(spec, new_names, new_masks, *dropped_delay)?;
                         }
                         _ => parts.close()?,
                     }
@@ -640,6 +644,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         }
     };
     input.record().found(None, &end.findings);
+    input.record().dropped_delay(None, end.dropped_delay());
     let parts = match &sink.target {
         Target::File(parts) => parts.made.clone(),
         Target::Stdout(..) => Vec::new(),
@@ -898,7 +903,7 @@ mod tests {
             // the parts after the first are named by it
             parts.name = dir.join("out.fails-to-write.wav");
         }
-        parts.next(spec, &names, &[0x4]).unwrap();
+        parts.next(spec, &names, &[0x4], 0).unwrap();
         parts.write(&[4, 5, 6]).unwrap();
         parts
     }

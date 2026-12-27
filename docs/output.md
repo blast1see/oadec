@@ -24,7 +24,34 @@ delay (5.3 ms at 48 kHz), as FFmpeg's does. The object outputs and `--render`
 leave them out, as Dolby's decoder does, so the same moment comes 256 samples
 earlier in them than in the channel decode of the same file, and their output is
 256 samples shorter. Take the difference off before you line one up with the
-other ([`eac3.md`](eac3.md)).
+other ([`eac3.md`](eac3.md)), or decode the channels with
+`--drop-decoder-delay`.
+
+### `--drop-decoder-delay`
+
+`oadec decode IN.ec3 --drop-decoder-delay -o OUT.wav` leaves those 256 samples
+out. What is written is, byte for byte, what is written without the option less
+the first 256 samples of every channel: 256 at every sampling frequency, in
+every container and sample format, to a file, to a pipe and with `--split-mono`,
+of the core alone and of each programme of `--programme all`. The output is that
+much shorter and nothing is put at its end. It is off when absent.
+
+- **With `--on-layout-change split`** a part loses its first 256 samples where
+  the decoder begins anew, which is where the sampling frequency changes, or the
+  channels of the core (its `acmod` or `lfeon`). Such a part is what its frames
+  alone decode to with the option. Where only dependent substreams come or go
+  the decoder of the core goes on, the part begins in the middle of the sound,
+  and nothing is left out. One output that goes on through a change (`fixed`, or
+  no value) loses the 256 samples at its beginning alone.
+- **What the reports say.** `samples` and `delivery.length` are of what was
+  written. `delivery.length.dropped_delay_samples` is the number left out, per
+  channel and of all parts together; the two add up to the length without the
+  option. Units, byte offsets and the durations of the stream are those of the
+  stream, as without it, and so is the exit code.
+- **A stream of 256 samples or fewer** gives an output with no sample in it, and
+  exits as it does without the option.
+- **Refused, exit 2:** a TrueHD stream, whose decode has no such delay, and
+  `--format damf`, `--format adm` and `--render`, which never have it.
 
 ## DAMF metadata only
 
@@ -288,7 +315,11 @@ the samples of the parts before it, at their rate, are its reference; where
 the sampling frequency changes, that count is carried over to the new rate,
 rounded to the nearest sample. The count is of the samples written, so a
 stretch of the stream the decode did not write (one it dropped as damaged,
-or a presentation that was gone) is not in it. `--render` takes no
+or a presentation that was gone) is not in it. With
+`--drop-decoder-delay` the first file writes 0 too. A later part where the
+decoder began anew counts the samples left out at its beginning, and its
+reference is the one it has without the option; a part where the decoder went on
+has the sound 256 samples earlier than without it, and a reference 256 less. `--render` takes no
 `--start` and writes 0. EBU Tech 3285 counts the time reference from
 midnight; oadec counts from the stream's first sample, so a program that
 shows it as a time of day shows a decode from the start at 00:00:00, and a

@@ -402,6 +402,7 @@ struct Kept {
     /// What the decode found, once it came to its end.
     findings: Option<Findings>,
     flushed_tail: Option<u64>,
+    dropped_delay: u64,
 }
 
 #[derive(Debug, Default)]
@@ -494,6 +495,15 @@ impl Record {
         records.members.entry(None).or_default().flushed_tail = Some(samples);
     }
 
+    /// `samples` samples of the decoder's delay were left out of the output of
+    /// `member`, as was asked.
+    pub fn dropped_delay(&self, member: Option<u8>, samples: u64) {
+        if samples > 0 {
+            let mut records = self.records();
+            records.members.entry(member).or_default().dropped_delay = samples;
+        }
+    }
+
     /// What is missing from each member: the first parts, and how many there
     /// are.
     #[must_use]
@@ -552,6 +562,9 @@ pub struct Delivery {
     /// own.
     pub missing: Vec<Missing>,
     pub flushed_tail: Option<u64>,
+    /// The samples of the decoder's delay left out, per channel, which
+    /// `samples` does not count.
+    pub dropped_delay: u64,
 }
 
 impl Delivery {
@@ -601,6 +614,7 @@ impl Delivery {
             missing_count: findings.map_or(0, Findings::missing_count),
             missing: findings.map_or_else(Vec::new, |f| f.missing().to_vec()),
             flushed_tail: kept.flushed_tail,
+            dropped_delay: kept.dropped_delay,
         }
     }
 
@@ -611,6 +625,7 @@ impl Delivery {
         }
         if other.seconds > self.seconds {
             (self.samples, self.seconds) = (other.samples, other.seconds);
+            self.dropped_delay = other.dropped_delay;
         }
         self.files.extend(other.files);
         self.exact &= other.exact;
@@ -643,6 +658,9 @@ impl Delivery {
         });
         if let Some(samples) = self.flushed_tail {
             length["flushed_tail_samples"] = json!(samples);
+        }
+        if self.dropped_delay > 0 {
+            length["dropped_delay_samples"] = json!(self.dropped_delay);
         }
         json!({
             "status": self.status.name(),

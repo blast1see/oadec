@@ -417,6 +417,17 @@ enum Command {
         /// is the output of 0.12.0). See docs/oamd.md.
         #[arg(long, value_enum, value_name = "MODE")]
         trim_mode: Option<TrimModeArg>,
+        /// AC-3/E-AC-3 to samples: leave out the first 256 samples, the
+        /// decoder's delay, so that the output lines up with the object
+        /// outputs and --render of the same stream, which never have it. The
+        /// output is that much shorter, and the report gives the count
+        /// (dropped_delay_samples). With --on-layout-change split a part that
+        /// begins where the sampling frequency or the channels of the core
+        /// change loses its first 256 too, since the decoder begins anew
+        /// there. Off when absent; a TrueHD stream, an object output and
+        /// --render refuse it.
+        #[arg(long)]
+        drop_decoder_delay: bool,
         /// E-AC-3: write only the 5.1-compatible channels of the independent
         /// substream instead of the whole programme, which is what a decoder
         /// limited to 5.1 produces (clause E.2.8.2).
@@ -1178,6 +1189,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             adm_interpolation,
             warp_mode,
             trim_mode,
+            drop_decoder_delay,
             core_only,
             no_dither,
             no_tpnp,
@@ -1214,6 +1226,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 break 'decode Err(anyhow::anyhow!(
                     "--json and --report - both use standard output"
                 ));
+            }
+            if drop_decoder_delay
+                && (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
+            {
+                break 'decode Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES));
             }
             if metadata_only {
                 let conflict = [
@@ -1430,6 +1447,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     form: form.expect("an object output is refused above"),
                     pcm: api::PcmOptions {
                         order: order.map_or(Order::Interchange, Order::from),
+                        drop_decoder_delay,
                         core_only,
                         dither: !no_dither,
                         tpnp: !no_tpnp,
@@ -1479,6 +1497,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // and every presentation is told as its decode alone
                     // tells it; the decode tells the codec apart.
                     if given_beyond_samples
+                        || drop_decoder_delay
                         || core_only
                         || no_dither
                         || no_tpnp
@@ -1514,6 +1533,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         if eac3::is_eac3(&source).unwrap_or(false) {
                             Err(anyhow::anyhow!(api::PRESENTATION_IS_TRUEHD))
                         } else if given_beyond_samples
+                            || drop_decoder_delay
                             || core_only
                             || no_dither
                             || no_tpnp
@@ -1627,6 +1647,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         start,
                         on_error,
                         on_crc_error,
+                        drop_decoder_delay,
                         core_only,
                         dither: !no_dither,
                         tpnp: !no_tpnp,
@@ -1730,6 +1751,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // The objects are made from the channels as the standard
                     // has them, and a TrueHD stream has no coupling.
                     Err(anyhow::anyhow!(api::DECORRELATE_IS_AC3_SAMPLES))
+                } else if drop_decoder_delay && !eac3::is_eac3(&source).unwrap_or(false) {
+                    // an object output is refused above
+                    Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES))
                 } else if (core_only || no_dither || no_tpnp || ecpl_spec)
                     && !eac3::is_eac3(&source).unwrap_or(false)
                 {
@@ -1856,6 +1880,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             &eac3::DecodeOptions {
                                 format,
                                 order,
+                                drop_decoder_delay,
                                 core_only,
                                 dither: !no_dither,
                                 tpnp: !no_tpnp,
