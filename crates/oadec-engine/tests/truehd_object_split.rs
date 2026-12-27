@@ -123,8 +123,8 @@ enum Kind {
     /// A first access unit with an update in each of two blocks.
     Later,
     /// As Timed, but 50 samples after the unit, and in the third unit far past
-    /// the end of the stream.
-    Ending,
+    /// the end of the stream where `far`.
+    Ending { far: bool },
     /// An LFE before its objects, where the major sync declares objects
     /// alone: the first column moves to another element.
     Lfe,
@@ -142,7 +142,7 @@ fn payload_of(objects: usize, kind: Kind) -> Vec<u8> {
             ..InfoBlock::full(BasicInfo::UNITY, RenderInfo::CENTRE)
         }];
     }
-    let timing = if matches!(kind, Kind::Timed | Kind::Trim | Kind::Ending) {
+    let timing = if matches!(kind, Kind::Timed | Kind::Trim | Kind::Ending { .. }) {
         blocks[0] = vec![InfoBlock::full(
             BasicInfo::UNITY,
             RenderInfo {
@@ -298,13 +298,19 @@ fn truehd_object_outputs_place_events_at_the_stream_rate() {
 }
 
 /// A set without audio is the set with audio without it: it drops and counts
-/// the events at and after the end of the stream, one that came long before
-/// the end among them.
+/// the events at and after the end of the stream, whether or not one that
+/// came long before the end is held in front of them.
 #[test]
 fn metadata_only_drops_the_events_past_the_end_of_the_stream() {
-    let dir = temp("past-the-end");
+    for far in [false, true] {
+        check_the_end(far);
+    }
+}
+
+fn check_the_end(far: bool) {
+    let dir = temp(&format!("past-the-end-{far}"));
     let audio = with_objects(4, 1, PART).stream().expect("it writes");
-    let source = with_payloads_of(&units(&audio), |_| None, Kind::Ending).concat();
+    let source = with_payloads_of(&units(&audio), |_| None, Kind::Ending { far }).concat();
     let sets = [false, true].map(|metadata_only| {
         let name = format!("set-{metadata_only}");
         let opts = Options {
@@ -326,7 +332,7 @@ fn metadata_only_drops_the_events_past_the_end_of_the_stream() {
     });
     assert!(sets[0] == sets[1], "{sets:?}");
     let [(metadata, dropped), _] = sets;
-    // the third unit and the last take effect past the end
+    // the last unit takes effect past the end, and the third where `far`
     let end = (PART * SPA) as u64;
     let first_object = |text: &str| {
         text.split("  - ID: ")
@@ -335,14 +341,16 @@ fn metadata_only_drops_the_events_past_the_end_of_the_stream() {
             .collect::<Vec<_>>()
     };
     let expected: Vec<u64> = (0..PART as u64)
-        .filter(|k| *k != 2)
+        .filter(|k| !far || *k != 2)
         .map(|k| k * SPA as u64 + 50)
         .filter(|at| *at < end)
         .collect();
     assert_eq!(first_object(&metadata), expected);
-    // two units of twelve elements
+    // twelve elements a unit
+    let (count, first) = if far { (24, 100_129) } else { (12, 1290) };
     assert!(
-        dropped.contains("24 events") && dropped.contains("element 10 at 100129"),
+        dropped.contains(&format!("{count} events"))
+            && dropped.contains(&format!("element 10 at {first}")),
         "{dropped}"
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -491,8 +499,8 @@ fn with_payloads_of(
             let offset = match kind {
                 Kind::Timed | Kind::Trim => Some(7),
                 // 49 samples are the payload's own
-                Kind::Ending if k == 2 => Some(100_000),
-                Kind::Ending => Some(1),
+                Kind::Ending { far: true } if k == 2 => Some(100_000),
+                Kind::Ending { .. } => Some(1),
                 _ => None,
             };
             unit.extend_from_slice(&extra_data(&evolution_frame(&payload_of(n, kind), offset)));

@@ -10,7 +10,7 @@ use oadec_spatial::{
     AdmOptions, AdmSummary, AdmWriter, DamfOptions, DamfWriter, LossKind, Program, Timeline,
 };
 use oadec_synth::oamd::{Coords, Payload, Position, Ramp, Size};
-use support::{block, lfe_and_object, objects, parsed};
+use support::{block, lfe_and_object, mixed, objects, parsed};
 
 /// The LFE and the object at `x`, with `ramp` at offset 0.
 fn at(x: u8, ramp: Ramp) -> Payload {
@@ -86,9 +86,9 @@ fn written(tag: &str, payloads: &[(Oamd, u64, usize)], every: bool) -> Written {
                 adm.push_event(e);
             })
             .unwrap();
-        let rows = vec![[0i32; 2]; *frames];
-        damf.write_frames(rows.iter().map(|r| &r[..]), 2).unwrap();
-        adm.write_frames(rows.iter().map(|r| &r[..]), 2).unwrap();
+        let rows = vec![[0i32; 3]; *frames];
+        damf.write_frames(rows.iter().map(|r| &r[..]), 3).unwrap();
+        adm.write_frames(rows.iter().map(|r| &r[..]), 3).unwrap();
     }
     let damf = damf.finish().unwrap();
     let adm = adm.finish().unwrap();
@@ -160,6 +160,35 @@ fn every_update_is_written_when_all_are_asked_for() {
     );
     assert_eq!(w.positions(10), [0, 1536, 3072, 4608], "{:?}", w.events);
     assert_eq!(w.damf.events, 8);
+    // in an ADM file too, where a change follows the repetition
+    let payloads = in_step(&[at(10, RAMP), at(10, RAMP), at(20, RAMP)]);
+    for (every, blocks) in [(false, 2), (true, 3)] {
+        let w = written(&format!("every-adm-{every}"), &payloads, every);
+        assert_eq!(w.blocks(), blocks, "{every}: {}", w.axml);
+    }
+}
+
+/// The ADM file has its blocks object by object, and the examples of a loss
+/// are the first in time all the same, as the DAMF set gives them.
+#[test]
+fn the_examples_of_the_size_axes_are_the_first_in_time() {
+    let two = |depth| {
+        let mut p = sized([4, depth, 12], 10, RAMP);
+        p.object_count = 3;
+        mixed(&mut p).dynamic_objects = 2;
+        let first = objects(&mut p).objects[1].clone();
+        objects(&mut p).objects.push(first);
+        p
+    };
+    let w = written("axes-two", &in_step(&[two(8), two(9)]), false);
+    for (name, losses) in [("damf", &w.damf.losses), ("adm", &w.adm.losses)] {
+        assert_eq!(losses.count(LossKind::SizeAxesCollapsed), 4, "{name}");
+        assert_eq!(
+            losses.examples(LossKind::SizeAxesCollapsed),
+            [(10, 0), (11, 0), (10, 1536)],
+            "{name}"
+        );
+    }
 }
 
 /// DAMF has one `size`, the width: an update that changes only the depth or
