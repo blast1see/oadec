@@ -1364,7 +1364,9 @@ fn a_render_stops_where_the_sampling_frequency_changes() {
         let o = render(input.to_str().unwrap(), layout, &out, &extra);
         let said = stderr(&o);
         assert_eq!(o.status.code(), Some(7), "{layout}: {said}");
-        let w = Wave::read(&out);
+        // a part of the programme does not take the name asked for
+        assert!(!out.exists(), "{layout}: {said}");
+        let w = Wave::read(&dir.join(format!("{layout}.partial.wav")));
         assert!(
             said.contains(&format!(
                 "stopped at frame group {}: the sampling frequency changed from 48000 Hz to \
