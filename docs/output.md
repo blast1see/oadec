@@ -326,15 +326,22 @@ DAMF sets, ADM files, the reports of a decode to samples, `--pipeline-stats`,
 `--loss-report` and the streams of `repair`, `thd-demux` and the `eac3-*`
 commands are written to a new file in the folder of the output,
 `.oadec-<process>-<n>.tmp`.
-Once the last byte and the sizes in the header are written and on the disk,
-the file is moved onto its name. A run that fails, or that is stopped from
-outside (Ctrl+C, a process killed, the power gone), leaves the earlier file
-byte for byte as it was. Still written in place are the `--report` of an object
+Once the last byte and the sizes in the header are written, the file is moved
+onto its name. A run that fails, or that is stopped from outside (Ctrl+C, a
+process killed), leaves the earlier file byte for byte as it was. Still written in place are the `--report` of an object
 output and of `--render`, `verify --trace-fifo`, and the event log of
 `--events`, which is read while it is written.
 
 - **Space.** Until the move the disk holds the old file and the new one: an
   output that replaces one of its size needs its size free.
+- **When the power goes.** An output that takes the place of an earlier one is
+  forced to the disk before the move, every file of its set with it, so that
+  the name has the old bytes or the new ones as far as the drive and the file
+  system keep what they report as written; this was not tried by cutting the
+  power. An output under a new name is not forced there: the system writes it
+  out in its own time, and one finished seconds before the power goes can be
+  short or empty under its full name. Forcing it costs time and saves no
+  earlier file.
 - **A run stopped from outside** leaves its `.oadec-*.tmp` file. Nothing reads
   it, and it can be deleted once no oadec runs in the folder.
 - **Files that belong together**, the mono files of `--split-mono`, the files

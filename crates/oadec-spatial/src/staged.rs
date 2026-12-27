@@ -4,8 +4,8 @@
 //! was at its name as it was. So nothing is written at the name: a
 //! [`Staged`] is a new file in the folder of the output, under a name of its
 //! own, and [`publish_all`] moves it, or the files of a set together, onto
-//! the names asked for once every byte is on the disk. What did not get to
-//! its end can be kept beside the name instead ([`Staged::keep_partial`]),
+//! the names asked for once all of it is written; bytes that take the place
+//! of another file's are put on the disk first. What did not get to its end can be kept beside the name instead ([`Staged::keep_partial`]),
 //! and a [`Staged`] that is dropped removes the file it made and no other.
 //! [`settle`] decides between the two for a whole output.
 //!
@@ -179,8 +179,11 @@ pub struct Staged {
     /// written as it is opened.
     temp: Option<PathBuf>,
     /// A second handle of the file made, to put its bytes on the disk with
-    /// once its writer has closed it.
+    /// once its writer has closed it. It is let go of before the file is
+    /// moved.
     file: Option<File>,
+    /// The bytes of the file are on the disk.
+    synced: bool,
     /// The file names the ones after it in its set, up to the next root.
     root: bool,
     /// A link at the name is replaced and not followed.
@@ -222,6 +225,7 @@ impl Staged {
                 target: path.to_path_buf(),
                 temp: None,
                 file: None,
+                synced: false,
                 root: false,
                 over_link: false,
                 astray: false,
@@ -275,6 +279,7 @@ impl Staged {
             target,
             temp: Some(temp),
             file: None,
+            synced: false,
             root: false,
             over_link: false,
             astray: false,
@@ -316,13 +321,12 @@ impl Staged {
 
     /// Writes `text` as the whole of the file. What is written as it is
     /// opened has its text already.
-    fn rewrite(&self, text: &str) -> io::Result<()> {
+    fn rewrite(&mut self, text: &str) -> io::Result<()> {
         let Some(temp) = &self.temp else {
             return Ok(());
         };
-        let mut file = File::create(temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
+        self.synced = false;
+        File::create(temp)?.write_all(text.as_bytes())
     }
 
     /// Puts the bytes of the file on the disk, once its writer has closed
@@ -330,20 +334,28 @@ impl Staged {
     ///
     /// # Errors
     /// What the system says: the file is then not known to be whole.
-    pub fn sync(&mut self) -> io::Result<()> {
-        let Some(file) = self.file.take() else {
+    fn sync(&mut self) -> io::Result<()> {
+        let Some(temp) = self.temp.as_ref().filter(|_| !self.synced) else {
             return Ok(());
+        };
+        step("sync", temp, &self.target)?;
+        let file = match self.file.take() {
+            Some(file) => file,
+            None => OpenOptions::new().write(true).open(temp)?,
         };
         match file.sync_all() {
             Err(e)
-                if matches!(
+                if !matches!(
                     e.kind(),
                     io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
                 ) =>
             {
+                Err(e)
+            }
+            _ => {
+                self.synced = true;
                 Ok(())
             }
-            r => r,
         }
     }
 
@@ -351,24 +363,37 @@ impl Staged {
     /// it. A partial file of an earlier run there is replaced; a name that
     /// is taken by anything but a file, that `refuses` (the input of the
     /// run), that is closed to writing or that cannot be moved onto is passed
-    /// over for the next number. `Err` is the name the file was made under,
-    /// where no name could be had: it is left there, and the caller says so.
+    /// over for the next number, as is one whose file would be replaced by
+    /// bytes that cannot be put on the disk first. `Err` is the name the file
+    /// was made under, where no name could be had: it is left there, and the
+    /// caller says so.
     pub fn keep_partial(
         mut self,
         at_the_end: bool,
         refuses: impl Fn(&Path) -> bool,
     ) -> Result<PathBuf, PathBuf> {
-        let _ = self.sync();
-        let Some(temp) = self.temp.take() else {
+        let Some(temp) = self.temp.clone() else {
             return Ok(self.asked.clone());
         };
         for k in PARTIALS {
             let name = numbered_partial(&self.target, at_the_end, k);
-            if can_be_partial(&name, &refuses) && std::fs::rename(&temp, &name).is_ok() {
-                sync_folder(&name);
+            if !can_be_partial(&name, &refuses) {
+                continue;
+            }
+            let replaces = is_there(&name);
+            if replaces && self.sync().is_err() {
+                continue;
+            }
+            self.file = None;
+            if std::fs::rename(&temp, &name).is_ok() {
+                self.temp = None;
+                if replaces {
+                    sync_folder(&name);
+                }
                 return Ok(name);
             }
         }
+        self.temp = None;
         Err(temp)
     }
 
@@ -379,6 +404,11 @@ impl Staged {
     pub fn discard(mut self) -> Option<String> {
         self.file = None;
         crate::remove_taken_back(&self.temp.take()?)
+    }
+
+    /// Whether the move onto the name ends what is there.
+    fn replaces(&self) -> bool {
+        !self.is_direct() && is_there(&self.target)
     }
 
     /// Whether a file is at the name that this run may move.
@@ -484,14 +514,17 @@ impl Drop for Staged {
 }
 
 /// A set that could not be moved onto its names. Every name has what it had
-/// before, but for those `lines` tells of, and the files are handed back to be
-/// kept or dropped.
+/// before, but for those `lines` tells of, and the files are handed back: to be
+/// kept or dropped where they are whole, and to be dropped where they are not.
 #[derive(Debug)]
 pub struct NotPublished {
     /// The name asked for that could not be had.
     pub asked: PathBuf,
     /// Why.
     pub error: io::Error,
+    /// Whether the files are whole: a move failed. Where the bytes of one did
+    /// not get to the disk, nothing was moved and they are not known to be.
+    pub whole: bool,
     /// The files of the set, in their order.
     pub files: Vec<Staged>,
     /// A line for each name that could not be given back what it had, and
@@ -499,10 +532,17 @@ pub struct NotPublished {
     pub lines: Vec<String>,
 }
 
-/// Moves the files of a set onto their names, in their order, once the
-/// bytes of all of them are on the disk. Where one cannot be moved, those
-/// moved before it are taken back: the names hold the old set or the new
-/// one. A run killed between two moves can leave some of each; the old files
+/// Moves the files of a set onto their names, in their order. Where one
+/// cannot be moved, those moved before it are taken back: the names hold the
+/// old set or the new one.
+///
+/// Where something is at one of the names, the bytes of every file of the set
+/// are put on the disk before anything is moved: the power can go at any
+/// moment without costing the old set and the new one both. Names that are
+/// new have nothing to lose, and the system writes their files out in its own
+/// time.
+///
+/// A run killed between two moves can leave some of each; the old files
 /// are then still beside them, as `<name>.oadec-old-<process>-<n>`. Gives a
 /// line for each old file that could not be removed from there.
 ///
@@ -513,20 +553,27 @@ pub struct NotPublished {
 /// # Errors
 /// [`NotPublished`], with the files.
 pub fn publish_all(mut files: Vec<Staged>) -> Result<Vec<String>, Box<NotPublished>> {
-    let mut failed = None;
-    for (k, file) in files.iter_mut().enumerate() {
-        if let Err(e) = file.sync() {
-            failed = Some((k, e));
-            break;
+    let replaces = files.iter().any(Staged::replaces);
+    if replaces {
+        for k in 0..files.len() {
+            if let Err(error) = files[k].sync() {
+                return Err(Box::new(NotPublished {
+                    asked: files[k].asked.clone(),
+                    error,
+                    whole: false,
+                    files,
+                    lines: Vec::new(),
+                }));
+            }
         }
+    }
+    for file in &mut files {
+        file.file = None;
     }
     let mut lines = Vec::new();
     let mut old: Vec<Option<PathBuf>> = vec![None; files.len()];
     let mut moved = vec![false; files.len()];
-    if failed.is_none() {
-        failed = move_all(&mut files, &mut old, &mut moved, &mut lines).err();
-    }
-    if let Some((k, error)) = failed {
+    if let Err((k, error)) = move_all(&mut files, &mut old, &mut moved, &mut lines) {
         let mut end = files.len();
         while end > 0 {
             let root = files[..end].iter().rposition(|file| file.root);
@@ -538,13 +585,14 @@ pub fn publish_all(mut files: Vec<Staged>) -> Result<Vec<String>, Box<NotPublish
         return Err(Box::new(NotPublished {
             asked: files[k].asked.clone(),
             error,
+            whole: true,
             files,
             lines,
         }));
     }
     for (file, old) in files.iter_mut().zip(old) {
         lines.extend(old.and_then(|old| file.drop_old(&old)));
-        if file.temp.take().is_some() {
+        if file.temp.take().is_some() && replaces {
             sync_folder(&file.target);
         }
     }
@@ -612,6 +660,14 @@ fn take_back(
             files[0].put_back(&old)
         });
     }
+}
+
+/// Whether anything is at `name`, which counts as yes where the system does
+/// not say.
+fn is_there(name: &Path) -> bool {
+    !name
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 /// Whether partial output may be moved onto `name`: no file is there, or one
@@ -778,7 +834,7 @@ fn keep_set(
 /// What became of the files of an output once they were closed.
 #[derive(Debug, Default)]
 pub struct Settled {
-    /// Where each file is, in their order.
+    /// Where each file is, in their order; none where they were taken back.
     pub delivered: Vec<Delivered>,
     /// A line for each old file that could not be put back or removed.
     pub lines: Vec<String>,
@@ -787,10 +843,11 @@ pub struct Settled {
     pub error: Option<io::Error>,
 }
 
-/// Ends an output whose `files` are closed and on the disk: they take the
-/// names asked for together, or, where the output is `cut`, they are kept
-/// beside them. A set that cannot be moved onto its names is kept beside them
-/// too, since it is whole, and is an error that says where it is. No file is
+/// Ends an output whose `files` are closed: they take the names asked for
+/// together, or, where the output is `cut`, they are kept beside them. A set
+/// that cannot be moved onto its names is kept beside them too, since it is
+/// whole, and is an error that says where it is. One whose bytes cannot be put
+/// on the disk is a failed write, and is taken back ([`publish_all`]). No file is
 /// kept under a name that `refuses`, which is the input's.
 pub fn settle(files: Vec<Closed>, cut: Option<Cut>, refuses: impl Fn(&Path) -> bool) -> Settled {
     let mut settled = Settled::default();
@@ -819,6 +876,10 @@ pub fn settle(files: Vec<Closed>, cut: Option<Cut>, refuses: impl Fn(&Path) -> b
                     partial: None,
                 })
                 .collect();
+        }
+        Err(failed) if !failed.whole => {
+            settled.lines = discard_all(failed.files);
+            settled.error = Some(crate::writing(&failed.asked, failed.error));
         }
         Err(failed) => {
             let failed = *failed;
@@ -1770,6 +1831,139 @@ mod tests {
         }
     }
 
+    /// How many files `run` puts on the disk. Not one goes there after the
+    /// first move.
+    fn put_on_the_disk<T>(run: impl FnOnce() -> T) -> (usize, T) {
+        let steps = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = steps.clone();
+        let on = move |what: &str, _: &Path, _: &Path| {
+            seen.borrow_mut().push(what.to_string());
+            Ok(())
+        };
+        let r = with_steps(on, run);
+        let steps = steps.borrow();
+        let moved = steps.iter().position(|s| s == "move" || s == "link");
+        let after = &steps[moved.unwrap_or(steps.len())..];
+        assert!(!after.iter().any(|s| s == "sync"), "{steps:?}");
+        (steps.iter().filter(|s| *s == "sync").count(), r)
+    }
+
+    /// The bytes of a file are put on the disk before it takes the place of
+    /// another, those of every file of its set with it, and are left to the
+    /// system where every name is new. Partial files are held to the same.
+    #[test]
+    fn r19_p2_only_what_takes_the_place_of_a_file_is_put_on_the_disk() {
+        let dir = temp("on-the-disk");
+        let path = dir.join("out.wav");
+        let whole = || publish_all(vec![staged(&path, b"new")]).unwrap();
+        assert_eq!(put_on_the_disk(whole).0, 0, "a new name");
+        assert_eq!(put_on_the_disk(whole).0, 1, "a file is there");
+        let partial = || staged(&path, b"half").keep_partial(false, |_| false);
+        let (synced, kept) = put_on_the_disk(partial);
+        assert_eq!((synced, kept), (0, Ok(dir.join("out.partial.wav"))));
+        let (synced, kept) = put_on_the_disk(partial);
+        assert_eq!((synced, kept), (1, Ok(dir.join("out.partial.wav"))));
+
+        let film = dir.join("film");
+        for (cut, base) in [(None, "film"), (Some(Cut::Input), "film.partial")] {
+            let settled = || settle(vec![damf_set(&film, "new")], cut, |_| false);
+            assert_eq!(put_on_the_disk(settled).0, 0, "{base}: new names");
+            assert_eq!(put_on_the_disk(settled).0, 3, "{base}: a set is there");
+            for end in [".atmos", ".atmos.metadata", ".atmos.audio"] {
+                for name in names(&dir) {
+                    if name.starts_with(&format!("{base}.atmos")) {
+                        std::fs::remove_file(dir.join(name)).unwrap();
+                    }
+                }
+                std::fs::write(dir.join(format!("{base}{end}")), b"old").unwrap();
+                let (synced, settled) = put_on_the_disk(settled);
+                assert_eq!(synced, 3, "{base}: only {end} is there");
+                assert!(settled.error.is_none() && settled.lines.is_empty());
+                assert_eq!(set_at(&dir, base), Ok(Some("new".into())));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A header that is written anew for its partial names is put on the
+    /// disk anew, where the names are taken.
+    #[test]
+    fn r19_p2_a_header_written_again_is_put_on_the_disk_again() {
+        let dir = temp("header-again");
+        let film = dir.join("film");
+        for cut in [None, Some(Cut::Input)] {
+            settle(vec![damf_set(&film, "old")], cut, |_| false);
+        }
+        let synced = std::rc::Rc::new(RefCell::new(0));
+        let count = synced.clone();
+        let audio = dir.join("film.atmos.audio");
+        let on = move |what: &str, _: &Path, to: &Path| {
+            *count.borrow_mut() += usize::from(what == "sync");
+            if what == "move" && to == audio {
+                return Err(refused());
+            }
+            Ok(())
+        };
+        let settled = with_steps(on, || settle(vec![damf_set(&film, "new")], None, |_| false));
+        assert!(settled.error.is_some());
+        assert_eq!(*synced.borrow(), 3 + 1);
+        assert_eq!(set_at(&dir, "film"), Ok(Some("old".into())));
+        assert_eq!(set_at(&dir, "film.partial"), Ok(Some("new".into())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file whose bytes do not get to the disk is a failed write and no
+    /// refused move: nothing takes the names, nothing is kept as whole, and
+    /// the error names the file. A partial one leaves the earlier partial
+    /// file and takes a name that is new.
+    #[test]
+    fn r19_p2_bytes_that_do_not_get_to_the_disk_take_the_place_of_nothing() {
+        let dir = temp("not-on-the-disk");
+        let film = dir.join("film");
+        let refuse = |end: &'static str| {
+            move |what: &str, _: &Path, to: &Path| {
+                let it = what == "sync" && to.to_string_lossy().ends_with(end);
+                if it { Err(refused()) } else { Ok(()) }
+            }
+        };
+        settle(vec![damf_set(&film, "old")], None, |_| false);
+        for end in [".atmos", ".atmos.metadata", ".atmos.audio"] {
+            let settled = with_steps(refuse(end), || {
+                settle(vec![damf_set(&film, "new")], None, |_| false)
+            });
+            let said = settled.error.unwrap().to_string();
+            let file = dir.join(format!("film{end}"));
+            assert_eq!(
+                said,
+                format!("writing {}: refused by the test", file.display())
+            );
+            assert!(settled.delivered.is_empty() && settled.lines.is_empty());
+            assert_eq!(names(&dir).len(), 3, "{:?}", names(&dir));
+            assert_eq!(set_at(&dir, "film"), Ok(Some("old".into())));
+        }
+        let part = || settle(vec![damf_set(&film, "part")], Some(Cut::Input), |_| false);
+        part();
+        let settled = with_steps(refuse(".partial.atmos.audio"), part);
+        assert_eq!(
+            settled.delivered[0].path,
+            dir.join("film.partial-2.atmos"),
+            "{settled:?}"
+        );
+        for base in ["film.partial", "film.partial-2"] {
+            assert_eq!(set_at(&dir, base), Ok(Some("part".into())), "{base}");
+        }
+        let path = dir.join("out.wav");
+        let keep = |bytes: &[u8]| staged(&path, bytes).keep_partial(false, |_| false);
+        keep(b"earlier").unwrap();
+        let kept = with_steps(refuse("out.wav"), || keep(b"later"));
+        assert_eq!(kept, Ok(dir.join("out.partial-2.wav")));
+        assert_eq!(
+            std::fs::read(dir.join("out.partial.wav")).unwrap(),
+            b"earlier"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What a run leaves that is killed before any one step of the moves of
     /// its sets, with links and without: each name has an old set, a new one
     /// or no root, and every old byte is in the folder.
@@ -1870,6 +2064,9 @@ mod tests {
                 let count = std::rc::Rc::new(std::cell::Cell::new(0));
                 let steps = count.clone();
                 let on = move |what: &str, _: &Path, _: &Path| {
+                    if what == "sync" {
+                        return Ok(());
+                    }
                     let k = steps.replace(steps.get() + 1);
                     if k == refuse || what == "link" && !links {
                         return Err(refused());

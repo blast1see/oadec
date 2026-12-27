@@ -1202,16 +1202,11 @@ impl NewFile {
     /// When its last bytes cannot be written, or its name cannot be had; the
     /// error of the second says where the file is.
     pub fn finish(self, cut: Option<Cut>) -> io::Result<Delivered> {
-        let Self {
-            mut staged,
-            out,
-            input,
-        } = self;
+        let Self { staged, out, input } = self;
         let file = out
             .into_inner()
             .map_err(|e| writing(staged.asked(), e.into_error()))?;
         drop(file);
-        staged.sync().map_err(|e| writing(staged.asked(), e))?;
         let mut settled = input.settle(vec![Closed::file(staged, false)], cut);
         match settled.error {
             Some(e) => Err(e),
@@ -1620,12 +1615,12 @@ impl PcmFile {
         }
     }
 
-    /// Closes the files and puts their bytes on the disk: they are whole then
-    /// and not yet under their names ([`PcmFile::finish_together`]).
+    /// Closes the files: they are whole then and not yet under their names
+    /// ([`PcmFile::finish_together`]).
     ///
     /// # Errors
-    /// When a file cannot be closed or its bytes do not reach the disk; every
-    /// file of the output is taken back then.
+    /// When a file cannot be closed; every file of the output is taken back
+    /// then.
     pub fn seal(&mut self) -> io::Result<()> {
         if self.failed {
             return Err(io::Error::other("the output was taken back"));
@@ -1643,12 +1638,7 @@ impl PcmFile {
         }
         // the files after a failed one are closed, and taken back with it
         drop(outs);
-        let synced = closed.and_then(|()| {
-            self.staged
-                .iter_mut()
-                .try_for_each(|file| file.sync().map_err(|e| writing(file.asked(), e)))
-        });
-        self.failing(synced)
+        self.failing(closed)
     }
 
     /// Ends outputs of one input that make a whole together, the parts of a

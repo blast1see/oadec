@@ -600,28 +600,19 @@ impl<E: Events> AdmWriter<E> {
         }
     }
 
-    /// Writes the metadata chunks, patches the sizes, closes the file and
-    /// puts its bytes on the disk: it is whole then and not yet under its
-    /// name ([`settle`]).
+    /// Writes the metadata chunks, patches the sizes and closes the file: it
+    /// is whole then and not yet under its name ([`settle`]).
     ///
     /// # Errors
     /// When the file cannot be written or closed, which names it. It is taken
     /// back then.
     pub fn seal(mut self) -> Result<(AdmSummary, Closed), AdmError> {
         let summary = self.write_out();
-        let Self {
-            mut staged, out, ..
-        } = self;
+        let Self { staged, out, .. } = self;
         // closed before it is taken back or moved, which Windows needs. Its
         // last bytes were written above, or do not matter.
         drop(out.into_parts());
-        let synced = summary.and_then(|summary| {
-            staged
-                .sync()
-                .map_err(|e| crate::writing(staged.asked(), e))?;
-            Ok(summary)
-        });
-        match synced {
+        match summary {
             Ok(summary) => Ok((summary, Closed::file(staged, false))),
             Err(e) => match (e, staged.discard()) {
                 (AdmError::Io(error), Some(line)) => Err(AdmError::NotTakenBack {

@@ -631,15 +631,15 @@ impl DamfWriter {
         Ok(())
     }
 
-    /// Closes the files and puts their bytes on the disk: they are whole then
-    /// and not yet under their names ([`settle`]). A metadata-only writer
+    /// Closes the files: they are whole then and not yet under their names
+    /// ([`settle`]). A metadata-only writer
     /// reports zero audio frames.
     ///
     /// # Errors
     /// When a file cannot be written or closed: every file made is taken back.
     pub fn seal(self) -> Result<(DamfSummary, Closed), DamfError> {
         let Self {
-            mut staged,
+            staged,
             header,
             mut atmos,
             audio,
@@ -661,9 +661,6 @@ impl DamfWriter {
             let written = atmos.write_all(header.text(&paths).as_bytes());
             drop(atmos);
             written.map_err(named(0))?;
-            for (k, file) in staged.iter_mut().enumerate() {
-                file.sync().map_err(named(k))?;
-            }
             Ok(frames)
         })();
         let frames = match closed {
