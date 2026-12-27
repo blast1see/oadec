@@ -978,6 +978,30 @@ fn r19_p1_a_target_named_as_partial_output_of_another_is_refused() {
             "--loss-report",
             "o.partial.atmos",
         ),
+        (
+            "decode",
+            &mlp,
+            &["--format", "damf", "--metadata-only"],
+            "o",
+            "--report",
+            "o.partial.atmos",
+        ),
+        (
+            "decode",
+            &mlp,
+            &["--format", "damf", "--metadata-only"],
+            "o",
+            "--events",
+            "o.partial.atmos",
+        ),
+        (
+            "decode",
+            &mlp,
+            &["--format", "damf", "--metadata-only"],
+            "r.partial",
+            "--report",
+            "r.atmos",
+        ),
         // the report has a partial name too
         ("decode", &thd, &[], "r.partial.json", "--report", "r.json"),
         ("thd-demux", &thd, &[], "o.thd", "--core", "o.partial.thd"),
@@ -1010,15 +1034,26 @@ fn r19_p1_a_target_named_as_partial_output_of_another_is_refused() {
         }
     }
     // standard output, redirected to a partial name
-    let clash = std::fs::File::create(dir.join("o.partial.wav")).unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_oadec"))
-        .args(["decode", s(&thd), "-o", s(&dir.join("o.wav")), "--json"])
-        .stdout(clash)
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(2));
-    assert_eq!(names(&dir), ["o.partial.wav"]);
+    for (args, input) in [
+        (&["decode", "--json"][..], &thd),
+        (&["thd-demux"], &thd),
+        (&["repair"], &ec3),
+        (&["eac3-joc-config", "--dmx-config", "3"], &ec3),
+        (&["eac3-joc-offset", "--offset-ts-bits", "3"], &ec3),
+        (&["eac3-ecpl-inject"], &coupled),
+    ] {
+        let clash = std::fs::File::create(dir.join("o.partial.wav")).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_oadec"))
+            .args(args)
+            .args([s(input), "-o", s(&dir.join("o.wav"))])
+            .stdout(clash)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {said}");
+        assert!(said.contains("against standard output"), "{args:?}: {said}");
+        assert_eq!(names(&dir), ["o.partial.wav"], "{args:?}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

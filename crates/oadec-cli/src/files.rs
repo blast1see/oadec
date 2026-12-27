@@ -157,6 +157,10 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
                 }
                 for report in &reports {
                     crate::events::distinct(report, &audio)?;
+                    partial_names_apart(report, &audio)?;
+                }
+                for path in &audio {
+                    partial_names_apart(path, &reports)?;
                 }
                 return check_paths(&reports, input, &hrir, stdin, stdout);
             }
@@ -206,7 +210,7 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
         ),
         Command::ThdDemux { file, output, core } => {
             let writes: Vec<_> = std::iter::once(output).chain(core).cloned().collect();
-            check_paths(&writes, Some(file), &[], false, false)
+            check_paths(&writes, Some(file), &[], false, true)
         }
         Command::Eac3EcplInject {
             file, output, plan, ..
@@ -215,14 +219,14 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
             Some(file),
             plan.as_slice(),
             false,
-            false,
+            true,
         ),
         Command::Repair { file, output, .. } => {
             check_paths(std::slice::from_ref(output), Some(file), &[], false, true)
         }
         Command::Eac3JocConfig { file, output, .. }
         | Command::Eac3JocOffset { file, output, .. } => {
-            check_paths(std::slice::from_ref(output), Some(file), &[], false, false)
+            check_paths(std::slice::from_ref(output), Some(file), &[], false, true)
         }
         _ => Ok(()),
     }
@@ -286,20 +290,7 @@ fn check_paths(
             })?;
         }
         crate::events::distinct(path, &writes[..index])?;
-        for other in writes.iter().chain(others) {
-            // as it is named, and as a link leads to it
-            for name in [Some(other.clone()), location(other).ok().flatten()] {
-                if let Some(whole) = name.as_deref().and_then(whole_name)
-                    && OutputGuard::check_distinct(path, &whole).is_err()
-                {
-                    anyhow::bail!(
-                        "{} is a name partial output of {} is kept under",
-                        other.display(),
-                        path.display()
-                    );
-                }
-            }
-        }
+        partial_names_apart(path, writes.iter().chain(others))?;
         if let Some(input) = &redirected_in {
             input
                 .check_open_target(path)
@@ -310,6 +301,29 @@ fn check_paths(
                 output.check_open_target(&name).with_context(|| {
                     format!("checking {} against standard output", name.display())
                 })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that none of `others` has a name that partial output of `path` is
+/// kept under.
+fn partial_names_apart<'a>(
+    path: &Path,
+    others: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<()> {
+    for other in others {
+        // as it is named, and as a link leads to it
+        for name in [Some(other.clone()), location(other).ok().flatten()] {
+            if let Some(whole) = name.as_deref().and_then(whole_name)
+                && OutputGuard::check_distinct(path, &whole).is_err()
+            {
+                anyhow::bail!(
+                    "{} is a name partial output of {} is kept under",
+                    other.display(),
+                    path.display()
+                );
             }
         }
     }

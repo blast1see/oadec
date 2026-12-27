@@ -273,10 +273,11 @@ impl Staged {
             let free = match name.symlink_metadata() {
                 Ok(m) => {
                     let closed = |e: io::Error| e.kind() == io::ErrorKind::PermissionDenied;
+                    // the input is not opened to write, not even to look
                     m.is_file()
                         && !m.permissions().readonly()
-                        && !open_to_write(&name).is_err_and(closed)
                         && !refuses(&name)
+                        && !open_to_write(&name).is_err_and(closed)
                 }
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
             };
@@ -314,7 +315,7 @@ impl Staged {
         if !keep_old || !there {
             return rename_patiently(temp, &self.target).map(|()| None);
         }
-        let (old, linked) = keep_aside(&self.target)?;
+        let (old, linked) = keep_aside(&self.target, lines)?;
         rename_patiently(temp, &self.target).inspect_err(|_| {
             lines.extend(if linked {
                 self.drop_old(&old)
@@ -451,6 +452,7 @@ pub fn publish_all(mut files: Vec<Staged>) -> Result<Vec<String>, Box<NotPublish
 /// # Errors
 /// The system's refusal to open it to write.
 pub fn open_to_write(path: &Path) -> io::Result<Metadata> {
+    step("open", path, path)?;
     match OpenOptions::new().write(true).open(path) {
         Ok(file) => file.metadata(),
         // a sharing or a lock violation; a file that is read-only is refused
@@ -585,8 +587,9 @@ fn spare_name(target: &Path) -> PathBuf {
 /// Gives the file at `target` a name that no file has, and says whether it
 /// has its own too: a file system without links has the file moved. Nothing
 /// says that a file under such a name may be deleted, since it can be the
-/// last copy after a run that was killed.
-fn keep_aside(target: &Path) -> io::Result<(PathBuf, bool)> {
+/// last copy after a run that was killed. `lines` is told of an empty file
+/// that stays under one, which is no old file.
+fn keep_aside(target: &Path, lines: &mut Vec<String>) -> io::Result<(PathBuf, bool)> {
     let taken = |e: &io::Error| e.kind() == io::ErrorKind::AlreadyExists;
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -610,7 +613,14 @@ fn keep_aside(target: &Path) -> io::Result<(PathBuf, bool)> {
         return match rename_patiently(target, &old) {
             Ok(()) => Ok((old, false)),
             Err(e) => {
-                let _ = std::fs::remove_file(&old);
+                let removed = step("remove", &old, &old).and_then(|()| std::fs::remove_file(&old));
+                lines.extend(removed.err().map(|e| {
+                    format!(
+                        "warning: {} is an empty file that could not be removed, and not the file at {}, which stays: {e}",
+                        old.display(),
+                        target.display()
+                    )
+                }));
                 Err(e)
             }
         };
@@ -1114,6 +1124,65 @@ mod tests {
             }
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// The empty file that holds the name of an old one goes where the old one
+    /// cannot be moved, and is said to be no old file where it stays.
+    #[test]
+    fn r19_p1_an_empty_file_that_stays_is_not_taken_for_the_old_one() {
+        for stays in [false, true] {
+            let dir = temp("empty");
+            let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+            std::fs::write(&a, b"old a").unwrap();
+            let set = vec![staged(&a, b"new a"), staged(&b, b"new b")];
+            let from_a = a.clone();
+            let on = move |what: &str, from: &Path, _: &Path| match what {
+                "link" => Err(refused()),
+                "move" if from == from_a => Err(refused()),
+                "remove" if stays => Err(refused()),
+                _ => Ok(()),
+            };
+            let failed = with_steps(on, || publish_all(set)).unwrap_err();
+            let lines = failed.lines.clone();
+            drop(failed);
+            assert_eq!(std::fs::read(&a).unwrap(), b"old a");
+            let there = names(&dir);
+            if stays {
+                assert_eq!(there.len(), 2, "{there:?}");
+                assert_eq!(std::fs::read(dir.join(&there[1])).unwrap(), b"");
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                assert!(lines[0].contains(&there[1]), "{lines:?}");
+                assert!(lines[0].contains("is an empty file"), "{lines:?}");
+            } else {
+                assert_eq!(there, ["a.wav"]);
+                assert!(lines.is_empty(), "{lines:?}");
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// A partial name that is the input is passed over without the input
+    /// being opened to write.
+    #[test]
+    fn r19_p1_the_input_is_not_opened_to_look_for_a_partial_name() {
+        let dir = temp("input-open");
+        let input = dir.join("out.partial.wav");
+        std::fs::write(&input, b"input").unwrap();
+        std::fs::write(dir.join("out.partial-2.wav"), b"earlier").unwrap();
+        let file = staged(&dir.join("out.wav"), b"new");
+        let opened = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        let on = move |what: &str, path: &Path, _: &Path| {
+            if what == "open" {
+                seen.borrow_mut().push(path.to_path_buf());
+            }
+            Ok(())
+        };
+        let kept = with_steps(on, || file.keep_partial(false, |name| name == input)).unwrap();
+        assert_eq!(kept, dir.join("out.partial-2.wav"));
+        assert_eq!(*opened.borrow(), [kept]);
+        assert_eq!(std::fs::read(&input).unwrap(), b"input");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A partial name that is closed to writing is passed over.

@@ -24,7 +24,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use oadec_eac3::FrameHeader;
 use oadec_engine::output::{Cut, NewFile, OutputGuard, access_units_end_short};
-use oadec_truehd::{AuHeader, MajorSync};
+use oadec_truehd::{AuHeader, Extractor, MajorSync};
 
 /// Read window. Large enough for any access unit or syncframe with room to
 /// look one unit ahead.
@@ -97,11 +97,34 @@ fn begins_a_unit(units: &[u8], left: &[u8]) -> bool {
             || MajorSync::pattern_at(&left[at..]).is_some()
     };
     match core_len(left, 0) {
-        Some(len) => len > left.len() && !(1..left.len()).any(whole),
+        Some(len) => {
+            len > left.len()
+                && !(1..left.len()).any(|at| whole(at) || units_follow(units, left, at))
+        }
         // the sync word, or its first byte, and not the header it opens
         None if left.len() < 8 && SYNC.starts_with(&left[..left.len().min(2)]) => true,
         None => access_units_end_short(&[units, left].concat()),
     }
+}
+
+/// Whether two access units or more, whose checks hold, go on from `at` to the
+/// end of `left`. The length of one alone is met by chance in a cut frame.
+fn units_follow(units: &[u8], left: &[u8], at: usize) -> bool {
+    let mut end = at;
+    while let Some(len) = truehd_len(left, end) {
+        end += len;
+    }
+    if end != left.len() {
+        return false;
+    }
+    let mut extractor = Extractor::new();
+    extractor.push(&[units, &left[at..]].concat());
+    let Ok((found, 0)) = extractor.finish() else {
+        return false;
+    };
+    let from = found.partition_point(|unit| unit.offset < units.len() as u64);
+    let behind = &found[from..];
+    behind.len() > 1 && behind[1..].iter().all(|unit| unit.gap_before.is_none())
 }
 
 /// Splits `path` into `truehd` and, when asked for, `core`. Each takes its
@@ -321,6 +344,47 @@ mod tests {
             let left = [&damaged, behind].concat();
             assert!(core_len(&left, 0).unwrap() > left.len());
             assert!(!begins_a_unit(&units, &left));
+        }
+        // or with units behind it that hold no major sync: two and more whose
+        // checks hold, up to the end
+        let mut extractor = Extractor::new();
+        extractor.push(&units);
+        let (found, 0) = extractor.finish().unwrap() else {
+            panic!("a whole stream")
+        };
+        let plain: Vec<&[u8]> = found
+            .iter()
+            .rev()
+            .take_while(|unit| !unit.has_major_sync)
+            .map(|unit| &unit.bytes[..])
+            .collect();
+        let before = &units[..units.len() - plain.iter().map(|unit| unit.len()).sum::<usize>()];
+        let damaged = &damaged[..40];
+        for count in 1..4 {
+            let behind: Vec<u8> = plain[..count]
+                .iter()
+                .rev()
+                .copied()
+                .flatten()
+                .copied()
+                .collect();
+            let left = [damaged, &behind].concat();
+            assert!(core_len(&left, 0).unwrap() > left.len());
+            assert_eq!(begins_a_unit(before, &left), count < 2, "{count} units");
+            let cut = &left[..left.len() - 2];
+            assert!(begins_a_unit(before, cut), "{count} units, cut");
+            // where the check of one does not hold, those behind it are left
+            let mut at = damaged.len();
+            for bad in 0..count {
+                let mut left = left.clone();
+                left[at] ^= 0x10;
+                assert_eq!(
+                    begins_a_unit(before, &left),
+                    count - bad < 3,
+                    "{count} units, number {bad} damaged"
+                );
+                at += plain[count - 1 - bad].len();
+            }
         }
         for left in [
             &[0; 1][..],

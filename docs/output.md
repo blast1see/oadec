@@ -336,7 +336,11 @@ and the event log of `--events`, which is read while it is written.
 - **A file named `*.oadec-old-*` is an earlier output**, and can be the only
   copy of it. A run killed between two of the moves can leave names of both
   sets, and the old files of those it moved under such names: moved back to
-  `<name>`, they are the old set again. A run that could not put a file back
+  `<name>`, they are the old set again. An empty one is none of them, and must
+  not be moved onto a file: where the file system has no hard links it only
+  held the name until the old file was moved to it, and that file is still at
+  `<name>`. Where `<name>` is of 200 bytes or more, the old file is kept as
+  `.oadec-old-<process>-<n>` alone. A run that could not put a file back
   itself says which name has the new file and where the old one is.
 - **Links.** A symbolic link is followed: the file it leads to is replaced,
   and the link stays. Of a file with several hard links only the name given
