@@ -307,10 +307,89 @@ WAVE header is the stream's ([`streaming.md`](streaming.md)).
 ## When output files open
 
 A decode opens its output after it opens the input, recognizes the stream,
-and accepts the job. Until then an existing output keeps its bytes and a
-new output file is left uncreated. Reports are written after the decode
-produces their results. A destination that refers to the named input file
-is refused, including through a link.
+and accepts the job. Reports are written after the decode produces their
+results. A destination that refers to the named input file is refused,
+including through a link.
+
+**The file that is there stays until the new one is whole.** Samples, renders,
+the reports of a decode to samples, `--pipeline-stats`, `--loss-report` and the
+streams of `repair`, `thd-demux` and the `eac3-*` commands are written to a new
+file in the folder of the output, `.oadec-<process>-<n>.tmp`.
+Once the last byte and the sizes in the header are written and on the disk,
+the file is moved onto its name. A run that fails, or that is stopped from
+outside (Ctrl+C, a process killed, the power gone), leaves the earlier file
+byte for byte as it was. Still written in place are the DAMF and ADM files,
+the `--report` of an object output and of `--render`, `verify --trace-fifo`,
+and the event log of `--events`, which is read while it is written.
+
+- **Space.** Until the move the disk holds the old file and the new one: an
+  output that replaces one of its size needs its size free.
+- **A run stopped from outside** leaves its `.oadec-*.tmp` file. Nothing reads
+  it, and it can be deleted once no oadec runs in the folder.
+- **Files that belong together**, the mono files of `--split-mono` and the
+  parts of `--on-layout-change split`, are moved together once all of them
+  are whole; where one cannot be moved, those moved before it are put back.
+  Until all have moved, the old files are kept as
+  `<name>.oadec-old-<process>-<n>`. Members of `-p all` and `--programme all`
+  are moved each on its own, once every one of a run without a report is
+  whole.
+- **A file named `*.oadec-old-*` is an earlier output**, and can be the only
+  copy of it. A run killed between two of the moves can leave names of both
+  sets, and the old files of those it moved under such names: moved back to
+  `<name>`, they are the old set again. An empty one is none of them, and must
+  not be moved onto a file: where the file system has no hard links it only
+  held the name until the old file was moved to it, and that file is still at
+  `<name>`. Where `<name>` is of 200 bytes or more, the old file is kept as
+  `.oadec-old-<process>-<n>` alone. A run that could not put a file back
+  itself says which name has the new file and where the old one is.
+- **Links.** A symbolic link is followed: the file it leads to is replaced,
+  and the link stays. Of a file with several hard links only the name given
+  gets the new file; the others keep the old one.
+- **Devices, named pipes and named data streams of a Windows file** have no
+  name a file can be moved onto, and are written as they are opened; what a
+  failed run wrote there stays. `film.wav::$DATA` is the file `film.wav`.
+- **A name that ends in a separator** is that of a folder, and is refused.
+- **A file closed to writing** is refused before the decode, as is a folder in
+  which no file can be made. On Unix the new file has the mode of the one it
+  replaces; on Windows it has the permissions the folder gives a new file.
+- **A file another program holds**, however it shares it, cannot be replaced
+  on Windows, unless it lets the file be deleted. The decode runs, and the move
+  is tried again for a little over a second; then the whole output is kept beside
+  its name as below, the error says where, and the run exits 2.
+
+**Partial output has a name of its own**: `.partial` before the extension,
+`film.partial.wav` (`film.partial` for a name without one), and
+`film.partial-2.wav` (up to `-9`) where that name is taken by the input, by a
+file closed to writing or by what is no file. The number of a part and the
+label of a channel or a member are no extension: `film.002.partial`,
+`film.p0.partial`. An earlier partial file is replaced. No other file of the
+command may have a name partial output of one of its files can take: `-o
+film.wav --report film.partial.wav` is refused before anything is opened, and
+so are such names of an HRIR, of an `eac3-ecpl-inject` plan and of a file
+standard output is redirected to. `film.wav` is not touched. A warning
+says where the output is and why:
+
+```text
+warning: the output is partial (the input ends inside its last unit): film.partial.wav
+```
+
+| The output is partial where | Exit code |
+|---|---|
+| the decode could not go on after samples were written | 2 |
+| it ends where the channels or the sampling frequency of the stream changed | 7 |
+| the input ends inside its last frame or access unit: a copy or a download that was cut | as without it |
+| it is whole and its name could not be had (above) | 2 |
+
+With `--split-mono` and `--on-layout-change split` every file of the output is
+partial then. An output of full length is no partial one: a decode that
+concealed a damaged frame (exit 7) takes the name asked for. An output
+without a sample leaves no file. The end of the input is told from its last
+bytes, of a pipe as of a file, so an input cut exactly between two units reads
+as whole, and so does one cut between an E-AC-3 independent frame and its
+dependent one, or a TrueHD one cut after a damaged unit with no major sync
+between. Padding and tags behind the last unit cut nothing off, but for a tag
+of less than 20 bytes behind a TrueHD stream. A repair copies the cut unit with the rest, and its output is
+whole.
 
 On Windows, oadec checks a named input without blocking other writers.
 A different destination that shares its creation time and is already
@@ -330,13 +409,14 @@ With `-p all --split-mono`, the first decoded frame gives each
 presentation's actual output channels and thus its final file names.
 The channel paths are checked before opening the files of that
 presentation. A collision in a later presentation can take back the
-files already opened by the decode. With `-p all --json` or
+new files already opened by the decode. With `-p all --json` or
 `--report`, a collision fails its member while the others can proceed.
 
 ## When writing fails
 
-A write that fails takes back every file of what it ends, finished or not,
-and the run says why in the line of its error, which names the file it
+A write that fails takes back every file of what it ends, finished or not
+(for all but DAMF and ADM these are the new files beside the names, and
+earlier files stay as they were), and the run says why in the line of its error, which names the file it
 could not make, or could not write or close (`writing <file>: <reason>`)
 (exit 2). Writing is the making
 of a file, every write to it, and its closing, where the sizes go into the
@@ -351,7 +431,7 @@ container (`pcm`, `wav` and the RF64 a `wav` becomes, `caf`, `w64`), with
 | one file | the file |
 | `--split-mono` | the file of every channel |
 | `--on-layout-change split` | every part, the ones closed before too |
-| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation |
+| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation; one that is whole and cannot have its name is no failed write, is kept beside it, and leaves the others theirs |
 | `-p all` with `--json` or `--report`, of a file or a pipe, and `--programme all` (read as they arrive) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
 | DAMF | the three files of the set |
 | ADM | the file |
@@ -366,23 +446,21 @@ mend it, since what failed is the writing; and the commonest failure, a full
 disk, is one the space of the files given back helps. A refused stream or
 one that holds nothing leaves no output of the run. Without taking back a
 failed write, the run would leave a file of samples it could not stand
-behind. A run stopped from outside (Ctrl+C,
-a process killed, the power gone) sees nothing and takes nothing back: what
-it wrote stays, under a header whose sizes are those it went out with, 0 in
-a WAVE file.
+behind. A run stopped from outside sees nothing and takes nothing back: what
+it wrote stays, in the new file beside the name, or, of a DAMF set or an ADM
+file, under its name with the sizes its header went out with.
 
 **What it does not take.** A file the run did not make is not taken back:
 where a DAMF set's second file cannot be made, an audio file of the same name
-there before stays. A file the run made over one of the same name is not that
-file any more: making it emptied the one that was there, as it always did, so
-a failed write over the output of an earlier run leaves neither. Nor does a
+there before stays. A DAMF or ADM file made over one of the same name is not
+that file any more: making it emptied the one that was there. Nor does a
 decode that fails on its stream take its files back: one that cannot read
 its input to the end, or cannot go on decoding it, has written what it
-decoded, sample for sample, and closes its files on that with their sizes
-(exit 2, or 7 where the run delivers what came before a change of
-configuration, [`exit-codes.md`](exit-codes.md)). Where one of them cannot be
-closed, that is a failed write, and the table above holds: every part, every
-presentation goes. Standard output (`-o -`) is one stream that is gone once
+decoded, sample for sample, and closes its files on that with their sizes,
+as partial output (above; exit 2, or 7 where the run delivers what came before
+a change of configuration, [`exit-codes.md`](exit-codes.md)). Where one of them
+cannot be closed, that is a failed write, and the table above holds for it.
+Standard output (`-o -`) is one stream that is gone once
 written: a write that fails there ends the run, as a receiver that closes it
 does ([`streaming.md`](streaming.md)).
 

@@ -27,8 +27,7 @@
 // A command that prints as it goes and is not offered as a call.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -37,6 +36,31 @@ use oadec_eac3::frame::{Frame, Noise, Options as FrameOptions};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC};
 
 use oadec_engine::eac3::for_each_frame;
+use oadec_engine::output::{Cut, NewFile, OutputGuard, ends_inside_a_unit};
+
+/// The file a rewrite of the stream at `path` is written to, for the output
+/// `out`: it takes that name when it is whole ([`end_rewrite`]), and a
+/// rewrite that fails leaves nothing.
+pub(crate) fn begin_rewrite(path: &Path, out: &Path) -> Result<NewFile> {
+    let input = std::fs::File::open(path)
+        .and_then(|file| OutputGuard::for_open_input(&file))
+        .with_context(|| format!("opening {}", path.display()))?;
+    NewFile::create(out, input).with_context(|| out.display().to_string())
+}
+
+/// Every frame of the stream at `path`, `frames` of them, is in `sink`. The
+/// rewrite of a stream that ends inside a frame lacks that frame, and is kept
+/// as partial; that of a file without a frame is refused.
+pub(crate) fn end_rewrite(sink: NewFile, path: &Path, frames: u64) -> Result<()> {
+    if frames == 0 {
+        bail!("no whole syncframe in {}", path.display());
+    }
+    let cut = ends_inside_a_unit(path)?.then_some(Cut::Input);
+    if let Some(line) = sink.finish(cut)?.said() {
+        eprintln!("{line}");
+    }
+    Ok(())
+}
 
 /// Bits of `joc_dmx_config_idx` (clause 6.3.2.2).
 const CONFIG_BITS: u32 = 3;
@@ -103,21 +127,13 @@ fn relabelling(from: u8, to: u8) -> Result<()> {
 
 /// Rewrites every JOC payload's downmix configuration and writes the stream.
 /// A payload whose configuration has a different number of downmix channels
-/// than `config` is refused ([`relabelling`]) and the output removed.
+/// than `config` is refused ([`relabelling`]) and leaves no output: what was
+/// written before the refusal is no stream anyone asked for.
 pub fn run(path: &Path, out: &Path, config: u8) -> Result<()> {
     if config > 7 {
         bail!("joc_dmx_config_idx is three bits; {config} does not fit");
     }
-    let result = rewrite(path, out, config);
-    if result.is_err() {
-        // what was written before the refusal is no stream anyone asked for
-        let _ = std::fs::remove_file(out);
-    }
-    result
-}
-
-fn rewrite(path: &Path, out: &Path, config: u8) -> Result<()> {
-    let mut sink = BufWriter::new(File::create(out).with_context(|| out.display().to_string())?);
+    let mut sink = begin_rewrite(path, out)?;
     let mut noise = Noise::default();
     let mut changed = 0u64;
     let mut untouched = 0u64;
@@ -154,7 +170,7 @@ fn rewrite(path: &Path, out: &Path, config: u8) -> Result<()> {
         sink.write_all(&frame)?;
         Ok(())
     })?;
-    sink.flush()?;
+    end_rewrite(sink, path, frames)?;
     println!(
         "downmix configuration set to {config} in {changed} of {frames} frames \
          ({untouched} left alone, {sync_errors} sync errors, {skipped} bytes skipped)"

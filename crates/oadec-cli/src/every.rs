@@ -21,10 +21,11 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink};
 use oadec_engine::decode::{presentation_file, programme_file};
-use oadec_engine::output::{Clipping, PcmForm};
+use oadec_engine::output::{Clipping, Cut, PcmForm};
 use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
 use oadec_engine::stream::{
-    Every, EverySink, MemberEnd, PcmFrame, StreamEvent, StreamOptions, decode_reader_every,
+    Every, EverySink, LayoutChange, MemberEnd, PcmFrame, StreamEvent, StreamOptions,
+    decode_reader_every,
 };
 use serde_json::{Value, json};
 
@@ -171,11 +172,14 @@ impl Members<'_> {
 
 impl EverySink for Members<'_> {
     fn open(&mut self, id: u8) -> Result<()> {
-        let out = PcmFile::deferred(
+        let mut out = PcmFile::deferred(
             &file_of(self.asked, id),
             self.asked.form,
             self.input.clone(),
         );
+        if self.asked.output.extension().is_none() {
+            out.ends_in_a_label();
+        }
         self.by_id.insert(
             id,
             Member {
@@ -191,12 +195,15 @@ impl EverySink for Members<'_> {
             StreamEvent::Finding(f) => {
                 crate::events::finding(f, Some(event_member(self.asked.every, id)))
             }
-            StreamEvent::ConfigChange { what, .. } => {
+            StreamEvent::ConfigChange { what, policy, .. } => {
                 crate::events::warning(
                     "layout_change",
                     what,
                     Some(event_member(self.asked.every, id)),
                 );
+                if *policy == LayoutChange::Stop {
+                    self.member(id)?.out.ends_early(Cut::Layout);
+                }
             }
             _ => {}
         }
@@ -226,7 +233,7 @@ impl EverySink for Members<'_> {
         {
             member.out.channel_names(names, masks);
             if let Err(e) = member.out.begin(layout.spec(*rate)) {
-                say_not_taken_back(member.out.given_up())?;
+                say_not_taken_back(member.out.given_up(), &mut io::stderr())?;
                 return Err(e.into());
             }
         }
@@ -237,7 +244,7 @@ impl EverySink for Members<'_> {
     fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> Result<()> {
         let member = self.member(id)?;
         if let Err(e) = member.out.write(frame.bytes) {
-            say_not_taken_back(member.out.given_up())?;
+            say_not_taken_back(member.out.given_up(), &mut io::stderr())?;
             return Err(e.into());
         }
         Ok(())
@@ -248,12 +255,30 @@ impl EverySink for Members<'_> {
 /// as it fails, on standard error itself: the remarks of the run may hold a
 /// line back ([`oadec_engine::api::JocCompat`]), and these come where the
 /// failure does.
-fn say_not_taken_back(lines: Vec<String>) -> io::Result<()> {
-    let mut stderr = io::stderr();
+fn say_not_taken_back(lines: Vec<String>, stderr: &mut dyn Write) -> io::Result<()> {
     for line in lines {
         writeln!(stderr, "{line}")?;
     }
     Ok(())
+}
+
+/// How the output of a member ended.
+struct Ending {
+    end: io::Result<()>,
+    /// The lines to say of its files at once.
+    lines: Vec<String>,
+    /// What its summary says, but for what is in `lines`.
+    said: Vec<String>,
+}
+
+/// Ends the output of a member. Where it was `undecoded` past some sample,
+/// what came before is kept as partial.
+fn end_of(out: &mut PcmFile, undecoded: bool) -> Ending {
+    let end = if undecoded { Ok(()) } else { out.finish() };
+    let lines = out.given_up();
+    let mut said = out.said();
+    said.retain(|line| !lines.contains(line));
+    Ending { end, lines, said }
 }
 
 /// Runs the decode of every member, says what it says, and returns the
@@ -292,6 +317,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         watcher: Some(watcher),
         size,
     };
+    let reader = input.follow(reader);
     let mut members = Members {
         asked,
         err,
@@ -306,17 +332,19 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     for (id, mut member) in by_id {
         // a file that cannot be finished is its member's failure, and what
         // it could not take back is said as it fails
-        let end = member.out.finish();
-        if end.is_err() {
-            say_not_taken_back(member.out.given_up())?;
-        }
+        let undecoded = end
+            .members
+            .iter()
+            .any(|(of, end)| *of == id && matches!(end, MemberEnd::Failed { .. }));
+        let Ending { end, lines, said } = end_of(&mut member.out, undecoded);
+        say_not_taken_back(lines, &mut io::stderr())?;
         finished.insert(id, end);
         written.insert(
             id,
             Written {
                 events: member.events,
                 files: member.out.paths().to_vec(),
-                said: member.out.said(),
+                said,
                 clipped: member.out.clipping(),
             },
         );
@@ -425,7 +453,12 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         &mut stdout
     };
     for (id, member) in &members {
-        writeln!(err, "{noun} {id}: {}", file_of(asked, *id).display())?;
+        // where its file is; the files of a split output are said below
+        let file = match written.get(id).map(|w| w.files.as_slice()) {
+            Some([file]) if !asked.form.split => file.clone(),
+            _ => file_of(asked, *id),
+        };
+        writeln!(err, "{noun} {id}: {}", file.display())?;
         match member {
             MemberEnd::Ended(end) => {
                 end.print_summary(out, &mut *err)?;
@@ -520,6 +553,43 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The output of a member that could not be decoded further is partial,
+    /// and that of one decoded to its end is not.
+    #[test]
+    fn r19_p1_a_member_not_decoded_further_is_partial() {
+        use oadec_engine::api::{WavSample, WavSpec};
+        let dir = std::env::temp_dir().join(format!("oadec-member-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, partial) = (dir.join("o.wav"), dir.join("o.partial.wav"));
+        for undecoded in [true, false] {
+            std::fs::write(&path, b"old").unwrap();
+            let form = PcmForm::of(oadec_engine::output::Container::Wav);
+            let mut out = PcmFile::create_as(&path, form).unwrap();
+            let spec = WavSpec {
+                channels: 1,
+                rate: 48_000,
+                mask: 0x4,
+                sample: WavSample::Int24,
+            };
+            out.begin(spec).unwrap();
+            out.write(&[1, 2, 3]).unwrap();
+            let Ending { end, lines, said } = end_of(&mut out, undecoded);
+            assert!(end.is_ok());
+            assert!(said.is_empty(), "said twice: {said:?}");
+            assert_eq!(lines.len(), usize::from(undecoded), "{lines:?}");
+            let mut said = Vec::new();
+            say_not_taken_back(lines, &mut said).unwrap();
+            let said = String::from_utf8(said).unwrap();
+            let name = partial.display().to_string();
+            assert_eq!(said.trim_end().ends_with(&name), undecoded, "{said}");
+            assert_eq!(std::fs::read(&path).unwrap() == b"old", undecoded);
+            assert_eq!(partial.exists(), undecoded);
+            let _ = std::fs::remove_file(&partial);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The meaning of a code orders it, not its number: 2 before 7 before 4
     /// before 0, whatever order the members come in.

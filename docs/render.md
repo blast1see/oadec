@@ -120,8 +120,9 @@ target at once.
 - **E-AC-3 whose sampling frequency changes part way**: a render is of one
   rate (a WAVE header, the responses of a binaural set), so it ends at the
   first frame group of the new rate, in every layout, as a TrueHD decode ends
-  at a configuration change: what came before is kept, the run says where it
-  stopped, and it exits 7 (a mid-stream configuration change).
+  at a configuration change: what came before is kept as partial output
+  ([`output.md`](output.md)), the run says where it stopped, and it exits 7
+  (a mid-stream configuration change).
 
 ### Channel order and WAVE mask
 

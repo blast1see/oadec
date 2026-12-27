@@ -24,17 +24,16 @@
 // A command that prints as it goes and is not offered as a call.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use oadec_eac3::Syntax;
 use oadec_eac3::frame::{Frame, Noise, Options as FrameOptions};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC};
 use oadec_emdf::joc::Joc;
 
-use crate::joc_config::put_bits;
+use crate::joc_config::{begin_rewrite, end_rewrite, put_bits};
 use oadec_engine::eac3::for_each_frame;
 
 /// Bits of `joc_offset_ts_bits` (clause 6.3.4.4).
@@ -64,7 +63,7 @@ pub fn run(path: &Path, out: &Path, offset: u8) -> Result<()> {
     if offset > 31 {
         bail!("joc_offset_ts_bits is five bits; {offset} does not fit");
     }
-    let mut sink = BufWriter::new(File::create(out).with_context(|| out.display().to_string())?);
+    let mut sink = begin_rewrite(path, out)?;
     let mut noise = Noise::default();
     let mut fields = 0u64;
     let mut frames_touched = 0u64;
@@ -91,7 +90,7 @@ pub fn run(path: &Path, out: &Path, offset: u8) -> Result<()> {
         sink.write_all(&frame)?;
         Ok(())
     })?;
-    sink.flush()?;
+    end_rewrite(sink, path, frames)?;
     println!(
         "joc_offset_ts_bits set to {offset} (joc_offset_ts {}) in {fields} fields of \
          {frames_touched} of {frames} frames ({sync_errors} sync errors, {skipped} bytes skipped)",

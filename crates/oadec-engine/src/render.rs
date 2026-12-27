@@ -791,16 +791,29 @@ impl RenderWriter {
         self.out.write(&self.bytes)
     }
 
-    /// The name the summary gives the output: its file, or the pattern of
-    /// its mono files (`name.*.wav`), which is no file.
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// The files the render made: its file, or the mono file of each
     /// channel; what a refused stream takes away.
     pub(crate) fn paths(&self) -> &[PathBuf] {
         self.out.paths()
+    }
+
+    /// The input of the render: its files are partial where it ends inside a
+    /// unit.
+    pub(crate) fn of_input(&mut self, input: &crate::output::OutputGuard) {
+        self.out.of_input(input);
+    }
+
+    /// The render ends before the stream does, and `why`: it is partial.
+    pub(crate) fn ends_early(&mut self, why: crate::output::Cut) {
+        self.out.ends_early(why);
+    }
+
+    /// The decode could not go on: what was rendered is kept as partial
+    /// ([`PcmFile::given_up`]).
+    pub(crate) fn given_up(mut self) -> Vec<String> {
+        self.ends_early(crate::output::Cut::Decode);
+        let said = self.close().ok().and_then(|_| self.out.partial_said());
+        said.into_iter().chain(self.out.given_up()).collect()
     }
 
     /// Closes the file and says what was rendered. A close that fails
@@ -815,7 +828,6 @@ impl RenderWriter {
     }
 
     pub(crate) fn discard(mut self) -> Vec<String> {
-        let _ = self.close();
         self.out.nothing();
         self.out.given_up()
     }
@@ -841,6 +853,16 @@ impl RenderWriter {
         self.out.finish()?;
         let rf64 = self.out.rf64();
         said.extend(self.out.files_said());
+        said.extend(self.out.partial_said());
+        self.path = match self.out.delivered() {
+            [file] if !self.out.form().split => file.path.clone(),
+            [file, ..] if file.partial.is_some() => {
+                // `film.*.wav`, or `film.*` of a name without an extension
+                let at_the_end = self.path.extension().is_some_and(|e| e == "*");
+                oadec_spatial::staged::partial_name(&self.path, at_the_end)
+            }
+            _ => std::mem::take(&mut self.path),
+        };
         let layout = self.renderer.layout();
         if let Some(mode) = self.mode {
             said.push(warp_said(layout, mode));
@@ -908,6 +930,8 @@ impl RenderWriter {
             events: self.events,
             rf64,
             files: self.out.form().split.then(|| self.out.paths().len()),
+            paths: self.out.paths().to_vec(),
+            path: self.path.clone(),
             losses,
             said,
             directions,
@@ -1011,6 +1035,11 @@ pub(crate) struct Rendered {
     pub(crate) rf64: bool,
     /// The files of a split output.
     pub(crate) files: Option<usize>,
+    /// Where the files are.
+    pub(crate) paths: Vec<PathBuf>,
+    /// The name the summary gives the output: its file, or the pattern of
+    /// its mono files (`name.*.wav`), which is no file.
+    pub(crate) path: PathBuf,
     pub(crate) losses: LossLedger,
     pub(crate) said: Vec<String>,
     /// The measured direction each virtual loudspeaker of a binaural render
@@ -2194,8 +2223,9 @@ second line"
         }
         assert_eq!(w.frames, 1);
         drop(w);
+        assert!(!path.exists());
         assert_eq!(
-            std::fs::read(&path).unwrap().len(),
+            std::fs::read(dir.join("n.partial.pcm")).unwrap().len(),
             8,
             "the first frame alone"
         );

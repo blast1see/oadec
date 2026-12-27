@@ -2146,6 +2146,8 @@ pub struct Written {
     stats: oadec_eac3::ProgramStats,
     /// `--joc-compat`, for the loss report's `policy`.
     compat: JocCompat,
+    /// What the loss report is not written over, where one is asked for.
+    input: crate::output::OutputGuard,
 }
 
 impl Written {
@@ -2248,6 +2250,7 @@ impl Written {
             self.opts.loss_report.as_deref(),
             &self.opts.joc.json(),
             compat_policy(self.compat).as_ref(),
+            &self.input,
         )
     }
 
@@ -2523,7 +2526,7 @@ pub fn write_as(
             }
             // written on a thread of its own, a batch of frames at a time
             sink = Some(Behind::start(
-                open_sink_for(dir, &name, &p, rate, opts, Some(o), &mut timeline)?,
+                open_sink_for(dir, &name, &p, rate, opts, Some(o), &mut timeline, &input)?,
                 FRAMES_PER_BATCH,
             ));
             // said once the first frame has given the objects a pipeline and
@@ -2674,6 +2677,9 @@ pub fn write_as(
         };
         return Err(crate::output::carrying(e, lines));
     };
+    if tally.rate_stop.is_some() {
+        sink.ends_early(crate::output::Cut::Layout);
+    }
     // the output is as long as the core minus the decoder delay
     let target = core_samples.saturating_sub(DECODER_DELAY as u64);
     let remaining = if let Some(pl) = &mut pipeline {
@@ -2733,6 +2739,11 @@ pub fn write_as(
         losses,
         stats,
         compat,
+        input: if opts.loss_report.is_some() {
+            input
+        } else {
+            crate::output::OutputGuard::default()
+        },
     })
 }
 

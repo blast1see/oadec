@@ -165,7 +165,9 @@ pub(crate) fn note_no_trim(why: &str, remarks: &mut dyn Write) -> io::Result<()>
 /// Opens the output for a stream whose first payload is `first` (`None`
 /// when the output opens before it reads one), with the warp mode and the
 /// trim configurations the options ask for, and tells the timeline what the
-/// output will read as.
+/// output will read as. `input` is what the output is a decode of: a render
+/// of one that ends inside a unit is partial, and no output takes its name.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_sink_for(
     dir: &Path,
     name: &str,
@@ -174,8 +176,9 @@ pub(crate) fn open_sink_for(
     opts: &Options,
     first: Option<&Oamd>,
     timeline: &mut Timeline,
+    input: &crate::output::OutputGuard,
 ) -> Result<Sink> {
-    let sink = open(
+    let mut sink = open(
         dir,
         name,
         program,
@@ -185,6 +188,7 @@ pub(crate) fn open_sink_for(
         first.and_then(declared_trim),
         timeline,
     )?;
+    sink.of_input(input);
     if opts.trim_mode == Some(TrimMode::Stream)
         && first.is_some()
         && timeline.signalled_trim.is_none()
@@ -267,7 +271,7 @@ pub fn object_paths(base: &Path, adm: bool, metadata_only: bool) -> Result<Vec<P
 fn check_loss_report(input: &crate::output::OutputGuard, report: Option<&Path>) -> Result<()> {
     if let Some(path) = report {
         input
-            .check_sidecar(path)
+            .check_new_file(path)
             .with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(())
@@ -281,6 +285,7 @@ fn check_loss_report(input: &crate::output::OutputGuard, report: Option<&Path>) 
 /// TrueHD stream's configurations through a DAMF set and the encoder again
 /// (`docs/oamd.md`, *Trim configurations on request*). A stream without a
 /// whole payload opens as one whose first payload declares nothing.
+#[allow(clippy::too_many_arguments)]
 fn open_truehd_sink(
     dir: &Path,
     name: &str,
@@ -289,9 +294,10 @@ fn open_truehd_sink(
     opts: &Options,
     first: Option<&Oamd>,
     timeline: &mut Timeline,
+    input: &crate::output::OutputGuard,
 ) -> Result<Sink> {
     timeline.set_truehd_rate(rate);
-    open_sink_for(dir, name, program, rate, opts, first, timeline)
+    open_sink_for(dir, name, program, rate, opts, first, timeline, input)
 }
 
 /// The first sample of `oamd`, a payload whose container is at `at` with
@@ -995,18 +1001,9 @@ pub(crate) fn print_profile(sink: &SinkSummary, err: &mut dyn Write) -> io::Resu
 /// `overrides` are the measurement overrides the run was given (see
 /// `eac3_objects::JocOverrides`); the report always carries the list, empty
 /// when there were none. `policy` is written only when given
-/// (`--joc-compat dolby`).
+/// (`--joc-compat dolby`). `input` is what the output is a decode of, which
+/// the report is not written over.
 pub(crate) fn write_loss_report(
-    target: &str,
-    losses: &LossLedger,
-    path: Option<&Path>,
-    overrides: &[serde_json::Value],
-    policy: Option<&serde_json::Value>,
-) -> Result<()> {
-    write_loss_report_guarded(target, losses, path, overrides, policy, &Default::default())
-}
-
-fn write_loss_report_guarded(
     target: &str,
     losses: &LossLedger,
     path: Option<&Path>,
@@ -1048,9 +1045,11 @@ fn write_loss_report_guarded(
         }
         let mut text = serde_json::to_string_pretty(&doc)?;
         text.push('\n');
-        input
-            .create(p)
-            .and_then(|mut file| file.write_all(text.as_bytes()))
+        crate::output::NewFile::create(p, input.clone())
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.finish(None)
+            })
             .with_context(|| format!("writing {}", p.display()))?;
     }
     Ok(())
@@ -1172,7 +1171,14 @@ impl Drop for Sink {
         reason = "a file left behind is said, and a drop has no caller to tell"
     )]
     fn drop(&mut self) {
-        if let Some(w) = self.writer.take() {
+        if let Some(Writer::Render(_)) = &self.writer
+            && let Some(Writer::Render(w)) = self.writer.take()
+        {
+            // what was rendered is kept as partial, and said here
+            for line in w.given_up() {
+                eprintln!("{line}");
+            }
+        } else if let Some(w) = self.writer.take() {
             // nothing to report an error to; the run is already failing.
             // Files whose closing fails go, as a failed finish takes them,
             // and one that cannot be removed is said here: there is no one
@@ -1355,6 +1361,22 @@ impl Sink {
         }
     }
 
+    /// The input the sink is a decode of: a render of one that ends inside a
+    /// unit is partial.
+    fn of_input(&mut self, input: &crate::output::OutputGuard) {
+        if let Some(Writer::Render(w)) = &mut self.writer {
+            w.of_input(input);
+        }
+    }
+
+    /// The decode ends before the stream does, and `why`: a render is
+    /// partial.
+    pub(crate) fn ends_early(&mut self, why: crate::output::Cut) {
+        if let Some(Writer::Render(w)) = &mut self.writer {
+            w.ends_early(why);
+        }
+    }
+
     /// The files the sink writes.
     pub(crate) fn files(&self) -> Vec<PathBuf> {
         self.writer.as_ref().map(Self::paths).unwrap_or_default()
@@ -1434,7 +1456,10 @@ impl Sink {
             )
         });
         let mut summary = Self::close_or_take_back(w, events, left_out)?;
-        summary.files = files;
+        if summary.files.is_empty() {
+            // a render says itself where its files are
+            summary.files = files;
+        }
         summary.rate = self.rate;
         summary.input_bed_channels = self.input_bed_channels;
         Ok(summary)
@@ -1493,10 +1518,10 @@ impl Sink {
                 })
             }
             Writer::Render(w) => {
-                let shown = w.path().to_path_buf();
                 let s = (*w).finish()?;
+                let shown = s.path;
                 Ok(SinkSummary {
-                    files: Vec::new(),
+                    files: s.paths,
                     rate: 0,
                     input_bed_channels: 0,
                     frames: s.frames,
@@ -1795,7 +1820,7 @@ impl Written {
         let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);
         for (k, losses) in ledgers.enumerate() {
             let path = self.opts.loss_report.as_deref().map(|p| set_path(p, k + 1));
-            write_loss_report_guarded(
+            write_loss_report(
                 self.target(),
                 losses,
                 path.as_deref(),
@@ -2181,7 +2206,14 @@ fn open_set(
     // a set whose files cannot be made fails the write, which takes back
     // the sets before it
     let sink = open_truehd_sink(
-        place.dir, &set_name, program, place.rate, opts, first, timeline,
+        place.dir,
+        &set_name,
+        program,
+        place.rate,
+        opts,
+        first,
+        timeline,
+        place.input,
     )
     .inspect_err(|e| sets.failed |= is_failed_write(e))?;
     // written on a thread of its own, a batch of units at a time
@@ -2928,14 +2960,19 @@ pub fn write(
     // away after it and did not come back, the last one closed. Its closing
     // that fails takes it back, and the sets before it with it.
     let last = match sink {
-        Some(sink) => match sets.finish(sink, &mut timeline) {
-            Ok(last) => last,
-            Err(e) => {
-                sets.failed = true;
-                let lines = sets.take_back();
-                return Err(crate::output::carrying(e, lines));
+        Some(mut sink) => {
+            if stopped.is_some() {
+                sink.ends_early(crate::output::Cut::Layout);
             }
-        },
+            match sets.finish(sink, &mut timeline) {
+                Ok(last) => last,
+                Err(e) => {
+                    sets.failed = true;
+                    let lines = sets.take_back();
+                    return Err(crate::output::carrying(e, lines));
+                }
+            }
+        }
         None => match sets.done.pop() {
             Some(last) => last,
             None => {
@@ -3269,8 +3306,17 @@ mod tests {
             ..sink_options(false)
         };
         let mut timeline = Timeline::new(false);
-        let mut sink =
-            open_truehd_sink(&dir, "s", &program, 48_000, &opts, None, &mut timeline).unwrap();
+        let mut sink = open_truehd_sink(
+            &dir,
+            "s",
+            &program,
+            48_000,
+            &opts,
+            None,
+            &mut timeline,
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(timeline.signalled_warp, None);
         for at in [0, 1536] {
             timeline
@@ -3393,6 +3439,7 @@ mod tests {
                 &opts,
                 Some(&whole),
                 &mut timeline,
+                &Default::default(),
             )
             .unwrap();
             assert_eq!(timeline.signalled_warp, Some(WarpMode::LoRo));
@@ -3476,7 +3523,16 @@ mod tests {
         ] {
             let mut timeline = Timeline::new(false);
             let first = Some(payloads[0]);
-            let _sink = open_sink_for(&dir, "s", &program, 48_000, &opts, first, &mut timeline);
+            let _sink = open_sink_for(
+                &dir,
+                "s",
+                &program,
+                48_000,
+                &opts,
+                first,
+                &mut timeline,
+                &Default::default(),
+            );
             for (i, oamd) in payloads.iter().enumerate() {
                 timeline.push(oamd, 1536 * i as u64, 0, |_| {}).unwrap();
             }
@@ -3627,6 +3683,7 @@ mod tests {
                 &opts,
                 Some(&oamd),
                 &mut timeline,
+                &Default::default(),
             )
             .unwrap();
             for at in [0, 1536] {
@@ -3802,6 +3859,7 @@ mod tests {
             &opts,
             Some(&oamd),
             &mut timeline,
+            &Default::default(),
         )
         .err()
         .expect("refused");
@@ -3956,8 +4014,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// What a sink could not remove is handed over: by `discard`, of a
-    /// render that took its file back as its write failed and of a DAMF
+    /// What a sink could not remove is handed over: by `discard`, of a DAMF
     /// set or an ADM file whose files it removes itself, and in the error
     /// of a `finish` whose close fails. A sink dropped says it on standard
     /// error, where no one could be told; the test runs itself in a process
@@ -3974,17 +4031,9 @@ mod tests {
             dynamic_objects: 1,
         };
         let name = crate::output::FAILS_TO_WRITE;
-        let layout = crate::render::layout_named("2.0").unwrap();
         let open = |dir: &Path, kind: &str| {
-            let mut opts = sink_options(kind == "adm");
+            let opts = sink_options(kind == "adm");
             let kept = match kind {
-                "render" => {
-                    opts.render = Some(crate::render::RenderTo::speakers(
-                        layout,
-                        crate::output::PcmForm::of(crate::output::Container::Wav),
-                    ));
-                    dir.join(name)
-                }
                 "adm" => dir.join(format!("{name}.wav")),
                 _ => dir.join(format!("{name}.atmos")),
             };
@@ -3994,7 +4043,7 @@ mod tests {
         };
         if let Some(dir) = std::env::var_os(CHILD) {
             let dir = PathBuf::from(dir);
-            for kind in ["damf", "render"] {
+            for kind in ["damf", "adm"] {
                 let (mut sink, _kept, hold) = open(&dir.join(kind), kind);
                 let rows = [[1000i32, -1000]; 10];
                 sink.write_frames(rows.iter().map(|r| &r[..]), 2).unwrap();
@@ -4006,10 +4055,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oadec-sink-handed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for (kind, frames) in [
-            ("render", 400_000),
             ("damf", 1_000_000),
             ("adm", 1_000_000),
-            ("render", 10),
             ("damf", 10),
             ("adm", 10),
         ] {
@@ -4021,7 +4068,6 @@ mod tests {
                 Err(_) => sink.discard(),
                 Ok(()) => crate::output::not_taken_back(&sink.finish(0).unwrap_err()),
             };
-            // The render and its sink can both try to remove the file.
             assert_eq!(lines.len(), 1, "{kind} {frames}: {lines:?}");
             for line in &lines {
                 assert!(line.starts_with(&not_taken_back_line(&kept)), "{lines:?}");
@@ -4032,7 +4078,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // dropped
         std::fs::create_dir_all(dir.join("damf")).unwrap();
-        std::fs::create_dir_all(dir.join("render")).unwrap();
+        std::fs::create_dir_all(dir.join("adm")).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -4047,7 +4093,7 @@ mod tests {
         assert!(out.status.success(), "{said}");
         for (kind, file) in [
             ("damf", format!("{name}.atmos")),
-            ("render", name.to_string()),
+            ("adm", format!("{name}.wav")),
         ] {
             let kept = dir.join(kind).join(file);
             assert_eq!(
@@ -4160,6 +4206,116 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A render that is refused after samples were written leaves the file
+    /// that was there and nothing beside it; one dropped, as a decode that
+    /// could not go on drops it, is kept as partial; one of a decode that
+    /// stopped is partial and says so; one that is finished takes the name.
+    #[test]
+    fn r19_p1_a_render_takes_its_name_only_when_it_is_whole() {
+        let dir = std::env::temp_dir().join(format!("oadec-sink-staged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let layout = crate::render::layout_named("2.0").unwrap();
+        let (path, partial) = (dir.join("r.wav"), dir.join("r.partial.wav"));
+        for (frames, end, whole, kept) in [
+            (5000, "discard", false, false),
+            (5000, "drop", false, true),
+            (0, "drop", false, false),
+            (5000, "stop", false, true),
+            (5000, "finish", true, false),
+        ] {
+            std::fs::write(&path, b"old").unwrap();
+            let mut opts = sink_options(false);
+            opts.render = Some(crate::render::RenderTo::speakers(
+                layout,
+                crate::output::PcmForm::of(crate::output::Container::Wav),
+            ));
+            let mut sink =
+                Sink::create(&dir, "r.wav", &program, 48_000, &opts, None, None).unwrap();
+            let rows = vec![[1000i32, -1000]; frames];
+            sink.write_frames(rows.iter().map(|r| &r[..]), 2).unwrap();
+            match end {
+                "discard" => assert_eq!(sink.discard(), Vec::<String>::new()),
+                "drop" => drop(sink),
+                _ => {
+                    if end == "stop" {
+                        sink.ends_early(crate::output::Cut::Layout);
+                    }
+                    let done = sink.finish(0).unwrap();
+                    let at = if whole { &path } else { &partial };
+                    assert_eq!((&done.shown, &done.files[..]), (at, &[at.clone()][..]));
+                    let said = done.said.iter().any(|line| line.contains("r.partial.wav"));
+                    assert_eq!(said, !whole, "{:?}", done.said);
+                }
+            }
+            let at = format!("{end} after {frames}");
+            assert_eq!(std::fs::read(&path).unwrap() != b"old", whole, "{at}");
+            assert_eq!(partial.exists(), kept, "{at}");
+            let _ = std::fs::remove_file(&partial);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{at}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A render of a stream read as it arrives that cannot be read further is
+    /// kept as partial, and the file that was there stays, whichever codec the
+    /// objects come in.
+    #[test]
+    fn r19_p1_a_render_of_input_that_breaks_off_is_partial() {
+        struct Breaks(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Breaks {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.0.read(buf)? {
+                    0 => Err(io::Error::other("the line is gone")),
+                    n => Ok(n),
+                }
+            }
+        }
+        for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+            let dir = std::env::temp_dir().join(format!("oadec-breaks-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let scene = std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../oadec-cli/tests/fixtures")
+                    .join(name),
+            )
+            .unwrap();
+            // more than the head of a stream, which is read before the output
+            // is opened
+            let input = Breaks(std::io::Cursor::new(scene));
+            let source = Source::once("a pipe", input).unwrap();
+            let out = dir.join("r.wav");
+            std::fs::write(&out, b"old").unwrap();
+            let mut opts = sink_options(false);
+            opts.render = Some(crate::render::RenderTo::speakers(
+                crate::render::layout_named("2.0").unwrap(),
+                crate::output::PcmForm::of(crate::output::Container::Wav),
+            ));
+            let e = if name.ends_with("ec3") {
+                crate::eac3_objects::write(&source, &out, &opts, &mut io::sink()).err()
+            } else {
+                write(&source, &out, &opts, &mut io::sink()).err()
+            };
+            let e = e.unwrap_or_else(|| panic!("{name}: it ended well"));
+            assert!(
+                format!("{e:#}").contains("the line is gone"),
+                "{name}: {e:#}"
+            );
+            assert_eq!(std::fs::read(&out).unwrap(), b"old", "{name}");
+            let kept = dir.join("r.partial.wav").metadata();
+            assert!(kept.unwrap().len() > 100_000, "{name}");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{name}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// A sink dropped before `finish` -- an error, or a decode that stopped

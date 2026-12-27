@@ -174,7 +174,9 @@ fn wave(file: &Path) -> Wave {
     }
 }
 
-/// The parts a decode of `stream` with `args` writes, and the run.
+/// The parts a decode of `stream` with `args` writes, and the run. A decode
+/// that stopped before the end of the stream has the name of partial output,
+/// and no other has it.
 fn parts(dir: &Path, stream: &[u8], args: &[&str], pipe: bool) -> (Vec<Wave>, Output) {
     let input = dir.join("in.bin");
     std::fs::write(&input, stream).unwrap();
@@ -187,12 +189,14 @@ fn parts(dir: &Path, stream: &[u8], args: &[&str], pipe: bool) -> (Vec<Wave>, Ou
     ]
     .concat();
     let ran = oadec(&all, pipe.then_some(stream));
+    let stopped = said(&ran).contains("stopped at frame group");
+    let mark = if stopped { ".partial" } else { "" };
     let mut waves = Vec::new();
     for n in 1.. {
         let file = if n == 1 {
-            out.clone()
+            dir.join(format!("out{mark}.wav"))
         } else {
-            dir.join(format!("out.{n:03}.wav"))
+            dir.join(format!("out.{n:03}{mark}.wav"))
         };
         if !file.exists() {
             break;
@@ -200,6 +204,11 @@ fn parts(dir: &Path, stream: &[u8], args: &[&str], pipe: bool) -> (Vec<Wave>, Ou
         waves.push(wave(&file));
         std::fs::remove_file(file).unwrap();
     }
+    let left = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.starts_with("out"));
+    assert_eq!(left, None, "{}", said(&ran));
     (waves, ran)
 }
 
@@ -477,14 +486,16 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     all
 }
 
-const OBJECTS: [&[&str]; 3] = [
+const OBJECTS: [&[&str]; 4] = [
     &["--format", "damf"],
     &["--format", "adm"],
     &["--render", "5.1"],
+    &["--render", "2.0", "--split-mono"],
 ];
 
 /// The files an object output or a render of `bytes` writes, its exit code
-/// and what it says.
+/// and what it says. A render that stopped before the end of the stream has
+/// the name of partial output, and no other file has it; it is given without.
 #[allow(clippy::type_complexity)]
 fn objects(
     dir: &Path,
@@ -503,7 +514,14 @@ fn objects(
         pipe.then_some(bytes),
     );
     let text = said(&ran);
-    (files(&to), ran.status.code(), text)
+    let mut written = files(&to);
+    let stopped = text.contains("stopped at frame group") && args.contains(&"--render");
+    for (name, _) in &mut written {
+        let whole = name.replace(".partial", "");
+        assert_eq!(*name != whole, stopped, "{name}: {text}");
+        *name = whole;
+    }
+    (written, ran.status.code(), text)
 }
 
 /// An object output ends at the change with what the frames before it alone

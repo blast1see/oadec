@@ -1215,7 +1215,8 @@ rate holds both, so the first ends where the second begins:
   ahead to nor the matrices of the objects reach across; the frame groups are
   numbered through.
 - a decode to samples ends there with exit 7, to a file and to standard output,
-  under `--on-layout-change stop` and `fixed` and without the option. An object
+  under `--on-layout-change stop` and `fixed` and without the option; the file
+  is partial then ([`output.md`](output.md)). An object
   output (DAMF, ADM, `--render`) ends there, exit 7.
 - `split` goes on in the next part, at the new rate. As with a change of the
   channels that it follows, nothing of what it wrote is wrong: the change is an

@@ -68,6 +68,11 @@ fn decode(dir: &Path, path: &str, extra: &[&str], tag: &str) -> (Option<i32>, Ve
     args.extend_from_slice(extra);
     args.extend_from_slice(&["-o", out.to_str().unwrap()]);
     let run = oadec(&args);
+    // what a decode that could not go on wrote before is partial
+    let out = match run.status.code() {
+        Some(2) => dir.join(format!("{tag}.partial.pcm")),
+        _ => out,
+    };
     let samples = std::fs::read(&out).unwrap_or_default();
     (
         run.status.code(),

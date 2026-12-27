@@ -5558,6 +5558,9 @@ pub fn decode_into(
     if !header_written {
         sink.nothing();
     }
+    if stopped.is_some() {
+        sink.ends_early(crate::output::Cut::Layout);
+    }
     // a WAVE file an error drops on the way here closes itself
     sink.finish()?;
     Ok(Report {
@@ -9149,12 +9152,12 @@ mod r7_core_only {
         Source::memory("two fixtures", [first, then].concat())
     }
 
-    /// An E-AC-3 decode to a file whose write fails hands what it could
-    /// not take back over with its error (round 12, P5).
+    /// An E-AC-3 decode to a file whose write fails leaves the file that was
+    /// there, held by another program or not, and has nothing to say of it.
     #[cfg(windows)]
     #[test]
-    fn r12_p5_an_eac3_decode_hands_over_with_its_error_what_it_could_not_take_back() {
-        use crate::output::{held, not_taken_back, not_taken_back_line};
+    fn r19_p1_an_eac3_decode_that_cannot_be_written_leaves_the_file_that_was_there() {
+        use crate::output::{held, not_taken_back};
         let dir = std::env::temp_dir().join(format!("oadec-eac3-handed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -9164,6 +9167,7 @@ mod r7_core_only {
         );
         let out = dir.join(format!("h.{}.wav", crate::output::FAILS_TO_WRITE));
         let hold = held(&out);
+        std::fs::write(&out, b"old").unwrap();
         let opts = DecodeOptions {
             format: Format::Wav,
             ..options(false)
@@ -9176,12 +9180,9 @@ mod r7_core_only {
             &mut std::io::sink(),
         )
         .unwrap_err();
-        let lines = not_taken_back(&e);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(&not_taken_back_line(&out)),
-            "{lines:?}"
-        );
+        assert_eq!(not_taken_back(&e), Vec::<String>::new());
+        assert_eq!(std::fs::read(&out).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         drop(hold);
         std::fs::remove_dir_all(&dir).unwrap();
     }

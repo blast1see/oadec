@@ -40,7 +40,7 @@ fn s(p: &Path) -> &str {
 }
 
 /// `path`, made empty and held open for reading, writing shared and
-/// deleting not: the run writes it and cannot remove it.
+/// deleting not: a run that writes it in place cannot remove it.
 fn hold(path: &Path) -> File {
     std::fs::write(path, b"").unwrap();
     std::fs::OpenOptions::new()
@@ -76,6 +76,14 @@ struct Case {
     threads: bool,
 }
 
+impl Case {
+    /// The output is written beside its name (docs/output.md, *When output
+    /// files open*): the held files are not the run's to take back.
+    fn is_staged(&self) -> bool {
+        !self.args.contains(&"damf") && !self.args.contains(&"adm")
+    }
+}
+
 /// Runs `case` with `extra` in a fresh directory: its exit code, what it
 /// said on standard error with the directory written `<D>`, and whether
 /// every held file is still there.
@@ -96,18 +104,28 @@ fn run(case: &Case, extra: &[&str]) -> (Output, String) {
     for h in case.held {
         assert!(dir.join(h).exists(), "{}: {h} was removed", case.name);
     }
+    if case.is_staged() {
+        for h in case.held {
+            let len = dir.join(h).metadata().unwrap().len();
+            assert_eq!(len, 0, "{}: {h} was written", case.name);
+        }
+        let there = std::fs::read_dir(&dir).unwrap().count();
+        let old = case.held.len() + case.walls.len();
+        assert_eq!(there, old, "{}: a file was left", case.name);
+    }
     let said = String::from_utf8_lossy(&o.stderr).replace(s(&dir), "<D>");
     std::fs::remove_dir_all(&dir).unwrap();
     (o, said)
 }
 
-/// What the run says before its error: a line for each held file, in
-/// order, right before the line of the error, which ends what it says.
+/// What the run says before its error: a line for each held file it could
+/// not take back, in order, right before the line of the error, which ends
+/// what it says.
 #[track_caller]
 fn said_before_the_error(case: &Case, o: &Output, said: &str) {
     assert_eq!(o.status.code(), Some(2), "{}: {said}", case.name);
     let lines: Vec<&str> = said.lines().collect();
-    let n = case.held.len();
+    let n = if case.is_staged() { 0 } else { case.held.len() };
     assert!(lines.len() > n, "{}: {said}", case.name);
     let (warnings, error) = lines[lines.len() - 1 - n..].split_at(n);
     assert!(error[0].starts_with("error: "), "{}: {said}", case.name);
@@ -127,9 +145,10 @@ fn said_before_the_error(case: &Case, o: &Output, said: &str) {
 /// fails, and a close that fails after the run stopped at a change), its
 /// file of each channel, a decode read as it arrives (stop, and split
 /// into parts: the part before a part that cannot be made), `-p all`, and
-/// an E-AC-3 decode.
+/// an E-AC-3 decode. All are written beside their names, so that the files
+/// held there keep their bytes and there is nothing to say of them.
 #[test]
-fn a_pcm_output_says_what_it_could_not_take_back_before_its_error() {
+fn a_pcm_output_that_fails_leaves_a_held_file_and_says_its_error() {
     let dir = temp("inputs-pcm");
     let thd = fixture("truehd-51-88k.thd");
     let both = joined(
@@ -224,10 +243,10 @@ fn a_pcm_output_says_what_it_could_not_take_back_before_its_error() {
 }
 
 /// `-p all` read as it arrives (`--json`): a presentation whose write
-/// fails is a decode of its own, and what it could not take back is said
-/// as it fails, before the report; the run exits 2.
+/// fails is a decode of its own; the file held under its name keeps its
+/// bytes, and the run exits 2.
 #[test]
-fn a_member_says_what_it_could_not_take_back() {
+fn a_member_that_fails_leaves_a_held_file() {
     let case = Case {
         name: "every-json",
         input: fixture("truehd-51-88k.thd"),
@@ -239,13 +258,7 @@ fn a_member_says_what_it_could_not_take_back() {
     };
     let (o, said) = run(&case, &[]);
     assert_eq!(o.status.code(), Some(2), "{said}");
-    let want =
-        "warning: <D>\\g.fails-to-write.p0.wav could not be taken back after the failed write: ";
-    assert_eq!(
-        said.lines().filter(|l| l.starts_with(want)).count(),
-        1,
-        "{said}"
-    );
+    assert!(!said.contains("could not be taken back"), "{said}");
 }
 
 /// The object outputs: a DAMF set whose audio fails to write, one whose
