@@ -510,7 +510,8 @@ that the decoder relies on. Clause numbers refer to that document.
   splice: the matrices from before a
   zero after the first frame are forgotten and the frame that restarts the
   counter ramps from zero. A counter that skips without a zero (a gap) is
-  counted (`splices:` on stderr, `seq_count_gaps` in `verify --json`) and
+  counted (`splices:` on stderr, `seq_count_gaps` in `verify --json`), its
+  place and length are [told](eac3.md#what-is-missing-from-the-stream), and it
   changes nothing, and 1 023 followed by 1 is no event at all.
 
   `--joc-compat dolby` (`decode --format damf` or `adm`, or `--render`, of an

@@ -1,7 +1,8 @@
 //! E-AC-3 / AC-3 commands: `info`, `verify`, `decode` and `compare` for
 //! streams that start with the `0x0B77` sync word.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -21,7 +22,8 @@ use serde_json::{Value, json};
 
 use crate::decode::{Format, Order, format_duration};
 use crate::erasure::{Lost, Units, Verdict, View};
-use crate::integrity::Findings;
+use crate::integrity::{Findings, Missing, MissingBasis};
+use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::source::Source;
 
 /// The findings of a pass over an AC-3 family stream, by rule.
@@ -1127,6 +1129,8 @@ struct EmdfStats {
     /// the one before them (TS 103 420 clause 6.3.3.3).
     joc_seq_first: Option<u16>,
     joc_seq_last: Option<u16>,
+    /// The JOC payloads since they were taken: those of one frame group.
+    joc_seq_group: JocSeq,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
     /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
@@ -1490,6 +1494,7 @@ impl EmdfStats {
                         *self.payload_ids.entry(p.id).or_default() += 1;
                         if p.id == PAYLOAD_ID_JOC {
                             self.joc += 1;
+                            self.joc_seq_group.payloads += 1;
                             match Joc::parse(&p.data, SparseReading::default()) {
                                 Ok(j) => {
                                     self.joc_ok += 1;
@@ -1555,6 +1560,7 @@ impl EmdfStats {
                                         Some(_) => {}
                                     }
                                     self.joc_seq_last = Some(j.seq_count);
+                                    self.joc_seq_group.add(j.seq_count);
                                     for o in &j.objects {
                                         match o {
                                             None => self.joc_absent_objects += 1,
@@ -1992,6 +1998,15 @@ pub(crate) struct Pass {
     decorrelating: Option<u8>,
     /// What it did ([`ProgramDecoder::decorrelation`]).
     decorrelated: Vec<(oadec_eac3::DecorrelationStatus, u64)>,
+    /// The sequence counter of the JOC payloads, and where frame groups are
+    /// missing.
+    joc_counter: JocCounter,
+    missing: MissingList,
+    /// Where bytes were skipped that no frame group came after yet, and how
+    /// many: one entry for those between two groups.
+    skipped_at: VecDeque<(u64, u64)>,
+    /// The output has ended before the stream ([`Group::end_output`]).
+    ended: bool,
 }
 
 /// What the frames of a stream say of its downmix to two channels, and how
@@ -2919,6 +2934,15 @@ pub(crate) struct Group<'a> {
     frame: &'a ProgramFrame,
     /// The sampling frequency before this group, where it begins another.
     pub(crate) rate_before: Option<u32>,
+    ended: Cell<bool>,
+}
+
+impl Group<'_> {
+    /// Says that the output ends before this group, so that nothing is
+    /// missing from it here or later.
+    pub(crate) fn end_output(&self) {
+        self.ended.set(true);
+    }
 }
 
 impl std::ops::Deref for Group<'_> {
@@ -3187,7 +3211,9 @@ impl Walk {
         while let Some(mut frame) = self.dec.pop() {
             frame.index += self.groups_before;
             self.next_group = frame.index + 1;
+            let sample = self.p.samples + frame.leading_silence;
             account(&mut self.p, &frame, on_pcm, &mut self.diag)?;
+            self.p.note_missing(&frame, sample);
         }
         Ok(())
     }
@@ -3215,6 +3241,7 @@ impl Walk {
         if let Some(core) = &mut self.p.core {
             core.clear();
         }
+        self.p.joc_counter = JocCounter::default();
         let rates = &mut self.p.rates;
         let (seconds, samples) = rates.before;
         rates.before = (
@@ -3354,6 +3381,10 @@ impl Walk {
             });
         }
         if bytes > 0 {
+            match self.p.skipped_at.back_mut() {
+                Some((at, before)) if !self.dec.buffered_group_after(*at) => *before += bytes,
+                _ => self.p.skipped_at.push_back((offset, bytes)),
+            }
             diag.add(RuleId::FrameSkipped, Location::byte(offset), bytes, || {
                 let s = if bytes == 1 { "" } else { "s" };
                 format!("{bytes} byte{s} that belong to no syncframe")
@@ -3428,6 +3459,39 @@ impl Walk {
 }
 
 impl Pass {
+    /// Notes what is missing before `frame`, whose first sample is `sample`
+    /// of the output.
+    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64) {
+        let payloads = std::mem::take(&mut self.emdf.joc_seq_group);
+        let mut skipped = 0;
+        while let Some(&(at, bytes)) = self.skipped_at.front()
+            && at < frame.offset
+        {
+            self.skipped_at.pop_front();
+            skipped += bytes;
+        }
+        if self.ended {
+            return;
+        }
+        let counted = self.joc_counter.counts();
+        let lack = self.joc_counter.frame(frame, payloads);
+        let lack = if !counted && skipped > 0 && self.frames > 1 {
+            // where nothing counts the frames, the bytes are all there is
+            Some((None, MissingBasis::SkippedBytes))
+        } else {
+            lack.map(|samples| (samples, MissingBasis::JocSequence))
+        };
+        if let Some((samples, basis)) = lack {
+            self.missing.push(Missing {
+                byte_offset: frame.offset,
+                sample: Some(sample),
+                samples,
+                filled: false,
+                basis,
+            });
+        }
+    }
+
     /// The syncframes of the programme, those concealed among them.
     fn syncframes(&self) -> u64 {
         self.independent + self.dependent + self.crc_concealed + self.headers_lost
@@ -3690,6 +3754,7 @@ fn account(
     let group = Group {
         frame,
         rate_before: p.rates.left.take(),
+        ended: Cell::new(false),
     };
     if let Some(stop) = RateStop::at(&group).filter(|_| !p.follows) {
         p.rates.changes += 1;
@@ -3754,7 +3819,9 @@ fn account(
         }
         p.heard += u64::from(d.pcm.first().is_some_and(|channel| !channel.is_empty()));
         p.samples += d.header.samples() as u64;
-        return on_pcm(&group);
+        on_pcm(&group)?;
+        p.ended |= group.ended.get();
+        return Ok(());
     }
     if p.first.is_none() {
         p.first = Some((d.header.clone(), d.bsi.clone()));
@@ -3868,7 +3935,9 @@ fn account(
         }
     }
     p.samples += d.header.samples() as u64;
-    on_pcm(&group)
+    on_pcm(&group)?;
+    p.ended |= group.ended.get();
+    Ok(())
 }
 
 /// Counts and files a frame of the independent substream whose checksum
@@ -4099,6 +4168,7 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
     );
     f.note(p.headers_lost, HEADERS_LOST);
     f.first_problem(p.first_fault.as_deref());
+    p.missing.tell(&mut f);
     f
 }
 
@@ -4265,6 +4335,8 @@ fn pass_json(
                 .sum::<u64>(),
         })),
         "first_error": p.first_error.as_ref().or(e.first_error.as_ref()),
+        "missing": p.missing.to_json(),
+        "missing_count": p.missing.count(),
         "seconds": elapsed,
     });
     let mut report = report;
@@ -4340,6 +4412,7 @@ pub(crate) fn report_concealment(
     lossy: bool,
     err: &mut dyn Write,
 ) -> io::Result<crate::integrity::Verdict> {
+    crate::missing::print(f.missing(), f.missing_count(), err)?;
     if lossy {
         writeln!(
             err,
@@ -5307,8 +5380,10 @@ impl Report {
         decorrelation_json(&self.pass)
     }
 
-    /// Prints the line that closes the text of `verify`.
+    /// Prints where frames are missing, and the line that closes the text of
+    /// `verify`.
     pub fn print_verdict(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.pass.missing.print(out)?;
         writeln!(
             out,
             "Result:            {}",
@@ -5511,6 +5586,7 @@ pub fn decode_into(
             stopped = RateStop::at(frame).map(|stop| (stop, written));
         }
         if stopped.is_some() {
+            frame.end_output();
             return Ok(());
         }
         let (chans, pcm) = output_channels(frame, opts.core_only);

@@ -3086,6 +3086,7 @@ pub fn write(
         let mut header_summary = session.summary();
         header_summary.sampling_frequency = metadata_rate;
         header_summary.concealment.units = metadata_clock.concealed;
+        header_summary.concealment.missing = metadata_clock.missing;
         summary = Some(header_summary);
     }
     Ok(Written {

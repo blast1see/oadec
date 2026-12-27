@@ -271,6 +271,15 @@ fn spliced(frame: &[u8], container: &[u8], group: usize) -> Result<Vec<u8>, Spli
 /// On a stream that is not one.
 #[must_use]
 pub fn joc_payloads(stream: &[u8]) -> Vec<Option<Vec<u8>>> {
+    first_payloads(stream, oadec_emdf::PAYLOAD_ID_JOC)
+}
+
+/// [`joc_payloads`] of any payload id: the first with it of every group.
+///
+/// # Panics
+/// On a stream that is not one.
+#[must_use]
+pub fn first_payloads(stream: &[u8], id: u32) -> Vec<Option<Vec<u8>>> {
     groups(stream)
         .expect("a stream")
         .iter()
@@ -286,7 +295,7 @@ pub fn joc_payloads(stream: &[u8]) -> Vec<Option<Vec<u8>>> {
             oadec_emdf::container::candidates(&data)
                 .filter_map(|(_, c)| c.ok())
                 .flat_map(|(c, _)| c.payloads)
-                .find(|p| p.id == oadec_emdf::PAYLOAD_ID_JOC)
+                .find(|p| p.id == id)
                 .map(|p| p.data)
         })
         .collect()

@@ -495,6 +495,14 @@ pub struct ProgramFrame {
     pub parts: Vec<Part>,
     /// The group followed a CRC failure whose substream could not be resolved.
     pub unresolved_crc: bool,
+    /// Dependent syncframes of the group that would not decode. They are not
+    /// among `parts`.
+    pub undecoded_dependents: u32,
+    /// Whether the checksum holds of the last dependent syncframe of the
+    /// group, where that one would not decode: the frame that carries the
+    /// metadata (TS 103 420 clause 8.2), which [`Self::metadata_part`] then
+    /// is not.
+    pub undecoded_carrier_crc: Option<bool>,
     /// This group carried a different set of channels from the programme's.
     /// Under [`LayoutPolicy::Fixed`] the programme's are the first group's,
     /// and the ones this group did not carry are silent; under
@@ -687,6 +695,10 @@ struct GroupSlot {
     index: u64,
     offset: u64,
     unresolved_crc: bool,
+    /// See [`ProgramFrame::undecoded_dependents`] and
+    /// [`ProgramFrame::undecoded_carrier_crc`].
+    undecoded_dependents: u32,
+    undecoded_carrier_crc: Option<bool>,
     leading_silence: u64,
     leading_crc_frames: u64,
     /// Substream slots fed this group, in bitstream order.
@@ -1617,6 +1629,8 @@ impl ProgramDecoder {
                 index: self.next_group,
                 offset: input.offset,
                 unresolved_crc: false,
+                undecoded_dependents: 0,
+                undecoded_carrier_crc: None,
                 leading_silence: std::mem::take(&mut self.prefix_silence),
                 leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
                 members: Vec::new(),
@@ -1642,6 +1656,7 @@ impl ProgramDecoder {
             return Ok(());
         }
         open.members.push(slot);
+        open.undecoded_carrier_crc = None;
         let scope = if dependent {
             // the first dependent frame of a 7.1 group is the one its core
             // waited for
@@ -1714,6 +1729,8 @@ impl ProgramDecoder {
                     // `pop` waiting for a frame that will never arrive
                     if let Some(open) = self.open.as_mut() {
                         open.members.retain(|&s| s != slot);
+                        open.undecoded_dependents += 1;
+                        open.undecoded_carrier_crc = Some(input.crc_holds());
                     }
                 } else {
                     // The programme is what its independent substream makes
@@ -2069,6 +2086,8 @@ impl ProgramDecoder {
                 layout,
                 parts,
                 unresolved_crc: g.unresolved_crc,
+                undecoded_dependents: g.undecoded_dependents,
+                undecoded_carrier_crc: g.undecoded_carrier_crc,
                 layout_changed,
                 filled: Vec::new(),
             });
@@ -2121,6 +2140,8 @@ impl ProgramDecoder {
             layout,
             parts,
             unresolved_crc: g.unresolved_crc,
+            undecoded_dependents: g.undecoded_dependents,
+            undecoded_carrier_crc: g.undecoded_carrier_crc,
             layout_changed,
             filled,
         })
@@ -2612,6 +2633,8 @@ mod tests {
             index: 0,
             offset: 0,
             unresolved_crc: false,
+            undecoded_dependents: 0,
+            undecoded_carrier_crc: None,
             leading_silence: 0,
             leading_crc_frames: 0,
             members: vec![core, dep],
@@ -2719,6 +2742,8 @@ mod tests {
                 index,
                 offset: 0,
                 unresolved_crc: false,
+                undecoded_dependents: 0,
+                undecoded_carrier_crc: None,
                 leading_silence: 0,
                 leading_crc_frames: 0,
                 members,
@@ -2767,6 +2792,8 @@ mod tests {
                 index,
                 offset: 0,
                 unresolved_crc: false,
+                undecoded_dependents: 0,
+                undecoded_carrier_crc: None,
                 leading_silence: 0,
                 leading_crc_frames: 0,
                 members,

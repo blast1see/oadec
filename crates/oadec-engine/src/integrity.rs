@@ -16,6 +16,7 @@
 //! See `docs/exit-codes.md` for the policy this implements.
 
 use oadec_spatial::LossLedger;
+use serde_json::{Value, json};
 use std::io::{self, Write};
 
 /// The outcome of a delivery.
@@ -47,6 +48,62 @@ impl Verdict {
     }
 }
 
+/// What says that a part of the programme is missing from the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingBasis {
+    /// The sequence counter of the JOC payloads.
+    JocSequence,
+    /// The output clock of the TrueHD access units.
+    OutputTiming,
+    /// Bytes that formed no unit were passed over.
+    SkippedBytes,
+}
+
+impl MissingBasis {
+    /// The name a report gives it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::JocSequence => "joc_sequence_counter",
+            Self::OutputTiming => "output_timing",
+            Self::SkippedBytes => "skipped_bytes",
+        }
+    }
+}
+
+/// A part of the programme the stream does not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Missing {
+    /// The first byte of the unit after it, in the input.
+    pub byte_offset: u64,
+    /// The first sample after it, per channel, counted from the first of the
+    /// output; `None` where no output says it.
+    pub sample: Option<u64>,
+    /// Its samples per channel; `None` where the stream does not settle how
+    /// many there are, which is never guessed.
+    pub samples: Option<u64>,
+    /// The output holds silence of that length in its place.
+    pub filled: bool,
+    pub basis: MissingBasis,
+}
+
+impl Missing {
+    /// The entry of a report.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "byte_offset": self.byte_offset,
+            "sample": self.sample,
+            "samples": self.samples,
+            "filled": self.filled,
+            "basis": self.basis.name(),
+        })
+    }
+}
+
+/// The missing parts a report lists; the others are counted.
+pub(crate) const MISSING_LISTED: usize = 256;
+
 /// What a decode found wrong.
 ///
 /// A finding is anything that makes the delivered output untrustworthy: a
@@ -60,6 +117,9 @@ pub struct Findings {
     entries: Vec<String>,
     first: Option<String>,
     lossy: bool,
+    missing: Vec<Missing>,
+    missing_count: u64,
+    missing_unfilled: bool,
 }
 
 impl Findings {
@@ -80,6 +140,29 @@ impl Findings {
     /// Records whether the output was written with a declared loss.
     pub fn note_losses(&mut self, losses: &LossLedger) {
         self.lossy = losses.declared_loss();
+    }
+
+    /// Records a part of the programme the stream does not hold. It changes
+    /// neither the verdict nor the exit code, and [`Delivery`] answers for
+    /// it.
+    pub fn miss(&mut self, missing: Missing) {
+        self.missing_count += 1;
+        self.missing_unfilled |= !missing.filled;
+        if self.missing.len() < MISSING_LISTED {
+            self.missing.push(missing);
+        }
+    }
+
+    /// The first missing parts, in the order they were recorded.
+    #[must_use]
+    pub fn missing(&self) -> &[Missing] {
+        &self.missing
+    }
+
+    /// How many parts are missing, those listed and the others.
+    #[must_use]
+    pub const fn missing_count(&self) -> u64 {
+        self.missing_count
     }
 
     /// What the verdict rests on, as `integrity:` lists it: a count and
@@ -139,6 +222,7 @@ impl Findings {
     /// # Errors
     /// What writing to `err` gives.
     pub fn print(&self, err: &mut dyn Write) -> io::Result<()> {
+        crate::missing::print(&self.missing, self.missing_count, err)?;
         if self.lossy {
             writeln!(
                 err,
