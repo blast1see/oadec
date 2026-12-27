@@ -98,8 +98,8 @@ enum Op {
         rows: usize,
         end: usize,
     },
-    /// A metadata event.
-    Event(Box<Event>, Option<TrueHdEventTime>),
+    /// The metadata event at this place of [`Batch::events`].
+    Event(usize),
     /// A payload the timeline has taken, from `at`, its first sample.
     Payload { oamd: Box<Oamd>, at: PayloadTime },
     /// One write call of what the decode said, the text up to `end` in
@@ -113,6 +113,7 @@ enum Op {
 #[derive(Default)]
 struct Batch {
     ops: Vec<Op>,
+    events: Vec<(Event, Option<TrueHdEventTime>)>,
     samples: Vec<i32>,
     text: Vec<u8>,
     units: usize,
@@ -121,6 +122,7 @@ struct Batch {
 impl Batch {
     fn clear(&mut self) {
         self.ops.clear();
+        self.events.clear();
         self.samples.clear();
         self.text.clear();
         self.units = 0;
@@ -231,9 +233,8 @@ impl<S: Target> Behind<S> {
 
     /// Carries TrueHD timing context alongside the unchanged timeline event.
     pub(crate) fn push_event_at(&mut self, event: &Event, truehd: Option<TrueHdEventTime>) {
-        self.batch
-            .ops
-            .push(Op::Event(Box::new(event.clone()), truehd));
+        self.batch.ops.push(Op::Event(self.batch.events.len()));
+        self.batch.events.push((event.clone(), truehd));
     }
 
     /// Hands a payload the timeline has taken to the sink, as
@@ -481,7 +482,10 @@ fn write_batch<S: Target>(sink: &mut S, batch: &Batch) -> Option<(usize, io::Err
                     sink.write_frames(samples.chunks_exact(elements), elements)
                 }
             }
-            Op::Event(event, truehd) => sink.push_event(event, *truehd),
+            &Op::Event(at) => {
+                let (event, truehd) = &batch.events[at];
+                sink.push_event(event, *truehd)
+            }
             Op::Payload { oamd, at } => {
                 sink.note_payload(oamd, *at);
                 Ok(())
