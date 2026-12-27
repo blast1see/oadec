@@ -350,8 +350,18 @@ fn a_bed_channel_trim_bypass_is_reported_when_its_layout_trim_applies() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// FNV-1a of the 7.1.4 feeds of `authored-scene.mlp` as oadec 0.21.0 wrote
+/// them.
+const STREAM_714: u64 = 0x9c93_6791_8a4f_d16f;
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 #[test]
-fn render_timing_requires_a_render_and_defaults_to_the_stream() {
+fn render_timing_requires_a_render_and_defaults_to_the_player() {
     let dir = temp("timing");
     let no_render = dir.join("no-render.wav");
     let input = fixture("authored-scene.mlp");
@@ -366,21 +376,31 @@ fn render_timing_requires_a_render_and_defaults_to_the_stream() {
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     assert!(stderr(&o).contains("--render-timing requires --render"));
     assert!(!no_render.exists());
+    let hrir = write_hrir(&dir, 48_000);
+    let binaural = ["--hrir", hrir.to_str().unwrap()];
     for (name, player_matches_stream) in
         [("authored-scene.mlp", false), ("authored-scene.ec3", true)]
     {
         let input = fixture(name);
-        let output = |timing: &str| {
-            let path = dir.join(format!("{name}-{timing}.wav"));
-            let args = ["--render-timing", timing];
-            let extra = if timing.is_empty() { &[][..] } else { &args };
-            let o = render(input.to_str().unwrap(), "7.1.4", &path, extra);
-            assert!(o.status.success(), "{}", stderr(&o));
-            Wave::read(&path).data
-        };
-        let stream = output("stream");
-        assert!(output("") == stream, "{name}: omitted timing differs");
-        assert_eq!(output("player") == stream, player_matches_stream, "{name}");
+        for (layout, of_layout) in [("7.1.4", &[][..]), ("binaural", &binaural[..])] {
+            let output = |timing: &str| {
+                let path = dir.join(format!("{name}-{layout}-{timing}.wav"));
+                let args = ["--render-timing", timing];
+                let extra = if timing.is_empty() { &[][..] } else { &args };
+                let extra = [of_layout, extra].concat();
+                let o = render(input.to_str().unwrap(), layout, &path, &extra);
+                assert!(o.status.success(), "{}", stderr(&o));
+                Wave::read(&path).data
+            };
+            let player = output("player");
+            assert!(output("") == player, "{name} {layout}: omitted timing");
+            let stream = output("stream");
+            assert_eq!(player == stream, player_matches_stream, "{name} {layout}");
+            if (name, layout) == ("authored-scene.mlp", "7.1.4") {
+                // the samples oadec 0.21.0 wrote, where `stream` was the default
+                assert_eq!(fnv1a64(&stream), STREAM_714, "{:#x}", fnv1a64(&stream));
+            }
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -295,9 +295,9 @@ enum Command {
         /// the results.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
-        /// With --render, TrueHD timing: exact stream positions and ramps
-        /// (`stream`, the default) or the measured Reference Player timing
-        /// (`player`). E-AC-3 JOC uses stream timing in either mode.
+        /// With --render, TrueHD timing: the measured Reference Player timing
+        /// (`player`, the default) or exact stream positions and ramps
+        /// (`stream`). E-AC-3 JOC uses stream timing in either mode.
         #[arg(long, value_enum, value_name = "MODE")]
         render_timing: Option<RenderTimingArg>,
         /// --render binaural: the head-related impulse responses to fold the

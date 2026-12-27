@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use oadec_emdf::oamd::{Bed, BedChannel, Gain};
 use oadec_spatial::program::{
-    ElementState, Event, FIRST_OBJECT_ID, Program, WarpMode, bed_channel_id,
+    BedState, ElementState, Event, FIRST_OBJECT_ID, ObjectState, Program, WarpMode, bed_channel_id,
 };
 
 use crate::direct::{
@@ -314,6 +314,11 @@ struct Slot {
     to_target: Option<([f64; 3], f64)>,
     /// The state of the last change that took effect.
     state: Option<ElementState>,
+    /// The state the gains were last worked out for, and those gains
+    /// ([`Renderer::gains`]). Emptied where the trims or `distributed`
+    /// change, which they depend on too; the rest of what they depend on
+    /// (the layout, the fold and its warp, the bed row) is fixed.
+    known: Option<(ElementState, Vec<f32>)>,
 }
 
 impl Slot {
@@ -391,6 +396,23 @@ const fn ramp_of(state: &ElementState) -> u32 {
     match state {
         ElementState::Bed(s) => s.ramp,
         ElementState::Object(s) => s.ramp,
+    }
+}
+
+/// Whether two states differ in their ramps at most, a position to the bit
+/// (−0 is not 0). A field that is not a number is never the same.
+fn same_but_ramp(a: &ElementState, b: &ElementState) -> bool {
+    match (a, b) {
+        (ElementState::Bed(a), ElementState::Bed(b)) => {
+            let ramp = a.ramp;
+            *a == BedState { ramp, ..b.clone() }
+        }
+        (ElementState::Object(a), ElementState::Object(b)) => {
+            let ramp = a.ramp;
+            a.pos.map(f32::to_bits) == b.pos.map(f32::to_bits)
+                && *a == ObjectState { ramp, ..b.clone() }
+        }
+        _ => false,
     }
 }
 
@@ -618,6 +640,7 @@ impl Renderer {
                     from_target: None,
                     to_target: None,
                     state: None,
+                    known: None,
                 }
             })
             .collect();
@@ -739,6 +762,7 @@ impl Renderer {
                 let from = from.max(self.position);
                 // Both rows take the same trim at the source position.
                 slot.distributed = row;
+                slot.known = None;
                 if slot.started || slot.pending.front().is_some_and(|c| c.at < from) {
                     slot.distribution_until = from.saturating_add(64);
                 }
@@ -761,6 +785,9 @@ impl Renderer {
             return;
         }
         let previous = std::mem::replace(&mut self.trims, trims);
+        for slot in &mut self.slots {
+            slot.known = None;
+        }
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];
             if slot.kind != Element::Object && slot.bed_trim.is_none() {
@@ -921,8 +948,25 @@ impl Renderer {
         }
     }
 
-    /// The output gains for an element of kind `kind` in state `state`.
+    /// The output gains for element `index` in state `state`. A TrueHD
+    /// stream repeats the state of a resting element in every payload, so
+    /// the last gains are kept for the next.
     fn gains(&mut self, index: usize, state: &ElementState) -> Result<Vec<f32>, RenderError> {
+        if let Some((of, gains)) = &self.slots[index].known
+            && same_but_ramp(of, state)
+        {
+            return Ok(gains.clone());
+        }
+        let gains = self.work_out_gains(index, state)?;
+        self.slots[index].known = Some((state.clone(), gains.clone()));
+        Ok(gains)
+    }
+
+    fn work_out_gains(
+        &mut self,
+        index: usize,
+        state: &ElementState,
+    ) -> Result<Vec<f32>, RenderError> {
         let outputs = self.layout.channels();
         // the gains go with the change, which keeps them: the one allocation
         let mut g = vec![0.0f32; outputs];
@@ -1204,7 +1248,6 @@ mod tests {
     use super::*;
     use crate::direct::bed_gains;
     use crate::layout::layout;
-    use oadec_spatial::program::{BedState, ObjectState};
 
     #[test]
     fn integer_gain_bits_match_windows() {
@@ -1252,6 +1295,156 @@ mod tests {
             standard: true,
             channels: BedChannel::from_standard(mask),
         }
+    }
+
+    /// A change of one field of an object, by name, and whether its gains
+    /// follow it.
+    type Field = (&'static str, bool, fn(&mut ObjectState));
+    /// A setting of the renderer, by name.
+    type Setting<'a> = (&'static str, &'a dyn Fn(&mut Renderer));
+
+    /// The gains kept for a resting element are given again only for what
+    /// they are of: after a change of one field, of the trims or of the bed
+    /// distribution they are, to the bit, those of a renderer that never had
+    /// others, on every layout and in every warp mode.
+    #[test]
+    fn kept_gains_are_those_of_a_new_renderer() {
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let at = ObjectState {
+            active: true,
+            pos: [0.25, -0.5, 0.0],
+            snap: false,
+            elevation: true,
+            zones: 0,
+            size: [0.0; 3],
+            importance: 1.0,
+            gain: Gain::Db(-3),
+            ramp: 7,
+            trim_bypass: false,
+            screen_factor: 0.0,
+            depth_factor: 0.25,
+        };
+        // one field changed, and whether the gains follow it on any layout
+        let objects: [Field; 16] = [
+            ("x", true, |s| s.pos[0] = -0.5),
+            ("y", true, |s| s.pos[1] = 0.75),
+            ("z", true, |s| s.pos[2] = 0.5),
+            ("-0", false, |s| s.pos[2] = -0.0),
+            ("gain", true, |s| s.gain = Gain::Db(-4)),
+            ("mute", true, |s| s.gain = Gain::MinusInfinity),
+            ("active", true, |s| s.active = false),
+            ("size", false, |s| s.size = [0.5; 3]),
+            ("snap", false, |s| s.snap = true),
+            ("zones", false, |s| s.zones = 3),
+            ("elevation", false, |s| s.elevation = false),
+            ("importance", false, |s| s.importance = f32::NAN),
+            ("ramp", false, |s| s.ramp = 9),
+            ("trim bypass", false, |s| s.trim_bypass = true),
+            ("screen", false, |s| s.screen_factor = 1.0),
+            ("depth", false, |s| s.depth_factor = 1.0),
+        ];
+        let mut followed = std::collections::BTreeSet::new();
+        let elements = [
+            spec(Element::Object),
+            spec(Element::Bed(BedChannel::Ls)),
+            spec(Element::Bed(BedChannel::LFE)),
+        ];
+        let bits = |g: Vec<f32>| g.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        let configs = [TrimConfig {
+            surround_db: Some(-6.0),
+            height_db: Some(-2.0),
+            ..TrimConfig::default()
+        }; TRIM_CONFIGS];
+        let distribution = distribution_bed(15);
+        for layout in &crate::layout::LAYOUTS {
+            for mode in [
+                WarpMode::Normal,
+                WarpMode::Warping,
+                WarpMode::LoRo,
+                WarpMode::ProLogicIIx,
+            ] {
+                let new = || {
+                    let options = RenderOptions {
+                        small: SmallLayout::Downmix(mode),
+                        ..RenderOptions::default()
+                    };
+                    Renderer::with_options(layout, &elements, options).unwrap()
+                };
+                let resting = [
+                    (0, ElementState::Object(at.clone())),
+                    (1, bed(Gain::Db(-3), 7)),
+                    (2, bed(Gain::Db(-3), 7)),
+                ];
+                let mut states = Vec::new();
+                for (what, _, change) in objects {
+                    let mut state = at.clone();
+                    change(&mut state);
+                    states.push((what, 0, ElementState::Object(state)));
+                }
+                for index in [1, 2] {
+                    let state = bed(Gain::Db(-4), 7);
+                    states.push(("bed gain", index, state));
+                    let mut state = bed(Gain::Db(-3), 7);
+                    let ElementState::Bed(s) = &mut state else {
+                        unreachable!()
+                    };
+                    s.active = false;
+                    states.push(("bed active", index, state));
+                }
+                let mut kept = new();
+                for (what, index, state) in &states {
+                    let rest = &resting[*index].1;
+                    for state in [rest, rest, state, state, rest] {
+                        let now = bits(kept.gains(*index, state).unwrap());
+                        let fresh = bits(new().gains(*index, state).unwrap());
+                        assert_eq!(now, fresh, "{} {mode:?} {what}", layout.name);
+                        if now != bits(new().gains(*index, rest).unwrap()) {
+                            followed.insert(*what);
+                        }
+                    }
+                }
+                let settings: [Setting; 4] = [
+                    ("trims off", &|r| r.set_trims(Trims::Off, 0)),
+                    ("trims given", &|r| {
+                        r.set_trims(Trims::PerConfiguration(Box::new(configs)), 0);
+                    }),
+                    ("distribution on", &|r| {
+                        r.set_bed_distribution(true, std::slice::from_ref(&distribution), 0);
+                    }),
+                    ("distribution off", &|r| {
+                        r.set_bed_distribution(false, std::slice::from_ref(&distribution), 0);
+                    }),
+                ];
+                let mut kept = new();
+                for upto in 1..=settings.len() {
+                    let gains = |r: &mut Renderer| {
+                        resting
+                            .each_ref()
+                            .map(|(index, state)| bits(r.gains(*index, state).unwrap()))
+                    };
+                    let before = gains(&mut kept);
+                    let (what, set) = settings[upto - 1];
+                    set(&mut kept);
+                    let mut fresh = new();
+                    for (_, set) in &settings[..upto] {
+                        set(&mut fresh);
+                    }
+                    let now = gains(&mut kept);
+                    assert_eq!(now, gains(&mut fresh), "{} {mode:?} {what}", layout.name);
+                    if now != before {
+                        followed.insert(what);
+                    }
+                }
+            }
+        }
+        let mut want: std::collections::BTreeSet<&str> = objects
+            .iter()
+            .filter(|(_, follows, _)| *follows)
+            .map(|(what, ..)| *what)
+            .collect();
+        want.extend(["bed gain", "bed active", "trims off", "trims given"]);
+        want.extend(["distribution on", "distribution off"]);
+        assert_eq!(followed, want);
     }
 
     #[test]

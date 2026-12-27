@@ -13,9 +13,9 @@ each configuration (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`,
 ([`streaming.md`](streaming.md#an-object-output-that-splits)).
 
 `--render-timing stream|player` requires `--render`. TrueHD renders use the
-stream's exact positions and ramps by default. `player` selects the timing
-measured on Dolby Reference Player at its default setting. E-AC-3 JOC uses
-stream timing with either value. See [Render timing](render.md#render-timing).
+timing measured on Dolby Reference Player at its default setting (`player`)
+unless `stream` asks for the stream's exact positions and ramps. E-AC-3 JOC
+uses stream timing with either value. See [Render timing](render.md#render-timing).
 
 ## Where an E-AC-3 output begins
 

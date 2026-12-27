@@ -55,10 +55,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MUTANTS = [
-    ('r15-p6-default-to-player-timing',
-     'crates/oadec-engine/src/render.rs',
-     '    const DEFAULT: Self = Self::Stream;',
-     '    const DEFAULT: Self = Self::Player;'),
     ('r15-p6-treat-every-payload-block-as-first',
      'crates/oadec-engine/src/damf.rs',
      '                                        first_block: block == 0,',
@@ -9555,6 +9551,55 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '                let first = out.joc.is_none() && out.joc_reserved.is_none();',
      '                let first = out.joc.is_none();'),
+    # The default of a TrueHD render is `player` since round 19. Killer:
+    # render_timing_requires_a_render_and_defaults_to_the_player.
+    ('r19-p10-default-to-stream-timing',
+     'crates/oadec-engine/src/render.rs',
+     '    const DEFAULT: Self = Self::Player;',
+     '    const DEFAULT: Self = Self::Stream;'),
+    ('r19-p10-binaural-keeps-the-stream-timing',
+     'crates/oadec-engine/src/render.rs',
+     '            binaural: Some(Arc::new(Headphones { hrir, lfe_db })),\n            timing: RenderTiming::DEFAULT,',
+     '            binaural: Some(Arc::new(Headphones { hrir, lfe_db })),\n            timing: RenderTiming::Stream,'),
+    ('r19-p10-the-timing-asked-for-is-not-taken',
+     'crates/oadec-cli/src/render.rs',
+     '        to.timing = timing;',
+     '        let _ = timing;'),
+    # The gains kept for a resting element, each thing they depend on
+    # forgotten in turn. Killer: kept_gains_are_those_of_a_new_renderer.
+    ('r19-p10-kept-gains-of-another-position',
+     'crates/oadec-render/src/renderer.rs',
+     '            a.pos.map(f32::to_bits) == b.pos.map(f32::to_bits)\n                && *a == ObjectState { ramp, ..b.clone() }\n',
+     '            *a == ObjectState { ramp, pos: a.pos, ..b.clone() }\n'),
+    ('r19-p10-kept-gains-of-another-object-gain',
+     'crates/oadec-render/src/renderer.rs',
+     '                && *a == ObjectState { ramp, ..b.clone() }\n',
+     '                && *a == ObjectState { ramp, gain: a.gain, ..b.clone() }\n'),
+    ('r19-p10-kept-gains-of-another-bed-gain',
+     'crates/oadec-render/src/renderer.rs',
+     '            *a == BedState { ramp, ..b.clone() }\n',
+     '            *a == BedState { ramp, gain: a.gain, ..b.clone() }\n'),
+    ('r19-p10-kept-gains-of-another-object-active',
+     'crates/oadec-render/src/renderer.rs',
+     '                && *a == ObjectState { ramp, ..b.clone() }\n',
+     '                && *a == ObjectState { ramp, active: a.active, ..b.clone() }\n'),
+    ('r19-p10-kept-gains-of-another-bed-active',
+     'crates/oadec-render/src/renderer.rs',
+     '            *a == BedState { ramp, ..b.clone() }\n',
+     '            *a == BedState { ramp, active: a.active, ..b.clone() }\n'),
+    ('r19-p10-kept-gains-of-the-trims-before',
+     'crates/oadec-render/src/renderer.rs',
+     '        for slot in &mut self.slots {\n            slot.known = None;\n        }\n',
+     ''),
+    ('r19-p10-kept-gains-of-the-distribution-before',
+     'crates/oadec-render/src/renderer.rs',
+     '                slot.known = None;\n',
+     ''),
+    # Killer: the tests of behind.rs.
+    ('r19-p10-the-first-event-of-a-batch-for-every-one',
+     'crates/oadec-engine/src/behind.rs',
+     'let (event, truehd) = &batch.events[at];',
+     'let (event, truehd) = &batch.events[at * 0];'),
 ]
 
 
@@ -9696,6 +9741,12 @@ RETIRED = [
      'crates/oadec-cli/src/pipe.rs',
      '    if asked.split_mono && asked.on_layout_change == Some(LayoutChange::Split) {',
      '    if false {'),
+    # `player` became the default in round 19: the mutation became the rule,
+    # held by r19-p10-default-to-stream-timing.
+    ('r15-p6-default-to-player-timing',
+     'crates/oadec-engine/src/render.rs',
+     '    const DEFAULT: Self = Self::Stream;',
+     '    const DEFAULT: Self = Self::Player;'),
 ]
 
 

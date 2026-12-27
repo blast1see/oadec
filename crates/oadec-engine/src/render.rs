@@ -40,7 +40,7 @@ pub enum RenderTiming {
 }
 
 impl RenderTiming {
-    const DEFAULT: Self = Self::Stream;
+    const DEFAULT: Self = Self::Player;
 }
 
 /// What `--render` asks for.
@@ -54,7 +54,7 @@ pub struct RenderTo {
     pub form: PcmForm,
     /// A binaural render: the layout folded to two ears.
     pub binaural: Option<Arc<Headphones>>,
-    /// The timing of a TrueHD render, [`RenderTiming::Stream`] by default.
+    /// The timing of a TrueHD render, [`RenderTiming::Player`] by default.
     pub timing: RenderTiming,
 }
 
