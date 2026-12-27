@@ -6,6 +6,76 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- **`oadec_engine::render::RenderTo::speakers` and `RenderTo::binaural` set
+  `timing` to `RenderTiming::Player`**, `Stream` before. A caller that wants
+  the earlier samples of a TrueHD render sets `timing` to `Stream`.
+
+### Changed
+
+- **`decode --render` of a TrueHD stream uses the timing measured on Dolby
+  Reference Player (`--render-timing player`) by default.** The samples of
+  these renders change; `--render-timing stream` gives those of 0.21.0 byte
+  for byte. E-AC-3 JOC renders, channel decodes, DAMF, ADM and event dumps are
+  unchanged. In a sealed exam on eight unseen films the old default met the
+  criteria on seven and failed on the one measured from end to end, 1598 of
+  1608 windows, so the exam did not pass. `player`, measured beside it for
+  information, met them in every window of all eight. See
+  [`docs/render.md`](docs/render.md#the-sealed-films-of-round-19).
+- **Output files are replaced only when they are whole.** Samples, renders,
+  reports and rewritten streams are written to a new file beside the output and
+  moved onto its name at the end. A run that fails or is killed leaves the
+  earlier file as it was. Output that lacks a part of the programme (the decode
+  could not go on, it stopped where the channels or the sampling frequency
+  changed, or the input was cut) is kept as `film.partial.wav`, with the exit
+  code it had before. The disk holds the old file and the new one until the
+  move. While a set of files is moved, the earlier ones are kept as
+  `<name>.oadec-old-<process>-<n>`; a run killed at that moment leaves them
+  there ([`docs/output.md`](docs/output.md)).
+- An output whose name another output of the command could take for its partial
+  file is refused, exit 2. So is one that standard output is redirected to.
+- `eac3-joc-config`, `eac3-joc-offset` and `repair` exit 2, and leave the
+  earlier file, where the input holds nothing they work on.
+- **An AC-3 or E-AC-3 stream whose sampling frequency changes part way no
+  longer comes out as one file at the first rate.** The output ends at the
+  change and the run exits 7; DAMF and ADM outputs end there too. With
+  `--on-layout-change split` it goes on in a new part at the new rate, and the
+  run exits 0 where nothing else is wrong. `verify` reports the change as
+  `program.rate_change`. A damaged first frame that is decoded all the same
+  (AC-3, or `--on-crc-error decode`) says the rate of the output, which ends at
+  the next sound frame of another.
+- The notice of a render with intermediate spatial format objects says that the
+  matrices ETSI publishes for AC-4 are not applied, and no longer that no public
+  source exists.
+
+### Fixed
+
+- `decode --core-only` follows the channels of the core, not those of the
+  programme: where it stops or splits, in its exit code and in every report. A
+  dependent substream that leaves the programme is no fault there, and
+  `compare --core-only` gives the same verdict.
+- Of two JOC payloads in one frame the first is used, as `emdf.payload_frequency`
+  says, and a reserved second one is a fault of an object output as it is for
+  `verify`.
+- An object output that ends at a change of rate gives the duration of what was
+  written, and counts neither bytes nor faults behind it.
+- `compare` no longer reports a match when the reference holds bytes after its
+  last whole sample of every channel. On an AC-3 or E-AC-3 stream it reports
+  none either when a sample of either side is not a finite number, when the
+  programme compared has no sample, or when the sampling frequency changes part
+  way. It says how many and where, and exits 7. A `--reference-skip` past the
+  end of the reference exits 2 for either family.
+- `emdf` places the first problem: where a checksum fails, "First problem" and
+  `first_error` name the frame, as `verify` does, instead of the number of
+  failed checksums.
+- `emdf` keeps a clock for each programme. With more than one programme in an
+  E-AC-3 stream, event times and the sample positions of `--dump` ran ahead by
+  the frames of the other programmes.
+- An object output no longer panics where the system gives no thread to write it
+  on.
+- `tools/bench.py` reports a reference decoder that fails after its first run.
+
 ## [0.21.0] - 2026-12-26
 
 ### Breaking
