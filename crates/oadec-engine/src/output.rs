@@ -26,7 +26,7 @@ use anyhow::{Context, Result};
 use oadec_spatial::caf::{CafFormat, CafWriter};
 #[cfg(windows)]
 use oadec_spatial::staged::dos_device;
-use oadec_spatial::staged::{Closed, Settled, Staged, open_to_write, settle};
+use oadec_spatial::staged::{Closed, Settled, Staged, open_to_write, put_on_disk, settle};
 pub use oadec_spatial::staged::{Cut, Delivered};
 
 use crate::decode::{PcmSink, WavOut, WavSample, WavSpec};
@@ -608,6 +608,11 @@ impl Output {
 #[cfg(test)]
 pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 
+/// In the tests, a file of an output whose file name holds this is written as
+/// any other and cannot be put on the disk, where it is asked to be.
+#[cfg(test)]
+pub(crate) const FAILS_TO_SYNC: &str = "fails-to-sync";
+
 /// Duplicates a standard stream only when it is a redirected regular file.
 ///
 /// # Errors
@@ -1100,14 +1105,24 @@ fn same_existing_file(
             return Ok(true);
         }
         // The files of a set can be made in one moment. One that another
-        // program holds for itself alone cannot be opened to be told from
-        // the others; it is not one the run could write over either.
+        // program holds for itself alone cannot be opened: where the other
+        // name is open meanwhile, it leads to another file. Where neither can
+        // be opened, both can lead to the one file that is held.
         let held = |e: &io::Error| matches!(e.raw_os_error(), Some(32 | 33));
-        match (File::open(a), File::open(b)) {
-            (Ok(a), Ok(b)) => OutputGuard::same_open_file(&a, &b),
-            (Err(e), _) | (_, Err(e)) if held(&e) => Ok(false),
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        }
+        let (open, other) = match File::open(a) {
+            Err(e) if held(&e) => (b, a),
+            _ => (a, b),
+        };
+        File::open(open)
+            .and_then(|open| match File::open(other) {
+                Ok(other) => OutputGuard::same_open_file(&open, &other),
+                Err(e) if held(&e) => Ok(false),
+                Err(e) => Err(e),
+            })
+            .map_err(|e| {
+                let (a, b) = (a.display(), b.display());
+                io::Error::new(e.kind(), format!("{a} cannot be told from {b}: {e}"))
+            })
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -1202,6 +1217,23 @@ impl NewFile {
             out: BufWriter::with_capacity(1 << 20, file),
             input,
         })
+    }
+
+    /// Writes the last bytes out, and puts the file on the disk where it is to
+    /// replace another: what can still fail of [`NewFile::finish`] is its name.
+    /// Files of one run that end one by one are all made ready before the first
+    /// of them is finished. One that is `cut` replaces none.
+    ///
+    /// # Errors
+    /// When its bytes cannot be written, or do not get to the disk.
+    pub fn ready(&mut self, cut: Option<Cut>) -> io::Result<()> {
+        let mut ready = self.out.flush();
+        if ready.is_ok() && cut.is_none() {
+            ready = put_on_disk(std::slice::from_mut(&mut self.staged))
+                .map(|_| ())
+                .map_err(|(_, e)| e);
+        }
+        ready.map_err(|e| writing(self.staged.asked(), e))
     }
 
     /// Ends the file: at its name, or beside it where it is `cut`.
@@ -1649,6 +1681,26 @@ impl PcmFile {
         self.failing(closed)
     }
 
+    /// Closes the files, and puts them on the disk where they are to replace
+    /// others: what can still fail of [`PcmSink::finish`] is a name. Outputs
+    /// that end one by one, and are taken back together where one of them
+    /// cannot be written, are all made ready before the first of them is
+    /// finished. One that is cut replaces none.
+    ///
+    /// # Errors
+    /// When a file cannot be closed or its bytes do not get to the disk; every
+    /// file of the output is taken back then.
+    pub fn ready(&mut self) -> io::Result<()> {
+        self.seal()?;
+        if self.cut.is_some() || self.input.ending.is_inside_a_unit() {
+            return Ok(());
+        }
+        let on_disk = put_on_disk(&mut self.staged)
+            .map(|_| ())
+            .map_err(|(k, e)| writing(self.staged[k].asked(), e));
+        self.failing(on_disk)
+    }
+
     /// Ends outputs of one input that make a whole together, the parts of a
     /// decode: every file takes its name, or, where one of them is cut short
     /// or the input ends inside a unit, every file is kept beside it as
@@ -1697,8 +1749,11 @@ impl PcmFile {
             return Ok(());
         }
         let settled = input.settle(closed, cut);
+        // bytes that did not get to the disk are a failed write
+        let failed = settled.error.is_some() && settled.delivered.is_empty();
         let mut delivered = settled.delivered.into_iter();
         for file in files.iter_mut() {
+            file.failed = failed;
             file.delivered = delivered.by_ref().take(file.made.len()).collect();
             file.made = file.delivered.iter().map(|d| d.path.clone()).collect();
         }
@@ -2961,6 +3016,107 @@ mod tests {
         assert!(a.given_up().is_empty() && b.given_up().is_empty());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         drop(parts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An output whose bytes do not get to the disk is taken back and says so,
+    /// alone, split and of parts that end together; what was there stays, and
+    /// it is not finished as written after that. Under new names nothing is
+    /// put on the disk, and nothing fails. One that is whole and cannot have
+    /// its name has not failed either.
+    #[test]
+    fn r19_p2_an_output_that_does_not_reach_the_disk_has_failed() {
+        let dir = temp("no-disk");
+        let names = ["a.wav".to_string(), format!("b.{FAILS_TO_SYNC}.wav")];
+        for (split, count, old) in [
+            (false, 1, true),
+            (true, 1, true),
+            (false, 2, true),
+            (false, 2, false),
+        ] {
+            let case = format!("{split} {count} {old}");
+            let form = PcmForm {
+                split,
+                ..PcmForm::of(Container::Wav)
+            };
+            let mut parts: Vec<PcmFile> = names[2 - count..]
+                .iter()
+                .map(|name| {
+                    let mut file = PcmFile::create_as(&dir.join(name), form).unwrap();
+                    file.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
+                    file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
+                    file.write(&[7; 6]).unwrap();
+                    file
+                })
+                .collect();
+            let made: Vec<PathBuf> = parts.iter().flat_map(|f| f.paths().to_vec()).collect();
+            for path in made.iter().filter(|_| old) {
+                std::fs::write(path, b"old").unwrap();
+            }
+            let mut all: Vec<&mut PcmFile> = parts.iter_mut().collect();
+            let ended = PcmFile::finish_together(&mut all);
+            assert_eq!(ended.is_err(), old, "{case}");
+            for file in &mut parts {
+                assert_eq!(file.failed(), old, "{case}");
+                assert_eq!(file.paths().is_empty(), old, "{case}");
+                assert_eq!(file.finish().is_err(), old, "{case}");
+                assert!(file.given_up().is_empty(), "{case}");
+            }
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), made.len());
+            for path in &made {
+                assert_eq!(std::fs::read(path).unwrap() == b"old", old, "{case}");
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let path = dir.join("a.wav");
+        let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+        file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+        file.write(&[1, 2, 3]).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        file.finish().unwrap_err();
+        assert!(!file.failed());
+        assert_eq!(file.paths(), [dir.join("a.partial.wav")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two names of one file are not taken for two files where another
+    /// program keeps the file to itself, so that it cannot be told; nor are
+    /// two files of one time that are both kept so. One that is, beside one
+    /// that is not, is another file, whichever comes first.
+    #[cfg(windows)]
+    #[test]
+    fn r19_p2_two_names_of_a_held_file_are_not_told_apart() {
+        use std::os::windows::fs::{FileTimesExt as _, OpenOptionsExt as _};
+        let dir = temp("held-alias");
+        let [a, link, b] = ["a.json", "link.json", "b.json"].map(|name| dir.join(name));
+        std::fs::write(&a, b"old").unwrap();
+        std::fs::hard_link(&a, &link).unwrap();
+        std::fs::write(&b, b"old").unwrap();
+        let made = std::fs::FileTimes::new()
+            .set_created(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30));
+        for path in [&a, &b] {
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_times(made).unwrap();
+        }
+        OutputGuard::check_distinct(&a, &link).unwrap_err();
+        OutputGuard::check_distinct(&a, &b).unwrap();
+        for share in [0x0, 0x4, 0x2 | 0x4] {
+            let hold = |path: &Path| {
+                let mut options = File::options();
+                options.read(true).share_mode(share).open(path).unwrap()
+            };
+            let one = hold(&a);
+            for (x, y) in [(&a, &link), (&link, &a)] {
+                let e = OutputGuard::check_distinct(x, y).unwrap_err().to_string();
+                assert!(e.contains("a.json") && e.contains("link.json"), "{e}");
+            }
+            for (x, y) in [(&a, &b), (&b, &a), (&link, &b)] {
+                OutputGuard::check_distinct(x, y).unwrap();
+            }
+            let both = hold(&b);
+            OutputGuard::check_distinct(&a, &b).unwrap_err();
+            drop((one, both));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
