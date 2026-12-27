@@ -79,7 +79,8 @@ and restart headers is thus not an approximation of a full decode from byte 0 --
 it is the same samples. `oadec decode --start <seconds>` uses that: it swallows
 access units until the requested time, begins at the first major sync at or
 after it, and says which sample that was, because the snap forward can be as
-long as one major sync interval. A test in
+long as one major sync interval. The sample is counted in the output of a
+decode from the first unit, which drops a repeated unit. A test in
 `crates/oadec-cli/tests/cli_truehd.rs`,
 `a_decode_that_starts_inside_the_stream_is_the_tail_of_a_full_one`, holds it by
 comparing the bytes. A start the stream never reaches is refused with the length

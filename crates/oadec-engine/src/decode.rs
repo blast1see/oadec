@@ -374,6 +374,10 @@ pub struct Session {
     /// Access units swallowed before the start, and the sample they cover.
     skipped_units: u64,
     skipped_samples: u64,
+    /// The units among them that a decode from the first drops as repeated,
+    /// and the segments of the last unit, which tell the next one.
+    skipped_repeats: u64,
+    skipped_segments: Vec<Vec<u8>>,
     /// Where the decode actually began, once it has.
     pub started_at_sample: Option<u64>,
     /// The stream's own rate, read from the first major sync. A start that is
@@ -422,6 +426,8 @@ impl Session {
             skip_config: None,
             skipped_units: 0,
             skipped_samples: 0,
+            skipped_repeats: 0,
+            skipped_segments: Vec::new(),
             started_at_sample: None,
             skip_per_unit: 0,
             skip_rate: 0,
@@ -482,12 +488,31 @@ impl Session {
                  swallowed and nothing was decoded"
             ));
         }
-        let samples = units * self.skip_per_unit;
+        let samples = self.samples_skipped(self.skip_per_unit);
         let length = samples as f64 / f64::from(self.skip_rate);
         Some(format!(
             "--start {seconds} s is past the end of the stream, which is {length:.3} s long \
              ({units} access units, {samples} samples)"
         ))
+    }
+
+    /// The samples of the units swallowed before the start, in the output of
+    /// a decode from the first unit.
+    fn samples_skipped(&self, per_unit: u64) -> u64 {
+        (self.skipped_units - self.skipped_repeats) * per_unit
+    }
+
+    /// Whether a unit before the start is the one before it again, which a
+    /// decode from the first unit drops: the segments are the same byte for
+    /// byte, and with them the output timing of a restart header.
+    fn repeats_a_skipped_unit(&mut self, unit: &Unit, au: &AccessUnit) -> bool {
+        let segments: Vec<Vec<u8>> = (0..au.directory.len())
+            .map(|i| unit.bytes[au.segment_range(i)].to_vec())
+            .collect();
+        let restarts = au.directory.iter().any(|entry| !entry.restart_nonexistent);
+        let repeats = !self.keep_duplicates && restarts && segments == self.skipped_segments;
+        self.skipped_segments = segments;
+        repeats
     }
 
     /// Decodes one access unit; `None` for a dropped duplicate or one before the
@@ -499,6 +524,11 @@ impl Session {
         if self.decoder.is_none() {
             let (au, cfg) = AccessUnit::parse(&unit.bytes, self.skip_config.as_ref())?;
             self.skip_config = Some(cfg);
+            if self.start_seconds.is_some() && self.repeats_a_skipped_unit(unit, &au) {
+                self.skipped_units += 1;
+                self.skipped_repeats += 1;
+                return Ok(None);
+            }
             let Some(ms) = &au.major_sync else {
                 // Before the start there is nothing to complain about: a stream
                 // is entered at a major sync, and the ones before it are
@@ -518,7 +548,7 @@ impl Session {
                 let target = (seconds * f64::from(config.sampling_frequency)).max(0.0) as u64;
                 self.skip_per_unit = per_unit;
                 self.skip_rate = config.sampling_frequency;
-                self.skipped_samples = self.skipped_units * per_unit;
+                self.skipped_samples = self.samples_skipped(per_unit);
                 if self.skipped_samples + per_unit <= target {
                     self.skipped_units += 1;
                     return Ok(None);
