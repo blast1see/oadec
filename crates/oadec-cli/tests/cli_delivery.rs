@@ -772,6 +772,30 @@ fn r19_p4_a_failed_run_writes_one_document() {
     assert!(!Path::new(&out).exists());
 }
 
+/// Of a stream of dependent substreams alone there is nothing to report, and
+/// `info` and `verify` keep the exit codes they have for it: the document
+/// says so where the report would be.
+#[test]
+fn r19_p4_nothing_to_report_is_a_document_too() {
+    let mut stream = fixture("eac3-20-coupled.ec3");
+    let size = (usize::from(stream[2] & 7) << 8 | usize::from(stream[3])) * 2 + 2;
+    for frame in stream.chunks_mut(size) {
+        frame[2] |= 0x40;
+        oadec_eac3::repair::fix_crcs(frame).unwrap();
+    }
+    let dir = Dir::new();
+    let input = dir.input(&stream);
+    for (command, code) in [("info", 0), ("verify", 7)] {
+        let ran = run(&[command, &input, "--json"], None);
+        let case = format!("{command}: {}", text(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(code), "{case}");
+        assert!(case.contains("no decodable frames"), "{case}");
+        let said = document(&ran.stdout);
+        assert_eq!(said["exit_code"], code, "{case}");
+        assert_eq!(said["error_kind"], "no_stream", "{case}");
+    }
+}
+
 /// A command line that does not parse is told in words alone: exit 2 with
 /// nothing on standard output, and no log.
 #[test]
