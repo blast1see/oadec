@@ -246,11 +246,13 @@ met it, among them all 36 at 48 kHz, and 9 at 96 kHz did not.
   loss in access unit 1 and 3, with or without a payload before it. In each
   case the payload's grid sample is before the start of its access unit.
   Such payloads later in those streams were applied, and so were those tried
-  at 48 kHz. In round 19 the loss did recur later in other streams, and it
-  depends on how the audio is handed to the renderer: at 96 kHz, 12 of 12
-  moves lost with buffers of 80 samples were back with buffers of 40. In 15
-  real clips whose first payloads are timed alike, the estimated effect is at
-  most -125 dBFS. oadec does not copy the loss.
+  at 48 kHz then. In round 19 other synthetic streams showed the loss later
+  in a stream too, and at both rates: of 140 moves, 5 were lost at 48 kHz
+  (and 10 began 32 samples late) and 12 at 96 kHz. It depends on how the
+  audio is handed to the renderer: the 12 were back once the 96 kHz audio
+  came in buffers of 40 samples instead of 80. In 15 real 48 kHz clips whose
+  first payloads are timed alike, the estimated effect is at most -125 dBFS.
+  oadec does not copy the loss.
 - One is a 9.1.6 render with a single window 0.0105 dB off, at -53 dBFS. Its
   error over the whole file is below -75 dB of every loudspeaker judged.
 
