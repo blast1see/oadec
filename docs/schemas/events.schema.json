@@ -59,7 +59,7 @@
     },
     "cut": {
       "description": "Why an output is partial, or null",
-      "enum": ["input_cut", "layout_change", "decode_stopped", "name_held", "receiver_closed", null]
+      "enum": ["input_cut", "layout_change", "decode_stopped", "name_held", "receiver_closed", "member_failed", null]
     },
     "missing": {
       "description": "A part of the programme the stream does not hold",
@@ -68,7 +68,7 @@
       "properties": {
         "byte_offset": {"description": "The first byte of the unit after it, in the input", "type": "integer", "minimum": 0},
         "sample": {"description": "The first sample after it, per channel, in the output; null where no output says it", "type": ["integer", "null"], "minimum": 0},
-        "samples": {"description": "Its length per channel; null where the stream does not settle it", "type": ["integer", "null"], "minimum": 0},
+        "samples": {"description": "Its length per channel; null where the stream does not settle it", "type": ["integer", "null"], "minimum": 1},
         "filled": {"description": "The output holds silence of that length in its place", "type": "boolean"},
         "basis": {"enum": ["joc_sequence_counter", "output_timing", "skipped_bytes"]}
       },

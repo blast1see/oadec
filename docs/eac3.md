@@ -577,8 +577,10 @@ extend it. Four clauses settle everything a decoder needs.
   `--programme N` on `decode`, `compare`, `info` and `verify`; a programme the
   stream does not carry ends the run with exit 2, names the ones it does, and
   leaves no output (to standard output nothing is written, not even a header).
-  The same holds without the option for a stream that carries other programmes
-  and not programme 0: the commands do not let it pass for an empty one.
+  The same holds without the option for `decode`, `info` and `verify` of a
+  stream that carries other programmes and not programme 0: they do not let it
+  pass for an empty one. `compare` finds nothing in it to compare, says so and
+  exits 7, as for any stream without a decodable frame.
 - **A programme whose channels change.** With `LayoutPolicy::Fixed` the
   programme keeps the channels of its first group; a group with another set is
   flagged and counted in `layout_changes`, the channels it lacks are silent and

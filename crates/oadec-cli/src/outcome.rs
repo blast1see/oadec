@@ -4,7 +4,8 @@
 //! code: the report of the run, or, where there is none, what went wrong. A
 //! report is held until the run has ended, so that a failure after it does
 //! not write a second document. A command refused for the files it names may
-//! leave standard output empty instead ([`refused`]). The thread running the command writes it.
+//! leave standard output empty instead ([`refused`]). The thread running the
+//! command writes it.
 
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -61,6 +62,7 @@ pub(crate) fn start(command: &Command) {
         | Command::Au { file, json, .. }
         | Command::Emdf { file, json, .. }
         | Command::Oamd { file, json, .. }
+        | Command::Eac3Fields { file, json }
         | Command::Repair { file, json, .. } => (Some(file), *json, false),
         Command::Rules { json, .. } => (None, *json, false),
         Command::Decode {

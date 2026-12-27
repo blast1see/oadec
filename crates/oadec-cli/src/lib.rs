@@ -185,7 +185,7 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// The catalog as the Markdown of docs/conformance-rules.md.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "json")]
         markdown: bool,
     },
     /// Walk an AC-3, E-AC-3 or TrueHD stream, find the EMDF containers and report the metadata timing.
@@ -196,8 +196,8 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the first N metadata-carrying frames.
-        #[arg(long)]
+        /// Print the first N metadata-carrying frames (text; not with --json).
+        #[arg(long, conflicts_with = "json")]
         dump: Option<usize>,
     },
     /// Parse every Object Audio Metadata payload and report what it carries.
@@ -208,8 +208,8 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the first N payloads in full.
-        #[arg(long)]
+        /// Print the first N payloads in full (text; not with --json).
+        #[arg(long, conflicts_with = "json")]
         dump: Option<usize>,
     },
     /// Decode a TrueHD presentation (24-bit PCM) or an E-AC-3 stream (32-bit float), or
@@ -1209,16 +1209,6 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 json,
                 path: report.as_deref(),
             };
-            if (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
-                && json
-                && report
-                    .as_deref()
-                    .is_some_and(|p| p.as_os_str() == pipe::STDOUT)
-            {
-                break 'decode Err(anyhow::anyhow!(
-                    "--json and --report - both use standard output"
-                ));
-            }
             if metadata_only {
                 let conflict = [
                     (

@@ -3,8 +3,9 @@ use serde_json::Value;
 // The validator: the part of JSON Schema 2020-12 the loss-report schema uses.
 
 /// Keywords that say something about a value and are checked.
-const CHECKED: [&str; 13] = [
+const CHECKED: [&str; 14] = [
     "type",
+    "const",
     "enum",
     "required",
     "properties",
@@ -104,6 +105,11 @@ pub fn validate(root: &Value, schema: &Value, value: &Value, path: &str, errors:
             "{path}: {value} is not one of {}",
             Value::Array(allowed.clone())
         ));
+    }
+    if let Some(only) = rules.get("const")
+        && value != only
+    {
+        errors.push(format!("{path}: {value} is not {only}"));
     }
     if let Some(min) = rules.get("minimum").and_then(Value::as_i64)
         && let Some(n) = value.as_i64().or_else(|| value.as_u64().map(|_| i64::MAX))

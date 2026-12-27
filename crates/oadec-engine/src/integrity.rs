@@ -141,13 +141,10 @@ pub struct Findings {
     lossy: bool,
     missing: Vec<Missing>,
     missing_count: u64,
-    /// Bytes or frames of the stream were passed over with nothing in their
-    /// place ([`PASSED_OVER`]).
-    passed_over: bool,
-    /// Every gap there was is filled with the silence the clocks give it.
-    filled: bool,
-    /// A part is missing that the output holds no silence for.
-    unfilled: bool,
+    /// The length of the output cannot be vouched for: a part is missing that
+    /// holds no silence, or something was found that is not known to keep it
+    /// ([`keeps_the_length`]).
+    in_doubt: bool,
     /// The output ends where the stream changed.
     ends_there: bool,
 }
@@ -161,18 +158,48 @@ pub const JOC_TAIL: u64 = {
     (qmf::DELAY + quadrature::LOW_DELAY * qmf::BANDS) as u64
 };
 
-/// The findings of a stretch of the stream the decode passed over, which says
-/// nothing of how much of the programme it held.
-const PASSED_OVER: [&str; 6] = [
-    "resynchronisations",
-    "bytes skipped",
-    "sync errors",
-    "frames failed to decode",
-    "substreams flushed after they stopped supplying frames",
-    "substream frames that never came out of their decoder",
-];
-/// The finding of gaps whose length the clocks of the stream settle.
-const FILLED: &str = "gaps filled with silence";
+/// Whether the finding `what` leaves the output as long as the programme:
+/// what it counts is in the output, as damaged samples or as silence of the
+/// same length, or is no part of the length. One that is not named here puts
+/// the length in doubt: so does what a unit left out or repeated shows in the
+/// ones after it, a gap filled with silence, whose length the clock gives only
+/// modulo 65 536 samples and which says nothing of another gap, and an access
+/// unit that was concealed, which can be the last and shorter than the silence
+/// for it.
+fn keeps_the_length(what: &str) -> bool {
+    const KEEPS: &[&str] = &[
+        // of the whole stream, whose own findings are noted beside it
+        "stream `oadec verify` calls non-conformant",
+        // the units after one are counted as skipped where it lost the stream
+        "major sync CRC failures",
+        "substream segment problems",
+        "segment parity or CRC failures",
+        "samples clipped to 24 bits",
+        "extra-data header parity failures",
+        "truncated extra-data blocks",
+        "Evolution parity failures",
+        "extra-data blocks with non-zero padding",
+        "Evolution container errors",
+        "metadata payload errors",
+        "CRC failures",
+        "E-AC-3 syncframes concealed after CRC failure",
+        "E-AC-3 syncframes concealed whose header does not read",
+        "Object Audio Metadata payloads failed to parse",
+        "Object Audio Metadata payloads the programme cannot take",
+        "JOC payloads failed to parse",
+        "JOC payloads with a reserved joc_ext_config_idx",
+        "JOC payloads with a reserved joc_ext_config_idx, not used",
+        "JOC payloads whose declared size was wrong",
+        "frames whose skip fields held no EMDF container that opens",
+        "frames whose EMDF container did not open, matrices held from the previous frame",
+        "EMDF containers whose length ends inside their protection block",
+        "unreadable channel maps",
+        "channels past the sixteen a programme may carry",
+    ];
+    KEEPS.contains(&what)
+        || what.starts_with("frames of dependent substream ")
+        || what.starts_with("CRC failures in dependent substream ")
+}
 /// The finding of gaps whose length nothing settles.
 const UNFILLED: &str = "gaps left unfilled";
 /// How the finding of an output that stops at a change of the stream ends.
@@ -182,9 +209,7 @@ impl Findings {
     /// Records `what` when `count` is not zero.
     pub fn note(&mut self, count: u64, what: &str) {
         if count > 0 {
-            self.passed_over |= PASSED_OVER.contains(&what);
-            self.filled |= what == FILLED;
-            self.unfilled |= what == UNFILLED;
+            self.in_doubt |= !keeps_the_length(what);
             self.ends_there |= what.ends_with(ENDS_THERE);
             self.entries.push(format!("{count} {what}"));
         }
@@ -207,7 +232,7 @@ impl Findings {
     /// it.
     pub fn miss(&mut self, missing: Missing) {
         self.missing_count += 1;
-        self.unfilled |= !missing.filled;
+        self.in_doubt |= !missing.filled;
         if self.missing.len() < MISSING_LISTED {
             self.missing.push(missing);
         }
@@ -223,12 +248,6 @@ impl Findings {
     #[must_use]
     pub const fn missing_count(&self) -> u64 {
         self.missing_count
-    }
-
-    /// Whether the output is as long as the programme, as far as the decode
-    /// can tell.
-    fn length_is_exact(&self) -> bool {
-        !self.unfilled && (!self.passed_over || self.filled)
     }
 
     /// What the verdict rests on, as `integrity:` lists it: a count and
@@ -344,6 +363,8 @@ pub enum Reason {
     Cut(Cut),
     /// The receiver closed standard output.
     ReceiverClosed,
+    /// Another member of the run has no output.
+    Member,
 }
 
 impl Reason {
@@ -356,6 +377,7 @@ impl Reason {
             Self::Cut(Cut::Decode) => "decode_stopped",
             Self::Cut(Cut::Held) => "name_held",
             Self::ReceiverClosed => "receiver_closed",
+            Self::Member => "member_failed",
         }
     }
 }
@@ -367,7 +389,8 @@ pub struct OutputFile {
     pub asked: PathBuf,
     /// The name it has.
     pub path: PathBuf,
-    /// Why it is not at the name asked for; `None` where it is.
+    /// Why it is not at the name asked for; `None` where it is, and for what
+    /// has one name, standard output or a device.
     pub partial: Option<Reason>,
 }
 
@@ -516,7 +539,8 @@ impl Record {
     }
 
     /// The delivery of the run: that of its one output, or of its members
-    /// together.
+    /// together. A member that has none leaves the others a part of what was
+    /// asked for.
     #[must_use]
     pub fn delivery(&self) -> Delivery {
         let records = self.records();
@@ -525,6 +549,12 @@ impl Record {
             return Delivery::failed();
         };
         let mut all = members.fold(first, Delivery::beside);
+        if all.status == DeliveryStatus::Failed && !all.files.is_empty() {
+            (all.status, all.reason) = (DeliveryStatus::Partial, Some(Reason::Member));
+        }
+        if records.members.keys().any(Option::is_some) {
+            all.missing.clear();
+        }
         if records.fault {
             all.status = all.status.max(DeliveryStatus::Damaged);
             all.exact = false;
@@ -548,8 +578,8 @@ pub struct Delivery {
     /// The output is as long as the programme.
     pub exact: bool,
     pub missing_count: u64,
-    /// The first missing parts of one output; several members each say their
-    /// own.
+    /// The first missing parts of one output; the members of a run each say
+    /// their own.
     pub missing: Vec<Missing>,
     pub flushed_tail: Option<u64>,
 }
@@ -576,7 +606,7 @@ impl Delivery {
                 let ends_there = findings.is_some_and(|f| f.ends_there);
                 ends_there.then_some(Reason::Cut(Cut::Layout))
             });
-        let exact = findings.is_some_and(Findings::length_is_exact);
+        let exact = findings.is_some_and(|f| !f.in_doubt);
         let status = if files.is_empty() {
             DeliveryStatus::Failed
         } else if cut.is_some() {
@@ -615,7 +645,6 @@ impl Delivery {
         self.files.extend(other.files);
         self.exact &= other.exact;
         self.missing_count += other.missing_count;
-        self.missing.clear();
         self
     }
 
@@ -740,12 +769,36 @@ mod tests {
         };
         assert_eq!(of(&[]), (Complete, true, None));
         assert_eq!(of(&["CRC failures"]), (Damaged, true, None));
-        for passed in PASSED_OVER {
-            assert_eq!(of(&[passed]), (Damaged, false, None), "{passed}");
-            // the clocks of the stream say how much was in it
-            assert_eq!(of(&[passed, FILLED]), (Damaged, true, None), "{passed}");
+        for doubt in [
+            "invalid seamless branches",
+            "trailing bytes that formed no access unit",
+            "access units concealed with silence",
+            "max_bits violations",
+            "lossless check failures",
+            "mid-stream channel layout changes",
+            "sync errors",
+            "frames failed to decode",
+            "substreams flushed after they stopped supplying frames",
+            "substream frames that never came out of their decoder",
+            "dependent frames with no independent substream",
+            "substream frames repeated within one group",
+            "mid-stream sampling frequency changes",
+            "of what no one has named yet",
+            "resynchronisations",
+            "bytes skipped",
+            "gaps filled with silence",
+            UNFILLED,
+        ] {
+            assert_eq!(of(&[doubt]), (Damaged, false, None), "{doubt}");
+            assert_eq!(of(&["CRC failures", doubt]), (Damaged, false, None));
         }
-        assert_eq!(of(&[FILLED, UNFILLED]), (Damaged, false, None));
+        for kept in [
+            "frames of dependent substream 1 failed to decode",
+            "CRC failures in dependent substream 1",
+            crate::eac3::HEADERS_LOST,
+        ] {
+            assert_eq!(of(&[kept]), (Damaged, true, None), "{kept}");
+        }
         let ends = "mid-stream configuration change (channels); the output ends there";
         assert_eq!(of(&[ends]), (Partial, false, Some("layout_change")));
 
@@ -842,6 +895,29 @@ mod tests {
         assert_eq!(all.status, DeliveryStatus::Partial);
         assert_eq!(all.reason.map(Reason::name), Some("input_cut"));
         assert_eq!((all.files.len(), all.samples), (3, 30));
+
+        // a member without an output leaves the others a part of the run
+        record.member(3);
+        let all = record.delivery();
+        assert_eq!(all.status, DeliveryStatus::Partial);
+        assert_eq!(all.reason.map(Reason::name), Some("member_failed"));
+        assert_eq!((all.files.len(), all.exact), (3, false));
+
+        // the parts missing are with the member, though it is the only one
+        let record = Record::default();
+        record.written(Some(0), output(10, None));
+        let mut findings = Findings::default();
+        findings.miss(Missing {
+            byte_offset: 0,
+            sample: None,
+            samples: None,
+            filled: false,
+            basis: MissingBasis::SkippedBytes,
+        });
+        record.found(Some(0), &findings);
+        assert_eq!(record.delivery_of(0).missing.len(), 1);
+        let all = record.delivery();
+        assert_eq!((all.missing.len(), all.missing_count), (0, 1));
 
         // what no member answers for is told of the run alone
         let record = Record::default();

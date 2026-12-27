@@ -161,7 +161,7 @@ has one field for it. `decode --json`, `--report` and the `finish` record of
 |---|---|---|
 | `complete` | goes to the end of the programme, and nothing was found wrong with it | 0, 4, and 2 where something after the output failed |
 | `damaged` | goes to the end of the programme; a part of it is concealed, damaged or missing | 7, and 0 where a missing part is all there is |
-| `partial` | is a part of the programme, or does not have the name asked for | 7, 2, 141, and 0 or 4 where only the end of the stream is cut |
+| `partial` | is a part of what was asked for, or does not have the name asked for | 7, 2, 141, and 0 or 4 where only the end of the stream is cut |
 | `failed` | there is none | 2 as a rule |
 
 A declared loss (exit 4) leaves a delivery `complete`: its `verdict` is
@@ -172,15 +172,25 @@ follow from it.
   `input_cut` (the input ends inside its last unit), `layout_change` (the
   channels or the sampling frequency changed and the output ends there),
   `decode_stopped` (the decode could not go on), `name_held` (the output is
-  whole, but the file at its name could not be replaced) and
-  `receiver_closed` (the receiver closed standard output).
+  whole, but the file at its name could not be replaced), `receiver_closed`
+  (the receiver closed standard output) and, of a run with several members,
+  `member_failed` (one of them has no output).
 - `files` has every file of the output with the name asked for and the name it
   has; `partial` is the reason where the two differ. Standard output is `-`.
+  It and a device have one name, so theirs is null, and `reason` alone says
+  that what they were given is partial.
   Reports, logs and the other files beside an output are not in it.
-- `length.exact` says whether the output is as long as the programme. It is
-  false for a partial output, where bytes or frames were passed over and nothing says how much
-  of the programme they held, and where a gap or a missing part was left unfilled. A gap filled
-  with the silence that the timing of the stream gives it keeps the length.
+- `length.exact` says that the output is as long as the programme, or as the
+  part of it that was asked for: from the unit `--start` begins at, and with
+  the repeated access units that `--keep-duplicates` keeps. **It is false
+  wherever that is in doubt**: for a partial output, an invalid seamless
+  branch, bytes that are no access unit or frame at the start or the end of the
+  stream or between units, a frame that was dropped, a gap or a missing part
+  that was left unfilled, a TrueHD gap that was filled (the timing of the
+  stream gives its length only modulo 65,536 samples), a failed lossless check
+  (it can come of a unit that is not there) and concealed TrueHD access units
+  (the last can be shorter than the silence for it). AC-3 and E-AC-3 frames
+  concealed after a failed CRC keep it true, and so does damaged metadata.
 - `length.missing` lists the first 256 parts of the programme that the stream
   does not hold, and `missing_count` counts them all. `byte_offset` is the
   first byte of the unit after the part, `sample` the first sample after it in
@@ -194,8 +204,11 @@ follow from it.
 
 With `-p all` or `--programme all` each member has a `delivery` of its own,
 and the run has one with the heaviest state among them (`failed`, `partial`,
-`damaged`, `complete`), all their files and the length of the longest; the
-missing parts are with the members, and only their number is with the run.
+`damaged`, `complete`), all their files and the length of the longest. A
+member without an output makes the run `failed` only where no other has one:
+beside others it is `partial`, `member_failed`, so that `failed` always means
+that there are no files. The missing parts are with the members, one member or
+several, and only their number is with the run.
 
 ### A run that fails
 
@@ -217,10 +230,12 @@ report, and is left as it was by one that has none.
 
 **Exit 2 with nothing on standard output is a command line that was refused
 before any work was done**, and the reason is on standard error alone. That is
-the case for arguments that do not parse (an unknown option, a missing value),
-where no log is opened either, for `--json` together with `--events -`, which
-both ask for standard output, and for files that are not apart while standard
-output is redirected to a file, which may be one of them.
+the case for arguments that do not parse (an unknown option, a missing value,
+or `--json` with an option that prints text: `--dump` of `emdf` and `oamd`,
+`--markdown` of `rules`), where no log is opened either, for `--json` together
+with `--events -`, which both ask for standard output, and, while standard
+output is redirected to a file, for files that are not apart or cannot be
+opened, since that file may be one of them.
 
 ## What the object outputs cannot carry
 

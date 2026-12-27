@@ -374,12 +374,12 @@ pub(crate) fn distinct(path: &Path, others: &[PathBuf]) -> Result<()> {
 fn missing() {
     for (id, parts, count) in crate::outcome::record().missing() {
         let member = id.map(crate::outcome::member);
+        unlisted("missing_samples", count, member);
         with_log(|log| {
             let told = log
                 .warnings
                 .entry(("missing_samples".to_owned(), member))
                 .or_default();
-            told.total += count;
             let listed = parts.len().min(WARNING_LIMIT as usize);
             told.written += listed as u64;
             for part in &parts[..listed] {
@@ -520,4 +520,96 @@ impl Drop for Walk {
             log.walking = false;
         });
     }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/schema.rs"]
+mod schema;
+
+/// What the stream lacks is in the log of each member, the first parts one by
+/// one and the others by their number.
+#[cfg(test)]
+#[test]
+fn r19_p4_missing_parts_are_in_the_log() {
+    use oadec_engine::integrity::{Findings, Missing, MissingBasis, Record};
+    use std::rc::Rc;
+
+    struct Kept(Rc<RefCell<Vec<u8>>>);
+    impl Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let lacks = |count: u64| {
+        let mut findings = Findings::default();
+        for k in 0..count {
+            findings.miss(Missing {
+                byte_offset: 1_000 * k,
+                sample: (k > 0).then_some(1_536 * k),
+                samples: (k > 0).then_some(1_536),
+                filled: k % 2 == 1,
+                basis: MissingBasis::JocSequence,
+            });
+        }
+        findings
+    };
+    let record = Record::default();
+    record.found(Some(0), &lacks(2));
+    record.found(Some(1), &lacks(300));
+    record.found(Some(2), &lacks(0));
+    crate::outcome::recorded_in(&record);
+    let written = Rc::new(RefCell::new(Vec::new()));
+    LOG.with_borrow_mut(|log| {
+        *log = Some(Log {
+            writer: Box::new(Kept(written.clone())),
+            sequence: 0,
+            error: None,
+            warnings: BTreeMap::new(),
+            explained_fault: false,
+            explained_loss: false,
+            walking: false,
+            last_progress: None,
+            stdout: false,
+            stdin: false,
+        });
+    });
+    assert_eq!(
+        finish(ExitCode::SUCCESS, &mut io::sink()),
+        ExitCode::SUCCESS
+    );
+
+    let root = include_str!("../../../docs/schemas/events.schema.json");
+    let root: Value = serde_json::from_str(root).unwrap();
+    let text = String::from_utf8(written.borrow().clone()).unwrap();
+    let rows: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for row in &rows {
+        let mut errors = Vec::new();
+        schema::validate(&root, &root, row, "$", &mut errors);
+        assert!(errors.is_empty(), "{errors:?}: {row}");
+    }
+    let of = |id: u8| {
+        let mine = rows
+            .iter()
+            .filter(|row| row["kind"] == "missing_samples" && row["member"]["id"] == id);
+        mine.collect::<Vec<_>>()
+    };
+    assert_eq!((of(0).len(), of(1).len(), of(2).len()), (2, 20, 0));
+    assert!(of(0)[0]["missing"]["samples"].is_null());
+    assert_eq!(of(0)[1]["missing"]["samples"], 1_536);
+    assert_eq!(of(0)[1]["missing"]["filled"], true);
+    let omitted: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == "warnings_omitted")
+        .collect();
+    assert_eq!(omitted.len(), 1, "{text}");
+    assert_eq!(omitted[0]["omitted_kind"], "missing_samples");
+    assert_eq!(omitted[0]["omitted"], 280);
+    assert_eq!(omitted[0]["member"]["id"], 1);
 }

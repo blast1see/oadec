@@ -1809,7 +1809,10 @@ impl PcmFile {
                     files: file.delivered.iter().map(Into::into).collect(),
                     samples: file.taken / file.frame_bytes,
                     rate: file.rate,
-                    cut: cut.map(Reason::Cut),
+                    // what is not moved, a device, is partial all the same
+                    cut: cut
+                        .or_else(|| input.input_is_cut().then_some(Cut::Input))
+                        .map(Reason::Cut),
                 },
             );
         }

@@ -152,6 +152,31 @@ fn cut(mut stream: Vec<u8>) -> Vec<u8> {
     stream
 }
 
+/// The access units of the TrueHD `stream`, and which of them carry a major
+/// sync.
+fn units(stream: &[u8]) -> (Vec<Vec<u8>>, Vec<usize>) {
+    let mut extractor = oadec_truehd::Extractor::new();
+    extractor.push(stream);
+    let (units, left) = extractor.finish().unwrap();
+    assert_eq!(left, 0);
+    let syncs = (0..units.len()).filter(|&i| units[i].has_major_sync);
+    let syncs: Vec<usize> = syncs.collect();
+    assert!(syncs.len() > 3);
+    (units.into_iter().map(|unit| unit.bytes).collect(), syncs)
+}
+
+/// `units` in a row, those from `from` on with their input timing `by`
+/// samples earlier.
+fn earlier(mut units: Vec<Vec<u8>>, from: usize, by: u16) -> Vec<u8> {
+    for unit in &mut units[from..] {
+        let timing = u16::from_be_bytes([unit[2], unit[3]]).wrapping_sub(by);
+        unit[2..4].copy_from_slice(&timing.to_be_bytes());
+    }
+    let mut stream = units.concat();
+    oadec_truehd::repair::repair_stream(&mut stream);
+    stream
+}
+
 fn isf_stream() -> Vec<u8> {
     let dir = Dir::new();
     let path = dir.0.join("isf.thd");
@@ -445,6 +470,102 @@ fn r19_p4_every_output_says_its_state_at_every_exit_code() {
     });
 }
 
+/// An output is as long as the programme only where nothing says otherwise:
+/// units left out before a branch, bytes that are no units at the start, in
+/// the middle and at the end, alone and beside a gap that was filled.
+#[test]
+fn r19_p4_a_length_in_doubt_is_not_exact() {
+    let scene = fixture("authored-scene.mlp");
+    let (whole, syncs) = units(&scene);
+    let garbage = || vec![[0xde, 0xad, 0xbe, 0xef].repeat(100)];
+    let (second, last) = (syncs[1], *syncs.last().unwrap());
+    // four units short of the second major sync
+    let branch = [&whole[..second - 4], &whole[second..]].concat();
+    let late = [garbage(), whole[second..].to_vec()].concat();
+    let early = [whole[..last].to_vec(), garbage()].concat();
+    // a unit whose header does not read is passed over to the next major sync
+    let gap = |mut units: Vec<Vec<u8>>, at: usize| {
+        units[at][0] ^= 0x10;
+        units.concat()
+    };
+    let concealed = |at: usize| {
+        let mut units = whole.clone();
+        units[at][4] ^= 0x55;
+        units.concat()
+    };
+    // in the middle of a frame, whose header still reads
+    let mut frames = fixture("authored-scene.ec3");
+    let middle = frames.len() / 2;
+    frames[middle] ^= 0x55;
+    // what is known to have its length
+    let known = &["a damaged frame"][..];
+    std::thread::scope(|scope| {
+        for (name, stream) in [
+            ("a branch", earlier(branch, second - 4, 160)),
+            ("a late start", late.concat()),
+            ("no end", early.concat()),
+            ("a gap", gap(whole.clone(), syncs[2] + 3)),
+            (
+                "a late start and a gap",
+                gap(late, 1 + syncs[2] - second + 3),
+            ),
+            ("a gap and no end", gap(early, syncs[2] + 3)),
+            ("a concealed unit", concealed(second + 3)),
+            ("a concealed end", concealed(whole.len() - 1)),
+            ("a damaged frame", frames),
+        ] {
+            scope.spawn(move || {
+                for args in [
+                    &[][..],
+                    &["--format", "damf"],
+                    &["--format", "damf", "--metadata-only"],
+                    &["--format", "adm"],
+                    &["--render", "7.1.4"],
+                ] {
+                    let dir = Dir::new();
+                    let input = dir.input(&stream);
+                    let output = dir.at("o.wav");
+                    let line = ["decode", &input, "-o", &output, "--json"];
+                    let ran = run(&[&line[..], args].concat(), None);
+                    let case = format!("{name} {args:?}: {}", text(&ran.stderr));
+                    let metadata = args.contains(&"--metadata-only");
+                    if metadata && name == "a branch" {
+                        // this output does not look at the branches
+                        continue;
+                    }
+                    assert_eq!(ran.status.code(), Some(7), "{case}");
+                    let said = document(&ran.stdout);
+                    let delivery = &said["delivery"];
+                    assert_eq!(delivery["status"], "damaged", "{case}{said}");
+                    let exact = known.contains(&name);
+                    assert_eq!(delivery["length"]["exact"], exact, "{case}{said}");
+                }
+            });
+        }
+    });
+}
+
+/// A device takes the samples as a file does, and has no other name: what it
+/// is given of a stream that ends inside a unit is partial too.
+#[test]
+fn r19_p4_a_cut_stream_written_to_a_device_is_partial() {
+    let device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    for stream in ["truehd-20-44k.thd", "eac3-20-coupled.ec3"] {
+        let dir = Dir::new();
+        let input = dir.input(&cut(fixture(stream)));
+        let line = ["decode", &input, "-o", device, "--format", "pcm", "--json"];
+        let ran = run(&line, None);
+        assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
+        let said = document(&ran.stdout);
+        let delivery = &said["delivery"];
+        assert_eq!(delivery["status"], "partial", "{said}");
+        assert_eq!(delivery["reason"], "input_cut", "{said}");
+        assert_eq!(delivery["length"]["exact"], false, "{said}");
+        let files = json!([{"asked": device, "path": device, "partial": null}]);
+        assert_eq!(delivery["files"], files, "{said}");
+    }
+}
+
 /// Exit 4 is of the object files alone: the loss is declared, the files are
 /// whole, and the verdict says that they do not carry everything.
 #[test]
@@ -570,7 +691,7 @@ fn r19_p4_standard_output_is_delivered_as_a_file_is() {
                 assert_eq!(delivery["status"], status, "{case}");
                 assert_eq!(delivery["reason"], reason, "{case}");
                 if out == "-" && status != "failed" {
-                    let want = json!([{"asked": "-", "path": "-", "partial": reason}]);
+                    let want = json!([{"asked": "-", "path": "-", "partial": null}]);
                     assert_eq!(delivery["files"], want, "{case}");
                 }
                 lengths.push(delivery["length"].clone());
@@ -712,6 +833,40 @@ fn r19_p4_a_run_of_several_members_has_the_heaviest_state() {
     );
 }
 
+/// Where one member has no output and another has, there is an output, and it
+/// is a part of what was asked for.
+#[test]
+fn r19_p4_a_run_with_a_member_that_failed_is_partial() {
+    let stream = programmes::interleaved(&[
+        programmes::Lane::from_start(programmes::programme("eac3-20-coupled.ec3", 0)),
+        programmes::Lane::from_start(programmes::programme("eac3-20-coupled.ec3", 1)),
+    ]);
+    for (taken, status, files) in [
+        (&["o.g1.wav"][..], "partial", &["o.g0.wav"][..]),
+        (&["o.g0.wav", "o.g1.wav"], "failed", &[]),
+    ] {
+        let dir = Dir::new();
+        for name in taken {
+            fs::create_dir(dir.at(name)).unwrap();
+        }
+        let (input, output) = (dir.input(&stream), dir.at("o.wav"));
+        let log = dir.at("log.jsonl");
+        let line = ["decode", &input, "-o", &output, "--programme", "all"];
+        let ran = run(&[&line[..], &["--json", "--events", &log]].concat(), None);
+        assert_eq!(ran.status.code(), Some(2), "{}", text(&ran.stderr));
+        let said = document(&ran.stdout);
+        let delivery = named(&said["delivery"], &dir);
+        assert_eq!(delivery["status"], status, "{said}");
+        let reason = (status == "partial").then_some("member_failed");
+        assert_eq!(delivery["reason"], json!(reason), "{said}");
+        assert_eq!(delivery["length"]["exact"], false, "{said}");
+        let paths: Vec<&Value> = delivery["files"].as_array().unwrap().iter().collect();
+        let paths: Vec<&str> = paths.iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, files, "{said}");
+        assert_eq!(said["delivery"], finished(&log));
+    }
+}
+
 /// Every command that takes `--json` writes one document where it fails, and
 /// so does a decode whose options are refused once they are read.
 #[test]
@@ -744,6 +899,7 @@ fn r19_p4_a_failed_run_writes_one_document() {
         (vec!["decode", &real, "-o", &out, "--core-only"], "refused"),
         (vec!["decode", &real, "-o", &out, "--fps", "25"], "error"),
         (vec!["rules", "no.such.rule"], "error"),
+        (vec!["eac3-fields", &absent], "io"),
     ] {
         let decode = args[0] == "decode";
         let mut line = args.clone();
@@ -824,19 +980,51 @@ fn r19_p4_a_command_line_that_does_not_parse_has_no_document() {
     assert!(!Path::new(&log).exists());
 }
 
+/// What prints text beside its JSON, or in its place, does not take `--json`:
+/// it is refused as a command line, before anything is written.
+#[test]
+fn r19_p4_json_is_refused_where_text_would_stand_beside_it() {
+    let dir = Dir::new();
+    let input = dir.input(&fixture("authored-scene.mlp"));
+    for args in [
+        &["emdf", &input, "--dump", "1"][..],
+        &["oamd", &input, "--dump", "1"],
+        &["rules", "--markdown"],
+    ] {
+        assert_eq!(run(args, None).status.code(), Some(0), "{args:?}");
+        let ran = run(&[args, &["--json"]].concat(), None);
+        assert_eq!(ran.status.code(), Some(2), "{args:?}");
+        assert!(ran.stdout.is_empty(), "{args:?}");
+        assert!(text(&ran.stderr).contains("--json"), "{args:?}");
+    }
+}
+
 /// `--json` with `--report -` writes one document, and `--report -` alone
 /// leaves the text to standard error.
 #[test]
 fn r19_p4_standard_output_holds_one_document() {
-    let every = &["--programme", "all"][..];
-    for more in [&[][..], every] {
+    let samples = "eac3-20-coupled.ec3";
+    for (stream, more) in [
+        (samples, &[][..]),
+        (samples, &["--programme", "all"]),
+        ("authored-scene.mlp", &["--format", "damf"]),
+        ("authored-scene.ec3", &["--format", "damf"]),
+        (
+            "authored-scene.mlp",
+            &["--format", "damf", "--metadata-only"],
+        ),
+        ("authored-scene.mlp", &["--format", "adm"]),
+        ("authored-scene.mlp", &["--render", "7.1.4"]),
+        ("authored-scene.ec3", &["--render", "7.1.4"]),
+    ] {
         for asked in [&["--report", "-"][..], &["--report", "-", "--json"]] {
             let dir = Dir::new();
-            let input = dir.input(&fixture("eac3-20-coupled.ec3"));
+            let input = dir.input(&fixture(stream));
             let output = dir.at("o.wav");
             let line = ["decode", &input, "-o", &output];
             let ran = run(&[&line[..], more, asked].concat(), None);
-            assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
+            let case = format!("{stream} {more:?} {asked:?}: {}", text(&ran.stderr));
+            assert_eq!(ran.status.code(), Some(0), "{case}");
             assert_eq!(document(&ran.stdout)["delivery"]["status"], "complete");
         }
     }

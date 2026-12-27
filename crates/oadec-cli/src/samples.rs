@@ -345,7 +345,7 @@ impl Streamed {
         let file = OutputFile {
             asked: pipe::STDOUT.into(),
             path: pipe::STDOUT.into(),
-            partial: self.cut,
+            partial: None,
         };
         let output = WrittenOutput {
             files: vec![file],
