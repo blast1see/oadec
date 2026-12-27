@@ -7751,7 +7751,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     ('r12-p5-uyari-a-member-says-nothing',
      'crates/oadec-cli/src/every.rs',
      '    for line in lines {\n        writeln!(stderr, "{line}")?;\n    }\n',
-     '    let _ = (&mut stderr, lines);\n'),
+     '    let _ = (stderr, lines);\n'),
     # end of round 12, package 5, item 1
     # round 12, P7: Dolby's fill is the default, in every place a default is
     # written, and only a fill that is given is said. Killers in
@@ -9371,6 +9371,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/src/every.rs',
      'if *policy == LayoutChange::Stop {',
      'if false && *policy == LayoutChange::Stop {'),
+    ('r19-p1-a-member-not-decoded-further-is-whole',
+     'crates/oadec-cli/src/every.rs',
+     'let end = if undecoded { Ok(()) } else { out.finish() };',
+     'let end = out.finish();'),
     ('r19-p1-a-programme-not-decoded-further-is-whole',
      'crates/oadec-cli/src/every.rs',
      'let (end, lines) = end_of(&mut member.out, undecoded);',
@@ -9578,6 +9582,10 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'the DAMF and ADM writers it still closes never take a file back as '
         'they finish, so their error carries no line, and every file of the '
         'set is said by the removal after it',
+    'r19-p1-a-programme-not-decoded-further-is-whole':
+        'what a member cannot decode is concealed, and no stream is known that '
+        'fails one member alone once it has samples: the call is defensive. '
+        'What it does is held by r19-p1-a-member-not-decoded-further-is-whole',
 }
 
 

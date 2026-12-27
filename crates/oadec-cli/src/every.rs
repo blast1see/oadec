@@ -230,7 +230,7 @@ impl EverySink for Members<'_> {
         {
             member.out.channel_names(names, masks);
             if let Err(e) = member.out.begin(layout.spec(*rate)) {
-                say_not_taken_back(member.out.given_up())?;
+                say_not_taken_back(member.out.given_up(), &mut io::stderr())?;
                 return Err(e.into());
             }
         }
@@ -241,7 +241,7 @@ impl EverySink for Members<'_> {
     fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> Result<()> {
         let member = self.member(id)?;
         if let Err(e) = member.out.write(frame.bytes) {
-            say_not_taken_back(member.out.given_up())?;
+            say_not_taken_back(member.out.given_up(), &mut io::stderr())?;
             return Err(e.into());
         }
         Ok(())
@@ -252,8 +252,7 @@ impl EverySink for Members<'_> {
 /// as it fails, on standard error itself: the remarks of the run may hold a
 /// line back ([`oadec_engine::api::JocCompat`]), and these come where the
 /// failure does.
-fn say_not_taken_back(lines: Vec<String>) -> io::Result<()> {
-    let mut stderr = io::stderr();
+fn say_not_taken_back(lines: Vec<String>, stderr: &mut dyn Write) -> io::Result<()> {
     for line in lines {
         writeln!(stderr, "{line}")?;
     }
@@ -328,7 +327,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             .iter()
             .any(|(of, end)| *of == id && matches!(end, MemberEnd::Failed { .. }));
         let (end, lines) = end_of(&mut member.out, undecoded);
-        say_not_taken_back(lines)?;
+        say_not_taken_back(lines, &mut io::stderr())?;
         finished.insert(id, end);
         written.insert(
             id,
@@ -569,6 +568,11 @@ mod tests {
             let (end, lines) = end_of(&mut out, undecoded);
             assert!(end.is_ok());
             assert_eq!(lines.len(), usize::from(undecoded), "{lines:?}");
+            let mut said = Vec::new();
+            say_not_taken_back(lines, &mut said).unwrap();
+            let said = String::from_utf8(said).unwrap();
+            let name = partial.display().to_string();
+            assert_eq!(said.trim_end().ends_with(&name), undecoded, "{said}");
             assert_eq!(std::fs::read(&path).unwrap() == b"old", undecoded);
             assert_eq!(partial.exists(), undecoded);
             let _ = std::fs::remove_file(&partial);

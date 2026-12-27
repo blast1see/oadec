@@ -843,6 +843,39 @@ mod tests {
         parts
     }
 
+    /// A new file that a program holds as the parts are taken back stays, and
+    /// each is said: that of the part whose close failed, and the others'.
+    #[cfg(windows)]
+    #[test]
+    fn r19_p1_the_new_files_of_parts_that_cannot_be_removed_are_said() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = std::env::temp_dir().join(format!("oadec-parts-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut parts = two_parts(&dir, true);
+        let held: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let mut options = std::fs::OpenOptions::new();
+                let hold = options.read(true).share_mode(0x1 | 0x2).open(&path);
+                (hold.unwrap(), path)
+            })
+            .collect();
+        assert_eq!(held.len(), 2);
+        assert!(parts.finish().is_err());
+        parts.end_failed(false);
+        let lines = parts.given_up();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (_, path) in &held {
+            let name = path.display().to_string();
+            let said = |l: &String| l.contains(&name) && l.contains("could not be taken back");
+            assert!(lines.iter().any(said), "{lines:?}");
+        }
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The parts take their names together once the last is whole. A decode
     /// that fails on its stream keeps every part as partial, closed with what
     /// it holds, and says so once; where a close fails, it is a failed write,
