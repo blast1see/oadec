@@ -10065,6 +10065,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/lib.rs',
      'total_len.checked_sub(8).ok_or_else(',
      'Some(total_len.wrapping_sub(8)).ok_or_else('),
+    ('r19-p2-the-loss-report-of-a-part-takes-a-file-of-a-set',
+     'crates/oadec-cli/src/files.rs',
+     '                    ends.extend(audio.iter().cloned());\n',
+     ''),
 ]
 
 

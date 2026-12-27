@@ -596,6 +596,38 @@ fn a_truehd_object_output_is_split_into_sets() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The loss report of the second set may not take the name of a file of the
+/// first, which no run has made yet: that is refused before anything is
+/// opened.
+#[test]
+fn r19_p2_the_loss_report_of_a_part_is_no_file_of_another_set() {
+    let dir = temp("losses-of-a-part");
+    let scene = fixture("authored-scene.mlp");
+    let both = [scene.clone(), fixture("truehd-20-44k.thd"), scene].concat();
+    let split = ["--on-layout-change", "split", "--loss-report"];
+    let out = dir.join("film.002");
+    for (format, losses, refused) in [
+        ("damf", "film.atmos", true),
+        ("adm", "film.wav", true),
+        ("damf", "film.json", false),
+    ] {
+        let losses = dir.join(losses);
+        let mut args = vec!["--format", format];
+        args.extend(split);
+        args.push(losses.to_str().unwrap());
+        let ran = decode(&dir, "both", &both, &args, &out);
+        let said = text(&ran.stderr);
+        let code = if refused { 2 } else { 0 };
+        assert_eq!(ran.status.code(), Some(code), "{format}: {said}");
+        let made = std::fs::read_dir(&dir).unwrap().filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("film")
+        });
+        assert_eq!(made.count(), if refused { 0 } else { 2 * 3 + 2 }, "{said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Split of an object output is for a TrueHD stream: the object output of
 /// an E-AC-3 programme and a render refuse it, and an object output still
 /// refuses stop and fixed.
