@@ -164,19 +164,8 @@ pub(crate) fn warning_at(
     });
 }
 
-pub(crate) fn error(error: anyhow::Error) {
-    with_log(|log| {
-        use oadec_engine::Error;
-        let error = Error::from(error);
-        let kind = match &error {
-            Error::Io(_) => "io",
-            Error::NoStream(_) => "no_stream",
-            Error::Refused(_) => "refused",
-            Error::Stream(_) => "error",
-        };
-        let chain: Vec<String> = error.cause().chain().map(ToString::to_string).collect();
-        log.write(json!({"type": "error", "kind": kind, "chain": chain}));
-    });
+pub(crate) fn error(kind: &str, chain: &[String]) {
+    with_log(|log| log.write(json!({"type": "error", "kind": kind, "chain": chain})));
 }
 
 pub(crate) fn member_error(error: &(dyn std::error::Error + 'static), member: Member) {
@@ -381,14 +370,44 @@ pub(crate) fn distinct(path: &Path, others: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// Tells what the stream lacks, of every member that has a delivery.
+fn missing() {
+    for (id, parts, count) in crate::outcome::record().missing() {
+        let member = id.map(crate::outcome::member);
+        with_log(|log| {
+            let told = log
+                .warnings
+                .entry(("missing_samples".to_owned(), member))
+                .or_default();
+            told.total += count;
+            let listed = parts.len().min(WARNING_LIMIT as usize);
+            told.written += listed as u64;
+            for part in &parts[..listed] {
+                let mut event = json!({"type": "warning", "kind": "missing_samples",
+                    "severity": "warning", "message": part.words(), "missing": part.to_json()});
+                if let Some(member) = member {
+                    event["member"] = json!(member);
+                }
+                log.write(event);
+            }
+        });
+    }
+}
+
+/// The number of an exit code, one of those oadec has.
+pub(crate) fn number_of(code: ExitCode) -> u8 {
+    [0, 2, 4, 7, pipe::EXIT_RECEIVER_CLOSED]
+        .into_iter()
+        .find(|&n| ExitCode::from(n) == code)
+        .unwrap_or(2)
+}
+
 pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
+    missing();
     let Some(mut log) = LOG.with_borrow_mut(Option::take) else {
         return code;
     };
-    let number = [0, 2, 4, 7, pipe::EXIT_RECEIVER_CLOSED]
-        .into_iter()
-        .find(|&n| ExitCode::from(n) == code)
-        .unwrap_or(2);
+    let number = number_of(code);
     if (number == 4 && !log.explained_loss) || (number == 7 && !log.explained_fault) {
         let (kind, message) = if number == 4 {
             (
@@ -418,9 +437,13 @@ pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
     }
     if number == pipe::EXIT_RECEIVER_CLOSED {
         log.write(json!({"type": "error", "kind": "receiver_closed",
-            "chain": ["The receiver closed the sample output"]}));
+            "chain": [pipe::RECEIVER_CLOSED]}));
     }
-    log.write(json!({"type": "finish", "exit_code": number}));
+    let mut finish = json!({"type": "finish", "exit_code": number});
+    if let Some(delivery) = crate::outcome::delivery() {
+        finish["delivery"] = delivery;
+    }
+    log.write(finish);
     if let Some(error) = log.error {
         let _ = writeln!(err, "error: writing --events: {error}");
         return if code == ExitCode::SUCCESS {

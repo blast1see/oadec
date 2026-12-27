@@ -31,6 +31,7 @@ mod files;
 mod joc_config;
 mod joc_offset;
 mod object_report;
+mod outcome;
 mod pipe;
 mod progress;
 mod render;
@@ -790,7 +791,13 @@ const EXIT_NONCONFORMANT: u8 = 7;
 /// The stream a command line names: a file, or standard input for `-`, which
 /// is read to its end here, before the command starts.
 fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
-    Ok(progress::watched(Source::named(file)?))
+    Ok(recorded(progress::watched(Source::named(file)?)))
+}
+
+/// `source`, whose outputs are those of the run.
+fn recorded(source: Source) -> Source {
+    outcome::recorded_in(source.record());
+    source
 }
 
 /// The stream a command line names, where the command reads it in one
@@ -798,7 +805,9 @@ fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
 /// ([`Source::once`]).
 fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
     if file.as_os_str() == oadec_engine::source::STDIN {
-        Ok(Source::stdin_once()?.watched(progress::unmeasured()))
+        Ok(recorded(
+            Source::stdin_once()?.watched(progress::unmeasured()),
+        ))
     } else {
         stream_named(file)
     }
@@ -894,6 +903,11 @@ fn run_eac3_objects(
             return eac3_objects::run_as(source, output, options, compat, compat_given, err);
         }
         let written = eac3_objects::write_as(source, output, options, compat, compat_given, err)?;
+        if !options.metadata_only && options.joc.low_fir.is_none() {
+            source
+                .record()
+                .flushed_tail(oadec_engine::integrity::JOC_TAIL);
+        }
         written.print_summary(err)?;
         written.write_loss_report()?;
         report.finish_with(
@@ -989,19 +1003,33 @@ where
 {
     let cli = Cli::parse_from(args);
     let mut event_paths = Vec::new();
+    outcome::start(&cli.command);
     let result = files::check(&cli.command, &mut event_paths)
         .and_then(|_| events::start(&cli.command, &event_paths))
+        .inspect_err(|_| outcome::refused())
         .and_then(|_| execute(cli.command));
-    let code = match result {
-        Ok(code) => code,
-        Err(err) => {
-            for line in oadec_engine::output::not_taken_back(&err) {
-                eprintln!("{line}");
-            }
-            eprintln!("error: {err:#}");
-            events::error(err);
-            ExitCode::from(2)
+    let failed = |err: anyhow::Error| {
+        for line in oadec_engine::output::not_taken_back(&err) {
+            eprintln!("{line}");
         }
+        eprintln!("error: {err:#}");
+        let chain = outcome::chain(&err);
+        let kind = outcome::kind(&oadec_engine::Error::from(err));
+        events::error(kind, &chain);
+        outcome::failed(kind, &chain, 2);
+        ExitCode::from(2)
+    };
+    let code = match result {
+        Ok(code) => {
+            outcome::ended(events::number_of(code));
+            code
+        }
+        Err(err) => failed(err),
+    };
+    // a report that cannot be written fails the run it is of
+    let code = match outcome::write() {
+        Ok(()) => code,
+        Err(err) => failed(err),
     };
     events::finish(code, &mut std::io::stderr())
 }
@@ -1012,7 +1040,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
     // stderr. Neither is held locked while the command runs, so each line
     // goes out as it did when it was printed.
     let (mut stdout, mut summary_err, err) =
-        (std::io::stdout(), std::io::stderr(), &mut std::io::stderr());
+        (outcome::Out, std::io::stderr(), &mut std::io::stderr());
     let out: &mut dyn std::io::Write = if events::stdout() {
         &mut summary_err
     } else {
@@ -1496,6 +1524,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             Err(anyhow::anyhow!(EVERY_TAKES_LITTLE))
                         } else {
                             say_aht_coupling_fill_of_truehd(err, fill_given, &source)?;
+                            source.record().side_by_side();
                             joc_compat_does_nothing(joc_compat_given, err, |err| {
                                 decode::run_every(
                                     &progress::diagnosed(&source),
@@ -1509,6 +1538,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         }
                     })
                     .map(|verdict| {
+                        outcome::record().judged(verdict);
                         if matches!(verdict, Verdict::Clean) {
                             eprintln!("done");
                         }
@@ -1911,6 +1941,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 }
             });
             verdict.map(|verdict| {
+                outcome::record().judged(verdict);
                 // Said once, here, where every decode path's verdict becomes an
                 // exit code -- TrueHD and E-AC-3, samples and objects -- and only
                 // for a run that ended clean. A decode that wrote its output and

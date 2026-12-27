@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "oadec decode report (version 1 for object outputs)",
-  "description": "What decode --json and --report write: the report of one decode, or, with --programme all or -p all, one object with the report of every member.",
+  "description": "What decode --json and --report write: the report of one decode, or, with --programme all or -p all, one object with the report of every member, or, of a run that failed, what went wrong. Fields can be added without a new version: a reader passes over those it does not know.",
   "oneOf": [
     {"$ref": "#/$defs/report"},
     {"$ref": "#/$defs/every_programme"},
-    {"$ref": "#/$defs/every_presentation"}
+    {"$ref": "#/$defs/every_presentation"},
+    {"$ref": "#/$defs/failed_run"}
   ],
   "$defs": {
     "report": {
@@ -22,7 +23,8 @@
         "findings",
         "first_problem",
         "verdict",
-        "exit_code"
+        "exit_code",
+        "delivery"
       ],
       "properties": {
         "schema": {
@@ -127,6 +129,7 @@
             7
           ]
         },
+        "delivery": {"$ref": "#/$defs/delivery"},
         "object_output": {
           "type": "object",
           "required": [
@@ -257,13 +260,14 @@
     "every_programme": {
       "description": "decode --programme all",
       "type": "object",
-      "required": ["stream", "format", "bytes", "combined_exit_code", "programmes"],
+      "required": ["stream", "format", "bytes", "combined_exit_code", "programmes", "delivery"],
       "properties": {
         "stream": {"type": "string"},
         "format": {"enum": ["AC-3", "E-AC-3"]},
         "bytes": {"type": "integer", "minimum": 0},
         "combined_exit_code": {"enum": [0, 2, 4, 7]},
         "unassigned_crc_syncframes": {"type": "integer", "minimum": 1},
+        "delivery": {"$ref": "#/$defs/delivery"},
         "programmes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
       },
       "additionalProperties": false
@@ -271,12 +275,13 @@
     "every_presentation": {
       "description": "decode -p all",
       "type": "object",
-      "required": ["stream", "format", "bytes", "combined_exit_code", "presentations"],
+      "required": ["stream", "format", "bytes", "combined_exit_code", "presentations", "delivery"],
       "properties": {
         "stream": {"type": "string"},
         "format": {"enum": ["TrueHD", "MLP"]},
         "bytes": {"type": "integer", "minimum": 0},
         "combined_exit_code": {"enum": [0, 2, 4, 7]},
+        "delivery": {"$ref": "#/$defs/delivery"},
         "presentations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
       },
       "additionalProperties": false
@@ -296,7 +301,7 @@
     },
     "failed": {
       "type": "object",
-      "required": ["stream", "samples", "error", "verdict", "exit_code"],
+      "required": ["stream", "samples", "error", "verdict", "exit_code", "delivery"],
       "properties": {
         "id": {"type": "integer", "minimum": 0},
         "file": {"type": "string"},
@@ -304,7 +309,85 @@
         "samples": {"type": "integer", "minimum": 0},
         "error": {"type": "string"},
         "verdict": {"enum": ["failed"]},
-        "exit_code": {"enum": [2]}
+        "exit_code": {"enum": [2]},
+        "delivery": {"$ref": "#/$defs/delivery"}
+      },
+      "additionalProperties": false
+    },
+    "failed_run": {
+      "description": "A run that has no report. Every command with --json writes one; delivery is that of decode.",
+      "type": "object",
+      "required": ["stream", "error", "error_kind", "error_chain", "verdict", "exit_code"],
+      "properties": {
+        "stream": {"type": ["string", "null"]},
+        "error": {"type": "string"},
+        "error_kind": {"enum": ["io", "no_stream", "refused", "error", "receiver_closed"]},
+        "error_chain": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "verdict": {"enum": ["failed"]},
+        "exit_code": {"enum": [0, 2, 7, 141]},
+        "delivery": {"$ref": "#/$defs/delivery"}
+      },
+      "additionalProperties": false
+    },
+    "delivery": {
+      "description": "What the run delivered: the one field that says whether the output can be used, and as what. See exit-codes.md, The state of a delivery.",
+      "type": "object",
+      "required": ["status", "reason", "files", "length"],
+      "properties": {
+        "status": {"enum": ["complete", "damaged", "partial", "failed"]},
+        "reason": {"$ref": "#/$defs/cut"},
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["asked", "path", "partial"],
+            "properties": {
+              "asked": {"description": "The name asked for; - is standard output", "type": "string"},
+              "path": {"description": "The name the file has", "type": "string"},
+              "partial": {"$ref": "#/$defs/cut"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "length": {
+          "type": "object",
+          "required": ["samples", "seconds", "exact", "missing_count", "missing"],
+          "properties": {
+            "samples": {"description": "Samples per channel; of several members, those of the longest", "type": "integer", "minimum": 0},
+            "seconds": {"type": "number", "minimum": 0},
+            "exact": {"description": "The output is as long as the programme", "type": "boolean"},
+            "missing_count": {"type": "integer", "minimum": 0},
+            "missing": {
+              "description": "The first missing parts; of a run of several members, each member lists its own",
+              "type": "array",
+              "maxItems": 256,
+              "items": {"$ref": "#/$defs/missing"}
+            },
+            "flushed_tail_samples": {
+              "description": "The last samples of an output of JOC objects, reconstructed with silence after the end of the stream",
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "cut": {
+      "description": "Why an output is partial, or null",
+      "enum": ["input_cut", "layout_change", "decode_stopped", "name_held", "receiver_closed", null]
+    },
+    "missing": {
+      "description": "A part of the programme the stream does not hold",
+      "type": "object",
+      "required": ["byte_offset", "sample", "samples", "filled", "basis"],
+      "properties": {
+        "byte_offset": {"description": "The first byte of the unit after it, in the input", "type": "integer", "minimum": 0},
+        "sample": {"description": "The first sample after it, per channel, in the output; null where no output says it", "type": ["integer", "null"], "minimum": 0},
+        "samples": {"description": "Its length per channel; null where the stream does not settle it", "type": ["integer", "null"], "minimum": 0},
+        "filled": {"description": "The output holds silence of that length in its place", "type": "boolean"},
+        "basis": {"enum": ["joc_sequence_counter", "output_timing", "skipped_bytes"]}
       },
       "additionalProperties": false
     }

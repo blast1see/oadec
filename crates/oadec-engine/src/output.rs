@@ -30,6 +30,7 @@ pub use oadec_spatial::staged::{Cut, Delivered};
 use oadec_spatial::staged::{Staged, open_to_write, publish_all};
 
 use crate::decode::{PcmSink, WavOut, WavSample, WavSpec};
+use crate::integrity::{Reason, Record, WrittenOutput};
 
 mod tail;
 use tail::Ending;
@@ -690,9 +691,31 @@ pub struct OutputGuard {
     input: Option<std::sync::Arc<File>>,
     /// Where the end of the input is looked at once it has been read.
     ending: Ending,
+    /// Where the outputs of the input say what they came to.
+    record: Record,
 }
 
 impl OutputGuard {
+    /// The record the outputs of the input are written to as they are closed.
+    #[must_use]
+    pub const fn record(&self) -> &Record {
+        &self.record
+    }
+
+    /// The guard of an input whose outputs are written to `record`.
+    #[must_use]
+    pub fn recorded(mut self, record: &Record) -> Self {
+        self.record = record.clone();
+        self
+    }
+
+    /// Whether the input, once it was read, ended inside a unit: no output of
+    /// it is the whole programme.
+    #[must_use]
+    pub fn input_is_cut(&self) -> bool {
+        self.ending.is_inside_a_unit()
+    }
+
     /// `reader`, which reads the input of this guard. The last bytes of an
     /// input that cannot be read again, a pipe, are kept as they are read,
     /// so that an output of it is partial where that of a file is.
@@ -767,6 +790,7 @@ impl OutputGuard {
             Ok(Self {
                 identity: Some((metadata.dev(), metadata.ino())),
                 ending: Ending::File(std::sync::Arc::new(File::open(path)?)),
+                record: Record::default(),
             })
         }
         #[cfg(windows)]
@@ -775,6 +799,7 @@ impl OutputGuard {
             Ok(Self {
                 input: Some(input.clone()),
                 ending: Ending::File(input),
+                record: Record::default(),
             })
         }
         #[cfg(not(any(unix, windows)))]
@@ -797,6 +822,7 @@ impl OutputGuard {
             Ok(Self {
                 identity: Some((metadata.dev(), metadata.ino())),
                 ending: Ending::File(std::sync::Arc::new(file.try_clone()?)),
+                record: Record::default(),
             })
         }
         #[cfg(windows)]
@@ -805,6 +831,7 @@ impl OutputGuard {
             Ok(Self {
                 input: Some(input.clone()),
                 ending: Ending::File(input),
+                record: Record::default(),
             })
         }
         #[cfg(not(any(unix, windows)))]
@@ -1445,6 +1472,12 @@ pub struct PcmFile {
     cut: Option<Cut>,
     /// Samples were written.
     sampled: bool,
+    /// Bytes handed over, and those of a sample of every channel.
+    taken: u64,
+    frame_bytes: u64,
+    rate: u32,
+    /// The member of the run the output is of ([`PcmFile::of_member`]).
+    member: Option<u8>,
     converter: Option<Converter>,
     /// Bytes of a sample written.
     sample_bytes: usize,
@@ -1536,6 +1569,10 @@ impl PcmFile {
             delivered: Vec::new(),
             cut: None,
             sampled: false,
+            taken: 0,
+            frame_bytes: 1,
+            rate: 0,
+            member: None,
             converter: None,
             sample_bytes: 0,
             begun: false,
@@ -1574,6 +1611,12 @@ impl PcmFile {
     /// end in their labels, or in it, and are the same.
     pub fn ends_in_a_label(&mut self) {
         self.label_ends = true;
+    }
+
+    /// The output is of the member `id` of a run that writes several beside
+    /// one another.
+    pub fn of_member(&mut self, id: u8) {
+        self.member = Some(id);
     }
 
     /// Whether `.partial` goes at the end of the names of the files.
@@ -1760,6 +1803,15 @@ impl PcmFile {
         for file in files.iter_mut() {
             file.delivered = delivered.by_ref().take(file.made.len()).collect();
             file.made = file.delivered.iter().map(|d| d.path.clone()).collect();
+            input.record.written(
+                file.member,
+                WrittenOutput {
+                    files: file.delivered.iter().map(Into::into).collect(),
+                    samples: file.taken / file.frame_bytes,
+                    rate: file.rate,
+                    cut: cut.map(Reason::Cut),
+                },
+            );
         }
         files[0].not_taken_back.extend(settled.lines);
         settled.error.map_or(Ok(()), Err)
@@ -1877,6 +1929,8 @@ impl PcmSink for PcmFile {
             return Ok(());
         }
         self.begun = true;
+        self.frame_bytes = (usize::from(spec.channels) * spec.sample.bytes()).max(1) as u64;
+        self.rate = spec.rate;
         let written = self.form.written(spec);
         self.converter = Converter::new(spec.sample, written.sample);
         self.sample_bytes = written.sample.bytes();
@@ -1911,6 +1965,7 @@ impl PcmSink for PcmFile {
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.sampled |= !bytes.is_empty();
+        self.taken += bytes.len() as u64;
         let written = if self.failed {
             Err(io::Error::other("the output was taken back"))
         } else if !self.form.split && self.converter.is_none() {

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use oadec_engine::damf::{self, Options};
-use oadec_engine::integrity::{Findings, Verdict};
+use oadec_engine::integrity::{Findings, OutputFile, Reason, Verdict, WrittenOutput};
+use oadec_engine::output::Cut;
 use oadec_engine::source::Source;
 use serde_json::{Value, json};
 
@@ -95,6 +96,7 @@ impl Asked<'_> {
                 }
             }
         }
+        deliver(source, data.as_ref(), &findings)?;
         let verdict = report_findings(&findings, err)?;
         if self.enabled() {
             let mut report = data.expect("a requested report has delivery details");
@@ -107,10 +109,11 @@ impl Asked<'_> {
                 Verdict::Lossy => "lossy",
                 Verdict::Faulty => "faulty",
             });
+            report["delivery"] = source.record().delivery().to_json();
             if let Some(path) = self.path {
                 let text = format!("{report:#}\n");
                 if path.as_os_str() == crate::pipe::STDOUT {
-                    io::stdout().write_all(text.as_bytes())?;
+                    crate::outcome::document(text);
                 } else {
                     // only now does every output have an identity, which an
                     // alias of one shares whatever its name is
@@ -131,11 +134,45 @@ impl Asked<'_> {
                 }
             }
             if self.json {
-                writeln!(io::stdout(), "{report}")?;
+                crate::outcome::document(format!("{report}\n"));
             }
         }
         Ok(verdict)
     }
+}
+
+/// Records what `findings` say of the output, and its files where it did not
+/// record them as it closed them: those of `data`, a set after another, which
+/// hold a part of the programme where the input ends inside a unit.
+fn deliver(source: &Source, data: Option<&Value>, findings: &Findings) -> Result<()> {
+    let record = source.record();
+    let sets = data.and_then(|data| data["object_output"]["sets"].as_array());
+    if let Some(sets) = sets.filter(|_| !record.has_output()) {
+        let input = source.output_guard()?;
+        let cut = input.input_is_cut().then_some(Reason::Cut(Cut::Input));
+        for set in sets {
+            let parts = set["parts"].as_array().into_iter().flatten();
+            let files = parts.filter_map(Value::as_str).map(|part| OutputFile {
+                asked: part.into(),
+                path: part.into(),
+                partial: None,
+            });
+            record.written(
+                None,
+                WrittenOutput {
+                    files: files.collect(),
+                    samples: set["samples"].as_u64().unwrap_or(0),
+                    rate: set["rate"]
+                        .as_u64()
+                        .and_then(|rate| u32::try_from(rate).ok())
+                        .unwrap_or(0),
+                    cut,
+                },
+            );
+        }
+    }
+    record.found(None, findings);
+    Ok(())
 }
 
 pub(crate) fn truehd(

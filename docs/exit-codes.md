@@ -143,6 +143,85 @@ A clean decode prints none of this. There is no flag to turn the verdict off:
 if a permissive mode is ever wanted it should be asked for explicitly, and
 until then a script that wants the audio regardless can ignore the status.
 
+## The state of a delivery
+
+An exit code says whether something was found wrong; what the output can be
+used as is a second question, and a program that reads the JSON of a decode
+has one field for it. `decode --json`, `--report` and the `finish` record of
+`--events` carry the same `delivery`:
+
+```json
+{"status": "partial", "reason": "input_cut",
+ "files": [{"asked": "film.wav", "path": "film.partial.wav", "partial": "input_cut"}],
+ "length": {"samples": 1234560, "seconds": 25.72, "exact": false,
+            "missing_count": 0, "missing": []}}
+```
+
+| `status` | the output | goes with exit |
+|---|---|---|
+| `complete` | goes to the end of the programme, and nothing was found wrong with it | 0, 4, and 2 where something after the output failed |
+| `damaged` | goes to the end of the programme; a part of it is concealed, damaged or missing | 7, and 0 where a missing part is all there is |
+| `partial` | is a part of the programme, or does not have the name asked for | 7, 2, 141, and 0 or 4 where only the end of the stream is cut |
+| `failed` | there is none | 2 as a rule |
+
+A declared loss (exit 4) leaves a delivery `complete`: its `verdict` is
+`lossy`. The exit code is decided as it was before this field, and does not
+follow from it.
+
+- `reason` says why an output is partial, and is null for the other states:
+  `input_cut` (the input ends inside its last unit), `layout_change` (the
+  channels or the sampling frequency changed and the output ends there),
+  `decode_stopped` (the decode could not go on), `name_held` (the output is
+  whole, but the file at its name could not be replaced) and
+  `receiver_closed` (the receiver closed standard output).
+- `files` has every file of the output with the name asked for and the name it
+  has; `partial` is the reason where the two differ. Standard output is `-`.
+  Reports, logs and the other files beside an output are not in it.
+- `length.exact` says whether the output is as long as the programme. It is
+  false for a partial output, where bytes or frames were passed over and nothing says how much
+  of the programme they held, and where a gap or a missing part was left unfilled. A gap filled
+  with the silence that the timing of the stream gives it keeps the length.
+- `length.missing` lists the first 256 parts of the programme that the stream
+  does not hold, and `missing_count` counts them all. `byte_offset` is the
+  first byte of the unit after the part, `sample` the first sample after it in
+  the output (null where no output says it), `samples` its length, **null
+  where the stream does not settle it**, `filled` whether silence of that
+  length stands in its place, and `basis` what says that it is missing. A
+  missing part alone is `damaged`, and changes no exit code.
+- `length.flushed_tail_samples` is on the outputs of JOC objects: their last
+  1,217 samples are reconstructed with silence after the end of the stream
+  ([`joc.md`](joc.md)).
+
+With `-p all` or `--programme all` each member has a `delivery` of its own,
+and the run has one with the heaviest state among them (`failed`, `partial`,
+`damaged`, `complete`), all their files and the length of the longest; the
+missing parts are with the members, and only their number is with the run.
+
+### A run that fails
+
+A command given `--json` writes one document to standard output at every exit
+code, and `decode --report -` does too. Where the run has no report, the
+document says why:
+
+```json
+{"stream": "film.ec3", "error": "...", "error_kind": "no_stream",
+ "error_chain": ["..."], "verdict": "failed", "exit_code": 2,
+ "delivery": {"status": "failed", "reason": null, "files": [], "length": {}}}
+```
+
+(`length` is shortened here.) `error_kind` is the kind of the `error` record of
+`--events`, and only a decode has a `delivery`. An output that was finished
+before the failure is in it: a report that cannot be written does not take
+back the audio. A file named with `--report` is written by a run that has a
+report, and is left as it was by one that has none.
+
+**Exit 2 with nothing on standard output is a command line that was refused
+before any work was done**, and the reason is on standard error alone. That is
+the case for arguments that do not parse (an unknown option, a missing value),
+where no log is opened either, for `--json` together with `--events -`, which
+both ask for standard output, and for files that are not apart while standard
+output is redirected to a file, which may be one of them.
+
 ## What the object outputs cannot carry
 
 `decode --format damf|adm` maps the programme into formats that cannot hold all
@@ -264,6 +343,10 @@ stream reports neither the warnings nor `timing.invalid_branch`; run
 [every member](#every-programme-and-every-presentation) below. A programme
 that `--programme` names and the stream does not carry is exit 2, and no
 file is left.
+So is a stream that carries other programmes but not programme 0, the one
+`decode`, `info` and `verify` take where none is named: the error
+names the ones it does carry. Up to 0.21.0 `info` and `verify` printed nothing
+about such a stream and exited 0.
 
 What cannot go to standard output is refused before the stream is read, exit
 2: `--format damf`, `adm`, `caf` or `w64`, whose files are gone back over when

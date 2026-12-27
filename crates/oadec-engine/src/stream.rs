@@ -1980,9 +1980,11 @@ impl Ac3Lane {
             id,
             ..
         } = self;
+        let named = walk.config().programme;
         let pass = walk.end(splitter.sync_errors, splitter.skipped, &mut |frame| {
             groups.group(frame)
         })?;
+        eac3::programme_carried(&pass.0, named)?;
         let found = listed.new_in(pass.0.diag(), groups.groups, pushed);
         for f in found {
             sink.event(id, &StreamEvent::Finding(f))?;

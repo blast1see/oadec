@@ -3094,7 +3094,6 @@ pub(crate) struct Walk {
 
 impl Walk {
     /// The programme its decoder was made with.
-    #[cfg(test)]
     pub(crate) fn config(&self) -> ProgramConfig {
         self.dec.config()
     }
@@ -3425,6 +3424,30 @@ impl Walk {
         debug_assert_eq!(disagreement(&p, sync_errors, skipped), None);
         Ok((p, sync_errors, skipped))
     }
+}
+
+/// Refuses a stream that carries other programmes and not the one that is
+/// decoded where none is named, programme 0, as a programme that is named and
+/// not carried is refused ([`programme_missing`]).
+pub(crate) fn programme_carried(p: &Pass, named: Option<u8>) -> Result<()> {
+    let dependent = oadec_eac3::StreamType::Dependent as u8;
+    let mut seen: Vec<u8> = p
+        .substreams
+        .keys()
+        .filter(|(kind, _)| *kind != dependent)
+        .map(|(_, id)| *id)
+        .collect();
+    if named.is_some() || seen.is_empty() || seen.contains(&0) {
+        return Ok(());
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    let error = programme_missing(Eac3Error::ProgrammeNotFound { wanted: 0, seen });
+    Err(if p.input_crc_failures > 0 {
+        unidentified_crc(error, p.input_crc_failures)
+    } else {
+        error
+    })
 }
 
 impl Pass {
@@ -5089,6 +5112,7 @@ fn report_of(
         // every command that reports one.
         return Err(crate::info::no_stream_named(name));
     }
+    programme_carried(&p, options.programme)?;
     if options.require_bd {
         p.disc.require(&mut p.diag);
     }
@@ -5451,6 +5475,7 @@ pub fn decode(
         crate::decode::diagnose_clipping(watcher, file.clipping(), 0, None);
     }
     let findings = report.findings();
+    source.record().found(None, &findings);
     if report.conceals() {
         Ok(
             report_concealment(&findings, report.pass.samples > 0, false, err)?
@@ -5555,6 +5580,7 @@ pub fn decode_into(
         sink.nothing();
         return Err(crate::info::no_stream(source));
     }
+    programme_carried(&p, opts.programme)?;
     if !header_written {
         sink.nothing();
     }

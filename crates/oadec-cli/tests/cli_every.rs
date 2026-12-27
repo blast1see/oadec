@@ -215,7 +215,15 @@ fn every_presentation_reported_is_the_report_of_each_and_the_same_every_run() {
                 "-o",
                 dir.join("one.wav").to_str().unwrap(),
             ]);
-            let alone: serde_json::Value = serde_json::from_slice(&one.stdout).expect("JSON");
+            let mut alone: serde_json::Value = serde_json::from_slice(&one.stdout).expect("JSON");
+            // the two are files of different names
+            for name in ["asked", "path"] {
+                alone["delivery"]["files"][0][name] = entry["delivery"]["files"][0][name].clone();
+            }
+            assert_eq!(
+                entry["delivery"]["files"][0]["path"], entry["file"],
+                "{name}"
+            );
             for (key, value) in alone.as_object().unwrap() {
                 if key != "parts" {
                     assert_eq!(&entry[key], value, "{name}: presentation {p}: {key}");
@@ -303,7 +311,13 @@ fn every_presentation_is_refused_where_it_cannot_be_files_of_samples() {
             "{args:?}: {}",
             text(&ran.stderr)
         );
-        assert!(ran.stdout.is_empty(), "{args:?}");
+        // what is asked for as JSON says why, and the rest is silent
+        if args.contains(&"--json") && !args.contains(&"-") {
+            let said: serde_json::Value = serde_json::from_slice(&ran.stdout).expect("JSON");
+            assert_eq!(said["exit_code"], 2, "{args:?}");
+        } else {
+            assert!(ran.stdout.is_empty(), "{args:?}");
+        }
     }
     // an object output is told every sample output it can ask for instead
     let ran = oadec(&["decode", thd, "-p", "all", "--format", "adm", "-o", out]);

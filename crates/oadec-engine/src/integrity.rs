@@ -15,9 +15,13 @@
 //!
 //! See `docs/exit-codes.md` for the policy this implements.
 
+use crate::output::{Cut, Delivered};
 use oadec_spatial::LossLedger;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The outcome of a delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +92,24 @@ pub struct Missing {
 }
 
 impl Missing {
+    /// What is said of it.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let length = self.samples.map_or_else(
+            || "a part of unknown length".to_owned(),
+            |n| format!("{n} samples"),
+        );
+        let filled = if self.filled {
+            ", with silence in its place"
+        } else {
+            ""
+        };
+        format!(
+            "{length} of the programme missing before byte {}{filled}",
+            self.byte_offset
+        )
+    }
+
     /// The entry of a report.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -119,13 +141,51 @@ pub struct Findings {
     lossy: bool,
     missing: Vec<Missing>,
     missing_count: u64,
-    missing_unfilled: bool,
+    /// Bytes or frames of the stream were passed over with nothing in their
+    /// place ([`PASSED_OVER`]).
+    passed_over: bool,
+    /// Every gap there was is filled with the silence the clocks give it.
+    filled: bool,
+    /// A part is missing that the output holds no silence for.
+    unfilled: bool,
+    /// The output ends where the stream changed.
+    ends_there: bool,
 }
+
+/// The samples at the end of an output of JOC objects that are reconstructed
+/// with silence after the end of the stream (docs/joc.md): the delay of the
+/// filter banks and of the operator on the lowest subband. An operator given
+/// with `--joc-low-fir` has a delay of its own.
+pub const JOC_TAIL: u64 = {
+    use oadec_joc::{qmf, quadrature};
+    (qmf::DELAY + quadrature::LOW_DELAY * qmf::BANDS) as u64
+};
+
+/// The findings of a stretch of the stream the decode passed over, which says
+/// nothing of how much of the programme it held.
+const PASSED_OVER: [&str; 6] = [
+    "resynchronisations",
+    "bytes skipped",
+    "sync errors",
+    "frames failed to decode",
+    "substreams flushed after they stopped supplying frames",
+    "substream frames that never came out of their decoder",
+];
+/// The finding of gaps whose length the clocks of the stream settle.
+const FILLED: &str = "gaps filled with silence";
+/// The finding of gaps whose length nothing settles.
+const UNFILLED: &str = "gaps left unfilled";
+/// How the finding of an output that stops at a change of the stream ends.
+const ENDS_THERE: &str = "; the output ends there";
 
 impl Findings {
     /// Records `what` when `count` is not zero.
     pub fn note(&mut self, count: u64, what: &str) {
         if count > 0 {
+            self.passed_over |= PASSED_OVER.contains(&what);
+            self.filled |= what == FILLED;
+            self.unfilled |= what == UNFILLED;
+            self.ends_there |= what.ends_with(ENDS_THERE);
             self.entries.push(format!("{count} {what}"));
         }
     }
@@ -147,7 +207,7 @@ impl Findings {
     /// it.
     pub fn miss(&mut self, missing: Missing) {
         self.missing_count += 1;
-        self.missing_unfilled |= !missing.filled;
+        self.unfilled |= !missing.filled;
         if self.missing.len() < MISSING_LISTED {
             self.missing.push(missing);
         }
@@ -163,6 +223,12 @@ impl Findings {
     #[must_use]
     pub const fn missing_count(&self) -> u64 {
         self.missing_count
+    }
+
+    /// Whether the output is as long as the programme, as far as the decode
+    /// can tell.
+    fn length_is_exact(&self) -> bool {
+        !self.unfilled && (!self.passed_over || self.filled)
     }
 
     /// What the verdict rests on, as `integrity:` lists it: a count and
@@ -242,6 +308,351 @@ impl Findings {
     }
 }
 
+/// The state of the output of a run, the one field a program that reads a
+/// report has to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeliveryStatus {
+    /// The output goes to the end of the programme and nothing is wrong with
+    /// it. A loss the run declared is none of that ([`Verdict::Lossy`]).
+    Complete,
+    /// The output goes to the end of the programme, and a part of it is
+    /// concealed, damaged or missing.
+    Damaged,
+    /// The output is a part of the programme, or does not have its name.
+    Partial,
+    /// There is no output.
+    Failed,
+}
+
+impl DeliveryStatus {
+    /// The name a report gives it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Damaged => "damaged",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Why an output is partial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// What the record of its files says.
+    Cut(Cut),
+    /// The receiver closed standard output.
+    ReceiverClosed,
+}
+
+impl Reason {
+    /// The name a report gives it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cut(Cut::Input) => "input_cut",
+            Self::Cut(Cut::Layout) => "layout_change",
+            Self::Cut(Cut::Decode) => "decode_stopped",
+            Self::Cut(Cut::Held) => "name_held",
+            Self::ReceiverClosed => "receiver_closed",
+        }
+    }
+}
+
+/// A file of an output, or standard output, `-`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFile {
+    /// The name asked for.
+    pub asked: PathBuf,
+    /// The name it has.
+    pub path: PathBuf,
+    /// Why it is not at the name asked for; `None` where it is.
+    pub partial: Option<Reason>,
+}
+
+impl From<&Delivered> for OutputFile {
+    fn from(file: &Delivered) -> Self {
+        Self {
+            asked: file.asked.clone(),
+            path: file.path.clone(),
+            partial: file.partial.map(Reason::Cut),
+        }
+    }
+}
+
+/// An output once it is closed: the files that hold the same stretch of the
+/// programme.
+#[derive(Debug, Clone, Default)]
+pub struct WrittenOutput {
+    pub files: Vec<OutputFile>,
+    /// Samples per channel.
+    pub samples: u64,
+    pub rate: u32,
+    /// Why it is not the whole of the programme, where it is known to be not.
+    pub cut: Option<Reason>,
+}
+
+/// What is known of the output of one member of a run, or of a run that has
+/// one.
+#[derive(Debug, Clone, Default)]
+struct Kept {
+    /// In the order of the programme, one after another.
+    outputs: Vec<WrittenOutput>,
+    /// What the decode found, once it came to its end.
+    findings: Option<Findings>,
+    flushed_tail: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Records {
+    members: BTreeMap<Option<u8>, Kept>,
+    /// Each output is a member of its own.
+    side_by_side: bool,
+    /// A fault that no member answers for.
+    fault: bool,
+}
+
+/// The record of what a run delivers. The outputs of its input write to it as
+/// they are closed ([`OutputGuard::record`](crate::output::OutputGuard)), and
+/// whatever reports the run reads it, a run that fails too. A clone is the
+/// same record.
+#[derive(Debug, Clone, Default)]
+pub struct Record(Arc<Mutex<Records>>);
+
+impl Record {
+    fn records(&self) -> MutexGuard<'_, Records> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Announces a member, which has failed until an output of it is written.
+    pub fn member(&self, id: u8) {
+        self.records().members.entry(Some(id)).or_default();
+    }
+
+    /// The outputs written from here on are of a member each, and do not
+    /// follow one another.
+    pub fn side_by_side(&self) {
+        self.records().side_by_side = true;
+    }
+
+    /// An output of `member` is closed.
+    pub fn written(&self, member: Option<u8>, output: WrittenOutput) {
+        let mut records = self.records();
+        let member = if records.side_by_side && member.is_none() {
+            u8::try_from(records.members.len()).ok()
+        } else {
+            member
+        };
+        let kept = records.members.entry(member).or_default();
+        kept.outputs.push(output);
+    }
+
+    /// Whether an output was written.
+    #[must_use]
+    pub fn has_output(&self) -> bool {
+        let records = self.records();
+        records
+            .members
+            .values()
+            .any(|kept| !kept.outputs.is_empty())
+    }
+
+    /// The decode of `member` came to its end and found `findings`. Without
+    /// one, those are the findings of every member that has none.
+    pub fn found(&self, member: Option<u8>, findings: &Findings) {
+        let mut records = self.records();
+        if member.is_none() && !records.members.is_empty() {
+            for kept in records.members.values_mut() {
+                kept.findings.get_or_insert_with(|| findings.clone());
+            }
+        } else {
+            records.members.entry(member).or_default().findings = Some(findings.clone());
+        }
+    }
+
+    /// The decode came to its end with `verdict`, and that is all that is told
+    /// of what it found: a faulty output is then not vouched to be as long as
+    /// the programme.
+    pub fn judged(&self, verdict: Verdict) {
+        let mut findings = Findings::default();
+        if verdict == Verdict::Faulty {
+            findings.note(1, UNFILLED);
+        }
+        self.found(None, &findings);
+    }
+
+    /// The stream has a fault that no member of the run answers for.
+    pub fn fault(&self) {
+        self.records().fault = true;
+    }
+
+    /// The last `samples` of the output were made with silence after the end
+    /// of the stream.
+    pub fn flushed_tail(&self, samples: u64) {
+        let mut records = self.records();
+        records.members.entry(None).or_default().flushed_tail = Some(samples);
+    }
+
+    /// What is missing from each member: the first parts, and how many there
+    /// are.
+    #[must_use]
+    pub fn missing(&self) -> Vec<(Option<u8>, Vec<Missing>, u64)> {
+        let records = self.records();
+        let members = records.members.iter().filter_map(|(id, kept)| {
+            let findings = kept.findings.as_ref()?;
+            let count = findings.missing_count();
+            (count > 0).then(|| (*id, findings.missing().to_vec(), count))
+        });
+        members.collect()
+    }
+
+    /// The delivery of one member.
+    #[must_use]
+    pub fn delivery_of(&self, id: u8) -> Delivery {
+        let records = self.records();
+        let kept = records.members.get(&Some(id));
+        kept.map_or_else(Delivery::failed, Delivery::of)
+    }
+
+    /// The delivery of the run: that of its one output, or of its members
+    /// together.
+    #[must_use]
+    pub fn delivery(&self) -> Delivery {
+        let records = self.records();
+        let mut members = records.members.values().map(Delivery::of);
+        let Some(first) = members.next() else {
+            return Delivery::failed();
+        };
+        let mut all = members.fold(first, Delivery::beside);
+        if records.fault {
+            all.status = all.status.max(DeliveryStatus::Damaged);
+            all.exact = false;
+        }
+        all
+    }
+}
+
+/// What a run delivered, as every report says it: the one place that decides
+/// it. It follows from the record of the files ([`Delivered`]) and from the
+/// [`Findings`] of the decode, and changes no exit code.
+#[derive(Debug, Clone)]
+pub struct Delivery {
+    pub status: DeliveryStatus,
+    /// Why a partial output is partial.
+    pub reason: Option<Reason>,
+    pub files: Vec<OutputFile>,
+    /// Samples per channel; of several members, those of the longest.
+    pub samples: u64,
+    pub seconds: f64,
+    /// The output is as long as the programme.
+    pub exact: bool,
+    pub missing_count: u64,
+    /// The first missing parts of one output; several members each say their
+    /// own.
+    pub missing: Vec<Missing>,
+    pub flushed_tail: Option<u64>,
+}
+
+impl Delivery {
+    /// The delivery of a run that has no output.
+    #[must_use]
+    pub fn failed() -> Self {
+        Self::of(&Kept::default())
+    }
+
+    fn of(kept: &Kept) -> Self {
+        let files: Vec<OutputFile> = kept
+            .outputs
+            .iter()
+            .flat_map(|output| output.files.iter().cloned())
+            .collect();
+        let findings = kept.findings.as_ref();
+        let cut = files
+            .iter()
+            .find_map(|file| file.partial)
+            .or_else(|| kept.outputs.iter().find_map(|output| output.cut))
+            .or_else(|| {
+                let ends_there = findings.is_some_and(|f| f.ends_there);
+                ends_there.then_some(Reason::Cut(Cut::Layout))
+            });
+        let exact = findings.is_some_and(Findings::length_is_exact);
+        let status = if files.is_empty() {
+            DeliveryStatus::Failed
+        } else if cut.is_some() {
+            DeliveryStatus::Partial
+        } else if exact && findings.is_some_and(Findings::is_clean) {
+            DeliveryStatus::Complete
+        } else {
+            DeliveryStatus::Damaged
+        };
+        Self {
+            status,
+            reason: cut.filter(|_| status == DeliveryStatus::Partial),
+            files,
+            samples: kept.outputs.iter().map(|output| output.samples).sum(),
+            // the sum of none is a negative zero, which a report would print
+            seconds: kept
+                .outputs
+                .iter()
+                .map(|output| output.samples as f64 / f64::from(output.rate.max(1)))
+                .fold(0.0, |sum, seconds| sum + seconds),
+            exact: exact && status <= DeliveryStatus::Damaged,
+            missing_count: findings.map_or(0, Findings::missing_count),
+            missing: findings.map_or_else(Vec::new, |f| f.missing().to_vec()),
+            flushed_tail: kept.flushed_tail,
+        }
+    }
+
+    /// The delivery of two members of a run.
+    fn beside(mut self, other: Self) -> Self {
+        if other.status > self.status {
+            (self.status, self.reason) = (other.status, other.reason);
+        }
+        if other.seconds > self.seconds {
+            (self.samples, self.seconds) = (other.samples, other.seconds);
+        }
+        self.files.extend(other.files);
+        self.exact &= other.exact;
+        self.missing_count += other.missing_count;
+        self.missing.clear();
+        self
+    }
+
+    /// The `delivery` of a report.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let files: Vec<Value> = self
+            .files
+            .iter()
+            .map(|file| {
+                json!({
+                    "asked": file.asked.to_string_lossy(),
+                    "path": file.path.to_string_lossy(),
+                    "partial": file.partial.map(Reason::name),
+                })
+            })
+            .collect();
+        let missing: Vec<Value> = self.missing.iter().map(Missing::to_json).collect();
+        let mut length = json!({
+            "samples": self.samples,
+            "seconds": self.seconds,
+            "exact": self.exact,
+            "missing_count": self.missing_count,
+            "missing": missing,
+        });
+        if let Some(samples) = self.flushed_tail {
+            length["flushed_tail_samples"] = json!(samples);
+        }
+        json!({
+            "status": self.status.name(),
+            "reason": self.reason.map(Reason::name),
+            "files": files,
+            "length": length,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +691,193 @@ mod tests {
         assert_eq!(Verdict::Faulty.exit_code(), 7);
         assert_eq!(Verdict::from_clean(true), Verdict::Clean);
         assert_eq!(Verdict::from_clean(false), Verdict::Faulty);
+    }
+
+    fn output(samples: u64, partial: Option<Cut>) -> WrittenOutput {
+        let path = if partial.is_some() {
+            "o.partial.wav"
+        } else {
+            "o.wav"
+        };
+        let file = OutputFile {
+            asked: "o.wav".into(),
+            path: path.into(),
+            partial: partial.map(Reason::Cut),
+        };
+        WrittenOutput {
+            files: vec![file],
+            samples,
+            rate: 48_000,
+            cut: None,
+        }
+    }
+
+    fn noted(what: &[&'static str]) -> Findings {
+        let mut findings = Findings::default();
+        for what in what {
+            findings.note(1, what);
+        }
+        findings
+    }
+
+    fn delivery(output: Option<WrittenOutput>, findings: Option<&Findings>) -> Delivery {
+        let record = Record::default();
+        if let Some(output) = output {
+            record.written(None, output);
+        }
+        if let Some(findings) = findings {
+            record.found(None, findings);
+        }
+        record.delivery()
+    }
+
+    #[test]
+    fn r19_p4_the_state_of_an_output_and_whether_its_length_is_exact() {
+        use DeliveryStatus::{Complete, Damaged, Failed, Partial};
+        let of = |what: &[&'static str]| {
+            let d = delivery(Some(output(48_000, None)), Some(&noted(what)));
+            (d.status, d.exact, d.reason.map(Reason::name))
+        };
+        assert_eq!(of(&[]), (Complete, true, None));
+        assert_eq!(of(&["CRC failures"]), (Damaged, true, None));
+        for passed in PASSED_OVER {
+            assert_eq!(of(&[passed]), (Damaged, false, None), "{passed}");
+            // the clocks of the stream say how much was in it
+            assert_eq!(of(&[passed, FILLED]), (Damaged, true, None), "{passed}");
+        }
+        assert_eq!(of(&[FILLED, UNFILLED]), (Damaged, false, None));
+        let ends = "mid-stream configuration change (channels); the output ends there";
+        assert_eq!(of(&[ends]), (Partial, false, Some("layout_change")));
+
+        // a loss the run declares is none of the output's state
+        let mut findings = Findings::default();
+        let mut losses = LossLedger::default();
+        losses.note(LossKind::IsfDropped, 0, 0);
+        findings.note_losses(&losses);
+        let lossy = delivery(Some(output(1, None)), Some(&findings));
+        assert_eq!((lossy.status, lossy.exact), (Complete, true));
+
+        // a decode that did not come to its end vouches for nothing
+        let ended = delivery(Some(output(1, None)), None);
+        assert_eq!((ended.status, ended.exact), (Damaged, false));
+        let none = delivery(None, Some(&noted(&[])));
+        assert_eq!((none.status, none.exact), (Failed, false));
+        assert_eq!(delivery(None, None).status, Failed);
+        assert_eq!(none.to_json()["length"]["seconds"].to_string(), "0.0");
+    }
+
+    #[test]
+    fn r19_p4_a_partial_output_says_why() {
+        for (cut, name) in [
+            (Cut::Input, "input_cut"),
+            (Cut::Layout, "layout_change"),
+            (Cut::Decode, "decode_stopped"),
+            (Cut::Held, "name_held"),
+        ] {
+            let d = delivery(Some(output(24_000, Some(cut))), Some(&noted(&[])));
+            let d = d.to_json();
+            assert_eq!(d["status"], "partial");
+            assert_eq!(d["reason"], name);
+            assert_eq!(d["files"][0]["asked"], "o.wav");
+            assert_eq!(d["files"][0]["path"], "o.partial.wav");
+            assert_eq!(d["files"][0]["partial"], name);
+            assert_eq!(d["length"]["seconds"], 0.5);
+        }
+        // standard output has one name, and is cut all the same
+        let closed = WrittenOutput {
+            cut: Some(Reason::ReceiverClosed),
+            ..output(1, None)
+        };
+        let d = delivery(Some(closed), None).to_json();
+        assert_eq!(d["status"], "partial");
+        assert_eq!(d["reason"], "receiver_closed");
+        assert!(d["files"][0]["partial"].is_null());
+    }
+
+    #[test]
+    fn r19_p4_a_missing_part_is_in_the_delivery() {
+        let part = |samples, filled| Missing {
+            byte_offset: 4_000,
+            sample: Some(1_536),
+            samples,
+            filled,
+            basis: MissingBasis::JocSequence,
+        };
+        let mut findings = Findings::default();
+        findings.miss(part(Some(1_536), true));
+        let d = delivery(Some(output(9_216, None)), Some(&findings));
+        assert!(d.exact, "silence of its length stands in its place");
+        assert_eq!(d.missing_count, 1);
+
+        findings.miss(part(None, false));
+        let d = delivery(Some(output(9_216, None)), Some(&findings));
+        assert_eq!((d.status, d.exact), (DeliveryStatus::Damaged, false));
+        let length = &d.to_json()["length"];
+        assert_eq!(length["missing_count"], 2);
+        assert_eq!(length["missing"][0]["samples"], 1_536);
+        assert!(length["missing"][1]["samples"].is_null());
+        assert!(part(None, false).words().contains("unknown length"));
+        assert!(part(Some(7), true).words().contains("7 samples"));
+    }
+
+    #[test]
+    fn r19_p4_the_heaviest_member_speaks_for_a_run() {
+        let record = Record::default();
+        for id in [0, 1, 2] {
+            record.member(id);
+        }
+        assert_eq!(record.delivery().status, DeliveryStatus::Failed);
+        assert!(!record.has_output());
+        record.written(Some(0), output(10, None));
+        record.written(Some(1), output(30, Some(Cut::Input)));
+        record.written(Some(2), output(20, None));
+        assert!(record.has_output());
+        record.found(Some(0), &noted(&["CRC failures"]));
+        record.found(None, &Findings::default());
+        assert_eq!(record.delivery_of(0).status, DeliveryStatus::Damaged);
+        assert_eq!(record.delivery_of(1).status, DeliveryStatus::Partial);
+        assert_eq!(record.delivery_of(2).status, DeliveryStatus::Complete);
+        assert_eq!(record.delivery_of(3).status, DeliveryStatus::Failed);
+        let all = record.delivery();
+        assert_eq!(all.status, DeliveryStatus::Partial);
+        assert_eq!(all.reason.map(Reason::name), Some("input_cut"));
+        assert_eq!((all.files.len(), all.samples), (3, 30));
+
+        // what no member answers for is told of the run alone
+        let record = Record::default();
+        record.written(Some(0), output(10, None));
+        record.found(Some(0), &Findings::default());
+        record.fault();
+        assert_eq!(record.delivery_of(0).status, DeliveryStatus::Complete);
+        let all = record.delivery();
+        assert_eq!((all.status, all.exact), (DeliveryStatus::Damaged, false));
+    }
+
+    #[test]
+    fn r19_p4_parts_follow_one_another_and_outputs_side_by_side_do_not() {
+        let record = Record::default();
+        record.written(None, output(10, None));
+        record.written(None, output(30, None));
+        record.found(None, &Findings::default());
+        assert_eq!(record.delivery().samples, 40);
+
+        let record = Record::default();
+        record.side_by_side();
+        record.written(None, output(10, None));
+        record.written(None, output(30, None));
+        record.judged(Verdict::Clean);
+        let both = record.delivery();
+        assert_eq!((both.samples, both.files.len()), (30, 2));
+        assert_eq!(both.status, DeliveryStatus::Complete);
+
+        // of a fault that is only a verdict, the length is not vouched for
+        let record = Record::default();
+        record.written(None, output(10, None));
+        record.judged(Verdict::Faulty);
+        let judged = record.delivery();
+        assert_eq!(
+            (judged.status, judged.exact),
+            (DeliveryStatus::Damaged, false)
+        );
     }
 }

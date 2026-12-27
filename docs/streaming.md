@@ -842,10 +842,14 @@ and the names in the [loss report schema](schemas/loss-report.schema.json).
 Render's `object_output.losses` can also contain `render-*` keys for
 [unapplied render metadata](render.md#what-the-renderer-does-and-from-which-document).
 The other warning kinds are `clipping`, `layout_change`, `declared_loss`,
-`integrity` and `warnings_omitted`. Error kinds are `io`, `no_stream`,
+`integrity`, `missing_samples` and `warnings_omitted`. A `missing_samples`
+warning says where a part of the programme is missing in `missing`, as the
+`delivery` lists it. Error kinds are `io`, `no_stream`,
 `refused`, `error`, `member_failed` and `receiver_closed`. Error records
 carry a message chain. The `finish` record carries
-the exit code and ends the log. A destination rejected before opening,
+the exit code and ends the log; that of a decode also carries `delivery`,
+the [state of the output](exit-codes.md#the-state-of-a-delivery), whatever the
+exit code. A destination rejected before opening,
 an interrupted process or a failed log write can leave no finish record.
 Each line is flushed. If a write fails after the log opens, decoding
 continues, the failure is reported once on stderr, and a successful
@@ -861,9 +865,14 @@ the render layout, the duration and counts keyed by loss kind.
 `object_output.sets` lists the files, rate, channel count and samples
 for each set. At the top level, `output.rate` and `output.channels` are
 null when their values differ between sets. Use
-`--report -` for a report on standard output. For split object sets
-and JOC taps, use `--json` or `--report -`.
+`--report -` for a report on standard output; the summary in text then goes
+to standard error. For split object sets and JOC taps, use `--json` or
+`--report -`. Standard output holds one JSON document, written when the run
+has ended, also where the two are given together and where the run fails
+([`exit-codes.md`](exit-codes.md#a-run-that-fails)).
 
 The schemas cover [event records](schemas/events.schema.json) and
 [decode reports](schemas/decode-report.schema.json), of one delivery or of
-every programme or presentation.
+every programme or presentation, or of a run that failed. New fields can be
+added under the same schema version, so a reader passes over those it does not
+know; a field that is taken away or changes its meaning raises it.
