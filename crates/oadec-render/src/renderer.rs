@@ -1297,6 +1297,12 @@ mod tests {
         }
     }
 
+    /// A change of one field of an object, by name, and whether its gains
+    /// follow it.
+    type Field = (&'static str, bool, fn(&mut ObjectState));
+    /// A setting of the renderer, by name.
+    type Setting<'a> = (&'static str, &'a dyn Fn(&mut Renderer));
+
     /// The gains kept for a resting element are given again only for what
     /// they are of: after a change of one field, of the trims or of the bed
     /// distribution they are, to the bit, those of a renderer that never had
@@ -1319,7 +1325,7 @@ mod tests {
             depth_factor: 0.25,
         };
         // one field changed, and whether the gains follow it on any layout
-        let objects: [(&str, bool, fn(&mut ObjectState)); 16] = [
+        let objects: [Field; 16] = [
             ("x", true, |s| s.pos[0] = -0.5),
             ("y", true, |s| s.pos[1] = 0.75),
             ("z", true, |s| s.pos[2] = 0.5),
@@ -1397,7 +1403,7 @@ mod tests {
                         }
                     }
                 }
-                let settings: [(&str, &dyn Fn(&mut Renderer)); 4] = [
+                let settings: [Setting; 4] = [
                     ("trims off", &|r| r.set_trims(Trims::Off, 0)),
                     ("trims given", &|r| {
                         r.set_trims(Trims::PerConfiguration(Box::new(configs)), 0);
