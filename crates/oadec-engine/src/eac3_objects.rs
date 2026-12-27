@@ -36,7 +36,7 @@ use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for
 use crate::decode::format_duration;
 use crate::eac3::{Cut, Rate, RateStop, for_each_cut, for_each_cut_read};
 use crate::integrity::{Findings, Missing, MissingBasis, Verdict};
-use crate::missing::{JocCounter, MissingList};
+use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::object_stream::{
     CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
     ObjectStreamOptions, Payload,
@@ -1303,9 +1303,8 @@ struct FramePayloads {
     oamd: Vec<Payload>,
     /// The JOC payload, when one parsed.
     joc: Option<Joc>,
-    /// The sequence counters of the first and the last JOC payload that
-    /// parsed.
-    joc_seq: Option<(u16, u16)>,
+    /// The sequence counters of the JOC payloads that parsed.
+    joc_seq: Option<JocSeq>,
     /// Payloads that would not parse.
     errors: u64,
     /// JOC payloads that parsed but whose declared size is not what their
@@ -1390,8 +1389,7 @@ fn frame_payloads(
                         if !j.size_ok(p.data.len()) {
                             out.joc_size_mismatches += 1;
                         }
-                        let of_first = out.joc_seq.map_or(j.seq_count, |(first, _)| first);
-                        out.joc_seq = Some((of_first, j.seq_count));
+                        JocSeq::add(&mut out.joc_seq, j.seq_count);
                         if first {
                             out.joc = Some(j);
                         }

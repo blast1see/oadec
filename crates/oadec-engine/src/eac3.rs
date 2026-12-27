@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::decode::{Format, Order, format_duration};
 use crate::erasure::{Lost, Units, Verdict, View};
 use crate::integrity::{Findings, Missing, MissingBasis};
-use crate::missing::{JocCounter, MissingList};
+use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::source::Source;
 
 /// The findings of a pass over an AC-3 family stream, by rule.
@@ -1129,9 +1129,9 @@ struct EmdfStats {
     /// the one before them (TS 103 420 clause 6.3.3.3).
     joc_seq_first: Option<u16>,
     joc_seq_last: Option<u16>,
-    /// The counters of the first and the last JOC payload since they were
-    /// taken: those of one frame group.
-    joc_seq_group: Option<(u16, u16)>,
+    /// The counters of the JOC payloads since they were taken: those of one
+    /// frame group.
+    joc_seq_group: Option<JocSeq>,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
     /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
@@ -1560,9 +1560,7 @@ impl EmdfStats {
                                         Some(_) => {}
                                     }
                                     self.joc_seq_last = Some(j.seq_count);
-                                    let first =
-                                        self.joc_seq_group.map_or(j.seq_count, |(first, _)| first);
-                                    self.joc_seq_group = Some((first, j.seq_count));
+                                    JocSeq::add(&mut self.joc_seq_group, j.seq_count);
                                     for o in &j.objects {
                                         match o {
                                             None => self.joc_absent_objects += 1,
@@ -3215,10 +3213,7 @@ impl Walk {
             self.next_group = frame.index + 1;
             let sample = self.p.samples + frame.leading_silence;
             account(&mut self.p, &frame, on_pcm, &mut self.diag)?;
-            // a decode that conceals takes a sound syncframe whatever follows
-            // it, and any other reads as `verify` does
-            let strict = self.on_crc_error != oadec_eac3::OnCrcError::Conceal;
-            self.p.note_missing(&frame, sample, strict);
+            self.p.note_missing(&frame, sample);
         }
         Ok(())
     }
@@ -3465,9 +3460,8 @@ impl Walk {
 
 impl Pass {
     /// Notes what is missing before `frame`, whose first sample is `sample`
-    /// of the output. A `strict` pass, which holds a syncframe to the sync
-    /// word after it, can have skipped a sound group with the bytes after it.
-    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64, strict: bool) {
+    /// of the output.
+    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64) {
         let payloads = self.emdf.joc_seq_group.take();
         let mut skipped = 0;
         while let Some(&(at, bytes)) = self.skipped_at.front()
@@ -3478,9 +3472,6 @@ impl Pass {
         }
         if self.ended {
             return;
-        }
-        if strict {
-            self.joc_counter.skip(skipped);
         }
         let counted = self.joc_counter.counts();
         let lack = self.joc_counter.frame(frame, payloads);

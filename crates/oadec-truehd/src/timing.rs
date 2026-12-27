@@ -107,10 +107,12 @@ pub struct Branch {
     /// Delivery evidence that makes this same-rate jump invalid.
     pub delivery_shortfall: Option<TimingShortfall>,
     /// The access units stopped arriving for more than 75 ms at one between
-    /// the last restart header and this one, where no branch can be. It says
-    /// that units are missing there and is no part of the verdict: a wait of
-    /// half the range of the clock and more leaves the conditions above
-    /// nothing to judge this jump by.
+    /// the last restart header and this one, where no branch can be, or one
+    /// there arrived after its output time ([`TimingShortfall`]) and the
+    /// peak data rate is the same. It says that units are missing there and
+    /// is no part of the verdict: a wait of half the range of the clock and
+    /// more leaves the conditions above nothing to judge this jump by, and
+    /// one of a whole turn and more reads as a short one.
     pub stopped_before: bool,
 }
 
@@ -399,7 +401,8 @@ impl TimingModel {
             self.advance = Some(advance);
             let late = self.first_late.take();
             let short_wait = self.first_short_wait.take();
-            let stopped_before = std::mem::take(&mut self.stopped);
+            let came_late = !self.rate_changed_this_unit && late.is_some();
+            let stopped_before = std::mem::take(&mut self.stopped) || came_late;
             let mut delivery_shortfall = None;
             if !self.rate_changed_this_unit {
                 if r.output_delta.is_some_and(|delta| {
@@ -795,7 +798,10 @@ mod tests {
     #[test]
     fn a_jump_behind_units_that_stopped_arriving_says_so() {
         for (interval, stopped, valid) in [
-            (3600, false, false),
+            // one unit more than the wait, and one unit less
+            (240, true, false),
+            (120, false, false),
+            (3600, true, false),
             (3601, true, true),
             (32_760, true, false),
             // the wait has wrapped, and the conditions see a branch
@@ -820,6 +826,23 @@ mod tests {
                 .expect("output jump");
             assert!(!b.stopped_before, "{interval}: {b:?}");
         }
+        // units that wait longer than 75 ms are not late, and stop from there
+        for (interval, stopped) in [(3600, false), (3601, true)] {
+            let mut m = before_restart(cfg(), 3600, interval);
+            let input = 1040 + interval;
+            m.begin_unit(input, 1);
+            let b = m.restart_header(0, input + 200).branch.expect("a jump");
+            assert_eq!(b.stopped_before, stopped, "{interval}: {b:?}");
+        }
+        // a new peak rate says that a branch may have made the unit late
+        let mut m = before_restart(cfg(), 120, 240);
+        m.update_config(StreamTiming {
+            peak_data_rate: cfg().peak_data_rate + 1,
+            ..cfg()
+        });
+        m.begin_unit(1280, 1);
+        let b = m.restart_header(0, 1440).branch.expect("a jump");
+        assert!(b.rate_change && !b.stopped_before, "{b:?}");
         // a branch that opens behind a pause has stopped at none before it
         let mut m = TimingModel::new(cfg());
         run_continuous(&mut m, 1000, 1160, 8);

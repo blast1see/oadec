@@ -901,6 +901,16 @@ impl Scan {
                 if self.timing.is_some() {
                     self.unread_units = self.unread_units.wrapping_add(1);
                 }
+                if index > 0 && unit.gap_before.is_some() {
+                    // it has no restart header that says what was in the bytes
+                    self.missing.push(crate::integrity::Missing {
+                        byte_offset: unit.offset,
+                        sample: None,
+                        samples: None,
+                        filled: false,
+                        basis: crate::integrity::MissingBasis::SkippedBytes,
+                    });
+                }
                 return;
             }
         };

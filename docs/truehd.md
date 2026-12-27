@@ -1007,27 +1007,37 @@ by less than half its range, at a jump that is not a valid seamless branch,
 and the input timing does not jump with it or units arrive too late for it.
 A long cut can leave a jump that passes for a valid branch: at 48 kHz one of
 819 access units and more does. Where the units stopped arriving for more than
-75 ms at one that has no restart header, no branch can be there, and the place
-is told all the same; the verdict stays that of the jump.
+75 ms at one that has no restart header, or one there came after its output
+time (`timing.missed_output`) and the peak data rate stays, no branch can be
+there, and the place is told all the same; the verdict stays that of the jump.
 Where both clocks jump, or the output timing jumps by half its range or more,
 the length is not known: the clocks may as well have gone back. Where bytes
 were skipped, the length is the one *Damaged access units* fills, below; it is
-not known where nothing is filled, or where the peak data rate changes there,
+not known where nothing is filled, where the unit after them does not read,
+or where the peak data rate changes there,
 so that a branch was in those bytes whose own jump is in what was filled. A
 branch at the same rate in them does not show, and its jump is in the length.
 
 A length is the shortest reading. The clock counts modulo 65 536 samples, so a
 cut may be any number of turns longer, and nothing in the stream says so.
 
-Not told are units lost right before a restart header where both clocks go on
-together from there: the jump then is a valid seamless branch by every
-condition there is, and so it reads. A whole major sync interval that is gone
-is such a loss. `timing.same_rate_jump` names the place with a warning. Not
-told either are units lost right before a branch of the stream's own or a
+Not told are units lost right before a restart header where the jump there
+passes for a valid seamless branch, as it does where both clocks go on
+together: by every condition there is it is one. A whole major sync interval
+that is gone is such a loss. `timing.same_rate_jump` names the place with a
+warning. Where the stream's data rate varies, a short cut there often breaks a
+condition of a branch, and is told. A cut there that is longer than a turn of
+the clock leaves a jump of no whole number of access units, which is taken for
+two timelines that meet: it is not told either, though
+`timing.invalid_branch` may name it.
+
+Not told either are units lost right before a branch of the stream's own or a
 change of the peak data rate, where the jump of the clock is the branch's,
 units lost before the first or after the last restart header, and a loss that
-the clocks do not show: a whole number of turns, or one so little longer than
-a turn that the wait it leaves reads as 75 ms or less. A unit that was repeated is not missing. Where
+the clocks do not show: one within a few access units of a whole number of
+turns, so that the units seem to arrive in time. Any other cut of about a turn
+is told, and with no length where the jump it leaves is no whole number of
+units. A unit that was repeated is not missing. Where
 two streams were joined with no valid branch, and their clocks happen to lie
 whole access units apart, the difference is told as missing.
 
