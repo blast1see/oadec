@@ -3345,7 +3345,7 @@ mod tests {
             };
             sub[0].update_matrices(ss, m).unwrap();
             assert_eq!(sub[0].d[0][0], i32::MIN);
-            for coefficient in [0, -1 << 25] {
+            for coefficient in [0, -1 << 25, (1 << 25) - 1] {
                 sub[0].m[0][..channels].fill(coefficient);
                 for row in sub[0].recorrelated.iter_mut() {
                     row[..channels].fill(i32::MIN);
@@ -3359,7 +3359,7 @@ mod tests {
                     lane.rematrix_block(&sub, 0, &state, &buf, 0, 40, 40, false, pairs);
                     for n in 0..40 {
                         let step = i128::from(low(sum(i32::MIN)) >> MATRIX_FRAC);
-                        let moved = step * n as i128 * ((1 << 16) / 40 << 2);
+                        let moved = step * n as i128 * (((1 << 16) / 40) << 2);
                         let want = (low(sum(coefficient) + moved) >> MATRIX_FRAC) as i32;
                         assert_eq!(lane.output[n][0], want, "{channels} channels, {n}");
                     }
