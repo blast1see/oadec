@@ -3004,19 +3004,8 @@ fn add_stats(all: &mut oadec_eac3::ProgramStats, more: &oadec_eac3::ProgramStats
 
 /// Decodes the programme carried by independent substream 0 and the dependent
 /// substreams that follow it, and collects statistics; `on_pcm` receives the
-/// merged frame groups in order.
-fn pass(
-    source: &Source,
-    opts: Options,
-    config: ProgramConfig,
-    on_crc_error: oadec_eac3::OnCrcError,
-    on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
-) -> Result<(Pass, u64, u64)> {
-    pass_while(source, opts, config, on_crc_error, &|| true, on_pcm)
-}
-
-/// [`pass`], given up with an error at the first syncframe at which `go_on`
-/// says no.
+/// merged frame groups in order. It is given up with an error at the first
+/// syncframe at which `go_on` says no.
 fn pass_while(
     source: &Source,
     opts: Options,
@@ -5716,6 +5705,9 @@ pub fn blocks(
     Ok(())
 }
 
+/// The largest deviation of a block of which no sample was compared.
+const NOTHING: (f64, usize) = (-1.0, 0);
+
 #[derive(Debug, Clone, Default)]
 struct ChannelStats {
     samples: u64,
@@ -5728,6 +5720,48 @@ struct ChannelStats {
     over_1e4: u64,
     over_1e3: u64,
     over_1e2: u64,
+}
+
+/// The samples of one side of a comparison that are not finite: how many, and
+/// the first, by its sample and the name of its channel.
+#[derive(Debug, Clone, Copy, Default)]
+struct NotFinite<'a> {
+    count: u64,
+    first: Option<(u64, &'a str)>,
+}
+
+/// Counts a pair of samples, ours and the reference's, of which either is not
+/// finite: no difference or SNR says anything of one.
+#[cold]
+fn not_finite<'a>(found: &mut [NotFinite<'a>; 2], pair: [f64; 2], at: u64, name: &'a str) {
+    for (sample, side) in pair.into_iter().zip(found) {
+        if !sample.is_finite() {
+            side.count += 1;
+            side.first.get_or_insert((at, name));
+        }
+    }
+}
+
+/// What a comparison that matches is called, `None` for one that differs.
+///
+/// Decoders differ by their dither sequences (clause 6.3.4), so equality is
+/// judged on the SNR: 30 dB on every channel is far above any structural
+/// decoding error and within the range two conforming decoders show.
+fn matched(
+    equal_length: bool,
+    found: &[NotFinite; 2],
+    worst: f64,
+    worst_snr: f64,
+) -> Option<&'static str> {
+    if !equal_length || found.iter().any(|side| side.count > 0) {
+        None
+    } else if worst <= 1e-4 {
+        Some("MATCH (within 1e-4)")
+    } else if worst_snr >= 30.0 {
+        Some("MATCH (dither-level differences only, SNR at least 30 dB on every channel)")
+    } else {
+        None
+    }
 }
 
 /// `oadec compare` for AC-3 family streams against a 32-bit float
@@ -5743,6 +5777,10 @@ pub fn compare(
     let file = File::open(reference).with_context(|| format!("opening {}", reference.display()))?;
     let mut reader = BufReader::with_capacity(4 << 20, file);
     if opts.skip > 0 {
+        // a seek past the end is no error of its own
+        if reader.get_ref().metadata()?.len() < opts.skip {
+            bail!("reference shorter than the {} bytes to skip", opts.skip);
+        }
         reader.seek(SeekFrom::Start(opts.skip))?;
     }
     let mut order: Vec<usize> = Vec::new();
@@ -5753,12 +5791,18 @@ pub fn compare(
     let mut ref_exhausted = false;
     let mut ours_samples: u64 = 0;
     let mut ref_samples: u64 = 0;
+    // bytes read of the reference that make no whole sample of every channel
+    let mut cut: u64 = 0;
+    let mut unfit = [NotFinite::default(); 2];
     let mut reported = 0usize;
     let mut rbuf: Vec<u8> = Vec::new();
     let mut frame_index: u64 = 0;
     let mut worst_list: Vec<(f64, u64, usize, usize)> = Vec::new();
-    let (p, sync_errors, skipped) = pass(
-        source,
+    // where the sampling frequency changed first, the samples before it, and
+    // how often it did
+    let mut rate_change: Option<(RateStop, u64)> = None;
+    let mut rate_changes = 0u64;
+    let walk = Walk::new(
         Options {
             dither: opts.dither,
             tpnp: opts.tpnp,
@@ -5768,64 +5812,77 @@ pub fn compare(
         },
         programme(opts.programme),
         oadec_eac3::OnCrcError::Decode,
-        |frame| {
-            let (chans, pcm) = output_channels(frame, opts.core_only);
-            if order.is_empty() {
-                names = chans.iter().map(|c| c.name()).collect();
-                order = output_order(&chans, opts.order);
-                stats = vec![ChannelStats::default(); order.len()];
-                opened.clone_from(&chans);
+        Diag::DEFAULT_MAX_PER_RULE,
+    )
+    .core_only(opts.core_only);
+    let (p, sync_errors, skipped) = walk_over(source, walk, &|_| true, |frame| {
+        if let Some(stop) = RateStop::at(frame) {
+            rate_changes += 1;
+            rate_change.get_or_insert((stop, ours_samples));
+        }
+        let (chans, pcm) = output_channels(frame, opts.core_only);
+        if order.is_empty() {
+            names = chans.iter().map(|c| c.name()).collect();
+            order = output_order(&chans, opts.order);
+            stats = vec![ChannelStats::default(); order.len()];
+            opened.clone_from(&chans);
+        }
+        let n = frame.samples();
+        if chans != opened && silence.len() < n {
+            silence.resize(n, 0.0);
+        }
+        let pcm = fit_channels(&opened, &chans, pcm, &silence);
+        ours_samples += n as u64;
+        if ref_exhausted {
+            return Ok(());
+        }
+        let need = n * order.len() * 4;
+        rbuf.resize(need, 0);
+        let mut got = 0;
+        while got < need {
+            let k = reader.read(&mut rbuf[got..])?;
+            if k == 0 {
+                ref_exhausted = true;
+                break;
             }
-            let n = frame.samples();
-            if chans != opened && silence.len() < n {
-                silence.resize(n, 0.0);
-            }
-            let pcm = fit_channels(&opened, &chans, pcm, &silence);
-            ours_samples += n as u64;
-            if ref_exhausted {
-                return Ok(());
-            }
-            let need = n * order.len() * 4;
-            rbuf.resize(need, 0);
-            let mut got = 0;
-            while got < need {
-                let k = reader.read(&mut rbuf[got..])?;
-                if k == 0 {
-                    ref_exhausted = true;
-                    break;
+            got += k;
+        }
+        let frames_avail = got / (order.len() * 4);
+        ref_samples += frames_avail as u64;
+        let before = ours_samples - n as u64;
+        cut = (got - frames_avail * order.len() * 4) as u64;
+        let mut block_worst: Vec<(f64, usize)> = vec![NOTHING; frames_avail.div_ceil(256)];
+        for i in 0..frames_avail {
+            for (k, &ch) in order.iter().enumerate() {
+                let o = (i * order.len() + k) * 4;
+                let r = f64::from(f32::from_le_bytes([
+                    rbuf[o],
+                    rbuf[o + 1],
+                    rbuf[o + 2],
+                    rbuf[o + 3],
+                ]));
+                let v = f64::from(pcm[ch][i]);
+                let diff = (v - r).abs();
+                // finite for any two samples that are: 32 bits widened to 64
+                if !diff.is_finite() {
+                    not_finite(&mut unfit, [v, r], before + i as u64, names[ch]);
+                    continue;
                 }
-                got += k;
-            }
-            let frames_avail = got / (order.len() * 4);
-            ref_samples += frames_avail as u64;
-            let mut block_worst: Vec<(f64, usize)> = vec![(0.0, 0); frames_avail.div_ceil(256)];
-            for i in 0..frames_avail {
-                for (k, &ch) in order.iter().enumerate() {
-                    let o = (i * order.len() + k) * 4;
-                    let r = f64::from(f32::from_le_bytes([
-                        rbuf[o],
-                        rbuf[o + 1],
-                        rbuf[o + 2],
-                        rbuf[o + 3],
-                    ]));
-                    let v = f64::from(pcm[ch][i]);
-                    let s = &mut stats[k];
-                    let diff = (v - r).abs();
-                    if diff > block_worst[i / 256].0 {
-                        block_worst[i / 256] = (diff, ch);
-                    }
-                    s.samples += 1;
-                    s.max_abs = s.max_abs.max(diff);
-                    s.sum_sq_diff += diff * diff;
-                    s.sum_sq_ref += r * r;
-                    s.sum_sq_ours += v * v;
-                    s.sum_ref_ours += r * v;
-                    if diff > 1e-6 {
-                        s.over_1e6 += 1;
-                    }
-                    if diff > 1e-4 {
-                        s.over_1e4 += 1;
-                    }
+                let s = &mut stats[k];
+                if diff > block_worst[i / 256].0 {
+                    block_worst[i / 256] = (diff, ch);
+                }
+                s.samples += 1;
+                s.max_abs = s.max_abs.max(diff);
+                s.sum_sq_diff += diff * diff;
+                s.sum_sq_ref += r * r;
+                s.sum_sq_ours += v * v;
+                s.sum_ref_ours += r * v;
+                // most samples of a match are below the first of these
+                if diff > 1e-6 {
+                    s.over_1e6 += 1;
+                    s.over_1e4 += u64::from(diff > 1e-4);
+                    s.over_1e2 += u64::from(diff > 1e-2);
                     if diff > 1e-3 {
                         s.over_1e3 += 1;
                         if reported < opts.report {
@@ -5833,25 +5890,22 @@ pub fn compare(
                             writeln!(
                                 err,
                                 "mismatch: sample {} channel {}: ours {v:.7} reference {r:.7}",
-                                ours_samples - n as u64 + i as u64,
+                                before + i as u64,
                                 names[ch]
                             )?;
                         }
                     }
-                    if diff > 1e-2 {
-                        s.over_1e2 += 1;
-                    }
                 }
             }
-            if opts.worst > 0 {
-                for (b, &(d, ch)) in block_worst.iter().enumerate() {
-                    worst_list.push((d, frame_index, b, ch));
-                }
+        }
+        if opts.worst > 0 {
+            for (b, &(d, ch)) in block_worst.iter().enumerate() {
+                worst_list.push((d, frame_index, b, ch));
             }
-            frame_index += 1;
-            Ok(())
-        },
-    )?;
+        }
+        frame_index += 1;
+        Ok(())
+    })?;
     if p.independent + p.dependent == 0 {
         // Nothing framed: the file is not a stream to judge but an unsupported
         // input, exit 2, as it is for every command that reports one.
@@ -5859,6 +5913,7 @@ pub fn compare(
     }
     let elapsed = started.elapsed().as_secs_f64();
     if opts.worst > 0 {
+        worst_list.retain(|block| block.0 >= 0.0);
         worst_list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         writeln!(out, "Worst blocks:")?;
         for (d, f, b, ch) in worst_list.iter().take(opts.worst) {
@@ -5891,18 +5946,53 @@ pub fn compare(
         }
         extra += k as u64;
     }
-    let ref_total = ref_samples + extra / (order.len().max(1) as u64 * 4);
-    writeln!(
-        out,
-        "Lengths:           ours {} samples, reference {} samples{}",
-        ours_samples,
-        ref_total,
-        if ours_samples == ref_total {
-            " (equal)"
-        } else {
-            " (DIFFER)"
+    let row = order.len().max(1) as u64 * 4;
+    let ref_total = ref_samples + (cut + extra) / row;
+    let odd = (cut + extra) % row;
+    let equal_length = ours_samples == ref_total && ours_samples > 0 && odd == 0;
+    if ours_samples == 0 {
+        // no channels, then, to divide the reference by
+        writeln!(
+            out,
+            "Lengths:           no sample decoded, reference {} bytes",
+            cut + extra
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Lengths:           ours {} samples, reference {} samples{}",
+            ours_samples,
+            ref_total,
+            if equal_length {
+                " (equal)"
+            } else {
+                " (DIFFER)"
+            }
+        )?;
+    }
+    if odd > 0 && ours_samples > 0 {
+        writeln!(
+            out,
+            "Left over:         {odd} bytes of the reference from byte {}: no whole sample of {} channels",
+            opts.skip + ref_total * row,
+            order.len()
+        )?;
+    }
+    for (whose, NotFinite { count, first }) in ["ours", "reference"].into_iter().zip(unfit) {
+        if let Some((at, name)) = first {
+            writeln!(
+                out,
+                "Not finite:        {count} samples of {whose}, the first at sample {at} channel {name}"
+            )?;
         }
-    )?;
+    }
+    if let Some((stop, before)) = rate_change {
+        writeln!(
+            out,
+            "Rate changes:      {rate_changes}, the first at sample {before} (byte {}): from {} Hz to {} Hz",
+            stop.offset, stop.from, stop.to
+        )?;
+    }
     writeln!(
         out,
         "Channel   max|diff|   rms diff     SNR dB    gain   >1e-6    >1e-4    >1e-3    >1e-2"
@@ -5911,7 +6001,11 @@ pub fn compare(
     let mut worst_snr = f64::INFINITY;
     for (k, &ch) in order.iter().enumerate() {
         let s = &stats[k];
-        let n = s.samples.max(1) as f64;
+        if s.samples == 0 {
+            writeln!(out, "{:<8} no sample compared", names[ch])?;
+            continue;
+        }
+        let n = s.samples as f64;
         let rms = (s.sum_sq_diff / n).sqrt();
         let snr = if s.sum_sq_diff > 0.0 {
             10.0 * (s.sum_sq_ref / s.sum_sq_diff).log10()
@@ -5931,24 +6025,60 @@ pub fn compare(
             names[ch], s.max_abs, rms, snr, gain, s.over_1e6, s.over_1e4, s.over_1e3, s.over_1e2
         )?;
     }
-    // Decoders differ by their dither sequences (clause 6.3.4), so equality is
-    // judged on the SNR: 30 dB on every channel is far above any structural
-    // decoding error and within the range two conforming decoders show.
-    let equal_length = ours_samples == ref_total;
-    let close = worst <= 1e-4;
-    let dither_level = worst_snr >= 30.0;
+    let matched = matched(equal_length, &unfit, worst, worst_snr);
     writeln!(
         out,
         "Result:            {}",
-        if equal_length && close {
-            "MATCH (within 1e-4)"
-        } else if equal_length && dither_level {
-            "MATCH (dither-level differences only, SNR at least 30 dB on every channel)"
-        } else {
-            "DIFFERENT"
+        match matched {
+            // the reference says no rate, and what it holds has one
+            Some(_) if rate_change.is_some() =>
+                "DIFFERENT (the samples agree, and the sampling frequency changes among them)",
+            Some(said) => said,
+            None => "DIFFERENT",
         }
     )?;
-    Ok(equal_length && (close || dither_level) && clean)
+    Ok(matched.is_some() && rate_change.is_none() && clean)
+}
+
+/// A comparison with a sample that is not finite on either side. A decode
+/// makes none, so that of ours is given to the count by hand.
+#[cfg(test)]
+mod r19_not_finite {
+    use super::*;
+
+    #[test]
+    fn a_sample_of_either_side_or_of_both_is_counted_and_never_matches() {
+        let none = [NotFinite::default(); 2];
+        assert_eq!(
+            matched(true, &none, 0.0, f64::INFINITY),
+            Some("MATCH (within 1e-4)")
+        );
+        assert_eq!(matched(false, &none, 0.0, f64::INFINITY), None);
+        for (pair, counts) in [
+            ([f64::NAN, 0.5], [2, 0]),
+            ([f64::INFINITY, 0.5], [2, 0]),
+            ([0.5, f64::NAN], [0, 2]),
+            ([f64::NAN, f64::NAN], [2, 2]),
+        ] {
+            let mut found = [NotFinite::default(); 2];
+            not_finite(&mut found, pair, 7, "C");
+            not_finite(&mut found, pair, 9, "R");
+            assert_eq!(found.map(|side| side.count), counts, "{pair:?}");
+            for side in found.iter().filter(|side| side.count > 0) {
+                assert_eq!(side.first, Some((7, "C")), "{pair:?}");
+            }
+            // neither where the rest is equal nor where it is dither
+            assert_eq!(matched(true, &found, 0.0, f64::INFINITY), None, "{pair:?}");
+            assert_eq!(matched(true, &found, 0.01, 40.0), None, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn dither_matches_at_30_db_and_no_lower() {
+        let none = [NotFinite::default(); 2];
+        assert!(matched(true, &none, 0.01, 30.0).is_some_and(|said| said.contains("dither")));
+        assert_eq!(matched(true, &none, 0.01, 29.9), None);
+    }
 }
 
 #[cfg(test)]

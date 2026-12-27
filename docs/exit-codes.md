@@ -410,4 +410,18 @@ other commands keep the default: a decode is given no threshold.
 
 `compare` folds the two questions together on purpose: a comparison against a
 reference is only worth reporting if the decode under it was sound, and the
-printed result says which of the two failed.
+printed result says which of the two failed. A reference that holds bytes
+after its last whole sample of every channel differs (exit 7), and the run says
+how many and from which byte; so does a comparison of an AC-3 or E-AC-3 stream
+in which a sample of either side is not a finite number, with how many and
+where the first is, whatever the other side holds there. Up to 0.21.0 both were
+a match, and so was an empty reference to a programme without a sample. A
+stream of that family whose sampling frequency changes matches no reference
+(exit 7), though every sample may agree: the run says where it changes first. A
+`--reference-skip` past the end of the reference is an error (exit 2) for either
+family. The reference has no header that `compare` reads: its channels and
+sampling frequency are not checked, only its samples and its length. Under
+`--core-only` the decode judged is that of the core, as with `decode --core-only`:
+a dependent substream that ends around an unchanged core is no fault there, a
+change of the core's own channels is, and `verify`, which reads the programme,
+may answer otherwise ([`eac3.md`](eac3.md)).
