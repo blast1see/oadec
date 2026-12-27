@@ -72,8 +72,9 @@ dither; the other names in quotes were not tried with Dolby's tools.
 `OUT.atmos` and `OUT.atmos.metadata` for TrueHD Atmos and E-AC-3 JOC.
 The header still names `OUT.atmos.audio`, as it does in a complete set. This
 command leaves any existing audio file untouched. Dolby tools need the audio
-file to open the set. This mode replaces links at the two output names instead
-of the files they lead to, as the complete writer does. The two files take
+file to open the set. This mode replaces a symbolic link at either output name
+and leaves the file it leads to alone. A complete set follows the link instead
+([below](#when-output-files-open)). The two files take
 their names together once both are whole, and until then an older set at the
 same base name stays as it was ([below](#when-output-files-open)). A decode
 that could not go on leaves no file in this mode, where a complete one leaves
@@ -456,8 +457,9 @@ warning: the output is partial (the input ends inside its last unit): film.parti
 
 With `--split-mono` and `--on-layout-change split` every file of the output is
 partial then, every DAMF set and ADM file of a split object output too. An output of full length is no partial one: a decode that
-concealed a damaged frame (exit 7) takes the name asked for. An output
-without a sample leaves no file. The end of the input is told from its last
+concealed a damaged frame (exit 7) takes the name asked for. Where no sample
+was decoded, no file is left. Where `--drop-decoder-delay` left out every
+sample there was, the file is kept without a sample. The end of the input is told from its last
 bytes, of a pipe as of a file, so an input cut exactly between two units reads
 as whole, and so does one cut between an E-AC-3 independent frame and its
 dependent one, or a TrueHD one cut after a damaged unit with no major sync

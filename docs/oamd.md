@@ -3,7 +3,8 @@
 The OAMD payload (ETSI TS 103 420 V1.2.1, clause 5.5 syntax, clause 5.6
 semantics) travels as payload id 11 inside Evolution frames (TrueHD extra data)
 and EMDF containers (E-AC-3 skip fields). `crates/oadec-emdf/src/oamd.rs`
-implements the whole syntax; `oadec oamd` walks a TrueHD stream and reports.
+implements the whole syntax; `oadec oamd` walks a TrueHD or E-AC-3 stream and
+reports.
 
 ## Conventions pinned on real streams
 
@@ -122,8 +123,8 @@ is known to have any of them.
   `height_db` `None` and is kept in `TrimConfig::surround_reserved` or
   `height_reserved`; `oamd --json` names it in `trim_configs` as
   `"<n>: surround reserved <code>"`. Until round 7 the parser gave them the
-  centre table's first four values; no output writes a trim value, so no file
-  changed with it.
+  centre table's first four values; no output wrote a trim value then, so no
+  file changed with it.
 * **`global_trim_mode` 3** is reserved by table 33. The syntax reads no
   configurations for it, as before; it still reads as "not 1" (no trim
   bypass) and is now counted.
@@ -319,7 +320,10 @@ samples. Every stream of the corpus uses one block per payload with
 `block_offset_factor` 0 or 1 and `ramp_duration` 1536 (the codec frame), one
 payload per 1536 samples, `sample_offset` cycling through 0, 8, 16, 24.
 
-In 96 kHz TrueHD, these timing fields count 48 kHz samples. From the
+In 96 kHz TrueHD, these timing fields count 48 kHz samples: Reference Player
+4.3 applied them so on 96 kHz streams written for the measurement. Dolby's
+encoders refuse a 96 kHz master, and all 103 Atmos TrueHD tracks of the library
+are 48 kHz, so no stream an encoder made was measured. From the
 access unit's first PCM sample, add the container's local sample offset
 rounded down to an even sample, then twice `sample_offset` and 64 samples
 per block offset step. The ramp takes twice `ramp_duration` PCM samples.
@@ -345,7 +349,23 @@ Six films say little about what a writer will ever meet, so
 | Snap, screen reference, object gain, size, additional table data, alternate object data, `bed_chan_distribute`, unknown elements | 0 |
 | Element ids 3 and 4 (reserved in table 26) | 0 |
 
-A head is a sample: a field that first appears later is not counted. Beside these
+A head is a sample: a field that first appears later is not counted. In round 18
+every payload of 211 whole tracks was read, 106 TrueHD and 105 E-AC-3 JOC, 54.7
+million payloads:
+
+| Field | TrueHD, 106 tracks | E-AC-3 JOC, 105 tracks |
+|---|---|---|
+| Parse errors | 0 | 0 |
+| An element whose declared size is not what it holds | 523 payloads in 37 tracks | 0 |
+| Trim element | 0 | 104 |
+| `warp_mode` | none | normal 79, Lo/Ro 17, warping 8; no track changes it |
+| Explicit trim configurations | 0 | 2 |
+| Extended object element | 1 | 0 |
+| Inactive objects | 7, in 6 to 43% of their updates | 0 |
+| `ramp_duration` other than 1536 | 840 updates in 97 tracks | 0 |
+| Gain, size, snap, zones, screen reference, differential positions, several blocks to a payload, additional table data, alternate object data | 0 | 0 |
+
+Beside these
 the E-AC-3 tracks carry EMDF payloads 1 (programme loudness, 372 tracks) and 2
 (programme information, 140); `oadec emdf` reads both, and `docs/dolby-tools.md` says
 what they are worth.
@@ -377,10 +397,11 @@ and a ramp is 1536 samples but for one shorter one in 6 E-AC-3 streams of 51 and
 | 5 | 333,078 | 1 LFE + 11 | object only | one 480-sample ramp |
 | 6 | 244,951 | 1 LFE + 13 | object only | |
 
-All updates are full (no reuse, no differential positions, no inactive
-objects, no snap, no zone constraints, no screen reference, no distance, no
-trim or extended elements). Those paths are covered by hand-built payloads in
-the unit tests only.
+All updates of these six are full (no reuse, no differential positions, no
+inactive objects, no snap, no zone constraints, no screen reference, no
+distance, no trim or extended elements). [The whole tracks of the
+library](#what-a-library-carries) add inactive objects, an extended element and
+trims. The other paths are covered by payloads written for the tests only.
 
 ## Oracles
 

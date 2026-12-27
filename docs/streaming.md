@@ -27,7 +27,8 @@ decoded, long before the stream has ended.
 | `-p all` with `--json` or `--report` | every presentation in one pass, the stream read once, as a stream (below) |
 | `--programme all`, to files | every programme of an AC-3 or E-AC-3 stream in one pass, the stream read once, as a stream, from a file or a pipe (below) |
 
-The last row is the faster where the stream is a file. A TrueHD decode hands
+For one presentation of a TrueHD stream in a file, the row *a file to a file,
+with none of them* is the faster. A TrueHD decode hands
 every access unit to the checks when it reads its stream once, and the checks
 are then held to the decode; two readers of a file are not held to each
 other, and on a processor whose cores differ in speed the one-pass decode of
@@ -169,11 +170,13 @@ the same file on every run:
 | `samples` | samples written, per channel |
 | `units`, `bytes` | access units or frame groups framed, and bytes read |
 | `parts` | the files written, in order: one, or more with `--on-layout-change split`; empty to standard output |
-| `events` | in the order of the units: `opened`, `config_change` (`unit`, `byte_offset`, `what`, `policy`, `old`, `old_rate`, `new`, `new_rate`), `finding` (`unit`, `byte_offset`, `rule`, `message`) |
+| `events` | in the order of the units: `opened`, `config_change` (`unit`, `byte_offset`, `what`, `policy`, `old`, `old_rate`, `new`, `new_rate`), `finding` (`unit`, `byte_offset`, `rule`, `message`), `remark` (a line the decode says) |
 | `findings` | what the verdict rests on, as `integrity:` says it on standard error |
 | `first_problem` | the first problem the decode met, or `null` |
 | `verdict` | `clean`, `lossy` or `faulty` |
-| `exit_code` | 0, 4 or 7 |
+| `exit_code` | 0 or 7; 4 only for an object output with a declared loss, and 2 for a run that failed |
+| `clipped` | only where `--sample-format` clipped samples |
+| `delivery` | the [state of the output](exit-codes.md#the-state-of-a-delivery) |
 
 A `finding` is one of the findings the checks of `verify` list in full: the
 first twenty of each rule, every one of them counted in `findings` all the
@@ -483,11 +486,9 @@ frequencies: at a change of it the decoders are finished and new ones begin, so
 that no frame is held across the join and each part is what its stream alone
 decodes to.
 
-The change is told at the unit the decoder marks. The decoder of an E-AC-3
-substream holds a frame back, and the frame group that comes out of it once
-the first frame of the new layout is in is the last group of the old one: the
-change is told one group early, and with `stop` that group is not written
-either. A stream cut inside its last frame group, which loses the dependent
+Where a dependent substream joins or leaves a programme cleanly, the change is
+told at the first frame group with the new layout, and with `stop` every group
+before it is written. A stream cut inside its last frame group, which loses the dependent
 substream of that group, has changed its channels by the same count.
 
 ## A receiver that closes the pipe
@@ -627,7 +628,10 @@ one](exit-codes.md#every-programme-and-every-presentation).
 
 `presentations` stands where `programmes` does for `-p all`. Every entry
 holds every field of the report of the decode of that member alone, with the
-same values, its `parts` naming its file; and `id` and `file`. A member whose
+same values, its `parts` naming its file; and `id` and `file`. `file` is the
+name asked for. A partial output has another name, and an earlier file can still
+be at the one asked for: open `delivery.files[].path` to read what this run
+delivered. A member whose
 decode could not go on has the verdict `failed`, exit code 2 and its
 `error`. Syncframes concealed for a failed CRC that no programme's report
 counts are counted in `unassigned_crc_syncframes`, beside `programmes`, and
@@ -793,9 +797,10 @@ setting. It reports only mode-2 configuration losses in that mode. A
 DAMF header with stream trims also reports later declarations it cannot
 carry. The object stream starts at sample zero. The auditor
 checks that origin against the output timestamps and against FFOA or the
-BWF time reference when present. A TrueHD stream with a timing gap always
-differs: the reader adds no samples for the gap, and the written file is
-silent there.
+BWF time reference when present. A TrueHD stream whose decode fills a timing
+gap with silence always differs, since the reader adds no samples for the gap.
+A gap the decode [leaves as it is](truehd.md#damaged-access-units)
+makes no such difference.
 
 The dump shares OAMD parsing and PCM decoding with OADEC. The Python
 auditor independently reconstructs event values, parses the exported
@@ -872,8 +877,9 @@ the render layout, the duration and counts keyed by loss kind.
 for each set. At the top level, `output.rate` and `output.channels` are
 null when their values differ between sets. Use
 `--report -` for a report on standard output; the summary in text then goes
-to standard error. For split object sets and JOC taps, use `--json` or
-`--report -`. Standard output holds one JSON document, written when the run
+to standard error. A named report also works with split object sets and with
+`--joc-tap`, as long as it is none of the files the run writes and not inside
+the tap directory. Standard output holds one JSON document, written when the run
 has ended, also where the two are given together and where the run fails
 ([`exit-codes.md`](exit-codes.md#a-run-that-fails)).
 

@@ -580,8 +580,9 @@ substream set by its own restart headers; a bypassed bit, quantiser steps,
 output shifts and channel assignments in the upper substreams; blocks that do
 not line up between the substreams; a second substream with noise channels
 in place of the dither; and a second substream that states for a channel of
-the first a step the first does not code it with. The object substream and
-its matrices are not written.
+the first a step the first does not code it with. The recorded streams stop at
+three substreams. The writer can also write a fourth, the object substream, with
+matrices that do not move.
 
 A stream of several substreams has a presentation for each, and only the
 widest is free. Its samples are what the stream is written from, by undoing
@@ -927,8 +928,8 @@ forbids a join at the same peak data rate.
 `verify --fail-on warning` fails on either warning. PCM decode, DAMF, ADM and
 render deliveries report these warnings on stderr and JSON decode reports
 carry them. The warnings alone leave their exit code unchanged. Metadata-only
-object extraction reports neither these warnings nor an invalid branch; use
-`oadec verify`. The lossless check at a
+object extraction reports an invalid branch, exit 7, but not these warnings;
+use `oadec verify` for them. The lossless check at a
 branch is skipped because the new restart's check word may cover samples from
 the source segment's own history.
 
@@ -989,7 +990,8 @@ Where the output timing shows that access units are not there, every report
 says so, with the place and the length: the text of a decode and of `verify`
 has a `missing:` line for each of the first 20 places, and `verify --json`
 has the first 256 in `missing` and the number of all of them in
-`missing_count`. It is a report. No sample, verdict or exit code changes with
+`missing_count`. The JSON report of a decode has both in
+[`delivery.length`](exit-codes.md#the-state-of-a-delivery). It is a report. No sample, verdict or exit code changes with
 it. A place has:
 
 | Field | |
@@ -1044,14 +1046,16 @@ whole access units apart, the difference is told as missing.
 After a place that is not filled, the output goes on with the next unit, and
 the object metadata of that unit stays on its samples: the sound after it is
 the sound of the whole stream, that much earlier. A render with
-`--render-timing player` updates its gains on a grid of 64 output samples, on
-which the units after the place then lie elsewhere.
+`--render-timing player` updates its gains on
+[a grid of 32 output samples](render.md#render-timing), on which the units after the place then lie elsewhere.
 
 A decode gives every access unit its frame at a jump, valid or not, the unit
 the jump is in included, and the output moves on one frame for each unit. The
 one unit left out is a duplicate: a unit whose restart header restates the
 output time of the one before and whose samples repeat it (*Several
-presentations in one pass*, below); `--keep-duplicates` keeps it.
+presentations in one pass*, below); `--keep-duplicates` keeps it. No whole track
+of the 122 of one library has such a unit, and what Dolby's decoder does with
+one was not measured.
 
 Round 10 read eight whole library tracks with both this decoder and truehdd
 0.7.1: 249 jumps, 247 of them valid branches, and in 108 of those the output

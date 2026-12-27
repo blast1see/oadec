@@ -951,11 +951,15 @@ things about that decode, each measured:
 - it keeps a sample at full scale: where a stream decodes to 1,0054 it
   writes 1,0.
 
-**TrueHD needs a container.** `dlbtruehddec` has the same `out-ch-config=21`
-and a `presentation` property that reaches 16, but it will not take a raw
-`.thd` elementary stream: it answers `0x50` on the first access unit whether
-the parser is in passthrough or not, at any presentation. Wrap the same audio
-in MP4 and it decodes. `qtdemux` here does not know the `mlpa` sample entry
+**TrueHD, raw or in a container.** `dlbtruehddec` has the same
+`out-ch-config=21` and a `presentation` property that reaches 16. When this was
+first tried it took no raw `.thd` elementary stream: it answered `0x50` on the
+first access unit whether the parser was in passthrough or not, at any
+presentation. Reference Player 4.3.0 does take one, with
+`dlbtruehdparse align-major-sync=false`: a stream of 2400 access units gave
+2400 buffers, 63 OAMD payloads and all 96,000 samples. With
+`align-major-sync=true` the same stream gave 21 buffers and 832 samples.
+Wrapped in MP4 it decodes as well. `qtdemux` here does not know the `mlpa` sample entry
 and labels the samples `audio/x-gst-fourcc-mlpa`, so the caps need fixing on
 the way past:
 
@@ -1072,7 +1076,7 @@ doing. Evidence: `docs/audit/evidence/metadata-bridge-2026-11-09/02-damf-key-pro
 | `warpMode` | **changes**: see below |
 | `dialNorm`, `ffoa`, `scNumberOfElements` | identical |
 | `downmixType_5to2`, `downmixType_7to5`, `bedDistribution`, `positionSmoothed`, `51-to-20_LsRs90degPhaseShift`, `surroundTrim_5_1`, `surroundTrim_7_1` | identical (`downmixType_*` take `LoRo_Stereo`, `LtRt_ProLogic`, `LtRt_PLII` and `LoRoStandard`, `ProLogicIIx`, `directRender`; the others are boolean; a wrong value refuses the file) |
-| `trimMode` and the trim keys | identical in every layout tried, and `atmos_info` still reports auto trims |
+| `trimMode` and the trim keys | identical in every flat layout tried here, and `atmos_info` still reports auto trims. Round 7 found the nested `trimMode` block, which the encoders read ([oamd.md](oamd.md#trim-configurations-on-request)) |
 
 Dialogue normalisation comes from the encoder's own measurement unless it is
 given on the command line: `dee_dthd_encoder --loudness-management
@@ -1098,11 +1102,11 @@ either, and `warpMode` in the header overrides it. oadec writes no such file.
 TS 103 420 clause 5.6.5.1 defines 0 as no position adjustment and 1 as the Y
 position multiplied by two, and reserves 2 and 3; the encoder writes them anyway and
 24 tracks carry 3. An output that says nothing is encoded as warping, while the
-library's E-AC-3 streams declare normal 78 times, warping 28 and Lo/Ro 24, so the
-default trip changes the mode of 102 of 130. `oadec decode --warp-mode stream` keeps it, through
-either output, and since round 10 the outputs keep it without the option
-(`--warp-mode none` names none, as before): on five titles the mode survives with the flag, becomes warping
-without it, and the DAMF and ADM routes encode to the same bytes.
+library's E-AC-3 streams declare normal 78 times, warping 28 and Lo/Ro 24, so a
+trip that names no mode changes that of 102 of 130. `--warp-mode stream` keeps
+it, through either output, and is the default since round 10; `--warp-mode none`
+names none. On five titles the mode survives with `stream` and becomes warping
+with `none`, and the DAMF and ADM routes encode to the same bytes.
 
 It matters unevenly. Rendered by the player's own renderer, on the same objects
 (`04-warp-render.json`):
@@ -1399,6 +1403,13 @@ is within 0,05 of it.
 | together, in a scene of no more elements than the stream has | 84 rests: 84 at the place, 58 in one element, -3,45 to +0,27 dB from the tone (median -0,19); 27 of 27 moves made, 128 to 3584 samples after the master's (median 3200) | 66 rests: 66 at the place, 66 in one element, at the level of the tone to the hundredth of a dB; 23 of 23 moves made, 384 to 3840 samples after the master's (median 3456) |
 | together, in a larger scene | 257 rests: 133 at the place, 44 in one element, -7,28 to +0,37 dB from the tone (median -1,34); 21 of 36 moves made, 1664 to 5120 samples after the master's (median 3200) | 275 rests: 122 at the place, 161 in one element, -4,28 to 0,00 dB from the tone (median -0,35); 16 of 40 moves made, 1920 to 5376 samples after the master's (median 3456) |
 
+A move is counted as made at the first sample where the element is within 0,05 of
+the new place. The move does not begin that late: the encoder smooths a jump,
+and half of it is done about 700 samples after the master's sample. The E-AC-3
+figures were read from sets whose events lay 256 samples early. Read again since,
+the 54 moves of the first row are the same in both codecs, 1152 to 4032 samples
+(median 2976).
+
 What sounds alone comes back whole, however many elements the scene has: the
 encoder's spatial coding gives what is sounding an element of its own. Elements
 that sound together and fit come back at their places, in TrueHD untouched and in
@@ -1414,6 +1425,14 @@ is put into clusters, and an object is then where its cluster is.
   51 of 51.
 - The second generation made from `oadec`'s master and the one made from its ADM
   are the same bytes, 51 of 51: the two outputs say one programme.
+
+**The end of a short E-AC-3 JOC encode.** An encode can be too short for its own
+delay. DEE 6.7.0 made 293 frames (450,048 samples) of a master of 450,000 samples.
+The decoder's delay takes 256 off, so the objects come back as 449,792 samples and
+the last 208 of the master are missing. By this arithmetic it happens where a
+master ends less than 256 samples before the end of its last frame of 1536. The
+TrueHD encode of the same master lost nothing. Leave silence at the end of the
+master; how much is enough was not measured.
 - A second generation keeps what the first kept where the elements sound in turn:
   310 of 329 rests at the place as in the first, each within 0,23 dB of its
   level there. Where they sound together it is a second coding of a coded scene:

@@ -109,7 +109,8 @@ enum Command {
         /// the integrity pass alone cannot; several times slower. AC-3 and
         /// E-AC-3: also make the samples of every frame. verify reads every
         /// frame to its last bit without it and nothing in such a stream
-        /// checks its samples, so the report is the same and takes longer.
+        /// checks its samples, so the verdict and the findings are the same.
+        /// The text can have two rows more, JOC core level and Concealed.
         #[arg(long)]
         decode: bool,
         /// The lightest severity that fails the run (exit 7), on a TrueHD

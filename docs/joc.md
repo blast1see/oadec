@@ -530,8 +530,10 @@ that the decoder relies on. Clause numbers refer to that document.
   printed: clause 6.6.5 starts every stream and every splice from a zero
   history and makes a gap no event, and that letter of the standard, which
   the rules of `dolby` part from where no measurement of a second decoder
-  stands behind them, is what `standard` keeps. It is also the decode of
-  oadec 0.12.0 and earlier, to the byte. `dolby` changes three rules and
+  stands behind them, is what `standard` keeps. These are also the three rules
+  of oadec 0.12.0 and earlier. Other defaults have changed since, such as
+  [the fill of `--aht-coupling-fill`](eac3.md), the warp mode and the trims of
+  an object file, so the option alone does not give the files of 0.12.0. `dolby` changes three rules and
   nothing else. What each rests on is said beside it: *measured* is a
   preregistered row that came out for the rule; *matched* is a rule whose
   candidate met Dolby's output in every event of its row while the row's
@@ -588,19 +590,18 @@ that the decoder relies on. Clause numbers refer to that document.
   Reference Player 4.3 was measured to behave)`) once the first frame has
   passed its checks and the output is open; as the default it says nothing
   of itself, as `standard` never did. On a decode that makes no JOC objects
-  -- a TrueHD stream, a decode to samples -- a mode given is not refused, so
-  that one command line serves a batch; it says in one line that it changes
+  -- a TrueHD stream, a decode to samples -- a mode given is not refused (but
+  `--metadata-only` refuses it for either codec, exit 2), so that one command line serves a batch; it says in one line that it changes
   nothing, ahead of the first thing the decode says (or after the decode, if
   it says nothing), and nothing else changes. The default there says
   nothing. A run refused by the command line, or by the decode once it has
-  read what the stream is, says neither line. `standard` is the decode of
-  0.12.0 to the byte, loss report included: it says nothing of itself and
-  writes no `policy`. The library takes the mode through
+  read what the stream is, says neither line. `standard` says
+  nothing of itself and writes no `policy` into the loss report. The library takes the mode through
   `api::decode_objects_with`. `JocCompat::default()` is `dolby`, and
   `api::decode_objects` (with `calls::decode_objects`, `eac3_objects::run`
   and `eac3_objects::write`) decodes as `dolby` and says nothing of it, as
-  the command line does; a program that wants the decode of 0.12.0 asks for
-  `JocCompat::Standard`. The measuring tap (`TapOptions::default()`) keeps
+  the command line does; a program that wants the three rules of 0.12.0
+  asks for `JocCompat::Standard`. The measuring tap (`TapOptions::default()`) keeps
   the standard's three rules: a measurement is told what it measures. The measuring example `examples/joc_tap.rs`
   takes `--joc-compat` and, one rule at a time, `--splice
   reset-ramp|mute-keep-own` and `--gap ignore|reset-ramp`, and records in its
@@ -636,8 +637,13 @@ that the decoder relies on. Clause numbers refer to that document.
   dB. `dolby-unmuted` scores the same, and is `dolby` to the byte in every
   cut: no cut holds a splice, so the exam does not tell the two apart. With
   the splice and gap rows of round 8 this is what made `dolby` the default
-  (round 10, decided apart from the exam; `standard` is the decode of 0.12.0).
+  (round 10, decided apart from the exam; `standard` has the rules of 0.12.0).
   `docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`.
+- **The beginning of a stream.** The objects leave out the 256 samples of the
+  core decoder's delay, and a channel decode of the same stream does not. The
+  same moment is therefore 256 samples later in the channel decode.
+  `--drop-decoder-delay` lines the two up
+  ([`output.md`](output.md#where-an-e-ac-3-output-begins)).
 - **The end of a stream.** The filter bank (577 samples) and the operator on
   the lowest subband (640) hold the objects back by 1,217 samples together,
   so the last 1,217 samples of the programme would come out of the subbands

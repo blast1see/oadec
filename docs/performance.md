@@ -889,7 +889,8 @@ what comes out on the queues without the clip gain every frame before it was
 multiplied by. In 22 of the 24 JOC streams of the corpus every payload says a
 gain of one, and there it is nothing. Whether it is right is a question for
 the decoder this one is measured against, and not for a change that moves no
-byte.
+byte. (It was settled later: the gain is put on the downmix before the banks, so
+what comes out at the end has it too; [`joc.md`](joc.md).)
 
 Nothing a command writes has changed: every delivery of every stream of the
 corpus is the same byte for byte, and the campaign of 200 000 damaged streams
