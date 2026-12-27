@@ -27,7 +27,10 @@ experimental for either codec after the exams of round 14, for
 [E-AC-3 JOC](#the-e-ac-3-joc-exam-of-round-14). Binaural is no longer
 experimental after [the round 18 exam](#the-binaural-exam-of-round-18): it is
 a virtual 7.1.4 through the HRIR set that is given, and makes no claim to
-sound like Dolby's headphone render. What the renderer does
+sound like Dolby's headphone render. The exams of rounds 12 to 14 were taken
+with the stream's own timing. A later exam of TrueHD 7.1.4 with that timing, on
+[the sealed films of round 19](#the-sealed-films-of-round-19), did not pass. The default is `--render-timing player` since; it met the criteria
+there, but was measured for information only. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers, the surrounds of 5.1.2 and
@@ -62,7 +65,10 @@ measured](#what-was-measured), including where it is only approximate.
 - **Options that apply**: those of the object decode of the stream:
   `--keep-duplicates`, `--on-error` and `--threads` for TrueHD; `--no-dither`, `--no-tpnp`,
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
-  E-AC-3; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4 (below). `-p` may be given only as 3.
+  E-AC-3, and `--on-crc-error` too; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4
+  (below); `--render-timing`; and those of a sample file and its reports:
+  `--sample-format`, `--split-mono`, `--bext` (with `--format wav`), `--json`,
+  `--report` and `--events`. `-p` may be given only as 3.
 - **Refused**: `--format damf` or `adm`, `-o -`, `-p all` and
   `--programme all`, the options of an object file (`--no-bed-conform`,
   `--all-events`, `--dolby-origin-tag`, `--loss-report`, `--isf`,
@@ -70,7 +76,15 @@ measured](#what-was-measured), including where it is only approximate.
   `--trim-mode`), `--order`, `--warp-mode none` (which names no mode in an
   object file) and any `--warp-mode` of a layout other than these four, the
   reports and stream options of a decode of
-  channels (`--pipeline-stats`, `--on-layout-change`, `--start`), `--drop-decoder-delay`, `--core-only`, `--decorrelate`, `--programme` and `--joc-tap`.
+  channels (`--pipeline-stats`, `--on-layout-change`, `--start`), `--drop-decoder-delay`, `--core-only`, `--decorrelate`, `--programme`, `--metadata-only` and `--joc-tap`.
+- **Level**: the render applies no dialogue normalisation and no dynamic range
+  control. Dolby's TrueHD object decode does apply the dialogue normalisation
+  ([measured](dolby-tools.md#the-reference-player-also-decodes-to-objects)): on
+  presentations of −27 and −28 dB it came out 4 and 3 dB lower than the coded
+  samples, the distance of the stated value from −31 dB, and at −31 dB it
+  changed nothing. The render here is louder than Dolby's by that amount. Objects of
+  E-AC-3 JOC streams of −26 and −27 dB had no such gain in the chain measured,
+  with dynamic range control suppressed.
 - **What it says**: the summary of the object decode, with the line of what
   was written beginning `render LAYOUT:`, and lines beginning `render:` for
   the warp mode a 5.1, 2.0, 5.1.2 or 5.1.4 followed, a WAVE mask that could not be written,
@@ -190,7 +204,10 @@ option.
 
 `--render-timing player` reproduces the timing measured on Dolby Reference
 Player at its default 32-sample processing block size. The 32 samples are a
-setting of that player and nothing the stream carries. For TrueHD it rounds
+setting of that player and not a value the stream carries. The grid begins at
+the first sample of the decode. To compare the render of a cut with the render
+of the whole stream, begin the cut a multiple of 160 samples into it, which is
+4 access units at 48 kHz and 2 at 96 kHz: elsewhere the cut has another grid. For TrueHD it rounds
 the access unit start down to a multiple of 32 PCM
 samples and adds the rounded offset within that unit. The offset and ramp
 length round to the nearest multiple of 32, with ties rounded down, after
@@ -522,10 +539,14 @@ time-stamped OAMD flag directly.
 ### Other presentations of the same stream
 
 - **TrueHD's own 2.0, 5.1 and 7.1.** A TrueHD Atmos stream carries channel
-  presentations beside its objects, made by the encoder: its 5.1 and 2.0 are
-  folded from its own 7.1 render, and are not `--render 5.1` or `--render
-  2.0`, which render the objects. `-p 0`, `-p 1` and `-p 2` decode those
-  presentations as they are, to the bit.
+  presentations beside its objects, made by the encoder. They are not
+  `--render 5.1` or `--render 2.0`, which render the objects. In 72 of the 103
+  Atmos tracks of one library the 7.1 is a downmix of the objects, the 5.1 one of
+  that 7.1 and the 2.0 one of that 5.1. In 28 the stream codes the 5.1 apart (in
+  one of them the 2.0 too), so it need not be a fold of the 7.1: it can be another
+  mix, or lie some samples off it. In the other 3 the 7.1 is coded apart from the
+  objects, and the 5.1 and 2.0 are still folds of it. `-p 0`,
+  `-p 1` and `-p 2` decode those presentations as they are, to the bit.
 - **E-AC-3 JOC.** `--render 2.0` renders the objects. A player can make its
   2.0 from the coded 5.1 core of the stream instead, by its own downmix, and
   that 2.0 can differ from this one; we infer that Dolby's Reference Player
@@ -1002,8 +1023,10 @@ In 9.1.6 every speaker of every window was at the floor. The largest
 difference was below −111 dBFS.
 
 Every title of both exams has an LFE bed and objects only. The exams
-therefore say nothing about full channel beds in 9.1.6, where the render
-here is known to differ ([below](#the-916-targets-round-14)).
+therefore say nothing about full channel beds in 9.1.6. The render of those
+differed from Dolby's then; rounds 15 and 16 measured them and changed it, and
+sealed exams on synthetic streams then passed within 0.006 dB
+([Bed channel distribution](#bed-channel-distribution)).
 
 ### The top targets (round 12)
 

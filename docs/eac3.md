@@ -1222,8 +1222,7 @@ rate holds both, so the first ends where the second begins:
 - a decode to samples ends there with exit 7, to a file and to standard output,
   under `--on-layout-change stop` and `fixed` and without the option; the file
   is partial then ([`output.md`](output.md)). An object
-  output (DAMF, ADM, `--render`) ends there, exit 7, and a render is partial
-  too.
+  output (DAMF, ADM, `--render`) ends there, exit 7, and is partial too.
 - `split` goes on in the next part, at the new rate. As with a change of the
   channels that it follows, nothing of what it wrote is wrong: the change is an
   event of the run (`config_change`) and no finding, and the run exits 0 where
@@ -1584,8 +1583,9 @@ elevenths and fifteenths of tables 6.19 to 6.23, to fifteen fractional bits.
 Against the writer's samples with those levels rounded so, it is at 138,5 to
 138,9 dB on every channel of every reference; against the fractions it is
 nearest where the fewest mantissas are that coarse, and by the arithmetic a
-stream with no others would leave it at 96 dB. This decoder keeps the
-fractions, as FFmpeg's does.
+stream with no others would leave it at 96 dB. This decoder kept the
+fractions when this was measured, as FFmpeg's does. It has since taken the
+levels to the nearest `2^-15` too (*The precision of a coefficient*, above).
 
 ### The questions
 
@@ -1634,10 +1634,10 @@ neither does this one.
 past its array. The two outside decoders agree that such a frame is not to be
 decoded.
 
-For the last three `verify` has no rule yet: laid out as this decoder reads
-them, it finds the streams clean and `decode` writes their samples with exit
-code 0. The tests hold the commands to exactly that, so that the rules, when
-they are written, change it on purpose.
+`verify` had no rule for the last three when this was written. It warns of each
+since: `audblk.parameter_reuse`, `audblk.delta_reserved` and
+`audblk.delta_range`. A warning leaves the exit code of `verify` and of `decode`
+at 0, unless `verify --fail-on warning` asks for 7.
 
 ### What it gave the tests
 
@@ -1787,11 +1787,13 @@ Measured: `audit/evidence/engine-round-2026-11/31-ac3-census-rules.json`.
 ### What is missing from the stream
 
 The counter says more than that it does not follow on: it says how many frame
-groups are not there. Every report names the place and the length, in the
+groups are not there. The reports name the place and the length, in the
 fields of the [TrueHD section](truehd.md#what-is-missing-from-the-stream):
-the text of a decode and of `verify` in a `missing:` line, `verify --json` and
-the report of a core decode in `missing` and `missing_count`, with
-`joc_sequence_counter` as the `basis`. `verify` gives the sample a decode of
+the text of a decode and of `verify` in a `missing:` line, `verify --json` in
+`missing` and `missing_count`, and the JSON report of a decode in the same
+fields of [`delivery.length`](exit-codes.md#the-state-of-a-delivery), with
+`joc_sequence_counter` as the `basis`. The reports of `emdf` and `oamd` do not
+have them. `verify` gives the sample a decode of
 the core would write at. No sample, verdict or exit code changes with it.
 
 A length is given where everything it rests on is seen: the two groups the

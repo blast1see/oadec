@@ -173,9 +173,10 @@ The rendering exams compared 30-second windows of films held out from
 development with Dolby's renderer, under rules sealed beforehand: in nine
 windows of ten, the difference had to be at least 30 dB below the signal on the
 worst loudspeaker and 35 dB on the others. No 9.1.6
-exam title had a bed with more channels than the LFE. With such a bed, 9.1.6
-is [known to differ](docs/render.md#the-916-targets-round-14) from Dolby's
-renderer.
+exam title had a bed with more channels than the LFE. Such beds were examined
+later on synthetic streams, not films, and passed within 0.006 dB. A bed set
+that was not measured is reported by the render where the stream asks to
+distribute it ([bed channel distribution](docs/render.md#bed-channel-distribution)).
 
 The TrueHD exams were taken with the render timing that was the default up to
 0.21.0. In a later exam that timing met the criteria on seven of eight unseen

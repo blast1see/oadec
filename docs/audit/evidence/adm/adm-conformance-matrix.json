@@ -380,7 +380,7 @@
   {
    "feature": "dbmd chunk",
    "source": "-",
-   "internal": "three verbatim Dolby segments + bed mask + LFE flags + the warp mode with `--warp-mode stream`",
+   "internal": "three verbatim Dolby segments + bed mask + LFE flags + the stream's warp mode (none with `--warp-mode none`)",
    "damf": "-",
    "adm": "required by Dolby validators; creator string gates acceptance",
    "evidence": "adm-dolby-reference.json (validate)",
@@ -446,14 +446,14 @@
    "feature": "Warp mode",
    "source": "trim element `warp_mode`",
    "internal": "per payload",
-   "damf": "`warpMode` with `--warp-mode stream`; none by default (read as warping)",
-   "adm": "`dbmd` segment 9 byte 152 with `--warp-mode stream`",
+   "damf": "`warpMode` of the stream by default since round 10; none with `--warp-mode none` (read as warping)",
+   "adm": "`dbmd` segment 9 byte 152, the stream's by default since round 10",
    "evidence": "docs/audit/evidence/metadata-bridge-2026-11-09/ (02, 03, 04); docs/dolby-tools.md",
    "cls": "MEASURED + REFERENCE",
    "structural": "PASS",
    "semantic": "PASS-TOL",
-   "classification": "the default keeps its bytes and declares `warp-mode-dropped` when the stream's mode is not the one the output reads as; kept on request",
-   "note": "Measured through Dolby's encoders: with the flag the mode survives the round trip; without it every mode becomes warping. TrueHD streams carry no trim element."
+   "classification": "kept by default since round 10; `warp-mode-dropped` where the stream's mode is not the one the output reads as",
+   "note": "Measured through Dolby's encoders: with the stream's mode written it survives the round trip; with none written every mode becomes warping. No TrueHD stream of the library carries a trim element; an authored one can, and its mode is kept too."
   },
   {
    "feature": "ADM profile element limits",

@@ -11,13 +11,13 @@ See the [README](../README.md) for downloads and the quick start.
 | Presentations 0–2 (2 / 6 / 8 channels) | done | **bit-exact** with FFmpeg over six whole films |
 | DVD-Audio (MLP, the FBB syntax) | done | the 96 kHz six-channel stream Meridian's own encoder wrote decodes identical to FFmpeg on every channel, five of them identical to their source files over 30 s; FFmpeg's FATE sample and four FFmpeg-written fixtures identical too ([docs/truehd.md](truehd.md#fbb-dvd-audio)) |
 | Presentation 3 (16-channel objects, restart sync `0x31EC`) | done | **bit-exact with the Dolby decoder's own object output** on every presentation it opens at a dialogue normalisation of −31 dB (twelve titles); at any other dialogue norm Dolby applies the dialnorm gain and ±1 LSB triangular dither, and that is all that differs (five titles, gain within 3·10⁻⁵ dB). Its object mode refuses 89 of 194 library presentations; those decode byte-identical to `truehdd`, as all sixteen fresh titles do. All 47,718 lossless checks pass |
-| Object Audio Metadata (ETSI TS 103 420) | done | 1,344,146 payloads, zero parse errors |
-| Timing model, seamless branches, duplicates | done | eight whole library tracks, 249 timing jumps, 247 of them valid branches and 108 of those with a jump in the output time: every access unit decodes to its frame, the branch unit included, as the Dolby decoder gives it on a cut around one of them; truehdd 0.7.1 leaves out the branch unit at 84 of the 108 ([docs/truehd.md](truehd.md#seamless-branches)) |
+| Object Audio Metadata (ETSI TS 103 420) | done for what real streams carry | 54.7 million payloads of 211 whole tracks (106 TrueHD, 105 E-AC-3 JOC) parse without an error. The fields those tracks do not use (differential positions, gain, size, zones, snap, screen reference, distance, several blocks to a payload) are held by payloads written for the tests ([what whole tracks carry](oamd.md#what-a-library-carries)) |
+| Timing model, seamless branches, duplicates | done | eight whole library tracks, 249 timing jumps, 247 of them valid branches and 108 of those with a jump in the output time: every access unit decodes to its frame, the branch unit included, as Reference Player 4.3 gives it on one cut of 513 units around one of them. At a jump that is not a valid branch that player gives 80 samples fewer ([docs/dolby-tools.md](dolby-tools.md#the-length-of-a-truehd-decode-in-the-reference-player)). What Dolby does with a unit this decoder drops as a duplicate was not measured; truehdd 0.7.1 leaves out the branch unit at 84 of the 108 ([docs/truehd.md](truehd.md#seamless-branches)) |
 | DAMF writer, Dolby validators, encoder round trip | done | validators exit 0; the encoder produces E-AC-3 JOC and TrueHD Atmos from our sets |
 | ADM BWF writer | done | structurally identical to the Dolby converter's own output; semantic fidelity audited against Dolby's converters and the audit's findings closed ([report](audit/adm-remediation-report.md)) |
 | E-AC-3 / AC-3 core decoder (ETSI TS 102 366) | done | 19 streams, 3.3 million frames, zero CRC or parse failures; closer to a Dolby decode than FFmpeg is on every channel of the hardest streams, and of two fresh DD+ 5.1 cores once FFmpeg's default dynamic range compression is off (`-drc_scale 0`) |
 | JOC objects (ETSI TS 103 420) to DAMF / ADM | done | 380,000 payloads parse to the byte; against the Dolby decoder's own object output, over 127 library tracks, the median object of a track sits at 104.2 dB over the whole band at the median (quartiles 96.2 and 112.4, least 80.5, most 122.7) and at 115.2 dB in the lowest 375 Hz subband, at lag zero. What is left is highest up: 74.1 dB at the median in the band at 12 kHz and 61.4 dB in the band at 18 kHz, which is the 24-bit rounding of the DAMF output against Dolby's 32-bit float, not a difference of the decoders (round 10, `docs/joc.md`). The figures of September 2026 (the worst object of a title at 29.6 to 50.5 dB over twelve titles) are from before the operator on the lowest subband, the clip gain in the downmix and Dolby's dither were measured; the [conformance matrix](audit/conformance-matrix.md) keeps both |
-| Object rendering (`decode --render`) | done for TrueHD Atmos and E-AC-3 JOC in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural is a virtual 7.1.4 through the HRIR set that is given | Both codecs passed sealed exams against Dolby's renderer on held-out titles. Two independent scorers agreed on the results of rounds 13 and 14. The TrueHD exam of round 19 in 7.1.4 did not pass with the timing of 0.21.0, `stream`; `player`, measured beside it for information, met its criteria and is the default since ([docs/render.md](render.md)). |
+| Object rendering (`decode --render`) | done for TrueHD Atmos and E-AC-3 JOC in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. Binaural is a virtual 7.1.4 through the HRIR set that is given | Both codecs passed sealed exams against Dolby's renderer on held-out titles, with the stream's own timing. Two independent scorers agreed on the results of rounds 13 and 14. The TrueHD exam of round 19 in 7.1.4 did not pass with the timing of 0.21.0, `stream`; `player`, measured beside it for information, met its criteria and is the default since. It follows the 32-sample block of one player, Reference Player 4.3 ([docs/render.md](render.md#render-timing)). |
 | Enhanced coupling (clause E.3.5.5) | done | no stream of a library carries it, so `oadec eac3-ecpl-inject` makes one; both Dolby decoders accept it, and ignore its angle and chaos codes as the default decode here does. A sweep of the amplitude codes is **not met**: in 50 of 128 code and channel pairs the enhanced coupling decode is further from Dolby's than the standard coupling of the same frames, because Dolby decorrelates enhanced coupled channels by an amount that varies with the code and that is not modelled. `--ecpl-spec` decodes the angle and chaos terms as ATSC A/52:2018 prints them, checked against an independent reference and not against Dolby. An encoder that writes it from the lowest sub-band showed two things in the bit allocation that the standard does not print; four of its streams decode clean, 2 879 frames, a median frame within 89 dB of the Dolby decode where each channel codes its own bins |
 | Transient pre-noise processing (clause E.3.7) | done | the corrections are where two Dolby decoders have them, to the sample, and fade as theirs do; inside them a stream of Dolby's encoder is 20.9 dB closer to the Dolby decode with the tool than without; FFmpeg applies nothing |
 | JOC clip gain (clause 6.3.3.2) | done | the standard defines the value and not its use; a two-level encode shows the encoder divides the downmix by it, and the Dolby object decoder agrees on a title that changes it mid-reel |
@@ -138,7 +138,7 @@ writes the required creator string and is off by default. DAMF needs no tag.
 An output that names no warp mode is encoded as warping, which most E-AC-3 Atmos
 streams do not declare. The outputs keep the mode the stream declares, and in a
 DAMF set its trim configurations (since round 10; `--warp-mode none --trim-mode
-none` writes what 0.12.0 wrote); of a TrueHD stream, those of its first whole
+none` leaves both out, as 0.12.0 did); of a TrueHD stream, those of its first whole
 payload. Where a stream declares none, a
 mode can be given, such as the one an E-AC-3 track of the same title reports in
 `oadec oamd --json`. The stream's DRC profile, which `oadec emdf` reports, goes on the
@@ -163,8 +163,9 @@ way Dolby's own converters write them. The policy is in
 Each claim in the status table comes from a repeatable measurement.
 
 - **Built-in checks.** TrueHD carries parity nibbles, CRCs and a lossless
-  check word per restart section. `verify` reports every one of them and the
-  decoder compares its own output with the lossless check word.
+  check word per restart section. `verify` checks the parity and the CRCs. The
+  lossless check word needs the samples: a decode compares its own output with
+  it, and `verify --decode` does so for every presentation.
 - **FFmpeg** decodes presentations 0–2. `oadec compare` decodes on the fly
   and compares every sample of a whole film (`-c:a pcm_s32le`, low byte
   dropped).
@@ -205,8 +206,10 @@ Each claim in the status table comes from a repeatable measurement.
   to the policy of the exit codes; what it turned up is fixed and kept as
   test streams ([`docs/testing-tools.md`](testing-tools.md)).
 - **An engine without a command line.** `crates/oadec-engine` is what reads,
-  checks and decodes a stream, and nothing in it parses an argument or
-  prints: `oadec-cli` is one caller of it. Five calls at its root, `probe`,
+  checks and decodes a stream, and nothing in it parses an argument; what it
+  reports goes to the writers it is handed
+  ([one exception](testing-tools.md#the-commands-as-calls)). `oadec-cli` is one
+  caller of it. Five calls at its root, `probe`,
   `verify`, `decode`, `decode_objects` and `metadata`, have one shape
   whatever the stream, and an error that says which kind of thing went wrong.
 - **Without a process.** `oadec_engine::api` is the commands as calls: a test
@@ -279,8 +282,11 @@ provides, to headphones. With both TrueHD Atmos and E-AC-3 JOC, 2.0, 5.1,
 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against Dolby's renderer
 on held-out titles. A later TrueHD exam in 7.1.4 [did not
 pass](render.md#the-sealed-films-of-round-19) with the render timing of 0.21.0,
-and the default has changed since. The 9.1.6 exams had no title with a full channel bed, where
-the render is [known to differ](render.md#the-916-targets-round-14). Binaural
+and the default has changed since. The 9.1.6 exams had no title with a full channel bed. Such
+beds were examined later on synthetic streams, not films, and passed within 0.006 dB. A bed set
+that was not measured is reported by the render where the stream asks to
+distribute it ([bed channel distribution](render.md#bed-channel-distribution)).
+Binaural
 is a virtual 7.1.4 through the set the user gives, and not a copy of Dolby's
 headphone sound ([docs/render.md](render.md)). Every other output is the decoded
 program as the stream carries it. Encoding to TrueHD or E-AC-3 is left to

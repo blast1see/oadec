@@ -35,12 +35,14 @@ Semantic Versioning.
   ([`docs/output.md`](docs/output.md)). In the library:
   `PcmOptions::drop_decoder_delay`, and `dropped_delay` in
   `StreamEvent::ConfigChange`.
-- **Every report says where frames or access units are missing from a stream**,
+- **The reports of `verify` and `decode` say where frames or access units are
+  missing from a stream**,
   by the sequence counter of the JOC payloads or the output timing of a TrueHD
   stream: the byte, the output sample, and the length, or that the length is
   not known. A length is the shortest the counter or the clock allows. `decode
   --metadata-only` of a TrueHD stream names them too, and `verify --json` has
-  them in `missing` and `missing_count`. No sample, verdict or exit code
+  them in `missing` and `missing_count`, the report of a decode in
+  `delivery.length`. No sample, verdict or exit code
   changes.
 - `object_stream` tells a dependent E-AC-3 frame that would not decode, and the
   gaps that only the counter or the clocks show, with a byte count of 0. Both
@@ -74,8 +76,8 @@ Semantic Versioning.
   never a DAMF set of old and new files together. An output that takes the place
   of an earlier one is forced to the disk first, which takes longer: 0.07 s for
   69 MB of samples and 0.19 s for a DAMF set of 199 MB on the disk measured.
-  Where one run writes several files that replace earlier ones (`-p all`,
-  `thd-demux --core`, `split --loss-report`), all of them are on the disk before
+  Where one run writes several files that replace earlier ones (`-p all` without
+  a report, `thd-demux --core`, `split --loss-report`), all of them are on the disk before
   the first is moved, so that one that cannot be written leaves every earlier
   file.
 - `--json` writes one document at every exit code; a run that fails says why in

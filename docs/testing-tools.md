@@ -163,15 +163,18 @@ default builds.
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
-whatever bytes they are given, as eighteen plain functions (`src/targets.rs`): the
+whatever bytes they are given, as eighteen plain functions (seventeen in `src/targets.rs`,
+`verdict_parity` in `src/parity.rs`): the
 TrueHD extractor, the access-unit and segment parsers, the TrueHD decoder, the
 EMDF container in both its carriages, the OAMD and JOC payloads, and the frame
 decoder and the programme decoder of the AC-3 family; and, added since, the
 verdicts every command gives of the same bytes (`verdict_parity`), every presentation
 decoded in one pass (`truehd_multi`), a stream pushed in pieces
 (`stream_push`), the programme decoder under each of its configurations
-(`eac3_program_config`) and a stream decoded on one thread and on more
-(`truehd_threads`). The unit parser, the
+(`eac3_program_config`), a stream decoded on one thread and on more
+(`truehd_threads`), the stages of a pass told the same units however its reads
+are cut (`pipeline_push`), and records given to a spool and read back
+(`spool_merge`). The unit parser, the
 TrueHD decoder and the decode on threads are there twice, the second time on
 the input with its checksums put right first (below), which is what gets a changed field past
 the checksum over it and into the code behind. A function takes bytes
@@ -235,7 +238,7 @@ stages of a pass however its reads were cut, and `spool_merge`, records given
 to a spool and read back) have run in the seeded run and for ninety seconds
 each under libFuzzer on Windows, without a finding
 (`docs/audit/evidence/round-5-2026-11/integration.json`); the workflow had
-not run them when that was written. It has since: all sixteen targets ran
+not run them when that was written. It has since: all sixteen targets of that time ran
 in it on the pull request of round 6 and passed. `oamd_parse` starts there
 and anywhere else from 111 payloads kept as files, the hand-worked and
 reserved-code payloads of the payload writer and 51 Dolby-written ones, and
@@ -302,7 +305,8 @@ hands the engine stdout and stderr, and turns a verdict into an exit code.
 
 A stream is a `Source`: `Source::file(path)`, or `Source::memory(name,
 bytes)` for one that never was a file. Samples go into a `PcmSink`.
-`PcmFile` is the file the command writes, raw or under a WAVE header, and
+`PcmFile` is the file the command writes, raw, WAVE (RF64 past 4 GiB), CAF or
+Wave64, and
 `PcmBytes` keeps them in memory with what the header would have said. The
 object outputs are files whoever asks, because a DAMF set and an ADM file are
 closed by going back over what was written. What a decode says while it runs
@@ -338,7 +342,9 @@ one object format for the other. The command line refuses an option that was
 given; a call can tell one only by its value, and refuses it away from its
 default.
 
-Nothing in the engine prints, and nothing in it names stdout or stderr. The
+The engine does not print its reports, and does not name stdout or stderr for
+them. The one exception is an output dropped before it was finished: what it left
+behind, if nobody took those lines, goes to standard error (above). The
 values a call hands back have methods that write what the command says
 (`print`, `print_summary`) to the writers they are handed:
 `report.print(json, &mut out, &mut err)` writes to `out` what the command
@@ -654,7 +660,7 @@ given the master of a decode measures the first anew and takes its defaults for
 the rest. `tools/encoder_arguments.py` reads what a stream says, with `oadec
 info`, `emdf` and `oamd`, and writes it as the arguments Dolby's encoders take.
 `--json` has what it read, the arguments for each encoder, what the decode has to
-be told (`--warp-mode stream`), and what is left to the encoder and why.
+be told (`--warp-mode stream`, the default since round 10), and what is left to the encoder and why.
 
 ```sh
 python tools/encoder_arguments.py --self-check      # twelve known answers, without a stream

@@ -34,7 +34,7 @@ def numbers(ev: str) -> dict:
     batch = load(ev, "adm-batch-summary")
     timing = load(ev, "adm-event-timing")
     pcm = load(ev, "adm-object-pcm-compare")
-    inputs = [k for k in timing if not k.startswith(("id", "title", "topics", "evidence_class", "structural_result", "semantic_result", "classification", "method", "inputs", "tolerance", "generated_by", "utc"))]
+    inputs = [k for k in timing if k != "title" and not k.startswith(("id", "topics", "evidence_class", "structural_result", "semantic_result", "classification", "method", "inputs", "tolerance", "generated_by", "utc"))]
     n["inputs"] = len(inputs)
     n["inputs_thd"] = sum(1 for k in inputs if k.startswith("thd/") or k.startswith("title-137-head50m") or k == "title-137-full-film")
     n["inputs_joc"] = sum(1 for k in inputs if k.startswith("joc/"))
@@ -194,8 +194,8 @@ def main() -> int:
           "says so (`[was …]`) and names the evidence of the change. The corpus figures are the audit's",
           f"(`docs/audit/evidence/adm/`): the remediated binary replayed {n['rem_records']} of its decodes with {n['rem_identical']}",
           f"byte-identical and {n['rem_unexplained']} unexplained differences, and round 5 left the committed object fixtures",
-          f"byte-identical against its base ({n['p3_b0_identical']} of {n['p3_b0_runs']} runs), so the figures still describe",
-          "what oadec writes. Evidence classes: SPEC / REFERENCE / MEASURED / INFERRED / IMPLEMENTATION CHOICE / UNKNOWN.",
+          f"byte-identical against its base ({n['p3_b0_identical']} of {n['p3_b0_runs']} runs). What oadec writes by default",
+          "has changed since; the rows say where. Evidence classes: SPEC / REFERENCE / MEASURED / INFERRED / IMPLEMENTATION CHOICE / UNKNOWN.",
           "Results: PASS / PASS-TOL / PARTIAL / FAIL / N/I / N/T / UNK. Structural and semantic results are separate columns.", "",
           "| # | Feature | Source semantic (OAMD / DAMF) | Internal representation | DAMF | ADM (as written) | Evidence | Class | Structural | Semantic | Classification |",
           "|---|---|---|---|---|---|---|---|---|---|---|"]
