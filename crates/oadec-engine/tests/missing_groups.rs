@@ -10,7 +10,7 @@ mod support;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use oadec_emdf::PAYLOAD_ID_JOC;
+use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::api::{
     ObjectOptions, OnCrcError, PcmOptions, PcmSink, Source, Verified, VerifyOptions, WavSpec,
     decode_objects, decode_pcm, verify,
@@ -23,7 +23,7 @@ use oadec_engine::object_stream::{
 use oadec_engine::stream::{PcmFrame, StreamEvent, StreamOptions, StreamSink, decode_reader};
 use oadec_truehd::AccessUnit;
 use serde_json::{Value, json};
-use support::carrier::{self, FIXTURE_512};
+use support::carrier::{self, FIXTURE_71, FIXTURE_512};
 use support::joc_writer::{PayloadSpec, Quant, write_joc};
 
 const SCENE: &str = "../oadec-cli/tests/fixtures/authored-scene.ec3";
@@ -728,6 +728,112 @@ fn groups_of_two_payloads_have_no_known_length() {
     assert_eq!(verified(&gone.concat()), [place(byte, 2, None, COUNTER)]);
     let held = stream(&[&[1, 2], &[3, 4], &[], &[7, 8], &[9, 10]]);
     assert_eq!(verified(&held.concat()), [] as [Value; 0]);
+}
+
+/// A payload that does not read is a payload of its group all the same: its
+/// counter may be the one that seems to be missing.
+#[test]
+fn a_payload_that_does_not_read_leaves_the_length_open() {
+    let scene = carrier::fixture(SCENE);
+    let at = bounds(&scene);
+    let joc = carrier::joc_payloads(&scene);
+    let oamd = carrier::first_payloads(&scene, PAYLOAD_ID_OAMD);
+    let counted = |i: usize, seq: u8| {
+        let mut payload = joc[i].clone().unwrap();
+        // `joc_seq_count` is bits 20 to 29
+        payload[2] &= 0xF0;
+        payload[3] = payload[3] & 0x03 | seq << 2;
+        payload
+    };
+    let broken = vec![0];
+    // `joc_ext_config_idx` is bits 9 to 11
+    let mut reserved = write_joc(&PayloadSpec::selection(4, Quant::Coarse, 0, 2));
+    reserved[1] = reserved[1] & !0x70 | 5 << 4;
+    let stream = |groups: &[Vec<Vec<u8>>]| -> Vec<u8> {
+        let group = |(i, own): (usize, &Vec<Vec<u8>>)| {
+            let mut payloads = vec![(PAYLOAD_ID_OAMD, &oamd[i].as_ref().unwrap()[..])];
+            payloads.extend(own.iter().map(|p| (PAYLOAD_ID_JOC, &p[..])));
+            let container = carrier::emdf_container(&payloads);
+            carrier::with_containers(&scene[at[i]..at[i + 1]], |_| Some(container.clone())).unwrap()
+        };
+        groups.iter().enumerate().flat_map(group).collect()
+    };
+    let check = |what: &str, groups: &[Vec<Vec<u8>>], expected: &[Option<u64>]| {
+        let all = lengths(&stream(groups));
+        assert_eq!(all.len(), 7, "{what}: every reader");
+        for (reader, lengths) in all {
+            assert_eq!(lengths, expected, "{what}, {reader}");
+        }
+    };
+    let (before, after) = (counted(0, 1), counted(1, 3));
+    let one = Some(GROUP as u64);
+    check(
+        "alone",
+        &[vec![before.clone()], vec![after.clone()]],
+        &[one],
+    );
+    for (what, other) in [("broken", &broken), ("reserved", &reserved)] {
+        let [before, after, other] = [&before, &after, other].map(Clone::clone);
+        let with = |first: &[&Vec<u8>], second: &[&Vec<u8>]| {
+            [first, second].map(|group| group.iter().map(|&p| p.clone()).collect())
+        };
+        for groups in [
+            with(&[&before], &[&other, &after]),
+            with(&[&before], &[&after, &other]),
+            with(&[&before, &other], &[&after]),
+            with(&[&before, &other], &[&after, &other]),
+        ] {
+            check(what, &groups, &[None]);
+        }
+        // the only one of its group: the group is counted
+        let groups = [vec![before], vec![other], vec![counted(2, 3)]];
+        check(what, &groups, &[]);
+    }
+}
+
+/// Where the carrier would not decode, the core stands in its place, and a
+/// payload of the core is none of the carrier's.
+#[test]
+fn a_core_beside_a_carrier_that_would_not_decode_counts_nothing() {
+    let sound = carrier::fixture(FIXTURE_71);
+    let groups = carrier::groups(&sound).unwrap();
+    // a group whose core and carrier hold a payload each
+    let group = |i: usize, seqs: [u16; 2]| {
+        let frames = [&groups[i][0], &groups[i][1]].map(|(at, h)| (*at, h.frame_bytes));
+        let [(core, core_bytes), (at, bytes)] = frames;
+        assert_eq!(groups[i].len(), 2);
+        let [of_core, of_carrier] = seqs.map(|seq| {
+            let payload = write_joc(&PayloadSpec::selection(4, Quant::Coarse, 0, seq));
+            carrier::emdf_container(&[(PAYLOAD_ID_JOC, &payload)])
+        });
+        let core = &sound[core..core + core_bytes];
+        let whole = [core, &sound[at..at + bytes]].concat();
+        let whole = carrier::with_containers(&whole, |_| Some(of_carrier.clone())).unwrap();
+        let carrier = whole[core_bytes..].to_vec();
+        let core = carrier::with_containers(core, |_| Some(of_core.clone())).unwrap();
+        (core, carrier)
+    };
+    for sound_crc in [true, false] {
+        let stream = |last: u16| {
+            let [first, mut second, third] =
+                [group(0, [1, 1]), group(1, [3, 2]), group(2, [last, last])];
+            let bytes = second.1.len();
+            second.1[bytes / 4..bytes - 2].fill(0xFF);
+            if sound_crc {
+                oadec_eac3::repair::fix_crcs(&mut second.1).unwrap();
+            }
+            [first, second, third]
+                .map(|(a, b)| [a, b].concat())
+                .concat()
+        };
+        for (reader, lengths) in lengths(&stream(3)) {
+            assert_eq!(lengths, [], "{reader}, {sound_crc}");
+        }
+        // what is missing behind it is told, and not how much
+        for (reader, lengths) in lengths(&stream(5)) {
+            assert_eq!(lengths, [None], "{reader}, {sound_crc}");
+        }
+    }
 }
 
 /// A decode holds a group back until the one after it begins: bytes skipped

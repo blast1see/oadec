@@ -1303,8 +1303,8 @@ struct FramePayloads {
     oamd: Vec<Payload>,
     /// The JOC payload, when one parsed.
     joc: Option<Joc>,
-    /// The sequence counters of the JOC payloads that parsed.
-    joc_seq: Option<JocSeq>,
+    /// How many JOC payloads there are, and the counters of those that parsed.
+    joc_seq: JocSeq,
     /// Payloads that would not parse.
     errors: u64,
     /// JOC payloads that parsed but whose declared size is not what their
@@ -1383,13 +1383,14 @@ fn frame_payloads(
                 // a frame carries one (TS 103 420, table 55); of more, the
                 // first is used, and the others are only checked
                 let first = out.joc.is_none() && out.joc_reserved.is_none();
+                out.joc_seq.payloads += 1;
                 match Joc::parse(&p.data, sparse) {
                     Ok(j) => {
                         // the check verify and the PCM path make
                         if !j.size_ok(p.data.len()) {
                             out.joc_size_mismatches += 1;
                         }
-                        JocSeq::add(&mut out.joc_seq, j.seq_count);
+                        out.joc_seq.add(j.seq_count);
                         if first {
                             out.joc = Some(j);
                         }

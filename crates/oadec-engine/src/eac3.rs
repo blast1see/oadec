@@ -1129,9 +1129,8 @@ struct EmdfStats {
     /// the one before them (TS 103 420 clause 6.3.3.3).
     joc_seq_first: Option<u16>,
     joc_seq_last: Option<u16>,
-    /// The counters of the JOC payloads since they were taken: those of one
-    /// frame group.
-    joc_seq_group: Option<JocSeq>,
+    /// The JOC payloads since they were taken: those of one frame group.
+    joc_seq_group: JocSeq,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
     /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
@@ -1495,6 +1494,7 @@ impl EmdfStats {
                         *self.payload_ids.entry(p.id).or_default() += 1;
                         if p.id == PAYLOAD_ID_JOC {
                             self.joc += 1;
+                            self.joc_seq_group.payloads += 1;
                             match Joc::parse(&p.data, SparseReading::default()) {
                                 Ok(j) => {
                                     self.joc_ok += 1;
@@ -1560,7 +1560,7 @@ impl EmdfStats {
                                         Some(_) => {}
                                     }
                                     self.joc_seq_last = Some(j.seq_count);
-                                    JocSeq::add(&mut self.joc_seq_group, j.seq_count);
+                                    self.joc_seq_group.add(j.seq_count);
                                     for o in &j.objects {
                                         match o {
                                             None => self.joc_absent_objects += 1,
@@ -3462,7 +3462,7 @@ impl Pass {
     /// Notes what is missing before `frame`, whose first sample is `sample`
     /// of the output.
     fn note_missing(&mut self, frame: &ProgramFrame, sample: u64) {
-        let payloads = self.emdf.joc_seq_group.take();
+        let payloads = std::mem::take(&mut self.emdf.joc_seq_group);
         let mut skipped = 0;
         while let Some(&(at, bytes)) = self.skipped_at.front()
             && at < frame.offset
