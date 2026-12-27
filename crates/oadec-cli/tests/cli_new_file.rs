@@ -1088,6 +1088,8 @@ fn r19_p1_a_target_named_as_partial_output_of_another_is_refused() {
     // standard output, redirected to a partial name
     for (args, input) in [
         (&["decode", "--json"][..], &thd),
+        (&["decode"], &thd),
+        (&["decode"], &ec3),
         (&["thd-demux"], &thd),
         (&["repair"], &ec3),
         (&["eac3-joc-config", "--dmx-config", "3"], &ec3),
