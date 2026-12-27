@@ -88,6 +88,8 @@ pub struct Missing {
     pub samples: Option<u64>,
     /// The output holds silence of that length in its place.
     pub filled: bool,
+    /// Why a decode that was asked to fill it left it as it is.
+    pub unfilled: Option<&'static str>,
     pub basis: MissingBasis,
 }
 
@@ -99,27 +101,32 @@ impl Missing {
             || "a part of unknown length".to_owned(),
             |n| format!("{n} samples"),
         );
-        let filled = if self.filled {
-            ", with silence in its place"
-        } else {
-            ""
+        let made = match self.unfilled {
+            _ if self.filled => ", with silence in its place".to_owned(),
+            Some(why) => format!(", not filled: {why}"),
+            None => String::new(),
         };
         format!(
-            "{length} of the programme missing before byte {}{filled}",
+            "{length} of the programme missing before byte {}{made}",
             self.byte_offset
         )
     }
 
-    /// The entry of a report.
+    /// The entry of a report. `unfilled` is there where a decode was asked to
+    /// fill the part and did not.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut entry = json!({
             "byte_offset": self.byte_offset,
             "sample": self.sample,
             "samples": self.samples,
             "filled": self.filled,
             "basis": self.basis.name(),
-        })
+        });
+        if let Some(why) = self.unfilled {
+            entry["unfilled"] = json!(why);
+        }
+        entry
     }
 }
 
@@ -536,6 +543,18 @@ impl Record {
         members.collect()
     }
 
+    /// What the decode of each member found wrong with it, as
+    /// [`Findings::entries`] has it.
+    #[must_use]
+    pub fn wrong(&self) -> Vec<(Option<u8>, Vec<String>)> {
+        let records = self.records();
+        let members = records.members.iter().filter_map(|(id, kept)| {
+            let entries = kept.findings.as_ref()?.entries();
+            (!entries.is_empty()).then(|| (*id, entries.to_vec()))
+        });
+        members.collect()
+    }
+
     /// The delivery of one member.
     #[must_use]
     pub fn delivery_of(&self, id: u8) -> Delivery {
@@ -874,6 +893,7 @@ mod tests {
             sample: Some(1_536),
             samples,
             filled,
+            unfilled: None,
             basis: MissingBasis::JocSequence,
         };
         let mut findings = Findings::default();
@@ -948,6 +968,7 @@ mod tests {
             sample: None,
             samples: None,
             filled: false,
+            unfilled: None,
             basis: MissingBasis::SkippedBytes,
         });
         record.found(Some(0), &findings);

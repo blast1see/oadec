@@ -90,7 +90,9 @@ that a frame was there, its bytes are skipped and the output is shorter. See
 [frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames
 whose header does not read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
 
-The report names the places where frames or access units are missing. A decode
+The report names the places where frames or access units are missing. With
+`--fill-missing`, `decode` writes silence there, where the stream proves how
+long the place is, so that the sound after it stays in time. A decode
 that could not go on to the end keeps what it has under a name with `.partial`
 in it, such as `film.partial.wav`. See [when output files
 open](docs/output.md#when-output-files-open).

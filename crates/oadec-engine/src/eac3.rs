@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::decode::{Format, Order, format_duration};
 use crate::erasure::{Lost, Units, Verdict, View};
+use crate::fill::{self, Fill, Filler};
 use crate::integrity::{Findings, Missing, MissingBasis};
 use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::source::Source;
@@ -917,6 +918,25 @@ pub(crate) fn interleave(bytes: &mut Vec<u8>, pcm: &[&[f32]], order: &[usize], s
             slot[at * 4..at * 4 + 4].copy_from_slice(&sample.to_le_bytes());
         }
     }
+}
+
+/// The first samples of the silence before `frame`, interleaved: what the
+/// group before a filled place still had to give ([`ProgramFrame::tail`]).
+/// `opened` and `order` are the channels of the output and their order.
+pub(crate) fn tail(
+    frame: &ProgramFrame,
+    core_only: bool,
+    opened: &[ChannelLoc],
+    order: &[usize],
+) -> Option<(Vec<u8>, u64)> {
+    let tail = frame.tail()?;
+    let samples = tail.samples();
+    let silence = vec![0.0; samples];
+    let (chans, pcm) = output_channels(tail, core_only);
+    let pcm = fit_channels(opened, &chans, pcm, &silence);
+    let mut bytes = Vec::new();
+    interleave(&mut bytes, &pcm, order, samples);
+    Some((bytes, samples as u64))
 }
 
 pub(crate) fn pcm_silence<E>(
@@ -3108,6 +3128,8 @@ pub(crate) struct Walk {
     /// The first syncframe withheld for its checksum.
     first_withheld: Option<u64>,
     p: Pass,
+    /// Puts silence where groups are missing, for a decode asked to.
+    filler: Option<Filler>,
     diag: Diag,
     seen: ProgramSeen,
     /// Where the independent frame begins that waits in the programme
@@ -3143,6 +3165,7 @@ impl Walk {
                 follows: config.layout == oadec_eac3::LayoutPolicy::Follow,
                 ..Pass::default()
             },
+            filler: None,
             diag: Diag::new(listed),
             seen: ProgramSeen::default(),
             held_at: None,
@@ -3163,6 +3186,13 @@ impl Walk {
             self.dec =
                 ProgramDecoder::with_config(self.opts, config).with_crc_policy(self.on_crc_error);
         }
+        self
+    }
+
+    /// This walk, for a decode that fills what is missing if `on`.
+    pub(crate) fn fill_missing(mut self, on: bool) -> Self {
+        self.filler = on.then(Filler::default);
+        self.dec = self.dec.keeping_seams(on);
         self
     }
 
@@ -3210,10 +3240,28 @@ impl Walk {
         while let Some(mut frame) = self.dec.pop() {
             frame.index += self.groups_before;
             self.next_group = frame.index + 1;
-            let sample = self.p.samples + frame.leading_silence;
-            account(&mut self.p, &frame, on_pcm, &mut self.diag)?;
-            self.p.note_missing(&frame, sample);
+            if let Some(filler) = &mut self.filler {
+                for (frame, fill) in filler.take(frame) {
+                    self.group(&frame, fill, on_pcm)?;
+                }
+            } else {
+                self.group(&frame, None, on_pcm)?;
+            }
         }
+        Ok(())
+    }
+
+    /// Hands on a frame group, with the silence `fill` says is before it.
+    fn group(
+        &mut self,
+        frame: &ProgramFrame,
+        fill: Option<Fill>,
+        on_pcm: &mut impl FnMut(&Group<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let sample = self.p.samples + frame.leading_silence;
+        account(&mut self.p, frame, on_pcm, &mut self.diag)?;
+        let asked = self.filler.is_some().then_some(fill);
+        self.p.note_missing(frame, sample, asked);
         Ok(())
     }
 
@@ -3230,7 +3278,8 @@ impl Walk {
         self.settle(None, on_pcm)?;
         self.close(Location::byte(offset), on_pcm)?;
         self.dec = ProgramDecoder::with_config(self.opts, self.dec.config())
-            .with_crc_policy(self.on_crc_error);
+            .with_crc_policy(self.on_crc_error)
+            .keeping_seams(self.filler.is_some());
         self.seen = ProgramSeen::default();
         self.groups_before = self.next_group;
         // the substreams of the access unit are held to its first
@@ -3270,6 +3319,9 @@ impl Walk {
             return Err(programme_missing(error));
         }
         self.groups(&mut on_pcm)?;
+        if let Some((frame, fill)) = self.filler.as_mut().and_then(Filler::finish) {
+            self.group(&frame, fill, &mut on_pcm)?;
+        }
         let (dec, p) = (&self.dec, &mut self.p);
         let (count, first) = dec.crc_concealment();
         p.crc_concealed += count;
@@ -3483,8 +3535,8 @@ pub(crate) fn programme_carried(p: &Pass, named: Option<u8>) -> Result<()> {
 
 impl Pass {
     /// Notes what is missing before `frame`, whose first sample is `sample`
-    /// of the output.
-    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64) {
+    /// of the output. `asked` is what a decode that fills made of the place.
+    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64, asked: Option<Option<Fill>>) {
         let payloads = std::mem::take(&mut self.emdf.joc_seq_group);
         let mut skipped = 0;
         while let Some(&(at, bytes)) = self.skipped_at.front()
@@ -3505,13 +3557,15 @@ impl Pass {
             lack.map(|samples| (samples, MissingBasis::JocSequence))
         };
         if let Some((samples, basis)) = lack {
-            self.missing.push(Missing {
+            let missing = Missing {
                 byte_offset: frame.offset,
                 sample: Some(sample),
                 samples,
                 filled: false,
+                unfilled: None,
                 basis,
-            });
+            };
+            self.missing.push(fill::settled(missing, asked));
         }
     }
 
@@ -4191,6 +4245,7 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
     );
     f.note(p.headers_lost, HEADERS_LOST);
     f.first_problem(p.first_fault.as_deref());
+    f.note(p.missing.filled(), "gaps filled with silence");
     p.missing.tell(&mut f);
     f
 }
@@ -4473,7 +4528,6 @@ fn print_pass(
     sync_errors: u64,
     skipped: u64,
     elapsed: f64,
-    json: bool,
     fail_on: Severity,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -4491,12 +4545,6 @@ fn print_pass(
         }
         return Ok(());
     };
-    if json {
-        if let Some(report) = pass_json(name, p, sync_errors, skipped, elapsed, fail_on) {
-            writeln!(out, "{report}")?;
-        }
-        return Ok(());
-    }
     let names = p.layout.as_ref().map_or_else(
         || Decoder::channel_names(h),
         oadec_eac3::ProgramLayout::names,
@@ -5038,6 +5086,8 @@ pub struct Report {
     pub(crate) dropped_delay: u64,
     /// Samples a decode wrote, per channel.
     pub(crate) written: u64,
+    /// How long the programme should be, in seconds, if `verify` was told.
+    expected_seconds: Option<f64>,
 }
 
 /// What `verify` may be told about the rules of an AC-3 family stream.
@@ -5060,6 +5110,9 @@ pub struct ReportOptions {
     /// (`verify --require-profile`; `disc.bd_secondary`, `profile.atsc`,
     /// `profile.cmaf`).
     pub require_profile: Profiles,
+    /// How long the programme should be, in seconds, by whatever it belongs
+    /// to; the report has the difference.
+    pub expected_seconds: Option<f64>,
 }
 
 impl Default for ReportOptions {
@@ -5071,6 +5124,7 @@ impl Default for ReportOptions {
             programme: None,
             require_bd: false,
             require_profile: Profiles::NONE,
+            expected_seconds: None,
         }
     }
 }
@@ -5208,6 +5262,7 @@ fn report_of(
         stopped: None,
         dropped_delay: 0,
         written: 0,
+        expected_seconds: options.expected_seconds,
     })
 }
 
@@ -5337,6 +5392,7 @@ impl Report {
             stopped: None,
             dropped_delay: 0,
             written: 0,
+            expected_seconds: None,
         })
     }
 
@@ -5358,14 +5414,27 @@ impl Report {
     /// stream decoded.
     #[must_use]
     pub fn json(&self) -> Option<Value> {
-        pass_json(
+        let mut json = pass_json(
             &self.name,
             &self.pass,
             self.sync_errors,
             self.skipped,
             self.elapsed,
             self.fail_on,
-        )
+        )?;
+        if let Some((seconds, short)) = self.expected_seconds.zip(self.short_of_expected()) {
+            json["expected_length"] = json!({ "seconds": seconds, "short_by_samples": short });
+        }
+        Some(json)
+    }
+
+    /// The samples the programme is shorter than it was expected to be, which
+    /// are below zero where it is longer.
+    fn short_of_expected(&self) -> Option<i64> {
+        let (header, _) = self.pass.first.as_ref()?;
+        let rate = self.pass.rates.now.unwrap_or(header.sample_rate);
+        let short = self.expected_seconds? - self.pass.duration(header);
+        Some((short * f64::from(rate)).round() as i64)
     }
 
     /// Writes the report to `out`, as JSON or as text; a stream without a
@@ -5384,6 +5453,9 @@ impl Report {
                 self.dropped_delay
             )?;
         }
+        if json && let Some(report) = self.json() {
+            return writeln!(out, "{report}");
+        }
         print_pass(
             &self.name,
             &self.pass,
@@ -5391,7 +5463,6 @@ impl Report {
             self.sync_errors,
             self.skipped,
             self.elapsed,
-            json,
             self.fail_on,
             out,
             err,
@@ -5432,6 +5503,18 @@ impl Report {
     /// `verify`.
     pub fn print_verdict(&self, out: &mut dyn Write) -> io::Result<()> {
         self.pass.missing.print(out)?;
+        if let Some((seconds, short)) = self.expected_seconds.zip(self.short_of_expected()) {
+            let than = match short {
+                0 => "as long as the stream".to_string(),
+                1.. => format!("{short} samples more than the stream has"),
+                _ => format!("{} samples fewer than the stream has", -short),
+            };
+            writeln!(
+                out,
+                "Expected:          {}, {than}",
+                format_duration(seconds)
+            )?;
+        }
         writeln!(
             out,
             "Result:            {}",
@@ -5517,6 +5600,9 @@ pub struct DecodeOptions {
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// What to do with E-AC-3 frames that fail their checksum.
     pub on_crc_error: Option<oadec_eac3::OnCrcError>,
+    /// Write silence where the JOC sequence counter shows how many frame
+    /// groups are missing (`docs/truehd.md`, *Filling what is missing*).
+    pub fill_missing: bool,
     /// The sample format written (`--sample-format`); `None` for the 32-bit
     /// floats the decode makes.
     pub sample_format: Option<crate::decode::WavSample>,
@@ -5677,7 +5763,8 @@ pub fn decode_into(
         opts.on_crc_error.unwrap_or_default(),
         Diag::DEFAULT_MAX_PER_RULE,
     )
-    .core_only(opts.core_only);
+    .core_only(opts.core_only)
+    .fill_missing(opts.fill_missing);
     let (p, sync_errors, skipped) = walk_over(source, walk, &|_| true, |frame| {
         // a file has one sampling frequency
         if stopped.is_none() {
@@ -5716,7 +5803,13 @@ pub fn decode_into(
         }
         let pcm = fit_channels(&opened, &chans, pcm, &silence);
         interleave(&mut bytes, &pcm, &order, frame.samples());
-        let silent = frame.leading_silence - delay.take(frame.leading_silence);
+        // the delay is over before the first place that is filled
+        let mut silent = frame.leading_silence - delay.take(frame.leading_silence);
+        if let Some((tail, samples)) = tail(frame, opts.core_only, &opened, &order) {
+            sink.write(&tail)?;
+            silent -= samples;
+            written += samples;
+        }
         pcm_silence(silent, opened.len(), |chunk| sink.write(chunk))?;
         let cut = delay.take(frame.samples() as u64);
         if cut == frame.samples() as u64 {
@@ -5753,6 +5846,7 @@ pub fn decode_into(
         stopped,
         dropped_delay: delay.dropped,
         written,
+        expected_seconds: None,
     })
 }
 
@@ -6114,7 +6208,6 @@ pub fn compare(
         sync_errors,
         skipped,
         elapsed,
-        false,
         Severity::Error,
         out,
         err,
@@ -9381,6 +9474,7 @@ mod r7_core_only {
             decorrelate: false,
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
             on_crc_error: None,
+            fill_missing: false,
             sample_format: None,
             split_mono: false,
             bext: false,
@@ -9506,6 +9600,7 @@ mod r8_aht_coupling_fill {
             decorrelate: false,
             aht_coupling_fill: fill,
             on_crc_error: None,
+            fill_missing: false,
             sample_format: None,
             split_mono: false,
             bext: false,

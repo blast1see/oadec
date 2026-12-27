@@ -912,6 +912,7 @@ impl Scan {
                         sample: None,
                         samples: None,
                         filled: false,
+                        unfilled: None,
                         basis: crate::integrity::MissingBasis::SkippedBytes,
                     });
                 }
@@ -1338,6 +1339,7 @@ impl Scan {
                     sample: None,
                     samples,
                     filled: false,
+                    unfilled: None,
                     basis,
                 });
             }

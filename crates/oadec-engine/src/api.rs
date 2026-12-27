@@ -74,6 +74,10 @@ pub const PROFILE_IS_AC3: &str = "--require-profile holds an AC-3 or E-AC-3 stre
      secondary audio of Blu-ray Disc (bd-secondary), the access units of ATSC A/52 (atsc) or a \
      CMAF track (cmaf); a TrueHD stream has --require-disc";
 
+/// What `--expected-seconds` on a TrueHD stream is told.
+pub const EXPECTED_IS_AC3: &str = "--expected-seconds is for an AC-3 or E-AC-3 stream, whose \
+     frames need not be counted; the output timing of a TrueHD stream says what is missing";
+
 /// What `--on-crc-error` on a TrueHD stream is told.
 pub const CRC_ERROR_IS_EAC3: &str =
     "--on-crc-error chooses what an E-AC-3 decode does with a failed frame checksum";
@@ -81,6 +85,11 @@ pub const CRC_ERROR_IS_EAC3: &str =
 /// What `--on-error` on an AC-3 family stream is told.
 pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode does with an \
      access unit it cannot read; it does not apply to an E-AC-3 stream";
+
+/// What `--fill-missing` is told beside an option that breaks the time it
+/// keeps.
+pub const FILL_KEEPS_THE_TIME: &str = "--fill-missing keeps what follows a missing part in its \
+    place in time, so it cannot be combined with --on-error stop, --start or --metadata-only";
 
 /// What `--start` on an AC-3 family stream, or with an object output, is told.
 pub const START_IS_TRUEHD_SAMPLES: &str = "--start begins a TrueHD decode at a major sync, which \
@@ -263,6 +272,10 @@ pub struct VerifyOptions {
     /// Of an AC-3 family stream: the delivery profiles it must fit for the
     /// run to pass. A TrueHD stream refuses it.
     pub require_profile: Vec<Profile>,
+    /// Of an AC-3 family stream: how long the programme should be, in
+    /// seconds. The report has the difference, and the verdict does not
+    /// change with it. A TrueHD stream refuses it.
+    pub expected_seconds: Option<f64>,
 }
 
 /// What `verify` found.
@@ -379,6 +392,7 @@ fn verified(
                 programme: options.programme,
                 require_bd: !options.require_disc.is_empty(),
                 require_profile: options.require_profile.iter().copied().collect(),
+                expected_seconds: options.expected_seconds,
             },
         )?));
     }
@@ -387,6 +401,9 @@ fn verified(
     }
     if !options.require_profile.is_empty() {
         return Err(refusal(PROFILE_IS_AC3));
+    }
+    if options.expected_seconds.is_some() {
+        return Err(refusal(EXPECTED_IS_AC3));
     }
     Ok(Verified::TrueHd(of_truehd(
         name,
@@ -572,6 +589,10 @@ pub struct PcmOptions {
     /// TrueHD: what to do with an access unit that cannot be read; `None`
     /// for the default, which is to conceal it.
     pub on_error: Option<OnError>,
+    /// Write silence where the stream shows how much of it is missing
+    /// (`docs/truehd.md`, *Filling what is missing*). Not with
+    /// [`Self::start`] or [`OnError::Stop`].
+    pub fill_missing: bool,
     /// How to handle a failed E-AC-3 frame checksum. `None` conceals it.
     pub on_crc_error: Option<OnCrcError>,
     /// AC-3 family: leave out the first 256 samples of the output, the delay
@@ -622,6 +643,7 @@ impl Default for PcmOptions {
             keep_duplicates: false,
             start: None,
             on_error: None,
+            fill_missing: false,
             on_crc_error: None,
             drop_decoder_delay: false,
             core_only: false,
@@ -633,6 +655,14 @@ impl Default for PcmOptions {
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::default(),
             threads: None,
         }
+    }
+}
+
+impl PcmOptions {
+    /// Asked to keep the time with [`Self::fill_missing`], and for what does
+    /// not keep it.
+    pub(crate) fn fills_and_shifts(&self) -> bool {
+        self.fill_missing && (self.start.is_some() || self.on_error == Some(OnError::Stop))
     }
 }
 
@@ -688,6 +718,7 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         decorrelate: options.decorrelate,
         aht_coupling_fill: options.aht_coupling_fill,
         on_crc_error: options.on_crc_error,
+        fill_missing: options.fill_missing,
         // the sink is what decides the samples written, too
         sample_format: None,
         split_mono: false,
@@ -708,6 +739,9 @@ pub fn decode_pcm(
     sink: &mut dyn PcmSink,
     remarks: &mut dyn Write,
 ) -> Result<Pcm> {
+    if options.fills_and_shifts() {
+        return Err(refusal(FILL_KEEPS_THE_TIME));
+    }
     if eac3::is_eac3(source).unwrap_or(false) {
         if options.on_error.is_some() {
             return Err(refusal(ON_ERROR_IS_TRUEHD));
@@ -755,6 +789,7 @@ pub fn decode_pcm(
             keep_duplicates: options.keep_duplicates,
             start: options.start,
             on_error: options.on_error.unwrap_or(OnError::Conceal),
+            fill_missing: options.fill_missing,
             sample_format: None,
             split_mono: false,
             bext: false,

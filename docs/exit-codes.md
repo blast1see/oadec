@@ -123,7 +123,9 @@ the one the run has either way
 ([`output.md`](output.md#when-output-files-open)). A TrueHD access unit that does
 not decode is written too, as silence in its place, so the programme keeps its
 length; `decode --on-error stop` ends the decode there instead (exit 2), as it
-did before. An independent AC-3 or E-AC-3 frame that does not decode is
+did before. With `--fill-missing`, silence that stands in for access units or
+frame groups that are not in the stream is such a finding too (exit 7)
+([`truehd.md`](truehd.md#filling-what-is-missing)). An independent AC-3 or E-AC-3 frame that does not decode is
 replaced with overlapping silence. A complete E-AC-3 syncframe that fails its CRC
 is concealed by default, and so is one whose header does not read, where the
 stream proves that it is one
@@ -198,8 +200,9 @@ follow from it.
   first byte of the unit after the part, `sample` the first sample after it in
   the output (null where no output says it), `samples` its length, **null
   where the stream does not settle it**, `filled` whether silence of that
-  length stands in its place, and `basis` what says that it is missing. A
-  missing part alone is `damaged`, and changes no exit code.
+  length stands in its place, and `basis` what says that it is missing. Where
+  `--fill-missing` was asked for and left the part as it is, `unfilled` says
+  why. A missing part alone is `damaged`, and changes no exit code.
 - `length.flushed_tail_samples` is on the outputs of JOC objects: their last
   1,217 samples are reconstructed with silence after the end of the stream
   ([`joc.md`](joc.md)).
@@ -460,6 +463,8 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has programmes (`--programme`) and no presentations (`--core-only` writes the channels of an independent substream alone) |
 | `--keep-duplicates` (`decode`, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream |
 | `--on-error` | a TrueHD stream | an AC-3 or E-AC-3 stream, and `--metadata-only` |
+| `--fill-missing` (`decode`) | every stream and output; an AC-3 or E-AC-3 stream without JOC has nothing it could fill | `--on-error stop`, `--start`, `--metadata-only` and `--joc-tap` |
+| `--expected-seconds` (`verify`) | an AC-3 or E-AC-3 stream | a TrueHD stream; a length that is not from 0 to 1000000000 |
 | `--on-crc-error` | decode of an AC-3 or E-AC-3 stream, including object outputs and renders. AC-3 retains its checksum handling | a TrueHD stream, and `-p all` |
 | `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, `-p all` and `--metadata-only` |
 | `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, an object output and `--render` |

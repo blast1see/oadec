@@ -1803,7 +1803,8 @@ moves on by no more than half a turn. That is what a stream has where groups
 were cut out of it. In every other case the place is told and the length is
 not known (`null`):
 
-- Other bytes lie between the two groups. `verify`, and a decode under
+- Other bytes lie between the two groups, those of another programme among
+  them. `verify`, and a decode under
   `--on-crc-error decode`, hold a syncframe to the sync word after it and skip
   a sound one right before bytes of no frame, so that a group among those
   bytes may not be missing at all.
@@ -1824,8 +1825,11 @@ as a place of unknown length (`skipped_bytes`). At a change of the sampling
 frequency another stream begins, with a counter of its own; a decode that ends
 there tells nothing of what is behind it.
 
-An output is never filled there. The groups after the place follow the ones
-before it, and their object metadata stays on their samples.
+The groups after the place follow the ones before it, and their object
+metadata stays on their samples. `decode --fill-missing` puts silence there
+where the counters beside the place bear the length out, and nowhere in a
+stream without JOC or in one of several programmes
+([`truehd.md`](truehd.md#filling-what-is-missing)).
 
 ### The same container in a TrueHD access unit
 

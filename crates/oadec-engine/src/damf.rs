@@ -853,6 +853,9 @@ pub struct Options {
     /// for the default, which is to conceal it. An E-AC-3 decode has its own
     /// way with a bad frame, and is not to be handed one.
     pub on_error: Option<crate::decode::OnError>,
+    /// Write silence where the stream shows how much of it is missing
+    /// (`--fill-missing`; `docs/truehd.md`, *Filling what is missing*).
+    pub fill_missing: bool,
     /// Render the programme to a loudspeaker layout instead of writing it
     /// (`--render`); `None`, the default, writes the object output.
     pub render: Option<crate::render::RenderTo>,
@@ -918,6 +921,7 @@ impl Default for Options {
             warp: None,
             trim_mode: None,
             on_error: None,
+            fill_missing: false,
             render: None,
             split: false,
             threads: None,
@@ -926,6 +930,11 @@ impl Default for Options {
 }
 
 pub(crate) fn check_metadata_options(opts: &Options) -> Result<()> {
+    if opts.fill_missing
+        && (opts.metadata_only || opts.on_error == Some(crate::decode::OnError::Stop))
+    {
+        return Err(crate::calls::refusal(crate::api::FILL_KEEPS_THE_TIME));
+    }
     if opts.metadata_only {
         if opts.adm || opts.render.is_some() {
             return Err(crate::calls::refusal(
@@ -2531,6 +2540,7 @@ pub fn write(
     let mut session = Session::new(3, opts.keep_duplicates, Order::Stream);
     let on_error = opts.on_error.unwrap_or(crate::decode::OnError::Conceal);
     session.on_error(on_error);
+    session.fill_missing(opts.fill_missing);
     if opts.split {
         session.follow_changes();
     }
@@ -3338,6 +3348,7 @@ mod tests {
             warp: None,
             trim_mode: None,
             on_error: Some(crate::decode::OnError::Stop),
+            fill_missing: false,
             render: None,
             split: false,
             threads: None,

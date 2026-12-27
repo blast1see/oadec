@@ -855,7 +855,8 @@ Render's `object_output.losses` can also contain `render-*` keys for
 The other warning kinds are `clipping`, `layout_change`, `declared_loss`,
 `integrity`, `missing_samples` and `warnings_omitted`. A `missing_samples`
 warning says where a part of the programme is missing in `missing`, as the
-`delivery` lists it. Error kinds are `io`, `no_stream`,
+`delivery` lists it. An `integrity` warning has what the decode found wrong
+where no other says why the run exits 7. Error kinds are `io`, `no_stream`,
 `refused`, `error`, `member_failed` and `receiver_closed`. Error records
 carry a message chain. The `finish` record carries
 the exit code and ends the log; that of a decode also carries `delivery`,
