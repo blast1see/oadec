@@ -343,7 +343,11 @@ output and of `--render`, `verify --trace-fifo`, and the event log of
   power. An output under a new name is not forced there: the system writes it
   out in its own time, and one finished seconds before the power goes can be
   short or empty under its full name. Forcing it costs time and saves no
-  earlier file.
+  earlier file. Outputs that are moved one by one are all on the disk before
+  the first of them is moved: the presentations of `-p all` without a report,
+  the two streams of `thd-demux`, and the loss reports of the sets of
+  `--on-layout-change split`. One that cannot be forced there is a failed
+  write (below), and every earlier file stays.
 - **A run stopped from outside** leaves its `.oadec-*.tmp` file. Nothing reads
   it, and it can be deleted once no oadec runs in the folder.
 - **Files that belong together**, the mono files of `--split-mono`, the files

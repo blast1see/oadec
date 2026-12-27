@@ -628,6 +628,33 @@ fn r19_p2_the_loss_report_of_a_part_is_no_file_of_another_set() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The loss reports of the sets are on the disk before one of them takes its
+/// name: where that of the second set cannot get there, the first is not
+/// written either.
+#[test]
+fn r19_p2_the_loss_reports_of_the_parts_take_their_names_once_all_are_on_the_disk() {
+    let dir = temp("losses-no-disk");
+    let scene = fixture("authored-scene.mlp");
+    let both = [scene.clone(), fixture("truehd-20-44k.thd"), scene].concat();
+    let [first, second] =
+        ["l.fails-to-sync.json", "l.fails-to-sync.002.json"].map(|name| dir.join(name));
+    let mut args = vec!["--format", "damf", "--on-layout-change", "split"];
+    args.extend(["--loss-report", first.to_str().unwrap()]);
+    // the one of the first set is new, which nothing is asked of
+    std::fs::write(&second, b"old").unwrap();
+    let ran = decode(&dir, "both", &both, &args, &dir.join("film"));
+    let said = text(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2), "{said}");
+    assert!(said.contains("l.fails-to-sync.002.json"), "{said}");
+    assert!(!first.exists(), "{said}");
+    assert_eq!(std::fs::read(&second).unwrap(), b"old", "{said}");
+    std::fs::remove_file(&second).unwrap();
+    let ran = decode(&dir, "both", &both, &args, &dir.join("film"));
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
+    assert!(first.exists() && second.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Split of an object output is for a TrueHD stream: the object output of
 /// an E-AC-3 programme and a render refuse it, and an object output still
 /// refuses stop and fixed.

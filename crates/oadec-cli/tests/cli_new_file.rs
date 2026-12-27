@@ -1391,6 +1391,103 @@ fn r19_p1_a_presentation_that_cannot_be_written_takes_back_the_others() {
     }
 }
 
+/// Presentations whose names are taken are all on the disk before one of them
+/// takes its name: where the second cannot get there, all the old files stay,
+/// and nothing is said to be written. With a report each is a decode of its
+/// own. One that is new, or that is partial, is not put on the disk.
+#[test]
+fn r19_p2_a_presentation_that_does_not_reach_the_disk_takes_back_the_others() {
+    let whole = stream_file("truehd-51-88k.thd");
+    let changes = stream_file("truehd-20-44k.thd+truehd-51-88k.thd");
+    let short = temp("no-disk-in").join("short.thd");
+    let bytes = std::fs::read(&whole).unwrap();
+    std::fs::write(&short, &bytes[..bytes.len() - 5]).unwrap();
+    let (second, every) = ("o.fails-to-sync.p1-only", "o.fails-to-sync");
+    let all = &["-p", "all"][..];
+    for (k, (input, stem, options, old, code)) in [
+        (&whole, second, all, true, 2),
+        (&whole, second, &["-p", "all", "--split-mono"], true, 2),
+        (&whole, second, &["-p", "all", "--json"], true, 2),
+        (&whole, every, all, false, 0),
+        (&changes, every, all, true, 7),
+        (&short, every, all, true, 7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("{stem} {options:?} {old} {code}");
+        let dir = temp(&format!("no-disk{k}"));
+        // the names of the run, from one that is not to fail
+        let o = decode(input, false, &dir.join("o.wav"), options);
+        assert_ne!(o.status.code(), Some(2), "{case}");
+        let made: Vec<String> = names(&dir)
+            .iter()
+            .map(|n| n.replace(".partial", "").replacen('o', stem, 1))
+            .collect();
+        assert!(!made.is_empty() && (code != 2 || made.len() >= 2), "{case}");
+        for name in names(&dir) {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        for name in made.iter().filter(|_| old) {
+            std::fs::write(dir.join(name), OLD).unwrap();
+        }
+        let out = dir.join(format!("{stem}.wav"));
+        let o = decode(input, false, &out, options);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(code), "{case}: {said}");
+        let mut there = files(&dir);
+        if old && code != 2 {
+            for name in &made {
+                let kept = there.remove(&partial(&format!("{stem}.wav"), name));
+                assert!(kept.is_some(), "{case}: {name}: {said}");
+            }
+        }
+        assert!(there.keys().eq(&made), "{case}: {:?}", there.keys());
+        let alone = options.contains(&"--json");
+        for (name, bytes) in &there {
+            let stays = old && (!alone || name.contains(".p1."));
+            assert_eq!(bytes == OLD, stays, "{case}: {name}: {said}");
+        }
+        if code == 2 && !alone {
+            assert!(said.contains("writing "), "{case}: {said}");
+            assert!(!said.contains("presentation 0: "), "{case}: {said}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::remove_dir_all(short.parent().unwrap()).unwrap();
+}
+
+/// Of the two streams of a dump, one that does not get to the disk leaves
+/// both old files, as one that cannot be written does.
+#[test]
+fn r19_p2_a_core_that_does_not_reach_the_disk_leaves_both_old_files() {
+    let dir = temp("no-disk-core");
+    let (thd, core) = (dir.join("o.thd"), dir.join("o.fails-to-sync.ac3"));
+    let input = temp("no-disk-core-in").join("in.thd");
+    let bytes = std::fs::read(fixture("truehd-51-88k.thd")).unwrap();
+    std::fs::write(&input, &bytes).unwrap();
+    let run = || oadec(&["thd-demux", s(&input), "-o", s(&thd), "--core", s(&core)]);
+    assert_eq!(run().status.code(), Some(0), "new names are not forced");
+    for old in [&thd, &core] {
+        std::fs::write(old, OLD).unwrap();
+    }
+    // partial files take the place of none
+    std::fs::write(&input, &bytes[..bytes.len() - 5]).unwrap();
+    assert_eq!(run().status.code(), Some(0), "partial files are not forced");
+    for name in ["o.partial.thd", "o.fails-to-sync.partial.ac3"] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    std::fs::write(&input, &bytes).unwrap();
+    let o = run();
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    let there = files(&dir);
+    assert_eq!(there.len(), 2, "{:?}", there.keys());
+    assert!(there.values().all(|b| b == OLD), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(input.parent().unwrap()).unwrap();
+}
+
 /// A report that is a second name of a file of the output is refused where
 /// another program keeps the file to itself too, before anything is written.
 #[cfg(windows)]
