@@ -793,7 +793,9 @@ fn keep_set(
             .zip(&asked)
             .map(|(file, asked)| match &file.temp {
                 Some(_) => numbered_partial(asked, false, k),
-                None => asked.clone(),
+                // it stays where an earlier number left it, or where it is
+                // written as it is opened
+                None => file.asked.clone(),
             })
             .collect();
         let mut wanted = files.iter().zip(&names).filter(|(f, _)| !f.is_direct());
@@ -2210,6 +2212,45 @@ mod tests {
             std::fs::read(dir.join("film.atmos.metadata")).unwrap(),
             b"stays"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Where a partial set cannot be moved onto its first number and a file
+    /// of it cannot be moved back, the set of the next number names that file
+    /// where it is, and no file of the set that was there before.
+    #[test]
+    fn r19_p2_a_partial_set_names_a_file_an_earlier_number_kept() {
+        let dir = temp("set-kept");
+        let film = dir.join("film");
+        settle(vec![damf_set(&film, "old")], None, |_| false);
+        let stuck = dir.join("film.partial.atmos.metadata");
+        let audio = dir.join("film.partial.atmos.audio");
+        let on = move |what: &str, from: &Path, to: &Path| {
+            if what == "move" && (to == audio || from == stuck) {
+                return Err(refused());
+            }
+            Ok(())
+        };
+        let settled = with_steps(on, || {
+            settle(vec![damf_set(&film, "new")], Some(Cut::Input), |_| false)
+        });
+        assert_eq!(set_at(&dir, "film.partial-2"), Ok(Some("new".into())));
+        assert_eq!(set_at(&dir, "film.partial"), Ok(None));
+        assert_eq!(set_at(&dir, "film"), Ok(Some("old".into())));
+        let there: Vec<String> = settled
+            .delivered
+            .iter()
+            .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            there,
+            [
+                "film.partial-2.atmos",
+                "film.partial.atmos.metadata",
+                "film.partial-2.atmos.audio"
+            ]
+        );
+        assert_eq!(names(&dir).len(), 6, "{:?}", names(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

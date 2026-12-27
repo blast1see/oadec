@@ -10053,6 +10053,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-spatial/src/staged.rs',
      '            whole: true,\n            files,',
      '            whole: false,\n            files,'),
+    ('r19-p2-a-partial-set-names-a-file-of-the-old-one',
+     'crates/oadec-spatial/src/staged.rs',
+     '                None => file.asked.clone(),',
+     '                None => asked.clone(),'),
 ]
 
 
