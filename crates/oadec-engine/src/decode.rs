@@ -977,7 +977,13 @@ pub fn print_concealment(
 /// Notes what concealment did in a verdict: a decode that stood silence in
 /// for damage, or filled a gap, did not deliver the stream as it was.
 pub fn note_concealment(c: &Concealment, f: &mut Findings) {
-    f.note(c.units, "access units concealed with silence");
+    let units = "access units concealed with silence";
+    if c.regions == 0 || c.in_region {
+        // the last unit can be shorter than the silence for it
+        f.note(c.units, units);
+    } else {
+        f.note_in_place(c.units, units);
+    }
     f.note(c.gaps_filled, "gaps filled with silence");
     f.note(c.gaps_unfilled.len() as u64, "gaps left unfilled");
     c.missing.tell(f);
@@ -1744,6 +1750,7 @@ pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) 
         }
     }
     let findings = decoded.findings_for(Some((source, err)))?;
+    source.record().found(None, &findings);
     Ok(findings.report_clean(err)?)
 }
 
@@ -1978,6 +1985,10 @@ pub fn run_every(
                 if output.extension().is_none() {
                     file.ends_in_a_label();
                 }
+                if let Ok(id) = u8::try_from(p) {
+                    file.of_member(id);
+                    source.record().member(id);
+                }
                 every.push(Written {
                     presentation: p,
                     file,
@@ -2160,6 +2171,7 @@ pub fn run_every(
         if let Some(stop) = &w.stopped {
             stop.note(&mut f);
         }
+        source.record().found(u8::try_from(w.presentation).ok(), &f);
         let verdict = f.report(err)?;
         worst = match (worst, verdict) {
             (Verdict::Faulty, _) | (_, Verdict::Faulty) => Verdict::Faulty,

@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink, Verdict};
+use oadec_engine::integrity::{OutputFile, Reason, Record, WrittenOutput};
 use oadec_engine::output::{Clipping, Converter, Cut, NewFile, PcmForm};
 use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
 use oadec_engine::stream::{
@@ -323,6 +324,39 @@ impl Drop for Parts {
     }
 }
 
+/// The samples that went to standard output.
+#[derive(Default)]
+struct Streamed {
+    /// 0 until the output opened.
+    rate: u32,
+    frame_bytes: u64,
+    /// Bytes of the samples, as the decode handed them over.
+    taken: u64,
+    cut: Option<Reason>,
+}
+
+impl Streamed {
+    /// Records the output as that of a file is: one that did not open, or was
+    /// cut before its first sample, is none.
+    fn record(&self, record: &Record) {
+        if self.rate == 0 || (self.taken == 0 && self.cut.is_some()) {
+            return;
+        }
+        let file = OutputFile {
+            asked: pipe::STDOUT.into(),
+            path: pipe::STDOUT.into(),
+            partial: None,
+        };
+        let output = WrittenOutput {
+            files: vec![file],
+            samples: self.taken / self.frame_bytes.max(1),
+            rate: self.rate,
+            cut: self.cut,
+        };
+        record.written(None, output);
+    }
+}
+
 /// What the samples and the events of a decode are written to.
 struct Sink<'a> {
     target: Target,
@@ -335,6 +369,8 @@ struct Sink<'a> {
     events: Vec<StreamEvent>,
     /// Bytes written to standard output.
     written: u64,
+    /// The samples of standard output, as they are recorded.
+    streamed: Streamed,
     /// The fill of a hybrid-transform coupling channel, where given, and the
     /// dither, until the stream has told what it is and the fill is said
     /// ([`crate::args::aht_coupling_fill_said`]).
@@ -410,6 +446,8 @@ impl StreamSink for Sink<'_> {
                     Target::Stdout(out, converter) => {
                         let written = self.form.written(spec);
                         *converter = Converter::new(spec.sample, written.sample);
+                        self.streamed.rate = spec.rate;
+                        self.streamed.frame_bytes = frame_bytes(spec) as u64;
                         if self.form.container.states_the_channels() {
                             let header = stream_wave_header(written);
                             out.write_all(&header).map_err(Self::stdout_error)?;
@@ -440,8 +478,13 @@ impl StreamSink for Sink<'_> {
             StreamEvent::Finding(f) => crate::events::finding(f, None),
             StreamEvent::ConfigChange { what, policy, .. } => {
                 crate::events::warning("layout_change", what, None);
-                if let (Target::File(parts), LayoutChange::Stop) = (&mut self.target, policy) {
-                    parts.ends_early(Cut::Layout);
+                if *policy == LayoutChange::Stop {
+                    match &mut self.target {
+                        Target::File(parts) => parts.ends_early(Cut::Layout),
+                        Target::Stdout(..) => {
+                            self.streamed.cut = Some(Reason::Cut(Cut::Layout));
+                        }
+                    }
                 }
             }
         }
@@ -463,6 +506,7 @@ impl StreamSink for Sink<'_> {
                 };
                 out.write_all(bytes).map_err(Self::stdout_error)?;
                 self.written += bytes.len() as u64;
+                self.streamed.taken += frame.bytes.len() as u64;
             }
         }
         Ok(())
@@ -512,11 +556,10 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         asked.report.as_deref(),
         asked.pipeline_stats.as_deref(),
     )?;
-    let reader = if to_stdout {
-        reader
-    } else {
-        input.follow(reader)
-    };
+    crate::outcome::recorded_in(input.record());
+    // the guard of an output to a file looks at the end of a file input; the
+    // samples of a pipe have none
+    let reader = input.follow(reader);
     let target = if to_stdout {
         Target::Stdout(BufWriter::with_capacity(1 << 20, io::stdout().lock()), None)
     } else {
@@ -546,12 +589,26 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         err,
         events: Vec::new(),
         written: 0,
+        streamed: Streamed::default(),
         aht_coupling_fill: Some((asked.fill_given, asked.pcm.dither)),
     };
     let decoded = decode_reader(reader, options, &mut sink).and_then(|end| {
         sink.finish()?;
+        if sink.streamed.cut.is_none() && input.input_is_cut() {
+            sink.streamed.cut = Some(Reason::Cut(Cut::Input));
+        }
         Ok(end)
     });
+    if to_stdout {
+        if let Err(e) = &decoded {
+            sink.streamed.cut = Some(if pipe::receiver_closed(e) {
+                Reason::ReceiverClosed
+            } else {
+                Reason::Cut(Cut::Decode)
+            });
+        }
+        sink.streamed.record(input.record());
+    }
     let end = match decoded {
         Ok(end) => end,
         Err(e) if to_stdout && pipe::receiver_closed(&e) => {
@@ -560,6 +617,8 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
                 "stopped: the receiver closed standard output after {} bytes",
                 sink.written
             )?;
+            let chain = [pipe::RECEIVER_CLOSED.to_owned()];
+            crate::outcome::failed("receiver_closed", &chain, EXIT_RECEIVER_CLOSED);
             return Ok(ExitCode::from(EXIT_RECEIVER_CLOSED));
         }
         Err(e) => {
@@ -580,6 +639,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             return Err(oadec_engine::output::carrying(e, lines));
         }
     };
+    input.record().found(None, &end.findings);
     let parts = match &sink.target {
         Target::File(parts) => parts.made.clone(),
         Target::Stdout(..) => Vec::new(),
@@ -610,10 +670,15 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     if let Some(c) = clipped {
         report["clipped"] = clipped_json(&c);
     }
+    report["delivery"] = input.record().delivery().to_json();
+    let printed = asked
+        .report
+        .as_ref()
+        .is_some_and(|path| path.as_os_str() == pipe::STDOUT);
     if let Some(path) = &asked.report {
         let text = format!("{report:#}\n");
-        if path.as_os_str() == pipe::STDOUT {
-            io::stdout().write_all(text.as_bytes())?;
+        if printed {
+            crate::outcome::document(text);
         } else {
             write_report(&input, path, text.as_bytes())?;
         }
@@ -624,18 +689,13 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         for line in &said {
             writeln!(err, "{line}")?;
         }
-        let line = format!("{report}\n");
-        if to_stdout {
-            err.write_all(line.as_bytes())?;
-        } else {
-            io::stdout().write_all(line.as_bytes())?;
-        }
+        crate::outcome::document(format!("{report}\n"));
         return Ok(ExitCode::from(verdict.exit_code()));
     }
     // what a decode to a file prints on stdout goes to stderr when the
-    // samples take stdout
+    // samples, the log or the report take stdout
     let mut stdout = io::stdout();
-    if to_stdout || crate::events::stdout() {
+    if to_stdout || printed || crate::events::stdout() {
         let mut out = Vec::new();
         end.print_summary(&mut out, &mut *err)?;
         err.write_all(&out)?;

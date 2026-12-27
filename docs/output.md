@@ -50,7 +50,8 @@ same base name stays as it was ([below](#when-output-files-open)). A decode
 that could not go on leaves no file in this mode, where a complete one leaves
 partial output.
 
-On TrueHD, this mode checks parity and CRC wherever the directory declares them.
+On TrueHD, this mode checks parity and CRC wherever the directory declares them,
+and the timing for invalid seamless branches.
 An unchecked segment without a trailer can still be read when its last word
 could discard samples or a declared restart is beyond the first block. Those
 cases read at most one buffered major-sync interval of object audio blocks.
@@ -324,15 +325,15 @@ results. A destination that refers to the named input file is refused,
 including through a link.
 
 **The file that is there stays until the new one is whole.** Samples, renders,
-DAMF sets, ADM files, the reports of a decode to samples, `--pipeline-stats`,
+DAMF sets, ADM files, the reports of a decode, `--pipeline-stats`,
 `--loss-report` and the streams of `repair`, `thd-demux` and the `eac3-*`
 commands are written to a new file in the folder of the output,
 `.oadec-<process>-<n>.tmp`.
 Once the last byte and the sizes in the header are written, the file is moved
 onto its name. A run that fails, or that is stopped from outside (Ctrl+C, a
-process killed), leaves the earlier file byte for byte as it was. Still written in place are the `--report` of an object
-output and of `--render`, `verify --trace-fifo`, and the event log of
-`--events`, which is read while it is written.
+process killed), leaves the earlier file byte for byte as it was. Still
+written in place are `verify --trace-fifo` and the event log of `--events`,
+which is read while it is written.
 
 - **Space.** Until the move the disk holds the old file and the new one: an
   output that replaces one of its size needs its size free.

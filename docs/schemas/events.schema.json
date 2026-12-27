@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "oadec event log record (version 1)",
+  "description": "Fields can be added without a new version: a reader passes over those it does not know.",
   "$defs": {
     "member": {
       "type": "object",
@@ -8,6 +9,68 @@
       "properties": {
         "kind": {"enum": ["presentation", "programme"]},
         "id": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "delivery": {
+      "description": "What the run delivered: the one field that says whether the output can be used, and as what. See exit-codes.md, The state of a delivery.",
+      "type": "object",
+      "required": ["status", "reason", "files", "length"],
+      "properties": {
+        "status": {"enum": ["complete", "damaged", "partial", "failed"]},
+        "reason": {"$ref": "#/$defs/cut"},
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["asked", "path", "partial"],
+            "properties": {
+              "asked": {"description": "The name asked for; - is standard output", "type": "string"},
+              "path": {"description": "The name the file has", "type": "string"},
+              "partial": {"$ref": "#/$defs/cut"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "length": {
+          "type": "object",
+          "required": ["samples", "seconds", "exact", "missing_count", "missing"],
+          "properties": {
+            "samples": {"description": "Samples per channel; of several members, those of the longest", "type": "integer", "minimum": 0},
+            "seconds": {"type": "number", "minimum": 0},
+            "exact": {"description": "The output is as long as the programme", "type": "boolean"},
+            "missing_count": {"type": "integer", "minimum": 0},
+            "missing": {
+              "description": "The first missing parts; of a run of several members, each member lists its own",
+              "type": "array",
+              "maxItems": 256,
+              "items": {"$ref": "#/$defs/missing"}
+            },
+            "flushed_tail_samples": {
+              "description": "The last samples of an output of JOC objects, reconstructed with silence after the end of the stream",
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "cut": {
+      "description": "Why an output is partial, or null",
+      "enum": ["input_cut", "layout_change", "decode_stopped", "name_held", "receiver_closed", "member_failed", null]
+    },
+    "missing": {
+      "description": "A part of the programme the stream does not hold",
+      "type": "object",
+      "required": ["byte_offset", "sample", "samples", "filled", "basis"],
+      "properties": {
+        "byte_offset": {"description": "The first byte of the unit after it, in the input", "type": "integer", "minimum": 0},
+        "sample": {"description": "The first sample after it, per channel, in the output; null where no output says it", "type": ["integer", "null"], "minimum": 0},
+        "samples": {"description": "Its length per channel; null where the stream does not settle it", "type": ["integer", "null"], "minimum": 1},
+        "filled": {"description": "The output holds silence of that length in its place", "type": "boolean"},
+        "basis": {"enum": ["joc_sequence_counter", "output_timing", "skipped_bytes"]}
       },
       "additionalProperties": false
     }
@@ -116,6 +179,7 @@
         },
         "severity": {"enum": ["info", "warning", "error", "fatal"]},
         "member": {"$ref": "#/$defs/member"},
+        "missing": {"$ref": "#/$defs/missing"},
         "omitted_kind": {"type": "string"},
         "omitted": {"type": "integer", "minimum": 1}
       },
@@ -178,7 +242,8 @@
             7,
             141
           ]
-        }
+        },
+        "delivery": {"$ref": "#/$defs/delivery"}
       },
       "additionalProperties": false
     }

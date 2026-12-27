@@ -638,6 +638,19 @@ that the decoder relies on. Clause numbers refer to that document.
   the splice and gap rows of round 8 this is what made `dolby` the default
   (round 10, decided apart from the exam; `standard` is the decode of 0.12.0).
   `docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`.
+- **The end of a stream.** The filter bank (577 samples) and the operator on
+  the lowest subband (640) hold the objects back by 1,217 samples together,
+  so the last 1,217 samples of the programme would come out of the subbands
+  of a frame that does not exist. The objects are flushed with silence after
+  the end, and so are as long as the core. Dolby's decoder ends its objects
+  that much earlier. Against the lossless source of one encode the flushed
+  samples are 31 dB nearer than the silence of an output that is cut there;
+  over about the last 130 samples, objects of low frequency content end up to
+  22 dB louder than the decode of a stream that goes on. So the tail is kept,
+  and the reports give its length as `flushed_tail_samples`
+  ([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)): cut that much to
+  have the samples that the stream alone decides. With `--joc-low-fir` the
+  length is that of the filter given, and the reports leave it out.
 - **The LFE** is not part of JOC (table 47, note); it comes from the core
   decode and is aligned with the objects by delaying the objects' start by
   the filter bank delay.
