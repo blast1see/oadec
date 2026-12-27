@@ -117,7 +117,7 @@ page ([`testing-tools.md`](testing-tools.md)).
 
 The output is still written, and one of full length takes the name asked for.
 Output that lacks a part of the programme is kept beside that name, as
-`film.partial.wav`, and leaves the file that was there alone; the exit code is
+`film.partial.wav` or the DAMF set `film.partial`, and leaves what was there alone; the exit code is
 the one the run has either way
 ([`output.md`](output.md#when-output-files-open)). A TrueHD access unit that does
 not decode is written too, as silence in its place, so the programme keeps its
@@ -226,7 +226,7 @@ core itself are others, the samples end, damage or not.
 
 An AC-3 family stream whose sampling frequency changes ends any output there,
 to a file too and under `fixed`, exit 7 (`program.rate_change`,
-[`eac3.md`](eac3.md)), and a file of samples, a render too, is then partial
+[`eac3.md`](eac3.md)), and the file, a render too, or the set is then partial
 ([`output.md`](output.md)); `split` begins a part, and follows it as below. A damaged first frame that is
 decoded all the same says the rate of the output, which then ends at the next
 sound frame of another. An object output counts nothing behind the point it

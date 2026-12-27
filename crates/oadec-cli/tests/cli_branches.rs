@@ -752,7 +752,16 @@ fn check_adm_events(wav: &[u8], expected: &[(usize, bool)], rate: u32) {
     }
 }
 
-fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], rate: u32) {
+fn check_objects(
+    dir: &Path,
+    input: &Input<'_>,
+    scene: &Scene,
+    order: &[usize],
+    rate: u32,
+    stops: bool,
+) {
+    let mark = if stops { ".partial" } else { "" };
+    let written = |base: &str, end: &str| dir.join(format!("{base}{mark}{end}"));
     let expected_pcm = scene.expected_pcm(order, 3);
     let events = object_events(order, scene.spa);
     let mut previous = None;
@@ -788,8 +797,8 @@ fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], 
             "{}",
             input.label
         );
-        let caf = std::fs::read(dir.join("objects.atmos.audio")).unwrap();
-        let wav = std::fs::read(dir.join("adm.wav")).unwrap();
+        let caf = std::fs::read(written("objects", ".atmos.audio")).unwrap();
+        let wav = std::fs::read(written("adm", ".wav")).unwrap();
         assert!(
             object_pcm(&caf, true) == expected_pcm,
             "{} DAMF",
@@ -800,9 +809,9 @@ fn check_objects(dir: &Path, input: &Input<'_>, scene: &Scene, order: &[usize], 
             "{} ADM",
             input.label
         );
-        assert!(!dir.join("meta.atmos.audio").exists());
-        let metadata = std::fs::read_to_string(dir.join("objects.atmos.metadata")).unwrap();
-        let metadata_only = std::fs::read_to_string(dir.join("meta.atmos.metadata")).unwrap();
+        assert!(!written("meta", ".atmos.audio").exists());
+        let metadata = std::fs::read_to_string(written("objects", ".atmos.metadata")).unwrap();
+        let metadata_only = std::fs::read_to_string(written("meta", ".atmos.metadata")).unwrap();
         check_damf_events(&metadata, &events);
         check_damf_events(&metadata_only, &events);
         check_adm_events(&wav, &events, rate);
@@ -902,7 +911,7 @@ fn check_rate(rate: u32) {
         let order = edit.retained(units);
         verify_edit(edit, &input, scene);
         check_pcm(&dir, &input, scene, &order, false);
-        check_objects(&dir, &input, scene, &order, rate);
+        check_objects(&dir, &input, scene, &order, rate, false);
         check_render(&dir, &input, scene, &order, false);
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -938,7 +947,7 @@ fn a_rate_change_leaves_the_prefix_on_its_own_sample_clock() {
     assert_eq!(findings(&report, "config.changed"), [(16, 2)], "{report}");
     let order: Vec<_> = (0..16).collect();
     check_pcm(&dir, &input, &before, &order, true);
-    check_objects(&dir, &input, &before, &order, 48_000);
+    check_objects(&dir, &input, &before, &order, 48_000, true);
     check_render(&dir, &input, &before, &order, true);
     let split = input.decode(
         &dir.join("split.pcm"),
@@ -1336,7 +1345,7 @@ fn units_missing_beside_a_seamless_branch_keep_samples_and_events_together() {
             assert_eq!(missing(&report), expected, "{}: {report}", input.label);
             check_gaps(&input, &report);
             check_pcm(&dir, &input, &scene, &order, false);
-            check_objects(&dir, &input, &scene, &order, 48_000);
+            check_objects(&dir, &input, &scene, &order, 48_000, false);
             check_render(&dir, &input, &scene, &order, false);
             if announced && harm == Some(Harm::Unframed) && at == RESTART {
                 let out = dir.join("said.pcm");

@@ -27,6 +27,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use oadec_emdf::oamd::{BedChannel, Gain};
+use oadec_engine::output::{OutputGuard, carrying};
 use oadec_spatial::damf::{DamfError, DamfOptions, DamfWriter};
 use oadec_spatial::program::{ElementState, Event, ObjectState, Program, WarpMode, zones_name};
 use serde::{Deserialize, Serialize};
@@ -226,12 +227,22 @@ fn object_state(e: &SceneEvent) -> ObjectState {
     }
 }
 
+/// `e`, with the files of the set that could not be taken back, which are said
+/// before it.
+fn taken_back(e: DamfError) -> anyhow::Error {
+    match e {
+        DamfError::NotTakenBack { error, lines } => carrying(error.into(), lines),
+        e => e.into(),
+    }
+}
+
 /// Writes `<base>.atmos`, `.atmos.metadata` and `.atmos.audio` from a scene.
 pub fn run(scene_path: &Path, base: &Path) -> Result<()> {
-    let scene: Scene = serde_json::from_reader(BufReader::new(
-        File::open(scene_path).with_context(|| format!("opening {}", scene_path.display()))?,
-    ))
-    .with_context(|| format!("reading {}", scene_path.display()))?;
+    let file =
+        File::open(scene_path).with_context(|| format!("opening {}", scene_path.display()))?;
+    let input = OutputGuard::for_open_input(&file)?;
+    let scene: Scene = serde_json::from_reader(BufReader::new(file))
+        .with_context(|| format!("reading {}", scene_path.display()))?;
 
     if scene.objects.is_empty() {
         bail!("the scene has no objects");
@@ -318,14 +329,7 @@ pub fn run(scene_path: &Path, base: &Path) -> Result<()> {
             ..DamfOptions::default()
         },
     )
-    .map_err(|e| match e {
-        // a file made before the one that could not be made, and that
-        // could not be taken back, is said before the error
-        DamfError::NotTakenBack { error, lines } => {
-            oadec_engine::output::carrying(error.into(), lines)
-        }
-        e => e.into(),
-    })?;
+    .map_err(taken_back)?;
 
     // metadata first: every element states itself at sample 0, then changes
     let bed_count = program.bed_channels().len();
@@ -382,7 +386,14 @@ pub fn run(scene_path: &Path, base: &Path) -> Result<()> {
         }
         writer.write_frame(&row)?;
     }
-    let summary = writer.finish()?;
+    let (summary, closed) = writer.seal().map_err(taken_back)?;
+    let settled = input.settle(vec![closed], None);
+    if let Some(e) = settled.error {
+        return Err(carrying(e.into(), settled.lines));
+    }
+    for line in settled.lines {
+        eprintln!("{line}");
+    }
     eprintln!(
         "authored {} elements ({} bed + {} objects), {} frames, {} events -> {}.atmos",
         elements,

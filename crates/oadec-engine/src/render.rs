@@ -791,12 +791,6 @@ impl RenderWriter {
         self.out.write(&self.bytes)
     }
 
-    /// The files the render made: its file, or the mono file of each
-    /// channel; what a refused stream takes away.
-    pub(crate) fn paths(&self) -> &[PathBuf] {
-        self.out.paths()
-    }
-
     /// The input of the render: its files are partial where it ends inside a
     /// unit.
     pub(crate) fn of_input(&mut self, input: &crate::output::OutputGuard) {

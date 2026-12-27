@@ -113,6 +113,8 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
                     && object
                     && let Some(report) = loss_report
                 {
+                    // the report of a part can have the name of a set
+                    ends.extend(audio.iter().cloned());
                     reports.extend(
                         generated_paths(std::slice::from_ref(report), &ends, true, false, None)?
                             .into_iter()

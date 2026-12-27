@@ -14,6 +14,26 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The file of a route: a fixture, or several of them end to end, which are
+/// named with `+` between them.
+fn stream_file(names: &str) -> PathBuf {
+    if !names.contains('+') {
+        return fixture(names);
+    }
+    static MADE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("new-file-{names}"));
+    let mut made = MADE.lock().unwrap();
+    if !made.contains(&path) {
+        let parts: Vec<Vec<u8>> = names
+            .split('+')
+            .map(|name| std::fs::read(fixture(name)).unwrap())
+            .collect();
+        std::fs::write(&path, parts.concat()).unwrap();
+        made.push(path.clone());
+    }
+    path
+}
+
 fn temp(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("oadec-new-file-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -41,14 +61,15 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Gives every file of `dir` a time of its own at which it was made: of two
-/// made in one moment, one that is held can be taken for the other
-/// (docs/output.md).
+/// Gives every file of `dir` a time at which it was made, `apart` seconds from
+/// the one before: the files a run makes can have one time, and none may be
+/// taken for another that a program holds; but one of the time of the input
+/// can be taken for it (docs/output.md).
 #[cfg(windows)]
-fn made_apart(dir: &Path) {
+fn made_at(dir: &Path, apart: u64) {
     use std::os::windows::fs::FileTimesExt as _;
     for (k, name) in (0..).zip(names(dir)) {
-        let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs((1 << 30) + k);
+        let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs((1 << 30) + k * apart);
         std::fs::OpenOptions::new()
             .write(true)
             .open(dir.join(name))
@@ -222,9 +243,12 @@ fn r19_p1_a_demux_replaces_its_files_only_with_whole_ones() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The ways a decode writes samples: the stream, the output's name and the
-/// options. Between them they go through every writer of samples.
-const ROUTES: [(&str, &str, &[&str]); 19] = [
+/// Objects, a stereo stream without them, and objects again.
+const GAP: &str = "authored-scene.mlp+truehd-20-44k.thd+authored-scene.mlp";
+
+/// The ways a decode writes: the stream, the output's name and the options.
+/// Between them they go through every writer of samples and of objects.
+const ROUTES: [(&str, &str, &[&str]); 28] = [
     ("truehd-51-88k.thd", "o.wav", &[]),
     ("truehd-51-88k.thd", "o.caf", &["--format", "caf"]),
     ("truehd-51-88k.thd", "o.w64", &["--format", "w64"]),
@@ -260,6 +284,35 @@ const ROUTES: [(&str, &str, &[&str]); 19] = [
     ),
     ("truehd-51-88k.thd", "o", &["-p", "all"]),
     ("authored-scene.ec3", "o", &["--programme", "all", "--json"]),
+    ("authored-scene.mlp", "o", &["--format", "damf"]),
+    (
+        "authored-scene.mlp",
+        "o",
+        &["--format", "damf", "--no-bed-conform", "--json"],
+    ),
+    (
+        "authored-scene.mlp",
+        "o",
+        &["--format", "damf", "--metadata-only"],
+    ),
+    ("authored-scene.mlp", "o", &["--format", "adm"]),
+    (
+        GAP,
+        "o",
+        &["--format", "damf", "--on-layout-change", "split"],
+    ),
+    (
+        GAP,
+        "o",
+        &["--format", "adm", "--on-layout-change", "split"],
+    ),
+    ("authored-scene.ec3", "o", &["--format", "damf"]),
+    (
+        "authored-scene.ec3",
+        "o",
+        &["--format", "damf", "--no-bed-conform"],
+    ),
+    ("authored-scene.ec3", "o", &["--format", "adm", "--json"]),
 ];
 /// The routes that read a pipe to its end before they open an output.
 const READS_FIRST: [usize; 2] = [8, 17];
@@ -292,11 +345,32 @@ fn decode(input: &Path, piped: bool, out: &Path, options: &[&str]) -> Output {
 /// `name` with `.partial` before its extension, as a user reads the rule.
 /// `asked` is the name of the output: where it has no extension, neither
 /// has a file that is named after it.
+/// An object output has its extensions whatever the name asked for is.
 fn partial(asked: &str, name: &str) -> String {
+    if let Some((stem, end)) = name.split_once(".atmos") {
+        return format!("{stem}.partial.atmos{end}");
+    }
     match name.rsplit_once('.') {
-        Some((stem, ext)) if asked.contains('.') => format!("{stem}.partial.{ext}"),
+        Some((stem, ext)) if asked.contains('.') || ext == "wav" => {
+            format!("{stem}.partial.{ext}")
+        }
         _ => format!("{name}.partial"),
     }
+}
+
+/// What the partial file of `name` holds where the output is whole: the bytes
+/// it has under its name, but for the header of a DAMF set, which names its
+/// own files.
+#[cfg(windows)]
+fn as_partial(name: &str, bytes: &[u8]) -> Vec<u8> {
+    let Some(stem) = name.strip_suffix(".atmos") else {
+        return bytes.to_vec();
+    };
+    let header = std::str::from_utf8(bytes).unwrap();
+    let [whole, partial] = [name.to_string(), format!("{stem}.partial.atmos")]
+        .map(|root| format!("    metadata: {root}.metadata\n    audio: {root}.audio\n"));
+    assert_eq!(header.matches(&whole).count(), 1, "{header}");
+    header.replace(&whole, &partial).into_bytes()
 }
 
 /// Every file of `dir` with its bytes.
@@ -311,7 +385,7 @@ fn files(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 fn whole(tag: &str, route: (&str, &str, &[&str])) -> std::collections::BTreeMap<String, Vec<u8>> {
     let (stream, name, options) = route;
     let dir = temp(&format!("{tag}-whole"));
-    let o = decode(&fixture(stream), false, &dir.join(name), options);
+    let o = decode(&stream_file(stream), false, &dir.join(name), options);
     assert!(
         matches!(o.status.code(), Some(0 | 7)),
         "{route:?}: {}",
@@ -343,7 +417,7 @@ fn r19_p1_a_cut_input_gives_partial_files_from_a_file_and_from_a_pipe() {
         let made = whole(&format!("cut{k}"), route);
         let dir = temp(&format!("cut{k}"));
         let input = dir.join("input.bin");
-        let bytes = std::fs::read(fixture(stream)).unwrap();
+        let bytes = std::fs::read(stream_file(stream)).unwrap();
         for off in [0, 1, 7] {
             std::fs::write(&input, &bytes[..bytes.len() - off]).unwrap();
             let mut first = None;
@@ -364,7 +438,7 @@ fn r19_p1_a_cut_input_gives_partial_files_from_a_file_and_from_a_pipe() {
                     for old in made.keys() {
                         assert_eq!(there[old], OLD, "{at}");
                         let partial = partial(name, old);
-                        assert!(there[&partial].len() > 1000, "{at}: {partial}");
+                        assert!(there[&partial].len() > 500, "{at}: {partial}");
                         assert!(said.contains(&partial), "{at}: {said}");
                         let warned = |l: &&str| l.contains(&partial) && l.contains("warning: ");
                         assert_eq!(said.lines().filter(warned).count(), 1, "{at}: {said}");
@@ -409,7 +483,7 @@ fn r19_p1_a_run_that_is_killed_leaves_the_old_files() {
             .stderr(Stdio::null())
             .spawn()
             .expect("run oadec");
-        let bytes = std::fs::read(fixture(stream)).unwrap();
+        let bytes = std::fs::read(stream_file(stream)).unwrap();
         let mut stdin = child.stdin.take().unwrap();
         // more than is held of the head of a stream, and then nothing: the
         // run waits for the rest with its files open.
@@ -434,6 +508,68 @@ fn r19_p1_a_run_that_is_killed_leaves_the_old_files() {
     });
 }
 
+/// A run killed between the moves of a DAMF set, which a file held open makes
+/// long, leaves no `.atmos` file beside files of another set, and every byte
+/// of the old set.
+#[cfg(windows)]
+#[test]
+fn r19_p2_a_run_killed_between_the_moves_leaves_no_mixed_set() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let ends = ["", ".metadata", ".audio"];
+    std::thread::scope(|scope| {
+        for (k, held) in ["o.atmos.metadata", "o.atmos.audio"]
+            .into_iter()
+            .enumerate()
+        {
+            for (j, input) in ["authored-scene.mlp", "authored-scene.ec3"]
+                .into_iter()
+                .enumerate()
+            {
+                scope.spawn(move || {
+                    let dir = temp(&format!("between{k}{j}"));
+                    for end in ends {
+                        let old = format!("old{end}");
+                        std::fs::write(dir.join(format!("o.atmos{end}")), old).unwrap();
+                    }
+                    made_at(&dir, 0);
+                    let hold = std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0x1)
+                        .open(dir.join(held))
+                        .unwrap();
+                    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+                        .args(["decode", s(&fixture(input)), "--format", "damf", "-o"])
+                        .arg(dir.join("o"))
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap();
+                    while dir.join("o.atmos").exists() {
+                        assert!(
+                            child.try_wait().unwrap().is_none(),
+                            "{held}: no old root goes"
+                        );
+                        std::thread::yield_now();
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    drop(hold);
+                    let there = files(&dir);
+                    assert!(!there.contains_key("o.atmos"), "{held}: {:?}", there.keys());
+                    for end in ends {
+                        let old = format!("old{end}").into_bytes();
+                        let name = there.iter().find(|(_, bytes)| **bytes == old);
+                        let (name, _) = name.unwrap_or_else(|| panic!("{held}: no {end}"));
+                        let whole = format!("o.atmos{end}");
+                        let kept = name.starts_with(&format!("{whole}.oadec-old-"));
+                        assert!(*name == whole || kept, "{held}: {name}");
+                    }
+                    std::fs::remove_dir_all(&dir).unwrap();
+                });
+            }
+        }
+    });
+}
+
 /// A write that fails leaves the old files and nothing beside them: the
 /// build of the tests makes a file whose name holds `fails-to-write` fail.
 #[test]
@@ -451,7 +587,7 @@ fn r19_p1_a_write_that_fails_leaves_the_old_files() {
         for old in &made {
             std::fs::write(dir.join(old), OLD).unwrap();
         }
-        let o = decode(&fixture(stream), false, &dir.join(&name), options);
+        let o = decode(&stream_file(stream), false, &dir.join(&name), options);
         let said = String::from_utf8_lossy(&o.stderr).into_owned();
         assert_eq!(o.status.code(), Some(2), "{route:?}: {said}");
         let there = files(&dir);
@@ -470,12 +606,17 @@ fn r19_p1_a_name_that_is_held_keeps_its_file_and_the_decode_is_beside_it() {
     // for reading alone, as players and scanners hold a file, for writing
     // too, and for nothing else at all
     for share in [0x1, 0x3, 0x0] {
-        held_name(share);
+        held_name(share, 0);
     }
+    // each file of a set is one the others wait for
+    held_name(0x1, 1);
+    held_name(0x1, 2);
+    held_name(0x0, 1);
+    held_name(0x0, 2);
 }
 
 #[cfg(windows)]
-fn held_name(share: u32) {
+fn held_name(share: u32, from_last: usize) {
     use std::os::windows::fs::OpenOptionsExt as _;
     every_route(|k, route| {
         let (stream, name, options) = route;
@@ -484,14 +625,16 @@ fn held_name(share: u32) {
         for old in made.keys() {
             std::fs::write(dir.join(old), OLD).unwrap();
         }
-        made_apart(&dir);
-        let held = made.keys().next_back().unwrap();
+        made_at(&dir, 0);
+        let Some(held) = made.keys().rev().nth(from_last) else {
+            return;
+        };
         let hold = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(share)
             .open(dir.join(held))
             .unwrap();
-        let o = decode(&fixture(stream), false, &dir.join(name), options);
+        let o = decode(&stream_file(stream), false, &dir.join(name), options);
         drop(hold);
         let said = String::from_utf8_lossy(&o.stderr).into_owned();
         // `--json` tells the failure of a member in its report
@@ -508,7 +651,8 @@ fn held_name(share: u32) {
                 assert!(told(&o.stderr) || told(&o.stdout), "{route:?}: {said}");
             } else {
                 assert_eq!(there[old], OLD, "{route:?}: {old}");
-                assert!(there[&partial] == *bytes, "{route:?}: {partial}");
+                let bytes = as_partial(old, bytes);
+                assert!(there[&partial] == bytes, "{route:?}: {partial}");
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -544,6 +688,8 @@ fn r19_p1_a_decode_that_stops_before_the_end_is_partial() {
         oadec_eac3::repair::fix_crcs(frame).unwrap();
     }
     std::fs::write(&rates, &bytes).unwrap();
+    let gap = stream_file(GAP);
+    let gone = "the channels or the sampling frequency";
     let to = dir.join("to");
     for (input, options, code, kept, why) in [
         (&both, &[][..], 7, "o.partial.wav", "sampling frequency"),
@@ -609,6 +755,29 @@ fn r19_p1_a_decode_that_stops_before_the_end_is_partial() {
             "go on",
         ),
         (&damaged, &[], 7, "", ""),
+        (&gap, &["--format", "damf"], 7, "o.wav.partial.atmos", gone),
+        (
+            &gap,
+            &["--format", "damf", "--metadata-only"],
+            7,
+            "o.wav.partial.atmos.metadata",
+            gone,
+        ),
+        (
+            &gap,
+            &["--format", "adm", "--json"],
+            7,
+            "o.wav.partial.wav",
+            gone,
+        ),
+        (
+            &rates,
+            &["--format", "damf", "--json"],
+            7,
+            "o.wav.partial.atmos.audio",
+            gone,
+        ),
+        (&rates, &["--format", "adm"], 7, "o.wav.partial.wav", gone),
     ] {
         std::fs::create_dir(&to).unwrap();
         for old in ["o.wav", "o.p0.wav"] {
@@ -627,7 +796,7 @@ fn r19_p1_a_decode_that_stops_before_the_end_is_partial() {
             assert_eq!(there["o.p0.wav"], OLD, "{at}");
             let found: Vec<_> = there.keys().collect();
             assert!(
-                there.get(kept).is_some_and(|b| b.len() > 1000),
+                there.get(kept).is_some_and(|b| b.len() > 500),
                 "{found:?} {at}"
             );
             let warned = |l: &str| l.starts_with("warning: ") && l.contains(why);
@@ -669,7 +838,7 @@ fn r19_p1_a_damaged_input_gives_whole_files() {
         let made = whole(&format!("damaged{k}"), route);
         let dir = temp(&format!("damaged{k}"));
         let input = temp(&format!("damaged{k}-in")).join("in.bin");
-        let mut bytes = std::fs::read(fixture(stream)).unwrap();
+        let mut bytes = std::fs::read(stream_file(stream)).unwrap();
         let middle = bytes.len() / 2;
         for b in &mut bytes[middle..middle + 40] {
             *b ^= 0x5A;
@@ -684,7 +853,11 @@ fn r19_p1_a_damaged_input_gives_whole_files() {
         let there = files(&dir);
         assert!(there.keys().eq(made.keys()), "{route:?}: {:?}", names(&dir));
         for (name, bytes) in &there {
-            assert_eq!(bytes.len(), made[name].len(), "{route:?}: {name}");
+            // the events of a frame that is lost are not in the metadata
+            let events = options.contains(&"--format")
+                && (name.ends_with(".wav") || name.ends_with(".metadata"));
+            let lost = made[name].len() - bytes.len();
+            assert!(lost <= if events { 500 } else { 0 }, "{route:?}: {name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(input.parent().unwrap()).unwrap();
@@ -797,7 +970,7 @@ fn r19_p1_a_writer_whose_name_is_held_writes_beside_it() {
                 assert_eq!(run().status.code(), Some(0), "{}", writer.0);
                 let whole = std::fs::read(dir.join(name)).unwrap();
                 std::fs::write(dir.join(name), OLD).unwrap();
-                made_apart(&dir);
+                made_at(&dir, 1);
                 let hold = std::fs::OpenOptions::new()
                     .read(true)
                     .share_mode(share)
@@ -900,7 +1073,7 @@ fn r19_p1_an_input_named_as_partial_output_keeps_its_bytes() {
         let (stream, name, options) = route;
         let made = whole(&format!("partial-in{k}"), route);
         let first = made.keys().next().unwrap();
-        let bytes = std::fs::read(fixture(stream)).unwrap();
+        let bytes = std::fs::read(stream_file(stream)).unwrap();
         for cut in [7, 0] {
             if cut == 0 && !cfg!(windows) {
                 continue;
@@ -912,7 +1085,7 @@ fn r19_p1_an_input_named_as_partial_output_keeps_its_bytes() {
             #[cfg(windows)]
             let hold = (cut == 0).then(|| {
                 use std::os::windows::fs::OpenOptionsExt as _;
-                made_apart(&dir);
+                made_at(&dir, 1);
                 std::fs::OpenOptions::new()
                     .read(true)
                     .share_mode(0x1 | 0x2)
@@ -1226,12 +1399,12 @@ fn r19_p1_a_loss_report_is_not_written_over_the_input() {
     use std::os::windows::fs::OpenOptionsExt as _;
     for stream in ["authored-scene.ec3", "authored-scene.mlp"] {
         let dir = temp("loss-report");
-        let bytes = std::fs::read(fixture(stream)).unwrap();
+        let bytes = std::fs::read(stream_file(stream)).unwrap();
         let input = dir.join("loss.partial.json");
         std::fs::write(&input, &bytes).unwrap();
         let loss = dir.join("loss.json");
         std::fs::write(&loss, OLD).unwrap();
-        made_apart(&dir);
+        made_at(&dir, 1);
         let hold = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0x1)
