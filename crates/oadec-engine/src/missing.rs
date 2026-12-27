@@ -247,7 +247,6 @@ impl JocCounter {
         }
         let end = extent_before.offset.checked_add(extent_before.bytes);
         let known = missing <= Self::TURN / 2
-            && since == 1
             && end == Some(extent.offset)
             && seq_before.payloads == 1
             && seq.payloads == 1

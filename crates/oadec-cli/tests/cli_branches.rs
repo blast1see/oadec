@@ -1491,6 +1491,32 @@ fn a_unit_that_does_not_read_is_not_missing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The jump of a unit is judged at the first substream that restarts in it,
+/// and `verify` takes the length from there: one behind it whose clock is
+/// off says nothing of what is missing.
+#[test]
+fn the_first_substream_that_restarts_says_what_is_missing() {
+    let dir = temp("missing-substream");
+    let scene = Scene::new(48_000, SHORT);
+    let mut units = units_of(&Edit::ByteJoin.bytes(&scene));
+    let (unit, _) = AccessUnit::parse(&units[16], None).unwrap();
+    // the output timing is behind two flags and a sync word of 14 bits
+    let at = unit.segment_range(unit.directory.len() - 1).start + 2;
+    let timing = &mut units[16][at..at + 2];
+    let late = u16::from_be_bytes([timing[0], timing[1]]).wrapping_add(80);
+    timing.copy_from_slice(&late.to_be_bytes());
+    units.remove(10);
+    let mut bytes = units.concat();
+    oadec_truehd::repair::repair_stream(&mut bytes);
+    let path = dir.join("input.thd");
+    std::fs::write(&path, &bytes).unwrap();
+    let out = run("verify", &path, None, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let byte: usize = units[..15].iter().map(Vec::len).sum();
+    assert_eq!(missing(&report), [(byte as u64, Some(40), "output_timing")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Bytes skipped right before a unit whose directory does not read are a
 /// place of no known length, with the samples and without.
 #[test]
