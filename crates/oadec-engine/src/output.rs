@@ -26,8 +26,8 @@ use anyhow::{Context, Result};
 use oadec_spatial::caf::{CafFormat, CafWriter};
 #[cfg(windows)]
 use oadec_spatial::staged::dos_device;
+use oadec_spatial::staged::{Closed, Settled, Staged, open_to_write, settle};
 pub use oadec_spatial::staged::{Cut, Delivered};
-use oadec_spatial::staged::{Staged, open_to_write, publish_all};
 
 use crate::decode::{PcmSink, WavOut, WavSample, WavSpec};
 
@@ -996,6 +996,21 @@ impl OutputGuard {
         Staged::create_checked(path, |at, there| self.check_regular(at, there))
     }
 
+    /// Why an output of the input, whose closed files are `files`, is not the
+    /// whole of it: `cut`, where the decode knows, or that the input ends
+    /// inside a unit.
+    pub(crate) fn cut(&self, cut: Option<Cut>, files: &[Closed]) -> Option<Cut> {
+        let moved = files.iter().any(|file| !file.is_direct());
+        cut.or_else(|| (moved && self.ending.is_inside_a_unit()).then_some(Cut::Input))
+    }
+
+    /// Ends an output of the input ([`settle`]): no file of it is kept under
+    /// the name of the input.
+    #[must_use]
+    pub fn settle(&self, files: Vec<Closed>, cut: Option<Cut>) -> Settled {
+        settle(files, cut, |name| self.check(name).is_err())
+    }
+
     /// [`OutputGuard::check_new_file`] of a report that is written in place,
     /// which no other program may hold.
     ///
@@ -1141,78 +1156,19 @@ fn writing(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("writing {}: {e}", path.display()))
 }
 
-/// What became of the files of an output once they were closed.
-#[derive(Debug, Default)]
-struct Settled {
-    delivered: Vec<Delivered>,
-    /// A line for each old file that could not be put back.
-    lines: Vec<String>,
-    error: Option<io::Error>,
-}
-
-/// Ends an output whose `files` are closed and on the disk: they take the
-/// names asked for together, or, where the output is `cut`, they are kept
-/// beside them. A set that cannot be moved onto its names is kept beside them
-/// too, since it is whole, and is an error that says where it is. With each
-/// file goes whether `.partial` is put at the end of its name
-/// ([`partial_name`](oadec_spatial::staged::partial_name)).
-fn settle(files: Vec<(Staged, bool)>, cut: Option<Cut>, input: &OutputGuard) -> Settled {
-    let mut settled = Settled::default();
-    let (files, at_the_end): (Vec<Staged>, Vec<bool>) = files.into_iter().unzip();
-    let keep = |files: Vec<Staged>, why| {
-        let kept = files.into_iter().zip(at_the_end).map(|(file, at_the_end)| {
-            let asked = file.asked().to_path_buf();
-            let partial = (!file.is_direct()).then_some(why);
-            // where no name can be had it stays under the one it was made
-            let path = file
-                .keep_partial(at_the_end, |name| input.check(name).is_err())
-                .unwrap_or_else(|made| made);
-            Delivered {
-                asked,
-                path,
-                partial,
-            }
-        });
-        kept.collect::<Vec<_>>()
-    };
-    if let Some(why) = cut {
-        settled.delivered = keep(files, why);
-        return settled;
-    }
-    let names: Vec<PathBuf> = files.iter().map(|f| f.asked().to_path_buf()).collect();
-    match publish_all(files) {
-        Ok(lines) => {
-            settled.lines = lines;
-            settled.delivered = names
-                .into_iter()
-                .map(|name| Delivered {
-                    path: name.clone(),
-                    asked: name,
-                    partial: None,
-                })
-                .collect();
-        }
-        Err(failed) => {
-            let failed = *failed;
-            settled.lines = failed.lines;
-            settled.delivered = keep(failed.files, Cut::Held);
-            let kept: Vec<String> = settled
-                .delivered
-                .iter()
-                .map(|d| d.path.display().to_string())
-                .collect();
-            let e = io::Error::new(
-                failed.error.kind(),
-                format!(
-                    "{}; the whole output is in {}",
-                    failed.error,
-                    kept.join(" ")
-                ),
-            );
-            settled.error = Some(writing(&failed.asked, e));
-        }
-    }
-    settled
+/// The line of an output whose files, `delivered`, are kept beside the names
+/// asked for.
+pub(crate) fn partial_said(delivered: &[Delivered]) -> Option<String> {
+    let why = delivered.iter().find_map(|file| file.partial)?;
+    let names: Vec<String> = delivered
+        .iter()
+        .map(|file| file.path.display().to_string())
+        .collect();
+    Some(format!(
+        "warning: the output is partial ({}): {}",
+        why.words(),
+        names.join(" ")
+    ))
 }
 
 /// One file written beside its name and moved onto it once it is whole: a
@@ -1256,7 +1212,7 @@ impl NewFile {
             .map_err(|e| writing(staged.asked(), e.into_error()))?;
         drop(file);
         staged.sync().map_err(|e| writing(staged.asked(), e))?;
-        let mut settled = settle(vec![(staged, false)], cut, &input);
+        let mut settled = input.settle(vec![Closed::file(staged, false)], cut);
         match settled.error {
             Some(e) => Err(e),
             None => Ok(settled.delivered.remove(0)),
@@ -1603,17 +1559,7 @@ impl PcmFile {
     /// The files are kept beside the names asked for, where they are.
     #[must_use]
     pub fn partial_said(&self) -> Option<String> {
-        let why = self.delivered.iter().find_map(|file| file.partial)?;
-        let names: Vec<String> = self
-            .delivered
-            .iter()
-            .map(|file| file.path.display().to_string())
-            .collect();
-        Some(format!(
-            "warning: the output is partial ({}): {}",
-            why.words(),
-            names.join(" ")
-        ))
+        partial_said(&self.delivered)
     }
 
     /// The files, in the order of the channels of a split output: under the
@@ -1729,33 +1675,30 @@ impl PcmFile {
             return Ok(());
         };
         let input = first.input.clone();
-        let mut cut = files.iter().find_map(|file| file.cut);
-        let moved = files
-            .iter()
-            .flat_map(|file| &file.staged)
-            .any(|file| !file.is_direct());
-        if cut.is_none() && moved && input.ending.is_inside_a_unit() {
-            cut = Some(Cut::Input);
-        }
-        if cut.is_some() && !files.iter().any(|file| file.sampled) {
-            // nothing of the decode is in them
-            for file in files.iter_mut() {
-                file.take_back();
-            }
-            return Ok(());
-        }
-        let staged: Vec<(Staged, bool)> = files
+        let closed: Vec<Closed> = files
             .iter_mut()
             .flat_map(|file| {
                 let at_the_end = file.partial_at_the_end();
                 let staged = std::mem::take(&mut file.staged);
-                staged.into_iter().map(move |file| (file, at_the_end))
+                staged
+                    .into_iter()
+                    .map(move |file| Closed::file(file, at_the_end))
             })
             .collect();
-        if staged.is_empty() {
+        let cut = input.cut(files.iter().find_map(|file| file.cut), &closed);
+        if cut.is_some() && !files.iter().any(|file| file.sampled) {
+            // nothing of the decode is in them
+            for file in files.iter_mut() {
+                file.made.clear();
+            }
+            let lines = closed.into_iter().flat_map(Closed::discard);
+            files[0].not_taken_back.extend(lines);
             return Ok(());
         }
-        let settled = settle(staged, cut, &input);
+        if closed.is_empty() {
+            return Ok(());
+        }
+        let settled = input.settle(closed, cut);
         let mut delivered = settled.delivered.into_iter();
         for file in files.iter_mut() {
             file.delivered = delivered.by_ref().take(file.made.len()).collect();

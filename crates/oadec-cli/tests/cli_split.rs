@@ -585,13 +585,14 @@ fn a_truehd_object_output_is_split_into_sets() {
     );
     assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
     assert!(dir.join("adm.wav").exists() && dir.join("adm.002.wav").exists());
-    // without split: one set, the first part's
+    // without split: one set, the first part's, partial
     let stop = dir.join("stop");
     let ran = decode(&dir, "both", &both, &["--format", "damf"], &stop);
     assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
     assert!(!text(&ran.stderr).contains("split at"));
-    assert_eq!(damf_set(&stop), damf_set(&alone));
-    assert!(!dir.join("stop.002.atmos").exists());
+    assert_eq!(damf_set(&dir.join("stop.partial")), damf_set(&alone));
+    assert!(!dir.join("stop.atmos").exists());
+    assert!(!dir.join("stop.002.partial.atmos").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 

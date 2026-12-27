@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 
 use oadec_emdf::oamd::{Balance, BedChannel, Gain, TRIM_CONFIGS, TrimConfig};
 
-use crate::caf::CafWriter;
+use crate::caf::{CafFormat, CafWriter};
 use crate::loss::{LossKind, LossLedger};
 use crate::program::{
     BedState, DAMF_BED_ORDER, ElementState, Event, FIRST_OBJECT_ID, IsfPolicy, ObjectState,
     Program, STANDARD_BED, WarpMode, bed_channel_id, damf_channel_name, written_trim, zones_name,
 };
+use crate::staged::{Closed, Staged, discard_all, settle};
 
 /// DAMF version written.
 pub const DAMF_VERSION: &str = "0.5.1";
@@ -161,17 +162,98 @@ pub enum DamfError {
         "bed channel {0:?} is carried by more than one bed instance, and a Dolby Atmos master file has one channel for it"
     )]
     RepeatedBedChannel(BedChannel),
-    /// A file of the set could not be made, as [`DamfError::Io`] says it,
-    /// and a file made before it could not be taken back: `lines` says
-    /// each such file, as [`crate::remove_taken_back`] returns it, for the
-    /// caller to say before the error. Written as `error` alone.
+    /// A file of the set could not be made, written or closed, as
+    /// [`DamfError::Io`] says it, and a file made for the set could not be
+    /// taken back: `lines` says each such file, as
+    /// [`crate::remove_taken_back`] returns it, for the caller to say before
+    /// the error. Written as `error` alone.
     #[error("{error}")]
     NotTakenBack {
-        /// What making the file failed with.
+        /// What failed.
         error: io::Error,
         /// A line for each file left, in the order they were made.
         lines: Vec<String>,
     },
+}
+
+impl DamfError {
+    /// `error`, after taking back `made`, the files made for the set.
+    fn after_taking_back(error: io::Error, made: Vec<Staged>) -> Self {
+        let lines = discard_all(made);
+        if lines.is_empty() {
+            Self::Io(error)
+        } else {
+            Self::NotTakenBack { error, lines }
+        }
+    }
+}
+
+/// The text of the `.atmos` file but for the names of the other two, which
+/// are those the files have in the end: a partial set names its own.
+#[derive(Debug)]
+pub(crate) struct Header {
+    /// What stands before the names, and what after them.
+    pub(crate) before: String,
+    pub(crate) after: String,
+}
+
+impl Header {
+    /// The text for a set whose files are `names`, the `.atmos` file first.
+    /// An audio file that is not among them has the name that goes with it.
+    pub(crate) fn text(&self, names: &[PathBuf]) -> String {
+        let root = &names[0];
+        let mut audio = root.as_os_str().to_os_string();
+        audio.push(".audio");
+        let audio = names.get(2).cloned().unwrap_or_else(|| audio.into());
+        // a name says a file of the same folder
+        let name = |path: &Path| match path.file_name() {
+            Some(name) if path.parent() == root.parent() => yaml_text(&name.to_string_lossy()),
+            _ => yaml_text(&path.to_string_lossy()),
+        };
+        format!(
+            "{}    metadata: {}\n    audio: {}\n{}",
+            self.before,
+            name(&names[1]),
+            name(&audio),
+            self.after
+        )
+    }
+}
+
+/// `text` as the value of a field: as it is where YAML reads it back so,
+/// which every name without a character of its syntax in the wrong place is,
+/// and otherwise in quotes. ` #` begins a comment there and `: ` a value.
+fn yaml_text(text: &str) -> String {
+    // line breaks of YAML 1.1 among them, and what a stream may not hold
+    let unprintable = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
+            )
+    };
+    if text.contains(unprintable) {
+        let mut quoted = String::from("\"");
+        for c in text.chars() {
+            match c {
+                '"' | '\\' => quoted.extend(['\\', c]),
+                // all of them are in the first plane
+                c if unprintable(c) => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
+                c => quoted.push(c),
+            }
+        }
+        return quoted + "\"";
+    }
+    let indicator = |c: char| " ,[]{}#&*!|>'\"%@`".contains(c);
+    let quoted = text.starts_with(indicator)
+        || ["- ", "? "].iter().any(|start| text.starts_with(start))
+        || [" #", ": "].iter().any(|inside| text.contains(inside))
+        || text.ends_with([' ', ':']);
+    if quoted {
+        format!("'{}'", text.replace('\'', "''"))
+    } else {
+        text.to_string()
+    }
 }
 
 /// The bed channels of a set and their ids, in the order they are written,
@@ -216,9 +298,15 @@ pub struct DamfSummary {
     pub losses: LossLedger,
 }
 
-/// Streaming DAMF writer.
+/// Streaming DAMF writer. The files are written beside their names
+/// ([`Staged`]) and take them once the set is whole; a writer that is dropped
+/// leaves nothing, and the set that was there as it was.
 #[derive(Debug)]
 pub struct DamfWriter {
+    /// The files made, the `.atmos` file first.
+    staged: Vec<Staged>,
+    header: Header,
+    atmos: File,
     audio: Audio,
     metadata: BufWriter<File>,
     /// Audio channel of each element in stream order.
@@ -264,7 +352,8 @@ impl Audio {
 }
 
 impl DamfWriter {
-    /// Creates `<dir>/<base>.atmos{,.metadata,.audio}` for `program`.
+    /// Makes the files of `<dir>/<base>.atmos{,.metadata,.audio}` for
+    /// `program`, each beside its name.
     pub fn create(
         dir: &Path,
         base: &str,
@@ -275,8 +364,9 @@ impl DamfWriter {
         Self::create_files(dir, base, program, sample_rate, options, true)
     }
 
-    /// Creates the DAMF header and metadata files with the same contents as
-    /// a complete set. The audio file is left alone.
+    /// Makes the DAMF header and metadata files with the same contents as
+    /// a complete set. The audio file is left alone, also where one of the two
+    /// names is a link to it: the link is replaced.
     pub fn create_metadata(
         dir: &Path,
         base: &str,
@@ -349,8 +439,7 @@ impl DamfWriter {
         atmos.push_str("presentations:\n");
         atmos.push_str("  - type: home\n");
         atmos.push_str("    simplified: false\n");
-        atmos.push_str(&format!("    metadata: {base}.atmos.metadata\n"));
-        atmos.push_str(&format!("    audio: {base}.atmos.audio\n"));
+        let before = std::mem::take(&mut atmos);
         atmos.push_str("    offset: 0.0\n");
         atmos.push_str(&format!("    fps: {}\n", options.fps));
         let bed_ids: Vec<String> = bed_layout.iter().map(|(id, _)| id.to_string()).collect();
@@ -383,52 +472,49 @@ impl DamfWriter {
         for k in 0..program.dynamic_objects {
             atmos.push_str(&format!("      - ID: {}\n", FIRST_OBJECT_ID + k as u32));
         }
+        let header = Header {
+            before,
+            after: atmos,
+        };
+        let make = if with_audio {
+            Staged::create
+        } else {
+            Staged::create_over_link
+        };
         // a file of the set that cannot be made takes back the ones made
         // before it: the output must contain every file requested
-        let mut made: Vec<&Path> = Vec::new();
-        // and the error names the file that could not be made
+        let mut staged: Vec<Staged> = Vec::new();
+        let mut open = |path: &Path| -> io::Result<File> {
+            let (file, out) = make(path).map_err(|e| crate::making(path, e))?;
+            staged.push(if staged.is_empty() {
+                file.as_root()
+            } else {
+                file
+            });
+            Ok(out)
+        };
         let files = (|| -> io::Result<_> {
-            if with_audio {
-                std::fs::write(&atmos_path, atmos).map_err(|e| crate::making(&atmos_path, e))?;
-                made.push(&atmos_path);
-            } else {
-                let mut file = open_metadata_file(&atmos_path)?;
-                made.push(&atmos_path);
-                file.write_all(atmos.as_bytes())
-                    .map_err(|e| crate::writing(&atmos_path, e))?;
-            }
-            let file = if with_audio {
-                File::create(&metadata_path).map_err(|e| crate::making(&metadata_path, e))?
-            } else {
-                open_metadata_file(&metadata_path)?
-            };
-            let mut metadata = BufWriter::new(file);
-            made.push(&metadata_path);
+            let atmos = open(&atmos_path)?;
+            let mut metadata = BufWriter::new(open(&metadata_path)?);
             writeln!(metadata, "sampleRate: {sample_rate}")?;
             writeln!(metadata, "events:")?;
             let audio = if with_audio {
-                let writer = CafWriter::create(&audio_path, sample_rate, channels)
-                    .map_err(|e| crate::making(&audio_path, e))?;
-                Audio::Caf(writer)
+                let out = BufWriter::with_capacity(4 << 20, open(&audio_path)?);
+                let format = CafFormat::damf(sample_rate, channels as u32);
+                Audio::Caf(CafWriter::start(out, &format)?)
             } else {
                 Audio::Omitted
             };
-            Ok((metadata, audio))
+            Ok((atmos, metadata, audio))
         })();
-        let (metadata, audio) = match files {
+        let (atmos, metadata, audio) = match files {
             Ok(files) => files,
-            Err(error) => {
-                let lines: Vec<String> = made
-                    .into_iter()
-                    .filter_map(crate::remove_taken_back)
-                    .collect();
-                if lines.is_empty() {
-                    return Err(error.into());
-                }
-                return Err(DamfError::NotTakenBack { error, lines });
-            }
+            Err(error) => return Err(DamfError::after_taking_back(error, staged)),
         };
         Ok(Self {
+            staged,
+            header,
+            atmos,
             audio,
             metadata,
             slots,
@@ -545,43 +631,80 @@ impl DamfWriter {
         Ok(())
     }
 
-    /// Closes the files. A metadata-only writer reports zero audio frames.
-    pub fn finish(mut self) -> io::Result<DamfSummary> {
-        self.metadata
-            .flush()
-            .map_err(|e| crate::writing(&self.paths[1], e))?;
-        let frames = self
-            .audio
-            .finish()
-            .map_err(|e| crate::writing(&self.paths[2], e))?;
-        Ok(DamfSummary {
+    /// Closes the files and puts their bytes on the disk: they are whole then
+    /// and not yet under their names ([`settle`]). A metadata-only writer
+    /// reports zero audio frames.
+    ///
+    /// # Errors
+    /// When a file cannot be written or closed: every file made is taken back.
+    pub fn seal(self) -> Result<(DamfSummary, Closed), DamfError> {
+        let Self {
+            mut staged,
+            header,
+            mut atmos,
+            audio,
+            mut metadata,
+            paths,
+            ..
+        } = self;
+        let named = |k: usize| {
+            let path = &paths[k];
+            move |e| crate::writing(path, e)
+        };
+        // each file is closed before the set is taken back or moved, which
+        // Windows needs
+        let closed = (|| {
+            let frames = audio.finish().map_err(named(2))?;
+            let flushed = metadata.flush();
+            drop(metadata);
+            flushed.map_err(named(1))?;
+            let written = atmos.write_all(header.text(&paths).as_bytes());
+            drop(atmos);
+            written.map_err(named(0))?;
+            for (k, file) in staged.iter_mut().enumerate() {
+                file.sync().map_err(named(k))?;
+            }
+            Ok(frames)
+        })();
+        let frames = match closed {
+            Ok(frames) => frames,
+            Err(error) => return Err(DamfError::after_taking_back(error, staged)),
+        };
+        let summary = DamfSummary {
             frames,
             events: self.events,
             channels: self.channels,
             losses: self.losses,
-        })
+        };
+        Ok((summary, Closed::set(staged, header)))
     }
-}
 
-fn open_metadata_file(path: &Path) -> io::Result<File> {
-    // Replace the name, rather than truncating its target. An existing
-    // metadata name may be a link to the audio file of the set.
-    // A file closed to writing, a directory, a pipe or a device stays.
-    let cleared = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => File::options()
-            .write(true)
-            .open(path)
-            .and_then(|_| std::fs::remove_file(path)),
-        Ok(m) if m.is_symlink() => std::fs::remove_file(path),
-        Ok(_) => Err(io::Error::other(
-            "the name is taken by something other than a file",
-        )),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    };
-    cleared
-        .and_then(|()| File::create_new(path))
-        .map_err(|e| crate::making(path, e))
+    /// Closes the files and gives them their names. A set that cannot have
+    /// them is kept beside them, and the error says where.
+    ///
+    /// # Errors
+    /// Those of [`DamfWriter::seal`], and where a name cannot be had.
+    pub fn finish(self) -> Result<DamfSummary, DamfError> {
+        let (summary, closed) = self.seal()?;
+        let settled = settle(vec![closed], None, |_| false);
+        match settled.error {
+            Some(error) if settled.lines.is_empty() => Err(error.into()),
+            Some(error) => Err(DamfError::NotTakenBack {
+                error,
+                lines: settled.lines,
+            }),
+            None => Ok(summary),
+        }
+    }
+
+    /// Takes the files made away. Gives a line for each that could not be
+    /// removed.
+    #[must_use]
+    pub fn discard(self) -> Vec<String> {
+        // closed first, which Windows needs
+        drop((self.atmos, self.audio, self.metadata));
+        discard_all(self.staged)
+    }
 }
 
 fn gain_text(g: Gain) -> String {
@@ -710,6 +833,23 @@ fn object_fields(
 mod tests {
     use super::*;
 
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oadec-damf-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The low-frequency channel and one object.
+    fn one_object() -> Program {
+        Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        }
+    }
+
     fn object(pos: [f32; 3], gain: Gain) -> ObjectState {
         ObjectState {
             active: true,
@@ -745,9 +885,8 @@ mod tests {
                 ..DamfOptions::default()
             };
             let w = DamfWriter::create(&dir, "w", &program, 48_000, &options).unwrap();
-            let text = std::fs::read_to_string(dir.join("w.atmos")).unwrap();
             w.finish().unwrap();
-            text
+            std::fs::read_to_string(dir.join("w.atmos")).unwrap()
         };
         let plain = header(None);
         assert!(!plain.contains("warpMode"), "{plain}");
@@ -862,53 +1001,35 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A file of the set made before the one that cannot be made, and that
-    /// cannot be taken back, is handed over with the error, a line for
-    /// each such file in the order they were made; the error is written as
-    /// the one of a set whose files all went. Held open here without
-    /// letting it be deleted, which only Windows refuses a removal for.
+    /// Files of an earlier set that another program holds are no obstacle to
+    /// a set that cannot be made, which leaves them as they are: up to round
+    /// 18 they were emptied, and said to be what could not be taken back.
     #[cfg(windows)]
     #[test]
-    fn r12_p5_a_set_half_made_hands_over_what_it_could_not_take_back() {
+    fn r12_p5_a_set_half_made_leaves_the_files_another_program_holds() {
         use std::os::windows::fs::OpenOptionsExt as _;
-        let dir = std::env::temp_dir().join(format!("oadec-damf-held-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("t.atmos.audio")).unwrap();
-        let hold = |name: &str| {
+        let dir = temp("held");
+        std::fs::create_dir(dir.join("t.atmos.audio")).unwrap();
+        let held = ["t.atmos", "t.atmos.metadata"].map(|name| {
             let path = dir.join(name);
-            std::fs::write(&path, b"").unwrap();
+            std::fs::write(&path, b"held").unwrap();
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(0x1 | 0x2)
                 .open(&path)
                 .unwrap();
             (path, file)
-        };
-        let held = [hold("t.atmos"), hold("t.atmos.metadata")];
-        let program = Program {
-            beds: vec![vec![BedChannel::LFE]],
-            isf_index: None,
-            isf_objects: 0,
-            dynamic_objects: 1,
-        };
-        let Err(made) = DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default())
-        else {
-            panic!("the audio file cannot be made")
-        };
-        let DamfError::NotTakenBack { error, lines } = &made else {
-            panic!("nor the others taken back: {made}")
+        });
+        let made = DamfWriter::create(&dir, "t", &one_object(), 48000, &DamfOptions::default());
+        let Err(DamfError::Io(error)) = made else {
+            panic!("the audio file cannot be made, and the others go")
         };
         let named = dir.join("t.atmos.audio").display().to_string();
         assert!(error.to_string().contains(&named), "{error}");
-        assert_eq!(made.to_string(), error.to_string());
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        for (line, (path, _)) in lines.iter().zip(&held) {
-            let want = format!(
-                "warning: {} could not be taken back after the failed write: ",
-                path.display()
-            );
-            assert!(line.starts_with(&want), "{line}");
+        for (path, _) in &held {
+            assert_eq!(std::fs::read(path).unwrap(), b"held");
         }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         drop(held);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1240,5 +1361,172 @@ mod tests {
                 assert_eq!(layout, STANDARD_BED, "{coded:?}");
             }
         }
+    }
+    /// What YAML reads of `value`, the text after `name: `: the plain and the
+    /// quoted forms of one line, by the rules of YAML 1.2 (7.3), written here
+    /// apart from what writes them. `None` where it is no such value.
+    fn yaml_read(value: &str) -> Option<String> {
+        if let Some(rest) = value.strip_prefix('\'') {
+            let inner = rest.strip_suffix('\'')?;
+            let halves = inner.replace("''", "");
+            return (!halves.contains('\'')).then(|| inner.replace("''", "'"));
+        }
+        if let Some(rest) = value.strip_prefix('"') {
+            let mut chars = rest.strip_suffix('"')?.chars();
+            let mut read = String::new();
+            while let Some(ch) = chars.next() {
+                read.push(match ch {
+                    '"' => return None,
+                    '\\' => match chars.next()? {
+                        'u' => {
+                            let code: String = chars.by_ref().take(4).collect();
+                            char::from_u32(u32::from_str_radix(&code, 16).ok()?)?
+                        }
+                        ch @ ('"' | '\\') => ch,
+                        _ => return None,
+                    },
+                    ch => ch,
+                });
+            }
+            return Some(read);
+        }
+        let mut start = value.chars();
+        let first = start.next()?;
+        let blank_after = start.next().is_none_or(|ch| ch == ' ');
+        if ",[]{}#&*!|>%@`".contains(first) || "-?:".contains(first) && blank_after {
+            return None;
+        }
+        // a comment ends it, and blanks around it are not of it
+        let plain = value.split(" #").next()?.trim_matches(' ');
+        (!plain.contains(": ") && !plain.ends_with(':')).then(|| plain.to_string())
+    }
+
+    /// The names in the header read back as they are, whatever they hold, and
+    /// one that needs no quotes has none, as before.
+    #[test]
+    fn r19_p2_the_names_in_the_header_read_back_as_they_are() {
+        for (base, quote) in [
+            ("film", ""),
+            ("Bir Dilim Ekmek", ""),
+            (
+                "\u{11f}\u{fc}\u{15f}\u{131}\u{f6}\u{e7} \u{130}ZM\u{130}R",
+                "",
+            ),
+            ("film#1", ""),
+            ("-film", ""),
+            ("film:b", ""),
+            ("it's", ""),
+            ("5\" reel", ""),
+            ("a, [b] {c}", ""),
+            ("film #1", "'"),
+            (" film", "'"),
+            ("#film", "'"),
+            ("film: part one", "'"),
+            ("film: it's #1", "'"),
+            ("- film", "'"),
+            ("? film", "'"),
+            ("'film'", "'"),
+            ("\"film\"", "'"),
+            ("%film", "'"),
+            ("@film", "'"),
+            ("`film", "'"),
+            ("&film", "'"),
+            ("*film", "'"),
+            ("!film", "'"),
+            ("|film", "'"),
+            (">film", "'"),
+            (",film", "'"),
+            ("[film]", "'"),
+            ("]film", "'"),
+            ("{film}", "'"),
+            ("}film", "'"),
+            ("a\tb", "\""),
+            ("a\nb", "\""),
+            ("a\u{85}\"\u{2028}", "\""),
+            ("\u{feff}film", "\""),
+        ] {
+            let folder = Path::new("folder # one");
+            let names =
+                ["", ".metadata", ".audio"].map(|end| folder.join(format!("{base}.atmos{end}")));
+            let header = Header {
+                before: "before\n".into(),
+                after: "after\n".into(),
+            };
+            // without the audio file, the name that goes with the set
+            for files in [&names[..], &names[..2]] {
+                let text = header.text(files);
+                let lines: Vec<&str> = text.split('\n').collect();
+                assert_eq!((lines[0], lines[3], lines.len()), ("before", "after", 5));
+                for (line, (field, file)) in lines[1..].iter().zip([
+                    ("    metadata: ", format!("{base}.atmos.metadata")),
+                    ("    audio: ", format!("{base}.atmos.audio")),
+                ]) {
+                    let value = line.strip_prefix(field).unwrap();
+                    assert_eq!(yaml_read(value), Some(file.clone()), "{value}");
+                    if quote.is_empty() {
+                        assert_eq!(value, file);
+                    } else {
+                        assert!(value.starts_with(quote), "{value}");
+                    }
+                }
+            }
+        }
+        // what no name of a set ends in, and what Windows takes for a folder
+        for (text, want) in [
+            ("film:", "'film:'"),
+            ("film ", "'film '"),
+            ("a\\b", "a\\b"),
+            ("a\\\n", "\"a\\\\\\u000A\""),
+        ] {
+            assert_eq!(yaml_text(text), want);
+            assert_eq!(yaml_read(want).as_deref(), Some(text));
+        }
+    }
+
+    /// The set that was at the names is there, byte for byte, until the new
+    /// one is whole: while it is written, and after a set that was discarded
+    /// or dropped. Of a set without its audio the old audio stays for good.
+    #[test]
+    fn r19_p2_the_old_set_stays_until_the_new_one_is_whole() {
+        let dir = temp("old-set");
+        let path = |end: &str| dir.join(format!("t.atmos{end}"));
+        let ends = ["", ".metadata", ".audio"];
+        let read = || ends.map(|end| std::fs::read(path(end)).unwrap());
+        for with_audio in [true, false] {
+            for end in ["drop", "discard", "finish"] {
+                for end in ends {
+                    std::fs::write(path(end), b"old").unwrap();
+                }
+                let make = if with_audio {
+                    DamfWriter::create
+                } else {
+                    DamfWriter::create_metadata
+                };
+                let mut w =
+                    make(&dir, "t", &one_object(), 48_000, &DamfOptions::default()).unwrap();
+                if with_audio {
+                    w.write_frame(&[1, 2]).unwrap();
+                }
+                assert_eq!(w.written_paths().len(), 2 + usize::from(with_audio));
+                assert_eq!(read(), [b"old"; 3]);
+                match end {
+                    "drop" => drop(w),
+                    "discard" => assert!(w.discard().is_empty()),
+                    _ => {
+                        w.finish().unwrap();
+                        let new = read().map(|bytes| bytes != b"old");
+                        assert_eq!(new, [true, true, with_audio]);
+                        let header = std::fs::read_to_string(path("")).unwrap();
+                        let names = "    metadata: t.atmos.metadata\n    audio: t.atmos.audio\n";
+                        assert!(header.contains(names), "{header}");
+                    }
+                }
+                if end != "finish" {
+                    assert_eq!(read(), [b"old"; 3], "{end}");
+                }
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "{end}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

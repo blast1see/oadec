@@ -26,6 +26,15 @@ earlier in them than in the channel decode of the same file, and their output is
 256 samples shorter. Take the difference off before you line one up with the
 other ([`eac3.md`](eac3.md)).
 
+## Names in a DAMF header
+
+The `.atmos` file is YAML and names the two other files of its set. A name
+that YAML reads as something else is written in quotes: one with ` #` in it,
+which would begin a comment, or `: `, one that begins with `- `, a blank, a
+quote or another character of the syntax, and one with a control character.
+Any other name is written as it is, as before; `film#1`, `it's` and Turkish
+letters need no quotes. Dolby's tools were not tried with a quoted name.
+
 ## DAMF metadata only
 
 `oadec decode -p 3 --format damf --metadata-only -o OUT INPUT` writes
@@ -33,10 +42,11 @@ other ([`eac3.md`](eac3.md)).
 The header still names `OUT.atmos.audio`, as it does in a complete set. This
 command leaves any existing audio file untouched. Dolby tools need the audio
 file to open the set. This mode replaces links at the two output names instead
-of opening their targets as the complete writer does. A failure after the
-metadata set opens removes the two newly opened files, so an older set at the
-same base name can be lost. A complete decode can leave partial output after
-a read failure.
+of the files they lead to, as the complete writer does. The two files take
+their names together once both are whole, and until then an older set at the
+same base name stays as it was ([below](#when-output-files-open)). A decode
+that could not go on leaves no file in this mode, where a complete one leaves
+partial output.
 
 On TrueHD, this mode checks parity and CRC wherever the directory declares them.
 An unchecked segment without a trailer can still be read when its last word
@@ -312,27 +322,34 @@ results. A destination that refers to the named input file is refused,
 including through a link.
 
 **The file that is there stays until the new one is whole.** Samples, renders,
-the reports of a decode to samples, `--pipeline-stats`, `--loss-report` and the
-streams of `repair`, `thd-demux` and the `eac3-*` commands are written to a new
-file in the folder of the output, `.oadec-<process>-<n>.tmp`.
+DAMF sets, ADM files, the reports of a decode to samples, `--pipeline-stats`,
+`--loss-report` and the streams of `repair`, `thd-demux` and the `eac3-*`
+commands are written to a new file in the folder of the output,
+`.oadec-<process>-<n>.tmp`.
 Once the last byte and the sizes in the header are written and on the disk,
 the file is moved onto its name. A run that fails, or that is stopped from
 outside (Ctrl+C, a process killed, the power gone), leaves the earlier file
-byte for byte as it was. Still written in place are the DAMF and ADM files,
-the `--report` of an object output and of `--render`, `verify --trace-fifo`,
-and the event log of `--events`, which is read while it is written.
+byte for byte as it was. Still written in place are the `--report` of an object
+output and of `--render`, `verify --trace-fifo`, and the event log of
+`--events`, which is read while it is written.
 
 - **Space.** Until the move the disk holds the old file and the new one: an
   output that replaces one of its size needs its size free.
 - **A run stopped from outside** leaves its `.oadec-*.tmp` file. Nothing reads
   it, and it can be deleted once no oadec runs in the folder.
-- **Files that belong together**, the mono files of `--split-mono` and the
-  parts of `--on-layout-change split`, are moved together once all of them
-  are whole; where one cannot be moved, those moved before it are put back.
+- **Files that belong together**, the mono files of `--split-mono`, the files
+  of a DAMF set and the parts or sets of `--on-layout-change split`, are moved
+  together once all of them are whole; where one cannot be moved, those moved
+  before it are put back.
   Until all have moved, the old files are kept as
   `<name>.oadec-old-<process>-<n>`. Members of `-p all` and `--programme all`
   are moved each on its own, once every one of a run without a report is
   whole.
+- **A DAMF set is never mixed.** Its `.atmos` file, which names the other two,
+  is taken away before the first of them is moved and comes last. A run killed
+  between the moves leaves the old set, the new one, or a name without its
+  `.atmos` file, which no tool opens as a set. The old `.atmos` file is then
+  `<name>.atmos.oadec-old-<process>-<n>`.
 - **A file named `*.oadec-old-*` is an earlier output**, and can be the only
   copy of it. A run killed between two of the moves can leave names of both
   sets, and the old files of those it moved under such names: moved back to
@@ -362,7 +379,11 @@ and the event log of `--events`, which is read while it is written.
 `film.partial-2.wav` (up to `-9`) where that name is taken by the input, by a
 file closed to writing or by what is no file. The number of a part and the
 label of a channel or a member are no extension: `film.002.partial`,
-`film.p0.partial`. An earlier partial file is replaced. No other file of the
+`film.p0.partial`. The partial set of `film` is the DAMF set `film.partial`:
+`film.partial.atmos`, `film.partial.atmos.metadata` and
+`film.partial.atmos.audio`, whose header names the files as they are, so that
+it opens as any other. Its three files have one number, the first that is free
+for all of them. An earlier partial file is replaced. No other file of the
 command may have a name partial output of one of its files can take: `-o
 film.wav --report film.partial.wav` is refused before anything is opened, and
 so are such names of an HRIR, of an `eac3-ecpl-inject` plan and of a file
@@ -381,7 +402,7 @@ warning: the output is partial (the input ends inside its last unit): film.parti
 | it is whole and its name could not be had (above) | 2 |
 
 With `--split-mono` and `--on-layout-change split` every file of the output is
-partial then. An output of full length is no partial one: a decode that
+partial then, every DAMF set and ADM file of a split object output too. An output of full length is no partial one: a decode that
 concealed a damaged frame (exit 7) takes the name asked for. An output
 without a sample leaves no file. The end of the input is told from its last
 bytes, of a pipe as of a file, so an input cut exactly between two units reads
@@ -415,8 +436,8 @@ new files already opened by the decode. With `-p all --json` or
 ## When writing fails
 
 A write that fails takes back every file of what it ends, finished or not
-(for all but DAMF and ADM these are the new files beside the names, and
-earlier files stay as they were), and the run says why in the line of its error, which names the file it
+(these are the new files beside the names, and earlier files stay as they
+were), and the run says why in the line of its error, which names the file it
 could not make, or could not write or close (`writing <file>: <reason>`)
 (exit 2). Writing is the making
 of a file, every write to it, and its closing, where the sizes go into the
@@ -447,13 +468,11 @@ disk, is one the space of the files given back helps. A refused stream or
 one that holds nothing leaves no output of the run. Without taking back a
 failed write, the run would leave a file of samples it could not stand
 behind. A run stopped from outside sees nothing and takes nothing back: what
-it wrote stays, in the new file beside the name, or, of a DAMF set or an ADM
-file, under its name with the sizes its header went out with.
+it wrote stays, in the new file beside the name.
 
 **What it does not take.** A file the run did not make is not taken back:
-where a DAMF set's second file cannot be made, an audio file of the same name
-there before stays. A DAMF or ADM file made over one of the same name is not
-that file any more: making it emptied the one that was there. Nor does a
+the set or the file that was at the names stays, whichever file of the new one
+could not be made or written. Nor does a
 decode that fails on its stream take its files back: one that cannot read
 its input to the end, or cannot go on decoding it, has written what it
 decoded, sample for sample, and closes its files on that with their sizes,
@@ -465,13 +484,12 @@ written: a write that fails there ends the run, as a receiver that closes it
 does ([`streaming.md`](streaming.md)).
 
 Only a regular file is removed during rollback. Directories, devices, named
-pipes and symbolic links stay where they are. A symbolic link's target may
-contain partial audio after a failed write. A path is tried once. The run
+pipes and symbolic links stay where they are. A path is tried once. The run
 reports a file it could not remove on standard error before the error that
 ended the decode:
 
 ```text
-warning: film.wav could not be taken back after the failed write: <the system's reason>
+warning: .oadec-4711-0.tmp could not be taken back after the failed write: <the system's reason>
 ```
 
 The exit code is that of the failure (2).

@@ -12,8 +12,7 @@ publish = false
 [features]
 # Test only, not part of the public API: a file of an output whose file name
 # holds `fails-to-write` is opened for reading once it is made, so that
-# writing it fails (`output::create_file`), and so is the audio file of a
-# DAMF set or an ADM file (the feature of `oadec-spatial`). Only the
+# writing it fails (the feature of `oadec-spatial`, `staged::Staged`). Only the
 # command's dev-dependencies ask for it, for its tests of a failed write; a
 # release build of the command (`cargo build --release -p oadec-cli`) never
 # has it.
