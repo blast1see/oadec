@@ -861,6 +861,14 @@ mod tests {
                     unit
                 };
                 let again = again_with(&wide);
+                // or the headers of ten units, one behind the other, and no
+                // segments that hold: the unit's own do
+                let mut headers = wide.clone();
+                let len = (4 + 2 * usize::from(config.substreams)).max(8);
+                for header in headers[frame..].chunks_exact_mut(len).take(10) {
+                    header[1] = len as u8 / 2;
+                    header[0] = (fold_nibble(header[1]) ^ 0xF) << 4;
+                }
                 let mut segment = wide.clone();
                 let (parsed, _) = AccessUnit::parse(&wide, Some(&config)).unwrap();
                 segment[parsed.segments_end() - 1] ^= 1;
@@ -870,6 +878,7 @@ mod tests {
                     (wide.clone(), 0),
                     (unit, 0),
                     (again, 0),
+                    (headers, 0),
                     (again_with(&segment), 0),
                     (again_with(&header), 1),
                     (segment, 0),
@@ -1052,6 +1061,29 @@ mod tests {
         }
     }
 
+    /// Nor do they behind one unit whose header passes: one of them is passed
+    /// over, and the next one ends it.
+    #[test]
+    fn r19_p11_core_frames_that_do_not_hold_are_not_units_that_do() {
+        for name in STREAMS {
+            let mut units = units_of(name);
+            units.truncate(300);
+            let k = (30..).find(|&k| !units[k].1).unwrap();
+            let bytes = [
+                &joined(&units[..k])[..],
+                &no_frame(2560),
+                &units[k].0,
+                &no_frame(128).repeat(10),
+                b"JUNKJUNKJUNK",
+                &joined(&units[k + 1..]),
+            ]
+            .concat();
+            let (split, thd, core) = split("ten", &bytes).unwrap();
+            assert!(thd == joined(&units) && core.is_empty(), "{name}");
+            assert_eq!(split.stray_bytes, 2560 + 1280 + 12, "{name}");
+        }
+    }
+
     /// A core frame that is cut has a length that leads over the units behind
     /// it, and may lead to where another begins. It takes none of them along,
     /// be the frame before it as long as it was or not.
@@ -1158,25 +1190,21 @@ mod tests {
     }
 
     /// Nor does what was looked at before more of the dump was read stand for
-    /// what is read then.
+    /// what is at the same place then: here a damaged core frame, and once it
+    /// is written a cut one that leads over a unit.
     #[test]
-    fn r19_p11_cut_core_frames_all_over_a_long_dump_take_no_units_along() {
+    fn r19_p11_what_was_looked_at_is_not_what_is_read_next() {
         let units = units_of("truehd-20-44k.thd");
-        let cut = &with_crc(no_frame(2560))[..1700];
-        let (mut bytes, mut want, mut left_out) = (Vec::new(), Vec::new(), 0);
-        while bytes.len() < 5 * WINDOW / 2 {
-            for (k, (unit, _)) in units.iter().enumerate() {
-                if k % 8 == 5 {
-                    bytes.extend_from_slice(cut);
-                    left_out += cut.len();
-                }
-                bytes.extend_from_slice(unit);
-                want.extend_from_slice(unit);
-            }
-        }
-        let (split, thd, core) = split("long", &bytes).unwrap();
-        assert!(thd == want && core.is_empty());
-        assert_eq!(split.stray_bytes as usize, left_out);
+        // one longer than the one before it
+        let k = (2..).find(|&k| units[k].0.len() > units[k - 1].0.len());
+        let k = k.unwrap();
+        let cut = &with_crc(no_frame(2560))[..2560 - units[k].0.len()];
+        let rest = [&units[k..], &units[..]].concat();
+        let rest = joined(&rest).repeat(WINDOW / joined(&units).len() + 1);
+        let bytes = [&no_frame(2560)[..], &units[k - 1].0, cut, &rest].concat();
+        let (split, thd, core) = split("next", &bytes).unwrap();
+        assert!(thd == [&units[k - 1].0[..], &rest].concat() && core == no_frame(2560));
+        assert_eq!(split.stray_bytes as usize, cut.len());
     }
 
     /// The check the walk makes of every unit comes to what the parser finds:
