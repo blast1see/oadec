@@ -15,6 +15,7 @@
 //!
 //! See `docs/exit-codes.md` for the policy this implements.
 
+use crate::burst::SuspectList;
 use crate::output::{Cut, Delivered};
 use oadec_spatial::LossLedger;
 use serde_json::{Value, json};
@@ -130,6 +131,9 @@ impl Missing {
     }
 }
 
+/// What the place of a missing part is, said once after the parts.
+pub(crate) const MISSING_PLACE: &str = "note: a missing part is told of where the stream shows it; what plays right before that place can be damaged too";
+
 /// The missing parts a report lists; the others are counted.
 pub(crate) const MISSING_LISTED: usize = 256;
 
@@ -148,6 +152,7 @@ pub struct Findings {
     lossy: bool,
     missing: Vec<Missing>,
     missing_count: u64,
+    suspect: SuspectList,
     /// The length of the output cannot be vouched for: a part is missing that
     /// holds no silence, or something was found that is not known to keep it
     /// ([`keeps_the_length`]).
@@ -253,6 +258,15 @@ impl Findings {
         }
     }
 
+    /// Records the stretches of the output that rest on access units which are
+    /// missing. What was muted of them is a fault; that they are there is
+    /// said, and changes neither the verdict nor the exit code.
+    pub fn suspect(&mut self, places: &SuspectList) {
+        self.suspect = places.clone();
+        self.in_doubt |= !places.is_sound();
+        self.note_in_place(places.muted(), "samples muted in bursts after a loss");
+    }
+
     /// The first missing parts, in the order they were recorded.
     #[must_use]
     pub fn missing(&self) -> &[Missing] {
@@ -322,7 +336,11 @@ impl Findings {
     /// # Errors
     /// What writing to `err` gives.
     pub fn print(&self, err: &mut dyn Write) -> io::Result<()> {
+        self.suspect.print(err)?;
         crate::missing::print(&self.missing, self.missing_count, err)?;
+        if self.missing_count > 0 {
+            writeln!(err, "{MISSING_PLACE}")?;
+        }
         if self.lossy {
             writeln!(
                 err,
@@ -543,6 +561,18 @@ impl Record {
         members.collect()
     }
 
+    /// The stretches of each member that rest on access units which are
+    /// missing.
+    #[must_use]
+    pub fn suspect(&self) -> Vec<(Option<u8>, SuspectList)> {
+        let records = self.records();
+        let members = records.members.iter().filter_map(|(id, kept)| {
+            let places = &kept.findings.as_ref()?.suspect;
+            (places.count() > 0).then(|| (*id, places.clone()))
+        });
+        members.collect()
+    }
+
     /// What the decode of each member found wrong with it, as
     /// [`Findings::entries`] has it.
     #[must_use]
@@ -579,6 +609,7 @@ impl Record {
         }
         if records.members.keys().any(Option::is_some) {
             all.missing.clear();
+            all.suspect = SuspectList::default();
         }
         if records.fault {
             all.status = all.status.max(DeliveryStatus::Damaged);
@@ -606,6 +637,9 @@ pub struct Delivery {
     /// The first missing parts of one output; the members of a run each say
     /// their own.
     pub missing: Vec<Missing>,
+    /// The stretches that rest on access units which are missing; the members
+    /// of a run each say their own.
+    pub suspect: SuspectList,
     pub flushed_tail: Option<u64>,
     /// The samples of the decoder's delay left out, per channel, which
     /// `samples` does not count.
@@ -658,6 +692,7 @@ impl Delivery {
             exact: exact && status <= DeliveryStatus::Damaged,
             missing_count: findings.map_or(0, Findings::missing_count),
             missing: findings.map_or_else(Vec::new, |f| f.missing().to_vec()),
+            suspect: findings.map_or_else(SuspectList::default, |f| f.suspect.clone()),
             flushed_tail: kept
                 .flushed_tail
                 .filter(|_| status != DeliveryStatus::Failed),
@@ -712,12 +747,16 @@ impl Delivery {
         if self.dropped_delay > 0 {
             length["dropped_delay_samples"] = json!(self.dropped_delay);
         }
-        json!({
+        let mut delivery = json!({
             "status": self.status.name(),
             "reason": self.reason.map(Reason::name),
             "files": files,
             "length": length,
-        })
+        });
+        if self.suspect.count() > 0 {
+            delivery["suspect"] = self.suspect.to_json();
+        }
+        delivery
     }
 }
 
@@ -884,6 +923,27 @@ mod tests {
         assert_eq!(d["status"], "partial");
         assert_eq!(d["reason"], "receiver_closed");
         assert!(d["files"][0]["partial"].is_null());
+    }
+
+    #[test]
+    fn an_output_with_a_suspect_stretch_is_damaged_and_of_no_exact_length() {
+        let mut places = SuspectList::default();
+        let mut findings = Findings::default();
+        findings.suspect(&places);
+        let d = delivery(Some(output(9_216, None)), Some(&findings));
+        assert_eq!((d.status, d.exact), (DeliveryStatus::Complete, true));
+
+        places.push(crate::burst::Suspect {
+            byte_offset: 4_000,
+            sample: Some(1_536),
+            samples: 40,
+            peak: None,
+            muted: None,
+            sound: false,
+        });
+        findings.suspect(&places);
+        let d = delivery(Some(output(9_216, None)), Some(&findings));
+        assert_eq!((d.status, d.exact), (DeliveryStatus::Damaged, false));
     }
 
     #[test]

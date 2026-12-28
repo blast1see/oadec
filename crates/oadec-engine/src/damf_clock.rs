@@ -7,6 +7,7 @@ use oadec_truehd::{
     TimingModel, Unit,
 };
 
+use crate::burst::{Places, restarts_of};
 use crate::decode::{gap_samples, segment_checks, source_of};
 use crate::integrity::{Missing, MissingBasis};
 use crate::missing::{self, MissingList};
@@ -30,6 +31,8 @@ pub(super) struct Clock {
     position: u64,
     /// Where access units are missing.
     pub(super) missing: MissingList,
+    /// The stretches that rest on access units which are missing.
+    pub(super) suspect: Places,
     /// The invalid branches of the configurations before this one.
     invalid_before: u64,
 }
@@ -57,6 +60,7 @@ impl Clock {
         self.channels = None;
         self.replay.reset();
         self.damaged.fill(false);
+        self.suspect.close();
     }
 
     /// Advance past a framed unit whose directory could not be read.
@@ -79,11 +83,12 @@ impl Clock {
         self.given += 1;
         self.concealed += 1;
         self.position += self.per_unit;
+        self.suspect.pass(self.per_unit);
         if let Some(timing) = &mut self.timing {
             if let Some(header) = unit.bytes.get(..4) {
                 let length_words = u16::from_be_bytes([header[0], header[1]]) & 0xfff;
                 let input_timing = u16::from_be_bytes([header[2], header[3]]);
-                timing.begin_unit(input_timing, u32::from(length_words));
+                timing.begin_unread_unit(input_timing, u32::from(length_words));
             }
             timing.end_unit();
         }
@@ -170,6 +175,7 @@ impl Clock {
         };
 
         timing.begin_unit(au.header.input_timing, u32::from(au.header.length_words));
+        let late = timing.late_arrival().is_some();
         for i in 0..top {
             if let Some(header) = RestartHeader::peek(&unit.bytes[au.segment_range(i)], config, i) {
                 timing.restart_header(i, header.output_timing);
@@ -240,14 +246,17 @@ impl Clock {
             self.units += 1;
             self.bytes += unit.bytes.len() as u64;
         }
-        if repeated && before == 0 {
-            return Ok(None);
-        }
         let samples = if repeated {
             0
         } else {
             u64::from(config.samples_per_au.saturating_sub(trimmed))
         };
+        // a unit without a restart header has no silence before it
+        let at = (unit.offset, Some(self.position));
+        self.suspect.take(late, restarts_of(au), mask, at, samples);
+        if repeated && before == 0 {
+            return Ok(None);
+        }
         self.position += before + samples;
         Ok(Some(Span {
             before,
@@ -405,5 +414,16 @@ mod tests {
         replay.start();
         replay.keep(&[0; 16], &config, 3, false);
         assert_eq!(replay.segments.len(), 1);
+    }
+
+    #[test]
+    fn a_change_ends_a_stretch_whatever_substreams_it_waited_for() {
+        let mut clock = Clock::default();
+        clock.suspect.take(true, 0, 0b1111, (7, Some(0)), 40);
+        clock.begin_again();
+        // an object presentation of fewer substreams
+        clock.suspect.take(false, 0b1011, 0b1011, (8, Some(40)), 40);
+        let places = clock.suspect.end();
+        assert_eq!((places.count(), places.kept()[0].samples), (1, 40));
     }
 }

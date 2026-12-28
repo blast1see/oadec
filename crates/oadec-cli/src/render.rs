@@ -114,6 +114,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) channel_options: bool,
     pub(crate) keep_duplicates: bool,
     pub(crate) on_error: Option<OnErrorArg>,
+    pub(crate) on_burst: Option<oadec_engine::burst::OnBurst>,
     pub(crate) fill_missing: bool,
     pub(crate) on_crc_error: Option<oadec_eac3::OnCrcError>,
     /// `--threads`.
@@ -253,6 +254,8 @@ pub(crate) fn decode(
     let refused = if ac3 {
         if asked.on_error.is_some() {
             Some(api::ON_ERROR_IS_TRUEHD)
+        } else if asked.on_burst.is_some() {
+            Some(api::ON_BURST_IS_TRUEHD)
         } else if asked.keep_duplicates {
             Some(api::KEEP_DUPLICATES_IS_TRUEHD)
         } else if asked.threads.is_some() {
@@ -299,6 +302,7 @@ pub(crate) fn decode(
             oadec_eac3::frame::AhtCouplingFill::None
         },
         on_error: asked.on_error.map(OnError::from),
+        on_burst: asked.on_burst,
         fill_missing: asked.fill_missing,
         threads: asked.threads,
         render: Some(to),

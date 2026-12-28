@@ -67,6 +67,7 @@ use crate::integrity::{Findings, Verdict};
 use crate::scan::Scan;
 use crate::source::{Walking, Watcher};
 use crate::threads::{Handed, Sections};
+use crate::vouch::{Ear, Lookout};
 
 /// How many bytes [`decode_reader`] reads at a time, and the size of one
 /// piece in its queue.
@@ -765,7 +766,9 @@ impl StreamDecoder {
     /// `verify` is waited for. A caller that is about to wait for more of the
     /// stream says it, so that what was decoded is out before then;
     /// [`decode_reader`] does. Nothing else waits for it: what is told is
-    /// the same whether it is said or not.
+    /// the same whether it is said or not, and the units of a stretch that
+    /// waits for its restart header (`docs/truehd.md`, *After a loss*) go on
+    /// waiting.
     ///
     /// # Errors
     /// What the sink gives, and when a call before this one ended with an
@@ -810,6 +813,9 @@ impl StreamDecoder {
             }
             if pcm.on_error.is_some() {
                 return Err(refusal(ON_ERROR_IS_TRUEHD));
+            }
+            if pcm.on_burst.is_some() {
+                return Err(refusal(crate::api::ON_BURST_IS_TRUEHD));
             }
             if pcm.start.is_some() {
                 return Err(refusal(START_IS_TRUEHD_SAMPLES));
@@ -1112,8 +1118,10 @@ struct TrueHd {
     split: bool,
     /// The members, once the first unit has said which they are.
     lanes: Vec<ThdLane>,
-    /// The units on their way to the decode, where it has threads.
+    /// The units on their way to the decode: those its threads have, and
+    /// those held back after a late one.
     sections: Option<Sections>,
+    lookout: Lookout,
     checks: Checks,
     waiting: VecDeque<Waiting>,
     /// Units framed so far.
@@ -1151,11 +1159,12 @@ impl ThdLane {
         self.failed.as_ref().is_none_or(|(at, _)| unit < *at)
     }
 
-    /// Decodes `unit`, the `index`th, and gives back what it came to: the
-    /// events, and the samples.
+    /// Decodes `unit`, the `index`th, whose sound is vouched for or not, and
+    /// gives back what it came to: the events, and the samples.
     fn take(
         &mut self,
         unit: &Unit,
+        sound: bool,
         index: u64,
         format: Format,
         spare: &mut Vec<Vec<u8>>,
@@ -1164,7 +1173,7 @@ impl ThdLane {
         self.kept.bytes.clear();
         self.said.clear();
         let opened_before = self.kept.spec.is_some();
-        let taken = delivery.take(unit, &mut self.kept, &mut self.said)?;
+        let taken = delivery.take(unit, sound, &mut self.kept, &mut self.said)?;
         let mut events = Vec::new();
         remarks(&self.said, &mut events);
         if !opened_before && let Some(spec) = self.kept.spec {
@@ -1270,6 +1279,7 @@ impl TrueHd {
                 keep_duplicates: pcm.keep_duplicates,
                 start: pcm.start,
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
+                on_burst: pcm.on_burst.unwrap_or_default(),
                 fill_missing: pcm.fill_missing,
                 sample_format: None,
                 split_mono: false,
@@ -1278,6 +1288,7 @@ impl TrueHd {
             },
             lanes: Vec::new(),
             sections: None,
+            lookout: Lookout::default(),
             checks: Checks::spawn(&options.name, gate.clone()),
             waiting: VecDeque::new(),
             units: 0,
@@ -1398,7 +1409,28 @@ impl TrueHd {
         self.tell(sink, true)
     }
 
+    /// Decodes `unit`, or holds it back for the restart header that says
+    /// whether a late one follows units that are missing.
     fn decode(&mut self, unit: Handed, sink: &mut dyn EverySink) -> Result<()> {
+        let goes_on = |lane: &&ThdLane| lane.failed.is_none();
+        let sessions = self.lanes.iter().filter(goes_on);
+        let late = sessions
+            .map(|lane| &lane.delivery.session)
+            .any(|session| session.is_late(&unit));
+        let copy = |lane: &ThdLane| Some(lane).filter(goes_on)?.delivery.session.copy();
+        let ear = || Ear::of(self.lanes.iter().map(copy).collect());
+        let Some(ready) = self.lookout.hear(&unit, late, ear) else {
+            return self.decode_now(unit, 0, sink);
+        };
+        for (unit, sound) in ready {
+            self.decode_now(Handed::Alone(unit), sound, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Decodes `unit`, whose sound is vouched for in the members `sound`
+    /// says, a bit each.
+    fn decode_now(&mut self, unit: Handed, sound: u8, sink: &mut dyn EverySink) -> Result<()> {
         let index = self.units;
         self.units += 1;
         let mut told = Vec::with_capacity(self.lanes.len());
@@ -1408,7 +1440,13 @@ impl TrueHd {
                 told.push((Vec::new(), Vec::new()));
                 continue;
             }
-            match lane.take(&unit, index, self.format, &mut self.spare) {
+            match lane.take(
+                &unit,
+                sound & 1 << k != 0,
+                index,
+                self.format,
+                &mut self.spare,
+            ) {
                 Ok(made) => told.push(made),
                 Err(e) => {
                     if !self.every {
@@ -1482,6 +1520,10 @@ impl TrueHd {
             self.unit(unit, sink)?;
         }
         self.flush(sink)?;
+        for (unit, sound) in self.lookout.end() {
+            self.decode_now(Handed::Alone(unit), sound, sink)?;
+        }
+        self.tell(sink, true)?;
         let pass = PassSummary {
             stats: self.extractor.stats,
             trailing_bytes,

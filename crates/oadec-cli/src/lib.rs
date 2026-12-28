@@ -352,6 +352,16 @@ enum Command {
         /// leaves the output that much shorter.
         #[arg(long, value_enum, value_name = "MODE")]
         on_error: Option<OnErrorArg>,
+        /// TrueHD: what to do with a burst after access units that are missing
+        /// from the stream. What follows such a place, up to the next restart
+        /// header, decodes to samples that may be wrong, and as loud as full
+        /// scale. mute (the default): where they rise 6 dB over the half second
+        /// before the loss, or to -1 dBFS, silence from there to the restart
+        /// header, of the presentation, or in an object output or a render of
+        /// the object or bed channel it is in; the run says what it muted and
+        /// exits 7. keep: write what was decoded.
+        #[arg(long, value_enum, value_name = "MODE")]
+        on_burst: Option<args::OnBurstArg>,
         /// Write silence where access units or frames are missing from the
         /// stream, so that what follows stays where it belongs in time. Only
         /// a part whose length the stream proves is filled: by the output
@@ -1212,6 +1222,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             binaural_lfe,
             keep_duplicates,
             on_error,
+            on_burst,
             fill_missing,
             on_crc_error,
             start,
@@ -1310,6 +1321,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         "cannot be combined with --joc-low-fir",
                     ),
                     (on_error.is_some(), "cannot be combined with --on-error"),
+                    (on_burst.is_some(), "cannot be combined with --on-burst"),
                     (threads.is_some(), "cannot be combined with --threads"),
                     (
                         pipeline_stats.is_some(),
@@ -1320,6 +1332,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     break 'decode Err(anyhow::anyhow!("--metadata-only {reason}"));
                 }
             }
+            let on_burst = on_burst.map(oadec_engine::burst::OnBurst::from);
             // The fill reaches every decode of an AC-3 family core and is
             // refused nowhere. What it says (`args::aht_coupling_fill_said`)
             // is said once the command line is accepted and the stream has
@@ -1417,6 +1430,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     channel_options: core_only || decorrelate || programme.is_some(),
                     keep_duplicates,
                     on_error,
+                    on_burst,
                     fill_missing,
                     on_crc_error,
                     threads,
@@ -1467,6 +1481,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     Some(every::PROGRAMMES_ARE_FILES)
                 } else if given_beyond_samples
                     || on_error.is_some()
+                    || on_burst.is_some()
                     || keep_duplicates
                     || threads.is_some()
                 {
@@ -1552,6 +1567,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         pcm: api::PcmOptions {
                             order,
                             keep_duplicates,
+                            on_burst,
                             fill_missing,
                             // a TrueHD stream: said to change nothing
                             aht_coupling_fill,
@@ -1590,6 +1606,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                     form.expect("an object output is refused above"),
                                     order,
                                     keep_duplicates,
+                                    on_burst.unwrap_or_default(),
                                     fill_missing,
                                     err,
                                 )
@@ -1685,6 +1702,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         keep_duplicates,
                         start,
                         on_error,
+                        on_burst,
                         fill_missing,
                         on_crc_error,
                         drop_decoder_delay,
@@ -1770,6 +1788,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // option that reads as applied while changing nothing is the
                     // defect named below.
                     Err(anyhow::anyhow!(api::ON_ERROR_IS_TRUEHD))
+                } else if on_burst.is_some() && eac3::is_eac3(&source).unwrap_or(false) {
+                    Err(anyhow::anyhow!(api::ON_BURST_IS_TRUEHD))
                 } else if on_crc_error.is_some() && !eac3::is_eac3(&source).unwrap_or(false) {
                     Err(anyhow::anyhow!(api::CRC_ERROR_IS_EAC3))
                 } else if start.is_some()
@@ -1868,6 +1888,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             aht_coupling_fill,
                             // refused above for E-AC-3
                             on_error: None,
+                            on_burst: None,
                             fill_missing,
                             render: None,
                             // refused below for E-AC-3
@@ -1971,6 +1992,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         },
                         joc: JocOverrides::default(),
                         on_error,
+                        on_burst,
                         fill_missing,
                         render: None,
                         split: on_layout_change == Some(LayoutChange::Split),
@@ -1997,6 +2019,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                 keep_duplicates,
                                 start,
                                 on_error: on_error.unwrap_or(OnError::Conceal),
+                                on_burst: on_burst.unwrap_or_default(),
                                 fill_missing,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,

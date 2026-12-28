@@ -1723,6 +1723,14 @@ fn every_delivery_says_what_is_missing() {
             assert_eq!(result.status.code(), Some(7), "{args:?}: {err}");
             let said = err.lines().filter(|l| l.contains(&line)).count();
             assert_eq!(said, times, "{args:?}: {err}");
+            // the place is where the loss shows, and the check word that
+            // spans it is counted as one not made
+            assert_eq!(
+                err.matches("note: a missing part is told of").count(),
+                times
+            );
+            let skipped = err.matches(" performed, 0 failed, 1 skipped; ").count();
+            assert_eq!(skipped, times, "{args:?}: {err}");
         }
     }
     for pipe in [None, Some(bytes.as_slice())] {
@@ -1737,6 +1745,20 @@ fn every_delivery_says_what_is_missing() {
         text.contains(&line.replace(" (output sample 600)", "")),
         "{text}"
     );
+    assert_eq!(text.matches("note: a missing part is told of").count(), 1);
+    let checks = run("verify", &path, None, &["--decode", "--json"]).stdout;
+    let checks: serde_json::Value = serde_json::from_slice(&checks).unwrap();
+    let checks = &checks["lossless_checks"];
+    assert_eq!(checks["skipped"], 4, "one of each presentation: {checks}");
+    std::fs::write(&path, &scene.stream.bytes).unwrap();
+    let sound = run(
+        "decode",
+        &path,
+        None,
+        &["-p", "2", "--format", "pcm", "-o", target],
+    );
+    let sound = String::from_utf8_lossy(&sound.stderr);
+    assert!(sound.contains(" performed, 0 failed; max_bits"), "{sound}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

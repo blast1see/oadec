@@ -15,6 +15,7 @@ use oadec_truehd::{
     Unit,
 };
 
+use crate::burst::{Guard, Heard, OnBurst, Reach, SuspectList};
 use crate::fill::{NOT_KNOWN, Restarts};
 use crate::input;
 use crate::integrity::{Findings, Missing, Verdict};
@@ -22,6 +23,7 @@ use crate::missing::{self, MissingList};
 use crate::output::carrying;
 use crate::source::Source;
 use crate::threads::{self, Ahead, Sections};
+use crate::vouch::{Ear, Lookout};
 
 /// Output container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,9 @@ pub struct Concealment {
     /// Where the clocks or the skipped bytes show that access units are
     /// missing, filled or not.
     pub missing: MissingList,
+    /// The stretches that rest on access units which are missing, and what
+    /// was muted of them.
+    pub suspect: SuspectList,
     in_region: bool,
     /// The clock does not run on from a region to the unit after it: the last
     /// unit concealed can be the last of a stream, which can be shorter than
@@ -242,6 +247,10 @@ pub struct Shaper {
     /// measured with.
     bytes_seen: u64,
     units_seen: u64,
+    /// Finds what follows access units that are missing, and mutes it.
+    guard: Guard,
+    /// The unit is of a stretch whose lossless check holds ([`Lookout`]).
+    pub(crate) sound: bool,
 }
 
 impl Shaper {
@@ -265,7 +274,14 @@ impl Shaper {
             position: 0,
             bytes_seen: 0,
             units_seen: 0,
+            guard: Guard::new(OnBurst::Keep),
+            sound: false,
         }
+    }
+
+    /// See [`Session::on_burst`].
+    pub fn on_burst(&mut self, mode: OnBurst) {
+        self.guard.on = mode;
     }
 
     /// See [`Session::fill_missing`].
@@ -403,6 +419,24 @@ impl Shaper {
         } else {
             decoded.pcm
         };
+        let heard = Heard {
+            lost_before: decoded.lost_before,
+            suspect: decoded.suspect,
+            concealed: decoded.concealed,
+            sound: self.sound,
+            byte_offset: unit.offset,
+            sample: self.position + lead_silence as u64,
+            rate: sampling_frequency,
+        };
+        if changed {
+            self.guard.change(&mut self.concealment.suspect);
+        }
+        if lead_silence > 0 {
+            self.guard.silence();
+        }
+        self.guard.reach = Reach::of(decoded.channels, self.labels.len());
+        let suspect = &mut self.concealment.suspect;
+        let pcm = self.guard.take(pcm, decoded.channels, heard, suspect);
         self.position += (lead_silence + pcm.len()) as u64;
         if self.order.len() != decoded.channels {
             self.order = match self.order_kind {
@@ -474,6 +508,8 @@ pub struct Session {
     /// What is read of the units to come, in a decode on threads
     /// ([`crate::threads`]).
     ahead: Option<Ahead>,
+    /// The decode has ended before the stream does.
+    pub(crate) over: bool,
 }
 
 /// The substream whose matrices make presentation `p` of `config`: the
@@ -522,6 +558,7 @@ impl Session {
             sync: None,
             gone: false,
             ahead: None,
+            over: false,
         }
     }
 
@@ -552,6 +589,12 @@ impl Session {
     /// missing*). For a session that conceals.
     pub fn fill_missing(&mut self, on: bool) {
         self.shaper.fill_missing(on);
+    }
+
+    /// Sets what to do with a burst after access units that are missing; a
+    /// session keeps it unless told to mute it.
+    pub fn on_burst(&mut self, mode: OnBurst) {
+        self.shaper.on_burst(mode);
     }
 
     /// Asks the decode to begin `seconds` into the stream, at the first access
@@ -619,6 +662,18 @@ impl Session {
             && entries().all(reads);
         self.skipped_segments = segments;
         repeats
+    }
+
+    /// Whether `unit`, the next to decode, is late
+    /// ([`Decoder::would_be_late`]).
+    pub(crate) fn is_late(&self, unit: &Unit) -> bool {
+        let mut decoder = self.decoder.iter();
+        !self.over && !self.gone && decoder.any(|decoder| decoder.would_be_late(&unit.bytes))
+    }
+
+    /// A copy of the decoder, to read ahead of it.
+    pub(crate) fn copy(&self) -> Option<Decoder> {
+        self.decoder.clone()
     }
 
     /// Decodes one access unit; `None` for a dropped duplicate or one before the
@@ -756,6 +811,7 @@ impl Session {
                 return Ok(None);
             }
             Err(e) => {
+                self.over = true;
                 return Err(anyhow::Error::new(e)
                     .context(format!("decoding access unit at byte {}", unit.offset)));
             }
@@ -808,13 +864,17 @@ impl Shaper {
     /// decoded it, for the summary a command prints.
     #[must_use]
     pub fn summary(&self, stats: Option<&DecodeStats>) -> Summary {
+        let mut concealment = self.concealment.clone();
+        if let Some(place) = self.guard.still_open() {
+            concealment.suspect.push(place);
+        }
         Summary {
             stats: stats.cloned(),
             sampling_frequency: self.sampling_frequency,
             channels: self.order.len(),
             duplicates_dropped: self.duplicates_dropped,
             clipped: self.clipped,
-            concealment: self.concealment.clone(),
+            concealment,
             labels: self
                 .order
                 .iter()
@@ -1039,6 +1099,7 @@ pub fn note_concealment(c: &Concealment, f: &mut Findings) {
     f.note(c.gaps_filled, "gaps filled with silence");
     f.note(c.gaps_unfilled.len() as u64, "gaps left unfilled");
     c.missing.tell(f);
+    f.suspect(&c.suspect);
 }
 
 /// Prints the decoder summary to stderr.
@@ -1059,9 +1120,13 @@ pub fn print_summary(session: &Summary, elapsed: f64, err: &mut dyn Write) -> io
     )?;
     writeln!(
         err,
-        "lossless checks: {} performed, {} failed; max_bits violations: {}; segment problems: {}",
+        "lossless checks: {} performed, {} failed{}; max_bits violations: {}; segment problems: {}",
         stats.lossless_checks,
         stats.lossless_mismatches,
+        match stats.lossless_checks_skipped {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        },
         stats.max_bits_violations,
         stats.segment_problems
     )?;
@@ -1094,6 +1159,8 @@ pub struct Options {
     pub start: Option<f64>,
     /// What to do with an access unit that cannot be read.
     pub on_error: OnError,
+    /// What to do with a burst after access units that are missing.
+    pub on_burst: OnBurst,
     /// Fill what the clock alone shows is missing
     /// ([`Session::fill_missing`]).
     pub fill_missing: bool,
@@ -1694,6 +1761,7 @@ impl Delivery {
     pub(crate) fn new(opts: &Options, presentation: usize) -> Result<Self> {
         let mut session = Session::new(presentation, opts.keep_duplicates, opts.order);
         session.on_error(opts.on_error);
+        session.on_burst(opts.on_burst);
         session.fill_missing(opts.fill_missing);
         if let Some(seconds) = opts.start {
             if seconds < 0.0 {
@@ -1711,14 +1779,16 @@ impl Delivery {
         })
     }
 
-    /// Decodes `unit` and writes its samples to `sink`; what the decode has
-    /// to say goes to `remarks`.
+    /// Decodes `unit`, whose sound is vouched for or not ([`Lookout`]), and
+    /// writes its samples to `sink`; what the decode has to say goes to
+    /// `remarks`.
     ///
     /// # Errors
     /// What the decode gives where it cannot go on, and what the sink gives.
     pub(crate) fn take(
         &mut self,
         unit: &Unit,
+        sound: bool,
         sink: &mut dyn PcmSink,
         remarks: &mut dyn Write,
     ) -> Result<Taken> {
@@ -1727,6 +1797,7 @@ impl Delivery {
             return Ok(Taken::Nothing);
         }
         let session = &mut self.session;
+        session.shaper.sound = sound;
         let index = session.stats().map_or(0, |s| s.units);
         let frame = match session.decode(unit, remarks) {
             Ok(frame) => frame,
@@ -1860,11 +1931,28 @@ pub fn decode(
     if let Some(sections) = &sections {
         delivery.session.take_from(sections.ahead());
     }
+    let mut lookout = Lookout::default();
+    let mut take = |delivery: &mut Delivery, unit: &Unit, sound: bool| {
+        delivery.take(unit, sound, sink, remarks).map(|_| ())
+    };
     let pass = threads::walk(
         sections,
-        |unit| delivery.take(unit, sink, remarks).map(|_| ()),
+        |unit| {
+            let session = &delivery.session;
+            let ear = || Ear::of(vec![session.copy()]);
+            match lookout.hear(unit, session.is_late(unit), ear) {
+                None => take(&mut delivery, unit, false),
+                Some(ready) => ready
+                    .iter()
+                    .try_for_each(|(unit, sound)| take(&mut delivery, unit, *sound != 0)),
+            }
+        },
         |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
-    )?;
+    );
+    for (unit, sound) in lookout.end() {
+        take(&mut delivery, &unit, sound != 0)?;
+    }
+    let pass = pass?;
     let Delivery {
         session,
         samples,
@@ -1945,6 +2033,10 @@ struct Written {
     stopped: Option<ConfigStop>,
 }
 
+/// The decoder of every presentation, with the samples of a unit, and what
+/// is made of each.
+type Every = (Option<(oadec_truehd::MultiDecoder, u32)>, Vec<Written>);
+
 /// A write that fails ends the run, and takes back the files of every
 /// presentation with its own (docs/output.md): where one of `files` failed
 /// to write, every one of them is taken back. A pass that fails on its
@@ -1994,12 +2086,17 @@ fn end_failed_pass(files: &mut [&mut PcmFile]) -> Vec<String> {
 /// # Errors
 /// When the stream cannot be read or holds no stream, when a file cannot be
 /// written, and when a decode cannot go on.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an option of the command line"
+)]
 pub fn run_every(
     source: &Source,
     output: &Path,
     form: crate::output::PcmForm,
     order: Order,
     keep_duplicates: bool,
+    on_burst: OnBurst,
     fill_missing: bool,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
@@ -2011,8 +2108,7 @@ pub fn run_every(
     // them
     let check = crate::verify::spawn_stream_check(source);
     let wav = form.container.states_the_channels();
-    let mut decoder: Option<(oadec_truehd::MultiDecoder, u32)> = None;
-    let mut every: Vec<Written> = Vec::new();
+    let mut of: Every = (None, Vec::new());
     let mut buf = Vec::with_capacity(160 * 16 * 3);
     let member_failed = |presentation, error: &(dyn std::error::Error + 'static)| {
         if let Some(watcher) = source.diagnostic_watcher() {
@@ -2022,7 +2118,7 @@ pub fn run_every(
             );
         }
     };
-    let pass = input::for_each_unit(source, |unit| {
+    let mut on_unit = |(decoder, every): &mut Every, unit: &Unit, sound: u8| {
         if decoder.is_none() {
             let (au, _) = AccessUnit::parse(&unit.bytes, None)?;
             let Some(ms) = au.major_sync else {
@@ -2042,6 +2138,7 @@ pub fn run_every(
                         .inspect_err(|error| member_failed(p, error))?;
                 }
                 let mut shaper = Shaper::new(order, OnError::Conceal);
+                shaper.on_burst(on_burst);
                 shaper.fill_missing(fill_missing);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
@@ -2063,7 +2160,7 @@ pub fn run_every(
                     stopped: None,
                 });
             }
-            decoder = Some((made, u32::from(config.samples_per_au)));
+            *decoder = Some((made, u32::from(config.samples_per_au)));
         }
         let Some((multi, samples_per_unit)) = decoder.as_mut() else {
             return Ok(());
@@ -2076,6 +2173,9 @@ pub fn run_every(
             .iter()
             .map(|w| multi.stats(w.presentation).map_or(0, |s| s.units))
             .collect();
+        for (k, w) in every.iter_mut().enumerate() {
+            w.shaper.sound = sound & 1 << k != 0;
+        }
         let decoded = match multi.decode_concealing(&unit.bytes) {
             Ok(decoded) => decoded,
             Err(e) => {
@@ -2123,7 +2223,7 @@ pub fn run_every(
                 continue;
             };
             let Some(frame) = w.shaper.shape(
-                &unit,
+                unit,
                 index,
                 *samples_per_unit,
                 decoded,
@@ -2158,7 +2258,31 @@ pub fn run_every(
             w.shaper.clipped += clipped;
         }
         Ok(())
+    };
+    let mut lookout = Lookout::default();
+    let mut pass = input::for_each_unit(source, |unit| {
+        let (decoder, every) = &of;
+        let decoder = decoder.as_ref().map(|(multi, _)| multi);
+        let goes_on = every.iter().any(|w| w.stopped.is_none());
+        let late = goes_on && decoder.is_some_and(|multi| multi.would_be_late(&unit.bytes));
+        let ear = || {
+            let presentations = every.iter().map(|w| w.presentation).collect();
+            Ear::of_every(decoder.expect("one is late").clone(), presentations)
+        };
+        match lookout.hear(&unit, late, ear) {
+            None => on_unit(&mut of, &unit, 0),
+            Some(ready) => ready
+                .iter()
+                .try_for_each(|(unit, sound)| on_unit(&mut of, unit, *sound)),
+        }
     });
+    for (unit, sound) in lookout.end() {
+        if let Err(e) = on_unit(&mut of, &unit, sound) {
+            pass = Err(e);
+            break;
+        }
+    }
+    let (decoder, mut every) = of;
     let pass = match pass {
         Ok(pass) => pass,
         Err(e) => {
@@ -2250,6 +2374,56 @@ pub fn run_every(
 mod tests {
     use super::*;
 
+    /// A gap filled with silence before a repeated unit, which writes no
+    /// samples of its own: what fades down after it does so from silence.
+    #[test]
+    fn a_burst_after_a_filled_gap_fades_down_from_silence() {
+        let mut shaper = Shaper::new(Order::Stream, OnError::Conceal);
+        shaper.on_burst(OnBurst::Mute);
+        shaper.sampling_frequency = 48_000;
+        let mut unit = Unit {
+            offset: 0,
+            bytes: vec![0; 100],
+            has_major_sync: false,
+            resynced: false,
+            gap_before: None,
+        };
+        let sound = [[1_000; 16]; 40];
+        let burst = [[8_000_000; 16]; 40];
+        let decoded = oadec_truehd::Decoded {
+            pcm: &sound,
+            channels: 2,
+            duplicate: false,
+            concealed: false,
+            output_delta: Some(0),
+            branch: None,
+            lost_before: false,
+            suspect: false,
+        };
+        shaper.shape(&unit, 0, 40, decoded, None, false).unwrap();
+        unit.gap_before = Some(oadec_truehd::Gap {
+            bytes: 100,
+            ..oadec_truehd::Gap::default()
+        });
+        let repeated = oadec_truehd::Decoded {
+            duplicate: true,
+            output_delta: Some(40),
+            ..decoded
+        };
+        let frame = shaper.shape(&unit, 1, 40, repeated, None, false).unwrap();
+        assert_eq!((frame.lead_silence, frame.pcm.len()), (40, 0));
+        unit.gap_before = None;
+        let lost = oadec_truehd::Decoded {
+            pcm: &burst,
+            output_delta: None,
+            lost_before: true,
+            suspect: true,
+            ..decoded
+        };
+        let frame = shaper.shape(&unit, 2, 40, lost, None, false).unwrap();
+        assert!(frame.pcm.iter().all(|row| row[..2] == [0; 2]));
+    }
+
     #[cfg(windows)]
     #[test]
     fn r14_p1_another_writer_can_open_the_input_during_decode() {
@@ -2298,6 +2472,7 @@ mod tests {
             keep_duplicates: false,
             start: None,
             on_error: OnError::Conceal,
+            on_burst: OnBurst::Mute,
             fill_missing: false,
             sample_format: None,
             split_mono: false,
@@ -2689,6 +2864,7 @@ mod tests {
                 keep_duplicates: false,
                 start: None,
                 on_error: OnError::Conceal,
+                on_burst: OnBurst::Mute,
                 fill_missing: false,
                 sample_format: None,
                 split_mono: false,
@@ -2709,6 +2885,7 @@ mod tests {
             form,
             Order::Interchange,
             false,
+            OnBurst::Mute,
             false,
             &mut io::sink(),
         )

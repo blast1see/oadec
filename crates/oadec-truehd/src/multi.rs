@@ -21,6 +21,7 @@ use crate::decoder::{
 use crate::error::{Error, Result};
 use crate::presentation::MAX_PRESENTATIONS;
 use crate::sync::MajorSync;
+use crate::timing::TimingModel;
 
 /// Substreams a stream can carry.
 const SUBSTREAMS: usize = 4;
@@ -143,6 +144,23 @@ impl MultiDecoder {
     pub fn stats(&self, p: usize) -> Option<&DecodeStats> {
         let k = (*self.lane.get(p)?)?;
         Some(self.engine.stats(k))
+    }
+
+    /// Whether `unit`, the next access unit, begins to arrive so late that
+    /// others are missing before it
+    /// ([`Decoder::would_be_late`](crate::Decoder::would_be_late)).
+    #[must_use]
+    pub fn would_be_late(&self, unit: &[u8]) -> bool {
+        self.engine.would_be_late(unit)
+    }
+
+    /// The timing of presentation `p`, as
+    /// [`Decoder::timing`](crate::Decoder::timing) has it of one; `None`
+    /// when `p` was not selected.
+    #[must_use]
+    pub fn timing(&self, p: usize) -> Option<&TimingModel> {
+        let k = (*self.lane.get(p)?)?;
+        Some(self.engine.timing(k))
     }
 
     /// Access units given so far.

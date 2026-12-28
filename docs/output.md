@@ -108,7 +108,7 @@ handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-fram
 | `--on-crc-error conceal\|decode` | E-AC-3 only. Concealment is the default |
 | ADM, other sample formats, `--render`, `--render-timing`, `--split-mono`, `--start` | Refused |
 | `--report`, `--json`, `--events` | Accepted. The report says `"audio_written": false` |
-| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--fill-missing`, `--threads` | Refused |
+| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--on-burst`, `--fill-missing`, `--threads` | Refused |
 | `--joc-compat`, `--no-clip-gain`, `--flat-quadrature`, `--steep-as-printed`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--aht-coupling-fill` | Refused |
 | `--joc-lag`, `--joc-low-band`, `--joc-phase`, `--joc-low-fir` | Refused |
 
@@ -211,14 +211,15 @@ applied to the floats as a 32-bit factor or in double precision, it clips
 nothing. With `--json` or `--report`, the report has the same in `clipped`:
 `samples` always, `peak_dbfs` (`null` where the peak is 0, as of silence),
 and `gain_db` (`null` where nothing was clipped); with no conversion to
-integers it has no `clipped`. A clip does
+integers it has no `clipped`. A render to floats has the samples above full
+scale in `above_full_scale`, with the same fields. A clip does
 not change the exit code: the samples written are the decode, in the format
 asked for, and the run says what that format could not hold and what avoids
 it. A TrueHD decode never clips, since its integers only widen.
 
 A render to integers is the float render by this rule. A float render is not
 clipped: a sample above full scale stays in the file, and the run says how
-many there were ([`render.md`](render.md)).
+many there were, their peak and the gain that brings them under full scale ([`render.md`](render.md)).
 
 ## A mono file of each channel: `--split-mono`
 

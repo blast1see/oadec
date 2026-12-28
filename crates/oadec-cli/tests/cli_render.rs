@@ -20,6 +20,8 @@ mod bits;
 mod carrier;
 #[path = "support/hrir.rs"]
 mod hrir;
+#[path = "support/schema.rs"]
+mod schema;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1679,4 +1681,100 @@ fn a_render_takes_the_trims_of_a_truehd_stream() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A render says in its report what it says on stderr of its level: the
+/// samples an integer output clipped, or a float one kept above full scale,
+/// with their peak and the gain that would avoid it, as the report of a
+/// channel decode does; the events say it too, and nothing of the audio or
+/// of the exit code changes. The dialogue level of the presentation, which
+/// no gain is applied for, is said where it is not the -31 dB of full scale.
+#[test]
+fn a_render_reports_its_level() {
+    let dir = temp("level");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    // the 5 bits of the dialogue level after the channel meaning of the sync
+    let level = |code: u8| {
+        (0..5).fold(lfe_scene(24), |s, b| {
+            with_major_sync_bit(&s, 212 + b, code >> (4 - b) & 1 != 0)
+        })
+    };
+    let input = dir.join("loud.thd");
+    let input = input.to_str().unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/schemas/decode-report.schema.json"
+    ))
+    .unwrap();
+    let whole = dir.join("o.wav");
+    let mut audio = Vec::new();
+    for code in [27, 31, 0] {
+        std::fs::write(input, level(code)).unwrap();
+        for form in ["f32", "s24"] {
+            let extra = ["--hrir", hrir, "--sample-format", form];
+            let o = render(input, "binaural", &whole, &extra);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(0), "{said}");
+            let bytes = std::fs::read(&whole).unwrap();
+            let same = audio.iter().find(|(f, _): &&(&str, Vec<u8>)| *f == form);
+            match same {
+                Some((_, first)) => assert!(*first == bytes, "{code} {form}"),
+                None => audio.push((form, bytes)),
+            }
+            let events = dir.join("events.jsonl");
+            let json = [
+                &extra[..],
+                &["--json", "--events", events.to_str().unwrap()],
+            ]
+            .concat();
+            let o = render(input, "binaural", &whole, &json);
+            assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+            let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+            let mut errors = Vec::new();
+            schema::validate(&schema, &schema, &report, "$", &mut errors);
+            assert!(errors.is_empty(), "{errors:?}");
+            let (there, not) = match form {
+                "f32" => ("above_full_scale", "clipped"),
+                _ => ("clipped", "above_full_scale"),
+            };
+            let found = &report[there];
+            assert!(report.get(not).is_none(), "{report}");
+            let (samples, peak, gain) = (
+                found["samples"].as_u64().unwrap(),
+                found["peak_dbfs"].as_f64().unwrap(),
+                found["gain_db"].as_f64().unwrap(),
+            );
+            assert!(samples > 0 && peak > 3.0 && gain < -3.0, "{found}");
+            let line = said
+                .lines()
+                .find(|l| l.contains(&format!("{samples} samples")))
+                .expect(&said);
+            assert!(line.contains(&format!("(peak {peak:+.2} dBFS)")), "{line}");
+            assert!(line.contains(&format!("{gain:.2} dB")), "{line}");
+            let kind = if form == "f32" {
+                "above_full_scale"
+            } else {
+                "clipping"
+            };
+            let rows = std::fs::read_to_string(&events).unwrap();
+            assert_eq!(
+                rows.lines()
+                    .filter(|r| r.contains(&format!("\"{kind}\"")))
+                    .count(),
+                1,
+                "{rows}"
+            );
+            let output = &report["object_output"];
+            assert_eq!(output["render_timing"], "player");
+            let line = "render: the presentation states a dialogue level of -27 dB; the gain of -4 dB that a player levels it to -31 dB with is not applied";
+            assert_eq!(said.contains(line), code == 27, "{said}");
+            assert_eq!(said.contains("dialogue level"), code == 27, "{said}");
+            let stated = serde_json::json!({"db": -27, "applied": false});
+            assert_eq!(
+                output.get("dialogue_level"),
+                (code == 27).then_some(&stated)
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

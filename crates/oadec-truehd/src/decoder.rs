@@ -249,6 +249,13 @@ pub struct Decoded<'a> {
     pub output_delta: Option<u16>,
     /// The timing jump judged at a restart header of the unit, if any.
     pub branch: Option<Branch>,
+    /// Access units are missing right before this one, which has no restart
+    /// header ([`TimingModel::late_arrival`]).
+    pub lost_before: bool,
+    /// The samples rest on access units that are missing: a substream of the
+    /// presentation has had no restart header since `lost_before`. They may
+    /// be anything, the right ones among them.
+    pub suspect: bool,
 }
 
 /// What a decoder does at a major sync that changes the configuration it was
@@ -893,6 +900,10 @@ struct Lane {
     silent: bool,
     /// The first fault of this unit.
     fault: Option<usize>,
+    /// See [`Decoded::lost_before`].
+    lost_before: bool,
+    /// The substreams [`Decoded::suspect`] is said for, a bit each.
+    suspect: u8,
     outcome: Outcome,
 }
 
@@ -949,6 +960,8 @@ impl Lane {
             damaged: [false; 4],
             silent: false,
             fault: None,
+            lost_before: false,
+            suspect: 0,
             outcome: Outcome::Pending,
         })
     }
@@ -977,6 +990,7 @@ impl Lane {
         self.timing.begin_again(timing);
         self.unit_open = false;
         self.output_delta = None;
+        self.suspect = 0;
         self.damaged = [false; 4];
     }
 
@@ -1348,7 +1362,7 @@ impl Lane {
             // length and the input timing keep the input clock in step.
             let length_words = u32::from(u16::from_be_bytes([unit[0], unit[1]]) & 0x0FFF);
             let input_timing = u16::from_be_bytes([unit[2], unit[3]]);
-            self.timing.begin_unit(input_timing, length_words);
+            self.timing.begin_unread_unit(input_timing, length_words);
             self.unit_open = true;
         }
         if self.unit_open {
@@ -1631,6 +1645,21 @@ impl Engine {
         &self.lanes[lane].stats
     }
 
+    pub(crate) fn timing(&self, lane: usize) -> &TimingModel {
+        &self.lanes[lane].timing
+    }
+
+    /// Whether access units are missing before `unit`, the next, for all
+    /// its header says ([`TimingModel::would_be_late`]).
+    pub(crate) fn would_be_late(&self, unit: &[u8]) -> bool {
+        let Some(&[_, _, a, b]) = unit.first_chunk() else {
+            return false;
+        };
+        let at = u16::from_be_bytes([a, b]);
+        let mut lanes = self.lanes.iter().filter(|lane| lane.live());
+        lanes.any(|lane| lane.timing.would_be_late(at))
+    }
+
     fn channels(&self, lane: usize) -> usize {
         self.sub[self.lanes[lane].top].max_matrix_chan + 1
     }
@@ -1697,6 +1726,7 @@ impl Engine {
         self.given += 1;
         for lane in &mut self.lanes {
             lane.output_delta = None;
+            lane.lost_before = false;
             lane.silent = false;
             lane.fault = None;
             lane.outcome = match lane.stopped {
@@ -1804,6 +1834,7 @@ impl Engine {
                 counted_before[k] = Some(lane.stats.before_unit());
             }
         }
+        let restarts = au.directory.iter().any(|e| !e.restart_nonexistent);
         for lane in &mut self.lanes {
             if lane.stopped.is_some() {
                 continue;
@@ -1825,6 +1856,15 @@ impl Engine {
                 .begin_unit(au.header.input_timing, u32::from(au.header.length_words))
             {
                 lane.stats.input_jumps += 1;
+            }
+            lane.lost_before = !restarts && lane.timing.late_arrival().is_some();
+            if lane.lost_before {
+                lane.suspect = lane.substream_mask;
+            }
+            for (i, entry) in au.directory.iter().enumerate() {
+                if !entry.restart_nonexistent {
+                    lane.suspect &= !(1 << i);
+                }
             }
             lane.unit_open = true;
         }
@@ -2120,6 +2160,8 @@ impl Engine {
             concealed: out.concealed,
             output_delta: lane.output_delta,
             branch: lane.timing.unit_branch(),
+            lost_before: lane.lost_before,
+            suspect: lane.suspect != 0,
         }
     }
 
@@ -2306,6 +2348,14 @@ impl Decoder {
     #[must_use]
     pub fn timing(&self) -> &TimingModel {
         &self.lane().timing
+    }
+
+    /// Whether `unit`, the next access unit, begins to arrive so late that
+    /// others are missing before it: if it has no restart header it is
+    /// [`Decoded::lost_before`]. Nothing is decoded.
+    #[must_use]
+    pub fn would_be_late(&self, unit: &[u8]) -> bool {
+        self.engine.would_be_late(unit)
     }
 
     /// Decodes one access unit.

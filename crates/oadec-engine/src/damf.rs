@@ -30,8 +30,10 @@ use crate::behind::{Behind, Joined};
 use crate::decode::{ConfigStop, Format, Order, Session, format_duration, print_summary};
 use crate::input;
 use crate::integrity::{Reason, Verdict, WrittenOutput};
+use crate::render::{Level, RenderTiming};
 use crate::source::Source;
 use crate::threads::Sections;
+use crate::vouch::{Ear, Lookout};
 
 #[path = "damf_clock.rs"]
 mod clock;
@@ -853,6 +855,10 @@ pub struct Options {
     /// for the default, which is to conceal it. An E-AC-3 decode has its own
     /// way with a bad frame, and is not to be handed one.
     pub on_error: Option<crate::decode::OnError>,
+    /// TrueHD: what to do with a burst after access units that are missing;
+    /// `None` for the default, which is to mute the object or the channel of
+    /// the bed it is in. Not for an E-AC-3 decode either.
+    pub on_burst: Option<crate::burst::OnBurst>,
     /// Write silence where the stream shows how much of it is missing
     /// (`--fill-missing`; `docs/truehd.md`, *Filling what is missing*).
     pub fill_missing: bool,
@@ -921,6 +927,7 @@ impl Default for Options {
             warp: None,
             trim_mode: None,
             on_error: None,
+            on_burst: None,
             fill_missing: false,
             render: None,
             split: false,
@@ -946,9 +953,9 @@ pub(crate) fn check_metadata_options(opts: &Options) -> Result<()> {
                 "--metadata-only cannot be combined with --loss-report",
             ));
         }
-        if opts.threads.is_some() || opts.on_error.is_some() {
+        if opts.threads.is_some() || opts.on_error.is_some() || opts.on_burst.is_some() {
             return Err(crate::calls::refusal(
-                "--metadata-only cannot be combined with --on-error or --threads",
+                "--metadata-only cannot be combined with --on-error, --on-burst or --threads",
             ));
         }
         let flags = [
@@ -1246,6 +1253,10 @@ pub(crate) struct SinkSummary {
     /// The measured direction each virtual loudspeaker of a binaural render
     /// took; empty for every other output.
     pub(crate) directions: Vec<oadec_render::binaural::Choice>,
+    /// How far a render went over full scale.
+    level: Option<crate::render::Level>,
+    /// The dialogue level a render states and does not apply.
+    dialogue_level: Option<i32>,
 }
 
 impl Sink {
@@ -1352,6 +1363,14 @@ impl Sink {
     pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: crate::render::PayloadTime) {
         if let Writer::Render(w) = self.writer() {
             w.note_payload(oamd, at);
+        }
+    }
+
+    /// Tells a render the dialogue level its presentation states, as the
+    /// stream codes it.
+    pub(crate) fn dialogue_level(&mut self, code: u8) {
+        if let Writer::Render(w) = self.writer() {
+            w.dialogue_level(code);
         }
     }
 
@@ -1517,6 +1536,8 @@ impl Sink {
                     profile: Vec::new(),
                     said,
                     directions: Vec::new(),
+                    level: None,
+                    dialogue_level: None,
                 })
             }
             Writer::Adm(w) => {
@@ -1546,6 +1567,8 @@ impl Sink {
                     profile: s.profile,
                     said,
                     directions: Vec::new(),
+                    level: None,
+                    dialogue_level: None,
                 })
             }
             Writer::Render(w) => {
@@ -1570,6 +1593,8 @@ impl Sink {
                     profile: Vec::new(),
                     said: s.said,
                     directions: s.directions,
+                    level: s.level,
+                    dialogue_level: s.dialogue_level,
                 })
             }
         }
@@ -1810,6 +1835,9 @@ impl Written {
         report["units"] = serde_json::json!(self.pass.stats.units);
         report["bytes"] = serde_json::json!(self.pass.file_bytes);
         report["format"] = serde_json::json!("TrueHD");
+        if let Some(to) = &self.opts.render {
+            report["object_output"]["render_timing"] = serde_json::json!(to.timing.name());
+        }
         if let Ok((_, warnings)) = &self.check {
             let warnings: Vec<_> = warnings.entries().map(|(rule, count)| {
                 serde_json::json!({"rule": rule, "severity": "warning", "count": count})
@@ -1981,6 +2009,8 @@ pub(crate) fn output_report<'a>(
     let mut duration_seconds = 0.0;
     let mut bed_channels = Vec::new();
     let mut directions: Vec<oadec_render::binaural::Choice> = Vec::new();
+    let mut level = None;
+    let mut dialogue_level = None;
     let mut adm_outside_profile = opts.interpolation == Interpolation::Real;
     for sink in sets {
         channels.push(sink.channels);
@@ -1991,6 +2021,8 @@ pub(crate) fn output_report<'a>(
         duration_seconds += sink.frames as f64 / f64::from(sink.rate.max(1));
         bed_channels.push(sink.input_bed_channels);
         directions.extend(&sink.directions);
+        level = level.or(sink.level);
+        dialogue_level = dialogue_level.or(sink.dialogue_level);
         written_sets.push(json!({
             "parts": sink.files.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
             "samples": sink.frames,
@@ -2017,6 +2049,8 @@ pub(crate) fn output_report<'a>(
         "object_output": {
             "target": target(opts),
             "render_layout": opts.render.as_ref().map(crate::render::RenderTo::name),
+            // of a TrueHD render what was asked for; JOC has the one
+            "render_timing": opts.render.as_ref().map(|_| RenderTiming::Stream.name()),
             "audio_written": !opts.metadata_only,
             "bed_conform": (opts.render.is_none()).then_some(opts.bed_conform),
             "adm_profile": opts.adm.then_some(if adm_outside_profile {
@@ -2031,6 +2065,14 @@ pub(crate) fn output_report<'a>(
             "losses": losses,
         },
     });
+    match level {
+        Some(Level::Clipped(c)) => report["clipped"] = c.to_json(),
+        Some(Level::AboveFullScale(c)) => report["above_full_scale"] = c.to_json(),
+        None => {}
+    }
+    if let Some(db) = dialogue_level {
+        report["object_output"]["dialogue_level"] = json!({"db": db, "applied": false});
+    }
     if !directions.is_empty() {
         report["hrir_directions"] = crate::render::directions_report(&directions);
     }
@@ -2100,6 +2142,8 @@ struct SetPlace<'a> {
     input: &'a crate::output::OutputGuard,
     asked_warp: Option<Warp>,
     asked_trim: Option<TrimMode>,
+    /// The dialogue level the presentation states, as the stream codes it.
+    dialogue_level: Option<u8>,
 }
 
 /// The sets of an object output. Without `--on-layout-change split` there
@@ -2326,7 +2370,7 @@ fn open_set(
     let first = ahead.whole.as_ref().filter(|_| looked);
     // a set whose files cannot be made fails the write, which takes back
     // the sets before it
-    let sink = open_truehd_sink(
+    let mut sink = open_truehd_sink(
         place.dir,
         &set_name,
         program,
@@ -2337,6 +2381,9 @@ fn open_set(
         place.input,
     )
     .inspect_err(|e| sets.failed |= is_failed_write(e))?;
+    if let Some(code) = place.dialogue_level {
+        sink.dialogue_level(code);
+    }
     // written on a thread of its own, a batch of units at a time
     Ok(Behind::start(sink, UNITS_PER_BATCH))
 }
@@ -2540,6 +2587,7 @@ pub fn write(
     let mut session = Session::new(3, opts.keep_duplicates, Order::Stream);
     let on_error = opts.on_error.unwrap_or(crate::decode::OnError::Conceal);
     session.on_error(on_error);
+    session.on_burst(opts.on_burst.unwrap_or_default());
     session.fill_missing(opts.fill_missing);
     if opts.split {
         session.follow_changes();
@@ -2584,9 +2632,10 @@ pub fn write(
     // that begins another set); `None` has it read in a pass of its own when
     // the first set opens. `begins`: the unit begins another set, and the
     // set being written ends before it.
-    let mut on_unit = |unit: &oadec_truehd::Unit,
-                       given: Option<Box<Ahead>>,
-                       begins: bool|
+    let mut decode = |session: &mut Session,
+                      unit: &oadec_truehd::Unit,
+                      given: Option<Box<Ahead>>,
+                      begins: bool|
      -> Result<()> {
         if stopped.is_some() {
             // the rest is still framed, so the verdict covers the whole file
@@ -2672,6 +2721,7 @@ pub fn write(
                     });
                 }
                 Ok(program) => {
+                    let extra = ms.channel_meaning.extra.as_ref();
                     sink = Some(open_set(
                         &mut sets,
                         &SetPlace {
@@ -2682,6 +2732,7 @@ pub fn write(
                             input: &input_guard,
                             asked_warp,
                             asked_trim,
+                            dialogue_level: extra.map(|x| x.sixteench_dialogue_norm),
                         },
                         &program,
                         given,
@@ -2798,6 +2849,7 @@ pub fn write(
                             summary =
                                 Some(before_unit(session.summary(), samples, shown.as_deref()));
                         }
+                        session.over = true;
                         stopped = Some(ConfigStop {
                             unit: unit_index,
                             offset: unit.offset,
@@ -2818,6 +2870,8 @@ pub fn write(
                     input: &input_guard,
                     asked_warp,
                     asked_trim,
+                    // a render is one set, opened at the first major sync
+                    dialogue_level: None,
                 },
                 &program,
                 Some(unread_ahead(&unseen)),
@@ -2970,6 +3024,25 @@ pub fn write(
         }
         w.end_unit(remarks)
     };
+    // the last before the decode, behind the units the feed below holds
+    let mut lookout = Lookout::default();
+    let mut on_unit =
+        |unit: &oadec_truehd::Unit, mut given: Option<Box<Ahead>>, begins: bool| -> Result<()> {
+            let ear = || Ear::of(vec![session.copy()]);
+            let Some(ready) = lookout.hear(unit, session.is_late(unit), ear) else {
+                session.shaper.sound = false;
+                return decode(&mut session, unit, given, begins);
+            };
+            // the change that begins a set ends the stretch it comes in
+            debug_assert!(!(begins || given.is_some()) || !ready.is_empty());
+            for (held, sound) in &ready {
+                session.shaper.sound = *sound != 0;
+                let this = held.offset == unit.offset;
+                let given = given.take_if(|_| this);
+                decode(&mut session, held, given, this && begins)?;
+            }
+            Ok(())
+        };
 
     // Under `--on-layout-change split` a unit that changes the configuration
     // or the channels of the presentation begins another set, and the units
@@ -3041,6 +3114,12 @@ pub fn write(
             )
         })
     };
+    // the stream ended, or could not be read on, with units held back
+    let held = lookout.end().into_iter().try_for_each(|(unit, sound)| {
+        session.shaper.sound = sound != 0;
+        decode(&mut session, &unit, None, false)
+    });
+    let passed = held.and(passed);
     // the writes the writer still holds come before whatever the pass
     // failed on after them
     // A writer that failed took its files away, and a failed write takes
@@ -3120,6 +3199,7 @@ pub fn write(
         header_summary.sampling_frequency = metadata_rate;
         header_summary.concealment.units = metadata_clock.concealed;
         header_summary.concealment.missing = metadata_clock.missing;
+        header_summary.concealment.suspect = metadata_clock.suspect.end();
         summary = Some(header_summary);
     }
     Ok(Written {
@@ -3177,6 +3257,8 @@ mod tests {
             profile: vec![line.to_string()],
             said: Vec::new(),
             directions: Vec::new(),
+            level: None,
+            dialogue_level: None,
         };
         let mut err = Vec::new();
         print_profile(&sink, &mut err).unwrap();
@@ -3348,6 +3430,7 @@ mod tests {
             warp: None,
             trim_mode: None,
             on_error: Some(crate::decode::OnError::Stop),
+            on_burst: None,
             fill_missing: false,
             render: None,
             split: false,

@@ -33,6 +33,7 @@ use oadec_truehd::Tally;
 pub use oadec_truehd::disc::Disc;
 use serde_json::Value;
 
+pub use crate::burst::OnBurst;
 use crate::calls::refusal;
 pub use crate::damf::{Options as ObjectOptions, Warp, Written as TrueHdObjects};
 pub use crate::decode::{
@@ -85,6 +86,10 @@ pub const CRC_ERROR_IS_EAC3: &str =
 /// What `--on-error` on an AC-3 family stream is told.
 pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode does with an \
      access unit it cannot read; it does not apply to an E-AC-3 stream";
+
+/// What `--on-burst` on an AC-3 family stream is told.
+pub const ON_BURST_IS_TRUEHD: &str = "--on-burst chooses what a TrueHD decode does with a burst \
+     after access units that are missing; it does not apply to an E-AC-3 stream";
 
 /// What `--fill-missing` is told beside an option that breaks the time it
 /// keeps.
@@ -589,6 +594,10 @@ pub struct PcmOptions {
     /// TrueHD: what to do with an access unit that cannot be read; `None`
     /// for the default, which is to conceal it.
     pub on_error: Option<OnError>,
+    /// TrueHD: what to do with a burst after access units that are missing
+    /// (`docs/truehd.md`, *After a loss*); `None` for the default, which is
+    /// to mute it.
+    pub on_burst: Option<OnBurst>,
     /// Write silence where the stream shows how much of it is missing
     /// (`docs/truehd.md`, *Filling what is missing*). Not with
     /// [`Self::start`] or [`OnError::Stop`].
@@ -643,6 +652,7 @@ impl Default for PcmOptions {
             keep_duplicates: false,
             start: None,
             on_error: None,
+            on_burst: None,
             fill_missing: false,
             on_crc_error: None,
             drop_decoder_delay: false,
@@ -746,6 +756,9 @@ pub fn decode_pcm(
         if options.on_error.is_some() {
             return Err(refusal(ON_ERROR_IS_TRUEHD));
         }
+        if options.on_burst.is_some() {
+            return Err(refusal(ON_BURST_IS_TRUEHD));
+        }
         if options.start.is_some() {
             return Err(refusal(START_IS_TRUEHD_SAMPLES));
         }
@@ -789,6 +802,7 @@ pub fn decode_pcm(
             keep_duplicates: options.keep_duplicates,
             start: options.start,
             on_error: options.on_error.unwrap_or(OnError::Conceal),
+            on_burst: options.on_burst.unwrap_or_default(),
             fill_missing: options.fill_missing,
             sample_format: None,
             split_mono: false,
@@ -854,7 +868,7 @@ impl Objects {
 /// When the source cannot be read or holds no object programme, when the
 /// decode cannot go on, when the files cannot be written, and when an option
 /// is given that the stream has no use for: the JOC measurement overrides for
-/// a TrueHD stream, `on_error` for an E-AC-3 one.
+/// a TrueHD stream, `on_error` and `on_burst` for an E-AC-3 one.
 ///
 /// The JOC objects of an E-AC-3 stream follow [`JocCompat::default()`],
 /// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and
@@ -929,6 +943,9 @@ fn decode_objects_as(
     }
     if ac3 && options.on_error.is_some() {
         return Err(refusal(ON_ERROR_IS_TRUEHD));
+    }
+    if ac3 && options.on_burst.is_some() {
+        return Err(refusal(ON_BURST_IS_TRUEHD));
     }
     if ac3 && options.keep_duplicates {
         return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
