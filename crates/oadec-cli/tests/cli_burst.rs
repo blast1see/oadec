@@ -290,6 +290,92 @@ fn the_metadata_goes_on_and_the_headers_alone_find_the_place() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `unit` with `change` made to it, and the parity of its header mended.
+fn mended(unit: &mut [u8], change: impl FnOnce(&mut [u8])) {
+    let was = unit.to_vec();
+    change(unit);
+    let diff = was.iter().zip(&*unit).fold(0, |d, (a, b)| d ^ a ^ b);
+    unit[0] ^= (diff ^ diff << 4) & 0xf0;
+}
+
+/// A decode, a decode of the metadata alone and `verify` agree on where a
+/// loss is and how far it reaches: none is told of at a restart header, nor
+/// for the clock of a unit that does not read; one that does not read is a
+/// part of the stretch it is in, and the stretch lasts until every substream
+/// has had its restart header.
+#[test]
+fn every_way_finds_the_same_places() {
+    let dir = temp("ways");
+    let scene = std::fs::read(SCENE).unwrap();
+    let starts = starts(&scene);
+    let units: Vec<Vec<u8>> = starts
+        .windows(2)
+        .map(|at| scene[at[0]..at[1]].to_vec())
+        .collect();
+    let is_restart = |unit: &&Vec<u8>| unit[4..8] == [0xf8, 0x72, 0x6f, 0xba];
+    let restart = 1 + units[1..].iter().position(|u| is_restart(&u)).unwrap();
+    let next = restart
+        + 1
+        + units[restart + 1..]
+            .iter()
+            .position(|u| is_restart(&u))
+            .unwrap();
+    assert!(restart > 30);
+
+    let lost = |units: &[Vec<u8>], at: usize| {
+        let mut units = units.to_vec();
+        units.remove(at);
+        units
+    };
+    // a unit without a major sync has its directory at byte 4
+    let mut unread = units.clone();
+    mended(&mut unread[20], |unit| {
+        (unit[4], unit[5]) = (unit[4] | 0x0f, 0xff)
+    });
+    let mut astray = unread.clone();
+    mended(&mut astray[20], |unit| unit[2] ^= 0x40);
+    let mut denied = units.clone();
+    let (au, _) = oadec_truehd::AccessUnit::parse(&denied[restart], None).unwrap();
+    let directory = au.segments_start - 2 * au.directory.len();
+    assert!(!au.directory[0].restart_nonexistent && au.directory.iter().all(|e| !e.extra_word));
+    mended(&mut denied[restart], |unit| unit[directory] ^= 0x40);
+
+    let rest = ((restart - 15) * 40) as u64;
+    for (name, units, want) in [
+        ("restart", lost(&units, restart - 1), None),
+        ("sound", lost(&units, 14), Some(rest)),
+        ("unread", lost(&unread, 14), Some(rest)),
+        ("astray", astray, None),
+        (
+            "denied",
+            lost(&denied, 14),
+            Some(rest + ((next - restart) * 40) as u64),
+        ),
+    ] {
+        let path = dir.join(format!("{name}.mlp"));
+        std::fs::write(&path, units.concat()).unwrap();
+        let path = path.to_str().unwrap();
+        let damf = |tag: &str, more: &[&str]| {
+            let options = [&["--format", "damf"], more].concat();
+            let (_, report, _) = decode(&dir, &format!("{name}-{tag}"), path, None, &options);
+            report["delivery"]["suspect"].clone()
+        };
+        let checked = oadec(&["verify", path, "--json"], None).stdout;
+        let checked: Value = serde_json::from_slice(&checked).unwrap();
+        for (way, found) in [
+            ("decode", damf("whole", &[])),
+            ("metadata", damf("headers", &["--metadata-only"])),
+            ("verify", checked["suspect"].clone()),
+        ] {
+            let count = found["count"].as_u64().unwrap_or(0);
+            assert_eq!(count, u64::from(want.is_some()), "{name} {way}: {found}");
+            let samples = found["places"][0]["samples"].as_u64();
+            assert_eq!(samples, want, "{name} {way}: {found}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn every_presentation_and_the_event_log_say_the_same() {
     let dir = temp("every");

@@ -1379,19 +1379,21 @@ full scale, or over it in a render.
 in the decoder's buffer no longer than the unit's own duration in the stream,
 so the next one arrives within the length of a unit, or within the time the
 unit before it took to arrive at the peak rate where that is longer. A unit
-without a restart header that arrives later than both follows units that are
-missing. The report names it: the first byte of that unit, its sample in the
+without a restart header that arrives later than both, by more than an eighth
+of a unit, follows units that are missing. The report names it: the first byte of that unit, its sample in the
 output, and how many samples there are to the next restart header. A valid
 seamless branch and a splice carry a restart header and are not such places,
 and a unit whose bytes do not read is no evidence for the one after it. The
 text calls it the place of the loss and says nothing of its length; that is
-the restart header's to say, in the `missing` part it reports.
+the restart header's to say, in the `missing` part it reports where it can tell.
 
-Over 45 TrueHD streams of the reference set and two whole films, 15.9 million
-units, no place was found that is not one. One unit taken out at every place
-where the next has no restart header was found in 99.997 % of the reference
-set and in 99.996 % of the films; five and twenty in all of the reference set.
-A loss that is not found is one whose units arrived early enough to hide it.
+Over 45 TrueHD streams of the reference set, 3.0 million units, no place was
+found that is not one, and three films that lost units in earnest have the
+places their damage is at and no other. One unit taken out at every place where
+the next has no restart header was found in 99.99 % of the reference set, two
+in 99.997 % and five in all of it; in the film that hides the most of them, one
+unit in 99.87 %. A loss that is not found is one whose units arrived early
+enough to hide it.
 
 **What is muted.** `decode --on-burst mute`, the default, listens from such a
 place to the restart header and nowhere else. Where the peak of an access unit

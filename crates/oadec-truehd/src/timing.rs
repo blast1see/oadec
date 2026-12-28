@@ -346,7 +346,8 @@ impl TimingModel {
             self.interval = interval;
             if !self.prev_unread {
                 let latest = spa.max(self.prev_fifo);
-                self.late_arrival = interval.checked_sub(latest).filter(|&late| late > 0);
+                let late = interval.saturating_sub(latest);
+                self.late_arrival = (late > spa / 8).then_some(late);
             }
             let too_short = interval < spa >> 2;
             let under_fifo = interval < self.prev_fifo;
@@ -389,7 +390,9 @@ impl TimingModel {
     /// late to be the one after the unit before it. A unit begins to arrive
     /// no later than the longer of an access unit's samples and the time the
     /// one before it takes at the peak data rate; one that does, or that goes
-    /// back, does not follow it.
+    /// back, does not follow it. An eighth of a unit's samples is allowed
+    /// over that: a stream is known whose units come up to three samples of
+    /// forty late for a while with none missing.
     ///
     /// Two streams may meet at a restart header, where this says nothing. At
     /// a unit without one, access units are missing right before it. How many
@@ -727,7 +730,8 @@ mod tests {
             };
             assert_eq!(late(10), None);
             assert_eq!(late(latest), None, "{words} words");
-            assert_eq!(late(latest + 1), Some(1), "{words} words");
+            assert_eq!(late(latest + 5), None, "{words} words");
+            assert_eq!(late(latest + 6), Some(6), "{words} words");
             // the clock counts modulo 65 536: one that goes back is late
             assert_eq!(late(65_000), Some(65_000 - u32::from(latest)));
         }
